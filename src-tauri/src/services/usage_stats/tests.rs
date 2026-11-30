@@ -1130,6 +1130,12 @@ fn test_effective_usage_dedup_prefers_proxy_for_session_sources() -> Result<(), 
             .sum::<u64>(),
         4
     );
+    // PX-07: per-provider cache hit rate uses the same definition as the
+    // summary; the per-provider cache reads add up to the summary total.
+    for stat in &provider_stats {
+        assert!((0.0..=1.0).contains(&stat.cache_hit_rate), "{stat:?}");
+    }
+    assert!(provider_stats.iter().any(|stat| stat.cache_hit_rate > 0.0));
     assert!(provider_stats
         .iter()
         .any(|stat| stat.provider_id == "_codex_session" && stat.request_count == 1));

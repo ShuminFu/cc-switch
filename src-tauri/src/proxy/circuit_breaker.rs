@@ -88,9 +88,25 @@ struct BreakerInner {
     last_opened_at: Option<Instant>,
     half_open_in_flight: u32,
     config: CircuitBreakerConfig,
+    /// Rate-limit parking (PX-01): the provider answered 429/503 with a reset
+    /// time and is skipped until then. Independent of the breaker state and
+    /// never counted as a failure.
+    parked_until: Option<(Instant, i64)>,
 }
 
 impl BreakerInner {
+    /// Whether the provider is parked right now (clears an expired park).
+    fn is_parked(&mut self) -> bool {
+        match self.parked_until {
+            Some((until, _)) if Instant::now() < until => true,
+            Some(_) => {
+                self.parked_until = None;
+                false
+            }
+            None => false,
+        }
+    }
+
     fn window_capacity(&self) -> usize {
         (self.config.min_requests as usize).max(MIN_WINDOW_SIZE)
     }
@@ -190,6 +206,7 @@ impl CircuitBreaker {
                 last_opened_at: None,
                 half_open_in_flight: 0,
                 config,
+                parked_until: None,
             }),
         }
     }
@@ -208,6 +225,9 @@ impl CircuitBreaker {
     /// 检查是否可用（用于故障转移选择，不占用 HalfOpen 名额）
     pub async fn is_available(&self) -> bool {
         let mut inner = self.lock();
+        if inner.is_parked() {
+            return false;
+        }
         match inner.state {
             CircuitState::Closed | CircuitState::HalfOpen => true,
             CircuitState::Open => {
@@ -224,6 +244,12 @@ impl CircuitBreaker {
     /// 检查是否允许请求通过（HalfOpen 状态下占用探测名额）
     pub async fn allow_request(&self) -> AllowResult {
         let mut inner = self.lock();
+        if inner.is_parked() {
+            return AllowResult {
+                allowed: false,
+                used_half_open_permit: false,
+            };
+        }
         match inner.state {
             CircuitState::Closed => AllowResult {
                 allowed: true,
@@ -322,6 +348,29 @@ impl CircuitBreaker {
         }
     }
 
+    /// Park the provider for `duration` after a rate-limit response (PX-01).
+    /// An existing later park is kept. Does not touch failure counters.
+    pub fn park(&self, duration: std::time::Duration) {
+        let mut inner = self.lock();
+        let until = Instant::now() + duration;
+        if matches!(inner.parked_until, Some((existing, _)) if existing >= until) {
+            return;
+        }
+        let epoch_ms = chrono::Utc::now().timestamp_millis() + duration.as_millis() as i64;
+        inner.parked_until = Some((until, epoch_ms));
+    }
+
+    /// Remaining park time, if the provider is rate-limited right now.
+    pub fn parked_remaining(&self) -> Option<std::time::Duration> {
+        let mut inner = self.lock();
+        if !inner.is_parked() {
+            return None;
+        }
+        inner
+            .parked_until
+            .map(|(until, _)| until.saturating_duration_since(Instant::now()))
+    }
+
     /// 获取当前状态
     #[cfg_attr(not(test), allow(dead_code))]
     pub async fn get_state(&self) -> CircuitState {
@@ -330,7 +379,12 @@ impl CircuitBreaker {
 
     /// 获取统计信息
     pub async fn get_stats(&self) -> CircuitBreakerStats {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        let rate_limited_until = if inner.is_parked() {
+            inner.parked_until.map(|(_, ms)| ms)
+        } else {
+            None
+        };
         let total = inner.window.len() as u32;
         let failed = inner.window_failures();
         let opened_seconds_ago = match inner.state {
@@ -359,13 +413,16 @@ impl CircuitBreaker {
             },
             opened_seconds_ago,
             seconds_until_probe,
+            rate_limited_until,
         }
     }
 
     /// 重置熔断器（手动恢复）
     pub async fn reset(&self) {
         log::info!("[{}] 熔断器手动重置 → Closed", log_cb::MANUAL_RESET);
-        self.lock().enter_closed();
+        let mut inner = self.lock();
+        inner.enter_closed();
+        inner.parked_until = None;
     }
 
     #[cfg(test)]
@@ -411,6 +468,10 @@ pub struct CircuitBreakerStats {
     /// Seconds until an Open breaker allows a probe (None unless Open).
     #[cfg_attr(test, ts(type = "number | null"))]
     pub seconds_until_probe: Option<u64>,
+    /// Unix epoch milliseconds until which the provider is parked after a
+    /// rate-limit response (PX-01); None when not rate limited.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub rate_limited_until: Option<i64>,
 }
 
 #[cfg(test)]
@@ -484,6 +545,42 @@ mod tests {
         assert!(stats.opened_seconds_ago.is_some());
         assert!(stats.seconds_until_probe.is_some());
         assert!(stats.total_requests <= 32);
+    }
+
+    #[tokio::test]
+    async fn parking_skips_provider_without_counting_a_failure() {
+        let breaker = CircuitBreaker::new(CircuitBreakerConfig {
+            failure_threshold: 1,
+            ..Default::default()
+        });
+        breaker.park(std::time::Duration::from_secs(30));
+        assert!(!breaker.is_available().await);
+        assert!(!breaker.allow_request().await.allowed);
+        let stats = breaker.get_stats().await;
+        assert_eq!(stats.state, CircuitState::Closed);
+        assert_eq!(stats.failed_requests, 0);
+        let until = stats.rate_limited_until.expect("parked");
+        let delta = until - chrono::Utc::now().timestamp_millis();
+        assert!((28_000..=30_000).contains(&delta), "{delta}");
+        assert!(breaker.parked_remaining().unwrap().as_secs() >= 28);
+
+        // A shorter park never shortens an existing one.
+        breaker.park(std::time::Duration::from_secs(1));
+        assert!(breaker.parked_remaining().unwrap().as_secs() >= 28);
+
+        breaker.reset().await;
+        assert!(breaker.is_available().await);
+        assert!(breaker.get_stats().await.rate_limited_until.is_none());
+    }
+
+    #[tokio::test]
+    async fn expired_park_is_cleared() {
+        let breaker = CircuitBreaker::new(CircuitBreakerConfig::default());
+        breaker.park(std::time::Duration::from_millis(20));
+        assert!(!breaker.is_available().await);
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        assert!(breaker.is_available().await);
+        assert!(breaker.parked_remaining().is_none());
     }
 
     #[tokio::test]

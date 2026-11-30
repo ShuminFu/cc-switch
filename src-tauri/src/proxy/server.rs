@@ -330,6 +330,8 @@ impl ProxyServer {
             self.state.provider_router.clone(),
             self.state.db.clone(),
         ));
+        // PX-13: warm one upstream connection per routable provider.
+        super::prewarm::spawn_all(self.state.db.clone());
 
         Ok(ProxyServerInfo {
             address: self.config.listen_address.clone(),

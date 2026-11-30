@@ -543,6 +543,41 @@ async fn open_raw_conn(
     })
 }
 
+fn raw_pool_key(scheme: &str, host: &str, port: u16, proxy_url: Option<&str>) -> String {
+    format!("{scheme}://{host}:{port}|{}", proxy_url.unwrap_or(""))
+}
+
+/// Open one idle raw connection to `uri`'s origin ahead of the first request
+/// (PX-13), so that request skips TCP + TLS setup. Returns `false` when an
+/// idle pooled connection already exists.
+pub async fn prewarm_raw_connection(
+    uri: &http::Uri,
+    proxy_url: Option<&str>,
+) -> Result<bool, ProxyError> {
+    let scheme = uri.scheme_str().unwrap_or("https");
+    let host = uri
+        .host()
+        .ok_or_else(|| ProxyError::ForwardFailed("URI has no host".into()))?;
+    let port = uri
+        .port_u16()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+    let key = raw_pool_key(scheme, host, port, proxy_url);
+    {
+        let pool = raw_pool().lock().unwrap_or_else(|e| e.into_inner());
+        let has_idle = pool.get(&key).is_some_and(|conns| {
+            conns
+                .iter()
+                .any(|c| !c.sender.is_closed() && c.idle_since.elapsed() < RAW_POOL_IDLE_TIMEOUT)
+        });
+        if has_idle {
+            return Ok(false);
+        }
+    }
+    let conn = open_raw_conn(scheme, host, port, proxy_url).await?;
+    checkin_raw_conn(key, conn);
+    Ok(true)
+}
+
 /// Whether a hyper error means the (reused) connection was already closed by
 /// the server before it produced any response — safe to retry on a fresh
 /// connection because the server never processed the request.
@@ -568,7 +603,7 @@ async fn send_raw_request(
         .port_u16()
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
     let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
-    let pool_key = format!("{scheme}://{host}:{port}|{}", proxy_url.unwrap_or(""));
+    let pool_key = raw_pool_key(scheme, host, port, proxy_url);
 
     // Build raw HTTP request bytes
     let mut head = build_raw_head(method, path_and_query, headers, original_cases, body.len());

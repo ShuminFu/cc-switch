@@ -77,7 +77,10 @@ pub fn spawn(router: Arc<ProviderRouter>, db: Arc<Database>) -> tokio::task::Joi
                     schedule.next_at = now + MAX_INTERVAL;
                     continue;
                 };
+                let probe_started = Instant::now();
                 if reachable(&client, &url).await {
+                    // PX-06: probe round trips feed the `fastest` EWMA too.
+                    router.record_latency_by_key(&key, probe_started.elapsed());
                     if router.record_probe_success(&key).await {
                         log::info!("[HealthProbe] {key} reachable again; breaker -> HalfOpen");
                     }

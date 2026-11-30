@@ -2732,7 +2732,8 @@
       },
       "errorRate": "錯誤率 {{rate}}%（最近 {{total}} 次中失敗 {{failed}} 次）",
       "nextProbe": "{{seconds}} 秒後探測",
-      "reset": "重置熔斷器"
+      "reset": "重置熔斷器",
+      "rateLimitedUntil": "限流至 {{time}}"
     }
   },
   "streamCheck": {
@@ -3076,7 +3077,24 @@
       "afterDwell": "滿足最短間隔後",
       "manual": "僅手動"
     },
-    "saved": "故障轉移策略已儲存"
+    "saved": "故障轉移策略已儲存",
+    "balancing": "負載平衡",
+    "balancingModes": {
+      "ordered": "依佇列順序",
+      "weighted": "依權重",
+      "fastest": "最快（延遲）"
+    },
+    "balancingHint": "依權重：依下方權重分配請求；最快：優先選擇近期首位元組延遲最低的供應商。熔斷、限流與消費上限始終生效。",
+    "stickySessions": "對話保持在同一供應商",
+    "stickySessionsHint": "將每個對話固定到首次回應它的供應商，以持續命中提示詞快取；僅在出錯時切換。",
+    "stickyTtlSeconds": "固定時長（秒）",
+    "queueTimeoutMs": "等待空閒並行槽的最長時間（毫秒）",
+    "providerSettings": "依供應商設定",
+    "weight": "權重",
+    "maxConcurrency": "最大並行（0 = 不限）",
+    "emergencyProvider": "緊急供應商",
+    "emergencyProviderHint": "僅在所有供應商都無法使用或被限流時使用；忽略熔斷器。",
+    "emergencyNone": "無"
   },
   "trash": {
     "title": "資源回收筒",

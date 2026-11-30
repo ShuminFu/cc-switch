@@ -590,6 +590,24 @@ pub enum FailbackMode {
     Manual,
 }
 
+/// How the failover queue is ordered for each request (PX-06).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+pub enum BalancingStrategy {
+    /// Strict queue order (P1 → P2 → ...).
+    #[default]
+    Ordered,
+    /// Random by static per-provider weights; the rest follow as fallbacks.
+    Weighted,
+    /// Lowest EWMA time-to-first-byte first (real traffic + health probes).
+    Fastest,
+}
+
 /// Per-app failover policy, stored as JSON in the settings table (FEAT-13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -604,13 +622,32 @@ pub struct FailoverPolicy {
     pub per_provider_retries: u32,
     /// Base backoff between same-provider retries (doubles each retry, jittered).
     #[cfg_attr(test, ts(type = "number"))]
-    #[cfg_attr(test, ts(type = "number"))]
     pub retry_backoff_ms: u64,
     pub failback_mode: FailbackMode,
     /// Minimum seconds between automatic live-config switches (AfterDwell).
     #[cfg_attr(test, ts(type = "number"))]
-    #[cfg_attr(test, ts(type = "number"))]
     pub dwell_seconds: u64,
+    /// Queue ordering strategy (PX-06).
+    pub balancing: BalancingStrategy,
+    /// Static weights by provider id for `weighted` (missing = 1, 0 = only as
+    /// a fallback).
+    #[cfg_attr(test, ts(type = "Record<string, number>"))]
+    pub weights: std::collections::BTreeMap<String, u32>,
+    /// Keep a conversation on the provider that served it (PX-07).
+    pub sticky_sessions: bool,
+    /// How long a sticky pin lasts after the last request of the session.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub sticky_ttl_seconds: u64,
+    /// Max concurrent requests by provider id (missing/0 = unlimited, PX-08).
+    #[cfg_attr(test, ts(type = "Record<string, number>"))]
+    pub max_concurrency: std::collections::BTreeMap<String, u32>,
+    /// How long a request waits for a free slot on the last candidate
+    /// provider before giving up (earlier candidates spill over at once).
+    #[cfg_attr(test, ts(type = "number"))]
+    pub queue_timeout_ms: u64,
+    /// Opt-in provider used when every other provider is unavailable; it
+    /// ignores circuit breakers (PX-14).
+    pub emergency_provider_id: Option<String>,
 }
 
 impl Default for FailoverPolicy {
@@ -620,6 +657,13 @@ impl Default for FailoverPolicy {
             retry_backoff_ms: 500,
             failback_mode: FailbackMode::AfterDwell,
             dwell_seconds: 300,
+            balancing: BalancingStrategy::Ordered,
+            weights: Default::default(),
+            sticky_sessions: false,
+            sticky_ttl_seconds: 3600,
+            max_concurrency: Default::default(),
+            queue_timeout_ms: 30_000,
+            emergency_provider_id: None,
         }
     }
 }
@@ -630,6 +674,20 @@ impl FailoverPolicy {
         self.per_provider_retries = self.per_provider_retries.min(3);
         self.retry_backoff_ms = self.retry_backoff_ms.clamp(100, 10_000);
         self.dwell_seconds = self.dwell_seconds.min(24 * 3600);
+        for w in self.weights.values_mut() {
+            *w = (*w).min(1000);
+        }
+        self.sticky_ttl_seconds = self.sticky_ttl_seconds.clamp(60, 24 * 3600);
+        self.max_concurrency.retain(|_, v| *v > 0);
+        for v in self.max_concurrency.values_mut() {
+            *v = (*v).min(1000);
+        }
+        self.queue_timeout_ms = self.queue_timeout_ms.min(300_000);
+        self.emergency_provider_id = self
+            .emergency_provider_id
+            .take()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
         self
     }
 
@@ -646,5 +704,54 @@ impl FailoverPolicy {
             .and_then(|raw| serde_json::from_str::<FailoverPolicy>(&raw).ok())
             .unwrap_or_default()
             .normalized()
+    }
+
+    /// Weight of a provider for `weighted` balancing.
+    pub fn weight_of(&self, provider_id: &str) -> u32 {
+        self.weights.get(provider_id).copied().unwrap_or(1)
+    }
+
+    /// Concurrency limit of a provider (None = unlimited).
+    pub fn concurrency_limit(&self, provider_id: &str) -> Option<u32> {
+        self.max_concurrency
+            .get(provider_id)
+            .copied()
+            .filter(|v| *v > 0)
+    }
+}
+
+#[cfg(test)]
+mod failover_policy_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_policy_json_still_loads_with_new_defaults() {
+        let raw = r#"{"perProviderRetries":1,"retryBackoffMs":200,"failbackMode":"manual","dwellSeconds":60}"#;
+        let p: FailoverPolicy = serde_json::from_str(raw).unwrap();
+        assert_eq!(p.per_provider_retries, 1);
+        assert_eq!(p.balancing, BalancingStrategy::Ordered);
+        assert!(!p.sticky_sessions);
+        assert!(p.emergency_provider_id.is_none());
+        assert_eq!(p.queue_timeout_ms, 30_000);
+    }
+
+    #[test]
+    fn normalized_clamps_new_fields() {
+        let p = FailoverPolicy {
+            weights: [("a".to_string(), 5000)].into_iter().collect(),
+            max_concurrency: [("a".to_string(), 0), ("b".to_string(), 2)]
+                .into_iter()
+                .collect(),
+            sticky_ttl_seconds: 1,
+            emergency_provider_id: Some("  ".into()),
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(p.weight_of("a"), 1000);
+        assert_eq!(p.weight_of("missing"), 1);
+        assert_eq!(p.concurrency_limit("a"), None);
+        assert_eq!(p.concurrency_limit("b"), Some(2));
+        assert_eq!(p.sticky_ttl_seconds, 60);
+        assert!(p.emergency_provider_id.is_none());
     }
 }

@@ -25,6 +25,10 @@ use crate::services::ProxyService;
 #[derive(Clone)]
 enum MockResponse {
     Json(u16, Value),
+    /// JSON with extra response headers (e.g. `Retry-After`).
+    JsonWithHeaders(u16, Value, Vec<(&'static str, &'static str)>),
+    /// `200` JSON sent after a delay (keeps the request in flight).
+    Slow(Duration, Value),
     /// SSE chunks sent with a delay between them; `stall` keeps the
     /// connection open (without sending) after the last chunk.
     Sse {
@@ -40,11 +44,19 @@ struct MockUpstream {
     hits: Arc<AtomicUsize>,
     last_headers: Arc<Mutex<Option<HeaderMap>>>,
     last_body: Arc<Mutex<Option<Value>>>,
+    /// Reply used once the script is empty.
+    fallback: Arc<Mutex<Option<MockResponse>>>,
 }
 
 impl MockUpstream {
     fn push(&self, r: MockResponse) -> &Self {
         self.script.lock().unwrap().push_back(r);
+        self
+    }
+
+    /// Answer every unscripted request with `r`.
+    fn always(&self, r: MockResponse) -> &Self {
+        *self.fallback.lock().unwrap() = Some(r);
         self
     }
 
@@ -54,19 +66,50 @@ impl MockUpstream {
 
     async fn serve(self) -> String {
         let state = self.clone();
-        let app = axum::Router::new().fallback(move |headers: HeaderMap, body: Bytes| {
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, headers: HeaderMap, body: Bytes| {
             let state = state.clone();
             async move {
+                // Connection pre-warming (PX-13) probes with HEAD; it is not
+                // an API call and must not consume the script.
+                if method == axum::http::Method::HEAD {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .body(Body::empty())
+                        .unwrap();
+                }
                 state.hits.fetch_add(1, Ordering::SeqCst);
                 *state.last_headers.lock().unwrap() = Some(headers);
                 *state.last_body.lock().unwrap() = serde_json::from_slice(&body).ok();
-                let next = state.script.lock().unwrap().pop_front();
+                let next = state
+                    .script
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .or_else(|| state.fallback.lock().unwrap().clone());
                 match next {
                     Some(MockResponse::Json(status, value)) => Response::builder()
                         .status(status)
                         .header("content-type", "application/json")
                         .body(Body::from(value.to_string()))
                         .unwrap(),
+                    Some(MockResponse::JsonWithHeaders(status, value, headers)) => {
+                        let mut builder = Response::builder()
+                            .status(status)
+                            .header("content-type", "application/json");
+                        for (k, v) in headers {
+                            builder = builder.header(k, v);
+                        }
+                        builder.body(Body::from(value.to_string())).unwrap()
+                    }
+                    Some(MockResponse::Slow(delay, value)) => {
+                        tokio::time::sleep(delay).await;
+                        Response::builder()
+                            .status(200)
+                            .header("content-type", "application/json")
+                            .body(Body::from(value.to_string()))
+                            .unwrap()
+                    }
                     Some(MockResponse::Sse {
                         chunks,
                         delay,
@@ -93,7 +136,8 @@ impl MockUpstream {
                         .unwrap(),
                 }
             }
-        });
+        },
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -157,10 +201,27 @@ impl Harness {
         failover: bool,
         daily_limits: &[(&str, &str)],
     ) -> Self {
+        Self::claude_custom(providers, failover, |id, provider| {
+            if let Some((_, limit)) = daily_limits.iter().find(|(pid, _)| *pid == id) {
+                provider.meta = Some(crate::provider::ProviderMeta {
+                    limit_daily_usd: Some(limit.to_string()),
+                    ..Default::default()
+                });
+            }
+        })
+        .await
+    }
+
+    /// Like [`Harness::claude`], letting the test adjust each provider.
+    async fn claude_custom(
+        providers: &[(&str, &str)],
+        failover: bool,
+        customize: impl Fn(&str, &mut Provider),
+    ) -> Self {
         let home = TestHome::new();
         let db = Arc::new(Database::memory().unwrap());
         for (id, url) in providers {
-            let provider = Provider::with_id(
+            let mut provider = Provider::with_id(
                 id.to_string(),
                 id.to_uppercase(),
                 json!({ "env": {
@@ -169,13 +230,7 @@ impl Harness {
                 }}),
                 None,
             );
-            let mut provider = provider;
-            if let Some((_, limit)) = daily_limits.iter().find(|(pid, _)| pid == id) {
-                provider.meta = Some(crate::provider::ProviderMeta {
-                    limit_daily_usd: Some(limit.to_string()),
-                    ..Default::default()
-                });
-            }
+            customize(id, &mut provider);
             db.save_provider("claude", &provider).unwrap();
             if failover {
                 db.add_to_failover_queue("claude", id).unwrap();
@@ -224,6 +279,39 @@ impl Harness {
             .send()
             .await
             .expect("request")
+    }
+
+    async fn post_messages_with_headers(
+        &self,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> reqwest::Response {
+        let mut req = self
+            .client
+            .post(format!("{}/v1/messages", self.base))
+            .header("content-type", "application/json")
+            .header("x-api-key", "PROXY_MANAGED")
+            .header("anthropic-version", "2023-06-01");
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        req.body(body.to_string()).send().await.expect("request")
+    }
+
+    fn set_policy(&self, policy: &crate::proxy::types::FailoverPolicy) {
+        self.db
+            .set_setting(
+                &crate::proxy::types::FailoverPolicy::setting_key("claude"),
+                &serde_json::to_string(policy).unwrap(),
+            )
+            .unwrap();
+    }
+
+    async fn breaker(&self, id: &str) -> crate::proxy::CircuitBreakerStats {
+        self.service
+            .circuit_breaker_stats(id, "claude")
+            .await
+            .expect("breaker stats")
     }
 
     async fn shutdown(self) {
@@ -728,5 +816,528 @@ async fn failover_attempts_do_not_copy_a_large_request_body() {
     assert!(
         three_attempts < one_attempt + BODY / 10,
         "extra attempts must not copy the body: {three_attempts} vs {one_attempt}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// N1 · Proxy intelligence (PX-01, PX-07, PX-08, PX-11, PX-13, PX-14)
+// ---------------------------------------------------------------------------
+
+/// PX-01: a 429 with `Retry-After: 30` parks the provider for 30 s without
+/// counting a breaker failure; the next request skips it.
+#[tokio::test]
+#[serial]
+async fn retry_after_parks_provider_without_tripping_breaker() {
+    let limited = MockUpstream::default();
+    limited.push(MockResponse::JsonWithHeaders(
+        429,
+        json!({"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}),
+        vec![("retry-after", "30")],
+    ));
+    let good = MockUpstream::default();
+    good.always(MockResponse::Json(200, anthropic_message("from p2")));
+    let limited_url = limited.clone().serve().await;
+    let good_url = good.clone().serve().await;
+    let h = Harness::claude(&[("p1", &limited_url), ("p2", &good_url)], true).await;
+    // Even a one-failure breaker must stay closed: parking is not a failure.
+    let mut app = h.db.get_proxy_config_for_app("claude").await.unwrap();
+    app.circuit_failure_threshold = 1;
+    h.db.update_proxy_config_for_app(app).await.unwrap();
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from p2");
+    assert_eq!(limited.hits(), 1);
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(limited.hits(), 1, "parked provider must be skipped");
+    assert_eq!(good.hits(), 2);
+
+    let stats = h.breaker("p1").await;
+    assert_eq!(stats.state, crate::proxy::CircuitState::Closed);
+    assert_eq!(stats.failed_requests, 0, "a park is not a breaker failure");
+    let until = stats.rate_limited_until.expect("rate-limit reset exposed");
+    let remaining = until - chrono::Utc::now().timestamp_millis();
+    assert!((25_000..=30_000).contains(&remaining), "{remaining}");
+    h.shutdown().await;
+}
+
+/// PX-07: two requests of the same session stay on the provider that served
+/// the first one while it is healthy, even when the queue's P1 recovers.
+#[tokio::test]
+#[serial]
+async fn sticky_session_keeps_conversation_on_same_provider() {
+    let p1 = MockUpstream::default();
+    p1.push(MockResponse::Json(
+        503,
+        json!({"error": {"message": "blip"}}),
+    ));
+    p1.always(MockResponse::Json(200, anthropic_message("from p1")));
+    let p2 = MockUpstream::default();
+    p2.always(MockResponse::Json(200, anthropic_message("from p2")));
+    let p1_url = p1.clone().serve().await;
+    let p2_url = p2.clone().serve().await;
+    let h = Harness::claude(&[("p1", &p1_url), ("p2", &p2_url)], true).await;
+    h.set_policy(&crate::proxy::types::FailoverPolicy {
+        sticky_sessions: true,
+        ..Default::default()
+    });
+    let session = [("x-claude-code-session-id", "session-abc")];
+
+    // P1 blips once: the conversation fails over to P2 and is pinned there.
+    let resp = h.post_messages_with_headers(SIMPLE_REQUEST, &session).await;
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from p2");
+
+    // Same session: stays on P2 although P1 is healthy again.
+    let resp = h.post_messages_with_headers(SIMPLE_REQUEST, &session).await;
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from p2");
+    assert_eq!(p2.hits(), 2);
+
+    // A different session starts on P1 as usual.
+    let other = [("x-claude-code-session-id", "session-xyz")];
+    let resp = h.post_messages_with_headers(SIMPLE_REQUEST, &other).await;
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from p1");
+    h.shutdown().await;
+}
+
+/// PX-07 with weighted balancing: every turn of one session hits one provider.
+#[tokio::test]
+#[serial]
+async fn sticky_session_overrides_weighted_balancing() {
+    let p1 = MockUpstream::default();
+    p1.always(MockResponse::Json(200, anthropic_message("from p1")));
+    let p2 = MockUpstream::default();
+    p2.always(MockResponse::Json(200, anthropic_message("from p2")));
+    let p1_url = p1.clone().serve().await;
+    let p2_url = p2.clone().serve().await;
+    let h = Harness::claude(&[("p1", &p1_url), ("p2", &p2_url)], true).await;
+    h.set_policy(&crate::proxy::types::FailoverPolicy {
+        sticky_sessions: true,
+        balancing: crate::proxy::types::BalancingStrategy::Weighted,
+        ..Default::default()
+    });
+    let session = [("x-claude-code-session-id", "weighted-session")];
+    for _ in 0..12 {
+        let resp = h.post_messages_with_headers(SIMPLE_REQUEST, &session).await;
+        assert_eq!(resp.status(), 200);
+    }
+    assert!(
+        (p1.hits() == 12 && p2.hits() == 0) || (p1.hits() == 0 && p2.hits() == 12),
+        "p1={} p2={}",
+        p1.hits(),
+        p2.hits()
+    );
+    h.shutdown().await;
+}
+
+/// PX-08: with a limit of 2 on P1, a third concurrent request spills to P2.
+#[tokio::test]
+#[serial]
+async fn concurrency_limit_spills_third_request_to_next_provider() {
+    let p1 = MockUpstream::default();
+    p1.always(MockResponse::Slow(
+        Duration::from_millis(800),
+        anthropic_message("from p1"),
+    ));
+    let p2 = MockUpstream::default();
+    p2.always(MockResponse::Json(200, anthropic_message("from p2")));
+    let p1_url = p1.clone().serve().await;
+    let p2_url = p2.clone().serve().await;
+    let h = Harness::claude(&[("p1", &p1_url), ("p2", &p2_url)], true).await;
+    h.set_policy(&crate::proxy::types::FailoverPolicy {
+        max_concurrency: [("p1".to_string(), 2)].into_iter().collect(),
+        ..Default::default()
+    });
+
+    let (a, b, c) = tokio::join!(
+        h.post_messages(SIMPLE_REQUEST),
+        h.post_messages(SIMPLE_REQUEST),
+        async {
+            // Start last so both P1 slots are taken.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            h.post_messages(SIMPLE_REQUEST).await
+        }
+    );
+    let mut texts = Vec::new();
+    for resp in [a, b, c] {
+        assert_eq!(resp.status(), 200);
+        let body: Value = resp.json().await.unwrap();
+        texts.push(body["content"][0]["text"].as_str().unwrap().to_string());
+    }
+    assert_eq!(p1.hits(), 2, "{texts:?}");
+    assert_eq!(p2.hits(), 1, "{texts:?}");
+    assert_eq!(texts[2], "from p2");
+    h.shutdown().await;
+}
+
+/// PX-08: on the last (here: only) provider an excess request waits for a
+/// slot instead of failing.
+#[tokio::test]
+#[serial]
+async fn concurrency_limit_queues_on_last_provider() {
+    let p1 = MockUpstream::default();
+    p1.always(MockResponse::Slow(
+        Duration::from_millis(400),
+        anthropic_message("from p1"),
+    ));
+    let p1_url = p1.clone().serve().await;
+    let h = Harness::claude(&[("p1", &p1_url)], false).await;
+    h.set_policy(&crate::proxy::types::FailoverPolicy {
+        max_concurrency: [("p1".to_string(), 1)].into_iter().collect(),
+        ..Default::default()
+    });
+
+    let started = std::time::Instant::now();
+    let (a, b) = tokio::join!(
+        h.post_messages(SIMPLE_REQUEST),
+        h.post_messages(SIMPLE_REQUEST)
+    );
+    assert_eq!(a.status(), 200);
+    assert_eq!(b.status(), 200);
+    let _ = (a.bytes().await, b.bytes().await);
+    assert_eq!(p1.hits(), 2);
+    assert!(
+        started.elapsed() >= Duration::from_millis(800),
+        "requests must be serialized: {:?}",
+        started.elapsed()
+    );
+    h.shutdown().await;
+}
+
+/// PX-14: when every provider's breaker is open, Claude clients get an
+/// Anthropic-shaped error naming the providers and the next probe time.
+#[tokio::test]
+#[serial]
+async fn all_providers_down_returns_protocol_error_with_next_probe() {
+    let a = MockUpstream::default();
+    a.always(MockResponse::Json(500, json!({"error": {"message": "a"}})));
+    let b = MockUpstream::default();
+    b.always(MockResponse::Json(502, json!({"error": {"message": "b"}})));
+    let a_url = a.clone().serve().await;
+    let b_url = b.clone().serve().await;
+    let h = Harness::claude(&[("p1", &a_url), ("p2", &b_url)], true).await;
+    let mut app = h.db.get_proxy_config_for_app("claude").await.unwrap();
+    app.circuit_failure_threshold = 1;
+    h.db.update_proxy_config_for_app(app).await.unwrap();
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert!(resp.status().is_server_error());
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 503);
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .expect("retry-after header");
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["type"], "overloaded_error");
+    let msg = body["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("P1") && msg.contains("P2"), "{msg}");
+    assert!(
+        msg.contains(&format!("Next probe in {retry_after}s")),
+        "{msg}"
+    );
+    assert_eq!(a.hits(), 1);
+    assert_eq!(b.hits(), 1);
+    h.shutdown().await;
+}
+
+/// PX-14: the opt-in emergency provider serves requests when every queue
+/// provider is down, ignoring breakers.
+#[tokio::test]
+#[serial]
+async fn emergency_provider_serves_when_all_providers_are_down() {
+    let a = MockUpstream::default();
+    a.always(MockResponse::Json(500, json!({"error": {"message": "a"}})));
+    let e = MockUpstream::default();
+    e.always(MockResponse::Json(200, anthropic_message("from emergency")));
+    let a_url = a.clone().serve().await;
+    let e_url = e.clone().serve().await;
+    let h = Harness::claude(&[("p1", &a_url), ("em", &e_url)], true).await;
+    h.db.remove_from_failover_queue("claude", "em").unwrap();
+    let mut app = h.db.get_proxy_config_for_app("claude").await.unwrap();
+    app.circuit_failure_threshold = 1;
+    h.db.update_proxy_config_for_app(app).await.unwrap();
+
+    // Without an emergency provider the request fails.
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert!(resp.status().is_server_error());
+    assert_eq!(e.hits(), 0);
+
+    h.set_policy(&crate::proxy::types::FailoverPolicy {
+        emergency_provider_id: Some("em".into()),
+        ..Default::default()
+    });
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from emergency");
+    assert_eq!(a.hits(), 1, "open breaker keeps P1 out");
+    h.shutdown().await;
+}
+
+fn responses_provider(_id: &str, provider: &mut Provider) {
+    provider.meta = Some(crate::provider::ProviderMeta {
+        api_format: Some("openai_responses".to_string()),
+        ..Default::default()
+    });
+}
+
+/// PX-11: Claude-format client → `openai_responses` provider, plain text.
+#[tokio::test]
+#[serial]
+async fn openai_responses_provider_text() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Json(
+        200,
+        json!({
+            "id": "resp_1",
+            "object": "response",
+            "status": "completed",
+            "model": "gpt-test",
+            "output": [{
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": "hello from responses", "annotations": []}]
+            }],
+            "usage": {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
+        }),
+    ));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude_custom(&[("p1", &url)], false, responses_provider).await;
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    let status = resp.status();
+    let raw = resp.text().await.unwrap();
+    assert_eq!(status, 200, "{raw}");
+    let body: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["role"], "assistant");
+    assert_eq!(body["content"][0]["type"], "text");
+    assert_eq!(body["content"][0]["text"], "hello from responses");
+    assert_eq!(body["stop_reason"], "end_turn");
+    assert_eq!(body["usage"]["output_tokens"], 3);
+
+    let sent = upstream.last_body.lock().unwrap().clone().unwrap();
+    assert!(
+        sent.get("input").is_some(),
+        "upstream got Responses input: {sent}"
+    );
+    assert!(sent.get("messages").is_none(), "{sent}");
+    h.shutdown().await;
+}
+
+/// PX-11: tool definitions go out as Responses tools and a `function_call`
+/// comes back as an Anthropic `tool_use` block.
+#[tokio::test]
+#[serial]
+async fn openai_responses_provider_tool_use() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Json(
+        200,
+        json!({
+            "id": "resp_2",
+            "object": "response",
+            "status": "completed",
+            "model": "gpt-test",
+            "output": [{
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_weather",
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}",
+                "status": "completed"
+            }],
+            "usage": {"input_tokens": 20, "output_tokens": 5, "total_tokens": 25}
+        }),
+    ));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude_custom(&[("p1", &url)], false, responses_provider).await;
+
+    let request = json!({
+        "model": "claude-test",
+        "max_tokens": 64,
+        "tools": [{
+            "name": "get_weather",
+            "description": "Weather for a city",
+            "input_schema": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"]
+            }
+        }],
+        "messages": [{"role": "user", "content": "Weather in Paris?"}]
+    })
+    .to_string();
+    let resp = h.post_messages(&request).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    let tool = body["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "tool_use")
+        .unwrap_or_else(|| panic!("tool_use block: {body}"))
+        .clone();
+    assert_eq!(tool["id"], "call_weather");
+    assert_eq!(tool["name"], "get_weather");
+    assert_eq!(tool["input"]["city"], "Paris");
+    assert_eq!(body["stop_reason"], "tool_use");
+
+    let sent = upstream.last_body.lock().unwrap().clone().unwrap();
+    let tools = sent["tools"].as_array().expect("tools forwarded");
+    assert_eq!(tools[0]["type"], "function");
+    assert_eq!(tools[0]["name"], "get_weather");
+    h.shutdown().await;
+}
+
+/// PX-11: Responses SSE is converted into Anthropic SSE events.
+#[tokio::test]
+#[serial]
+async fn openai_responses_provider_streaming() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Sse {
+        chunks: vec![
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_3\",\"model\":\"gpt-test\",\"status\":\"in_progress\",\"output\":[]}}\n\n",
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_3\",\"role\":\"assistant\",\"content\":[]}}\n\n",
+            "event: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"item_id\":\"msg_3\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n",
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_3\",\"output_index\":0,\"content_index\":0,\"delta\":\"Hel\"}\n\n",
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_3\",\"output_index\":0,\"content_index\":0,\"delta\":\"lo\"}\n\n",
+            "event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"item_id\":\"msg_3\",\"output_index\":0,\"content_index\":0,\"text\":\"Hello\"}\n\n",
+            "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_3\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}}\n\n",
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_3\",\"model\":\"gpt-test\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_3\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}],\"usage\":{\"input_tokens\":4,\"output_tokens\":2,\"total_tokens\":6}}}\n\n",
+        ],
+        delay: Duration::from_millis(5),
+        stall: false,
+    });
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude_custom(&[("p1", &url)], false, responses_provider).await;
+
+    let resp = h.post_messages(STREAM_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let text = resp.text().await.unwrap();
+    for event in [
+        "event: message_start",
+        "event: content_block_start",
+        "event: content_block_delta",
+        "event: message_delta",
+        "event: message_stop",
+    ] {
+        assert!(text.contains(event), "missing {event}: {text}");
+    }
+    let deltas: String = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+        .filter(|v| v["type"] == "content_block_delta")
+        .filter_map(|v| v["delta"]["text"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(deltas, "Hello");
+    h.shutdown().await;
+}
+
+/// Upstream whose every new connection costs `setup` before it is served,
+/// like a TCP + TLS handshake. Counts accepted connections.
+async fn slow_handshake_upstream(setup: Duration) -> (String, Arc<AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let counter = accepted.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                tokio::time::sleep(setup).await;
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    while let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if buf.len() < end + 4 + len {
+                            break;
+                        }
+                        buf.drain(..end + 4 + len);
+                        let body = anthropic_message("ok").to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        if sock.write_all(resp.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), accepted)
+}
+
+/// Time to first byte of the first request after the proxy starts.
+async fn first_request_ttfb(prewarm: bool) -> (Duration, usize) {
+    const SETUP: Duration = Duration::from_millis(400);
+    crate::proxy::prewarm::set_disabled_for_tests(!prewarm);
+    let (url, accepted) = slow_handshake_upstream(SETUP).await;
+    let h = Harness::claude(&[("p1", &url)], false).await;
+    // Give the background pre-warm (if any) time to connect and finish the
+    // simulated handshake, like a user who starts the CLI after the app.
+    tokio::time::sleep(SETUP + Duration::from_millis(300)).await;
+
+    let started = std::time::Instant::now();
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    let ttfb = started.elapsed();
+    assert_eq!(resp.status(), 200);
+    let _ = resp.bytes().await;
+    let connections = accepted.load(Ordering::SeqCst);
+    h.shutdown().await;
+    crate::proxy::prewarm::set_disabled_for_tests(false);
+    (ttfb, connections)
+}
+
+/// PX-13: pre-warming removes the connection setup from the first request.
+#[tokio::test]
+#[serial]
+async fn prewarm_cuts_first_request_ttfb() {
+    let (cold, cold_conns) = first_request_ttfb(false).await;
+    let (warm, warm_conns) = first_request_ttfb(true).await;
+    eprintln!("PX-13 first-request TTFB: cold {cold:?}, pre-warmed {warm:?}");
+    assert!(cold >= Duration::from_millis(400), "cold {cold:?}");
+    assert!(
+        warm + Duration::from_millis(250) < cold,
+        "pre-warmed {warm:?} vs cold {cold:?}"
+    );
+    assert_eq!(cold_conns, 1);
+    assert_eq!(
+        warm_conns, 1,
+        "the request reused the pre-warmed connection"
     );
 }

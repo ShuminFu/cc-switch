@@ -5,10 +5,13 @@
 use crate::app_config::AppType;
 use crate::provider::Provider;
 use crate::proxy::{
+    error::ErrorProtocol,
     extract_session_id,
     forwarder::RequestForwarder,
     server::ProxyState,
-    types::{AppProxyConfig, CopilotOptimizerConfig, OptimizerConfig, RectifierConfig},
+    types::{
+        AppProxyConfig, CopilotOptimizerConfig, FailoverPolicy, OptimizerConfig, RectifierConfig,
+    },
     ProxyError,
 };
 use axum::http::HeaderMap;
@@ -67,6 +70,36 @@ pub struct RequestContext {
     pub optimizer_config: OptimizerConfig,
     /// Copilot 优化器配置
     pub copilot_optimizer_config: CopilotOptimizerConfig,
+    /// Per-app failover policy (FEAT-13, PX-06/07/08/14), loaded once per request.
+    pub failover_policy: FailoverPolicy,
+    /// Sticky-routing key: the client session id, or a hash of the first
+    /// message when the client sends none (PX-07).
+    pub sticky_key: Option<String>,
+}
+
+/// Key that identifies a conversation for sticky routing (PX-07): the client
+/// session id when provided, else a hash of the model and first message
+/// (stable for every turn of the same conversation).
+pub(crate) fn sticky_session_key(
+    session: &crate::proxy::SessionIdResult,
+    body: &serde_json::Value,
+) -> Option<String> {
+    if session.client_provided {
+        return Some(session.session_id.clone());
+    }
+    let first = body
+        .get("messages")
+        .or_else(|| body.get("input"))
+        .or_else(|| body.get("contents"))
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())?;
+    // Hash by reference: the first message can be huge (PRX-11).
+    let system = body.get("system").or_else(|| body.get("instructions"));
+    Some(format!(
+        "h:{}:{}",
+        crate::proxy::json_canonical::short_value_hash(system),
+        crate::proxy::json_canonical::short_value_hash(Some(first))
+    ))
 }
 
 impl RequestContext {
@@ -126,22 +159,40 @@ impl RequestContext {
             session_result.client_provided
         );
 
+        let failover_policy = FailoverPolicy::load(&state.db, app_type_str);
+        let sticky_key = if failover_policy.sticky_sessions {
+            sticky_session_key(&session_result, body)
+        } else {
+            None
+        };
+
         // 使用共享的 ProviderRouter 选择 Provider（熔断器状态跨请求保持）
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
-        let providers = state
+        let selected = state
             .provider_router
-            .select_providers(app_type_str)
-            .await
-            .map_err(|e| match e {
-                crate::error::AppError::AllProvidersCircuitOpen => {
-                    ProxyError::AllProvidersCircuitOpen
-                }
-                crate::error::AppError::NoProvidersConfigured => ProxyError::NoProvidersConfigured,
-                crate::error::AppError::ProviderLimitExceeded(msg) => {
-                    ProxyError::ProviderLimitExceeded(msg)
-                }
-                _ => ProxyError::DatabaseError(e.to_string()),
-            })?;
+            .select_providers_with(app_type_str, &failover_policy, sticky_key.as_deref())
+            .await;
+        let providers = match selected {
+            Ok(providers) => providers,
+            Err(crate::error::AppError::AllProvidersCircuitOpen) => {
+                let summary = state
+                    .provider_router
+                    .unavailable_summary(app_type_str)
+                    .await;
+                return Err(ProxyError::AllProvidersCircuitOpen {
+                    providers: summary.providers,
+                    retry_after_secs: summary.retry_after_secs,
+                    protocol: ErrorProtocol::from_app(app_type_str),
+                });
+            }
+            Err(crate::error::AppError::NoProvidersConfigured) => {
+                return Err(ProxyError::NoProvidersConfigured)
+            }
+            Err(crate::error::AppError::ProviderLimitExceeded(msg)) => {
+                return Err(ProxyError::ProviderLimitExceeded(msg))
+            }
+            Err(e) => return Err(ProxyError::DatabaseError(e.to_string())),
+        };
 
         let provider = providers
             .first()
@@ -172,6 +223,8 @@ impl RequestContext {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
+            failover_policy,
+            sticky_key,
         })
     }
 
@@ -241,10 +294,13 @@ impl RequestContext {
             self.copilot_optimizer_config.clone(),
             max_retries,
         )
-        .with_failover_policy(&super::types::FailoverPolicy::load(
-            &state.db,
-            self.app_type_str,
-        ))
+        .with_failover_policy(&self.failover_policy)
+        .with_sticky_key(
+            self.failover_policy
+                .sticky_sessions
+                .then(|| self.sticky_key.clone())
+                .flatten(),
+        )
     }
 
     /// 获取 Provider 列表（用于故障转移）
@@ -297,6 +353,57 @@ pub(crate) fn streaming_timeout_config_for(
             first_byte_timeout: 0,
             idle_timeout: SAFETY_STREAM_IDLE_TIMEOUT_SECS,
         }
+    }
+}
+
+#[cfg(test)]
+mod sticky_key_tests {
+    use super::*;
+    use crate::proxy::{SessionIdResult, SessionIdSource};
+
+    fn generated() -> SessionIdResult {
+        SessionIdResult {
+            session_id: "random".into(),
+            source: SessionIdSource::Generated,
+            client_provided: false,
+        }
+    }
+
+    #[test]
+    fn client_session_id_is_the_key() {
+        let session = SessionIdResult {
+            session_id: "abc".into(),
+            source: SessionIdSource::Header,
+            client_provided: true,
+        };
+        assert_eq!(
+            sticky_session_key(&session, &serde_json::json!({})).as_deref(),
+            Some("abc")
+        );
+    }
+
+    #[test]
+    fn first_message_hash_is_stable_across_turns() {
+        let turn1 = serde_json::json!({
+            "system": "be nice",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let turn2 = serde_json::json!({
+            "system": "be nice",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "more"}
+            ]
+        });
+        let other = serde_json::json!({
+            "system": "be nice",
+            "messages": [{"role": "user", "content": "different"}]
+        });
+        let k1 = sticky_session_key(&generated(), &turn1).unwrap();
+        assert_eq!(Some(k1.clone()), sticky_session_key(&generated(), &turn2));
+        assert_ne!(Some(k1), sticky_session_key(&generated(), &other));
+        assert!(sticky_session_key(&generated(), &serde_json::json!({})).is_none());
     }
 }
 

@@ -42,17 +42,32 @@ impl RequestForwarder {
         // 单 Provider 场景下跳过熔断器检查（故障转移关闭时）
         let bypass_circuit_breaker = providers.len() == 1;
 
+        // PX-08: providers skipped because they were at their concurrency
+        // limit, and the total time spent waiting for a slot.
+        let mut saturated_skips = 0usize;
+        let mut total_queue_wait = std::time::Duration::ZERO;
+        let queue_wait_ms =
+            |waited: std::time::Duration| (!waited.is_zero()).then_some(waited.as_millis() as u64);
+
         // 依次尝试每个供应商
-        for provider in providers.iter() {
+        for (index, provider) in providers.iter().enumerate() {
             // 整流器重试标记：每个 provider 独立持有，避免标记跨 provider 短路故障转移
             // —— 首家 provider 整流后被 5xx/timeout 击落时，下家仍能用整流后的请求体走整流流程
             let mut rectifier_retried = false;
             let mut budget_rectifier_retried = false;
             let mut media_rectifier_retried = false;
 
+            // PX-14: the opt-in emergency provider ignores breakers and the
+            // attempt cap; it is the chain's last resort.
+            let is_emergency =
+                self.policy.emergency_provider_id.as_deref() == Some(provider.id.as_str());
+
             // 上限检查：尊重用户在 AppProxyConfig.max_retries 上配置的「重试次数」。
             // 放在熔断器 allow 检查之前，避免在已经超限时还占用 HalfOpen 探测名额。
-            if attempted_providers >= self.max_attempts {
+            if attempted_providers >= self.max_attempts && !is_emergency {
+                if self.policy.emergency_provider_id.is_some() {
+                    continue;
+                }
                 log::warn!(
                     "[{app_type_str}] 已达最大尝试次数上限 ({}/{}), 停止故障转移",
                     attempted_providers,
@@ -61,9 +76,43 @@ impl RequestForwarder {
                 break;
             }
 
+            // PX-08: per-provider concurrency limit. Earlier candidates spill
+            // over immediately; the last one waits (bounded) for a slot.
+            let mut slot_permit = None;
+            let slot_wait = if index + 1 == providers.len() {
+                std::time::Duration::from_millis(self.policy.queue_timeout_ms)
+            } else {
+                std::time::Duration::ZERO
+            };
+            match self
+                .router
+                .acquire_slot(
+                    &provider.id,
+                    app_type_str,
+                    self.policy.concurrency_limit(&provider.id),
+                    slot_wait,
+                )
+                .await
+            {
+                crate::proxy::provider_router::SlotResult::Unlimited => {}
+                crate::proxy::provider_router::SlotResult::Acquired { permit, waited } => {
+                    total_queue_wait += waited;
+                    slot_permit = Some(permit);
+                }
+                crate::proxy::provider_router::SlotResult::Saturated { waited } => {
+                    total_queue_wait += waited;
+                    saturated_skips += 1;
+                    log::info!(
+                        "[{app_type_str}] [PX-08] Provider {} 并发已满，转下一家",
+                        provider.name
+                    );
+                    continue;
+                }
+            }
+
             // 发起请求前先获取熔断器放行许可（HalfOpen 会占用探测名额）
             // 单 Provider 场景下跳过此检查，避免熔断器阻塞所有请求
-            let (allowed, used_half_open_permit) = if bypass_circuit_breaker {
+            let (allowed, used_half_open_permit) = if bypass_circuit_breaker || is_emergency {
                 (true, false)
             } else {
                 let permit = self
@@ -109,6 +158,7 @@ impl RequestForwarder {
             }
 
             // 转发请求；可按策略对同一 Provider 的瞬时错误重试（FEAT-13）
+            let attempt_started = std::time::Instant::now();
             let mut same_provider_retry = 0u32;
             let attempt_result = loop {
                 let result = self
@@ -124,9 +174,12 @@ impl RequestForwarder {
                     )
                     .await;
                 match &result {
+                    // A rate-limit response with a reset time parks the
+                    // provider instead (PX-01): retrying it now is pointless.
                     Err(e)
                         if same_provider_retry < self.per_provider_retries
-                            && Self::is_transient_error(e) =>
+                            && Self::is_transient_error(e)
+                            && !self.peek_rate_limit_hint() =>
                     {
                         same_provider_retry += 1;
                         let delay = self.retry_delay(same_provider_retry);
@@ -190,12 +243,15 @@ impl RequestForwarder {
                         }
                     }
 
+                    self.note_success(provider, app_type_str, attempt_started.elapsed());
                     return Ok(ForwardResult {
                         response,
                         provider: provider.clone(),
                         claude_api_format,
                         outbound_model,
                         connection_guard: None,
+                        concurrency_permit: slot_permit.take(),
+                        queue_wait_ms: queue_wait_ms(total_queue_wait),
                     });
                 }
                 Err(e) => {
@@ -296,12 +352,19 @@ impl RequestForwarder {
                                         }
                                     }
 
+                                    self.note_success(
+                                        provider,
+                                        app_type_str,
+                                        attempt_started.elapsed(),
+                                    );
                                     return Ok(ForwardResult {
                                         response,
                                         provider: provider.clone(),
                                         claude_api_format,
                                         outbound_model,
                                         connection_guard: None,
+                                        concurrency_permit: slot_permit.take(),
+                                        queue_wait_ms: queue_wait_ms(total_queue_wait),
                                     });
                                 }
                                 Err(retry_err) => {
@@ -450,12 +513,19 @@ impl RequestForwarder {
                                             }
                                         }
 
+                                        self.note_success(
+                                            provider,
+                                            app_type_str,
+                                            attempt_started.elapsed(),
+                                        );
                                         return Ok(ForwardResult {
                                             response,
                                             provider: provider.clone(),
                                             claude_api_format,
                                             outbound_model,
                                             connection_guard: None,
+                                            concurrency_permit: slot_permit.take(),
+                                            queue_wait_ms: queue_wait_ms(total_queue_wait),
                                         });
                                     }
                                     Err(retry_err) => {
@@ -613,12 +683,19 @@ impl RequestForwarder {
                                         }
                                     }
 
+                                    self.note_success(
+                                        provider,
+                                        app_type_str,
+                                        attempt_started.elapsed(),
+                                    );
                                     return Ok(ForwardResult {
                                         response,
                                         provider: provider.clone(),
                                         claude_api_format,
                                         outbound_model,
                                         connection_guard: None,
+                                        concurrency_permit: slot_permit.take(),
+                                        queue_wait_ms: queue_wait_ms(total_queue_wait),
                                     });
                                 }
                                 Err(retry_err) => {
@@ -674,6 +751,40 @@ impl RequestForwarder {
 
                     match category {
                         ErrorCategory::Retryable => {
+                            // PX-01: a 429/503 that says when to come back parks
+                            // the provider instead of counting a breaker failure.
+                            let park = match &e {
+                                ProxyError::UpstreamError { status, .. }
+                                    if crate::proxy::rate_limit::is_rate_limit_status(*status) =>
+                                {
+                                    self.take_rate_limit_hint()
+                                }
+                                _ => None,
+                            };
+                            if let Some(park) = park {
+                                self.router
+                                    .park_provider(&provider.id, app_type_str, park)
+                                    .await;
+                                self.router
+                                    .release_permit_neutral(
+                                        &provider.id,
+                                        app_type_str,
+                                        used_half_open_permit,
+                                    )
+                                    .await;
+                                {
+                                    let mut status = self.status.write().await;
+                                    status.last_error = Some(format!(
+                                        "Provider {} rate limited for {}s",
+                                        provider.name,
+                                        park.as_secs()
+                                    ));
+                                }
+                                last_error = Some(e);
+                                last_provider = Some(provider.clone());
+                                continue;
+                            }
+
                             // 可重试：真正的 provider 故障 → 记录失败并更新熔断器/DB 健康度
                             if let Err(err) = self
                                 .router
@@ -748,8 +859,26 @@ impl RequestForwarder {
                         (status.success_requests as f32 / status.total_requests as f32) * 100.0;
                 }
             }
+            if saturated_skips > 0 {
+                // PX-08: every candidate was at its concurrency limit. A 429
+                // makes clients back off and retry on their own.
+                return Err(ForwardError {
+                    error: concurrency_exhausted_error(total_queue_wait),
+                    provider: None,
+                });
+            }
+            // PX-14: name the providers and the next probe time.
+            let summary = self.router.unavailable_summary(app_type_str).await;
             return Err(ForwardError {
-                error: ProxyError::NoAvailableProvider,
+                error: ProxyError::AllProvidersCircuitOpen {
+                    providers: if summary.providers.is_empty() {
+                        providers.iter().map(|p| p.name.clone()).collect()
+                    } else {
+                        summary.providers
+                    },
+                    retry_after_secs: summary.retry_after_secs,
+                    protocol: crate::proxy::error::ErrorProtocol::from_app(app_type_str),
+                },
                 provider: None,
             });
         }
@@ -775,5 +904,24 @@ impl RequestForwarder {
             error: last_error.unwrap_or(ProxyError::MaxRetriesExceeded),
             provider: last_provider,
         })
+    }
+}
+
+/// Error returned when every candidate provider is at its concurrency limit
+/// (PX-08). Shaped like an upstream 429 so clients back off and retry.
+fn concurrency_exhausted_error(waited: std::time::Duration) -> ProxyError {
+    let message = format!(
+        "CC Switch: every provider is at its concurrency limit (waited {} ms); retry shortly.",
+        waited.as_millis()
+    );
+    ProxyError::UpstreamError {
+        status: 429,
+        body: Some(
+            serde_json::json!({
+                "type": "error",
+                "error": { "type": "rate_limit_error", "message": message },
+            })
+            .to_string(),
+        ),
     }
 }

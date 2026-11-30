@@ -6,13 +6,38 @@ use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
+use crate::proxy::balancing::{self, LatencyTracker};
 use crate::proxy::circuit_breaker::{
     AllowResult, CircuitBreaker, CircuitBreakerConfig, CircuitState,
 };
+use crate::proxy::types::{BalancingStrategy, FailoverPolicy};
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::{Duration, Instant};
+use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
+
+/// Why no provider could be selected, for the all-down error (PX-14).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnavailableSummary {
+    /// Names of the providers that were considered.
+    pub providers: Vec<String>,
+    /// Seconds until the earliest breaker probe or rate-limit reset.
+    pub retry_after_secs: Option<u64>,
+}
+
+/// Outcome of trying to take a concurrency slot (PX-08).
+pub enum SlotResult {
+    /// No limit configured for the provider.
+    Unlimited,
+    /// A slot was taken; hold the permit for the whole response.
+    Acquired {
+        permit: OwnedSemaphorePermit,
+        waited: Duration,
+    },
+    /// The provider is saturated (and the wait, if any, timed out).
+    Saturated { waited: Duration },
+}
 
 /// 供应商路由器
 pub struct ProviderRouter {
@@ -22,6 +47,12 @@ pub struct ProviderRouter {
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
     /// Cached spend-limit verdicts: key -> (checked_at, exceeded) (FEAT-02).
     limit_cache: Arc<std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>>>,
+    /// EWMA time-to-first-byte per `app:provider_id` (PX-06).
+    latency: LatencyTracker,
+    /// Sticky session pins: `app:session_key` -> (provider_id, last_used) (PX-07).
+    sticky: std::sync::Mutex<HashMap<String, (String, Instant)>>,
+    /// Concurrency semaphores per `app:provider_id`: (limit, semaphore) (PX-08).
+    slots: std::sync::Mutex<HashMap<String, (u32, Arc<Semaphore>)>>,
 }
 
 impl ProviderRouter {
@@ -31,7 +62,156 @@ impl ProviderRouter {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             limit_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            latency: LatencyTracker::default(),
+            sticky: std::sync::Mutex::new(HashMap::new()),
+            slots: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Upper bound of remembered sticky sessions (oldest are evicted).
+    const STICKY_MAX_ENTRIES: usize = 10_000;
+
+    /// Record a time-to-first-byte sample for `provider_id` (PX-06).
+    pub fn record_latency(&self, provider_id: &str, app_type: &str, ttfb: Duration) {
+        self.latency
+            .record(&format!("{app_type}:{provider_id}"), ttfb);
+    }
+
+    /// Record a latency sample by breaker key `app:provider_id` (health probe).
+    pub fn record_latency_by_key(&self, key: &str, ttfb: Duration) {
+        self.latency.record(key, ttfb);
+    }
+
+    /// Current EWMA TTFB in milliseconds.
+    pub fn latency_ewma_ms(&self, provider_id: &str, app_type: &str) -> Option<f64> {
+        self.latency.get(&format!("{app_type}:{provider_id}"))
+    }
+
+    /// Pin a session to the provider that just served it (PX-07).
+    pub fn pin_session(&self, app_type: &str, session_key: &str, provider_id: &str) {
+        let mut map = self.sticky.lock().unwrap_or_else(|e| e.into_inner());
+        let key = format!("{app_type}:{session_key}");
+        if map.len() >= Self::STICKY_MAX_ENTRIES && !map.contains_key(&key) {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(key, (provider_id.to_string(), Instant::now()));
+    }
+
+    /// Provider a session is pinned to, if the pin is younger than `ttl`.
+    pub fn pinned_provider(
+        &self,
+        app_type: &str,
+        session_key: &str,
+        ttl: Duration,
+    ) -> Option<String> {
+        let key = format!("{app_type}:{session_key}");
+        let mut map = self.sticky.lock().unwrap_or_else(|e| e.into_inner());
+        match map.get(&key) {
+            Some((id, at)) if at.elapsed() < ttl => Some(id.clone()),
+            Some(_) => {
+                map.remove(&key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Park a provider after a rate-limit response (PX-01). Not a failure.
+    pub async fn park_provider(&self, provider_id: &str, app_type: &str, duration: Duration) {
+        let breaker = self
+            .get_or_create_circuit_breaker(&format!("{app_type}:{provider_id}"))
+            .await;
+        breaker.park(duration);
+        log::info!(
+            "[{app_type}] provider {provider_id} rate limited; skipped for {}s",
+            duration.as_secs()
+        );
+    }
+
+    /// Take a concurrency slot on `provider_id` (PX-08). With a non-zero
+    /// `wait`, block up to that long for a slot; otherwise fail fast.
+    pub async fn acquire_slot(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        limit: Option<u32>,
+        wait: Duration,
+    ) -> SlotResult {
+        let Some(limit) = limit.filter(|l| *l > 0) else {
+            return SlotResult::Unlimited;
+        };
+        let key = format!("{app_type}:{provider_id}");
+        let semaphore = {
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            match slots.get(&key) {
+                Some((l, sem)) if *l == limit => sem.clone(),
+                _ => {
+                    // New or changed limit: permits of an old semaphore drain
+                    // on their own.
+                    let sem = Arc::new(Semaphore::new(limit as usize));
+                    slots.insert(key, (limit, sem.clone()));
+                    sem
+                }
+            }
+        };
+        let started = Instant::now();
+        if let Ok(permit) = semaphore.clone().try_acquire_owned() {
+            return SlotResult::Acquired {
+                permit,
+                waited: Duration::ZERO,
+            };
+        }
+        if wait.is_zero() {
+            return SlotResult::Saturated {
+                waited: Duration::ZERO,
+            };
+        }
+        match tokio::time::timeout(wait, semaphore.acquire_owned()).await {
+            Ok(Ok(permit)) => SlotResult::Acquired {
+                permit,
+                waited: started.elapsed(),
+            },
+            _ => SlotResult::Saturated {
+                waited: started.elapsed(),
+            },
+        }
+    }
+
+    /// Names of the queue providers and the earliest time one may become
+    /// available again, for the all-down error (PX-14).
+    pub async fn unavailable_summary(&self, app_type: &str) -> UnavailableSummary {
+        let mut summary = UnavailableSummary::default();
+        let providers = self.db.get_all_providers(app_type).unwrap_or_default();
+        let queue = self.db.get_failover_queue(app_type).unwrap_or_default();
+        let mut earliest: Option<u64> = None;
+        for item in queue {
+            let name = providers
+                .get(&item.provider_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| item.provider_id.clone());
+            summary.providers.push(name);
+            let key = format!("{app_type}:{}", item.provider_id);
+            let breaker = self.circuit_breakers.read().await.get(&key).cloned();
+            if let Some(breaker) = breaker {
+                let stats = breaker.get_stats().await;
+                let parked = breaker.parked_remaining().map(|d| d.as_secs().max(1));
+                let wait = match (stats.seconds_until_probe, parked) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                if let Some(wait) = wait {
+                    earliest = Some(earliest.map_or(wait, |e| e.min(wait)));
+                }
+            }
+        }
+        summary.retry_after_secs = earliest;
+        summary
     }
 
     /// How long a spend-limit verdict is reused before re-querying usage.
@@ -110,6 +290,21 @@ impl ProviderRouter {
     /// - 故障转移关闭时：仅返回当前供应商
     /// - 故障转移开启时：仅使用故障转移队列，按队列顺序依次尝试（P1 → P2 → ...）
     pub async fn select_providers(&self, app_type: &str) -> Result<Vec<Provider>, AppError> {
+        let policy = FailoverPolicy::load(&self.db, app_type);
+        self.select_providers_with(app_type, &policy, None).await
+    }
+
+    /// [`Self::select_providers`] with an explicit policy and an optional
+    /// sticky-session key. With failover on, the healthy queue is ordered by
+    /// the balancing strategy (PX-06), a pinned session moves its provider to
+    /// the front (PX-07) and the emergency provider, if any, is appended as
+    /// the last resort (PX-14).
+    pub async fn select_providers_with(
+        &self,
+        app_type: &str,
+        policy: &FailoverPolicy,
+        sticky_key: Option<&str>,
+    ) -> Result<Vec<Provider>, AppError> {
         let mut result = Vec::new();
         let mut total_providers = 0usize;
         let mut circuit_open_count = 0usize;
@@ -157,6 +352,34 @@ impl ProviderRouter {
                     circuit_open_count += 1;
                 }
             }
+
+            result = self.order_by_strategy(app_type, policy, result);
+
+            if policy.sticky_sessions {
+                if let Some(key) = sticky_key {
+                    let ttl = Duration::from_secs(policy.sticky_ttl_seconds);
+                    if let Some(pinned) = self.pinned_provider(app_type, key, ttl) {
+                        if let Some(pos) = result.iter().position(|p| p.id == pinned) {
+                            let p = result.remove(pos);
+                            result.insert(0, p);
+                        }
+                    }
+                }
+            }
+
+            if let Some(emergency_id) = policy.emergency_provider_id.as_deref() {
+                if !result.iter().any(|p| p.id == emergency_id) {
+                    if let Some(emergency) = all_providers.get(emergency_id).cloned() {
+                        if result.is_empty() {
+                            log::warn!(
+                                "[{app_type}] [PX-14] 所有供应商不可用，使用应急供应商 {}",
+                                emergency.name
+                            );
+                        }
+                        result.push(emergency);
+                    }
+                }
+            }
         } else {
             // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
             let current_id = AppType::from_str(app_type)
@@ -194,6 +417,28 @@ impl ProviderRouter {
         }
 
         Ok(result)
+    }
+
+    /// Apply the balancing strategy to the healthy candidates (PX-06).
+    fn order_by_strategy(
+        &self,
+        app_type: &str,
+        policy: &FailoverPolicy,
+        providers: Vec<Provider>,
+    ) -> Vec<Provider> {
+        if providers.len() < 2 {
+            return providers;
+        }
+        match policy.balancing {
+            BalancingStrategy::Ordered => providers,
+            BalancingStrategy::Weighted => {
+                let mut rng = balancing::Rng::from_entropy();
+                balancing::weighted_order(providers, |p| policy.weight_of(&p.id), &mut rng)
+            }
+            BalancingStrategy::Fastest => {
+                balancing::fastest_order(providers, |p| self.latency_ewma_ms(&p.id, app_type))
+            }
+        }
     }
 
     /// 请求执行前获取熔断器“放行许可”
@@ -643,5 +888,228 @@ mod tests {
         let third = router.allow_provider_request("a", "claude").await;
         assert!(third.allowed);
         assert!(third.used_half_open_permit);
+    }
+
+    /// Three queue providers with failover on; returns the router.
+    async fn three_provider_router(db: &Arc<Database>) -> ProviderRouter {
+        for id in ["a", "b", "c"] {
+            let p = Provider::with_id(id.to_string(), id.to_uppercase(), json!({}), None);
+            db.save_provider("claude", &p).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        config.circuit_failure_threshold = 1;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        ProviderRouter::new(db.clone())
+    }
+
+    /// PX-06: weighted balancing still drops providers with an open breaker
+    /// or a rate-limit park, and spreads the rest by weight.
+    #[tokio::test]
+    #[serial]
+    async fn weighted_strategy_respects_breakers_and_parks() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let router = three_provider_router(&db).await;
+        router
+            .record_result("a", "claude", false, false, Some("down".into()))
+            .await
+            .unwrap();
+        router
+            .park_provider("c", "claude", Duration::from_secs(60))
+            .await;
+        let policy = FailoverPolicy {
+            balancing: BalancingStrategy::Weighted,
+            weights: [("a".to_string(), 100), ("b".to_string(), 1)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        for _ in 0..50 {
+            let ids: Vec<String> = router
+                .select_providers_with("claude", &policy, None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            assert_eq!(ids, vec!["b".to_string()]);
+        }
+    }
+
+    /// PX-06: `fastest` orders by EWMA TTFB; unmeasured keep queue order.
+    #[tokio::test]
+    #[serial]
+    async fn fastest_strategy_orders_by_latency_ewma() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let router = three_provider_router(&db).await;
+        router.record_latency("a", "claude", Duration::from_millis(900));
+        router.record_latency("c", "claude", Duration::from_millis(100));
+        let policy = FailoverPolicy {
+            balancing: BalancingStrategy::Fastest,
+            ..Default::default()
+        };
+        let ids: Vec<String> = router
+            .select_providers_with("claude", &policy, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, vec!["c", "a", "b"]);
+
+        // A slow sample moves `c` behind `a` once its EWMA overtakes.
+        for _ in 0..10 {
+            router.record_latency("c", "claude", Duration::from_millis(3000));
+        }
+        let first = router
+            .select_providers_with("claude", &policy, None)
+            .await
+            .unwrap()[0]
+            .id
+            .clone();
+        assert_eq!(first, "a");
+    }
+
+    /// PX-07: a pin moves its provider to the front only while it is valid.
+    #[tokio::test]
+    #[serial]
+    async fn sticky_pin_moves_provider_first_until_ttl_or_breaker() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let router = three_provider_router(&db).await;
+        let policy = FailoverPolicy {
+            sticky_sessions: true,
+            ..Default::default()
+        };
+        router.pin_session("claude", "s1", "c");
+        let first = |providers: Vec<Provider>| providers[0].id.clone();
+        assert_eq!(
+            first(
+                router
+                    .select_providers_with("claude", &policy, Some("s1"))
+                    .await
+                    .unwrap()
+            ),
+            "c"
+        );
+        assert_eq!(
+            first(
+                router
+                    .select_providers_with("claude", &policy, Some("other"))
+                    .await
+                    .unwrap()
+            ),
+            "a"
+        );
+        // Expired pin.
+        assert!(router
+            .pinned_provider("claude", "s1", Duration::ZERO)
+            .is_none());
+        // An unhealthy pinned provider is not forced: failover still applies.
+        router.pin_session("claude", "s1", "c");
+        router
+            .record_result("c", "claude", false, false, Some("down".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            first(
+                router
+                    .select_providers_with("claude", &policy, Some("s1"))
+                    .await
+                    .unwrap()
+            ),
+            "a"
+        );
+    }
+
+    /// PX-14: the emergency provider is appended last and used alone when
+    /// every queue provider is down.
+    #[tokio::test]
+    #[serial]
+    async fn emergency_provider_is_last_resort() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let router = three_provider_router(&db).await;
+        let e = Provider::with_id("e".into(), "E".into(), json!({}), None);
+        db.save_provider("claude", &e).unwrap();
+        let policy = FailoverPolicy {
+            emergency_provider_id: Some("e".into()),
+            ..Default::default()
+        };
+        let ids: Vec<String> = router
+            .select_providers_with("claude", &policy, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, vec!["a", "b", "c", "e"]);
+
+        for id in ["a", "b", "c"] {
+            router
+                .record_result(id, "claude", false, false, Some("down".into()))
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            router
+                .select_providers_with("claude", &FailoverPolicy::default(), None)
+                .await,
+            Err(AppError::AllProvidersCircuitOpen)
+        ));
+        let ids: Vec<String> = router
+            .select_providers_with("claude", &policy, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, vec!["e"]);
+
+        let summary = router.unavailable_summary("claude").await;
+        assert_eq!(summary.providers, vec!["A", "B", "C"]);
+        assert!(summary.retry_after_secs.is_some());
+    }
+
+    /// PX-08: slots are limited per provider and released with the permit.
+    #[tokio::test]
+    async fn concurrency_slots_limit_and_release() {
+        let db = Arc::new(Database::memory().unwrap());
+        let router = ProviderRouter::new(db);
+        let take = |r: SlotResult| match r {
+            SlotResult::Acquired { permit, .. } => Some(permit),
+            _ => None,
+        };
+        assert!(matches!(
+            router
+                .acquire_slot("a", "claude", None, Duration::ZERO)
+                .await,
+            SlotResult::Unlimited
+        ));
+        let p1 = take(
+            router
+                .acquire_slot("a", "claude", Some(2), Duration::ZERO)
+                .await,
+        );
+        let p2 = take(
+            router
+                .acquire_slot("a", "claude", Some(2), Duration::ZERO)
+                .await,
+        );
+        assert!(p1.is_some() && p2.is_some());
+        assert!(matches!(
+            router
+                .acquire_slot("a", "claude", Some(2), Duration::ZERO)
+                .await,
+            SlotResult::Saturated { .. }
+        ));
+        drop(p1);
+        let waited = router
+            .acquire_slot("a", "claude", Some(2), Duration::from_millis(50))
+            .await;
+        assert!(matches!(waited, SlotResult::Acquired { .. }));
     }
 }

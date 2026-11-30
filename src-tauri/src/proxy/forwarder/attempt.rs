@@ -20,6 +20,7 @@ impl RequestForwarder {
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
     ) -> Result<(ProxyResponse, Option<String>, Option<String>), ProxyError> {
+        self.set_rate_limit_hint(None);
         // 使用适配器提取 base_url
         let mut base_url = adapter.extract_base_url(provider)?;
 
@@ -1124,6 +1125,13 @@ impl RequestForwarder {
             Ok((response, resolved_claude_api_format, outbound_model))
         } else {
             let status_code = status.as_u16();
+            // PX-01: remember when a rate-limited provider may be retried.
+            if crate::proxy::rate_limit::is_rate_limit_status(status_code) {
+                self.set_rate_limit_hint(crate::proxy::rate_limit::parse_reset(
+                    response.headers(),
+                    chrono::Utc::now(),
+                ));
+            }
             // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
             // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
             // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。

@@ -2732,7 +2732,8 @@
       },
       "errorRate": "Error rate {{rate}}% ({{failed}}/{{total}} recent requests)",
       "nextProbe": "next probe in {{seconds}}s",
-      "reset": "Reset circuit breaker"
+      "reset": "Reset circuit breaker",
+      "rateLimitedUntil": "Rate limited until {{time}}"
     }
   },
   "streamCheck": {
@@ -3076,7 +3077,24 @@
       "afterDwell": "After the minimum interval",
       "manual": "Manually only"
     },
-    "saved": "Failover policy saved"
+    "saved": "Failover policy saved",
+    "balancing": "Load balancing",
+    "balancingModes": {
+      "ordered": "Queue order",
+      "weighted": "Weighted",
+      "fastest": "Fastest (latency)"
+    },
+    "balancingHint": "Weighted spreads requests by the weights below; Fastest prefers the provider with the lowest recent time-to-first-byte. Circuit breakers, rate limits and spend limits always apply.",
+    "stickySessions": "Keep conversations on the same provider",
+    "stickySessionsHint": "Pins each session to the provider that served it so prompt caches keep hitting; it only moves on errors.",
+    "stickyTtlSeconds": "Pin lifetime (seconds)",
+    "queueTimeoutMs": "Max wait for a free slot (ms)",
+    "providerSettings": "Per-provider settings",
+    "weight": "Weight",
+    "maxConcurrency": "Max concurrent (0 = unlimited)",
+    "emergencyProvider": "Emergency provider",
+    "emergencyProviderHint": "Used only when every provider is down or rate limited; ignores circuit breakers.",
+    "emergencyNone": "None"
   },
   "trash": {
     "title": "Trash",

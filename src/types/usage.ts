@@ -103,6 +103,8 @@ export interface ProviderStats {
   totalCost: string;
   successRate: number;
   avgLatencyMs: number;
+  /** Prompt-cache hit rate, 0..1 (PX-07). */
+  cacheHitRate?: number;
 }
 
 export interface ModelStats {

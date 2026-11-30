@@ -3,6 +3,7 @@
 //! 提供本地HTTP代理服务，支持多Provider故障转移和请求透传
 
 pub mod access;
+pub(crate) mod balancing;
 pub mod body_filter;
 pub mod cache_injector;
 pub mod circuit_breaker;
@@ -25,8 +26,10 @@ pub(crate) mod json_canonical;
 pub mod log_codes;
 pub mod media_sanitizer;
 pub mod model_mapper;
+pub(crate) mod prewarm;
 pub mod provider_router;
 pub mod providers;
+pub(crate) mod rate_limit;
 pub mod recording_stream;
 pub mod redact;
 pub mod response_processor;

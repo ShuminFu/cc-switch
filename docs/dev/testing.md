@@ -20,7 +20,9 @@ let h = Harness::claude(&[("p1", &url)], /* failover */ false).await;
 let resp = h.post_messages(SIMPLE_REQUEST).await;
 ```
 
-* `Harness::claude_with_limits` adds per-provider daily limits.
+* `Harness::claude_with_limits` adds per-provider daily limits; `Harness::claude_custom` lets a test edit each provider (e.g. `meta.api_format`).
+* `h.set_policy(&FailoverPolicy { .. })` changes the per-app policy between requests; `h.breaker(id)` reads breaker stats.
+* `MockResponse::JsonWithHeaders` (e.g. `Retry-After`), `MockResponse::Slow` (keeps a request in flight) and `upstream.always(..)` (reply once the script is empty). The mock answers `HEAD` (connection pre-warming) without consuming the script.
 * `raw_recording_upstream()` records the exact request-head bytes (header casing tests).
 * Tests use an isolated HOME (`TestHome`) and are `#[serial]`.
 

@@ -24,6 +24,15 @@ export function CircuitBreakerBadge({
 
   if (!stats) return null;
 
+  // PX-01: provider parked after a 429/503 with a reset time.
+  const rateLimitedUntil =
+    stats.rateLimitedUntil != null && stats.rateLimitedUntil > Date.now()
+      ? new Date(stats.rateLimitedUntil).toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : null;
+
   const label = t(`proxy.circuitBreaker.state.${stats.state}`);
   const tooltip = [
     t("proxy.circuitBreaker.errorRate", {
@@ -42,6 +51,16 @@ export function CircuitBreakerBadge({
 
   return (
     <div className="flex items-center gap-1">
+      {rateLimitedUntil && (
+        <span
+          data-testid="rate-limited-until"
+          className="px-2 py-0.5 text-xs rounded-full whitespace-nowrap bg-amber-500/15 text-amber-600 dark:text-amber-400"
+        >
+          {t("proxy.circuitBreaker.rateLimitedUntil", {
+            time: rateLimitedUntil,
+          })}
+        </span>
+      )}
       <span
         title={tooltip}
         className={cn(
@@ -56,7 +75,7 @@ export function CircuitBreakerBadge({
       >
         {label}
       </span>
-      {stats.state !== "closed" && (
+      {(stats.state !== "closed" || rateLimitedUntil) && (
         <Button
           type="button"
           variant="ghost"
