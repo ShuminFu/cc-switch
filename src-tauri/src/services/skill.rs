@@ -2498,23 +2498,41 @@ impl SkillService {
                 ));
             }
         }
-        let bytes = response.bytes().await?;
-        if bytes.len() as u64 > MAX_SKILL_ARCHIVE_BYTES {
-            return Err(anyhow::anyhow!(
-                "Skill archive too large: {} bytes (limit {MAX_SKILL_ARCHIVE_BYTES})",
-                bytes.len()
-            ));
+        // 边下载边写入临时文件（SKILL-03）：不再把整个压缩包缓存在内存里，
+        // 超过上限立即中止（Content-Length 可能缺失或不实）
+        let mut archive_file = tempfile::tempfile()?;
+        let mut written: u64 = 0;
+        let mut response = response;
+        while let Some(chunk) = response.chunk().await? {
+            written += chunk.len() as u64;
+            if written > MAX_SKILL_ARCHIVE_BYTES {
+                return Err(anyhow::anyhow!(
+                    "Skill archive too large: more than {MAX_SKILL_ARCHIVE_BYTES} bytes"
+                ));
+            }
+            std::io::Write::write_all(&mut archive_file, &chunk)?;
         }
         let dest = dest.to_path_buf();
-        tokio::task::spawn_blocking(move || Self::extract_repo_archive(bytes.to_vec(), &dest))
-            .await
-            .map_err(|e| anyhow::anyhow!("Skill archive extraction task failed: {e}"))?
+        tokio::task::spawn_blocking(move || {
+            use std::io::Seek;
+            archive_file.rewind()?;
+            Self::extract_repo_archive_from(archive_file, &dest)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Skill archive extraction task failed: {e}"))?
     }
 
     /// 解压仓库 ZIP（剥离顶层目录），拒绝任何逃逸出目标目录的条目（zip-slip）
+    #[cfg(test)]
     fn extract_repo_archive(bytes: Vec<u8>, dest: &Path) -> Result<()> {
-        let cursor = std::io::Cursor::new(bytes);
-        let mut archive = zip::ZipArchive::new(cursor)?;
+        Self::extract_repo_archive_from(std::io::Cursor::new(bytes), dest)
+    }
+
+    fn extract_repo_archive_from<R: std::io::Read + std::io::Seek>(
+        reader: R,
+        dest: &Path,
+    ) -> Result<()> {
+        let mut archive = zip::ZipArchive::new(reader)?;
         if archive.len() > MAX_SKILL_ARCHIVE_ENTRIES {
             return Err(anyhow::anyhow!(
                 "Skill archive has too many entries: {} (limit {MAX_SKILL_ARCHIVE_ENTRIES})",
