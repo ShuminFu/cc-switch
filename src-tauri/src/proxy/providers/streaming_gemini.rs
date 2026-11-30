@@ -16,20 +16,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
-    if blocked {
-        return "refusal";
-    }
-
-    match reason {
-        Some("MAX_TOKENS") => "max_tokens",
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => "refusal",
-        _ if has_tool_use => "tool_use",
-        _ => "end_turn",
-    }
+    super::stop_reason::StopReason::from_gemini(reason, has_tool_use, blocked).as_anthropic()
 }
 
 fn extract_visible_text(parts: &[Value]) -> String {

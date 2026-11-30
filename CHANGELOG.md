@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Proxy (Claude → Gemini):** non-streaming replies with tool calls and an unrecognised Gemini `finishReason` (e.g. `MALFORMED_FUNCTION_CALL`) now report `stop_reason: tool_use`, matching streaming, instead of `end_turn`, which made clients skip the tool calls. All bridges now share one stop-reason mapping (REF-13).
 - **Provider presets show "Get API key" links and icons consistently across apps** (REF-18): 22 values that existed for a vendor in some apps but were missing in others were filled in.
 - **Backend errors carry a stable code** (REF-01): every command returns a structured error, and English-language UIs show the English text of localized backend errors instead of the bilingual string.
 - **Usage dashboard explains timezone changes** (USE-22): daily rollups record the timezone they were grouped in, and a notice appears when older days were grouped in a different timezone than the current one.

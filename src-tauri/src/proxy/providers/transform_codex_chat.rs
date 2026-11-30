@@ -1756,6 +1756,7 @@ pub(crate) fn response_id_from_chat_id(id: Option<&str>) -> String {
 
 pub(crate) fn response_status_from_finish_reason(finish_reason: Option<&str>) -> &'static str {
     match finish_reason {
+        // 与历史行为一致：未知 finish_reason 不告警，直接视为 completed
         Some("length") => "incomplete",
         _ => "completed",
     }

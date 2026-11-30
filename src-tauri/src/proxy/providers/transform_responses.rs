@@ -360,18 +360,9 @@ pub(crate) fn map_responses_stop_reason(
     has_tool_use: bool,
     incomplete_reason: Option<&str>,
 ) -> Option<&'static str> {
-    status.map(|s| match s {
-        "completed" if has_tool_use => "tool_use",
-        "incomplete"
-            if matches!(
-                incomplete_reason,
-                Some("max_output_tokens") | Some("max_tokens")
-            ) || incomplete_reason.is_none() =>
-        {
-            "max_tokens"
-        }
-        "incomplete" => "end_turn",
-        _ => "end_turn",
+    status.map(|s| {
+        super::stop_reason::StopReason::from_responses(s, has_tool_use, incomplete_reason)
+            .as_anthropic()
     })
 }
 

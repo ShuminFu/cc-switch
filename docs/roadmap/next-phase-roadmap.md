@@ -631,7 +631,8 @@ pub trait AppLiveAdapter: Send + Sync {
 **Acceptance criteria**
 - INFRA-08 and INFRA-09 green. No behaviour change.
 
-### REF-13 · `ProtocolBridge` with a canonical intermediate representation
+### REF-13 · `ProtocolBridge` with a canonical intermediate representation · 🟡 PR 1 done
+> PR 1 is done. `proxy/providers/stop_reason.rs` adds a canonical `StopReason` with parsers for OpenAI Chat `finish_reason`, Gemini `finishReason`, Responses `status`/`incomplete_details` and Anthropic `stop_reason`, plus projections to Anthropic and to Responses `(status, reason)`. The six per-bridge mappings now delegate to it. That fixed a divergence where non-streaming Gemini replied `end_turn` for an unknown `finishReason` with tool calls, while streaming replied `tool_use`. Every production stream parser already goes through `proxy/sse.rs` (`take_sse_block` / `take_sse_block_resume`); the remaining `split("\n\n")` copies are in test modules. All golden fixtures pass. Still open: PRs 2–4 (codecs per protocol and routing the bridges through the canonical form).
 **Type** refactor · **Priority** P1 · **Size** XL (split into 4 PRs) · **Depends on** INFRA-09
 
 **Problem.** Five pairwise request/response converters plus five streaming converters (about 12.5k lines). Stop-reason mapping is written six times (`streaming.rs:~701`, `transform_gemini.rs:~1142`, `streaming_gemini.rs:~18`, `transform_codex_chat.rs:~1757`, `transform_codex_anthropic.rs:~116`, `transform_responses.rs:~358`). SSE `split("\n\n")` parsing is re-implemented 8 times even though `proxy/sse.rs::take_sse_block` exists. This is the single largest source of bug churn (~35%).

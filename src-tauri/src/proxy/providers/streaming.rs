@@ -698,20 +698,12 @@ fn extract_cache_write_tokens(usage: &Usage) -> Option<u32> {
         .filter(|value| *value > 0)
 }
 
-/// 映射停止原因
+/// 映射停止原因（委托 [`super::stop_reason::StopReason`]，REF-13）
 fn map_stop_reason(finish_reason: Option<&str>) -> Option<String> {
     finish_reason.map(|r| {
-        match r {
-            "tool_calls" | "function_call" => "tool_use",
-            "stop" => "end_turn",
-            "length" => "max_tokens",
-            "content_filter" => "end_turn",
-            other => {
-                log::warn!("[Claude/OpenRouter] Unknown finish_reason in streaming: {other}");
-                "end_turn"
-            }
-        }
-        .to_string()
+        super::stop_reason::StopReason::from_openai_finish(r)
+            .as_anthropic()
+            .to_string()
     })
 }
 
