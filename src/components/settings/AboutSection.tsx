@@ -43,6 +43,7 @@ import { isUpdateAvailable } from "@/lib/version";
 import { ToolUpgradeConfirmDialog } from "./ToolUpgradeConfirmDialog";
 import { ToolInstallRow } from "./ToolInstallRow";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { useSaveSettingsMutation, useSettingsQuery } from "@/lib/query";
 
 interface AboutSectionProps {
   isPortable: boolean;
@@ -214,6 +215,9 @@ function mergeToolVersions(
 }
 
 export function AboutSection({ isPortable }: AboutSectionProps) {
+  // 更新通道（FEAT-14）
+  const { data: settingsData } = useSettingsQuery();
+  const saveSettings = useSaveSettingsMutation();
   // ... (use hooks as before) ...
   const { t } = useTranslation();
   // 惰性初始化自模块缓存：重挂时首帧即渲染上次的值，避免 loading 闪烁；首次挂载缓存
@@ -904,6 +908,25 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
               <ExternalLink className="h-3.5 w-3.5" />
               {t("settings.releaseNotes")}
             </Button>
+            <select
+              aria-label={t("settings.updateChannel.label")}
+              title={t("settings.updateChannel.hint")}
+              className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              value={settingsData?.updateChannel ?? "stable"}
+              disabled={!settingsData || saveSettings.isPending}
+              onChange={(e) => {
+                if (!settingsData) return;
+                saveSettings.mutate({
+                  ...settingsData,
+                  updateChannel: e.target.value as "stable" | "beta",
+                });
+              }}
+            >
+              <option value="stable">
+                {t("settings.updateChannel.stable")}
+              </option>
+              <option value="beta">{t("settings.updateChannel.beta")}</option>
+            </select>
             <Button
               type="button"
               size="sm"

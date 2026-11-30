@@ -448,6 +448,8 @@ export interface Settings {
   rollupRetainMonths?: number;
   // 周期备份不含请求日志（DB-05）
   backupExcludeLogs?: boolean;
+  /** 更新通道（FEAT-14） */
+  updateChannel?: "stable" | "beta";
   // 在 debug 日志中记录代理请求体 / SSE 内容（默认关闭，PRX-07）
   logProxyBodies?: boolean;
 

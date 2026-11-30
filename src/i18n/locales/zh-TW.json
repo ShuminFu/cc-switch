@@ -917,7 +917,13 @@
     "appConfigDirCopyPrompt": "新的設定目錄將在重新啟動後生效。要先把目前資料（資料庫和 Skills）複製過去嗎？",
     "appConfigDirCopyAction": "複製資料",
     "appConfigDirCopied": "已將 {{items}} 複製到新目錄，重新啟動 CC Switch 後生效。",
-    "appConfigDirCopyFailed": "複製資料失敗"
+    "appConfigDirCopyFailed": "複製資料失敗",
+    "updateChannel": {
+      "label": "更新通道",
+      "hint": "Beta 通道會收到每次發布的版本（包括預發布）。",
+      "stable": "穩定版",
+      "beta": "測試版"
+    }
   },
   "apps": {
     "claude": "Claude",

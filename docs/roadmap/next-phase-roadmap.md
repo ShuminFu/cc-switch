@@ -880,7 +880,8 @@ Grok Build (#5453) landed after 3.17.0 and still lacks:
 **Type** feature · **Priority** P3 · **Size** L · **Depends on** REF-01, REF-17
 The services layer is already UI-agnostic (integration-tested in `src-tauri/tests`). Add a `cc-switch` binary (clap): `list`, `switch <app> <provider>`, `profile apply <name>`, `proxy start|stop|status`, `usage --since 7d`, with `--json` output. The headless mode runs the proxy with no window (for SSH/dev boxes). The desktop app and the CLI share the DB safely thanks to WAL (REF-04).
 
-### FEAT-14 · Update channels
+### FEAT-14 · ✅ Done · Update channels
+> Settings → About has a Stable / Beta selector (`updateChannel` setting). The new `check_for_update` command and `install_update_and_restart` build the updater from that setting: stable keeps the `releases/latest/download/latest.json` endpoint from `tauri.conf.json`, while beta points at `releases/download/updater-beta/beta.json`. The release workflow now copies every build's verified `latest.json` to `beta.json` on a fixed `updater-beta` pre-release, creating it on first use. Since publishes are pre-releases that maintainers promote by hand, stable only gets promoted builds and beta gets every build. The frontend checks through the command instead of the JS plugin, so the channel applies to both checking and installing. Unit test for channel selection. The new workflow step has not run yet; the first release after this will create `updater-beta`.
 **Type** feature · **Priority** P3 · **Size** S
 `tauri.conf.json:~62–66` has a single `releases/latest/download/latest.json` endpoint. Add a `beta.json` endpoint published from pre-releases, and a Settings toggle "Update channel: Stable / Beta".
 

@@ -69,6 +69,15 @@ export const settingsApi = {
     return await invoke("restart_app");
   },
 
+  /** 按当前更新通道检查更新（FEAT-14）；无更新时为 null */
+  async checkForUpdate(): Promise<{
+    version: string;
+    notes?: string | null;
+    date?: string | null;
+  } | null> {
+    return await invoke("check_for_update");
+  },
+
   async installUpdateAndRestart(): Promise<boolean> {
     return await invoke("install_update_and_restart");
   },

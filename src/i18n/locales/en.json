@@ -917,7 +917,13 @@
     "appConfigDirCopyPrompt": "The new config folder takes effect after a restart. Copy your current data (database and skills) there first?",
     "appConfigDirCopyAction": "Copy data",
     "appConfigDirCopied": "Copied {{items}} to the new folder. Restart CC Switch to use it.",
-    "appConfigDirCopyFailed": "Couldn't copy the data"
+    "appConfigDirCopyFailed": "Couldn't copy the data",
+    "updateChannel": {
+      "label": "Update channel",
+      "hint": "Beta receives every published build, including pre-releases.",
+      "stable": "Stable",
+      "beta": "Beta"
+    }
   },
   "apps": {
     "claude": "Claude",

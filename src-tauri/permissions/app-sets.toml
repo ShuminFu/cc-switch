@@ -21,6 +21,7 @@ permissions = [
   "allow-cancel-tool-lifecycle-action",
   "allow-check-app-update-available",
   "allow-check-env-conflicts",
+  "allow-check-for-update",
   "allow-check-for-updates",
   "allow-check-provider-limits",
   "allow-check-skill-updates",

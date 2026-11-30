@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Update channels** (FEAT-14): choose Stable or Beta in Settings → About; Beta receives every published build, including pre-releases.
 - **Crash reports can be symbolicated**: `crash.log` records frame offsets from a fixed anchor, and `scripts/symbolicate-crash.py` resolves them against an unstripped build of the same version (PLAT-07).
 - **Tiered pricing fields in the pricing editor**: 1-hour cache-write price and long-context threshold/prices per model (USE-11). Recalculated history now prices 1-hour cache writes separately.
 - **Live installer output and Cancel** for tool installs and updates in About (PLAT-10).

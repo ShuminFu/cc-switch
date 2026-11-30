@@ -492,6 +492,9 @@ pub struct AppSettings {
     /// 周期备份不包含请求日志 / 连通性检查记录（DB-05，默认否）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_exclude_logs: Option<bool>,
+    /// 更新通道（FEAT-14）："stable"（默认）或 "beta"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_channel: Option<String>,
     /// 周期备份总大小上限（MB，DB-02）；None / 0 = 不限
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_max_total_mb: Option<u32>,
@@ -580,6 +583,7 @@ impl Default for AppSettings {
             stream_check_retain_days: None,
             rollup_retain_months: None,
             backup_exclude_logs: None,
+            update_channel: None,
             backup_max_total_mb: None,
             preferred_terminal: None,
             session_resume_templates: None,

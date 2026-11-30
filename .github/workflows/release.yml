@@ -759,3 +759,18 @@ jobs:
         run: |
           set -euxo pipefail
           gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Publish beta.json to the updater-beta channel (FEAT-14)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euxo pipefail
+          # Beta-channel clients read releases/download/updater-beta/beta.json.
+          # Every published build (pre-releases included) refreshes it; the stable
+          # channel keeps using releases/latest, i.e. only manually promoted releases.
+          if ! gh release view updater-beta --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create updater-beta --repo "$GITHUB_REPOSITORY" --prerelease \
+              --title "Beta update channel" \
+              --notes "Update manifest for the CC Switch beta channel. Do not download from here."
+          fi
+          cp latest.json beta.json
+          gh release upload updater-beta beta.json --clobber --repo "$GITHUB_REPOSITORY"

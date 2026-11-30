@@ -252,6 +252,68 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Beta 通道的更新清单（FEAT-14）：发布流程把每次发布（含预发布）的清单
+/// 上传到固定的 `updater-beta` release；稳定通道沿用 tauri.conf.json 中的 latest.json。
+pub(crate) const BETA_UPDATE_ENDPOINT: &str =
+    "https://github.com/farion1231/cc-switch/releases/download/updater-beta/beta.json";
+
+/// 按设置中的更新通道构建 updater（FEAT-14）
+fn channel_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
+    let mut builder = app.updater_builder();
+    if is_beta_channel(crate::settings::get_settings().update_channel.as_deref()) {
+        let url = BETA_UPDATE_ENDPOINT
+            .parse()
+            .map_err(|e| format!("无效的更新地址: {e}"))?;
+        builder = builder
+            .endpoints(vec![url])
+            .map_err(|e| format!("设置更新地址失败: {e}"))?;
+    }
+    builder
+        .build()
+        .map_err(|e| format!("初始化更新器失败: {e}"))
+}
+
+pub(crate) fn is_beta_channel(channel: Option<&str>) -> bool {
+    channel.map(str::trim) == Some("beta")
+}
+
+/// 可用更新（FEAT-14）
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableUpdate {
+    pub version: String,
+    pub notes: Option<String>,
+    pub date: Option<String>,
+}
+
+/// 按当前更新通道检查更新；无更新时返回 `None`。
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> Result<Option<AvailableUpdate>, String> {
+    let updater = channel_updater(&app)?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败: {e}"))?;
+    Ok(update.map(|u| AvailableUpdate {
+        version: u.version.clone(),
+        notes: u.body.clone(),
+        date: u.date.map(|d| d.to_string()),
+    }))
+}
+
+#[cfg(test)]
+mod update_channel_tests {
+    #[test]
+    fn only_an_explicit_beta_selects_the_beta_feed() {
+        assert!(super::is_beta_channel(Some("beta")));
+        assert!(super::is_beta_channel(Some(" beta ")));
+        for other in [None, Some("stable"), Some(""), Some("nightly")] {
+            assert!(!super::is_beta_channel(other));
+        }
+        assert!(super::BETA_UPDATE_ENDPOINT.parse::<url::Url>().is_ok());
+    }
+}
+
 /// 下载并安装应用更新，然后由后端直接重启应用。
 ///
 /// macOS 更新会原地替换 `.app` bundle。如果先返回前端、再让旧 WebView 调
@@ -259,10 +321,7 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
 /// 这里把退出清理、安装和重启串在同一个后端流程中，避免依赖旧前端继续执行。
 #[tauri::command]
 pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> {
-    let updater = app
-        .updater_builder()
-        .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
+    let updater = channel_updater(&app)?;
 
     let Some(update) = updater
         .check()

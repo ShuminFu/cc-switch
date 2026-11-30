@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { settingsApi } from "@/lib/api/settings";
 
 export type UpdateChannel = "stable" | "beta";
 
@@ -27,22 +28,27 @@ export async function checkForUpdate(
 ): Promise<
   { status: "up-to-date" } | { status: "available"; info: UpdateInfo }
 > {
-  // 动态引入，避免在未安装插件时导致打包期问题
-  const { check } = await import("@tauri-apps/plugin-updater");
-
+  // 后端按设置中的更新通道选择清单地址（FEAT-14）
   const currentVersion = await getCurrentVersion();
-  const update = await check({ timeout: opts.timeout ?? 30000 } as any);
+  const timeout = opts.timeout ?? 30000;
+  const update = await Promise.race([
+    settingsApi.checkForUpdate(),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("update check timed out")), timeout),
+    ),
+  ]);
 
   if (!update) {
     return { status: "up-to-date" };
   }
 
-  const info: UpdateInfo = {
-    currentVersion,
-    availableVersion: (update as any).version ?? "",
-    notes: (update as any).notes,
-    pubDate: (update as any).date,
+  return {
+    status: "available",
+    info: {
+      currentVersion,
+      availableVersion: update.version,
+      notes: update.notes ?? undefined,
+      pubDate: update.date ?? undefined,
+    },
   };
-
-  return { status: "available", info };
 }
