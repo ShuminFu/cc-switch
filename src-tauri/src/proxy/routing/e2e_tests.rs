@@ -292,3 +292,116 @@ async fn concurrency_limit_fails_over_when_configured() {
         Err(_) => panic!("harness still shared"),
     }
 }
+
+fn body_text(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["content"][0]["text"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn share(id: &str, percent: f64) -> crate::proxy::routing::shadow::TrafficShare {
+    crate::proxy::routing::shadow::TrafficShare {
+        provider_id: id.to_string(),
+        percent,
+    }
+}
+
+/// CCS-712 AC: shadow traffic never affects the client. Every request is
+/// mirrored to a candidate that takes 1.5 s; the client still gets the
+/// primary's answer in its own time, and the comparison report records
+/// the candidate's latency, cost and similarity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn shadow_traffic_does_not_affect_client_latency() {
+    let primary = slow_upstream(Duration::from_millis(20), "the answer is four").await;
+    let candidate = slow_upstream(Duration::from_millis(1_500), "the answer is 4").await;
+    let store = crate::proxy::routing::shadow::store();
+    store.clear("claude");
+    let harness = Harness::start(
+        vec![provider("a", &primary.url), provider("b", &candidate.url)],
+        false,
+        AppPolicy {
+            shadow: vec![share("b", 100.0)],
+            ..Default::default()
+        },
+    )
+    .await;
+    // The pricing table knows the model of both answers.
+    {
+        let conn = harness.db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+             VALUES ('model-a', 'model-a', '1', '2')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let completed_before = store.completed();
+    for _ in 0..3 {
+        let (status, body, latency) = harness.post().await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body_text(&body), "the answer is four", "primary's answer");
+        assert!(
+            latency < Duration::from_millis(700),
+            "client latency unaffected by the 1.5 s shadow: {latency:?}"
+        );
+    }
+    assert_eq!(primary.hits.load(Ordering::SeqCst), 3);
+
+    // The mirrors finish in the background.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while store.completed() < completed_before + 3 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(candidate.hits.load(Ordering::SeqCst), 3);
+    let report = store.report("claude");
+    assert_eq!(report.len(), 1);
+    let b = &report[0];
+    assert_eq!(b.provider_id, "b");
+    assert_eq!((b.samples, b.errors), (3, 0), "{b:?}");
+    assert!(b.avg_shadow_latency_ms.unwrap() >= 1_500.0, "{b:?}");
+    assert!(b.avg_primary_latency_ms.unwrap() < 700.0, "{b:?}");
+    // "the answer is four" vs "the answer is 4": 3 shared of 5 words.
+    let similarity = b.avg_similarity.unwrap();
+    assert!((similarity - 0.6).abs() < 1e-9, "{similarity}");
+    // 10 input + 5 output tokens at $1 / $2 per million.
+    assert_eq!(b.costed_samples, 3);
+    assert!((b.shadow_cost_usd - 3.0 * 20e-6).abs() < 1e-12, "{b:?}");
+    assert!((b.primary_cost_usd - b.shadow_cost_usd).abs() < 1e-12);
+
+    let journal = crate::proxy::routing::decision::journal().recent(Some("claude"), 1);
+    assert!(
+        journal[0].explanation.contains("note B: shadow copy"),
+        "{}",
+        journal[0].explanation
+    );
+    harness.stop().await;
+}
+
+/// CCS-712: a live split routes its share of traffic to the candidate
+/// first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn live_split_routes_its_share_to_the_candidate() {
+    let a = slow_upstream(Duration::from_millis(1), "from a").await;
+    let b = slow_upstream(Duration::from_millis(1), "from b").await;
+    let harness = Harness::start(
+        vec![provider("a", &a.url), provider("b", &b.url)],
+        false,
+        AppPolicy {
+            split: vec![share("b", 100.0)],
+            ..Default::default()
+        },
+    )
+    .await;
+    for _ in 0..3 {
+        let (status, body, _) = harness.post().await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body_text(&body), "from b");
+    }
+    assert_eq!(a.hits.load(Ordering::SeqCst), 0);
+    assert_eq!(b.hits.load(Ordering::SeqCst), 3);
+    harness.stop().await;
+}

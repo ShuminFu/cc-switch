@@ -602,6 +602,8 @@ pub fn run() {
             commands::preview_routing,
             commands::get_rate_limit_headers,
             commands::get_provider_limit_usage,
+            commands::get_shadow_report,
+            commands::clear_shadow_report,
             commands::set_request_inspector_enabled,
             commands::get_request_inspector_enabled,
             commands::list_inspected_requests,

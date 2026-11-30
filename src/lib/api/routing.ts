@@ -8,6 +8,7 @@ import type {
   RoutingPolicy,
   RoutingPreview,
   RoutingPreviewRequest,
+  ShadowCandidateReport,
 } from "@/types/routing";
 
 /** Routing policy IPC (mirrors src-tauri/src/commands/routing.rs). */
@@ -25,6 +26,15 @@ export const routingApi = {
   /** Live concurrency / RPM / TPM usage of limited providers (CCS-705). */
   async getLimitUsage(appType: string): Promise<LimitUsage[]> {
     return typedInvoke("get_provider_limit_usage", { appType });
+  },
+
+  /** Shadow-routing comparison per candidate (CCS-712). */
+  async getShadowReport(appType: string): Promise<ShadowCandidateReport[]> {
+    return typedInvoke("get_shadow_report", { appType });
+  },
+
+  async clearShadowReport(appType: string): Promise<void> {
+    await typedInvoke("clear_shadow_report", { appType });
   },
 
   async clearCooldown(appType: string, providerId: string): Promise<void> {

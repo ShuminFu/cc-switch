@@ -514,6 +514,7 @@ impl ProviderRouter {
             });
         }
         let use_breakers = auto_failover_enabled || rule_providers.is_some();
+        let rule_routed = rule_providers.is_some();
 
         // 1. Base candidates.
         let base: Vec<Provider> = if let Some(listed) = rule_providers {
@@ -566,20 +567,21 @@ impl ProviderRouter {
 
         // 2b. Model capabilities (CCS-713): skip providers whose outbound
         //     model cannot serve the request.
+        let needs = crate::proxy::routing::capability::Requirements {
+            images: request.has_images,
+            tools: request.has_tools,
+            context_tokens: request.context_tokens,
+        };
         let candidates = filter_by_capability(
             candidates,
             &effective.model,
             model_override.as_deref(),
-            &crate::proxy::routing::capability::Requirements {
-                images: request.has_images,
-                tools: request.has_tools,
-                context_tokens: request.context_tokens,
-            },
+            &needs,
             &mut decision,
         );
 
         // 3. Load-balancing strategy (CCS-703); failover walks this order.
-        let candidates = self.order_by_strategy(
+        let mut candidates = self.order_by_strategy(
             app_type,
             &snapshot,
             strategy_choice.0,
@@ -588,6 +590,50 @@ impl ProviderRouter {
             &effective,
             &mut decision,
         );
+
+        // 3a. Live A/B split (CCS-712): a share of the traffic goes to a
+        //     candidate first; the usual order stays behind it. Not for
+        //     rule-routed requests or previews.
+        if !rule_routed && !request.dry_run && !app_policy.split.is_empty() {
+            if let Some(share) = crate::proxy::routing::shadow::pick(
+                &app_policy.split,
+                crate::proxy::routing::shadow::roll(),
+            ) {
+                if let Some(provider) = routing.providers.get(&share.provider_id) {
+                    let listed = candidates.iter().position(|p| p.id == provider.id);
+                    let eligible = listed.is_some()
+                        || (crate::proxy::routing::capability::check(
+                            provider,
+                            &effective.model,
+                            model_override.as_deref(),
+                            &needs,
+                        )
+                        .is_none()
+                            && (!use_breakers
+                                || self
+                                    .get_or_create_circuit_breaker(BreakerKey::new(
+                                        app_type,
+                                        &provider.id,
+                                    ))
+                                    .await
+                                    .is_available()
+                                    .await));
+                    if eligible {
+                        let chosen = match listed {
+                            Some(i) => candidates.remove(i),
+                            None => provider.clone(),
+                        };
+                        decision.note(
+                            &chosen.id,
+                            &provider_label(&chosen),
+                            NoteAction::Noted,
+                            format!("live split {}% of traffic", share.percent),
+                        );
+                        candidates.insert(0, chosen);
+                    }
+                }
+            }
+        }
 
         // 3b. Cooldowns (CCS-704): rate-limited providers are skipped until
         //    their reset, exhausted quotas are tried last (CCS-714).

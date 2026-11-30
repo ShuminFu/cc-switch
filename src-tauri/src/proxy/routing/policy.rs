@@ -10,6 +10,7 @@ use super::budget::{BudgetAction, BudgetLimits};
 use super::limits::ProviderLimits;
 use super::retry_policy::RetryPolicy;
 use super::rules::{ModelAlias, RoutingRule};
+use super::shadow::TrafficShare;
 use super::strategy::Strategy;
 use crate::database::Database;
 use crate::error::AppError;
@@ -61,6 +62,12 @@ pub struct AppPolicy {
     /// Concurrency and RPM / TPM limits, by provider id (CCS-705).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_limits: BTreeMap<String, ProviderLimits>,
+    /// Shares of non-streaming requests mirrored to candidates (CCS-712).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shadow: Vec<TrafficShare>,
+    /// Shares of live traffic routed to a candidate first (CCS-712).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split: Vec<TrafficShare>,
 }
 
 fn warn_action() -> BudgetAction {
@@ -114,6 +121,8 @@ impl RoutingPolicy {
             for (id, budget) in &policy.provider_budgets {
                 check(&budget.limits, &format!("{app}/{id}"))?;
             }
+            super::shadow::validate_shares(&policy.shadow, &format!("{app}: shadow"))?;
+            super::shadow::validate_shares(&policy.split, &format!("{app}: split"))?;
             for (id, limits) in &policy.provider_limits {
                 limits.validate().map_err(|e| format!("{app}/{id}: {e}"))?;
             }

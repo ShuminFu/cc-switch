@@ -83,7 +83,12 @@ An optional local HTTP proxy that the CLIs are pointed at ("routing",
    skips). Optional per-provider concurrency / RPM / TPM limits
    (`limits.rs`) are enforced on the attempt path: an attempt waits for a
    slot (bounded queue) or fails over, and the slot is held until the
-   response ends. Every request's decision is explained
+   response ends. Shadow routing (`shadow.rs`, `forwarder/shadow.rs`)
+   mirrors a sampled share of non-streaming requests to a candidate on a
+   background task after the client's response arrived (the client body
+   only passes through a copying tee) and keeps an in-memory comparison
+   report; a live split routes a share of traffic to a candidate first.
+   Every request's decision is explained
    in one line (`decision.rs`) — log, request inspector and routing journal.
 4. `forwarder/` — attempts, retries and failover across providers, header
    handling (`headers.rs`), response streaming (`response.rs`). A request

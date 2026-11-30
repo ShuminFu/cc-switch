@@ -91,6 +91,48 @@ export interface AppPolicy {
   retry?: RetryPolicy;
   /** Concurrency and RPM / TPM limits, by provider id (CCS-705). */
   providerLimits?: Record<string, ProviderLimits>;
+  /** Shares of non-streaming requests mirrored to candidates (CCS-712). */
+  shadow?: TrafficShare[];
+  /** Shares of live traffic routed to a candidate first (CCS-712). */
+  split?: TrafficShare[];
+}
+
+// ---------------------------------------------------------------------------
+// Shadow / A-B routing (CCS-712)
+// ---------------------------------------------------------------------------
+
+export interface TrafficShare {
+  providerId: string;
+  /** 0–100; the shares of a list add up to at most 100. */
+  percent: number;
+}
+
+export interface ShadowSample {
+  at: number;
+  primaryProviderId: string;
+  primaryLatencyMs: number;
+  shadowLatencyMs: number;
+  status?: number | null;
+  error?: string | null;
+  primaryCostUsd?: number | null;
+  shadowCostUsd?: number | null;
+  /** 0–1 word-overlap similarity of the two answers. */
+  similarity?: number | null;
+}
+
+/** Comparison report of one shadow candidate. */
+export interface ShadowCandidateReport {
+  providerId: string;
+  samples: number;
+  errors: number;
+  skipped: number;
+  avgPrimaryLatencyMs?: number | null;
+  avgShadowLatencyMs?: number | null;
+  primaryCostUsd: number;
+  shadowCostUsd: number;
+  costedSamples: number;
+  avgSimilarity?: number | null;
+  recent: ShadowSample[];
 }
 
 // ---------------------------------------------------------------------------

@@ -3669,6 +3669,34 @@
       "live": "{{inFlight}} in flight · {{requests}} req / {{tokens}} tokens last minute · {{rejected}} gave up",
       "hint": "Queued requests wait at most the configured time (up to 120000 ms), then fail over; when every provider is at its limits the client gets a 429.",
       "noProviders": "No providers configured for this app."
+    },
+    "shadow": {
+      "title": "Shadow and A/B routing",
+      "description": "Try a candidate provider on real traffic: mirror a share of non-streaming requests to it in the background (never returned to the client), or route a share of live traffic to it first, and compare the results.",
+      "shadow": {
+        "title": "Shadow traffic",
+        "help": "Mirrored copies run after the client's answer arrived and never delay or change it. Streaming requests are not mirrored.",
+        "add": "Add shadow candidate"
+      },
+      "split": {
+        "title": "Live split",
+        "help": "This share of requests is sent to the candidate first; the usual providers stay behind it as failover.",
+        "add": "Add split candidate"
+      },
+      "candidate": "Candidate",
+      "pickProvider": "Choose a provider",
+      "percent": "Share of requests (%)",
+      "remove": "Remove",
+      "overLimit": "The shares of a list add up to more than 100%.",
+      "report": "Comparison (since the app started)",
+      "clear": "Clear",
+      "empty": "No shadow results yet.",
+      "samples": "Samples",
+      "sampleCounts": "{{samples}} ({{errors}} errors, {{skipped}} skipped)",
+      "latency": "Latency, candidate vs primary (ms)",
+      "cost": "Cost, candidate vs primary",
+      "similarity": "Answer similarity",
+      "versus": "{{candidate}} vs {{primary}}"
     }
   }
 }

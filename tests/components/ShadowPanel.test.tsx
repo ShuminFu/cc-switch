@@ -1,0 +1,99 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { describe, expect, it, vi } from "vitest";
+import type { RoutingPolicy, ShadowCandidateReport } from "@/types/routing";
+import { createTestQueryClient } from "../utils/testQueryClient";
+import { useEnLocale } from "../utils/enLocale";
+
+const policy: RoutingPolicy = {
+  globalBudget: {},
+  globalBudgetAction: "warn",
+  apps: {
+    claude: {
+      budget: {},
+      budgetAction: "warn",
+      providerBudgets: {},
+      shadow: [{ providerId: "b", percent: 20 }],
+    },
+  },
+};
+
+const report: ShadowCandidateReport = {
+  providerId: "b",
+  samples: 4,
+  errors: 1,
+  skipped: 0,
+  avgPrimaryLatencyMs: 120,
+  avgShadowLatencyMs: 1480.4,
+  primaryCostUsd: 0.01,
+  shadowCostUsd: 0.004,
+  costedSamples: 3,
+  avgSimilarity: 0.62,
+  recent: [],
+};
+
+const setPolicy = vi.fn(async (_policy: RoutingPolicy) => undefined);
+
+vi.mock("@/lib/api/routing", () => ({
+  routingApi: {
+    getPolicy: vi.fn(async () => policy),
+    setPolicy: (p: RoutingPolicy) => setPolicy(p),
+    getShadowReport: vi.fn(async () => [report]),
+    clearShadowReport: vi.fn(async () => undefined),
+  },
+}));
+
+import ShadowPanel, {
+  cleanShares,
+  totalPercent,
+} from "@/components/proxy/routing/ShadowPanel";
+
+describe("ShadowPanel (CCS-712)", () => {
+  useEnLocale(["routing.shadow", "routing.save", "routing.saved"]);
+
+  it("cleans shares and sums percentages", () => {
+    const shares = cleanShares([
+      { providerId: "a", percent: 150 },
+      { providerId: "", percent: 10 },
+      { providerId: "b", percent: 0 },
+      { providerId: "c", percent: 5 },
+    ]);
+    expect(shares).toEqual([
+      { providerId: "a", percent: 100 },
+      { providerId: "c", percent: 5 },
+    ]);
+    expect(totalPercent(shares)).toBe(105);
+  });
+
+  it("shows the comparison report and saves a live split", async () => {
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ShadowPanel
+          appType="claude"
+          providers={[
+            { id: "a", name: "Primary" },
+            { id: "b", name: "Candidate" },
+          ]}
+          proxyRunning
+        />
+      </QueryClientProvider>,
+    );
+    const row = await screen.findByTestId("shadow-row");
+    expect(row).toHaveTextContent("Candidate");
+    expect(row).toHaveTextContent("4 (1 errors, 0 skipped)");
+    expect(row).toHaveTextContent("1480 vs 120");
+    expect(row).toHaveTextContent("$0.0040 vs $0.0100");
+    expect(row).toHaveTextContent("62%");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add split candidate" }),
+    );
+    const selects = screen.getAllByLabelText("Candidate");
+    fireEvent.change(selects[selects.length - 1], { target: { value: "b" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(setPolicy).toHaveBeenCalled());
+    const saved = setPolicy.mock.calls[0][0].apps.claude;
+    expect(saved.shadow).toEqual([{ providerId: "b", percent: 20 }]);
+    expect(saved.split).toEqual([{ providerId: "b", percent: 10 }]);
+  });
+});

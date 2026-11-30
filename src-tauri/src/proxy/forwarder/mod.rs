@@ -46,6 +46,7 @@ mod headers;
 mod helpers;
 mod response;
 mod retry;
+pub(crate) mod shadow;
 #[cfg(test)]
 mod tests;
 

@@ -14,6 +14,8 @@
 //!   request needs (CCS-713).
 //! - [`limits`]: per-provider concurrency and RPM / TPM limits, enforced
 //!   on the attempt path (CCS-705).
+//! - [`shadow`]: shadow (mirrored) and live-split A/B routing with a
+//!   comparison report per candidate (CCS-712).
 //! - [`decision`]: why a request was routed where it went, and the journal
 //!   of recent decisions (roadmap risk #4).
 
@@ -28,6 +30,7 @@ pub mod policy;
 pub mod quota;
 pub mod retry_policy;
 pub mod rules;
+pub mod shadow;
 pub mod snapshot;
 pub mod strategy;
 

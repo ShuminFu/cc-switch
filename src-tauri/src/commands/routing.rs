@@ -55,6 +55,22 @@ pub async fn get_provider_limit_usage(
     })
 }
 
+/// Shadow-routing comparison report per candidate of an app (CCS-712;
+/// kept in memory since the app started).
+#[tauri::command]
+pub fn get_shadow_report(
+    app_type: String,
+) -> Result<Vec<crate::proxy::routing::shadow::CandidateReport>, String> {
+    Ok(crate::proxy::routing::shadow::store().report(&app_type))
+}
+
+/// Forgets an app's shadow-routing results.
+#[tauri::command]
+pub fn clear_shadow_report(app_type: String) -> Result<(), String> {
+    crate::proxy::routing::shadow::store().clear(&app_type);
+    Ok(())
+}
+
 /// Ends a provider's cooldown early.
 #[tauri::command]
 pub async fn clear_provider_cooldown(

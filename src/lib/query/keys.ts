@@ -138,6 +138,7 @@ export const queryKeys = {
     rateLimits: (appType: string) =>
       ["routing", "rateLimits", appType] as const,
     limits: (appType: string) => ["routing", "limits", appType] as const,
+    shadow: (appType: string) => ["routing", "shadow", appType] as const,
   },
 
   failover: {

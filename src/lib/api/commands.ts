@@ -142,6 +142,7 @@ import type {
   CooldownView,
   LimitUsage,
   RateLimitSnapshot,
+  ShadowCandidateReport,
   RoutingJournalEntry,
   RoutingPolicy,
   RoutingPreview,
@@ -807,6 +808,14 @@ export interface Commands {
   get_provider_limit_usage: {
     args: { appType: string };
     result: LimitUsage[];
+  };
+  get_shadow_report: {
+    args: { appType: string };
+    result: ShadowCandidateReport[];
+  };
+  clear_shadow_report: {
+    args: { appType: string };
+    result: void;
   };
   get_proxy_metrics: {
     args: void;
@@ -1795,6 +1804,8 @@ export const COMMAND_NAMES = [
   "get_proxy_metrics",
   "get_rate_limit_headers",
   "get_provider_limit_usage",
+  "get_shadow_report",
+  "clear_shadow_report",
   "preview_routing",
   "get_routing_policy",
   "set_routing_policy",
