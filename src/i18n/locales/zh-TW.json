@@ -1729,7 +1729,8 @@
       "longOutput": "長上下文輸出 (每百萬 tokens, USD)",
       "defaultPlaceholder": "預設"
     },
-    "invalidThreshold": "長上下文閾值必須為正整數"
+    "invalidThreshold": "長上下文閾值必須為正整數",
+    "rollupTimezoneNotice": "超出明細保留期的較早日期按當時的時區（{{offsets}}）分日彙總；切換到 {{current}} 後這些日期不會重新拆分。"
   },
   "usageScript": {
     "title": "設定用量查詢",

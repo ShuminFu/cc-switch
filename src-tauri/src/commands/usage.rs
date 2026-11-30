@@ -348,6 +348,17 @@ pub async fn reprice_model_history(
     .map_err(|e| AppError::Message(format!("usage task failed: {e}")))?
 }
 
+/// 日汇总的时区信息（USE-22）：时区变化后提示旧日期按当时时区分桶
+#[tauri::command]
+pub async fn get_rollup_timezone_info(
+    state: State<'_, AppState>,
+) -> Result<crate::database::RollupTimezoneInfo, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.rollup_timezone_info())
+        .await
+        .map_err(|e| AppError::Message(format!("usage task failed: {e}")))?
+}
+
 /// 检查 Provider 使用限额
 #[tauri::command]
 pub async fn check_provider_limits(

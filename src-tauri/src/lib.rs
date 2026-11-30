@@ -996,6 +996,7 @@ pub fn run() {
             commands::delete_model_pricing,
             commands::check_provider_limits,
             commands::reprice_model_history,
+            commands::get_rollup_timezone_info,
             // Session usage sync
             commands::sync_session_usage,
             commands::get_usage_data_sources,

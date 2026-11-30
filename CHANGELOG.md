@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Usage dashboard explains timezone changes** (USE-22): daily rollups record the timezone they were grouped in, and a notice appears when older days were grouped in a different timezone than the current one.
 - **Applying a project profile checks the target first** (PROF-01): a corrupt profile fails before anything changes, an app whose saved provider is invalid is left untouched, and proxy takeover is turned back on for an app whose provider switch fails.
 - **WebDAV and S3 sync retry transient errors** (503, 429, timeouts, dropped connections) up to 3 times with backoff before reporting a failure (SYNC-08).
 - **Edits made while a WebDAV/S3 download is running are no longer left out of auto-sync** (SYNC-09); they are uploaded once the download finishes. Recording the sync status no longer triggers an extra auto-upload.

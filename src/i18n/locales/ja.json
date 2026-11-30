@@ -1729,7 +1729,8 @@
       "longOutput": "長コンテキスト出力 (100 万トークンあたり, USD)",
       "defaultPlaceholder": "既定"
     },
-    "invalidThreshold": "長コンテキストのしきい値は正の整数で指定してください"
+    "invalidThreshold": "長コンテキストのしきい値は正の整数で指定してください",
+    "rollupTimezoneNotice": "詳細ログの保持期間より古い日は、当時のタイムゾーン（{{offsets}}）で日別に集計されています。{{current}} に切り替えても再分割されません。"
   },
   "usageScript": {
     "title": "利用状況を設定",

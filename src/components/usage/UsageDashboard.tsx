@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { UsageHero } from "./UsageHero";
+import { RollupTimezoneNotice } from "./RollupTimezoneNotice";
 import { UsageTrendChart } from "./UsageTrendChart";
 import { RequestLogTable } from "./RequestLogTable";
 import { ProviderStatsTable } from "./ProviderStatsTable";
@@ -331,6 +332,7 @@ export function UsageDashboard({
         </div>
       </div>
 
+      <RollupTimezoneNotice />
       <UsageHero
         range={range}
         appType={appType === "all" ? undefined : appType}

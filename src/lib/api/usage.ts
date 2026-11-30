@@ -174,6 +174,15 @@ export const usageApi = {
     });
   },
 
+  /** 日汇总的时区信息（USE-22） */
+  getRollupTimezoneInfo: async (): Promise<{
+    currentOffsetMinutes: number;
+    rollupOffsetsMinutes: number[];
+    mismatched: boolean;
+  }> => {
+    return invoke("get_rollup_timezone_info");
+  },
+
   /** 按当前定价重算历史成本（USE-10）；apply=false 只返回预览 */
   repriceModelHistory: async (
     modelId: string,

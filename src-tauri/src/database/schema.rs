@@ -297,6 +297,7 @@ impl Database {
                 input_token_semantics INTEGER NOT NULL DEFAULT 0,
                 total_cost_usd TEXT NOT NULL DEFAULT '0',
                 avg_latency_ms INTEGER NOT NULL DEFAULT 0,
+                tz_offset_minutes INTEGER,
                 PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)
             )",
             [],
@@ -1605,6 +1606,15 @@ impl Database {
         }
         if Self::table_exists(conn, "session_log_sync")? {
             Self::add_column_if_missing(conn, "session_log_sync", "last_byte_offset", "INTEGER")?;
+        }
+        // USE-22：记录汇总时所用的本地时区偏移，时区变化后可识别旧的按日分桶
+        if Self::table_exists(conn, "usage_daily_rollups")? {
+            Self::add_column_if_missing(
+                conn,
+                "usage_daily_rollups",
+                "tz_offset_minutes",
+                "INTEGER",
+            )?;
         }
         Ok(())
     }

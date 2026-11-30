@@ -143,7 +143,7 @@ impl Database {
                  request_count, success_count,
                  input_tokens, output_tokens,
                  cache_read_tokens, cache_creation_tokens,
-                 input_token_semantics, total_cost_usd, avg_latency_ms)
+                 input_token_semantics, total_cost_usd, avg_latency_ms, tz_offset_minutes)
             SELECT
                 d, a, p, m, rm, pm,
                 COALESCE(old.request_count, 0) + new_req,
@@ -158,7 +158,8 @@ impl Database {
                     THEN (COALESCE(old.avg_latency_ms, 0) * COALESCE(old.request_count, 0)
                           + new_lat * new_req)
                          / (COALESCE(old.request_count, 0) + new_req)
-                    ELSE 0 END
+                    ELSE 0 END,
+                agg.tz
             FROM (
                 SELECT
                     date(l.created_at, 'unixepoch', 'localtime') as d,
@@ -172,7 +173,10 @@ impl Database {
                     COALESCE(SUM(l.cache_read_tokens), 0) as new_cr,
                     COALESCE(SUM(l.cache_creation_tokens), 0) as new_cc,
                     COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as new_cost,
-                    COALESCE(AVG(l.latency_ms), 0) as new_lat
+                    COALESCE(AVG(l.latency_ms), 0) as new_lat,
+                    -- 分桶所用的本地时区偏移（分钟，USE-22）
+                    MAX((CAST(strftime('%s', l.created_at, 'unixepoch', 'localtime') AS INTEGER)
+                         - l.created_at) / 60) as tz
                 FROM proxy_request_logs l
                 WHERE l.created_at < ?1 AND {effective_filter}
                   AND (l.data_source = 'proxy' OR l.created_at >= ?2)
@@ -204,6 +208,51 @@ impl Database {
 
         Ok(deleted as u64)
     }
+}
+
+impl Database {
+    /// 日汇总使用过的时区偏移（分钟，USE-22），以及当前本地偏移。
+    ///
+    /// 汇总按汇总时的本地日期分桶，之后无法再按新时区拆分。偏移与当前不同的
+    /// 汇总行，其"日期"按当时的时区计算，界面据此提示用户。
+    pub fn rollup_timezone_info(&self) -> Result<RollupTimezoneInfo, AppError> {
+        let conn = lock_conn!(self.conn);
+        let current: i64 = conn
+            .query_row(
+                "SELECT (CAST(strftime('%s', 'now', 'localtime') AS INTEGER)
+                         - CAST(strftime('%s', 'now') AS INTEGER)) / 60",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT tz_offset_minutes FROM usage_daily_rollups
+                 WHERE tz_offset_minutes IS NOT NULL ORDER BY 1",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let offsets = stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let mismatched = offsets.iter().any(|o| *o != current);
+        Ok(RollupTimezoneInfo {
+            current_offset_minutes: current,
+            rollup_offsets_minutes: offsets,
+            mismatched,
+        })
+    }
+}
+
+/// 日汇总的时区信息（USE-22）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollupTimezoneInfo {
+    pub current_offset_minutes: i64,
+    pub rollup_offsets_minutes: Vec<i64>,
+    /// 存在与当前时区不同的汇总行
+    pub mismatched: bool,
 }
 
 /// 记录最近一次汇总剪枝截止点（unix 秒）的 settings 键
@@ -665,6 +714,47 @@ mod tests {
         let left: i64 =
             conn.query_row("SELECT COUNT(*) FROM usage_daily_rollups", [], |r| r.get(0))?;
         assert_eq!(left, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn rollups_record_their_timezone_and_flag_a_later_change() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let old_ts = chrono::Utc::now().timestamp() - 90 * 86_400;
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                ) VALUES ('old', 'p', 'claude', 'm', 'm', 1, 1, 0, 0, '0.1', 0, 200, ?1, 'proxy')",
+                [old_ts],
+            )?;
+        }
+        db.rollup_and_prune(30)?;
+
+        let info = db.rollup_timezone_info()?;
+        assert_eq!(
+            info.rollup_offsets_minutes,
+            vec![info.current_offset_minutes]
+        );
+        assert!(!info.mismatched);
+
+        // Simulate rows rolled up while the machine was in another timezone.
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "UPDATE usage_daily_rollups SET tz_offset_minutes = tz_offset_minutes + 480",
+                [],
+            )?;
+        }
+        let info = db.rollup_timezone_info()?;
+        assert!(info.mismatched);
+        assert_eq!(
+            info.rollup_offsets_minutes,
+            vec![info.current_offset_minutes + 480]
+        );
         Ok(())
     }
 }

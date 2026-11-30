@@ -144,6 +144,7 @@ permissions = [
   "allow-get-rectifier-config",
   "allow-get-request-detail",
   "allow-get-request-logs",
+  "allow-get-rollup-timezone-info",
   "allow-get-routing-strategy",
   "allow-get-session-disk-usage",
   "allow-get-session-message-full",

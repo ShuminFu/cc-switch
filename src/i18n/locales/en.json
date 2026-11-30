@@ -1729,7 +1729,8 @@
       "longOutput": "Long-context output (per million tokens, USD)",
       "defaultPlaceholder": "Default"
     },
-    "invalidThreshold": "The long-context threshold must be a positive whole number"
+    "invalidThreshold": "The long-context threshold must be a positive whole number",
+    "rollupTimezoneNotice": "Days older than the detailed-log retention were grouped by date in {{offsets}}, the timezone in effect at the time; they stay that way after switching to {{current}}."
   },
   "usageScript": {
     "title": "Configure Usage Query",

@@ -161,7 +161,8 @@ Prerequisite for FEAT-01.
 **Type** fix/perf · **P3** · **S** · `session_usage_opencode.rs:~143–145, 237–240`
 - **Steps:** treat messages with no `completed` time that are older than 10 minutes as final, and import their tokens.
 
-### USE-22 · Rollup dates are frozen to the timezone in effect at rollup time
+### USE-22 · ✅ Done · Rollup dates are frozen to the timezone in effect at rollup time
+> Took the ticket's first option. `usage_daily_rollups.tz_offset_minutes` (schema v17) records the local UTC offset used to bucket each rollup row. `rollup_timezone_info` / `get_rollup_timezone_info` reports the offsets in use against the current one, and the usage dashboard shows a notice when they differ, e.g. "older days were grouped in UTC+08:00". Documented behaviour: a day bucket cannot be re-split after the fact, so older days keep the timezone they were rolled up in, while detailed rows in the retention window always follow the current timezone. The test injects a different offset instead of changing the process `TZ`, because mutating env vars in parallel tests is unsound and was a crash source.
 **Type** fix · **P3** · **M** · `usage_rollup.rs:~144`; `usage_stats.rs:~426–465`
 - **Steps:** store `tz_offset_minutes` per rollup row, or roll up by UTC hour, and document the behavior.
 - **AC:** tests that change TZ.
