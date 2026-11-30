@@ -17,8 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tempfile::TempDir;
 
 struct TempHome {
-    #[allow(dead_code)]
-    dir: TempDir,
+    _dir: TempDir,
     original_home: Option<String>,
     #[cfg(windows)]
     original_local_app_data: Option<String>,
@@ -42,7 +41,7 @@ impl TempHome {
         env::set_var("CC_SWITCH_TEST_HOME", dir.path());
 
         Self {
-            dir,
+            _dir: dir,
             original_home,
             #[cfg(windows)]
             original_local_app_data,
@@ -370,8 +369,13 @@ fn update_preserves_usage_credentials_that_only_match_previous_config() {
         let mut updated = provider.clone();
         updated.settings_config = codex_settings("https://api.b.example/v1/", "sk-b");
 
-        ProviderService::update(state, AppType::Codex, None, updated)
-            .expect("update provider main credentials");
+        tauri::async_runtime::block_on(ProviderService::update(
+            state,
+            AppType::Codex,
+            None,
+            updated,
+        ))
+        .expect("update provider main credentials");
 
         let saved = state
             .db
@@ -428,8 +432,13 @@ fn copied_provider_uses_edited_credentials_after_add_clears_mirrored_usage_crede
         let mut edited_provider = saved_after_add.clone();
         edited_provider.settings_config = codex_settings("https://api.b.example/v1/", "sk-b");
 
-        ProviderService::update(state, AppType::Codex, None, edited_provider)
-            .expect("edit copied provider credentials");
+        tauri::async_runtime::block_on(ProviderService::update(
+            state,
+            AppType::Codex,
+            None,
+            edited_provider,
+        ))
+        .expect("edit copied provider credentials");
 
         let saved_after_update = state
             .db
@@ -479,8 +488,13 @@ fn update_clears_usage_credentials_that_match_current_config() {
             ..Default::default()
         });
 
-        ProviderService::update(state, AppType::Codex, None, updated)
-            .expect("update provider with redundant usage credentials");
+        tauri::async_runtime::block_on(ProviderService::update(
+            state,
+            AppType::Codex,
+            None,
+            updated,
+        ))
+        .expect("update provider with redundant usage credentials");
 
         let saved = state
             .db
@@ -945,6 +959,7 @@ async fn update_current_claude_provider_syncs_live_when_proxy_takeover_detected_
     );
 
     ProviderService::update(&state, AppType::Claude, None, updated.clone())
+        .await
         .expect("update current provider");
 
     let backup = db
@@ -1085,6 +1100,7 @@ requires_openai_auth = true
     });
 
     ProviderService::update(&state, AppType::Codex, None, updated.clone())
+        .await
         .expect("update current Codex provider mapping");
 
     let catalog_path = crate::codex_config::get_codex_model_catalog_path();
@@ -1101,6 +1117,7 @@ requires_openai_auth = true
 
     updated.settings_config["modelCatalog"] = json!({ "models": [] });
     ProviderService::update(&state, AppType::Codex, None, updated)
+        .await
         .expect("remove current Codex provider mapping");
 
     let live_config = fs::read_to_string(crate::codex_config::get_codex_config_path())
@@ -1206,6 +1223,7 @@ async fn update_current_claude_desktop_provider_syncs_profile_when_proxy_takeove
     });
 
     ProviderService::update(&state, AppType::ClaudeDesktop, None, updated.clone())
+        .await
         .expect("update current provider");
 
     let backup = db
@@ -1218,7 +1236,7 @@ async fn update_current_claude_desktop_provider_syncs_profile_when_proxy_takeove
         "Claude Desktop provider edits should not rewrite takeover backup"
     );
 
-    let profile_path = claude_desktop_profile_path(home.dir.path());
+    let profile_path = claude_desktop_profile_path(home._dir.path());
     let profile: Value = read_json_file(&profile_path).expect("read desktop profile");
     assert_eq!(
         profile["inferenceGatewayBaseUrl"],
@@ -1244,9 +1262,13 @@ fn rename_rejects_missing_original_provider() {
         let mut renamed = original.clone();
         renamed.id = "deepseek-copy".to_string();
 
-        let err =
-            ProviderService::update(state, AppType::OpenClaw, Some("missing-provider"), renamed)
-                .expect_err("stale originalId should be rejected");
+        let err = tauri::async_runtime::block_on(ProviderService::update(
+            state,
+            AppType::OpenClaw,
+            Some("missing-provider"),
+            renamed,
+        ))
+        .expect_err("stale originalId should be rejected");
 
         assert!(
             err.to_string().contains("Original provider"),
@@ -1294,8 +1316,13 @@ fn db_only_additive_update_survives_live_config_parse_errors() {
         updated.name = "DeepSeek Edited".to_string();
         updated.meta.get_or_insert_with(ProviderMeta::default);
 
-        ProviderService::update(state, AppType::OpenClaw, None, updated)
-            .expect("db-only update should ignore live parse errors");
+        tauri::async_runtime::block_on(ProviderService::update(
+            state,
+            AppType::OpenClaw,
+            None,
+            updated,
+        ))
+        .expect("db-only update should ignore live parse errors");
 
         let saved = state
             .db
@@ -1314,8 +1341,11 @@ fn sync_current_provider_for_app_skips_db_only_opencode_provider() {
         ProviderService::add(state, AppType::OpenCode, provider.clone(), false)
             .expect("seed db-only opencode provider");
 
-        ProviderService::sync_current_provider_for_app(state, AppType::OpenCode)
-            .expect("sync additive opencode providers");
+        tauri::async_runtime::block_on(ProviderService::sync_current_provider_for_app(
+            state,
+            AppType::OpenCode,
+        ))
+        .expect("sync additive opencode providers");
 
         let live_providers =
             crate::opencode_config::get_providers().expect("read opencode providers after sync");
@@ -1334,8 +1364,11 @@ fn sync_current_provider_for_app_skips_db_only_openclaw_provider() {
         ProviderService::add(state, AppType::OpenClaw, provider.clone(), false)
             .expect("seed db-only openclaw provider");
 
-        ProviderService::sync_current_provider_for_app(state, AppType::OpenClaw)
-            .expect("sync additive openclaw providers");
+        tauri::async_runtime::block_on(ProviderService::sync_current_provider_for_app(
+            state,
+            AppType::OpenClaw,
+        ))
+        .expect("sync additive openclaw providers");
 
         let live_providers =
             crate::openclaw_config::get_providers().expect("read openclaw providers after sync");
@@ -1365,8 +1398,11 @@ fn sync_current_provider_for_app_preserves_legacy_live_opencode_provider() {
             .save_provider(AppType::OpenCode.as_str(), &updated)
             .expect("update legacy opencode provider in db");
 
-        ProviderService::sync_current_provider_for_app(state, AppType::OpenCode)
-            .expect("sync legacy opencode provider");
+        tauri::async_runtime::block_on(ProviderService::sync_current_provider_for_app(
+            state,
+            AppType::OpenCode,
+        ))
+        .expect("sync legacy opencode provider");
 
         let live_providers =
             crate::opencode_config::get_providers().expect("read opencode providers");
@@ -1391,8 +1427,11 @@ fn sync_current_provider_for_app_restores_legacy_opencode_provider_after_live_re
             .save_provider(AppType::OpenCode.as_str(), &provider)
             .expect("seed legacy opencode provider in db");
 
-        ProviderService::sync_current_provider_for_app(state, AppType::OpenCode)
-            .expect("sync legacy opencode provider after reset");
+        tauri::async_runtime::block_on(ProviderService::sync_current_provider_for_app(
+            state,
+            AppType::OpenCode,
+        ))
+        .expect("sync legacy opencode provider after reset");
 
         let live_providers =
             crate::opencode_config::get_providers().expect("read opencode providers");
@@ -1419,8 +1458,11 @@ fn sync_current_provider_for_app_restores_legacy_openclaw_provider_after_live_re
             .save_provider(AppType::OpenClaw.as_str(), &provider)
             .expect("seed legacy openclaw provider in db");
 
-        ProviderService::sync_current_provider_for_app(state, AppType::OpenClaw)
-            .expect("sync legacy openclaw provider after reset");
+        tauri::async_runtime::block_on(ProviderService::sync_current_provider_for_app(
+            state,
+            AppType::OpenClaw,
+        ))
+        .expect("sync legacy openclaw provider after reset");
 
         let live_providers =
             crate::openclaw_config::get_providers().expect("read openclaw providers");
@@ -1628,8 +1670,13 @@ fn legacy_additive_provider_still_errors_on_live_config_parse_failure() {
         let mut updated = provider.clone();
         updated.name = "Legacy Edited".to_string();
 
-        let err = ProviderService::update(state, AppType::OpenClaw, None, updated)
-            .expect_err("legacy providers should still surface live parse errors");
+        let err = tauri::async_runtime::block_on(ProviderService::update(
+            state,
+            AppType::OpenClaw,
+            None,
+            updated,
+        ))
+        .expect_err("legacy providers should still surface live parse errors");
         assert!(
             err.to_string().contains("Failed to parse OpenClaw config"),
             "expected parse error, got {err:?}"
@@ -1653,8 +1700,13 @@ fn update_persists_non_current_omo_variants_in_database() {
             updated.settings_config["agents"]["writer"]["model"] =
                 Value::String(format!("{category}-next-model"));
 
-            ProviderService::update(state, AppType::OpenCode, None, updated)
-                .unwrap_or_else(|err| panic!("update {category} provider: {err}"));
+            tauri::async_runtime::block_on(ProviderService::update(
+                state,
+                AppType::OpenCode,
+                None,
+                updated,
+            ))
+            .unwrap_or_else(|err| panic!("update {category} provider: {err}"));
 
             let saved = state
                 .db
@@ -1694,8 +1746,13 @@ fn update_current_omo_variant_rewrites_config_from_saved_provider() {
             updated.settings_config["otherFields"]["theme"] =
                 Value::String(format!("{category}-light"));
 
-            ProviderService::update(state, AppType::OpenCode, None, updated)
-                .unwrap_or_else(|err| panic!("update current {category} provider: {err}"));
+            tauri::async_runtime::block_on(ProviderService::update(
+                state,
+                AppType::OpenCode,
+                None,
+                updated,
+            ))
+            .unwrap_or_else(|err| panic!("update current {category} provider: {err}"));
 
             let saved = state
                 .db
@@ -1747,8 +1804,13 @@ fn update_current_omo_variant_does_not_persist_database_when_file_write_fails() 
         updated.settings_config["agents"]["writer"]["model"] =
             Value::String("omo-saved-model".to_string());
 
-        ProviderService::update(state, AppType::OpenCode, None, updated)
-            .expect_err("update should fail when current omo file write fails");
+        tauri::async_runtime::block_on(ProviderService::update(
+            state,
+            AppType::OpenCode,
+            None,
+            updated,
+        ))
+        .expect_err("update should fail when current omo file write fails");
 
         let saved = state
             .db
@@ -1805,8 +1867,13 @@ fn update_current_omo_variant_rolls_back_file_when_plugin_sync_fails() {
             Value::String("omo-saved-model".to_string());
         updated.settings_config["otherFields"]["theme"] = Value::String("omo-light".to_string());
 
-        ProviderService::update(state, AppType::OpenCode, None, updated)
-            .expect_err("update should fail when plugin sync fails");
+        tauri::async_runtime::block_on(ProviderService::update(
+            state,
+            AppType::OpenCode,
+            None,
+            updated,
+        ))
+        .expect_err("update should fail when plugin sync fails");
 
         let saved = state
             .db

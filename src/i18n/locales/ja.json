@@ -2076,7 +2076,10 @@
       "pathPlaceholder": "/path/to/project",
       "profile": "プロジェクト",
       "add": "ルールを追加",
-      "saved": "ディレクトリルールを保存しました"
+      "saved": "ディレクトリルールを保存しました",
+      "globHint": "パスはそのフォルダーとサブフォルダーに一致します。glob も使えます：* と ? は 1 階層内、** は複数階層、~ はホームフォルダーです。最も具体的なルールが優先されます。",
+      "cliHint": "シェルフック（direnv、chpwd）から実行できます：cc-switch profile apply \"<プロジェクト>\"",
+      "globPlaceholder": "~/work/*/api"
     }
   },
   "workspace": {

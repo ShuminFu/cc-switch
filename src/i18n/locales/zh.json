@@ -2076,7 +2076,10 @@
       "pathPlaceholder": "/path/to/project",
       "profile": "项目",
       "add": "添加规则",
-      "saved": "目录规则已保存"
+      "saved": "目录规则已保存",
+      "globHint": "路径会匹配该文件夹及其子文件夹，也支持 glob：* 和 ? 只在单层文件夹内，** 可跨多层，~ 表示主目录。最具体的规则优先。",
+      "cliHint": "Shell 钩子（direnv、chpwd）可执行：cc-switch profile apply \"<项目>\"",
+      "globPlaceholder": "~/work/*/api"
     }
   },
   "workspace": {

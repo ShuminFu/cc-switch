@@ -1,8 +1,6 @@
 //! 托盘菜单管理模块
 //!
 //! 负责系统托盘图标和菜单的创建、更新和事件处理。
-// Legacy synchronous call sites (QA-03): new code must not add block_on.
-#![allow(clippy::disallowed_methods)]
 
 use once_cell::sync::Lazy;
 use tauri::menu::{CheckMenuItem, Menu, MenuBuilder, MenuItem, Submenu, SubmenuBuilder};
@@ -58,6 +56,8 @@ pub struct TrayTexts {
     pub _auto_label: &'static str,
     pub projects_label: &'static str,
     pub no_project_label: &'static str,
+    /// FEAT-10: prefix of the "last matched directory rule" entry.
+    pub matched_rule_label: &'static str,
 }
 
 /// 将系统区域标识映射为托盘支持的语言码。
@@ -107,6 +107,7 @@ impl TrayTexts {
                 _auto_label: "Auto (Failover)",
                 projects_label: "Projects",
                 no_project_label: "No project",
+                matched_rule_label: "Matched rule",
             },
             "ja" => Self {
                 show_main: "メインウィンドウを開く",
@@ -117,6 +118,7 @@ impl TrayTexts {
                 _auto_label: "自動 (フェイルオーバー)",
                 projects_label: "プロジェクト",
                 no_project_label: "プロジェクトを使用しない",
+                matched_rule_label: "一致したルール",
             },
             "zh-TW" => Self {
                 show_main: "開啟主介面",
@@ -127,6 +129,7 @@ impl TrayTexts {
                 _auto_label: "自動 (故障轉移)",
                 projects_label: "專案",
                 no_project_label: "不使用專案",
+                matched_rule_label: "命中規則",
             },
             _ => Self {
                 show_main: "打开主界面",
@@ -137,6 +140,7 @@ impl TrayTexts {
                 _auto_label: "自动 (故障转移)",
                 projects_label: "项目",
                 no_project_label: "不使用项目",
+                matched_rule_label: "命中规则",
             },
         }
     }
@@ -424,49 +428,47 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
     log::info!("应用项目: {profile_id}（{scope_str} 组）");
     let app_handle = app.clone();
     let profile_id = profile_id.to_string();
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(app_state) = app_handle.try_state::<AppState>() else {
-            return;
-        };
-        match crate::services::profile::ProfileService::apply(app_state.inner(), &profile_id, scope)
-        {
-            Ok((warnings, should_stop_proxy)) => {
-                for warning in &warnings {
-                    log::warn!("[Profile] 应用项目 {profile_id} 警告: {warning}");
-                }
-
-                if should_stop_proxy {
-                    let app_handle2 = app_handle.clone();
-                    let proxy_service = app_state.proxy_service.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(e) = proxy_service.stop().await {
-                            log::warn!("托盘切换项目后停止代理服务失败: {e}");
-                        }
-                        if let Some(state) = app_handle2.try_state::<AppState>() {
-                            crate::commands::emit_profile_apply_events(
-                                &app_handle2,
-                                state.inner(),
-                                &profile_id,
-                                scope,
-                            );
-                        }
-                    });
-                } else {
-                    crate::commands::emit_profile_apply_events(
-                        &app_handle,
-                        app_state.inner(),
-                        &profile_id,
-                        scope,
-                    );
-                }
-            }
-            Err(e) => {
-                log::error!("应用项目 {profile_id} 失败: {e}");
-                refresh_tray_menu(&app_handle);
-            }
-        }
+    // FIX-05: never block the main (tray event) thread.
+    tauri::async_runtime::spawn(async move {
+        apply_profile_from_tray(&app_handle, &profile_id, scope).await;
     });
     true
+}
+
+/// Apply a profile from the tray (shared by the profile submenu and FEAT-10's
+/// directory-rule entry), then stop the proxy when advised and notify the UI.
+pub(crate) async fn apply_profile_from_tray(
+    app_handle: &tauri::AppHandle,
+    profile_id: &str,
+    scope: crate::services::profile::ProfileScope,
+) {
+    let Some(app_state) = app_handle.try_state::<AppState>() else {
+        return;
+    };
+    match crate::services::profile::ProfileService::apply(app_state.inner(), profile_id, scope)
+        .await
+    {
+        Ok((warnings, should_stop_proxy)) => {
+            for warning in &warnings {
+                log::warn!("[Profile] 应用项目 {profile_id} 警告: {warning}");
+            }
+            if should_stop_proxy {
+                if let Err(e) = app_state.proxy_service.stop().await {
+                    log::warn!("托盘切换项目后停止代理服务失败: {e}");
+                }
+            }
+            crate::commands::emit_profile_apply_events(
+                app_handle,
+                app_state.inner(),
+                profile_id,
+                scope,
+            );
+        }
+        Err(e) => {
+            log::error!("应用项目 {profile_id} 失败: {e}");
+            refresh_tray_menu(app_handle);
+        }
+    }
 }
 
 /// 处理供应商托盘事件
@@ -478,8 +480,9 @@ pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> boo
                 log::info!("切换到{} Auto模式", section.log_name);
                 let app_handle = app.clone();
                 let app_type = section.app_type.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(e) = handle_auto_click(&app_handle, &app_type) {
+                // FIX-05: async task, never blocking the tray (main) thread.
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = handle_auto_click(&app_handle, &app_type).await {
                         log::error!("切换{}Auto模式失败: {e}", section.log_name);
                     }
                 });
@@ -491,8 +494,8 @@ pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> boo
             let app_handle = app.clone();
             let provider_id = suffix.to_string();
             let app_type = section.app_type.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                if let Err(e) = handle_provider_click(&app_handle, &app_type, &provider_id) {
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = handle_provider_click(&app_handle, &app_type, &provider_id).await {
                     log::error!("切换{}供应商失败: {e}", section.log_name);
                 }
             });
@@ -503,7 +506,7 @@ pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> boo
 }
 
 /// 处理 Auto 点击：启用 proxy 和 auto_failover
-fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), AppError> {
+async fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), AppError> {
     if let Some(app_state) = app.try_state::<AppState>() {
         let app_type_str = app_type.as_str();
 
@@ -533,10 +536,10 @@ fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), A
         let proxy_service = &app_state.proxy_service;
 
         // 1) 确保代理服务运行（会自动设置 proxy_enabled = true）
-        let is_running = futures::executor::block_on(proxy_service.is_running());
+        let is_running = proxy_service.is_running().await;
         if !is_running {
             log::info!("[Tray] Auto 模式：启动代理服务");
-            if let Err(e) = futures::executor::block_on(proxy_service.start()) {
+            if let Err(e) = proxy_service.start().await {
                 log::error!("[Tray] 启动代理服务失败: {e}");
                 return Err(AppError::Message(format!("启动代理服务失败: {e}")));
             }
@@ -544,9 +547,7 @@ fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), A
 
         // 2) 执行 Live 配置接管（确保该 app 被代理接管）
         log::info!("[Tray] Auto 模式：对 {app_type_str} 执行接管");
-        if let Err(e) =
-            futures::executor::block_on(proxy_service.set_takeover_for_app(app_type_str, true))
-        {
+        if let Err(e) = proxy_service.set_takeover_for_app(app_type_str, true).await {
             log::error!("[Tray] 执行接管失败: {e}");
             return Err(AppError::Message(format!("执行接管失败: {e}")));
         }
@@ -557,9 +558,10 @@ fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), A
             .set_proxy_flags_sync(app_type_str, true, true)?;
 
         // 3.1) 立即切到队列 P1（热切换：不写 Live，仅更新 DB/settings/备份）
-        if let Err(e) = futures::executor::block_on(
-            proxy_service.switch_proxy_target(app_type_str, &p1_provider_id),
-        ) {
+        if let Err(e) = proxy_service
+            .switch_proxy_target(app_type_str, &p1_provider_id)
+            .await
+        {
             log::error!("[Tray] Auto 模式切换到队列 P1 失败: {e}");
             return Err(AppError::Message(format!(
                 "Auto 模式切换到队列 P1 失败: {e}"
@@ -592,7 +594,7 @@ fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), A
 }
 
 /// 处理供应商点击：关闭 auto_failover + 切换供应商
-fn handle_provider_click(
+async fn handle_provider_click(
     app: &tauri::AppHandle,
     app_type: &AppType,
     provider_id: &str,
@@ -608,7 +610,8 @@ fn handle_provider_click(
 
         // 切换供应商。需要本地路由的供应商也不在这里自动启动代理，
         // 由用户在页面/设置中手动开启。
-        crate::services::ProviderService::switch(app_state.inner(), app_type.clone(), provider_id)?;
+        crate::services::ProviderService::switch(app_state.inner(), app_type.clone(), provider_id)
+            .await?;
 
         // 更新托盘菜单
         if let Ok(new_menu) = create_tray_menu(app, app_state.inner()) {
@@ -633,6 +636,30 @@ fn handle_provider_click(
         }
     }
     Ok(())
+}
+
+/// FEAT-10: "Claude Code · Work" when a project is active in the group.
+fn profile_scope_label(
+    scope_name: &str,
+    profiles: &[crate::database::Profile],
+    current_profile_id: &str,
+) -> String {
+    profiles
+        .iter()
+        .find(|p| !current_profile_id.is_empty() && p.id == current_profile_id)
+        .map(|p| format!("{scope_name} · {}", p.name))
+        .unwrap_or_else(|| scope_name.to_string())
+}
+
+/// FEAT-10: "Matched rule: ~/work/* → Work" for the last directory-rule match
+/// (None when its project no longer exists).
+fn matched_rule_menu_label(
+    prefix: &str,
+    m: &crate::services::profile::DirectoryRuleMatch,
+    profiles: &[crate::database::Profile],
+) -> Option<String> {
+    let profile = profiles.iter().find(|p| p.id == m.profile_id)?;
+    Some(format!("{prefix}: {} → {}", m.rule_path, profile.name))
 }
 
 /// 创建动态托盘菜单
@@ -674,7 +701,7 @@ pub fn create_tray_menu(
         .separator();
 
     // Pre-compute proxy running state (used to disable official providers in tray menu)
-    let is_proxy_running = futures::executor::block_on(app_state.proxy_service.is_running());
+    let is_proxy_running = app_state.proxy_service.is_running_now();
 
     // 每个应用类型折叠为子菜单，避免供应商过多时菜单过长
     for section in TRAY_SECTIONS.iter() {
@@ -711,7 +738,9 @@ pub fn create_tray_menu(
 
             // Check if this app is under proxy takeover (for disabling official providers)
             let is_app_taken_over = is_proxy_running
-                && (futures::executor::block_on(app_state.db.get_live_backup(app_type_str))
+                && (app_state
+                    .db
+                    .get_live_backup_sync(app_type_str)
                     .ok()
                     .flatten()
                     .is_some()
@@ -775,6 +804,14 @@ pub fn create_tray_menu(
             Vec::new()
         };
 
+        // FEAT-10: the directory rule that matched most recently (session
+        // resume or `cc-switch profile apply`), shown read-only in the menu.
+        let last_match = if profiles.is_empty() {
+            None
+        } else {
+            crate::services::profile::last_directory_rule_match(&app_state.db)
+        };
+
         let mut scope_submenus = Vec::new();
         for scope in ProfileScope::ALL {
             if profiles.is_empty()
@@ -790,15 +827,17 @@ pub fn create_tray_menu(
                 .get_current_profile_id(scope.as_str())?
                 .unwrap_or_default();
             // 分组标签用产品名，不进 i18n
-            let scope_label = match scope {
+            let scope_name = match scope {
                 ProfileScope::Claude => "Claude Code",
                 ProfileScope::ClaudeDesktop => "Claude Desktop",
                 ProfileScope::Codex => "Codex",
             };
+            // FEAT-10: show the active project next to the group name.
+            let scope_label = profile_scope_label(scope_name, &profiles, &current_profile_id);
             let mut scope_builder = SubmenuBuilder::with_id(
                 app,
                 format!("submenu_profiles_{}", scope.as_str()),
-                scope_label,
+                &scope_label,
             );
             for profile in &profiles {
                 let item = CheckMenuItem::with_id(
@@ -834,6 +873,15 @@ pub fn create_tray_menu(
                 SubmenuBuilder::with_id(app, "submenu_profiles", tray_texts.projects_label);
             for scope_submenu in &scope_submenus {
                 profiles_builder = profiles_builder.item(scope_submenu);
+            }
+            if let Some(label) = last_match
+                .as_ref()
+                .and_then(|m| matched_rule_menu_label(tray_texts.matched_rule_label, m, &profiles))
+            {
+                let matched_item =
+                    MenuItem::with_id(app, "matched_rule_info", &label, false, None::<&str>)
+                        .map_err(|e| AppError::Message(format!("创建目录规则菜单项失败: {e}")))?;
+                profiles_builder = profiles_builder.separator().item(&matched_item);
             }
             let profiles_submenu = profiles_builder
                 .build()
@@ -1530,5 +1578,49 @@ mod tests {
     fn script_summary_empty_data_returns_none() {
         let r = usage_result(true, vec![]);
         assert!(format_script_summary(&r).is_none());
+    }
+
+    fn profile(id: &str, name: &str) -> crate::database::Profile {
+        crate::database::Profile {
+            id: id.into(),
+            name: name.into(),
+            payload: "{}".into(),
+            sort_order: None,
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn profile_group_label_shows_the_active_project() {
+        let profiles = vec![profile("p1", "Work"), profile("p2", "Home")];
+        assert_eq!(
+            super::profile_scope_label("Claude Code", &profiles, "p2"),
+            "Claude Code · Home"
+        );
+        assert_eq!(super::profile_scope_label("Codex", &profiles, ""), "Codex");
+        assert_eq!(
+            super::profile_scope_label("Codex", &profiles, "gone"),
+            "Codex"
+        );
+    }
+
+    #[test]
+    fn matched_rule_label_names_rule_and_project() {
+        let profiles = vec![profile("p1", "Work")];
+        let m = crate::services::profile::DirectoryRuleMatch {
+            rule_path: "~/work/*".into(),
+            profile_id: "p1".into(),
+            cwd: "/home/me/work/a".into(),
+        };
+        assert_eq!(
+            super::matched_rule_menu_label("Matched rule", &m, &profiles).as_deref(),
+            Some("Matched rule: ~/work/* → Work")
+        );
+        let orphan = crate::services::profile::DirectoryRuleMatch {
+            profile_id: "deleted".into(),
+            ..m
+        };
+        assert!(super::matched_rule_menu_label("Matched rule", &orphan, &profiles).is_none());
     }
 }

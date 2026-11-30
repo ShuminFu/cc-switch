@@ -303,3 +303,16 @@ pub async fn auth_logout(
         _ => unreachable!(),
     }
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        auth_start_login,
+        auth_poll_for_account,
+        auth_list_accounts,
+        auth_get_status,
+        auth_remove_account,
+        auth_set_default_account,
+        auth_logout,
+    ]
+}

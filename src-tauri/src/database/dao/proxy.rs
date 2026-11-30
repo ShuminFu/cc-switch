@@ -82,7 +82,7 @@ impl Database {
             Ok(config) => Ok(config),
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 // 如果不存在，创建默认配置
-                self.init_proxy_config_rows().await?;
+                self.init_proxy_config_rows()?;
                 Ok(GlobalProxyConfig {
                     proxy_enabled: false,
                     listen_address: "127.0.0.1".to_string(),
@@ -134,7 +134,7 @@ impl Database {
         match result {
             Ok(value) => Ok(value),
             Err(rusqlite::Error::QueryReturnedNoRows) => {
-                self.init_proxy_config_rows().await?;
+                self.init_proxy_config_rows()?;
                 Ok("1".to_string())
             }
             Err(e) => Err(AppError::Database(e.to_string())),
@@ -180,7 +180,7 @@ impl Database {
         match result {
             Ok(value) => Ok(value),
             Err(rusqlite::Error::QueryReturnedNoRows) => {
-                self.init_proxy_config_rows().await?;
+                self.init_proxy_config_rows()?;
                 Ok(PRICING_SOURCE_RESPONSE.to_string())
             }
             Err(e) => Err(AppError::Database(e.to_string())),
@@ -260,7 +260,7 @@ impl Database {
             return Ok(config);
         }
         // 如果不存在，创建默认配置
-        self.init_proxy_config_rows().await?;
+        self.init_proxy_config_rows()?;
         Ok(AppProxyConfig {
             app_type: app_type.to_string(),
             enabled: false,
@@ -365,7 +365,7 @@ impl Database {
     /// 初始化 proxy_config 表的三行数据
     ///
     /// 使用与 schema.rs seed 相同的 per-app 默认值
-    async fn init_proxy_config_rows(&self) -> Result<(), AppError> {
+    fn init_proxy_config_rows(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         // 使用与 schema.rs seed 相同的 per-app 默认值
@@ -424,7 +424,13 @@ impl Database {
 
     /// 获取代理配置（兼容旧接口，返回 claude 行的配置）
     pub async fn get_proxy_config(&self) -> Result<ProxyConfig, AppError> {
-        // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
+        self.get_proxy_config_sync()
+    }
+
+    /// Synchronous [`Database::get_proxy_config`] for sync callers (FIX-05:
+    /// the body never awaited anything, so no executor is needed).
+    pub fn get_proxy_config_sync(&self) -> Result<ProxyConfig, AppError> {
+        // 使用 block 限制 conn 的作用域
         let result = {
             let conn = lock_conn!(self.conn);
             conn.query_row(
@@ -454,7 +460,7 @@ impl Database {
             Ok(config) => Ok(config),
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 // 如果不存在，初始化默认配置
-                self.init_proxy_config_rows().await?;
+                self.init_proxy_config_rows()?;
                 Ok(ProxyConfig::default())
             }
             Err(e) => Err(AppError::Database(e.to_string())),
@@ -759,7 +765,7 @@ impl Database {
             Ok(config) => Ok(config),
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 // 如果不存在，初始化默认配置
-                self.init_proxy_config_rows().await?;
+                self.init_proxy_config_rows()?;
                 Ok(crate::proxy::circuit_breaker::CircuitBreakerConfig::default())
             }
             Err(e) => Err(AppError::Database(e.to_string())),
@@ -835,6 +841,11 @@ impl Database {
 
     /// 获取 Live 配置备份
     pub async fn get_live_backup(&self, app_type: &str) -> Result<Option<LiveBackup>, AppError> {
+        self.get_live_backup_sync(app_type)
+    }
+
+    /// Synchronous [`Database::get_live_backup`] for sync callers (FIX-05).
+    pub fn get_live_backup_sync(&self, app_type: &str) -> Result<Option<LiveBackup>, AppError> {
         let conn = lock_conn!(self.conn);
 
         let result = conn.query_row(

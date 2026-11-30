@@ -334,3 +334,33 @@ pub fn install_skills_from_zip(
 
     SkillService::install_from_zip(&app_state.db, path, &app_type).map_err(|e| e.to_string())
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        get_installed_skills,
+        get_skill_backups,
+        delete_skill_backup,
+        install_skill_unified,
+        uninstall_skill_unified,
+        restore_skill_backup,
+        toggle_skill_app,
+        scan_unmanaged_skills,
+        import_skills_from_apps,
+        discover_available_skills,
+        check_skill_updates,
+        update_skill,
+        migrate_skill_storage,
+        search_skills_sh,
+        get_skills,
+        get_skills_for_app,
+        install_skill,
+        install_skill_for_app,
+        uninstall_skill,
+        uninstall_skill_for_app,
+        get_skill_repos,
+        add_skill_repo,
+        remove_skill_repo,
+        install_skills_from_zip,
+    ]
+}

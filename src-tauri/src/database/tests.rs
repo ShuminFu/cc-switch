@@ -1747,3 +1747,74 @@ fn sync_dumps_from_earlier_releases_preserve_all_rows() {
         assert!(checked >= 4, "{version}: only {checked} rows compared");
     }
 }
+
+/// FIX-11: opening the database and kicking off startup maintenance must not
+/// prune, roll up, vacuum or back up synchronously; that work only happens on
+/// the delayed background thread, and at most once per 24 h.
+#[test]
+#[serial_test::serial]
+fn init_and_startup_do_no_maintenance_synchronously() {
+    let home = tempfile::tempdir().unwrap();
+    let prev = std::env::var("CC_SWITCH_TEST_HOME").ok();
+    std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+    crate::settings::update_settings(crate::settings::AppSettings {
+        backup_interval_hours: Some(0),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let db_path = home.path().join("startup.db");
+    let old_ts = chrono::Utc::now().timestamp() - 40 * 86400;
+    let insert_old = |db: &Database, id: &str| {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model,
+                input_tokens, output_tokens, total_cost_micros,
+                latency_ms, status_code, created_at
+            ) VALUES (?1, 'p1', 'claude', 'claude-3', 100, 50, 10000, 100, 200, ?2)",
+            params![id, old_ts],
+        )
+        .unwrap();
+    };
+    let count = |db: &Database| -> i64 {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+            .unwrap()
+    };
+    {
+        let db = Database::init_at(&db_path).unwrap();
+        insert_old(&db, "old-req");
+    }
+
+    // Re-open: init must leave the 40-day-old row alone.
+    let db = std::sync::Arc::new(Database::init_at(&db_path).unwrap());
+    assert_eq!(count(&db), 1, "Database::init must not prune");
+
+    // Startup only schedules the work; nothing has run when it returns.
+    let handle = Database::spawn_startup_maintenance_after(
+        db.clone(),
+        std::time::Duration::from_millis(300),
+    )
+    .unwrap();
+    assert_eq!(count(&db), 1, "startup must not prune synchronously");
+    assert_eq!(db.get_setting(STARTUP_MAINTENANCE_KEY).unwrap(), None);
+
+    // The delayed path does the work and records when it ran.
+    handle.join().unwrap();
+    assert_eq!(count(&db), 0, "delayed maintenance prunes old rows");
+    assert!(db.get_setting(STARTUP_MAINTENANCE_KEY).unwrap().is_some());
+
+    // Within 24 h a second startup skips maintenance entirely.
+    insert_old(&db, "old-req-2");
+    Database::spawn_startup_maintenance_after(db.clone(), std::time::Duration::ZERO)
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(count(&db), 1, "maintenance runs at most once per 24 h");
+
+    match prev {
+        Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+        None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+    }
+}

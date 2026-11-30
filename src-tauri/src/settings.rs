@@ -342,7 +342,7 @@ pub struct CodexOfficialHistoryUnifyMigration {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileDirectoryRule {
-    /// 目录前缀（绝对路径；子目录同样匹配）
+    /// 目录前缀（绝对路径；子目录同样匹配），或 glob（`*` `?` `[..]` `**`，支持 `~`）
     pub path: String,
     pub profile_id: String,
 }

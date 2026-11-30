@@ -1,17 +1,13 @@
 //! Live configuration operations
 //!
 //! Handles reading and writing live configuration files for Claude, Codex, and Gemini.
-// Legacy synchronous call sites (QA-03): new code must not add block_on.
-#![allow(clippy::disallowed_methods)]
-
-use std::collections::HashMap;
 
 use serde_json::{json, Value};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 use crate::app_config::AppType;
-use crate::codex_config::{get_codex_auth_path, get_codex_config_path};
-use crate::config::{delete_file, get_claude_settings_path, read_json_file, write_json_file};
+
+use crate::config::{get_claude_settings_path, read_json_file, write_json_file};
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
@@ -816,79 +812,6 @@ pub(crate) fn normalize_provider_common_config_for_storage(
     Ok(())
 }
 
-/// Live configuration snapshot for backup/restore
-#[derive(Clone)]
-#[allow(dead_code)]
-pub(crate) enum LiveSnapshot {
-    Claude {
-        settings: Option<Value>,
-    },
-    Codex {
-        auth: Option<Value>,
-        config: Option<String>,
-    },
-    Gemini {
-        env: Option<HashMap<String, String>>,
-        config: Option<Value>,
-    },
-}
-
-impl LiveSnapshot {
-    #[allow(dead_code)]
-    pub(crate) fn restore(&self) -> Result<(), AppError> {
-        match self {
-            LiveSnapshot::Claude { settings } => {
-                let path = get_claude_settings_path();
-                if let Some(value) = settings {
-                    write_json_file(&path, value)?;
-                } else if path.exists() {
-                    delete_file(&path)?;
-                }
-            }
-            LiveSnapshot::Codex { auth, config } => {
-                let auth_path = get_codex_auth_path();
-                let config_path = get_codex_config_path();
-                if let Some(value) = auth {
-                    write_json_file(&auth_path, value)?;
-                } else if auth_path.exists() {
-                    delete_file(&auth_path)?;
-                }
-
-                if let Some(text) = config {
-                    crate::config::write_text_file(&config_path, text)?;
-                } else if config_path.exists() {
-                    delete_file(&config_path)?;
-                }
-            }
-            LiveSnapshot::Gemini { env, .. } => {
-                use crate::gemini_config::{
-                    get_gemini_env_path, get_gemini_settings_path, write_gemini_env_atomic,
-                };
-                let path = get_gemini_env_path();
-                if let Some(env_map) = env {
-                    write_gemini_env_atomic(env_map)?;
-                } else if path.exists() {
-                    delete_file(&path)?;
-                }
-
-                let settings_path = get_gemini_settings_path();
-                match self {
-                    LiveSnapshot::Gemini {
-                        config: Some(cfg), ..
-                    } => {
-                        write_json_file(&settings_path, cfg)?;
-                    }
-                    LiveSnapshot::Gemini { config: None, .. } if settings_path.exists() => {
-                        delete_file(&settings_path)?;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 /// Write live configuration snapshot for a provider
 pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Result<(), AppError> {
     crate::services::app_registry::get(app_type).write_live(provider)?;
@@ -955,7 +878,7 @@ pub(crate) fn sync_current_provider_for_app_to_live(
     Ok(())
 }
 
-fn sync_current_provider_for_app_respecting_takeover(
+async fn sync_current_provider_for_app_respecting_takeover(
     state: &AppState,
     app_type: &AppType,
 ) -> Result<(), AppError> {
@@ -969,7 +892,10 @@ fn sync_current_provider_for_app_respecting_takeover(
         return Ok(());
     };
 
-    let has_live_backup = futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
+    let has_live_backup = state
+        .db
+        .get_live_backup(app_type.as_str())
+        .await
         .ok()
         .flatten()
         .is_some();
@@ -984,12 +910,11 @@ fn sync_current_provider_for_app_respecting_takeover(
         if matches!(app_type, AppType::ClaudeDesktop) {
             write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
         } else {
-            futures::executor::block_on(
-                state
-                    .proxy_service
-                    .update_live_backup_from_provider(app_type.as_str(), provider),
-            )
-            .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+            state
+                .proxy_service
+                .update_live_backup_from_provider(app_type.as_str(), provider)
+                .await
+                .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
         }
         return Ok(());
     }
@@ -1004,7 +929,7 @@ fn sync_current_provider_for_app_respecting_takeover(
 /// 这确保了配置导入后无效 ID 会自动 fallback 到数据库。
 ///
 /// For additive mode apps (OpenCode), all providers are synced instead of just the current one.
-pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
+pub async fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
     // Sync providers based on mode
     for app_type in AppType::all() {
         if app_type.is_additive_mode() {
@@ -1014,7 +939,7 @@ pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
             // Switch mode: sync only current provider. During proxy takeover,
             // update the restore backup instead of rewriting the taken-over
             // live file.
-            sync_current_provider_for_app_respecting_takeover(state, &app_type)?;
+            sync_current_provider_for_app_respecting_takeover(state, &app_type).await?;
         }
     }
 
@@ -1381,6 +1306,7 @@ fn read_hermes_live_settings() -> Result<Value, AppError> {
 /// file (REF-01): OpenCode, OpenClaw and Hermes.
 pub(crate) trait AdditiveLive: Sync {
     /// The app this implements (checked against the registry in tests).
+    // Justified: implemented by every app but only read by the registry consistency tests.
     #[cfg_attr(not(test), allow(dead_code))]
     fn app(&self) -> AppType;
     /// Provider ids currently present in the live config

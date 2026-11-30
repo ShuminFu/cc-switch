@@ -522,3 +522,40 @@ pub async fn revoke_proxy_client_token(
     crate::proxy::access_token::revoke_client_token(state.db.as_ref(), &id)
         .map_err(|e| e.to_string())
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        start_proxy_server,
+        stop_proxy_server,
+        stop_proxy_with_restore,
+        get_proxy_takeover_status,
+        set_proxy_takeover_for_app,
+        get_proxy_status,
+        get_proxy_access_token,
+        regenerate_proxy_access_token,
+        get_proxy_lan_clients_enabled,
+        set_proxy_lan_clients_enabled,
+        list_proxy_client_tokens,
+        create_proxy_client_token,
+        revoke_proxy_client_token,
+        get_proxy_config,
+        update_proxy_config,
+        get_global_proxy_config,
+        update_global_proxy_config,
+        get_proxy_config_for_app,
+        update_proxy_config_for_app,
+        get_default_cost_multiplier,
+        set_default_cost_multiplier,
+        get_pricing_model_source,
+        set_pricing_model_source,
+        is_proxy_running,
+        is_live_takeover_active,
+        switch_proxy_provider,
+        get_provider_health,
+        reset_circuit_breaker,
+        get_circuit_breaker_config,
+        update_circuit_breaker_config,
+        get_circuit_breaker_stats,
+    ]
+}

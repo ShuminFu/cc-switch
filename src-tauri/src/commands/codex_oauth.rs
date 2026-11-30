@@ -89,3 +89,8 @@ pub async fn get_codex_oauth_models(
 
     crate::services::codex_oauth_models::fetch_models_with_token(&token, &id).await
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![get_codex_oauth_quota, get_codex_oauth_models,]
+}

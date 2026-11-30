@@ -115,16 +115,19 @@ async fn apply_directory_profile(
         rule.path,
         rule.profile_id
     );
-    let worker = app_handle.clone();
-    let profile_id = rule.profile_id.clone();
-    let (_warnings, should_stop_proxy) = tokio::task::spawn_blocking(move || {
-        let state = worker.state::<crate::store::AppState>();
-        crate::services::profile::ProfileService::apply(&state, &profile_id, scope)
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
     let state = app_handle.state::<crate::store::AppState>();
+    crate::services::profile::record_directory_rule_match(
+        &state.db,
+        &crate::services::profile::DirectoryRuleMatch {
+            rule_path: rule.path.clone(),
+            profile_id: rule.profile_id.clone(),
+            cwd: dir.to_string(),
+        },
+    );
+    let (_warnings, should_stop_proxy) =
+        crate::services::profile::ProfileService::apply(&state, &rule.profile_id, scope)
+            .await
+            .map_err(|e| e.to_string())?;
     if should_stop_proxy {
         if let Err(e) = state.proxy_service.stop().await {
             log::warn!("[Profile] 停止代理失败: {e}");
@@ -132,4 +135,15 @@ async fn apply_directory_profile(
     }
     crate::commands::emit_profile_apply_events(app_handle, &state, &rule.profile_id, scope);
     Ok(())
+}
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        list_sessions,
+        get_session_messages,
+        delete_session,
+        delete_sessions,
+        launch_session_terminal,
+    ]
 }

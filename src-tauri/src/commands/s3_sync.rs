@@ -131,7 +131,7 @@ pub async fn s3_sync_download(
 
     // Post-download sync is best-effort: snapshot restore has already succeeded.
     let warning = post_sync_warning_from_result(
-        tauri::async_runtime::spawn_blocking(move || run_post_import_sync(db_for_sync))
+        tauri::async_runtime::spawn(run_post_import_sync(db_for_sync))
             .await
             .map_err(|e| e.to_string()),
     );
@@ -171,6 +171,17 @@ pub async fn s3_sync_fetch_remote_info() -> Result<Value, String> {
         .await
         .map_err(|e| e.to_string())?;
     Ok(info.unwrap_or(json!({ "empty": true })))
+}
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        s3_test_connection,
+        s3_sync_upload,
+        s3_sync_download,
+        s3_sync_save_settings,
+        s3_sync_fetch_remote_info,
+    ]
 }
 
 #[cfg(test)]

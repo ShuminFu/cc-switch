@@ -156,7 +156,7 @@ pub async fn save_settings(
         // 报错让前端 saved=false 短路还原；回滚是整次保存的事务语义
         // （本开关的保存只携带开关相关字段）。
         if let Err(err) =
-            crate::services::provider::reapply_current_codex_official_live(state.inner())
+            crate::services::provider::reapply_current_codex_official_live(state.inner()).await
         {
             log::warn!("统一 Codex 会话历史开关变更后重写 live 配置失败，回滚设置: {err}");
             if let Err(rollback_err) = crate::settings::update_settings(existing) {
@@ -387,6 +387,36 @@ pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
         crate::auto_launch::disable_auto_launch().map_err(|e| format!("禁用开机自启失败: {e}"))?;
     }
     Ok(true)
+}
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        get_settings,
+        save_settings,
+        patch_settings,
+        get_sync_encryption_enabled,
+        set_sync_encryption_passphrase,
+        has_codex_unify_history_backup,
+        restore_codex_unified_history,
+        get_rectifier_config,
+        set_rectifier_config,
+        get_optimizer_config,
+        set_optimizer_config,
+        get_copilot_optimizer_config,
+        set_copilot_optimizer_config,
+        get_log_config,
+        set_log_config,
+        restart_app,
+        install_update_and_restart,
+        check_app_update_available,
+        get_app_config_dir_override,
+        set_app_config_dir_override,
+        set_provider_secrets_in_keychain,
+        get_provider_secrets_vault_status,
+        set_auto_launch,
+        get_auto_launch_status,
+    ]
 }
 
 #[cfg(test)]

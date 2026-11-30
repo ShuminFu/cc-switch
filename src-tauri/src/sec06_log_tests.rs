@@ -31,19 +31,22 @@ fn deeplink_import_logs_no_raw_url_or_key() {
     let url = format!(
         "ccswitch://v1/import?resource=provider&app=claude&name=Sec06&endpoint=https%3A%2F%2Fapi.example.com&apiKey={DEEPLINK_KEY}&model=claude-test"
     );
-    let request = crate::parse_deeplink_for_handling(&url, "test")
+    let request = crate::bootstrap::deeplink::parse_deeplink_for_handling(&url, "test")
         .expect("ccswitch url")
         .expect("parses");
     let db = std::sync::Arc::new(crate::Database::memory().unwrap());
     let state = crate::store::AppState::new(db.clone());
-    let id = crate::import_provider_from_deeplink(&state, request).expect("import");
+    let id = tauri::async_runtime::block_on(crate::import_provider_from_deeplink(&state, request))
+        .expect("import");
     assert!(db.get_provider_by_id(&id, "claude").unwrap().is_some());
 
     // A malformed link carrying the same key goes through the error path.
     let bad = format!("ccswitch://v1/import?resource=bogus&apiKey={DEEPLINK_KEY}");
-    assert!(crate::parse_deeplink_for_handling(&bad, "test")
-        .unwrap()
-        .is_err());
+    assert!(
+        crate::bootstrap::deeplink::parse_deeplink_for_handling(&bad, "test")
+            .unwrap()
+            .is_err()
+    );
 
     let lines = capture.lines();
     assert!(

@@ -68,9 +68,8 @@ pub fn is_auto_launch_enabled() -> Result<bool, AppError> {
         .map_err(|e| AppError::Message(format!("检查开机自启状态失败: {e}")))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
-    #[allow(unused_imports)]
     use super::*;
 
     #[cfg(target_os = "macos")]

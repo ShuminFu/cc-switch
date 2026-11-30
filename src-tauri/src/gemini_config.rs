@@ -70,7 +70,7 @@ pub fn parse_env_file(content: &str) -> HashMap<String, String> {
 /// - 配置文件错误诊断
 ///
 /// 已有完整的测试覆盖，可直接使用。
-#[allow(dead_code)]
+#[allow(dead_code)] // Justified: strict parser kept for import validation; covered by the tests below.
 pub fn parse_env_file_strict(content: &str) -> Result<HashMap<String, String>, AppError> {
     let mut map = HashMap::new();
 

@@ -125,3 +125,23 @@ pub fn set_openclaw_tools(
 ) -> Result<openclaw_config::OpenClawWriteOutcome, String> {
     openclaw_config::set_tools_config(&tools).map_err(|e| e.to_string())
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        import_openclaw_providers_from_live,
+        get_openclaw_live_provider_ids,
+        get_openclaw_live_provider,
+        scan_openclaw_config_health,
+        get_openclaw_default_model,
+        set_openclaw_default_model,
+        get_openclaw_model_catalog,
+        set_openclaw_model_catalog,
+        get_openclaw_agents_defaults,
+        set_openclaw_agents_defaults,
+        get_openclaw_env,
+        set_openclaw_env,
+        get_openclaw_tools,
+        set_openclaw_tools,
+    ]
+}

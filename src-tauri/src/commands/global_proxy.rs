@@ -245,3 +245,14 @@ pub async fn scan_local_proxies() -> Vec<DetectedProxy> {
     .await
     .unwrap_or_default()
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        get_global_proxy_url,
+        set_global_proxy_url,
+        test_proxy_url,
+        get_upstream_proxy_status,
+        scan_local_proxies,
+    ]
+}

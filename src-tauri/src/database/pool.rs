@@ -302,7 +302,7 @@ impl Database {
     }
 
     /// Whether reads are served by a separate pool (WAL on-disk database).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn has_reader_pool(&self) -> bool {
         self.readers.is_some()
     }

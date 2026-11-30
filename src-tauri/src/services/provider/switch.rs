@@ -1,8 +1,6 @@
 //! Provider switching (normal and takeover-aware) and live re-sync.
 //!
 //! Split out of `services/provider/mod.rs` (REF-07).
-// Legacy synchronous call sites (QA-03): new code must not add block_on.
-#![allow(clippy::disallowed_methods)]
 
 use super::*;
 
@@ -19,7 +17,11 @@ impl ProviderService {
     ///    c. Update database is_current (as default for new devices)
     ///    d. Write target provider config to live files
     ///    e. Sync MCP configuration
-    pub fn switch(state: &AppState, app_type: AppType, id: &str) -> Result<SwitchResult, AppError> {
+    pub async fn switch(
+        state: &AppState,
+        app_type: AppType,
+        id: &str,
+    ) -> Result<SwitchResult, AppError> {
         // Check if provider exists
         let providers = state.db.get_all_providers(app_type.as_str())?;
         let _provider = providers
@@ -50,9 +52,12 @@ impl ProviderService {
             app_type,
             AppType::Claude | AppType::Codex | AppType::Gemini | AppType::GrokBuild
         ) {
-            Some(futures::executor::block_on(
-                state.proxy_service.lock_switch_for_app(app_type.as_str()),
-            ))
+            Some(
+                state
+                    .proxy_service
+                    .lock_switch_for_app(app_type.as_str())
+                    .await,
+            )
         } else {
             None
         };
@@ -60,11 +65,13 @@ impl ProviderService {
         // Backup or live placeholders mean the live file is owned by proxy
         // takeover, even if the proxy server is temporarily stopped or is in the
         // activation window before enabled=true is committed.
-        let is_app_taken_over =
-            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                .ok()
-                .flatten()
-                .is_some();
+        let is_app_taken_over = state
+            .db
+            .get_live_backup(app_type.as_str())
+            .await
+            .ok()
+            .flatten()
+            .is_some();
         let live_taken_over = state
             .proxy_service
             .detect_takeover_in_live_config_for_app(&app_type);
@@ -94,12 +101,11 @@ impl ProviderService {
                 id
             );
 
-            futures::executor::block_on(
-                state
-                    .proxy_service
-                    .hot_switch_provider_inner(app_type.as_str(), id),
-            )
-            .map_err(|e| AppError::Message(format!("热切换失败: {e}")))?;
+            state
+                .proxy_service
+                .hot_switch_provider_inner(app_type.as_str(), id)
+                .await
+                .map_err(|e| AppError::Message(format!("热切换失败: {e}")))?;
 
             // The proxy server will route requests to the new provider via is_current.
             // MCP sync is intentionally skipped while Live config is owned by takeover.
@@ -263,11 +269,11 @@ impl ProviderService {
     }
 
     /// Sync current provider to live configuration (re-export)
-    pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
-        sync_current_to_live(state)
+    pub async fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
+        sync_current_to_live(state).await
     }
 
-    pub fn sync_current_provider_for_app(
+    pub async fn sync_current_provider_for_app(
         state: &AppState,
         app_type: AppType,
     ) -> Result<(), AppError> {
@@ -286,11 +292,13 @@ impl ProviderService {
             return Ok(());
         };
 
-        let has_live_backup =
-            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                .ok()
-                .flatten()
-                .is_some();
+        let has_live_backup = state
+            .db
+            .get_live_backup(app_type.as_str())
+            .await
+            .ok()
+            .flatten()
+            .is_some();
 
         let live_taken_over = state
             .proxy_service
@@ -304,12 +312,11 @@ impl ProviderService {
                 return Ok(());
             }
 
-            futures::executor::block_on(
-                state
-                    .proxy_service
-                    .update_live_backup_from_provider(app_type.as_str(), provider),
-            )
-            .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+            state
+                .proxy_service
+                .update_live_backup_from_provider(app_type.as_str(), provider)
+                .await
+                .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
             return Ok(());
         }
 

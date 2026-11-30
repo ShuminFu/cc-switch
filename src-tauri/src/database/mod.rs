@@ -117,6 +117,14 @@ fn register_db_change_hook(
     }
 }
 
+/// FIX-11: delay before startup maintenance runs, so it never competes with
+/// window creation and the first queries.
+const STARTUP_MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+/// Settings key recording when startup maintenance last ran.
+const STARTUP_MAINTENANCE_KEY: &str = "last_startup_maintenance_at";
+/// Startup maintenance runs at most once per this many seconds.
+const STARTUP_MAINTENANCE_MIN_INTERVAL_SECS: i64 = 24 * 60 * 60;
+
 impl Database {
     /// 初始化数据库连接并创建表
     ///
@@ -218,32 +226,48 @@ impl Database {
             .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
-    /// FIX-11：启动维护（清理旧日志、汇总归档、增量 vacuum）放到后台线程，
-    /// 并且 24 小时内最多执行一次，避免大库冷启动变慢。
+    /// FIX-11：启动维护（周期备份检查、清理旧日志、汇总归档、增量 vacuum）全部放到
+    /// 后台线程，延迟 30 秒后执行，且维护 24 小时内最多执行一次，避免大库冷启动变慢。
+    /// 启动流程中不得再同步调用任何维护函数。
     pub fn spawn_startup_maintenance(db: std::sync::Arc<Database>) {
-        const KEY: &str = "last_startup_maintenance_at";
-        const MIN_INTERVAL_SECS: i64 = 24 * 60 * 60;
-        let spawn = std::thread::Builder::new()
+        if let Err(e) = Self::spawn_startup_maintenance_after(db, STARTUP_MAINTENANCE_DELAY) {
+            log::warn!("启动数据库维护线程失败: {e}");
+        }
+    }
+
+    /// [`Database::spawn_startup_maintenance`] with an explicit delay (tests
+    /// use a short one). Returns the worker's handle.
+    pub(crate) fn spawn_startup_maintenance_after(
+        db: std::sync::Arc<Database>,
+        delay: std::time::Duration,
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
+        std::thread::Builder::new()
             .name("db-maintenance".to_string())
             .spawn(move || {
                 // 给启动流程让路
-                std::thread::sleep(std::time::Duration::from_secs(30));
-                let now = chrono::Utc::now().timestamp();
-                if let Ok(Some(last)) = db.get_setting(KEY) {
-                    if let Ok(last) = last.parse::<i64>() {
-                        if now - last < MIN_INTERVAL_SECS {
-                            log::debug!("跳过启动维护：距上次执行不足 24 小时");
-                            return;
-                        }
-                    }
+                std::thread::sleep(delay);
+                db.run_startup_maintenance_now();
+            })
+    }
+
+    /// The delayed startup work: a backup if the configured interval elapsed,
+    /// then maintenance unless it already ran within the last 24 h.
+    fn run_startup_maintenance_now(&self) {
+        if let Err(e) = self.backup_if_due() {
+            log::warn!("Periodic backup failed on startup: {e}");
+        }
+        let now = chrono::Utc::now().timestamp();
+        if let Ok(Some(last)) = self.get_setting(STARTUP_MAINTENANCE_KEY) {
+            if let Ok(last) = last.parse::<i64>() {
+                if now - last < STARTUP_MAINTENANCE_MIN_INTERVAL_SECS {
+                    log::debug!("跳过启动维护：距上次执行不足 24 小时");
+                    return;
                 }
-                db.run_maintenance();
-                if let Err(e) = db.set_setting(KEY, &now.to_string()) {
-                    log::warn!("记录维护时间失败: {e}");
-                }
-            });
-        if let Err(e) = spawn {
-            log::warn!("启动数据库维护线程失败: {e}");
+            }
+        }
+        self.run_maintenance();
+        if let Err(e) = self.set_setting(STARTUP_MAINTENANCE_KEY, &now.to_string()) {
+            log::warn!("记录维护时间失败: {e}");
         }
     }
 

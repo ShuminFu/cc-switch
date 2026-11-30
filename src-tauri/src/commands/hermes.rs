@@ -141,3 +141,19 @@ pub async fn launch_hermes_dashboard() -> Result<(), String> {
     .await
     .map_err(|e| format!("launch task join error: {e}"))?
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        import_hermes_providers_from_live,
+        get_hermes_live_provider_ids,
+        get_hermes_live_provider,
+        get_hermes_model_config,
+        open_hermes_web_ui,
+        launch_hermes_dashboard,
+        get_hermes_memory,
+        set_hermes_memory,
+        get_hermes_memory_limits,
+        set_hermes_memory_enabled,
+    ]
+}

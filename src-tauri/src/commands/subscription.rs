@@ -40,3 +40,8 @@ pub async fn get_subscription_quota(
     }
     inner
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![get_subscription_quota,]
+}

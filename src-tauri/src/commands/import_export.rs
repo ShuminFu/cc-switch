@@ -45,34 +45,29 @@ pub async fn import_config_from_file(
 ) -> Result<Value, String> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let backup_id = tauri::async_runtime::spawn_blocking(move || {
         let path_buf = PathBuf::from(&filePath);
-        let backup_id = db.import_sql(&path_buf)?;
-        let warning = post_sync_warning_from_result(Ok(run_post_import_sync(db_for_sync)));
-        if let Some(msg) = warning.as_ref() {
-            log::warn!("[Import] post-import sync warning: {msg}");
-        }
-        Ok::<_, AppError>(success_payload_with_warning(backup_id, warning))
+        db.import_sql(&path_buf)
     })
     .await
     .map_err(|e| format!("导入配置失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e: AppError| e.to_string())?;
+    let warning = post_sync_warning_from_result(Ok(run_post_import_sync(db_for_sync).await));
+    if let Some(msg) = warning.as_ref() {
+        log::warn!("[Import] post-import sync warning: {msg}");
+    }
+    Ok(success_payload_with_warning(backup_id, warning))
 }
 
 #[tauri::command]
 pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<Value, String> {
-    let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let app_state = AppState::new(db);
-        ProviderService::sync_current_to_live(&app_state)?;
-        Ok::<_, AppError>(json!({
-            "success": true,
-            "message": "Live configuration synchronized"
-        }))
-    })
-    .await
-    .map_err(|e| format!("同步当前供应商失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    ProviderService::sync_current_to_live(state.inner())
+        .await
+        .map_err(|e: AppError| e.to_string())?;
+    Ok(json!({
+        "success": true,
+        "message": "Live configuration synchronized"
+    }))
 }
 
 // ─── File dialogs ────────────────────────────────────────────
@@ -173,4 +168,21 @@ pub fn rename_db_backup(
 #[tauri::command]
 pub fn delete_db_backup(filename: String) -> Result<(), String> {
     Database::delete_backup(&filename).map_err(|e| e.to_string())
+}
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        export_config_to_file,
+        import_config_from_file,
+        save_file_dialog,
+        open_file_dialog,
+        open_zip_file_dialog,
+        create_db_backup,
+        list_db_backups,
+        restore_db_backup,
+        rename_db_backup,
+        delete_db_backup,
+        sync_current_providers_live,
+    ]
 }

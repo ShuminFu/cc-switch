@@ -20,7 +20,7 @@ const INSTALLABLE_TOOLS: &[(&str, &str)] = &[
 fn install_command(tool: &str) -> String {
     #[cfg(not(target_os = "windows"))]
     {
-        super::tools::install_command_for(tool)
+        super::tool_installations::install_command_for(tool)
     }
     #[cfg(target_os = "windows")]
     {

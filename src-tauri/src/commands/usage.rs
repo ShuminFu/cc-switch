@@ -376,3 +376,22 @@ pub struct ModelPricingInfo {
     pub cache_read_cost_per_million: String,
     pub cache_creation_cost_per_million: String,
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        get_usage_summary,
+        get_usage_summary_by_app,
+        get_usage_trends,
+        get_provider_stats,
+        get_model_stats,
+        get_request_logs,
+        get_request_detail,
+        get_model_pricing,
+        update_model_pricing,
+        delete_model_pricing,
+        check_provider_limits,
+        sync_session_usage,
+        get_usage_data_sources,
+    ]
+}

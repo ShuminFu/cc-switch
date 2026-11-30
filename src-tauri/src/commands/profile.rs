@@ -160,9 +160,8 @@ pub fn clear_current_profile(state: State<'_, AppState>, scope: String) -> Resul
 
 /// 应用项目快照（只作用于发起页所属分组内的应用）。
 ///
-/// FIX-05：`ProviderService::switch` 内部用 block_on 获取每应用切换锁。
-/// 同步命令跑在 UI 主线程上，等锁（代理重启时可能长达数秒）会冻结窗口；
-/// 因此这里改为 async 命令，并把同步流程放到 tokio 阻塞线程池执行。
+/// FIX-05：`ProviderService::switch` 异步等待每应用切换锁（代理重启时可能长达数秒），
+/// 不占用 UI 主线程。
 #[tauri::command]
 pub async fn apply_profile(
     app: tauri::AppHandle,
@@ -170,16 +169,11 @@ pub async fn apply_profile(
     scope: String,
 ) -> Result<Vec<String>, String> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
-    let worker_app = app.clone();
-    let worker_id = id.clone();
-    let (warnings, should_stop_proxy) = tokio::task::spawn_blocking(move || {
-        let state = worker_app.state::<AppState>();
-        ProfileService::apply(&state, &worker_id, scope).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("应用项目任务异常: {e}"))??;
-
     let state = app.state::<AppState>();
+    let (warnings, should_stop_proxy) = ProfileService::apply(&state, &id, scope)
+        .await
+        .map_err(|e| e.to_string())?;
+
     if should_stop_proxy {
         if let Err(e) = state.proxy_service.stop().await {
             log::warn!("切换项目后停止代理服务失败: {e}");
@@ -188,4 +182,16 @@ pub async fn apply_profile(
     emit_profile_apply_events(&app, &state, &id, scope);
 
     Ok(warnings)
+}
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        list_profiles,
+        create_profile,
+        update_profile,
+        delete_profile,
+        clear_current_profile,
+        apply_profile,
+    ]
 }

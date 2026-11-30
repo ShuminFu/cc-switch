@@ -361,3 +361,17 @@ pub async fn open_workspace_directory(handle: AppHandle, subdir: String) -> Resu
 
     Ok(true)
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        read_workspace_file,
+        write_workspace_file,
+        list_daily_memory_files,
+        read_daily_memory_file,
+        write_daily_memory_file,
+        delete_daily_memory_file,
+        search_daily_memory_files,
+        open_workspace_directory,
+    ]
+}

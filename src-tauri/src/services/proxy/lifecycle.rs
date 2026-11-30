@@ -393,6 +393,12 @@ impl ProxyService {
         self.server.read().await.is_some()
     }
 
+    /// Non-blocking [`ProxyService::is_running`] for sync callers such as the
+    /// tray menu (FIX-05). Reports `false` while a start/stop holds the lock.
+    pub fn is_running_now(&self) -> bool {
+        self.server.try_read().map(|s| s.is_some()).unwrap_or(false)
+    }
+
     /// 热更新熔断器配置
     ///
     /// 如果代理服务器正在运行，将新配置应用到所有已创建的熔断器实例

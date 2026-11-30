@@ -1,5 +1,6 @@
 pub mod providers;
-pub mod terminal;
+/// Session resume launchers; they live with the other terminal launchers (REF-05).
+pub use crate::services::terminal::session as terminal;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
