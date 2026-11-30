@@ -2,7 +2,7 @@
 // out of UsageScriptModal.tsx).
 
 import { TEMPLATE_TYPES } from "@/config/constants";
-import { extractCodexExperimentalBearerToken } from "@/utils/providerConfigUtils";
+import type { CodexTomlFields } from "@/lib/api/codexToml";
 import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
 import { asRecord } from "@/utils/typeGuards";
@@ -117,6 +117,8 @@ export function detectBalanceProvider(baseUrl: string | undefined): boolean {
 export function isOfficialSubscriptionProvider(
   provider: Provider,
   appId: AppId,
+  /** Codex: the provider's config.toml fields (read by the backend). */
+  codexFields?: CodexTomlFields,
 ) {
   if (!["claude", "codex", "gemini"].includes(appId)) return false;
   if (provider.category === "official") return true;
@@ -128,10 +130,7 @@ export function isOfficialSubscriptionProvider(
   }
   if (appId === "codex") {
     const apiKey = asRecord(config.auth).OPENAI_API_KEY;
-    const bearerToken =
-      typeof config.config === "string"
-        ? extractCodexExperimentalBearerToken(config.config)
-        : undefined;
+    const bearerToken = codexFields?.experimentalBearerToken;
     return (
       !bearerToken &&
       (!apiKey || (typeof apiKey === "string" && apiKey.trim() === ""))

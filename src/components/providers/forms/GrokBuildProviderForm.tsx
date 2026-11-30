@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useTranslation } from "react-i18next";
@@ -36,18 +36,14 @@ import {
   codexProviderPresets,
   type CodexProviderPreset,
 } from "@/config/codexProviderPresets";
-import {
-  codexApiFormatFromWireApi,
-  extractCodexBaseUrl,
-  extractCodexModelName,
-  extractCodexWireApi,
-} from "@/utils/providerConfigUtils";
+import { codexApiFormatFromWireApi } from "@/utils/providerConfigUtils";
 import {
   buildGrokBuildConfig,
   parseGrokBuildConfig,
   updateGrokBuildConfig,
   validateGrokBuildConfig,
 } from "@/utils/grokBuildConfig";
+import { inspectCodexToml } from "@/hooks/useCodexToml";
 import { resolveProviderIcon } from "@/utils/providerIcon";
 
 type GrokBuildProviderFormProps = Omit<ProviderFormProps, "appId">;
@@ -217,7 +213,12 @@ export function GrokBuildProviderForm({
     setRawConfig((current) => updateGrokBuildConfig(current, next));
   };
 
+  // REF-17: preset TOML fields are read by the backend; only the latest
+  // selection may apply its (asynchronous) result.
+  const latestPresetIdRef = useRef<string | null>(null);
+
   const handlePresetChange = (presetId: string) => {
+    latestPresetIdRef.current = presetId;
     setSelectedPresetId(presetId);
     if (presetId === "custom") {
       setCategory("custom");
@@ -231,13 +232,25 @@ export function GrokBuildProviderForm({
       (candidate) => candidate.id === presetId,
     );
     if (!entry) return;
-    const preset = entry.preset;
+    void inspectCodexToml(entry.preset.config)
+      .catch(() => undefined)
+      .then((fields) => {
+        if (latestPresetIdRef.current === presetId) {
+          applyPreset(entry.preset, fields);
+        }
+      });
+  };
+
+  const applyPreset = (
+    preset: (typeof grokPresetEntries)[number]["preset"],
+    fields: Awaited<ReturnType<typeof inspectCodexToml>> | undefined,
+  ) => {
     const presetName = preset.nameKey ? String(t(preset.nameKey)) : preset.name;
-    const presetBaseUrl = extractCodexBaseUrl(preset.config) ?? "";
-    const presetModel = extractCodexModelName(preset.config) ?? profile;
+    const presetBaseUrl = fields?.baseUrl ?? "";
+    const presetModel = fields?.model ?? profile;
     const presetApiFormat =
       preset.apiFormat ??
-      codexApiFormatFromWireApi(extractCodexWireApi(preset.config)) ??
+      codexApiFormatFromWireApi(fields?.wireApi) ??
       "openai_responses";
     const presetApiKey =
       "auth" in preset && typeof preset.auth?.OPENAI_API_KEY === "string"

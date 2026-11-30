@@ -19,7 +19,7 @@ import { providerPresets } from "@/config/claudeProviderPresets";
 import { codexProviderPresets } from "@/config/codexProviderPresets";
 import { geminiProviderPresets } from "@/config/geminiProviderPresets";
 import { claudeDesktopProviderPresets } from "@/config/claudeDesktopProviderPresets";
-import { extractCodexBaseUrl } from "@/utils/providerConfigUtils";
+import { inspectCodexToml } from "@/hooks/useCodexToml";
 import { extractGrokBuildBaseUrl } from "@/utils/grokBuildConfig";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
@@ -236,7 +236,10 @@ export function AddProviderDialog({
         } else if (appId === "codex") {
           const config = parsedConfig.config as string | undefined;
           if (config) {
-            const extractedBaseUrl = extractCodexBaseUrl(config);
+            // REF-17: read by the backend TOML parser.
+            const extractedBaseUrl = (
+              await inspectCodexToml(config).catch(() => undefined)
+            )?.baseUrl;
             if (extractedBaseUrl) {
               addUrl(extractedBaseUrl);
             }

@@ -1,9 +1,6 @@
 import type { AppId } from "@/lib/api";
 import type { Provider } from "@/types";
-import {
-  extractCodexBaseUrl,
-  extractCodexExperimentalBearerToken,
-} from "@/utils/providerConfigUtils";
+import type { CodexTomlFields } from "@/lib/api/codexToml";
 import { parseGrokBuildConfig } from "@/utils/grokBuildConfig";
 import { asRecord, asString } from "@/utils/typeGuards";
 import { logger } from "@/lib/log";
@@ -17,6 +14,7 @@ type SettingsConfig = Record<string, unknown>;
 type Extractor = (
   config: SettingsConfig,
   provider: Provider,
+  codexFields: CodexTomlFields | undefined,
 ) => ProviderCredentials;
 
 // Claude / Claude Desktop: { env: { ANTHROPIC_AUTH_TOKEN | ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL } }
@@ -38,14 +36,14 @@ const EXTRACTORS: Partial<Record<AppId, Extractor>> = {
   claude: fromAnthropicEnv,
   "claude-desktop": fromAnthropicEnv,
   // Codex: { auth: { OPENAI_API_KEY }, config: TOML string with base_url }
-  codex: (config) => {
+  // (the TOML fields are read by the backend and passed in, REF-17)
+  codex: (config, _provider, codexFields) => {
     const auth = asRecord(config.auth);
-    const configToml = asString(config.config) || "";
     const apiKey =
       typeof auth.OPENAI_API_KEY === "string" && auth.OPENAI_API_KEY.trim()
         ? auth.OPENAI_API_KEY
-        : extractCodexExperimentalBearerToken(configToml);
-    return { apiKey, baseUrl: extractCodexBaseUrl(configToml) };
+        : (codexFields?.experimentalBearerToken ?? undefined);
+    return { apiKey, baseUrl: codexFields?.baseUrl ?? undefined };
   },
   // Gemini: { env: { GEMINI_API_KEY, GOOGLE_GEMINI_BASE_URL } }
   gemini: (config) => {
@@ -88,12 +86,14 @@ const EXTRACTORS: Partial<Record<AppId, Extractor>> = {
 export function extractProviderCredentials(
   appId: AppId,
   provider: Provider,
+  /** Codex: the provider's config.toml fields (`useCodexTomlFields`). */
+  codexFields?: CodexTomlFields,
 ): ProviderCredentials {
   const config = provider.settingsConfig as SettingsConfig | undefined;
   const extractor = EXTRACTORS[appId];
   if (!config || !extractor) return { apiKey: undefined, baseUrl: undefined };
   try {
-    const raw = extractor(config, provider);
+    const raw = extractor(config, provider, codexFields);
     return {
       apiKey: raw.apiKey,
       baseUrl:

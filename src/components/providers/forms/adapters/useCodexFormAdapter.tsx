@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
@@ -8,13 +8,9 @@ import type {
   CodexChatReasoning,
   PromptCacheRoutingMode,
 } from "@/types";
-import {
-  codexApiFormatFromWireApi,
-  extractCodexModelName,
-  extractCodexWireApi,
-  setCodexModelName as setCodexModelNameInConfig,
-  setCodexWireApi,
-} from "@/utils/providerConfigUtils";
+import { codexApiFormatFromWireApi } from "@/utils/providerConfigUtils";
+import { codexTomlApi, type CodexTomlEdit } from "@/lib/api/codexToml";
+import { inspectCodexToml } from "@/hooks/useCodexToml";
 import CodexConfigEditor from "../CodexConfigEditor";
 import { CodexFormFields } from "../CodexFormFields";
 import { useApiKeyLink } from "../hooks/useApiKeyLink";
@@ -117,23 +113,26 @@ const normalizeCodexChatReasoningForSave = (
   };
 };
 
-function initialCodexApiFormat(
+function storedCodexApiFormat(
   initialData: ProviderFormInitialData | undefined,
-): CodexApiFormat {
+): CodexApiFormat | undefined {
   const apiFormat = initialData?.meta?.apiFormat;
-  if (
-    apiFormat === "openai_chat" ||
+  return apiFormat === "openai_chat" ||
     apiFormat === "anthropic" ||
     apiFormat === "openai_responses"
-  ) {
-    return apiFormat;
+    ? apiFormat
+    : undefined;
+}
+
+/** The API format a Codex config's `wire_api` implies (read by the backend). */
+async function apiFormatFromConfig(
+  config: string,
+): Promise<CodexApiFormat | undefined> {
+  try {
+    return codexApiFormatFromWireApi((await inspectCodexToml(config)).wireApi);
+  } catch {
+    return undefined;
   }
-  const config = initialData?.settingsConfig?.config;
-  return (
-    codexApiFormatFromWireApi(
-      extractCodexWireApi(typeof config === "string" ? config : ""),
-    ) ?? "openai_responses"
-  );
 }
 
 /** REF-11: the Codex `formMeta` sections, from the stored meta. */
@@ -144,7 +143,9 @@ export function initialCodexFormMeta(
   return {
     proxy: initialProxyRequestFormMeta(initialData),
     codex: {
-      apiFormat: initialCodexApiFormat(initialData),
+      // Without a stored format, `useCodexFormAdapter` derives it from the
+      // config's wire_api once the backend has read it.
+      apiFormat: storedCodexApiFormat(initialData) ?? "openai_responses",
       // Auth-field choice for the Anthropic Messages upstream (defaults to the Bearer form)
       anthropicAuthField:
         meta?.apiKeyField === "ANTHROPIC_API_KEY"
@@ -195,13 +196,13 @@ export function useCodexFormAdapter({
     codexCatalogModels,
     codexAuthError,
     setCodexAuth,
-    setCodexConfig,
     setCodexCatalogModels,
     handleCodexApiKeyChange,
     handleCodexBaseUrlChange,
     handleCodexModelChange,
     handleCodexConfigChange: originalHandleCodexConfigChange,
     resetCodexConfig,
+    codexTomlEditor,
   } = useCodexConfigState({ initialData });
 
   const proxySettings = useProxyRequestSettings(form);
@@ -236,6 +237,30 @@ export function useCodexFormAdapter({
 
   const { configError, debouncedValidate } = useCodexTomlValidation();
 
+  // REF-17: an API format derived from a config's wire_api arrives
+  // asynchronously; only the latest request (preset / reset) may apply it.
+  const formatRequestRef = useRef(0);
+  const deriveApiFormat = useCallback(
+    (config: string, fallback: CodexApiFormat = "openai_responses") => {
+      const request = ++formatRequestRef.current;
+      setApiFormat(fallback);
+      void apiFormatFromConfig(config).then((format) => {
+        if (format && request === formatRequestRef.current) {
+          setApiFormat(format);
+        }
+      });
+    },
+    [setApiFormat],
+  );
+
+  // Edit mode without a stored format: derive it from the stored wire_api.
+  const initialConfigText = initialData?.settingsConfig?.config;
+  const hasStoredApiFormat = storedCodexApiFormat(initialData) !== undefined;
+  useEffect(() => {
+    if (hasStoredApiFormat || typeof initialConfigText !== "string") return;
+    deriveApiFormat(initialConfigText);
+  }, [hasStoredApiFormat, initialConfigText, deriveApiFormat]);
+
   const handleConfigChange = useCallback(
     (value: string) => {
       originalHandleCodexConfigChange(value);
@@ -246,15 +271,12 @@ export function useCodexFormAdapter({
 
   const handleApiFormatChange = useCallback(
     (format: CodexApiFormat) => {
+      formatRequestRef.current += 1;
       setApiFormat(format);
       // wire_api is always "responses" for Codex; format controls proxy-layer conversion
-      setCodexConfig((prev) => {
-        const updated = setCodexWireApi(prev, "responses");
-        debouncedValidate(updated);
-        return updated;
-      });
+      codexTomlEditor.apply([{ op: "setWireApi", value: "responses" }]);
     },
-    [setApiFormat, setCodexConfig, debouncedValidate],
+    [setApiFormat, codexTomlEditor],
   );
 
   // A new provider on the "custom" preset starts from the Codex template.
@@ -324,30 +346,37 @@ export function useCodexFormAdapter({
           body: proxySettings.bodyOverride,
         },
 
-    buildSettingsConfig: (fallback) => {
+    buildSettingsConfig: async (fallback) => {
       try {
         const authJson = JSON.parse(codexAuth);
-        let normalizedConfig =
-          !isOfficial && (codexConfig ?? "").trim()
-            ? setCodexWireApi(codexConfig ?? "", "responses")
-            : (codexConfig ?? "");
+        // Field edits still on their way into the TOML land first.
+        let normalizedConfig = await codexTomlEditor.whenIdle();
         // 模型映射与「路由接管」解耦：对所有非官方供应商，填了就持久化
         //（Chat 生成兼容路由、原生 Responses 生成 model-catalogs.json），
         // 留空归一化为 [] 即不写。后端只看 modelCatalog.models 是否非空。
         const catalogModels = !isOfficial
           ? normalizeCodexCatalogModelsForSave(codexCatalogModels)
           : [];
+        const edits: CodexTomlEdit[] = [];
+        if (!isOfficial && normalizedConfig.trim()) {
+          edits.push({ op: "setWireApi", value: "responses" });
+        }
         // The default-model field writes the top-level `model` into the TOML
         // as the user types; only when it was left empty fall back to the
         // first catalog row so "fill mapping only" keeps its old behavior.
-        if (
-          catalogModels.length > 0 &&
-          !extractCodexModelName(normalizedConfig)
-        ) {
-          normalizedConfig = setCodexModelNameInConfig(
-            normalizedConfig,
-            catalogModels[0].model,
+        if (catalogModels.length > 0) {
+          const fields = await inspectCodexToml(normalizedConfig).catch(
+            () => undefined,
           );
+          if (fields && !fields.model) {
+            edits.push({ op: "setModel", value: catalogModels[0].model });
+          }
+        }
+        if (edits.length > 0) {
+          // Invalid TOML is saved as typed (the backend validates on save).
+          normalizedConfig = await codexTomlApi
+            .edit(normalizedConfig, edits)
+            .catch(() => normalizedConfig);
         }
         const configObj: {
           auth: unknown;
@@ -398,10 +427,7 @@ export function useCodexFormAdapter({
       resetCodexConfig(template.auth, template.config);
       setChatReasoning({});
       setPromptCacheRouting("auto");
-      setApiFormat(
-        codexApiFormatFromWireApi(extractCodexWireApi(template.config)) ??
-          "openai_responses",
-      );
+      deriveApiFormat(template.config);
     },
 
     applyPreset: (preset) => {
@@ -410,11 +436,12 @@ export function useCodexFormAdapter({
       resetCodexConfig(auth, config, preset.modelCatalog ?? []);
       setChatReasoning(preset.codexChatReasoning ?? {});
       setPromptCacheRouting(preset.promptCacheRouting ?? "auto");
-      setApiFormat(
-        preset.apiFormat ??
-          codexApiFormatFromWireApi(extractCodexWireApi(config)) ??
-          "openai_responses",
-      );
+      if (preset.apiFormat) {
+        formatRequestRef.current += 1;
+        setApiFormat(preset.apiFormat);
+      } else {
+        deriveApiFormat(config);
+      }
       return presetFormValues(t, preset, { auth, config });
     },
 
@@ -492,6 +519,7 @@ export function useCodexFormAdapter({
           commonConfigError={commonConfig.commonConfigError}
           authError={codexAuthError}
           configError={configError}
+          tomlEditor={codexTomlEditor}
           onExtract={commonConfig.handleExtract}
           isExtracting={commonConfig.isExtracting}
         />

@@ -256,3 +256,98 @@ async fn scan_local_proxies_finds_a_listening_port() {
         "{found:?}"
     );
 }
+
+// ─── reset_circuit_breaker ───────────────────────────────────
+
+/// QA-04: `reset_circuit_breaker` resets the stored health and picks the
+/// recovered provider to switch back to only when it outranks the current
+/// one and the app is taken over with auto failover on and the proxy running.
+/// (The Tauri command itself only adds the switch through the Wry handle.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial]
+async fn reset_circuit_breaker_resets_health_and_picks_a_higher_priority_recovery() {
+    let _home = TestHome::new();
+    let a = MockUpstream::spawn("a").await;
+    let b = MockUpstream::spawn("b").await;
+    let mut primary = a.claude_provider("a");
+    primary.sort_index = Some(1);
+    let mut backup = b.claude_provider("b");
+    backup.sort_index = Some(2);
+    // The backup is current: the primary failed over to it.
+    let db = db_with_claude_providers(&[backup, primary.clone()]).await;
+    db.add_to_failover_queue("claude", "a").unwrap();
+    db.add_to_failover_queue("claude", "b").unwrap();
+    for _ in 0..5 {
+        db.update_provider_health("a", "claude", false, Some("boom".into()))
+            .await
+            .unwrap();
+    }
+    assert!(
+        !db.get_provider_health("a", "claude")
+            .await
+            .unwrap()
+            .is_healthy
+    );
+    let app = app_with(db.clone());
+    let state = app.state::<AppState>();
+
+    // Proxy stopped: the health is reset, nothing to switch.
+    assert_eq!(
+        reset_circuit_breaker_state(&state, "a", "claude")
+            .await
+            .unwrap(),
+        None
+    );
+    let health = db.get_provider_health("a", "claude").await.unwrap();
+    assert!(health.is_healthy);
+    assert_eq!(health.consecutive_failures, 0);
+
+    // Taken over, auto failover on, proxy running: switch back to the primary.
+    let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+    config.enabled = true;
+    config.auto_failover_enabled = true;
+    db.update_proxy_config_for_app(config.clone())
+        .await
+        .unwrap();
+    start_proxy_server(app.state()).await.expect("start");
+    assert_eq!(
+        reset_circuit_breaker_state(&state, "a", "claude")
+            .await
+            .unwrap(),
+        Some(RecoverySwitch {
+            provider_id: "a".into(),
+            provider_name: primary.name.clone(),
+        })
+    );
+    // The current provider itself, or one outside the queue: no switch.
+    assert_eq!(
+        reset_circuit_breaker_state(&state, "b", "claude")
+            .await
+            .unwrap(),
+        None
+    );
+    db.remove_from_failover_queue("claude", "a").unwrap();
+    assert_eq!(
+        reset_circuit_breaker_state(&state, "a", "claude")
+            .await
+            .unwrap(),
+        None
+    );
+    db.add_to_failover_queue("claude", "a").unwrap();
+
+    // Auto failover off: no switch.
+    config.auto_failover_enabled = false;
+    db.update_proxy_config_for_app(config.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        reset_circuit_breaker_state(&state, "a", "claude")
+            .await
+            .unwrap(),
+        None
+    );
+
+    config.enabled = false;
+    db.update_proxy_config_for_app(config).await.unwrap();
+    stop_proxy_server(app.state()).await.expect("stop");
+}

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CodexAuthSection, CodexConfigSection } from "./CodexConfigSections";
 import { CodexCommonConfigModal } from "./CodexCommonConfigModal";
+import type { CodexTomlEditor } from "@/hooks/useCodexToml";
 
 interface CodexConfigEditorProps {
   authValue: string;
@@ -36,6 +37,9 @@ interface CodexConfigEditorProps {
 
   configError: string; // config.toml 错误提示
 
+  /** Shared backend TOML editor of `configValue` (one edit queue per text). */
+  tomlEditor?: CodexTomlEditor;
+
   onExtract?: () => void;
 
   isExtracting?: boolean;
@@ -58,6 +62,7 @@ const CodexConfigEditor: React.FC<CodexConfigEditorProps> = ({
   commonConfigError,
   authError,
   configError,
+  tomlEditor,
   onExtract,
   isExtracting,
 }) => {
@@ -99,6 +104,7 @@ const CodexConfigEditor: React.FC<CodexConfigEditorProps> = ({
         onEditCommonConfig={() => setIsCommonConfigModalOpen(true)}
         commonConfigError={commonConfigError}
         configError={configError}
+        tomlEditor={tomlEditor}
         isProxyTakeover={isProxyTakeover}
       />
 

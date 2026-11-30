@@ -28,6 +28,8 @@ import { UsageCredentialFields } from "@/components/usageScript/UsageCredentialF
 import { UsageTimingFields } from "@/components/usageScript/UsageTimingFields";
 import { UsageScriptEditor } from "@/components/usageScript/UsageScriptEditor";
 import { logger } from "@/lib/log";
+import { useCodexTomlFields } from "@/hooks/useCodexToml";
+import type { CodexTomlFields } from "@/lib/api/codexToml";
 
 interface UsageScriptModalProps {
   provider: Provider;
@@ -37,13 +39,34 @@ interface UsageScriptModalProps {
   onSave: (script: UsageScript) => void;
 }
 
-const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
-  provider,
-  appId,
-  isOpen,
-  onClose,
-  onSave,
-}) => {
+/**
+ * REF-17: a Codex provider's credentials partly live in its config.toml,
+ * which the backend reads. The modal's initial state depends on them, so it
+ * mounts once that read is done (or failed).
+ */
+const UsageScriptModal: React.FC<UsageScriptModalProps> = (props) => {
+  const configText = asCodexConfigText(props.appId, props.provider);
+  const { fields, fieldsText, error } = useCodexTomlFields(configText);
+  if (configText !== undefined && fieldsText !== configText && !error) {
+    return null;
+  }
+  return (
+    <UsageScriptModalContent
+      {...props}
+      codexFields={fieldsText === configText ? fields : undefined}
+    />
+  );
+};
+
+function asCodexConfigText(appId: AppId, provider: Provider) {
+  const config = (provider.settingsConfig as { config?: unknown } | undefined)
+    ?.config;
+  return appId === "codex" && typeof config === "string" ? config : undefined;
+}
+
+const UsageScriptModalContent: React.FC<
+  UsageScriptModalProps & { codexFields: CodexTomlFields | undefined }
+> = ({ provider, appId, isOpen, onClose, onSave, codexFields }) => {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data: settingsData } = useSettingsQuery();
@@ -52,10 +75,15 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
   // 生成带国际化的预设模板
   const PRESET_TEMPLATES = generatePresetTemplates(t);
 
-  const providerCredentials = extractProviderCredentials(appId, provider);
+  const providerCredentials = extractProviderCredentials(
+    appId,
+    provider,
+    codexFields,
+  );
   const isOfficialSubscription = isOfficialSubscriptionProvider(
     provider,
     appId,
+    codexFields,
   );
 
   const [script, setScript] = useState<UsageScript>(() => {

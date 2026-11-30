@@ -39,6 +39,8 @@ describe("ProviderForm (Codex)", () => {
     });
 
     const apiKeyInput = await screen.findByDisplayValue("sk-old");
+    // REF-17: TOML fields fill in once the backend has read config.toml.
+    await screen.findByDisplayValue("https://relay.example.com/v1");
     fireEvent.change(apiKeyInput, { target: { value: "sk-new" } });
 
     const values = await submitAndGetPayload(onSubmit);
@@ -91,6 +93,7 @@ describe("ProviderForm (Codex)", () => {
     });
 
     await screen.findByDisplayValue("sk");
+    await screen.findByDisplayValue("https://relay.example.com/v1");
     const values = await submitAndGetPayload(onSubmit);
     const settings = JSON.parse(values.settingsConfig);
     expect(settings.modelCatalog).toEqual({
@@ -119,6 +122,7 @@ describe("ProviderForm (Codex)", () => {
     await waitFor(() =>
       expect(screen.getByDisplayValue("PatewayAI")).toBeInTheDocument(),
     );
+    await screen.findByDisplayValue("https://api.pateway.ai/v1");
     const apiKeyInput = document.getElementById(
       "codexApiKey",
     ) as HTMLInputElement;

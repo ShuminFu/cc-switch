@@ -20,12 +20,11 @@ import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
 import {
-  extractCodexBaseUrl,
-  extractCodexExperimentalBearerToken,
-  extractCodexWireApi,
   isCodexAnthropicWireApi,
   isCodexChatWireApi,
 } from "@/utils/providerConfigUtils";
+import { useCodexTomlFields } from "@/hooks/useCodexToml";
+import type { CodexTomlFields } from "@/lib/api/codexToml";
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { useProviderHealth } from "@/lib/query/failover";
 import { useUsageQuery } from "@/lib/query/queries";
@@ -72,7 +71,11 @@ interface ProviderCardProps {
 }
 
 /** 判断是否为官方供应商（无自定义 base URL / API key，直连官方 API） */
-function isOfficialProvider(provider: Provider, appId: AppId): boolean {
+function isOfficialProvider(
+  provider: Provider,
+  appId: AppId,
+  codexFields: CodexTomlFields | undefined,
+): boolean {
   if (provider.category === "official") {
     return true;
   }
@@ -86,10 +89,7 @@ function isOfficialProvider(provider: Provider, appId: AppId): boolean {
   if (appId === "codex") {
     // 无 OPENAI_API_KEY → 使用 Codex CLI 内置 OAuth（官方）
     const apiKey = asRecord(config.auth).OPENAI_API_KEY;
-    const bearerToken =
-      typeof config.config === "string"
-        ? extractCodexExperimentalBearerToken(config.config)
-        : undefined;
+    const bearerToken = codexFields?.experimentalBearerToken;
     return (
       !bearerToken &&
       (!apiKey || (typeof apiKey === "string" && apiKey.trim() === ""))
@@ -107,7 +107,11 @@ function isOfficialProvider(provider: Provider, appId: AppId): boolean {
   return false;
 }
 
-const extractApiUrl = (provider: Provider, fallbackText: string) => {
+const extractApiUrl = (
+  provider: Provider,
+  fallbackText: string,
+  codexBaseUrl: string | null | undefined,
+) => {
   if (provider.notes?.trim()) {
     return provider.notes.trim();
   }
@@ -125,13 +129,8 @@ const extractApiUrl = (provider: Provider, fallbackText: string) => {
       return envBase;
     }
 
-    const baseUrl = config.config;
-
-    if (typeof baseUrl === "string" && baseUrl.includes("base_url")) {
-      const extractedBaseUrl = extractCodexBaseUrl(baseUrl);
-      if (extractedBaseUrl) {
-        return extractedBaseUrl;
-      }
+    if (codexBaseUrl) {
+      return codexBaseUrl;
     }
   }
 
@@ -180,9 +179,18 @@ export function ProviderCard({
 
   const fallbackUrlText = t("provider.notConfigured");
 
+  // REF-17: Codex config.toml fields are read by the backend (cached per text).
+  const codexConfigText = provider.settingsConfig?.config;
+  const { fields: codexFields } = useCodexTomlFields(
+    typeof codexConfigText === "string" &&
+      (appId === "codex" || codexConfigText.includes("base_url"))
+      ? codexConfigText
+      : undefined,
+  );
+
   const displayUrl = useMemo(() => {
-    return extractApiUrl(provider, fallbackUrlText);
-  }, [provider, fallbackUrlText]);
+    return extractApiUrl(provider, fallbackUrlText, codexFields?.baseUrl);
+  }, [provider, fallbackUrlText, codexFields?.baseUrl]);
 
   const isClickableUrl = useMemo(() => {
     if (provider.notes?.trim()) {
@@ -195,7 +203,7 @@ export function ProviderCard({
   }, [provider.notes, displayUrl, fallbackUrlText]);
 
   const usageEnabled = provider.meta?.usage_script?.enabled ?? false;
-  const isOfficial = isOfficialProvider(provider, appId);
+  const isOfficial = isOfficialProvider(provider, appId, codexFields);
   const supportsOfficialSubscription =
     isOfficial && ["claude", "codex", "gemini"].includes(appId);
   const isOfficialSubscriptionUsage =
@@ -228,7 +236,7 @@ export function ProviderCard({
     appId === "hermes" && isHermesReadOnlyProvider(provider.settingsConfig);
   const isCodexOauth =
     provider.meta?.providerType === PROVIDER_TYPES.CODEX_OAUTH;
-  const codexConfigText = provider.settingsConfig?.config;
+  const codexWireApi = codexFields?.wireApi;
   const codexNeedsRouting = useMemo(() => {
     if (appId !== "codex" || provider.category === "official") return false;
     if (
@@ -236,13 +244,10 @@ export function ProviderCard({
       provider.meta?.apiFormat === "anthropic"
     )
       return true;
-    const config = codexConfigText;
     return (
-      typeof config === "string" &&
-      (isCodexChatWireApi(extractCodexWireApi(config)) ||
-        isCodexAnthropicWireApi(extractCodexWireApi(config)))
+      isCodexChatWireApi(codexWireApi) || isCodexAnthropicWireApi(codexWireApi)
     );
-  }, [appId, provider.category, provider.meta?.apiFormat, codexConfigText]);
+  }, [appId, provider.category, provider.meta?.apiFormat, codexWireApi]);
   // 获取用量数据以判断是否有多套餐
   // 累加模式应用（OpenCode/OpenClaw/Hermes）：使用 isInConfig 代替 isCurrent
   const shouldAutoQuery = getAppCapabilities(appId).additiveMode

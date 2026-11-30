@@ -1,10 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { codexProviderPresets } from "@/config/codexProviderPresets";
-import {
-  extractCodexBaseUrl,
-  extractCodexModelName,
-  extractCodexWireApi,
-} from "@/utils/providerConfigUtils";
+import { parse as parseToml } from "smol-toml";
+
+// REF-17: presets are checked with a real TOML parser (the app reads them
+// with the backend's toml_edit).
+const presetToml = (config: string | undefined) => {
+  const doc = parseToml(config ?? "") as Record<string, unknown>;
+  const providers = (doc.model_providers ?? {}) as Record<
+    string,
+    Record<string, unknown>
+  >;
+  const active = providers[String(doc.model_provider)] ?? {};
+  return {
+    baseUrl: active.base_url ?? doc.base_url,
+    wireApi: active.wire_api ?? doc.wire_api,
+    model: doc.model,
+  };
+};
 
 const expectedChatPresets = new Map<
   string,
@@ -143,11 +155,11 @@ describe("Codex Chat provider presets", () => {
 
       expect(preset, `${name} preset`).toBeDefined();
       expect(preset?.apiFormat).toBe("openai_chat");
-      expect(extractCodexBaseUrl(preset?.config)).toBe(expected.baseUrl);
-      expect(extractCodexWireApi(preset?.config)).toBe("responses");
+      expect(presetToml(preset?.config).baseUrl).toBe(expected.baseUrl);
+      expect(presetToml(preset?.config).wireApi).toBe("responses");
       expect(preset?.endpointCandidates).toContain(expected.baseUrl);
       expect(preset?.modelCatalog?.length).toBeGreaterThan(0);
-      expect(extractCodexModelName(preset?.config)).toBe(
+      expect(presetToml(preset?.config).model).toBe(
         preset?.modelCatalog?.[0]?.model,
       );
       expect(

@@ -52,6 +52,12 @@ client CLI ─▶ request_guard ─▶ handlers (per protocol) ─▶ provider_r
 - **Costs** are stored as INTEGER micro-USD (`*_cost_micros`); the API still returns 6-decimal dollar strings.
 - **Credentials** in provider settings, MCP configs and live backups are stored as `ccs-secret://` references; the values live in `secrets.vault`, encrypted under a key held in the OS keychain (`secret_vault.rs`). Exports carry resolved values; imports are re-sealed.
 - **Migrations**: a brand-new database gets the latest snapshot (`create_tables_on_conn`) stamped with `SCHEMA_VERSION`; existing databases only run the numbered `user_version` steps inside a savepoint. A pre-migration backup is taken *before any DDL*, and a failed backup aborts the upgrade. `database/tests.rs::every_released_schema_version_migrates_to_the_fresh_snapshot` migrates real fresh-install databases from released versions (`tests/fixtures/schema/`) and asserts tables, columns, indexes, CHECKs and seed rows equal a fresh install.
+- **Startup maintenance** (FIX-11): `Database::init` only opens and migrates the database. The periodic backup check, stream-log cleanup, `rollup_and_prune(30)` and `incremental_vacuum` run on a background thread 30 s after start (`spawn_startup_maintenance`), at most once per 24 h, and then once a day from a timer.
+  - Measured on a 505 MB synthetic database: real schema, 1.45 M usage rows over 180 days, page cache dropped, SQLite built at `-O3`.
+  - Before (683bebf3), startup ran `periodic_backup_if_needed` right after `Database::init`. The first start with a backlog took 4 ms (init) + 1.5 s (backup) + 44.7 s (maintenance) = 46.2 s, and held the writer connection the whole time. Later starts took 7 ms because nothing was left to prune.
+  - After: init 4 ms + spawning the thread 0.02 ms.
+  - The backlog cost has not gone away: it now runs 30 s after start, off the startup path, and still holds the writer for that long.
+  - Reproduce with the ignored test `database::startup_bench::fix11_cold_start`; the module docs give the command.
 - **Sync / import**: `services/sync_protocol.rs` builds `db.sql` + `skills.zip` snapshots for WebDAV and S3, optionally encrypted (`services/sync_crypto.rs`). Imports run under a SQLite authorizer (`database/backup.rs`).
 
 ## Frontend structure

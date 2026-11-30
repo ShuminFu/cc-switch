@@ -26,6 +26,7 @@ export type CodexTomlEdit =
   | { op: "setModel"; value: string }
   | { op: "setBearerToken"; value: string }
   | { op: "setGoalMode"; enabled: boolean }
+  | { op: "setRemoteCompaction"; enabled: boolean; fallbackName?: string }
   | { op: "setTopLevelInt"; field: CodexTomlIntField; value: number | null }
   | { op: "removeTopLevelField"; field: CodexTomlIntField | "model" };
 
