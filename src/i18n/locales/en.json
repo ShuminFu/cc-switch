@@ -1004,7 +1004,17 @@
     "expandContent": "Expand full content",
     "collapseContent": "Collapse",
     "scanIssues": "Some sources failed to scan, so the list may be incomplete: {{providers}}",
-    "loadFullMessage": "Load full message ({{size}} KB)"
+    "loadFullMessage": "Load full message ({{size}} KB)",
+    "export": {
+      "button": "Export",
+      "markdown": "Export as Markdown…",
+      "jsonl": "Export as JSONL…",
+      "copyMarkdown": "Copy as Markdown",
+      "copied": "Copied (secrets masked)",
+      "saved": "Exported to {{path}}",
+      "failed": "Export failed",
+      "maskHint": "Exports automatically mask API keys, tokens and emails"
+    }
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

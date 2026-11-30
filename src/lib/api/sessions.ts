@@ -48,6 +48,25 @@ export const sessionsApi = {
     });
   },
 
+  /** 导出会话（FEAT-03）。给 filePath 时写文件并返回路径，否则返回文本 */
+  async exportSession(options: {
+    providerId: string;
+    sourcePath: string;
+    format: "markdown" | "jsonl";
+    mask?: boolean;
+    title?: string;
+    filePath?: string | null;
+  }): Promise<string> {
+    return await invoke("export_session", {
+      providerId: options.providerId,
+      sourcePath: options.sourcePath,
+      format: options.format,
+      mask: options.mask ?? true,
+      title: options.title ?? null,
+      filePath: options.filePath ?? null,
+    });
+  },
+
   async delete(options: DeleteSessionOptions): Promise<boolean> {
     const { providerId, sessionId, sourcePath } = options;
     return await invoke("delete_session", {

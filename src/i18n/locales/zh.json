@@ -1004,7 +1004,17 @@
     "expandContent": "展开完整内容",
     "collapseContent": "收起",
     "scanIssues": "部分来源扫描失败，会话可能不完整：{{providers}}",
-    "loadFullMessage": "加载完整消息（{{size}} KB）"
+    "loadFullMessage": "加载完整消息（{{size}} KB）",
+    "export": {
+      "button": "导出",
+      "markdown": "导出为 Markdown…",
+      "jsonl": "导出为 JSONL…",
+      "copyMarkdown": "复制为 Markdown",
+      "copied": "已复制（已脱敏）",
+      "saved": "已导出到 {{path}}",
+      "failed": "导出失败",
+      "maskHint": "导出内容会自动遮盖 API Key、Token 与邮箱"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",

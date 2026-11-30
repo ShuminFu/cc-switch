@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Sessions: export a session as Markdown or JSONL (file or clipboard) with API keys, tokens and emails masked (FEAT-03).
 
 - **Skill archives can no longer write outside the skills folder** (zip-slip), and downloads are capped in size, entry count and uncompressed size.
 - **Usage scripts run in a sandbox** with a 5 s CPU deadline and memory/stack limits, so a looping script (including one imported via deep link) cannot hang the app.

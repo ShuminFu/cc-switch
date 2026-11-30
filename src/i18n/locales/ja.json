@@ -1004,7 +1004,17 @@
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
     "scanIssues": "一部のソースのスキャンに失敗したため、一覧が不完全な可能性があります：{{providers}}",
-    "loadFullMessage": "メッセージ全体を読み込む（{{size}} KB）"
+    "loadFullMessage": "メッセージ全体を読み込む（{{size}} KB）",
+    "export": {
+      "button": "エクスポート",
+      "markdown": "Markdown でエクスポート…",
+      "jsonl": "JSONL でエクスポート…",
+      "copyMarkdown": "Markdown としてコピー",
+      "copied": "コピーしました（秘密情報はマスク済み）",
+      "saved": "{{path}} にエクスポートしました",
+      "failed": "エクスポートに失敗しました",
+      "maskHint": "エクスポート時に API キー・トークン・メールアドレスを自動でマスクします"
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

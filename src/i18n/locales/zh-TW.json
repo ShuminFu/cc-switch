@@ -1004,7 +1004,17 @@
     "expandContent": "展開完整內容",
     "collapseContent": "收起",
     "scanIssues": "部分來源掃描失敗，工作階段可能不完整：{{providers}}",
-    "loadFullMessage": "載入完整訊息（{{size}} KB）"
+    "loadFullMessage": "載入完整訊息（{{size}} KB）",
+    "export": {
+      "button": "匯出",
+      "markdown": "匯出為 Markdown…",
+      "jsonl": "匯出為 JSONL…",
+      "copyMarkdown": "複製為 Markdown",
+      "copied": "已複製（已遮蔽）",
+      "saved": "已匯出至 {{path}}",
+      "failed": "匯出失敗",
+      "maskHint": "匯出內容會自動遮蔽 API Key、Token 與電子郵件"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",

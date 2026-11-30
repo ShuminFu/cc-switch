@@ -21,6 +21,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
+  Download,
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
@@ -28,7 +29,13 @@ import {
   useSessionsQuery,
   useSessionScanIssuesQuery,
 } from "@/lib/query";
-import { sessionsApi } from "@/lib/api";
+import { sessionsApi, settingsApi } from "@/lib/api";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import type { SessionMeta } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -415,6 +422,46 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     },
     [handleCopy, t],
   );
+
+  // 导出会话（FEAT-03）：默认脱敏常见密钥/邮箱
+  const handleExport = async (
+    format: "markdown" | "jsonl",
+    target: "file" | "clipboard",
+  ) => {
+    if (!selectedSession?.sourcePath) return;
+    const title = formatSessionTitle(selectedSession);
+    try {
+      if (target === "clipboard") {
+        const text = await sessionsApi.exportSession({
+          providerId: selectedSession.providerId,
+          sourcePath: selectedSession.sourcePath,
+          format,
+          title,
+        });
+        await handleCopy(text, t("sessionManager.export.copied"));
+        return;
+      }
+      const ext = format === "markdown" ? "md" : "jsonl";
+      const safeName =
+        (selectedSession.sessionId || "session").replace(/[^\w.-]+/g, "_") +
+        "." +
+        ext;
+      const filePath = await settingsApi.saveFileDialog(safeName);
+      if (!filePath) return;
+      const saved = await sessionsApi.exportSession({
+        providerId: selectedSession.providerId,
+        sourcePath: selectedSession.sourcePath,
+        format,
+        title,
+        filePath,
+      });
+      toast.success(t("sessionManager.export.saved", { path: saved }));
+    } catch (error) {
+      toast.error(
+        extractErrorMessage(error) || t("sessionManager.export.failed"),
+      );
+    }
+  };
 
   const handleResume = async () => {
     if (!selectedSession?.resumeCommand) return;
@@ -1560,6 +1607,45 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             </TooltipContent>
                           </Tooltip>
                         }
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="gap-1.5"
+                              disabled={!selectedSession.sourcePath}
+                              title={t("sessionManager.export.maskHint")}
+                            >
+                              <Download className="size-3.5" />
+                              <span className="hidden sm:inline">
+                                {t("sessionManager.export.button")}
+                              </span>
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                              onSelect={() =>
+                                void handleExport("markdown", "file")
+                              }
+                            >
+                              {t("sessionManager.export.markdown")}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onSelect={() =>
+                                void handleExport("jsonl", "file")
+                              }
+                            >
+                              {t("sessionManager.export.jsonl")}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              onSelect={() =>
+                                void handleExport("markdown", "clipboard")
+                              }
+                            >
+                              {t("sessionManager.export.copyMarkdown")}
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button

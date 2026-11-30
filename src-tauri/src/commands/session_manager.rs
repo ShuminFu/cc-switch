@@ -31,6 +31,39 @@ pub async fn get_session_messages(
     .map_err(|e| format!("Failed to load session messages: {e}"))?
 }
 
+/// 导出会话（FEAT-03）：Markdown 或 JSONL，默认脱敏。
+///
+/// 传入 `filePath` 时写入该文件（0600）并返回路径；否则返回文本（用于复制到剪贴板）。
+#[tauri::command]
+pub async fn export_session(
+    providerId: String,
+    sourcePath: String,
+    format: String,
+    mask: Option<bool>,
+    title: Option<String>,
+    filePath: Option<String>,
+) -> Result<String, String> {
+    let format = session_manager::redact::ExportFormat::parse(&format)
+        .ok_or_else(|| format!("Unsupported export format: {format}"))?;
+    let mask = mask.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        let messages = session_manager::load_messages(&providerId, &sourcePath)?;
+        let text =
+            session_manager::redact::render_export(&messages, format, mask, title.as_deref());
+        match filePath {
+            Some(path) => {
+                let path = std::path::PathBuf::from(path);
+                crate::config::atomic_write_secret(&path, text.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                Ok(path.to_string_lossy().to_string())
+            }
+            None => Ok(text),
+        }
+    })
+    .await
+    .map_err(|e| format!("Failed to export session: {e}"))?
+}
+
 /// 取单条消息的完整内容（SESS-04）
 #[tauri::command]
 pub async fn get_session_message_full(
