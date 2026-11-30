@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   Server,
   Activity,
@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   Radar,
   SearchCode,
+  BarChart3,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -29,6 +30,11 @@ import { ToggleRow } from "@/components/ui/toggle-row";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import { logError } from "@/lib/log";
+
+// Observability (metrics / tracing) settings load on demand (CCS-707/708).
+const ObservabilitySettings = lazy(
+  () => import("@/components/settings/ObservabilitySettings"),
+);
 
 interface ProxyTabContentProps {
   settings: SettingsFormState;
@@ -270,6 +276,35 @@ export function ProxyTabContent({
           </AccordionTrigger>
           <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
             <RequestInspector />
+          </AccordionContent>
+        </AccordionItem>
+
+        {/* Observability: metrics endpoint and tracing (CCS-707/708) */}
+        <AccordionItem
+          value="observability"
+          data-settings-anchor="observability"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <BarChart3 className="h-5 w-5 text-indigo-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("proxy.observability.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("proxy.observability.description")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <Suspense fallback={null}>
+              <ObservabilitySettings
+                settings={settings}
+                onAutoSave={onAutoSave}
+              />
+            </Suspense>
           </AccordionContent>
         </AccordionItem>
 

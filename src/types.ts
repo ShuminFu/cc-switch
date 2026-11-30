@@ -386,6 +386,8 @@ export interface Settings {
   proxyActiveHealthProbe?: boolean;
   // 本地代理单个请求体上限（MB），默认 200
   proxyMaxRequestBodyMb?: number;
+  // Serve Prometheus metrics on GET /metrics to loopback callers (CCS-707)
+  proxyMetricsEnabled?: boolean;
   // Whether to show the project profile switcher on the main page header
   showProfileSwitcher?: boolean;
   // Preserve Codex ChatGPT login in auth.json when switching third-party providers

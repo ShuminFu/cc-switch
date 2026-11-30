@@ -3001,6 +3001,12 @@
         "upstreamStream": "上游响应",
         "clientResponse": "客户端响应"
       }
+    },
+    "observability": {
+      "title": "可观测性",
+      "description": "本地路由服务的指标与链路追踪",
+      "metrics": "Prometheus 指标端点",
+      "metricsDescription": "在路由端口上提供 GET /metrics（仅限本机调用）：按应用、供应商和模型统计请求、Token、成本、延迟与熔断状态。"
     }
   },
   "streamCheck": {

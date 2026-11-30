@@ -1225,3 +1225,6 @@ async fn missing_usage_policy_is_the_same_for_passthrough_and_bridged_streams() 
         harness.stop().await;
     }
 }
+
+/// CCS-707–711: metrics, tracing, count_tokens, prompt caching, inbound keys.
+mod observability;

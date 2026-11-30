@@ -164,6 +164,19 @@ fn gemini_status(status: StatusCode) -> &'static str {
     }
 }
 
+/// Address of the TCP peer of a request, inserted by the accept loop.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerAddr(pub std::net::SocketAddr);
+
+/// Whether the request came over a loopback connection. Requests without a
+/// recorded peer (built in tests, not accepted from a socket) are not.
+pub fn peer_is_loopback(request: &Request) -> bool {
+    request
+        .extensions()
+        .get::<PeerAddr>()
+        .is_some_and(|peer| peer.0.ip().is_loopback())
+}
+
 /// Settings of the access guard, fixed for the lifetime of a listener.
 #[derive(Debug, Clone)]
 pub struct AccessPolicy {
@@ -543,6 +556,21 @@ mod tests {
             ClientProtocol::from_path("/v1/responses"),
             ClientProtocol::OpenAi
         );
+    }
+
+    #[test]
+    fn peer_loopback_detection() {
+        let mut r = req(Method::GET, "/metrics", &[("host", "localhost")]);
+        assert!(!peer_is_loopback(&r), "no recorded peer");
+        r.extensions_mut()
+            .insert(PeerAddr("192.168.1.5:5000".parse().unwrap()));
+        assert!(!peer_is_loopback(&r));
+        r.extensions_mut()
+            .insert(PeerAddr("127.0.0.1:5000".parse().unwrap()));
+        assert!(peer_is_loopback(&r));
+        r.extensions_mut()
+            .insert(PeerAddr("[::1]:5000".parse().unwrap()));
+        assert!(peer_is_loopback(&r));
     }
 
     #[test]

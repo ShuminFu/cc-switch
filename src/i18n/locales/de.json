@@ -3001,6 +3001,12 @@
         "upstreamStream": "Antwort des Upstreams",
         "clientResponse": "Antwort an den Client"
       }
+    },
+    "observability": {
+      "title": "Beobachtbarkeit",
+      "description": "Metriken und Tracing für den lokalen Routing-Server",
+      "metrics": "Prometheus-Metrik-Endpunkt",
+      "metricsDescription": "GET /metrics auf dem Routing-Port bereitstellen, nur für Aufrufer auf diesem Computer: Anfragen, Tokens, Kosten, Latenz und Breaker-Status je App, Anbieter und Modell."
     }
   },
   "streamCheck": {

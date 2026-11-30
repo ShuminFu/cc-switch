@@ -71,6 +71,73 @@ pub async fn get_status(State(state): State<ProxyState>) -> Result<Json<ProxySta
     Ok(Json(status))
 }
 
+/// GET /metrics — Prometheus exposition (CCS-707).
+///
+/// Opt-in (`proxyMetricsEnabled`, 404 otherwise) and answered only over a
+/// loopback connection, whatever address the proxy listens on.
+pub async fn handle_metrics(
+    State(state): State<ProxyState>,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use super::metrics::prometheus;
+    use axum::response::IntoResponse;
+
+    if !crate::settings::get_settings().proxy_metrics_enabled {
+        return (StatusCode::NOT_FOUND, "metrics endpoint is disabled").into_response();
+    }
+    if !super::ingress::peer_is_loopback(&request) {
+        return (
+            StatusCode::FORBIDDEN,
+            "metrics are only served to loopback callers",
+        )
+            .into_response();
+    }
+
+    let metrics = super::metrics::global();
+    let breakers = prometheus::breaker_samples(&state).await;
+    // Display names of the providers that appear in the output.
+    let mut wanted: std::collections::BTreeSet<(String, String)> = metrics
+        .labelled_series()
+        .into_iter()
+        .map(|(key, _)| (key.app, key.provider))
+        .collect();
+    wanted.extend(breakers.iter().map(|b| (b.app.clone(), b.provider.clone())));
+    let db = state.db.clone();
+    let providers = tokio::task::spawn_blocking(move || {
+        let mut by_app: std::collections::HashMap<String, Vec<(String, String)>> =
+            Default::default();
+        let mut out = Vec::new();
+        for (app, id) in wanted {
+            let names = by_app.entry(app.clone()).or_insert_with(|| {
+                db.get_all_providers(&app)
+                    .map(|all| {
+                        all.into_iter()
+                            .map(|(id, p)| (id, p.name))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            });
+            if let Some((_, name)) = names.iter().find(|(pid, _)| *pid == id) {
+                out.push(prometheus::ProviderInfo {
+                    app,
+                    provider: id,
+                    name: name.clone(),
+                });
+            }
+        }
+        out
+    })
+    .await
+    .unwrap_or_default();
+
+    let body = prometheus::render(metrics, &breakers, &providers);
+    (
+        [(axum::http::header::CONTENT_TYPE, prometheus::CONTENT_TYPE)],
+        body,
+    )
+        .into_response()
+}
+
 /// GET /v1/models — Codex model list (reachability check)
 ///
 /// Codex CLI probes this endpoint at startup and deserializes the response as a
@@ -643,6 +710,15 @@ fn log_forward_error(
     let status_code = map_proxy_error_to_status(error);
     let error_message = get_error_message(error);
     let request_id = uuid::Uuid::new_v4().to_string();
+
+    super::metrics::global().observe_request(&super::metrics::RequestObservation {
+        app: ctx.app_type_str,
+        provider: &ctx.provider.id,
+        model: &ctx.request_model,
+        status_code,
+        latency_ms: ctx.latency_ms(),
+        ..Default::default()
+    });
 
     let db = state.db.clone();
     let provider_id = ctx.provider.id.clone();

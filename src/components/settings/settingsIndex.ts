@@ -232,6 +232,20 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     keywordKeys: ["proxy.inspector.subtitle"],
   },
   {
+    id: "observability",
+    tab: "proxy",
+    section: "observability",
+    labelKey: "proxy.observability.title",
+    keywordKeys: ["proxy.observability.description"],
+  },
+  {
+    id: "proxyMetrics",
+    tab: "proxy",
+    section: "observability",
+    labelKey: "proxy.observability.metrics",
+    keywordKeys: ["proxy.observability.metricsDescription"],
+  },
+  {
     id: "rectifier",
     tab: "proxy",
     section: "rectifier",

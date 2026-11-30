@@ -350,7 +350,7 @@ impl<'a> UsageLogger<'a> {
         (cost_multiplier, pricing_model_source)
     }
 
-    /// 计算并记录请求
+    /// 计算并记录请求；返回计入的总成本（未定价时为 `None`）
     #[allow(clippy::too_many_arguments)]
     pub fn log_with_calculation(
         &self,
@@ -368,7 +368,7 @@ impl<'a> UsageLogger<'a> {
         session_id: Option<String>,
         provider_type: Option<String>,
         is_streaming: bool,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<Decimal>, AppError> {
         let pricing = self.get_model_pricing(&pricing_model)?;
 
         let has_usage = usage.input_tokens > 0
@@ -406,7 +406,8 @@ impl<'a> UsageLogger<'a> {
             cost_multiplier: cost_multiplier.to_string(),
         };
 
-        self.log_request(&log)
+        self.log_request(&log)?;
+        Ok(log.cost.map(|c| c.total_cost))
     }
 }
 

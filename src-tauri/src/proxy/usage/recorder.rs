@@ -97,8 +97,30 @@ pub(crate) fn logging_enabled(state: &ProxyState) -> bool {
         .unwrap_or(true)
 }
 
+/// Feeds the in-memory metrics (CCS-707); runs whether or not usage logging
+/// is enabled.
+fn observe(record: &UsageRecord) {
+    let metrics = crate::proxy::metrics::global();
+    if let Some(ms) = record.first_token_ms {
+        metrics.first_token(ms);
+    }
+    metrics.observe_request(&crate::proxy::metrics::RequestObservation {
+        app: record.app_type,
+        provider: &record.provider_id,
+        model: &record.model,
+        status_code: record.status_code,
+        latency_ms: record.latency_ms,
+        first_token_ms: record.first_token_ms,
+        input_tokens: record.usage.input_tokens as u64,
+        output_tokens: record.usage.output_tokens as u64,
+        cache_read_tokens: record.usage.cache_read_tokens as u64,
+        cache_creation_tokens: record.usage.cache_creation_tokens as u64,
+    });
+}
+
 /// Records `record` in the background (no-op when logging is disabled).
 pub(crate) fn spawn_record(state: &ProxyState, record: UsageRecord) {
+    observe(&record);
     if !logging_enabled(state) {
         return;
     }
@@ -143,6 +165,7 @@ pub(crate) fn response_record(
 
 /// Records `record` and waits for the write (no-op when logging is disabled).
 pub(crate) async fn record(state: &ProxyState, record: UsageRecord) {
+    observe(&record);
     if !logging_enabled(state) {
         return;
     }
@@ -165,10 +188,6 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         status_code,
         session_id,
     } = record;
-
-    if let Some(ms) = first_token_ms {
-        crate::proxy::metrics::global().first_token(ms);
-    }
 
     let logger = UsageLogger::new(&state.db);
     let (multiplier, pricing_model_source) = logger.resolve_pricing(&provider_id, app_type).await;
@@ -194,7 +213,8 @@ async fn write(state: &ProxyState, record: UsageRecord) {
     let db = state.db.clone();
     let write = move || {
         let logger = UsageLogger::new(&db);
-        if let Err(e) = logger.log_with_calculation(
+        let metric_labels = (provider_id.clone(), model.clone());
+        match logger.log_with_calculation(
             request_id,
             provider_id,
             app_type.to_string(),
@@ -210,7 +230,17 @@ async fn write(state: &ProxyState, record: UsageRecord) {
             None, // provider_type
             is_streaming,
         ) {
-            log::warn!("[USG-001] 记录使用量失败: {e}");
+            Ok(Some(cost)) => {
+                use rust_decimal::prelude::ToPrimitive;
+                crate::proxy::metrics::global().add_cost(
+                    app_type,
+                    &metric_labels.0,
+                    &metric_labels.1,
+                    cost.to_f64().unwrap_or(0.0),
+                );
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("[USG-001] 记录使用量失败: {e}"),
         }
     };
     let trace_id = crate::proxy::trace::current();
