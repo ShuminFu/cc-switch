@@ -994,8 +994,7 @@ pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool
     {
         return Err(AppError::localized(
             "provider.import.live_taken_over",
-            "Live 配置当前处于代理接管状态（包含占位符），不能导入为供应商。请先关闭代理接管或恢复 Live 配置后重试。",
-            "The live config is currently taken over by the proxy (contains placeholders) and cannot be imported as a provider. Disable proxy takeover or restore the live config first.",
+            crate::tr!("provider.importLiveTakenOver"),
         ));
     }
 
@@ -1101,8 +1100,7 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
         } else if !config_value.is_null() {
             return Err(AppError::localized(
                 "gemini.validation.invalid_config",
-                "Gemini 配置格式错误: config 必须是对象或 null",
-                "Gemini config invalid: config must be an object or null",
+                crate::tr!("gemini.configNotObjectOrNull"),
             ));
         }
         // config is null: don't modify existing settings.json (preserve mcpServers etc.)
@@ -1263,8 +1261,7 @@ fn read_opencode_live_settings() -> Result<Value, AppError> {
     if !config_path.exists() {
         return Err(AppError::localized(
             "opencode.config.missing",
-            "OpenCode 配置文件不存在",
-            "OpenCode configuration file not found",
+            crate::tr!("opencode.configMissing"),
         ));
     }
 
@@ -1279,8 +1276,7 @@ fn read_openclaw_live_settings() -> Result<Value, AppError> {
     if !config_path.exists() {
         return Err(AppError::localized(
             "openclaw.config.missing",
-            "OpenClaw 配置文件不存在",
-            "OpenClaw configuration file not found",
+            crate::tr!("openclaw.configMissing"),
         ));
     }
 
@@ -1293,8 +1289,7 @@ fn read_hermes_live_settings() -> Result<Value, AppError> {
     if !config_path.exists() {
         return Err(AppError::localized(
             "hermes.config.missing",
-            "Hermes 配置文件不存在",
-            "Hermes configuration file not found",
+            crate::tr!("hermes.configMissing"),
         ));
     }
     let yaml_config = crate::hermes_config::read_hermes_config()?;

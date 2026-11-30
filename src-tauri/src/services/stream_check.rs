@@ -309,8 +309,7 @@ impl StreamCheckService {
             .ok_or_else(|| {
                 AppError::localized(
                     "openclaw_base_url_missing",
-                    "OpenClaw 供应商缺少 baseUrl",
-                    "OpenClaw provider is missing `baseUrl`",
+                    crate::tr!("provider.openclawBaseUrlMissing"),
                 )
             })
     }
@@ -326,8 +325,7 @@ impl StreamCheckService {
             .ok_or_else(|| {
                 AppError::localized(
                     "hermes_base_url_missing",
-                    "Hermes 供应商缺少 base_url",
-                    "Hermes provider is missing `base_url`",
+                    crate::tr!("provider.hermesBaseUrlMissing"),
                 )
             })
     }
@@ -354,8 +352,7 @@ impl StreamCheckService {
         fallback.map(|s| s.to_string()).ok_or_else(|| {
             AppError::localized(
                 "opencode_base_url_missing",
-                "OpenCode 供应商缺少 options.baseURL，且当前 SDK 包没有默认端点",
-                "OpenCode provider is missing `options.baseURL` and the SDK package has no default endpoint",
+                crate::tr!("provider.opencodeBaseUrlMissing"),
             )
         })
     }

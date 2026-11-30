@@ -274,7 +274,6 @@ impl ProviderService {
                     .ok_or_else(|| {
                         AppError::localized(
                             "provider.claude.env.missing",
-                            "配置格式错误: 缺少 env",
                             "Invalid configuration: missing env section",
                         )
                     })?;
@@ -284,11 +283,7 @@ impl ProviderService {
                     .or_else(|| env.get("ANTHROPIC_API_KEY"))
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.claude.api_key.missing",
-                            "缺少 API Key",
-                            "API key is missing",
-                        )
+                        AppError::localized("provider.claude.api_key.missing", "API key is missing")
                     })?
                     .to_string();
 
@@ -298,7 +293,6 @@ impl ProviderService {
                     .ok_or_else(|| {
                         AppError::localized(
                             "provider.claude.base_url.missing",
-                            "缺少 ANTHROPIC_BASE_URL 配置",
                             "Missing ANTHROPIC_BASE_URL configuration",
                         )
                     })?
@@ -314,7 +308,6 @@ impl ProviderService {
                     .ok_or_else(|| {
                         AppError::localized(
                             "provider.grokbuild.config.missing",
-                            "Grok Build 配置缺少 config 字段",
                             "Grok Build configuration is missing the config field",
                         )
                     })?;
@@ -322,7 +315,6 @@ impl ProviderService {
                     .ok_or_else(|| {
                         AppError::localized(
                             "provider.grokbuild.credentials.missing",
-                            "Grok Build 配置缺少 Base URL 或 API Key",
                             "Grok Build configuration is missing the base URL or API key",
                         )
                     })?;
@@ -341,7 +333,6 @@ impl ProviderService {
                     .ok_or_else(|| {
                         AppError::localized(
                             "provider.codex.auth.missing",
-                            "配置格式错误: 缺少 auth",
                             "Invalid configuration: missing auth section",
                         )
                     })?;
@@ -357,11 +348,7 @@ impl ProviderService {
                     Some(config_toml),
                 )
                 .ok_or_else(|| {
-                    AppError::localized(
-                        "provider.codex.api_key.missing",
-                        "缺少 API Key",
-                        "API key is missing",
-                    )
+                    AppError::localized("provider.codex.api_key.missing", "API key is missing")
                 })?;
 
                 let base_url = if config_toml.contains("base_url") {
@@ -369,7 +356,6 @@ impl ProviderService {
                         regex::Regex::new(r#"base_url\s*=\s*["']([^"']+)["']"#).map_err(|e| {
                             AppError::localized(
                                 "provider.regex_init_failed",
-                                format!("正则初始化失败: {e}"),
                                 format!("Failed to initialize regex: {e}"),
                             )
                         })?;
@@ -379,14 +365,12 @@ impl ProviderService {
                         .ok_or_else(|| {
                             AppError::localized(
                                 "provider.codex.base_url.invalid",
-                                "config.toml 中 base_url 格式错误",
                                 "base_url in config.toml has invalid format",
                             )
                         })?
                 } else {
                     return Err(AppError::localized(
                         "provider.codex.base_url.missing",
-                        "config.toml 中缺少 base_url 配置",
                         "base_url is missing from config.toml",
                     ));
                 };
@@ -399,11 +383,7 @@ impl ProviderService {
                 let env_map = json_to_env(&provider.settings_config)?;
 
                 let api_key = env_map.get("GEMINI_API_KEY").cloned().ok_or_else(|| {
-                    AppError::localized(
-                        "gemini.missing_api_key",
-                        "缺少 GEMINI_API_KEY",
-                        "Missing GEMINI_API_KEY",
-                    )
+                    AppError::localized("gemini.missing_api_key", "Missing GEMINI_API_KEY")
                 })?;
 
                 let base_url = env_map
@@ -422,7 +402,6 @@ impl ProviderService {
                     .ok_or_else(|| {
                         AppError::localized(
                             "provider.opencode.options.missing",
-                            "配置格式错误: 缺少 options",
                             "Invalid configuration: missing options section",
                         )
                     })?;
@@ -433,7 +412,6 @@ impl ProviderService {
                     .ok_or_else(|| {
                         AppError::localized(
                             "provider.opencode.api_key.missing",
-                            "缺少 API Key",
                             "API key is missing",
                         )
                     })?
@@ -456,7 +434,6 @@ impl ProviderService {
                     .ok_or_else(|| {
                         AppError::localized(
                             "provider.openclaw.api_key.missing",
-                            "缺少 API Key",
                             "API key is missing",
                         )
                     })?

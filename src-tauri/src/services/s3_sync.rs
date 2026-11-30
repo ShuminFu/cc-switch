@@ -101,13 +101,7 @@ pub async fn download(
     let manifest_key = s3_key(settings, REMOTE_MANIFEST);
     let (manifest_bytes, etag) = s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES)
         .await?
-        .ok_or_else(|| {
-            localized(
-                "s3.sync.remote_empty",
-                "远端没有可下载的同步数据",
-                "No downloadable sync data found on the remote.",
-            )
-        })?;
+        .ok_or_else(|| localized("s3.sync.remote_empty", crate::tr!("sync.remoteEmpty")))?;
 
     let manifest: SyncManifest =
         serde_json::from_slice(&manifest_bytes).map_err(|e| AppError::Json {
@@ -197,8 +191,7 @@ async fn download_and_verify(
     let meta = artifacts.get(artifact_name).ok_or_else(|| {
         localized(
             "s3.sync.manifest_missing_artifact",
-            format!("manifest 中缺少 artifact: {artifact_name}"),
-            format!("Manifest missing artifact: {artifact_name}"),
+            crate::tr!("sync.manifestMissingArtifact", artifact_name),
         )
     })?;
     validate_artifact_size_limit(artifact_name, meta.size)?;
@@ -209,8 +202,7 @@ async fn download_and_verify(
         .ok_or_else(|| {
             localized(
                 "s3.sync.remote_missing_artifact",
-                format!("远端缺少 artifact 文件: {artifact_name}"),
-                format!("Remote artifact file missing: {artifact_name}"),
+                crate::tr!("sync.remoteMissingArtifact", artifact_name),
             )
         })?;
 

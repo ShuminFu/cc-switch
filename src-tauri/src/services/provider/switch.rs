@@ -86,8 +86,7 @@ impl ProviderService {
         {
             return Err(AppError::localized(
                 "switch.official_blocked_by_proxy",
-                "代理接管模式下不能切换到官方供应商，使用代理访问官方 API 可能导致账号被封禁。请先关闭代理接管，或选择第三方供应商。",
-                "Cannot switch to official provider while proxy takeover is active. Using proxy with official APIs may cause account bans.",
+                crate::tr!("switch.officialBlockedByProxy"),
             ));
         }
 

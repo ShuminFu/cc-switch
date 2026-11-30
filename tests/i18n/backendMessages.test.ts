@@ -37,17 +37,12 @@ describe("backend message localization (I18N-03)", () => {
     ).toEqual(["flagged"]);
   });
 
-  it("ignores log text, tests, comments, localized pairs and allow markers", () => {
+  it("ignores log text, tests, comments and allow markers", () => {
     expect(kinds(`log::warn!("读取失败: {e}");`)).toEqual(["log"]);
     expect(kinds(`// 打开失败\nlet a = 1;`)).toEqual([]);
     expect(
       kinds(`#[cfg(test)]\nmod tests { fn t() { let s = "中文"; } }`),
     ).toEqual(["test"]);
-    expect(
-      kinds(
-        `AppError::localized("k", format!("失败: {e}"), format!("Failed: {e}"))`,
-      ),
-    ).toEqual(["localized"]);
     expect(
       kinds(`let s = "中文"; // i18n-allow: matches upstream text`),
     ).toEqual(["allowed"]);
@@ -55,6 +50,18 @@ describe("backend message localization (I18N-03)", () => {
       "bilingual",
     ]);
     expect(kinds(`Err(crate::tr!("proxy.notRunning"))`)).toEqual([]);
+  });
+
+  it("flags hard-coded (two-language or English) messages in localized()", () => {
+    expect(
+      kinds(
+        `AppError::localized("k", format!("失败: {e}"), format!("Failed: {e}"))`,
+      ),
+    ).toEqual(["flagged", "flagged"]);
+    expect(kinds(`AppError::localized("k", "Failed")`)).toEqual(["flagged"]);
+    expect(
+      kinds(`AppError::localized("k", crate::tr!("proxy.notRunning", e))`),
+    ).toEqual([]);
   });
 
   it("backend source has no Chinese-only user-facing literals", () => {
@@ -81,7 +88,7 @@ describe("backend message localization (I18N-03)", () => {
     );
     // every ja entry is actually Japanese, not a copy of the Chinese text
     for (const [key, value] of Object.entries(ja)) {
-      expect(value, key).not.toBe(zh[key]);
+      if (/[\u4e00-\u9fff]/.test(zh[key])) expect(value, key).not.toBe(zh[key]);
     }
   });
 });

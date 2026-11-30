@@ -18,16 +18,11 @@ fn persist_sync_error(settings: &mut S3SyncSettings, error: &AppError, source: &
 }
 
 fn s3_not_configured_error() -> String {
-    AppError::localized(
-        "s3.sync.not_configured",
-        "未配置 S3 同步",
-        "S3 sync is not configured.",
-    )
-    .to_string()
+    AppError::localized("s3.sync.not_configured", crate::tr!("s3.syncNotConfigured")).to_string()
 }
 
 fn s3_sync_disabled_error() -> String {
-    AppError::localized("s3.sync.disabled", "S3 同步未启用", "S3 sync is disabled.").to_string()
+    AppError::localized("s3.sync.disabled", crate::tr!("s3.syncDisabled")).to_string()
 }
 
 fn require_enabled_s3_settings() -> Result<S3SyncSettings, String> {

@@ -49,14 +49,10 @@ pub enum AppError {
     Message(String),
     #[error("HTTP {status}: {body}")]
     HttpStatus { status: u16, body: String },
-    /// Legacy two-language message: rendered as `zh` for zh / zh-TW and as
-    /// `en` for en / ja. New code should use [`crate::tr!`] instead.
-    #[error("{}", localized_text(.zh, .en))]
-    Localized {
-        key: &'static str,
-        zh: String,
-        en: String,
-    },
+    /// A catalog message (`crate::tr!`) tagged with a stable `key` callers can
+    /// match on (e.g. to tell transient failures apart).
+    #[error("{message}")]
+    Localized { key: &'static str, message: String },
     #[error("{}", crate::tr!("error.database", msg = .0))]
     Database(String),
     #[error("{}", crate::tr!("error.omoConfigNotFound"))]
@@ -65,13 +61,6 @@ pub enum AppError {
     AllProvidersCircuitOpen,
     #[error("{}", crate::tr!("error.noProvidersConfigured"))]
     NoProvidersConfigured,
-}
-
-fn localized_text<'a>(zh: &'a str, en: &'a str) -> &'a str {
-    match crate::i18n::current() {
-        crate::i18n::Lang::Zh | crate::i18n::Lang::ZhTw => zh,
-        crate::i18n::Lang::En | crate::i18n::Lang::Ja => en,
-    }
 }
 
 impl AppError {
@@ -96,11 +85,11 @@ impl AppError {
         }
     }
 
-    pub fn localized(key: &'static str, zh: impl Into<String>, en: impl Into<String>) -> Self {
+    /// `message` must come from [`crate::tr!`]; `key` is a stable error code.
+    pub fn localized(key: &'static str, message: impl Into<String>) -> Self {
         Self::Localized {
             key,
-            zh: zh.into(),
-            en: en.into(),
+            message: message.into(),
         }
     }
 }
@@ -211,15 +200,25 @@ mod tests {
         assert_eq!(s, "I/O error: /tmp/x: missing");
     }
 
-    /// Legacy `AppError::localized(key, zh, en)`: Chinese UIs get `zh`,
-    /// English and Japanese UIs get `en` (never Chinese).
     #[test]
-    fn legacy_localized_follows_ui_language() {
-        let err = AppError::localized("k", "中文消息", "English message");
-        assert_eq!(with_lang(Lang::Zh, || err.to_string()), "中文消息");
-        assert_eq!(with_lang(Lang::ZhTw, || err.to_string()), "中文消息");
-        assert_eq!(with_lang(Lang::En, || err.to_string()), "English message");
-        assert_eq!(with_lang(Lang::Ja, || err.to_string()), "English message");
+    fn localized_error_keeps_key_and_renders_catalog_message() {
+        let render = |lang| {
+            with_lang(lang, || {
+                AppError::localized("s3.sync.disabled", crate::tr!("s3.syncDisabled"))
+            })
+        };
+        let ja = render(Lang::Ja);
+        assert!(matches!(
+            ja,
+            AppError::Localized {
+                key: "s3.sync.disabled",
+                ..
+            }
+        ));
+        assert_eq!(ja.to_string(), "S3 同期は無効です");
+        assert_eq!(render(Lang::En).to_string(), "S3 sync is disabled.");
+        assert_eq!(render(Lang::Zh).to_string(), "S3 同步未启用");
+        assert_eq!(render(Lang::ZhTw).to_string(), "S3 同步未啟用");
     }
 
     #[test]

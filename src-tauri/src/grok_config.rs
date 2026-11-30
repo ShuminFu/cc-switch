@@ -44,8 +44,7 @@ fn required_non_empty_string<'a>(
         .ok_or_else(|| {
             AppError::localized(
                 "provider.grokbuild.field.missing",
-                format!("Grok Build 配置缺少有效的 {key} 字段"),
-                format!("Grok Build configuration is missing a valid {key} field"),
+                crate::tr!("grok.fieldMissing", key),
             )
         })
 }
@@ -64,16 +63,14 @@ pub fn validate_config_toml(config_toml: &str) -> Result<(), AppError> {
     let document = config_toml.parse::<toml::Value>().map_err(|error| {
         AppError::localized(
             "provider.grokbuild.config.invalid_toml",
-            format!("Grok Build config.toml 格式错误: {error}"),
-            format!("Invalid Grok Build config.toml: {error}"),
+            crate::tr!("grok.invalidToml", error),
         )
     })?;
 
     let root = document.as_table().ok_or_else(|| {
         AppError::localized(
             "provider.grokbuild.config.not_table",
-            "Grok Build 配置必须是 TOML 表结构",
-            "Grok Build configuration must be a TOML table",
+            crate::tr!("grok.notTable"),
         )
     })?;
     let models = root
@@ -82,8 +79,7 @@ pub fn validate_config_toml(config_toml: &str) -> Result<(), AppError> {
         .ok_or_else(|| {
             AppError::localized(
                 "provider.grokbuild.models.missing",
-                "Grok Build 配置缺少 [models]",
-                "Grok Build configuration is missing [models]",
+                crate::tr!("grok.modelsMissing"),
             )
         })?;
     let default_model = required_non_empty_string(models, "default")?;
@@ -93,8 +89,7 @@ pub fn validate_config_toml(config_toml: &str) -> Result<(), AppError> {
         .ok_or_else(|| {
             AppError::localized(
                 "provider.grokbuild.model.missing",
-                "Grok Build 配置缺少 [model.<name>]",
-                "Grok Build configuration is missing [model.<name>]",
+                crate::tr!("grok.modelMissing"),
             )
         })?;
     let selected_model = model_entries
@@ -103,8 +98,7 @@ pub fn validate_config_toml(config_toml: &str) -> Result<(), AppError> {
         .ok_or_else(|| {
             AppError::localized(
                 "provider.grokbuild.default_model.missing",
-                format!("Grok Build 配置缺少 [model.\"{default_model}\"]"),
-                format!("Grok Build configuration is missing [model.\"{default_model}\"]"),
+                crate::tr!("grok.defaultModelSectionMissing", default_model),
             )
         })?;
 
@@ -116,8 +110,7 @@ pub fn validate_config_toml(config_toml: &str) -> Result<(), AppError> {
     {
         return Err(AppError::localized(
             "provider.grokbuild.credentials.missing",
-            "Grok Build 配置缺少有效的 api_key 或 env_key 字段",
-            "Grok Build configuration is missing a valid api_key or env_key field",
+            crate::tr!("grok.credentialsMissing"),
         ));
     }
     required_non_empty_string(selected_model, "api_backend")?;
@@ -129,8 +122,7 @@ pub fn validate_config_toml(config_toml: &str) -> Result<(), AppError> {
         .ok_or_else(|| {
             AppError::localized(
                 "provider.grokbuild.context_window.invalid",
-                "Grok Build context_window 必须是正整数",
-                "Grok Build context_window must be a positive integer",
+                crate::tr!("grok.contextWindowInvalid"),
             )
         })?;
 
@@ -210,8 +202,7 @@ fn update_selected_model_string(
         .map_err(|error| {
             AppError::localized(
                 "provider.grokbuild.config.invalid_toml",
-                format!("Grok Build config.toml 格式错误: {error}"),
-                format!("Invalid Grok Build config.toml: {error}"),
+                crate::tr!("grok.invalidToml", error),
             )
         })?;
     let default_model = document
@@ -223,8 +214,7 @@ fn update_selected_model_string(
         .ok_or_else(|| {
             AppError::localized(
                 "provider.grokbuild.default_model.missing",
-                "Grok Build 配置缺少 models.default",
-                "Grok Build configuration is missing models.default",
+                crate::tr!("grok.defaultModelMissing"),
             )
         })?
         .to_string();
@@ -236,8 +226,7 @@ fn update_selected_model_string(
         .ok_or_else(|| {
             AppError::localized(
                 "provider.grokbuild.default_model.missing",
-                format!("Grok Build 配置缺少 [model.\"{default_model}\"]"),
-                format!("Grok Build configuration is missing [model.\"{default_model}\"]"),
+                crate::tr!("grok.defaultModelSectionMissing", default_model),
             )
         })?;
     selected_model.insert(field, toml_edit::value(value));
@@ -311,8 +300,7 @@ pub fn read_grok_live_settings() -> Result<Value, AppError> {
     if !path.exists() {
         return Err(AppError::localized(
             "grokbuild.config.missing",
-            "Grok Build 配置文件不存在",
-            "Grok Build configuration file not found",
+            crate::tr!("grok.configFileMissing"),
         ));
     }
 
@@ -325,8 +313,7 @@ pub fn write_grok_provider_live(provider: &Provider) -> Result<(), AppError> {
     let settings = provider.settings_config.as_object().ok_or_else(|| {
         AppError::localized(
             "provider.grokbuild.settings.not_object",
-            "Grok Build 配置必须是 JSON 对象",
-            "Grok Build configuration must be a JSON object",
+            crate::tr!("grok.settingsNotObject"),
         )
     })?;
     let config = settings
@@ -335,8 +322,7 @@ pub fn write_grok_provider_live(provider: &Provider) -> Result<(), AppError> {
         .ok_or_else(|| {
             AppError::localized(
                 "provider.grokbuild.config.missing",
-                "Grok Build 配置缺少 config 字段",
-                "Grok Build configuration is missing the config field",
+                crate::tr!("grok.configFieldMissing"),
             )
         })?;
 
@@ -350,8 +336,7 @@ pub fn write_grok_live_settings(settings: &Value) -> Result<(), AppError> {
         .ok_or_else(|| {
             AppError::localized(
                 "provider.grokbuild.config.missing",
-                "Grok Build 配置缺少 config 字段",
-                "Grok Build configuration is missing the config field",
+                crate::tr!("grok.configFieldMissing"),
             )
         })?;
     validate_config_toml(config)?;

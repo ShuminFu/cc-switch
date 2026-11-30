@@ -208,8 +208,7 @@ pub fn read_codex_live_settings() -> Result<Value, AppError> {
     if !auth_present && cfg_text.trim().is_empty() {
         return Err(AppError::localized(
             "codex.live.missing",
-            "Codex 配置文件不存在",
-            "Codex configuration is missing",
+            crate::tr!("codex.liveMissing"),
         ));
     }
     Ok(json!({ "auth": auth, "config": cfg_text }))

@@ -36,15 +36,13 @@ pub fn parse_base_url(raw: &str) -> Result<Url, AppError> {
     if trimmed.is_empty() {
         return Err(AppError::localized(
             "webdav.base_url.required",
-            "WebDAV 地址不能为空",
-            "WebDAV URL is required.",
+            crate::tr!("webdav.urlRequired"),
         ));
     }
     let url = Url::parse(trimmed).map_err(|e| {
         AppError::localized(
             "webdav.base_url.invalid",
-            format!("WebDAV 地址无效: {e}"),
-            format!("Invalid WebDAV URL: {e}"),
+            crate::tr!("webdav.urlInvalid", e),
         )
     })?;
     match url.scheme() {
@@ -54,13 +52,11 @@ pub fn parse_base_url(raw: &str) -> Result<Url, AppError> {
         "http" if is_lan_or_loopback_host(&url) => Ok(url),
         "http" => Err(AppError::localized(
             "webdav.base_url.https_required",
-            "公网 WebDAV 地址必须使用 https；http 仅允许用于局域网或本机地址",
-            "Public WebDAV URLs must use https; http is only allowed for LAN or local addresses.",
+            crate::tr!("webdav.httpsRequired"),
         )),
         _ => Err(AppError::localized(
             "webdav.base_url.scheme_invalid",
-            "WebDAV 仅支持 http/https 地址",
-            "WebDAV URL must use http or https.",
+            crate::tr!("webdav.schemeInvalid"),
         )),
     }
 }
@@ -93,11 +89,7 @@ pub fn build_remote_url(base_url: &str, segments: &[String]) -> Result<String, A
     let mut url = parse_base_url(base_url)?;
     {
         let mut path = url.path_segments_mut().map_err(|_| {
-            AppError::localized(
-                "webdav.base_url.unusable",
-                "WebDAV 地址格式不支持追加路径",
-                "WebDAV URL format does not support appending path segments.",
-            )
+            AppError::localized("webdav.base_url.unusable", crate::tr!("webdav.urlUnusable"))
         })?;
         path.pop_if_empty();
         for seg in segments {
@@ -131,32 +123,28 @@ fn apply_auth(builder: RequestBuilder, auth: &WebDavAuth) -> RequestBuilder {
     }
 }
 
-// i18n-allow-start: zh halves of zh/en pairs passed to AppError::localized
+fn transport_reason(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        crate::tr!("net.reason.timeout")
+    } else if err.is_connect() {
+        crate::tr!("net.reason.connect")
+    } else if err.is_request() {
+        crate::tr!("net.reason.request")
+    } else {
+        crate::tr!("net.reason.other")
+    }
+}
+
 fn webdav_transport_error(
     key: &'static str,
-    op_zh: &str,
-    op_en: &str,
+    op: &str,
     target_url: &str,
     err: &reqwest::Error,
 ) -> AppError {
-    let (zh_reason, en_reason) = if err.is_timeout() {
-        ("请求超时", "request timed out")
-    } else if err.is_connect() {
-        ("连接失败", "connection failed")
-    } else if err.is_request() {
-        ("请求构造失败", "request build failed")
-    } else {
-        ("网络请求失败", "network request failed")
-    };
-
-    let safe_url = redact_url(target_url);
-    AppError::localized(
-        key,
-        format!("WebDAV {op_zh}失败（{zh_reason}）: {safe_url}"),
-        format!("WebDAV {op_en} failed ({en_reason}): {safe_url}"),
-    )
+    let url = redact_url(target_url);
+    let reason = transport_reason(err);
+    AppError::localized(key, crate::tr!("webdav.transportFailed", op, reason, url))
 }
-// i18n-allow-end
 
 // ─── HTTP operations ─────────────────────────────────────────
 
@@ -177,8 +165,7 @@ pub async fn test_connection(base_url: &str, auth: &WebDavAuth) -> Result<(), Ap
     .map_err(|e| {
         webdav_transport_error(
             "webdav.connection_failed",
-            "连接",
-            "connection",
+            &crate::tr!("net.op.connect"),
             base_url,
             &e,
         )
@@ -224,8 +211,7 @@ pub async fn ensure_remote_directories(
         .map_err(|e| {
             webdav_transport_error(
                 "webdav.mkcol_failed",
-                "MKCOL 请求",
-                "MKCOL request",
+                &crate::tr!("net.op.mkcol"),
                 &dir_url,
                 &e,
             )
@@ -271,7 +257,7 @@ pub async fn put_bytes(
     )
     .send()
     .await
-    .map_err(|e| webdav_transport_error("webdav.put_failed", "PUT 请求", "PUT request", url, &e))?;
+    .map_err(|e| webdav_transport_error("webdav.put_failed", &crate::tr!("net.op.put"), url, &e))?;
 
     if resp.status().is_success() {
         return Ok(());
@@ -296,7 +282,7 @@ pub async fn get_bytes(
     )
     .send()
     .await
-    .map_err(|e| webdav_transport_error("webdav.get_failed", "GET 请求", "GET request", url, &e))?;
+    .map_err(|e| webdav_transport_error("webdav.get_failed", &crate::tr!("net.op.get"), url, &e))?;
 
     if resp.status() == StatusCode::NOT_FOUND {
         return Ok(None);
@@ -317,8 +303,7 @@ pub async fn get_bytes(
         let chunk = chunk.map_err(|e| {
             AppError::localized(
                 "webdav.response_read_failed",
-                format!("读取 WebDAV 响应失败: {e}"),
-                format!("Failed to read WebDAV response: {e}"),
+                crate::tr!("webdav.responseReadFailed", e),
             )
         })?;
         if bytes.len().saturating_add(chunk.len()) > max_bytes {
@@ -341,7 +326,7 @@ pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, A
     .send()
     .await
     .map_err(|e| {
-        webdav_transport_error("webdav.head_failed", "HEAD 请求", "HEAD request", url, &e)
+        webdav_transport_error("webdav.head_failed", &crate::tr!("net.op.head"), url, &e)
     })?;
 
     if resp.status() == StatusCode::NOT_FOUND {
@@ -398,41 +383,34 @@ pub fn is_jianguoyun(url: &str) -> bool {
 }
 
 /// Build an `AppError` with service-specific hints for WebDAV failures.
-// i18n-allow-start: zh halves of zh/en pairs passed to AppError::localized
 pub fn webdav_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
     let safe_url = redact_url(url);
-    let mut zh = format!("WebDAV {op} 失败: {status} ({safe_url})");
-    let mut en = format!("WebDAV {op} failed: {status} ({safe_url})");
+    let mut message = crate::tr!("webdav.statusFailed", op, status, url = safe_url);
     let jgy = is_jianguoyun(url);
 
-    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-        if jgy {
-            zh.push_str("。坚果云请使用「第三方应用密码」，并确认地址指向 /dav/ 下的目录。");
-            en.push_str(
-                ". For Jianguoyun, use an app-specific password and ensure the URL points under /dav/.",
-            );
+    let hint = if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        Some(if jgy {
+            crate::tr!("webdav.hint.jianguoyunAuth")
         } else {
-            zh.push_str("。请检查 WebDAV 用户名、密码及目录读写权限。");
-            en.push_str(". Please check WebDAV username/password and directory permissions.");
-        }
+            crate::tr!("webdav.hint.auth")
+        })
     } else if jgy && (status == StatusCode::NOT_FOUND || status.is_redirection()) {
-        zh.push_str("。坚果云常见原因：地址不在 /dav/ 可写目录下。");
-        en.push_str(". Common Jianguoyun cause: URL is outside a writable /dav/ directory.");
+        Some(crate::tr!("webdav.hint.jianguoyunPath"))
     } else if op == "MKCOL" && status == StatusCode::CONFLICT {
-        if jgy {
-            zh.push_str("。坚果云不允许自动创建顶层文件夹，请先在网页端手动创建后重试。");
-            en.push_str(
-                ". Jianguoyun does not allow creating top-level folders automatically; create it manually first.",
-            );
+        Some(if jgy {
+            crate::tr!("webdav.hint.jianguoyunMkcol")
         } else {
-            zh.push_str("。请确认上级目录存在。");
-            en.push_str(". Please ensure the parent directory exists.");
-        }
+            crate::tr!("webdav.hint.parentMissing")
+        })
+    } else {
+        None
+    };
+    if let Some(hint) = hint {
+        message.push_str(&hint);
     }
 
-    AppError::localized("webdav.http.status", zh, en)
+    AppError::localized("webdav.http.status", message)
 }
-// i18n-allow-end
 
 fn redact_url(raw: &str) -> String {
     match Url::parse(raw) {
@@ -468,16 +446,7 @@ fn response_too_large_error(url: &str, max_bytes: usize) -> AppError {
     let max_mb = max_bytes / 1024 / 1024;
     AppError::localized(
         "webdav.response_too_large",
-        format!(
-            "WebDAV 响应体超过上限（{} MB）: {}",
-            max_mb,
-            redact_url(url)
-        ),
-        format!(
-            "WebDAV response body exceeds limit ({} MB): {}",
-            max_mb,
-            redact_url(url)
-        ),
+        crate::tr!("webdav.responseTooLarge", max_mb, url = redact_url(url)),
     )
 }
 

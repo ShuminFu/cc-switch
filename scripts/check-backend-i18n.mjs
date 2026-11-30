@@ -3,22 +3,24 @@
 //
 // Backend messages are rendered in the UI language by `crate::i18n`
 // (`src-tauri/src/i18n.rs`) from the catalogs in `src-tauri/locales/*.json`:
-// user-facing text is built with `crate::tr!("key", …)` (or the legacy
-// two-language `AppError::localized(key, zh, en)`).
+// user-facing text is built with `crate::tr!("key", …)`; `AppError::localized(code,
+// crate::tr!(…))` adds a stable error code on top.
 //
 // 1. check(): tokenizes `src-tauri/src/**/*.rs` and flags every string literal
 //    that contains CJK ideographs and is NOT
 //    - in a comment, a test module / test file, or a `#[test]` fn;
 //    - inside a log / print / panic / assert macro (log-only text may stay);
-//    - inside a two-language call (`localized(`, `err(`, … see L10N_CALLS);
 //    - already bilingual ("English (中文)" / "中文 (English words)");
 //    - on a line (or the line after a comment) marked `i18n-allow`, or between
 //      `i18n-allow-start` / `i18n-allow-end` comments;
 //    - in a file listed in ALLOWED_FILES (with a reason).
+//    It also flags any hard-coded string (Chinese or not) passed as the message of
+//    a `localized(…)` call: messages there must come from `crate::tr!`, so a new
+//    zh/en two-language message cannot slip back in.
 // 2. checkCatalogs(): every catalog has en's keys and placeholders; en has no CJK.
 //
 // `node scripts/check-backend-i18n.mjs --list [kind]` prints the literals of one
-// kind (flagged, log, localized, bilingual, allowed, test) plus per-kind counts.
+// kind (flagged, log, bilingual, allowed, test) plus per-kind counts.
 import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
@@ -35,14 +37,6 @@ const LOG_CALLS = new Set([
   "debug_assert", "debug_assert_eq", "debug_assert_ne", "expect", "log_info", "log_warn",
   "log_error", "log_debug",
 ]);
-// Calls that carry the text in every language (zh literal is one of several).
-// `err(zh, en)` / `io_context_localized(key, zh, en, …)` / `map_js_error(…, zh, en, …)`
-// are local two-language helpers.
-const L10N_CALLS = new Set([
-  "tr", "localized", "err", "io_context_localized", "map_js_error", "js_to_json_string",
-  "webdav_transport_error", "s3_transport_error",
-]);
-
 // Files whose Chinese literals are intentional and not error text.
 export const ALLOWED_FILES = new Map([
   ["sec06_log_tests.rs", "test-only module"],
@@ -143,6 +137,16 @@ export function scanSource(src) {
       }
       const lit = src.slice(strStart, j);
       for (const ch of lit) if (ch === "\n") line++;
+      // message argument of a `localized(code, message)` call?
+      let li = -1;
+      for (let k = stack.length - 1; k >= 0; k--) {
+        if (stack[k].name === "tr") break;
+        if (stack[k].name === "localized") { li = k; break; }
+      }
+      const inLocalizedMsg = li >= 0 && stack[li].commas >= 1;
+      if (inLocalizedMsg && !HAN.test(lit)) {
+        out.push({ line: litLine, lit, ctx: ctxNames(), test: inTest() || pendingTest, allowed: allowLines.has(litLine), hardcoded: true });
+      }
       if (HAN.test(lit)) {
         out.push({ line: litLine, lit, ctx: ctxNames(), test: inTest() || pendingTest, allowed: allowLines.has(litLine) });
       }
@@ -172,7 +176,7 @@ export function scanSource(src) {
       const name = lastIdent && (c !== "{" || lastIdentBang) ? lastIdent : "";
       const test = c === "{" && pendingTest;
       if (c === "{" ) pendingTest = false;
-      stack.push({ name, test, open: c });
+      stack.push({ name, test, open: c, commas: 0 });
       lastIdent = "";
       i++;
       continue;
@@ -183,6 +187,7 @@ export function scanSource(src) {
       i++;
       continue;
     }
+    if (c === "," && stack.length) stack[stack.length - 1].commas++;
     if (c === ";" ) pendingTest = pendingTest && false;
     if (!/\s/.test(c) && c !== ":" ) lastIdent = c === "!" ? lastIdent : "";
     i++;
@@ -206,9 +211,9 @@ const BILINGUAL = /\(\s*[A-Za-z][A-Za-z ,;:/-]* [A-Za-z][A-Za-z ,;:/-]*\)|^[A-Za
 export function classify(hit) {
   if (hit.test) return "test";
   if (hit.allowed) return "allowed";
+  if (hit.hardcoded) return "flagged";
   if (BILINGUAL.test(hit.lit)) return "bilingual";
   if (hit.ctx.some((n) => LOG_CALLS.has(n))) return "log";
-  if (hit.ctx.some((n) => L10N_CALLS.has(n))) return "localized";
   return "flagged";
 }
 
@@ -231,7 +236,11 @@ export function scanTree() {
 export function check() {
   return scanTree()
     .filter((h) => h.kind === "flagged")
-    .map((h) => `src-tauri/src/${h.rel}:${h.line}: "${h.lit.slice(0, 80)}"  [${h.ctx.slice(-3).join(" > ")}]`);
+    .map(
+      (h) =>
+        `src-tauri/src/${h.rel}:${h.line}: "${h.lit.slice(0, 80)}"  [${h.ctx.slice(-3).join(" > ")}]` +
+        (h.hardcoded ? " (hard-coded message in localized(); use crate::tr!)" : ""),
+    );
 }
 
 const localeDir = path.join(root, "src-tauri/locales");

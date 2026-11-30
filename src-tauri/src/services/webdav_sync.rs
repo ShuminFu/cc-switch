@@ -116,13 +116,7 @@ pub async fn download(
     let auth = auth_for(settings);
     let snapshot = find_remote_snapshot(settings, &auth)
         .await?
-        .ok_or_else(|| {
-            localized(
-                "webdav.sync.remote_empty",
-                "远端没有可下载的同步数据",
-                "No downloadable sync data found on the remote.",
-            )
-        })?;
+        .ok_or_else(|| localized("webdav.sync.remote_empty", crate::tr!("sync.remoteEmpty")))?;
 
     validate_manifest_compat(&snapshot.manifest, snapshot.layout)?;
 
@@ -256,8 +250,7 @@ async fn download_and_verify(
     let meta = artifacts.get(artifact_name).ok_or_else(|| {
         localized(
             "webdav.sync.manifest_missing_artifact",
-            format!("manifest 中缺少 artifact: {artifact_name}"),
-            format!("Manifest missing artifact: {artifact_name}"),
+            crate::tr!("sync.manifestMissingArtifact", artifact_name),
         )
     })?;
     validate_artifact_size_limit(artifact_name, meta.size)?;
@@ -268,8 +261,7 @@ async fn download_and_verify(
         .ok_or_else(|| {
             localized(
                 "webdav.sync.remote_missing_artifact",
-                format!("远端缺少 artifact 文件: {artifact_name}"),
-                format!("Remote artifact file missing: {artifact_name}"),
+                crate::tr!("sync.remoteMissingArtifact", artifact_name),
             )
         })?;
 

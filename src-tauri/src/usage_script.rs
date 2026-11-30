@@ -61,8 +61,7 @@ pub async fn execute_usage_script(
             return Err(join_session(session).await.err().unwrap_or_else(|| {
                 AppError::localized(
                     "usage_script.request_missing",
-                    "缺少 request 配置",
-                    "Missing request config",
+                    crate::tr!("usageScript.requestMissing"),
                 )
             }));
         }
@@ -114,8 +113,7 @@ async fn join_session(
     session.await.map_err(|e| {
         AppError::localized(
             "usage_script.runtime_join_failed",
-            format!("脚本执行线程异常: {e}"),
-            format!("Script worker failed: {e}"),
+            crate::tr!("usageScript.workerFailed", e),
         )
     })?
 }
@@ -204,15 +202,13 @@ fn parse_request_config(json: &str, vars: &TemplateVars) -> Result<RequestConfig
     let raw: Value = serde_json::from_str(json).map_err(|e| {
         AppError::localized(
             "usage_script.request_format_invalid",
-            format!("request 配置格式错误: {e}"),
-            format!("Invalid request config format: {e}"),
+            crate::tr!("usageScript.requestFormatInvalid", e),
         )
     })?;
     serde_json::from_value(vars.resolve_value(raw)).map_err(|e| {
         AppError::localized(
             "usage_script.request_format_invalid",
-            format!("request 配置格式错误: {e}"),
-            format!("Invalid request config format: {e}"),
+            crate::tr!("usageScript.requestFormatInvalid", e),
         )
     })
 }
@@ -251,8 +247,7 @@ fn new_sandboxed_context(vars_json: &str) -> Result<(Runtime, Context, Arc<Deadl
     let runtime = Runtime::new().map_err(|e| {
         AppError::localized(
             "usage_script.runtime_create_failed",
-            format!("创建 JS 运行时失败: {e}"),
-            format!("Failed to create JS runtime: {e}"),
+            crate::tr!("usageScript.runtimeCreateFailed", e),
         )
     })?;
     runtime.set_memory_limit(SCRIPT_MEMORY_LIMIT_BYTES);
@@ -272,8 +267,7 @@ fn new_sandboxed_context(vars_json: &str) -> Result<(Runtime, Context, Arc<Deadl
     let context = Context::full(&runtime).map_err(|e| {
         AppError::localized(
             "usage_script.context_create_failed",
-            format!("创建 JS 上下文失败: {e}"),
-            format!("Failed to create JS context: {e}"),
+            crate::tr!("usageScript.contextCreateFailed", e),
         )
     })?;
 
@@ -281,8 +275,7 @@ fn new_sandboxed_context(vars_json: &str) -> Result<(Runtime, Context, Arc<Deadl
         let setup_err = |e: rquickjs::Error| {
             AppError::localized(
                 "usage_script.context_create_failed",
-                format!("注入模板变量失败: {e}"),
-                format!("Failed to inject template variables: {e}"),
+                crate::tr!("usageScript.injectVarsFailed", e),
             )
         };
         let vars_obj = ctx.json_parse(vars_json.to_string()).map_err(setup_err)?;
@@ -304,18 +297,13 @@ fn map_js_error(
     ctx: &rquickjs::Ctx<'_>,
     deadline: &Deadline,
     key: &'static str,
-    zh: &str,
-    en: &str,
+    label: &str,
     e: rquickjs::Error,
 ) -> AppError {
     if deadline.timed_out.load(Ordering::Relaxed) {
         return AppError::localized(
             "usage_script.timeout",
-            format!("脚本执行超时（超过 {} 秒）", SCRIPT_EVAL_TIMEOUT.as_secs()),
-            format!(
-                "Script execution timed out (over {}s)",
-                SCRIPT_EVAL_TIMEOUT.as_secs()
-            ),
+            crate::tr!("usageScript.timeout", secs = SCRIPT_EVAL_TIMEOUT.as_secs()),
         );
     }
     let msg = if e.is_exception() {
@@ -331,17 +319,13 @@ fn map_js_error(
     if msg.contains("out of memory") || matches!(e, rquickjs::Error::Allocation) {
         return AppError::localized(
             "usage_script.memory_limit",
-            format!(
-                "脚本超出内存限制（{} MB）",
-                SCRIPT_MEMORY_LIMIT_BYTES / 1024 / 1024
-            ),
-            format!(
-                "Script exceeded the memory limit ({} MB)",
-                SCRIPT_MEMORY_LIMIT_BYTES / 1024 / 1024
+            crate::tr!(
+                "usageScript.memoryLimit",
+                mb = SCRIPT_MEMORY_LIMIT_BYTES / 1024 / 1024
             ),
         );
     }
-    AppError::localized(key, format!("{zh}: {msg}"), format!("{en}: {msg}"))
+    AppError::localized(key, crate::tr!("usageScript.stepError", label, msg))
 }
 
 fn js_to_json_string<'js>(
@@ -349,24 +333,21 @@ fn js_to_json_string<'js>(
     value: rquickjs::Value<'js>,
     deadline: &Deadline,
     key: &'static str,
-    zh: &str,
-    en: &str,
+    label: &str,
 ) -> Result<String, AppError> {
     ctx.json_stringify(value)
-        .map_err(|e| map_js_error(ctx, deadline, key, zh, en, e))?
+        .map_err(|e| map_js_error(ctx, deadline, key, label, e))?
         .ok_or_else(|| {
             AppError::localized(
                 "usage_script.serialize_none",
-                "序列化返回 None",
-                "Serialization returned None",
+                crate::tr!("usageScript.serializeNone"),
             )
         })?
         .get()
         .map_err(|e| {
             AppError::localized(
                 "usage_script.get_string_failed",
-                format!("获取字符串失败: {e}"),
-                format!("Failed to get string: {e}"),
+                crate::tr!("usageScript.getStringFailed", e),
             )
         })
 }
@@ -404,23 +385,20 @@ fn run_script_session(
                     &ctx,
                     &deadline,
                     "usage_script.config_parse_failed",
-                    "解析配置失败",
-                    "Failed to parse config",
+                    &crate::tr!("usageScript.step.parseConfig"),
                     e,
                 )
             })?;
             let request: rquickjs::Value = config.get("request").map_err(|e| {
                 AppError::localized(
                     "usage_script.request_missing",
-                    format!("缺少 request 配置: {e}"),
-                    format!("Missing request config: {e}"),
+                    crate::tr!("usageScript.requestMissingDetail", e),
                 )
             })?;
             if request.is_undefined() || request.is_null() {
                 return Err(AppError::localized(
                     "usage_script.request_missing",
-                    "缺少 request 配置",
-                    "Missing request config",
+                    crate::tr!("usageScript.requestMissing"),
                 ));
             }
             let json = js_to_json_string(
@@ -428,8 +406,7 @@ fn run_script_session(
                 request,
                 &deadline,
                 "usage_script.request_serialize_failed",
-                "序列化 request 失败",
-                "Failed to serialize request",
+                &crate::tr!("usageScript.step.serializeRequest"),
             )?;
             Ok((config, json))
         })();
@@ -449,8 +426,7 @@ fn run_script_session(
         let Some(response_data) = await_response() else {
             return Err(AppError::localized(
                 "usage_script.cancelled",
-                "脚本执行已取消",
-                "Script execution cancelled",
+                crate::tr!("usageScript.cancelled"),
             ));
         };
         deadline.restart();
@@ -458,8 +434,7 @@ fn run_script_session(
         let extractor: Function = config.get("extractor").map_err(|e| {
             AppError::localized(
                 "usage_script.extractor_missing",
-                format!("缺少 extractor 函数: {e}"),
-                format!("Missing extractor function: {e}"),
+                crate::tr!("usageScript.extractorMissing", e),
             )
         })?;
         let response_js: rquickjs::Value = ctx.json_parse(response_data).map_err(|e| {
@@ -467,8 +442,7 @@ fn run_script_session(
                 &ctx,
                 &deadline,
                 "usage_script.response_parse_failed",
-                "解析响应 JSON 失败",
-                "Failed to parse response JSON",
+                &crate::tr!("usageScript.step.parseResponse"),
                 e,
             )
         })?;
@@ -477,8 +451,7 @@ fn run_script_session(
                 &ctx,
                 &deadline,
                 "usage_script.extractor_exec_failed",
-                "执行 extractor 失败",
-                "Failed to execute extractor",
+                &crate::tr!("usageScript.step.runExtractor"),
                 e,
             )
         })?;
@@ -487,14 +460,12 @@ fn run_script_session(
             result_js,
             &deadline,
             "usage_script.result_serialize_failed",
-            "序列化结果失败",
-            "Failed to serialize result",
+            &crate::tr!("usageScript.step.serializeResult"),
         )?;
         serde_json::from_str(&result_json).map_err(|e| {
             AppError::localized(
                 "usage_script.json_parse_failed",
-                format!("JSON 解析失败: {e}"),
-                format!("JSON parse failed: {e}"),
+                crate::tr!("usageScript.jsonParseFailed", e),
             )
         })
     })
@@ -522,8 +493,7 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
     let method: reqwest::Method = config.method.parse().map_err(|_| {
         AppError::localized(
             "usage_script.invalid_http_method",
-            format!("不支持的 HTTP 方法: {}", config.method),
-            format!("Unsupported HTTP method: {}", config.method),
+            crate::tr!("usageScript.invalidHttpMethod", method = config.method),
         )
     })?;
 
@@ -545,8 +515,7 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
     let resp = req.send().await.map_err(|e| {
         AppError::localized(
             "usage_script.request_failed",
-            format!("请求失败: {e}"),
-            format!("Request failed: {e}"),
+            crate::tr!("usageScript.requestFailed", e),
         )
     })?;
 
@@ -554,8 +523,7 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
     let text = resp.text().await.map_err(|e| {
         AppError::localized(
             "usage_script.read_response_failed",
-            format!("读取响应失败: {e}"),
-            format!("Failed to read response: {e}"),
+            crate::tr!("usageScript.readResponseFailed", e),
         )
     })?;
 
@@ -571,8 +539,7 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
         };
         return Err(AppError::localized(
             "usage_script.http_error",
-            format!("HTTP {status} : {preview}"),
-            format!("HTTP {status} : {preview}"),
+            crate::tr!("usageScript.httpError", status, preview),
         ));
     }
 
@@ -586,16 +553,14 @@ fn validate_result(result: &Value) -> Result<(), AppError> {
         if arr.is_empty() {
             return Err(AppError::localized(
                 "usage_script.empty_array",
-                "脚本返回的数组不能为空",
-                "Script returned empty array",
+                crate::tr!("usageScript.emptyArray"),
             ));
         }
         for (idx, item) in arr.iter().enumerate() {
             validate_single_usage(item).map_err(|e| {
                 AppError::localized(
                     "usage_script.array_validation_failed",
-                    format!("数组索引[{idx}]验证失败: {e}"),
-                    format!("Validation failed at index [{idx}]: {e}"),
+                    crate::tr!("usageScript.arrayValidationFailed", idx, e),
                 )
             })?;
         }
@@ -611,8 +576,7 @@ fn validate_single_usage(result: &Value) -> Result<(), AppError> {
     let obj = result.as_object().ok_or_else(|| {
         AppError::localized(
             "usage_script.must_return_object",
-            "脚本必须返回对象或对象数组",
-            "Script must return object or array of objects",
+            crate::tr!("usageScript.mustReturnObject"),
         )
     })?;
 
@@ -623,8 +587,7 @@ fn validate_single_usage(result: &Value) -> Result<(), AppError> {
     {
         return Err(AppError::localized(
             "usage_script.isvalid_type_error",
-            "isValid 必须是布尔值或 null",
-            "isValid must be boolean or null",
+            crate::tr!("usageScript.isValidType"),
         ));
     }
     if obj.contains_key("invalidMessage")
@@ -633,8 +596,7 @@ fn validate_single_usage(result: &Value) -> Result<(), AppError> {
     {
         return Err(AppError::localized(
             "usage_script.invalidmessage_type_error",
-            "invalidMessage 必须是字符串或 null",
-            "invalidMessage must be string or null",
+            crate::tr!("usageScript.invalidMessageType"),
         ));
     }
     if obj.contains_key("remaining")
@@ -643,29 +605,25 @@ fn validate_single_usage(result: &Value) -> Result<(), AppError> {
     {
         return Err(AppError::localized(
             "usage_script.remaining_type_error",
-            "remaining 必须是数字或 null",
-            "remaining must be number or null",
+            crate::tr!("usageScript.remainingType"),
         ));
     }
     if obj.contains_key("unit") && !result["unit"].is_null() && !result["unit"].is_string() {
         return Err(AppError::localized(
             "usage_script.unit_type_error",
-            "unit 必须是字符串或 null",
-            "unit must be string or null",
+            crate::tr!("usageScript.unitType"),
         ));
     }
     if obj.contains_key("total") && !result["total"].is_null() && !result["total"].is_number() {
         return Err(AppError::localized(
             "usage_script.total_type_error",
-            "total 必须是数字或 null",
-            "total must be number or null",
+            crate::tr!("usageScript.totalType"),
         ));
     }
     if obj.contains_key("used") && !result["used"].is_null() && !result["used"].is_number() {
         return Err(AppError::localized(
             "usage_script.used_type_error",
-            "used 必须是数字或 null",
-            "used must be number or null",
+            crate::tr!("usageScript.usedType"),
         ));
     }
     if obj.contains_key("planName")
@@ -674,15 +632,13 @@ fn validate_single_usage(result: &Value) -> Result<(), AppError> {
     {
         return Err(AppError::localized(
             "usage_script.planname_type_error",
-            "planName 必须是字符串或 null",
-            "planName must be string or null",
+            crate::tr!("usageScript.planNameType"),
         ));
     }
     if obj.contains_key("extra") && !result["extra"].is_null() && !result["extra"].is_string() {
         return Err(AppError::localized(
             "usage_script.extra_type_error",
-            "extra 必须是字符串或 null",
-            "extra must be string or null",
+            crate::tr!("usageScript.extraType"),
         ));
     }
 
@@ -694,8 +650,7 @@ fn validate_base_url(base_url: &str) -> Result<(), AppError> {
     if base_url.is_empty() {
         return Err(AppError::localized(
             "usage_script.base_url_empty",
-            "base_url 不能为空",
-            "base_url cannot be empty",
+            crate::tr!("usageScript.baseUrlEmpty"),
         ));
     }
 
@@ -703,8 +658,7 @@ fn validate_base_url(base_url: &str) -> Result<(), AppError> {
     let parsed_url = Url::parse(base_url).map_err(|e| {
         AppError::localized(
             "usage_script.base_url_invalid",
-            format!("无效的 base_url: {e}"),
-            format!("Invalid base_url: {e}"),
+            crate::tr!("usageScript.baseUrlInvalid", e),
         )
     })?;
 
@@ -714,8 +668,7 @@ fn validate_base_url(base_url: &str) -> Result<(), AppError> {
     if parsed_url.scheme() != "https" && !is_loopback {
         return Err(AppError::localized(
             "usage_script.base_url_https_required",
-            "base_url 必须使用 HTTPS 协议（localhost 除外）",
-            "base_url must use HTTPS (localhost allowed)",
+            crate::tr!("usageScript.baseUrlHttpsRequired"),
         ));
     }
 
@@ -723,8 +676,7 @@ fn validate_base_url(base_url: &str) -> Result<(), AppError> {
     let hostname = parsed_url.host_str().ok_or_else(|| {
         AppError::localized(
             "usage_script.base_url_hostname_missing",
-            "base_url 必须包含有效的主机名",
-            "base_url must include a valid hostname",
+            crate::tr!("usageScript.baseUrlHostMissing"),
         )
     })?;
 
@@ -732,8 +684,7 @@ fn validate_base_url(base_url: &str) -> Result<(), AppError> {
     if hostname.is_empty() {
         return Err(AppError::localized(
             "usage_script.base_url_hostname_empty",
-            "base_url 主机名不能为空",
-            "base_url hostname cannot be empty",
+            crate::tr!("usageScript.baseUrlHostEmpty"),
         ));
     }
 
@@ -754,8 +705,7 @@ fn validate_request_url(
     let parsed_request = Url::parse(request_url).map_err(|e| {
         AppError::localized(
             "usage_script.request_url_invalid",
-            format!("无效的请求 URL: {e}"),
-            format!("Invalid request URL: {e}"),
+            crate::tr!("usageScript.requestUrlInvalid", e),
         )
     })?;
 
@@ -766,8 +716,7 @@ fn validate_request_url(
     if !is_custom_template && parsed_request.scheme() != "https" && !is_request_loopback {
         return Err(AppError::localized(
             "usage_script.request_https_required",
-            "请求 URL 必须使用 HTTPS 协议（localhost 除外）",
-            "Request URL must use HTTPS (localhost allowed)",
+            crate::tr!("usageScript.requestHttpsRequired"),
         ));
     }
 
@@ -778,8 +727,7 @@ fn validate_request_url(
         let parsed_base = Url::parse(base_url).map_err(|e| {
             AppError::localized(
                 "usage_script.base_url_invalid",
-                format!("无效的 base_url: {e}"),
-                format!("Invalid base_url: {e}"),
+                crate::tr!("usageScript.baseUrlInvalid", e),
             )
         })?;
 
@@ -787,15 +735,10 @@ fn validate_request_url(
         if parsed_request.host_str() != parsed_base.host_str() {
             return Err(AppError::localized(
                 "usage_script.request_host_mismatch",
-                format!(
-                    "请求域名 {} 与 base_url 域名 {} 不匹配（必须是同源请求）",
-                    parsed_request.host_str().unwrap_or("unknown"),
-                    parsed_base.host_str().unwrap_or("unknown")
-                ),
-                format!(
-                    "Request host {} must match base_url host {} (same-origin required)",
-                    parsed_request.host_str().unwrap_or("unknown"),
-                    parsed_base.host_str().unwrap_or("unknown")
+                crate::tr!(
+                    "usageScript.requestHostMismatch",
+                    request_host = parsed_request.host_str().unwrap_or("unknown"),
+                    base_host = parsed_base.host_str().unwrap_or("unknown")
                 ),
             ));
         }
@@ -812,16 +755,14 @@ fn validate_request_url(
             (Some(request_port), Some(base_port)) => {
                 return Err(AppError::localized(
                     "usage_script.request_port_mismatch",
-                    format!("请求端口 {request_port} 必须与 base_url 端口 {base_port} 匹配"),
-                    format!("Request port {request_port} must match base_url port {base_port}"),
+                    crate::tr!("usageScript.requestPortMismatch", request_port, base_port),
                 ));
             }
             _ => {
                 // 理论上不会发生，因为 port_or_known_default() 应该总是返回 Some
                 return Err(AppError::localized(
                     "usage_script.request_port_unknown",
-                    "无法确定端口号",
-                    "Unable to determine port number",
+                    crate::tr!("usageScript.portUnknown"),
                 ));
             }
         }
@@ -903,15 +844,17 @@ mod tests {
     #[test]
     fn huge_allocation_hits_memory_limit() {
         // 2^30 chars (1 GiB) requested; the 32 MB heap limit trips first.
-        let (_, result) = run_session(
-            "let s='x'; for(let i=0;i<30;i++){ s = s + s; } ({request:{url:s,method:'GET'}})",
-            &no_vars(),
-            "{}",
-        );
+        // messages are rendered when the error is built, so build it in English
+        let (_, result) = crate::i18n::with_lang(crate::i18n::Lang::En, || {
+            run_session(
+                "let s='x'; for(let i=0;i<30;i++){ s = s + s; } ({request:{url:s,method:'GET'}})",
+                &no_vars(),
+                "{}",
+            )
+        });
         let err = result.expect_err("allocation must fail");
         assert_eq!(error_key(&err), Some("usage_script.memory_limit"), "{err}");
-        let en = crate::i18n::with_lang(crate::i18n::Lang::En, || err.to_string());
-        assert!(en.contains("memory limit"), "{en}");
+        assert!(err.to_string().contains("memory limit"), "{err}");
     }
 
     #[test]

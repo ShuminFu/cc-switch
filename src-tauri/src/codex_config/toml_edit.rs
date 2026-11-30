@@ -72,8 +72,7 @@ pub(super) fn set_codex_experimental_bearer_token(
     if config_text.trim().is_empty() {
         return Err(AppError::localized(
             "provider.codex.config.missing",
-            "Codex 第三方供应商缺少 config.toml 配置，无法写入 bearer token",
-            "Codex third-party provider is missing config.toml, cannot write bearer token",
+            crate::tr!("provider.codexConfigTomlMissing"),
         ));
     }
 

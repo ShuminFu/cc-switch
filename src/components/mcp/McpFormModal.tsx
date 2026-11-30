@@ -10,10 +10,7 @@ import type { AppId } from "@/lib/api/types";
 import { McpServer, McpServerSpec } from "@/types";
 import { mcpPresets, getMcpPresetWithDescription } from "@/config/mcpPresets";
 import McpWizardModal from "./McpWizardModal";
-import {
-  extractErrorMessage,
-  translateMcpBackendError,
-} from "@/utils/errorUtils";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   tomlToMcpServer,
   extractIdFromToml,
@@ -406,10 +403,11 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       toast.success(t("common.success"), { closeButton: true });
       await onSave();
     } catch (error: unknown) {
+      // Backend errors arrive already rendered in the UI language (I18N-03).
       const detail = extractErrorMessage(error);
-      const mapped = translateMcpBackendError(detail, t);
-      const msg = mapped || detail || t("mcp.error.saveFailed");
-      toast.error(msg, { duration: mapped || detail ? 6000 : 4000 });
+      toast.error(detail || t("mcp.error.saveFailed"), {
+        duration: detail ? 6000 : 4000,
+      });
     } finally {
       setSaving(false);
     }

@@ -221,15 +221,13 @@ pub fn update_model_pricing(
     if model_id.is_empty() {
         return Err(AppError::localized(
             "usage.modelIdRequired",
-            "模型 ID 不能为空",
-            "Model ID is required",
+            crate::tr!("usage.modelIdRequired"),
         ));
     }
     if display_name.is_empty() {
         return Err(AppError::localized(
             "usage.displayNameRequired",
-            "显示名称不能为空",
-            "Display name is required",
+            crate::tr!("usage.displayNameRequired"),
         ));
     }
 
@@ -242,15 +240,13 @@ pub fn update_model_pricing(
         let parsed = Decimal::from_str(value.trim()).map_err(|e| {
             AppError::localized(
                 "usage.invalidPrice",
-                format!("{label} 价格无效: {value} - {e}"),
-                format!("{label} price is invalid: {value} - {e}"),
+                crate::tr!("usage.priceInvalid", label, value, e),
             )
         })?;
         if parsed < Decimal::ZERO {
             return Err(AppError::localized(
                 "usage.invalidPrice",
-                format!("{label} 价格必须为非负数: {value}"),
-                format!("{label} price must be non-negative: {value}"),
+                crate::tr!("usage.priceNegative", label, value),
             ));
         }
     }

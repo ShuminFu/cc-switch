@@ -80,8 +80,7 @@ impl AppLive for ClaudeApp {
         if !provider.settings_config.is_object() {
             return Err(AppError::localized(
                 "provider.claude.settings.not_object",
-                "Claude 配置必须是 JSON 对象",
-                "Claude configuration must be a JSON object",
+                crate::tr!("provider.claudeSettingsNotObject"),
             ));
         }
         Ok(())
@@ -99,8 +98,7 @@ impl AppLive for ClaudeApp {
         if !path.exists() {
             return Err(AppError::localized(
                 "claude.live.missing",
-                "Claude Code 配置文件不存在",
-                "Claude settings file is missing",
+                crate::tr!("claude.liveMissing"),
             ));
         }
         read_json_file(&path)
@@ -111,8 +109,7 @@ impl AppLive for ClaudeApp {
         if !settings_path.exists() {
             return Err(AppError::localized(
                 "claude.live.missing",
-                "Claude Code 配置文件不存在",
-                "Claude settings file is missing",
+                crate::tr!("claude.liveMissing"),
             ));
         }
         let mut v = read_json_file::<Value>(&settings_path)?;
@@ -161,24 +158,21 @@ impl AppLive for ClaudeDesktopApp {
     fn write_snapshot(&self, _provider: &Provider) -> Result<(), AppError> {
         Err(AppError::localized(
             "claude_desktop.live.requires_db_context",
-            "Claude Desktop 配置写入需要通过供应商切换流程执行",
-            "Claude Desktop configuration must be written through the provider switch flow",
+            crate::tr!("claudeDesktop.liveRequiresSwitch"),
         ))
     }
 
     fn read_settings(&self) -> Result<Value, AppError> {
         Err(AppError::localized(
             "claude_desktop.live.read_unsupported",
-            "Claude Desktop 3P 配置不支持作为通用 live 配置导入，请使用“从 Claude 导入兼容供应商”。",
-            "Claude Desktop 3P configuration cannot be imported as a generic live config. Use 'Import compatible providers from Claude' instead.",
+            crate::tr!("claudeDesktop.liveReadUnsupported"),
         ))
     }
 
     fn read_import_settings(&self) -> Result<Value, AppError> {
         Err(AppError::localized(
             "claude_desktop.import_unsupported",
-            "Claude Desktop 3P 配置不能通过通用导入读取，请使用“从 Claude 导入兼容供应商”。",
-            "Claude Desktop 3P config cannot be imported through the generic import flow. Use 'Import compatible providers from Claude' instead.",
+            crate::tr!("claudeDesktop.importUnsupported"),
         ))
     }
 }
@@ -201,26 +195,20 @@ impl AppLive for CodexApp {
         let settings = provider.settings_config.as_object().ok_or_else(|| {
             AppError::localized(
                 "provider.codex.settings.not_object",
-                "Codex 配置必须是 JSON 对象",
-                "Codex configuration must be a JSON object",
+                crate::tr!("provider.codexSettingsMustBeObject"),
             )
         })?;
 
         let auth = settings.get("auth").ok_or_else(|| {
             AppError::localized(
                 "provider.codex.auth.missing",
-                format!("供应商 {} 缺少 auth 配置", provider.id),
-                format!("Provider {} is missing auth configuration", provider.id),
+                crate::tr!("provider.authMissing", id = provider.id),
             )
         })?;
         if !auth.is_object() {
             return Err(AppError::localized(
                 "provider.codex.auth.not_object",
-                format!("供应商 {} 的 auth 配置必须是 JSON 对象", provider.id),
-                format!(
-                    "Provider {} auth configuration must be a JSON object",
-                    provider.id
-                ),
+                crate::tr!("provider.authNotObject", id = provider.id),
             ));
         }
 
@@ -228,8 +216,7 @@ impl AppLive for CodexApp {
             if !(config_value.is_string() || config_value.is_null()) {
                 return Err(AppError::localized(
                     "provider.codex.config.invalid_type",
-                    "Codex config 字段必须是字符串",
-                    "Codex config field must be a string",
+                    crate::tr!("provider.codexConfigNotString"),
                 ));
             }
             if let Some(cfg_text) = config_value.as_str() {
@@ -391,8 +378,7 @@ impl AppLive for GeminiApp {
         if !env_path.exists() {
             return Err(AppError::localized(
                 "gemini.env.missing",
-                "Gemini .env 文件不存在",
-                "Gemini .env file not found",
+                crate::tr!("gemini.envFileMissing"),
             ));
         }
 
@@ -425,8 +411,7 @@ impl AppLive for GeminiApp {
         if !env_path.exists() {
             return Err(AppError::localized(
                 "gemini.live.missing",
-                "Gemini 配置文件不存在",
-                "Gemini configuration file is missing",
+                crate::tr!("gemini.liveMissing"),
             ));
         }
 
@@ -510,8 +495,7 @@ impl AppLive for GrokApp {
         let settings = provider.settings_config.as_object().ok_or_else(|| {
             AppError::localized(
                 "provider.grokbuild.settings.not_object",
-                "Grok Build 配置必须是 JSON 对象",
-                "Grok Build configuration must be a JSON object",
+                crate::tr!("grok.settingsNotObject"),
             )
         })?;
         let config = settings
@@ -520,8 +504,7 @@ impl AppLive for GrokApp {
             .ok_or_else(|| {
                 AppError::localized(
                     "provider.grokbuild.config.missing",
-                    "Grok Build 配置缺少 config 字段",
-                    "Grok Build configuration is missing the config field",
+                    crate::tr!("grok.configFieldMissing"),
                 )
             })?;
         crate::grok_config::validate_config_toml(config)?;
@@ -555,8 +538,7 @@ impl AppLive for OpenCodeLive {
         if !provider.settings_config.is_object() {
             return Err(AppError::localized(
                 "provider.opencode.settings.not_object",
-                "OpenCode 配置必须是 JSON 对象",
-                "OpenCode configuration must be a JSON object",
+                crate::tr!("provider.opencodeSettingsNotObject"),
             ));
         }
         Ok(())
@@ -590,8 +572,7 @@ impl AppLive for OpenClawLive {
         if !provider.settings_config.is_object() {
             return Err(AppError::localized(
                 "provider.openclaw.settings.not_object",
-                "OpenClaw 配置必须是 JSON 对象",
-                "OpenClaw configuration must be a JSON object",
+                crate::tr!("provider.openclawSettingsNotObject"),
             ));
         }
         Ok(())
@@ -624,8 +605,7 @@ impl AppLive for HermesLive {
         if !provider.settings_config.is_object() {
             return Err(AppError::localized(
                 "provider.hermes.settings.not_object",
-                "Hermes 配置必须是 JSON 对象",
-                "Hermes configuration must be a JSON object",
+                crate::tr!("provider.hermesSettingsNotObject"),
             ));
         }
         Ok(())
