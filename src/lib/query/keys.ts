@@ -6,6 +6,9 @@
  */
 export const queryKeys = {
   settings: ["settings"] as const,
+  appVersion: ["appVersion"] as const,
+  /** 本机 CLI 工具版本探测（每个工具一个缓存项） */
+  toolVersion: (tool: string) => ["toolVersion", tool] as const,
   profiles: ["profiles"] as const,
   profileStatus: ["profileStatus"] as const,
   proxyStatus: ["proxyStatus"] as const,

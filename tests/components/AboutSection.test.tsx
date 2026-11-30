@@ -1,5 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const settingsApi = vi.hoisted(() => ({
   getToolVersions: vi.fn(),
@@ -39,6 +41,13 @@ vi.mock("react-i18next", () => ({
 
 import { AboutSection } from "@/components/settings/AboutSection";
 
+function renderWithClient(ui: ReactElement, client = new QueryClient()) {
+  const result = render(
+    <QueryClientProvider client={client}>{ui}</QueryClientProvider>,
+  );
+  return { ...result, client };
+}
+
 describe("AboutSection (INFRA-12)", () => {
   beforeEach(() => {
     Object.values(settingsApi).forEach((fn) => fn.mockReset());
@@ -53,7 +62,7 @@ describe("AboutSection (INFRA-12)", () => {
   });
 
   it("shows the app version and saves the update channel", async () => {
-    render(<AboutSection isPortable={false} />);
+    renderWithClient(<AboutSection isPortable={false} />);
     expect(await screen.findByText(/3\.17\.0/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("settings.updateChannel.label"), {
@@ -65,7 +74,7 @@ describe("AboutSection (INFRA-12)", () => {
   });
 
   it("opens the release notes for the current version", async () => {
-    render(<AboutSection isPortable={false} />);
+    renderWithClient(<AboutSection isPortable={false} />);
     await screen.findByText(/3\.17\.0/);
     fireEvent.click(
       screen.getByRole("button", { name: /settings\.releaseNotes/ }),
@@ -83,7 +92,7 @@ describe("AboutSection (INFRA-12)", () => {
     settingsApi.installUpdateAndRestart.mockRejectedValue(
       new Error("bad signature"),
     );
-    render(<AboutSection isPortable={false} />);
+    renderWithClient(<AboutSection isPortable={false} />);
     await screen.findByText(/3\.17\.0/);
 
     fireEvent.click(screen.getByRole("button", { name: "settings.updateTo" }));
@@ -98,11 +107,50 @@ describe("AboutSection (INFRA-12)", () => {
   it("portable builds hand updates to the external updater", async () => {
     update.hasUpdate = true;
     update.updateInfo = { availableVersion: "3.18.0" };
-    render(<AboutSection isPortable />);
+    renderWithClient(<AboutSection isPortable />);
     await screen.findByText(/3\.17\.0/);
 
     fireEvent.click(screen.getByRole("button", { name: "settings.updateTo" }));
     await waitFor(() => expect(settingsApi.checkUpdates).toHaveBeenCalled());
     expect(settingsApi.installUpdateAndRestart).not.toHaveBeenCalled();
+  });
+
+  it("probes each tool once and reuses the cache across remounts (REF-03)", async () => {
+    settingsApi.getToolVersions.mockImplementation(async (tools: string[]) =>
+      tools.map((name) => ({
+        name,
+        version: "1.0.0",
+        latest_version: "1.0.0",
+        error: null,
+        installed_but_broken: false,
+        env_type: "linux",
+        wsl_distro: null,
+      })),
+    );
+    const client = new QueryClient();
+    const first = renderWithClient(<AboutSection isPortable={false} />, client);
+    await waitFor(() =>
+      expect(settingsApi.getToolVersions).toHaveBeenCalledTimes(7),
+    );
+    // one probe per tool, each with a single tool name
+    for (const [tools] of settingsApi.getToolVersions.mock.calls) {
+      expect(tools).toHaveLength(1);
+    }
+    first.unmount();
+    renderWithClient(<AboutSection isPortable={false} />, client);
+    expect(await screen.findByText("3.17.0", { exact: false })).toBeTruthy();
+    expect(settingsApi.getToolVersions).toHaveBeenCalledTimes(7);
+  });
+
+  it("manual refresh re-probes every tool even when cached", async () => {
+    const client = new QueryClient();
+    renderWithClient(<AboutSection isPortable={false} />, client);
+    await waitFor(() =>
+      expect(settingsApi.getToolVersions).toHaveBeenCalledTimes(7),
+    );
+    fireEvent.click(await screen.findByText("common.refresh"));
+    await waitFor(() =>
+      expect(settingsApi.getToolVersions).toHaveBeenCalledTimes(14),
+    );
   });
 });
