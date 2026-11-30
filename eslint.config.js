@@ -77,8 +77,9 @@ export default tseslint.config(
     files: ["src/**/*.{ts,tsx}"],
     ignores: ["src/lib/api/**", "src/main.tsx", "src/lib/updater.ts"],
     rules: {
+      // 违规已清零（REF-03），升级为 error 防止回退
       "no-restricted-imports": [
-        "warn",
+        "error",
         {
           paths: [
             {
