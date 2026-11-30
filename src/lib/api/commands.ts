@@ -416,6 +416,7 @@ export interface Commands {
       isFullUrl: boolean | undefined;
       modelsUrl: string | undefined;
       customUserAgent: string | undefined;
+      apiFormat: "openai" | "anthropic" | "gemini" | undefined;
     };
     result: FetchedModel[];
   };
