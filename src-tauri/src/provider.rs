@@ -520,6 +520,11 @@ pub struct ProviderMeta {
     /// 用于多账号支持，关联到特定的 GitHub 账号
     #[serde(rename = "githubAccountId", skip_serializing_if = "Option::is_none")]
     pub github_account_id: Option<String>,
+    /// Fields this version does not know (e.g. written by a newer app version
+    /// and received via sync). Kept verbatim and written back unchanged so an
+    /// older reader never resets them (CCS-414).
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// 解析 Provider 级自定义 User-Agent 字符串（单一真理来源）。

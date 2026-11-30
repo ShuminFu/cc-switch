@@ -1143,7 +1143,7 @@ export interface Commands {
     result: { success: boolean };
   };
   s3_sync_upload: {
-    args: { force?: boolean };
+    args: { force?: boolean; reinitialize?: boolean };
     result: WebDavSyncResult;
   };
   s3_test_connection: {
@@ -1464,7 +1464,7 @@ export interface Commands {
     result: { success: boolean };
   };
   webdav_sync_upload: {
-    args: { force?: boolean };
+    args: { force?: boolean; reinitialize?: boolean };
     result: WebDavSyncResult;
   };
   webdav_test_connection: {

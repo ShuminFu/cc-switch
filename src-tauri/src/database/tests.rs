@@ -969,3 +969,107 @@ fn migration_ladder_every_version_reaches_current_and_keeps_data() {
         );
     }
 }
+
+// ─── CCS-414: unparseable / newer rows are preserved ─────────
+
+fn raw_provider_column(db: &Database, id: &str, column: &str) -> String {
+    let conn = db.conn.lock().unwrap();
+    conn.query_row(
+        &format!("SELECT {column} FROM providers WHERE id = ?1 AND app_type = 'claude'"),
+        params![id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn newer_version_provider_meta_round_trips_through_older_reader() {
+    let db = Database::memory().unwrap();
+    let newer_meta = json!({
+        "commonConfigEnabled": true,
+        "futureFeature": {"mode": "turbo", "levels": [1, 2, 3]},
+        "futureFlag": false
+    });
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta) VALUES ('p1', 'claude', 'P', '{}', ?1)",
+            params![newer_meta.to_string()],
+        )
+        .unwrap();
+    }
+    let mut provider = db.get_provider_by_id("p1", "claude").unwrap().unwrap();
+    // Edit a known field, as the UI would.
+    provider.name = "Renamed".to_string();
+    db.save_provider("claude", &provider).unwrap();
+
+    let stored: serde_json::Value =
+        serde_json::from_str(&raw_provider_column(&db, "p1", "meta")).unwrap();
+    assert_eq!(stored, newer_meta);
+
+    // Even when the caller drops the unknown fields (e.g. a frontend that
+    // rebuilt the meta object), they are carried over from the stored row.
+    provider.meta.as_mut().unwrap().extra.clear();
+    db.save_provider("claude", &provider).unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&raw_provider_column(&db, "p1", "meta")).unwrap();
+    assert_eq!(stored, newer_meta);
+}
+
+#[test]
+fn corrupt_provider_row_is_reported_not_overwritten() {
+    let db = Database::memory().unwrap();
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta) VALUES ('bad-meta', 'claude', 'A', '{}', '{not json')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta) VALUES ('bad-settings', 'claude', 'B', '{\"env\":', '{}')",
+            [],
+        )
+        .unwrap();
+    }
+    // Reading still works (the row is listed with defaults)…
+    let all = db.get_all_providers("claude").unwrap();
+    assert!(all.contains_key("bad-meta") && all.contains_key("bad-settings"));
+
+    // …but saving over it is refused with an error code and the raw payload stays.
+    for (id, column, raw) in [
+        ("bad-meta", "meta", "{not json"),
+        ("bad-settings", "settings_config", "{\"env\":"),
+    ] {
+        let provider = all.get(id).unwrap().clone();
+        let err = db.save_provider("claude", &provider).unwrap_err();
+        assert_eq!(err.code(), Some("database.row_unparseable"), "{err}");
+        assert_eq!(raw_provider_column(&db, id, column), raw);
+    }
+}
+
+#[test]
+fn corrupt_mcp_row_is_reported_not_overwritten() {
+    let db = Database::memory().unwrap();
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO mcp_servers (id, name, server_config) VALUES ('m1', 'M', '{broken')",
+            [],
+        )
+        .unwrap();
+    }
+    let server = db.get_all_mcp_servers().unwrap().get("m1").unwrap().clone();
+    let err = db.save_mcp_server(&server).unwrap_err();
+    assert_eq!(err.code(), Some("database.row_unparseable"), "{err}");
+    let raw: String = {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT server_config FROM mcp_servers WHERE id = 'm1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(raw, "{broken");
+}

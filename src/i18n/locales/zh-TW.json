@@ -484,7 +484,9 @@
       "deleteSuccess": "備份已刪除",
       "deleteFailed": "刪除失敗",
       "deleteConfirmTitle": "確認刪除備份",
-      "deleteConfirmMessage": "此備份將被永久刪除，此操作無法復原。"
+      "deleteConfirmMessage": "此備份將被永久刪除，此操作無法復原。",
+      "invalidName": "備份名稱無效。請勿使用字元 < > : \" / \\ | ? *、控制字元，不要以點或空格結尾，也不要使用 CON、NUL、COM1、LPT1 等保留名稱。",
+      "pinnedHint": "已保留：重新命名過的備份不會被自動清理刪除"
     },
     "webdavSync": {
       "title": "WebDAV 雲端同步",
@@ -890,7 +892,18 @@
       "downloadRemote": "下載遠端資料",
       "overwriteRemote": "覆蓋遠端",
       "autoSyncPausedTitle": "自動同步已暫停：遠端已在其他裝置上變更",
-      "autoSyncPausedHint": "在解決衝突前自動同步將保持暫停：使用「下載」取得遠端資料，或「上傳」並確認覆蓋遠端。"
+      "autoSyncPausedHint": "在解決衝突前自動同步將保持暫停：使用「下載」取得遠端資料，或「上傳」並確認覆蓋遠端。",
+      "remoteSchemaNewer": "遠端資料由較新版本的 CC Switch 寫入。請先在本裝置上更新 CC Switch 再上傳，以免遺失新版本的資料。"
+    },
+    "syncReinit": {
+      "title": "重新初始化遠端？",
+      "causeMismatch": "本機的同步密語無法解鎖遠端的資料。",
+      "causeUnencrypted": "遠端資料未加密，但本機設定了同步密語。",
+      "consequencesIntro": "重新初始化會用本機密語加密並上傳本機資料：",
+      "consequenceReplace": "遠端現有資料將被本機資料取代。",
+      "consequenceDevices": "其他所有裝置都需要改用本機的密語才能繼續同步。",
+      "consequenceHistory": "遠端的快照歷史將被刪除。",
+      "confirm": "重新初始化遠端"
     },
     "secretStorage": {
       "keychain": "密碼與權杖儲存在系統鑰匙圈中。",
@@ -925,7 +938,10 @@
         "mismatch": "兩次輸入的密語不一致。",
         "wrongPassphrase": "密語錯誤：遠端資料使用了不同的密語加密。請輸入其他裝置上使用的密語。",
         "passphraseRequired": "遠端資料已加密。請先在「端對端加密」中為本機設定同步密語。",
-        "decryptFailed": "遠端資料無法解密，可能已損壞。請嘗試還原較早的快照。"
+        "decryptFailed": "遠端資料無法解密，可能已損壞。請嘗試還原較早的快照。",
+        "passphraseMismatch": "本機的同步密語無法解鎖遠端資料，未上傳任何內容。請輸入其他裝置使用的密語，或重新初始化遠端。",
+        "remoteUnencrypted": "本機已設定同步密語，但遠端資料未加密，因此未下載。請重新初始化遠端，以加密方式上傳本機資料。",
+        "manifestAuthFailed": "遠端同步資料未通過完整性檢查（可能遭竄改），未套用任何資料。"
       }
     },
     "remoteSnapshots": {

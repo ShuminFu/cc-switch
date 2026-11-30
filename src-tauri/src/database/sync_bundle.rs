@@ -4,7 +4,8 @@
 //! prompts, skills, settings, …) that replaces executing `db.sql` from a
 //! remote: importing a bundle only ever runs fixed, locally-built statements
 //! with bound parameters. Tables and columns are matched against the local
-//! schema; unknown tables/columns from newer clients are ignored.
+//! schema; unknown tables/columns from newer clients are kept in a side
+//! table and written back on export (CCS-521).
 
 use std::collections::BTreeMap;
 
@@ -21,24 +22,189 @@ use crate::error::AppError;
 pub(crate) const BUNDLE_FORMAT: &str = "cc-switch-sync-bundle";
 pub(crate) const BUNDLE_VERSION: u32 = 1;
 
-/// Tables never included in a bundle (device-local data).
-const BUNDLE_SKIP_TABLES: &[&str] = &[
-    "proxy_request_logs",
-    "stream_check_logs",
-    "provider_health",
-    "proxy_live_backup",
-    "usage_daily_rollups",
-    "session_log_sync_cursor",
-];
+/// Side table holding data this version does not understand (CCS-521):
+/// columns of known tables (keyed by the row's primary key) and whole
+/// tables, both as received in a bundle from a newer client. They are
+/// merged back into exports so an older client never drops them.
+pub(crate) const UNKNOWN_DATA_TABLE: &str = "sync_unknown_data";
 
-/// Device-local tables preserved from the current database on import.
-const BUNDLE_PRESERVE_TABLES: &[&str] = &[
-    "proxy_request_logs",
-    "stream_check_logs",
-    "proxy_live_backup",
-    "usage_daily_rollups",
-    "session_log_sync_cursor",
-];
+pub(crate) fn ensure_unknown_data_table(conn: &Connection) -> Result<(), AppError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_unknown_data (
+            tbl TEXT NOT NULL,
+            row_key TEXT NOT NULL,
+            data TEXT NOT NULL,
+            PRIMARY KEY (tbl, row_key)
+        )",
+    )
+    .map_err(db_err("创建 sync_unknown_data 表失败"))
+}
+
+fn primary_key_columns(conn: &Connection, table: &str) -> Result<Vec<String>, AppError> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")
+        .map_err(db_err("读取表结构失败"))?;
+    let cols = stmt
+        .query_map([table], |r| r.get::<_, String>(0))
+        .map_err(db_err("读取表结构失败"))?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(cols)
+}
+
+/// Row identity used to re-attach unknown columns: the primary key values.
+fn row_key(columns: &[String], row: &[JsonValue], pk: &[String]) -> Option<String> {
+    let mut key = Vec::with_capacity(pk.len());
+    for col in pk {
+        let idx = columns.iter().position(|c| c == col)?;
+        key.push(row.get(idx).cloned().unwrap_or(JsonValue::Null));
+    }
+    serde_json::to_string(&key).ok()
+}
+
+/// Remember the parts of `bundle` this version cannot store (CCS-521).
+fn store_unknown_data(conn: &Connection, bundle: &SyncBundle) -> Result<(), AppError> {
+    ensure_unknown_data_table(conn)?;
+    let local_tables = user_tables(conn)?;
+    let mut insert = conn
+        .prepare(
+            "INSERT OR REPLACE INTO sync_unknown_data (tbl, row_key, data) VALUES (?1, ?2, ?3)",
+        )
+        .map_err(db_err("保存未知同步数据失败"))?;
+    for (entity, tables) in &bundle.entities {
+        for (table, data) in tables {
+            if super::sync_tables::is_sync_skipped(table) {
+                continue;
+            }
+            if !local_tables.contains(table) {
+                let whole = serde_json::json!({
+                    "entity": entity,
+                    "columns": data.columns,
+                    "rows": data.rows,
+                });
+                insert
+                    .execute(rusqlite::params![table, "", whole.to_string()])
+                    .map_err(db_err("保存未知同步数据失败"))?;
+                continue;
+            }
+            let local_cols = table_columns(conn, table)?;
+            let unknown: Vec<(usize, &String)> = data
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| !local_cols.contains(c))
+                .collect();
+            if unknown.is_empty() {
+                continue;
+            }
+            let pk = primary_key_columns(conn, table)?;
+            if pk.is_empty() {
+                log::warn!("[sync] 表 {table} 无主键，无法保留未知列");
+                continue;
+            }
+            for row in &data.rows {
+                let Some(key) = row_key(&data.columns, row, &pk) else {
+                    continue;
+                };
+                let values: serde_json::Map<String, JsonValue> = unknown
+                    .iter()
+                    .map(|(idx, col)| {
+                        (
+                            (*col).clone(),
+                            row.get(*idx).cloned().unwrap_or(JsonValue::Null),
+                        )
+                    })
+                    .collect();
+                insert
+                    .execute(rusqlite::params![
+                        table,
+                        key,
+                        JsonValue::Object(values).to_string()
+                    ])
+                    .map_err(db_err("保存未知同步数据失败"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Merge the remembered unknown tables/columns back into an export.
+fn merge_unknown_data(
+    conn: &Connection,
+    entities: &mut BTreeMap<String, BTreeMap<String, TableData>>,
+) -> Result<(), AppError> {
+    if !user_tables(conn)?.iter().any(|t| t == UNKNOWN_DATA_TABLE) {
+        return Ok(());
+    }
+    let mut stmt = conn
+        .prepare("SELECT tbl, row_key, data FROM sync_unknown_data ORDER BY tbl, row_key")
+        .map_err(db_err("读取未知同步数据失败"))?;
+    let entries: Vec<(String, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(db_err("读取未知同步数据失败"))?
+        .filter_map(Result::ok)
+        .collect();
+    // table → row key → unknown column values
+    let mut columns_by_table: BTreeMap<
+        String,
+        BTreeMap<String, serde_json::Map<String, JsonValue>>,
+    > = BTreeMap::new();
+    for (table, key, data) in entries {
+        let Ok(value) = serde_json::from_str::<JsonValue>(&data) else {
+            continue;
+        };
+        if key.is_empty() {
+            let entity = value
+                .get("entity")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("other")
+                .to_string();
+            let Ok(table_data) = serde_json::from_value::<TableData>(value) else {
+                continue;
+            };
+            let exists = entities.values().any(|t| t.contains_key(&table));
+            if !exists {
+                entities
+                    .entry(entity)
+                    .or_default()
+                    .insert(table, table_data);
+            }
+        } else if let JsonValue::Object(map) = value {
+            columns_by_table.entry(table).or_default().insert(key, map);
+        }
+    }
+    for (table, rows_by_key) in columns_by_table {
+        let Some(data) = entities.values_mut().find_map(|t| t.get_mut(&table)) else {
+            continue;
+        };
+        let pk = primary_key_columns(conn, &table)?;
+        let mut extra_cols: Vec<String> = Vec::new();
+        for map in rows_by_key.values() {
+            for col in map.keys() {
+                if !data.columns.contains(col) && !extra_cols.contains(col) {
+                    extra_cols.push(col.clone());
+                }
+            }
+        }
+        if extra_cols.is_empty() {
+            continue;
+        }
+        let columns_before = data.columns.clone();
+        for row in &mut data.rows {
+            let found = row_key(&columns_before, row, &pk).and_then(|k| rows_by_key.get(&k));
+            for col in &extra_cols {
+                row.push(
+                    found
+                        .and_then(|m| m.get(col))
+                        .cloned()
+                        .unwrap_or(JsonValue::Null),
+                );
+            }
+        }
+        data.columns.extend(extra_cols);
+    }
+    Ok(())
+}
 
 /// Logical entity a table belongs to (bundle grouping).
 fn entity_of(table: &str) -> &'static str {
@@ -152,7 +318,7 @@ impl Database {
         let snapshot = self.sync_snapshot(resolve_provider_keys)?;
         let mut entities: BTreeMap<String, BTreeMap<String, TableData>> = BTreeMap::new();
         for table in user_tables(&snapshot)? {
-            if BUNDLE_SKIP_TABLES.contains(&table.as_str()) {
+            if super::sync_tables::is_sync_skipped(&table) {
                 continue;
             }
             let columns = table_columns(&snapshot, &table)?;
@@ -182,6 +348,7 @@ impl Database {
                     },
                 );
         }
+        merge_unknown_data(&snapshot, &mut entities)?;
         Ok(SyncBundle {
             format: BUNDLE_FORMAT.to_string(),
             version: BUNDLE_VERSION,
@@ -225,15 +392,14 @@ impl Database {
             let tx = temp_conn.transaction().map_err(db_err("开启事务失败"))?;
             // Seeded defaults are replaced by the bundle's rows.
             for table in &local_tables {
-                if !BUNDLE_SKIP_TABLES.contains(&table.as_str()) {
+                if !super::sync_tables::is_sync_skipped(table) {
                     tx.execute(&format!("DELETE FROM {}", quote_ident(table)), [])
                         .map_err(db_err("清空数据表失败"))?;
                 }
             }
             for tables in bundle.entities.values() {
                 for (table, data) in tables {
-                    if BUNDLE_SKIP_TABLES.contains(&table.as_str()) || !local_tables.contains(table)
-                    {
+                    if super::sync_tables::is_sync_skipped(table) || !local_tables.contains(table) {
                         if !local_tables.contains(table) {
                             log::info!("[sync] 跳过本地不存在的数据表: {table}");
                         }
@@ -275,9 +441,15 @@ impl Database {
             }
             tx.commit().map_err(db_err("提交导入事务失败"))?;
         }
+        store_unknown_data(&temp_conn, bundle)?;
 
         Self::validate_basic_state(&temp_conn)?;
-        Self::restore_tables(&local_snapshot, &temp_conn, BUNDLE_PRESERVE_TABLES)?;
+        Self::restore_tables(
+            &local_snapshot,
+            &temp_conn,
+            &super::sync_tables::preserved_tables(),
+        )?;
+        super::sync_tables::restore_device_local_columns(&local_snapshot, &temp_conn)?;
 
         {
             let mut main_conn = lock_conn!(self.conn);
@@ -386,6 +558,73 @@ mod tests {
                 "Two".to_string()
             ]
         );
+    }
+
+    /// CCS-521: what a newer client sends but this version cannot store
+    /// survives import → export unchanged.
+    #[test]
+    fn unknown_columns_and_tables_survive_a_round_trip() {
+        let source = Database::memory().unwrap();
+        seed(&source);
+        let mut bundle = source.export_sync_bundle().unwrap();
+        let providers = bundle
+            .entities
+            .get_mut("providers")
+            .unwrap()
+            .get_mut("providers")
+            .unwrap();
+        providers.columns.push("future_column".into());
+        let id_idx = providers.columns.iter().position(|c| c == "id").unwrap();
+        for row in &mut providers.rows {
+            let id = row[id_idx].as_str().unwrap().to_string();
+            row.push(serde_json::json!({ "for": id }));
+        }
+        let future_table = TableData {
+            columns: vec!["k".into(), "v".into()],
+            rows: vec![vec![JsonValue::from("a"), JsonValue::from(1)]],
+        };
+        bundle
+            .entities
+            .entry("future".into())
+            .or_default()
+            .insert("future_table".into(), future_table.clone());
+
+        let older = Database::memory().unwrap();
+        older.import_sync_bundle(&bundle).unwrap();
+        // Local edit of a known column on the older device.
+        {
+            let conn = older.conn.lock().unwrap();
+            conn.execute("UPDATE providers SET name = 'Edited' WHERE id = 'p1'", [])
+                .unwrap();
+        }
+        let exported = older.export_sync_bundle().unwrap();
+
+        let providers = &exported.entities["providers"]["providers"];
+        let col = providers
+            .columns
+            .iter()
+            .position(|c| c == "future_column")
+            .expect("unknown column exported again");
+        let id_idx = providers.columns.iter().position(|c| c == "id").unwrap();
+        let name_idx = providers.columns.iter().position(|c| c == "name").unwrap();
+        for row in &providers.rows {
+            let id = row[id_idx].as_str().unwrap();
+            assert_eq!(row[col], serde_json::json!({ "for": id }));
+            if id == "p1" {
+                assert_eq!(row[name_idx], JsonValue::from("Edited"));
+            }
+        }
+        assert_eq!(exported.entities["future"]["future_table"], future_table);
+        // The side table itself is never exported as a table.
+        assert!(!exported
+            .entities
+            .values()
+            .any(|t| t.contains_key(UNKNOWN_DATA_TABLE)));
+
+        // And a newer client importing that export gets everything back.
+        let json = serde_json::to_vec(&exported).unwrap();
+        let reparsed: SyncBundle = serde_json::from_slice(&json).unwrap();
+        assert_eq!(reparsed.entities["future"]["future_table"], future_table);
     }
 
     #[test]

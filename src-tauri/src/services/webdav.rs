@@ -247,6 +247,154 @@ pub async fn put_bytes(
     Err(webdav_status_error("PUT", resp.status(), url))
 }
 
+/// Conditional PUT (`If-Match` / `If-None-Match: *`, CCS-406). A 412 means
+/// another writer won; 501 means the server does not support the header.
+pub(crate) async fn put_bytes_conditional(
+    url: &str,
+    auth: &WebDavAuth,
+    bytes: Vec<u8>,
+    content_type: &str,
+    precondition: &crate::services::sync_protocol::PutPrecondition,
+) -> Result<crate::services::sync_protocol::ConditionalPutOutcome, AppError> {
+    use crate::services::sync_protocol::ConditionalPutOutcome;
+    let (header, value) = precondition.header();
+    let client = http_client::get();
+    let resp = apply_auth(
+        client
+            .put(url)
+            .header("Content-Type", content_type)
+            .header(header, value)
+            .body(bytes)
+            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)),
+        auth,
+    )
+    .send()
+    .await
+    .map_err(|e| webdav_transport_error("webdav.put_failed", "PUT 请求", "PUT request", url, &e))?;
+
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(ConditionalPutOutcome::Written);
+    }
+    if status == StatusCode::PRECONDITION_FAILED {
+        return Ok(ConditionalPutOutcome::PreconditionFailed);
+    }
+    if status == StatusCode::NOT_IMPLEMENTED {
+        return Ok(ConditionalPutOutcome::Unsupported);
+    }
+    Err(webdav_status_error("PUT", status, url))
+}
+
+/// Names of the direct children of the collection at `url` (PROPFIND
+/// Depth 1). A missing collection yields an empty list.
+pub(crate) async fn list_collection(url: &str, auth: &WebDavAuth) -> Result<Vec<String>, AppError> {
+    let dir_url = if url.ends_with('/') {
+        url.to_string()
+    } else {
+        format!("{url}/")
+    };
+    let client = http_client::get();
+    let body = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#;
+    let resp = apply_auth(
+        client
+            .request(method_propfind(), &dir_url)
+            .header("Depth", "1")
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(body)
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
+        auth,
+    )
+    .send()
+    .await
+    .map_err(|e| {
+        webdav_transport_error(
+            "webdav.propfind_failed",
+            "PROPFIND 请求",
+            "PROPFIND request",
+            &dir_url,
+            &e,
+        )
+    })?;
+    if resp.status() == StatusCode::NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    if !(resp.status().is_success() || resp.status() == StatusCode::MULTI_STATUS) {
+        return Err(webdav_status_error("PROPFIND", resp.status(), &dir_url));
+    }
+    const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
+    ensure_content_length_within_limit(resp.headers(), MAX_LISTING_BYTES, &dir_url)?;
+    let text = resp.text().await.map_err(|e| {
+        AppError::localized(
+            "webdav.response_read_failed",
+            format!("读取 WebDAV 响应失败: {e}"),
+            format!("Failed to read WebDAV response: {e}"),
+        )
+    })?;
+    let base_path = Url::parse(&dir_url)
+        .map(|u| u.path().to_string())
+        .unwrap_or_default();
+    Ok(parse_propfind_children(&text, &base_path))
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(b) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn xml_unescape(raw: &str) -> String {
+    raw.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// Child names from a PROPFIND multistatus body; `base_path` is the
+/// (percent-encoded) path of the listed collection, which is skipped.
+fn parse_propfind_children(body: &str, base_path: &str) -> Vec<String> {
+    static HREF: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = HREF.get_or_init(|| {
+        regex::Regex::new(r"(?is)<(?:[a-z0-9_-]+:)?href(?:\s[^>]*)?>(.*?)</(?:[a-z0-9_-]+:)?href>")
+            .expect("valid regex")
+    });
+    let base = percent_decode(base_path);
+    let base = base.trim_end_matches('/');
+    let mut names = Vec::new();
+    for cap in re.captures_iter(body) {
+        let href = xml_unescape(cap[1].trim());
+        // Absolute URLs: keep only the path.
+        let path = match Url::parse(&href) {
+            Ok(url) => url.path().to_string(),
+            Err(_) => href,
+        };
+        let path = percent_decode(&path);
+        let path = path.trim_end_matches('/');
+        if path == base || path.is_empty() {
+            continue;
+        }
+        if let Some(name) = path.rsplit('/').next().filter(|n| !n.is_empty()) {
+            if !names.iter().any(|n: &String| n == name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
 /// GET bytes from a remote WebDAV URL. Returns `None` on 404.
 ///
 /// On success returns `(body_bytes, optional_etag)`.
@@ -517,6 +665,23 @@ mod tests {
             "https://dav.example.com/remote.php/dav/files/demo/cc%20switch-sync/v2/db-v6/default%20profile/manifest.json"
         );
         assert!(!url.contains("//cc"), "should not have double-slash");
+    }
+
+    #[test]
+    fn propfind_children_are_parsed_across_server_dialects() {
+        let body = r#"<?xml version="1.0"?>
+<D:multistatus xmlns:D="DAV:">
+ <D:response><D:href>/dav/root/snapshots/</D:href></D:response>
+ <D:response><D:href>/dav/root/snapshots/abc123/</D:href></D:response>
+ <d:response><d:href>https://host.example/dav/root/snapshots/def456/</d:href></d:response>
+ <response><href>/dav/root/snapshots/a%20b&amp;c</href></response>
+ <D:response><D:href>/dav/root/snapshots/abc123/</D:href></D:response>
+</D:multistatus>"#;
+        assert_eq!(
+            parse_propfind_children(body, "/dav/root/snapshots/"),
+            vec!["abc123", "def456", "a b&c"]
+        );
+        assert!(parse_propfind_children("", "/x/").is_empty());
     }
 
     #[test]

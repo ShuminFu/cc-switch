@@ -8,6 +8,11 @@
 //!   name is bound as associated data so artifacts cannot be swapped.
 //! * `keyCheck` in the manifest is an encryption of a constant, used to reject
 //!   a wrong passphrase *before* anything is downloaded or applied.
+//! * Authenticated manifests (CCS-403, manifest v4): the associated data of
+//!   every artifact is `snapshot_id ‖ name ‖ format version`, and the whole
+//!   manifest carries an HMAC-SHA256 under a key derived from the Argon2id
+//!   master key with HKDF (`cc-switch/manifest`), verified before any
+//!   artifact is fetched. v3 manifests (AAD = name only) are still read.
 //! * The passphrase itself is kept in the OS keychain (CCS-304) with the
 //!   usual 0600 file fallback.
 
@@ -17,7 +22,9 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use crate::auth::SecureTokenStore;
@@ -30,6 +37,8 @@ const KEY_CHECK_AAD: &[u8] = b"key-check";
 pub(crate) const KDF_ARGON2ID: &str = "argon2id";
 pub(crate) const CIPHER_XCHACHA: &str = "xchacha20poly1305";
 const MIN_PASSPHRASE_CHARS: usize = 8;
+/// HKDF label of the manifest MAC key.
+const MANIFEST_KEY_LABEL: &[u8] = b"cc-switch/manifest";
 
 /// Default Argon2id cost (OWASP baseline: 19 MiB, 2 passes, 1 lane).
 const DEFAULT_M_COST_KIB: u32 = 19 * 1024;
@@ -58,7 +67,40 @@ pub(crate) struct EncryptionInfo {
 /// A derived sync key together with the manifest block that describes it.
 pub(crate) struct SyncCrypto {
     key: Zeroizing<[u8; 32]>,
+    manifest_key: Zeroizing<[u8; 32]>,
     pub info: EncryptionInfo,
+}
+
+type HmacSha256 = Hmac<Sha256>;
+
+fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    for part in parts {
+        mac.update(part);
+    }
+    mac.finalize().into_bytes().into()
+}
+
+/// HKDF-SHA256 (RFC 5869) with an all-zero salt, one 32-byte output block.
+fn hkdf_sha256(ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
+    let prk = Zeroizing::new(hmac_sha256(&[0u8; 32], &[ikm]));
+    Zeroizing::new(hmac_sha256(prk.as_ref(), &[info, &[1u8]]))
+}
+
+/// Associated data of an artifact for a given manifest version: v3 binds
+/// only the name; later versions bind `snapshot_id ‖ name ‖ version` so a
+/// file cannot be moved between snapshots.
+pub(crate) fn artifact_aad(manifest_version: u32, snapshot_id: &str, name: &str) -> Vec<u8> {
+    if manifest_version <= super::sync_protocol::LEGACY_ENCRYPTED_MANIFEST_VERSION {
+        return name.as_bytes().to_vec();
+    }
+    let mut aad = Vec::with_capacity(snapshot_id.len() + name.len() + 16);
+    aad.extend_from_slice(snapshot_id.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(name.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(manifest_version.to_string().as_bytes());
+    aad
 }
 
 impl std::fmt::Debug for SyncCrypto {
@@ -171,8 +213,10 @@ impl SyncCrypto {
         OsRng.fill_bytes(&mut salt);
         let key = derive_key(passphrase, &salt, m_cost, t_cost, p_cost)?;
         let key_check = B64.encode(seal(&key, KEY_CHECK_PLAINTEXT, KEY_CHECK_AAD)?);
+        let manifest_key = hkdf_sha256(key.as_ref(), MANIFEST_KEY_LABEL);
         Ok(Self {
             key,
+            manifest_key,
             info: EncryptionInfo {
                 kdf: KDF_ARGON2ID.to_string(),
                 cipher: CIPHER_XCHACHA.to_string(),
@@ -211,12 +255,16 @@ impl SyncCrypto {
         if open(&key, &check, KEY_CHECK_AAD).as_deref() != Some(KEY_CHECK_PLAINTEXT) {
             return Err(wrong_passphrase_error());
         }
+        let manifest_key = hkdf_sha256(key.as_ref(), MANIFEST_KEY_LABEL);
         Ok(Self {
             key,
+            manifest_key,
             info: info.clone(),
         })
     }
 
+    /// Encrypt with the legacy (v3) associated data: the artifact name only.
+    #[cfg(test)]
     pub(crate) fn encrypt_artifact(
         &self,
         name: &str,
@@ -225,8 +273,63 @@ impl SyncCrypto {
         seal(&self.key, plaintext, name.as_bytes())
     }
 
+    /// Decrypt with the legacy (v3) associated data: the artifact name only.
+    #[cfg(test)]
     pub(crate) fn decrypt_artifact(&self, name: &str, sealed: &[u8]) -> Result<Vec<u8>, AppError> {
-        open(&self.key, sealed, name.as_bytes()).ok_or_else(|| {
+        self.decrypt_with_aad(name, sealed, name.as_bytes())
+    }
+
+    /// Encrypt artifact `name` of snapshot `snapshot_id` for a manifest of
+    /// `manifest_version`.
+    pub(crate) fn seal_artifact(
+        &self,
+        manifest_version: u32,
+        snapshot_id: &str,
+        name: &str,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, AppError> {
+        seal(
+            &self.key,
+            plaintext,
+            &artifact_aad(manifest_version, snapshot_id, name),
+        )
+    }
+
+    pub(crate) fn open_artifact(
+        &self,
+        manifest_version: u32,
+        snapshot_id: &str,
+        name: &str,
+        sealed: &[u8],
+    ) -> Result<Vec<u8>, AppError> {
+        self.decrypt_with_aad(
+            name,
+            sealed,
+            &artifact_aad(manifest_version, snapshot_id, name),
+        )
+    }
+
+    /// HMAC-SHA256 (hex) of canonical manifest bytes.
+    pub(crate) fn manifest_mac(&self, canonical: &[u8]) -> String {
+        hmac_sha256(self.manifest_key.as_ref(), &[canonical])
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Constant-time check of a manifest MAC.
+    pub(crate) fn verify_manifest_mac(&self, canonical: &[u8], mac_hex: &str) -> bool {
+        let Some(expected) = decode_hex(mac_hex) else {
+            return false;
+        };
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(self.manifest_key.as_ref())
+            .expect("HMAC accepts any key length");
+        mac.update(canonical);
+        mac.verify_slice(&expected).is_ok()
+    }
+
+    fn decrypt_with_aad(&self, name: &str, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, AppError> {
+        open(&self.key, sealed, aad).ok_or_else(|| {
             AppError::localized(
                 "sync.decrypt_failed",
                 format!("解密同步数据 {name} 失败（口令错误或数据被篡改）"),
@@ -236,6 +339,16 @@ impl SyncCrypto {
             )
         })
     }
+}
+
+fn decode_hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
 }
 
 pub(crate) fn wrong_passphrase_error() -> AppError {
@@ -251,6 +364,26 @@ pub(crate) fn passphrase_required_error() -> AppError {
         "sync.passphrase_required",
         "远端同步数据已加密，请先设置同步加密口令",
         "The remote sync data is encrypted; set the sync encryption passphrase first.",
+    )
+}
+
+/// The local passphrase does not unlock the remote (CCS-404). Uploading
+/// would re-key the remote and lock out every other device, so this needs an
+/// explicit "re-initialise remote" from the user.
+pub(crate) fn passphrase_mismatch_error() -> AppError {
+    crypto_error(
+        "sync.passphrase_mismatch",
+        "本机的同步加密口令无法解锁远端数据，已停止上传，远端未作任何修改。如确需改用本机口令，请选择「重新初始化远端」（其他设备需要改用新口令）。",
+        "This device's sync passphrase does not unlock the remote data; nothing was uploaded and the remote is unchanged. To switch the remote to this passphrase, choose \"Re-initialise remote\" (other devices will need the new passphrase).",
+    )
+}
+
+/// A passphrase is set locally but the remote is plaintext (CCS-403).
+pub(crate) fn remote_unencrypted_error() -> AppError {
+    crypto_error(
+        "sync.remote_unencrypted",
+        "已设置同步加密口令，但远端数据未加密，已拒绝下载。请选择「重新初始化远端」以加密方式重新上传本机数据。",
+        "A sync passphrase is set but the remote data is not encrypted; the download was refused. Choose \"Re-initialise remote\" to upload this device's data encrypted.",
     )
 }
 
@@ -331,18 +464,33 @@ pub(crate) fn passphrase_backend() -> &'static str {
     passphrase_store().backend()
 }
 
-/// Key material for an upload: when a passphrase is configured, reuse the
-/// remote's salt/params if the passphrase unlocks it (so other devices keep
-/// working), otherwise start a fresh salt. `None` = upload in plaintext.
+/// Key material for an upload.
+///
+/// * no local passphrase: plaintext (encryption turned off on purpose);
+/// * remote encrypted: reuse its salt/params when the local passphrase
+///   unlocks it so every device keeps working; a mismatch is an error
+///   (CCS-404) unless `reinitialize` is set, which mints a fresh salt;
+/// * remote plaintext or empty: fresh salt.
 pub(crate) fn for_upload(
     remote_encryption: Option<&EncryptionInfo>,
+    reinitialize: bool,
 ) -> Result<Option<SyncCrypto>, AppError> {
     let Some(passphrase) = load_passphrase()? else {
+        // Encryption was turned off on this device: upload in plaintext
+        // (the settings UI states that later uploads are unencrypted).
         return Ok(None);
     };
     if let Some(info) = remote_encryption {
-        if let Ok(crypto) = SyncCrypto::unlock(&passphrase, info) {
-            return Ok(Some(crypto));
+        if !reinitialize {
+            return SyncCrypto::unlock(&passphrase, info)
+                .map(Some)
+                .map_err(|e| match e {
+                    AppError::Localized {
+                        key: "sync.wrong_passphrase",
+                        ..
+                    } => passphrase_mismatch_error(),
+                    other => other,
+                });
         }
     }
     SyncCrypto::create(&passphrase).map(Some)
@@ -411,6 +559,52 @@ mod tests {
         let mut info = fast("correct horse battery").info;
         info.kdf = "scrypt".into();
         assert!(SyncCrypto::unlock("correct horse battery", &info).is_err());
+    }
+
+    #[test]
+    fn authenticated_aad_binds_snapshot_and_version() {
+        let crypto = fast("correct horse battery");
+        let sealed = crypto
+            .seal_artifact(4, "snap-a", "bundle.json", b"data")
+            .unwrap();
+        assert_eq!(
+            crypto
+                .open_artifact(4, "snap-a", "bundle.json", &sealed)
+                .unwrap(),
+            b"data"
+        );
+        // Moved to another snapshot, renamed, or read as another format.
+        assert!(crypto
+            .open_artifact(4, "snap-b", "bundle.json", &sealed)
+            .is_err());
+        assert!(crypto
+            .open_artifact(4, "snap-a", "db.sql", &sealed)
+            .is_err());
+        assert!(crypto
+            .open_artifact(3, "snap-a", "bundle.json", &sealed)
+            .is_err());
+        // v3 artifacts keep the legacy AAD (dual-read).
+        let legacy = crypto.encrypt_artifact("bundle.json", b"old").unwrap();
+        assert_eq!(
+            crypto
+                .open_artifact(3, "ignored", "bundle.json", &legacy)
+                .unwrap(),
+            b"old"
+        );
+    }
+
+    #[test]
+    fn manifest_mac_is_keyed_and_verified() {
+        let crypto = fast("correct horse battery");
+        let mac = crypto.manifest_mac(b"manifest");
+        assert!(crypto.verify_manifest_mac(b"manifest", &mac));
+        assert!(!crypto.verify_manifest_mac(b"manifest2", &mac));
+        assert!(!crypto.verify_manifest_mac(b"manifest", "zz"));
+        // Same passphrase and salt: same key; another salt: another key.
+        let again = SyncCrypto::unlock("correct horse battery", &crypto.info).unwrap();
+        assert!(again.verify_manifest_mac(b"manifest", &mac));
+        let other = fast("correct horse battery");
+        assert!(!other.verify_manifest_mac(b"manifest", &mac));
     }
 
     #[test]

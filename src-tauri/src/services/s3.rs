@@ -421,6 +421,193 @@ pub(crate) async fn put_object(
     Err(s3_status_error("PUT", resp.status(), &url_str))
 }
 
+/// Conditional upload (`If-Match` / `If-None-Match: *`, CCS-406). 412 and
+/// 409 (concurrent conditional write) mean another writer won; 501 or
+/// `NotImplemented` mean the service does not support conditional writes.
+pub(crate) async fn put_object_conditional(
+    creds: &S3Credentials,
+    key: &str,
+    bytes: Vec<u8>,
+    content_type: &str,
+    precondition: &crate::services::sync_protocol::PutPrecondition,
+) -> Result<crate::services::sync_protocol::ConditionalPutOutcome, AppError> {
+    use crate::services::sync_protocol::ConditionalPutOutcome;
+    let url_str = build_object_url(creds, key);
+    let url = Url::parse(&url_str).map_err(|e| {
+        AppError::localized(
+            "s3.url.invalid",
+            format!("S3 URL 无效: {e}"),
+            format!("Invalid S3 URL: {e}"),
+        )
+    })?;
+
+    let client = http_client::get();
+    let body_hash = sha256_hex(&bytes);
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("content-type", header_value("content-type", content_type)?);
+    let (name, value) = precondition.header();
+    headers.insert(name, header_value(name, &value)?);
+    sign_request(
+        "PUT",
+        &url,
+        &mut headers,
+        &body_hash,
+        creds,
+        chrono::Utc::now(),
+    )?;
+
+    let resp = client
+        .put(url.as_str())
+        .headers(headers)
+        .body(bytes)
+        .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
+        .send()
+        .await
+        .map_err(|e| s3_transport_error("s3.put_failed", "PUT 请求", "PUT request", &e))?;
+
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(ConditionalPutOutcome::Written);
+    }
+    if status == StatusCode::PRECONDITION_FAILED || status == StatusCode::CONFLICT {
+        return Ok(ConditionalPutOutcome::PreconditionFailed);
+    }
+    if status == StatusCode::NOT_IMPLEMENTED {
+        return Ok(ConditionalPutOutcome::Unsupported);
+    }
+    if status == StatusCode::BAD_REQUEST {
+        let body = resp.text().await.unwrap_or_default();
+        if body.contains("NotImplemented") || body.contains("InvalidArgument") {
+            return Ok(ConditionalPutOutcome::Unsupported);
+        }
+    }
+    Err(s3_status_error("PUT", status, &url_str))
+}
+
+fn xml_unescape(raw: &str) -> String {
+    raw.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn xml_values<'a>(body: &'a str, tag: &str) -> Vec<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(start) = rest.find(&open) {
+        let after = &rest[start + open.len()..];
+        let Some(end) = after.find(&close) else {
+            break;
+        };
+        out.push(&after[..end]);
+        rest = &after[end + close.len()..];
+    }
+    out
+}
+
+/// Direct children (object names and "sub-directory" names) below `prefix`
+/// from one ListObjectsV2 page, plus the continuation token.
+fn parse_list_page(body: &str, prefix: &str) -> (Vec<String>, Option<String>) {
+    let mut names = Vec::new();
+    let keys = xml_values(body, "Key")
+        .into_iter()
+        .chain(xml_values(body, "Prefix"));
+    for raw in keys {
+        let key = xml_unescape(raw);
+        let Some(rest) = key.strip_prefix(prefix) else {
+            continue;
+        };
+        let Some(name) = rest.split('/').next().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        if !names.iter().any(|n: &String| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    let truncated = xml_values(body, "IsTruncated")
+        .first()
+        .is_some_and(|v| v.trim() == "true");
+    let token = if truncated {
+        xml_values(body, "NextContinuationToken")
+            .first()
+            .map(|t| xml_unescape(t))
+    } else {
+        None
+    };
+    (names, token)
+}
+
+/// Names directly below `prefix` (which should end with `/`), via
+/// ListObjectsV2 with `/` as delimiter.
+pub(crate) async fn list_children(
+    creds: &S3Credentials,
+    prefix: &str,
+) -> Result<Vec<String>, AppError> {
+    let client = http_client::get();
+    let mut names: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..20 {
+        let mut query = format!(
+            "delimiter={}&list-type=2&prefix={}",
+            uri_encode("/", true),
+            uri_encode(prefix, true)
+        );
+        if let Some(t) = &token {
+            query = format!("continuation-token={}&{query}", uri_encode(t, true));
+        }
+        let url_str = format!("{}?{query}", build_bucket_url(creds));
+        let url = Url::parse(&url_str).map_err(|e| {
+            AppError::localized(
+                "s3.url.invalid",
+                format!("S3 URL 无效: {e}"),
+                format!("Invalid S3 URL: {e}"),
+            )
+        })?;
+        let body_hash = sha256_hex(b"");
+        let mut headers = reqwest::header::HeaderMap::new();
+        sign_request(
+            "GET",
+            &url,
+            &mut headers,
+            &body_hash,
+            creds,
+            chrono::Utc::now(),
+        )?;
+        let resp = client
+            .get(url.as_str())
+            .headers(headers)
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+            .send()
+            .await
+            .map_err(|e| s3_transport_error("s3.list_failed", "LIST 请求", "LIST request", &e))?;
+        if !resp.status().is_success() {
+            return Err(s3_status_error("LIST", resp.status(), &url_str));
+        }
+        ensure_content_length_within_limit(resp.headers(), 8 * 1024 * 1024, &url_str)?;
+        let body = resp.text().await.map_err(|e| {
+            AppError::localized(
+                "s3.response_read_failed",
+                format!("读取 S3 响应失败: {e}"),
+                format!("Failed to read S3 response: {e}"),
+            )
+        })?;
+        let (page, next) = parse_list_page(&body, prefix);
+        for name in page {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        match next {
+            Some(t) => token = Some(t),
+            None => break,
+        }
+    }
+    Ok(names)
+}
+
 /// Download an S3 object. Returns `None` if the object does not exist (404).
 ///
 /// On success returns `(body_bytes, optional_etag)`.
@@ -582,6 +769,22 @@ mod tests {
     use chrono::TimeZone;
 
     // ── Crypto helpers ──
+
+    #[test]
+    fn list_page_yields_direct_children() {
+        let body = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult><Name>b</Name><Prefix>root/snapshots/</Prefix>
+<Contents><Key>root/snapshots/loose.json</Key></Contents>
+<CommonPrefixes><Prefix>root/snapshots/abc/</Prefix></CommonPrefixes>
+<CommonPrefixes><Prefix>root/snapshots/a&amp;b/</Prefix></CommonPrefixes>
+<IsTruncated>true</IsTruncated><NextContinuationToken>tok&amp;1</NextContinuationToken>
+</ListBucketResult>"#;
+        let (names, token) = parse_list_page(body, "root/snapshots/");
+        assert_eq!(names, vec!["loose.json", "abc", "a&b"]);
+        assert_eq!(token.as_deref(), Some("tok&1"));
+        let (_, none) = parse_list_page("<IsTruncated>false</IsTruncated>", "x/");
+        assert!(none.is_none());
+    }
 
     #[test]
     fn sha256_hex_empty_body() {

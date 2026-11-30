@@ -111,14 +111,16 @@ pub async fn webdav_test_connection(
 pub async fn webdav_sync_upload(
     state: State<'_, AppState>,
     force: Option<bool>,
+    reinitialize: Option<bool>,
 ) -> Result<Value, String> {
     let db = state.db.clone();
     let mut settings = require_enabled_webdav_settings()?;
 
-    let result = run_with_webdav_lock(webdav_sync_service::upload(
+    let result = run_with_webdav_lock(webdav_sync_service::upload_with_options(
         &db,
         &mut settings,
         force.unwrap_or(false),
+        reinitialize.unwrap_or(false),
     ))
     .await;
     map_sync_result(result, |error| {

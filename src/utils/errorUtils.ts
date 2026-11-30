@@ -98,6 +98,16 @@ export const ERROR_CODE_I18N_KEYS: Readonly<Record<string, string>> = {
     "settings.syncEncryption.errors.passphraseRequired",
   "sync.decrypt_failed": "settings.syncEncryption.errors.decryptFailed",
   "sync.passphrase_too_short": "settings.syncEncryption.errors.tooShort",
+  // Authenticated sync (backend: services/sync_engine.rs, CCS-403/404)
+  "sync.passphrase_mismatch":
+    "settings.syncEncryption.errors.passphraseMismatch",
+  "sync.remote_unencrypted": "settings.syncEncryption.errors.remoteUnencrypted",
+  "sync.manifest_auth_failed":
+    "settings.syncEncryption.errors.manifestAuthFailed",
+  // Cross-version sync (backend: services/sync_engine.rs, CCS-521)
+  "sync.remote_schema_newer": "settings.syncConflict.remoteSchemaNewer",
+  // Database backups (backend: database/backup.rs, CCS-523)
+  "backup.name_invalid": "settings.backupManager.invalidName",
 };
 
 /**

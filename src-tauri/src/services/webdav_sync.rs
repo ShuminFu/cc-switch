@@ -4,7 +4,6 @@
 //! primitives in [`super::webdav`]. Artifact set: `db.sql` + `skills.zip`.
 
 use std::future::Future;
-use std::sync::OnceLock;
 
 use chrono::Utc;
 use serde_json::Value;
@@ -12,23 +11,25 @@ use serde_json::Value;
 use crate::error::AppError;
 use crate::services::webdav::{
     auth_from_credentials, build_remote_url, delete_resource, ensure_remote_directories, get_bytes,
-    head_etag, path_segments, put_bytes, test_connection, WebDavAuth,
+    head_etag, list_collection, path_segments, put_bytes, put_bytes_conditional, test_connection,
+    WebDavAuth,
 };
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
 use super::sync_engine::{self, RemoteManifest, SyncTransport};
 use super::sync_protocol::{
-    localized, persist_sync_success_best_effort, sha256_hex, RemoteLayout, DB_COMPAT_VERSION,
-    PROTOCOL_VERSION,
+    localized, persist_sync_success_best_effort, sha256_hex, ConditionalPutOutcome,
+    PutPrecondition, RemoteLayout, DB_COMPAT_VERSION, PROTOCOL_VERSION,
 };
 
 pub(crate) mod archive;
 
 // ─── Sync lock ───────────────────────────────────────────────
 
+/// The process-wide sync lock, shared with S3 (CCS-413): both apply to
+/// the same database and skills directory.
 pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    sync_engine::sync_apply_lock()
 }
 
 pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
@@ -73,6 +74,14 @@ impl SyncTransport for WebDavTransport<'_> {
         "WebDAV"
     }
 
+    fn remote_key(&self) -> String {
+        format!(
+            "webdav:{}|{}",
+            self.settings.base_url.trim_end_matches('/'),
+            remote_dir_segments(self.settings, self.layout).join("/")
+        )
+    }
+
     async fn ensure_dir(&self, rel_dir: &str) -> Result<(), AppError> {
         ensure_remote_directories(&self.settings.base_url, &self.segments(rel_dir), &self.auth)
             .await
@@ -82,12 +91,33 @@ impl SyncTransport for WebDavTransport<'_> {
         put_bytes(&self.url(rel)?, &self.auth, bytes, content_type).await
     }
 
+    async fn put_if(
+        &self,
+        rel: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        precondition: &PutPrecondition,
+    ) -> Result<ConditionalPutOutcome, AppError> {
+        put_bytes_conditional(
+            &self.url(rel)?,
+            &self.auth,
+            bytes,
+            content_type,
+            precondition,
+        )
+        .await
+    }
+
     async fn get(
         &self,
         rel: &str,
         max_bytes: usize,
     ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
         get_bytes(&self.url(rel)?, &self.auth, max_bytes).await
+    }
+
+    async fn list_dir(&self, rel_dir: &str) -> Result<Vec<String>, AppError> {
+        list_collection(&self.url(rel_dir)?, &self.auth).await
     }
 
     async fn etag(&self, rel: &str) -> Result<Option<String>, AppError> {
@@ -124,14 +154,27 @@ pub async fn upload(
     settings: &mut WebDavSyncSettings,
     force: bool,
 ) -> Result<Value, AppError> {
+    upload_with_options(db, settings, force, false).await
+}
+
+/// [`upload`] with the explicit "re-initialise remote" option (CCS-404).
+pub async fn upload_with_options(
+    db: &crate::database::Database,
+    settings: &mut WebDavSyncSettings,
+    force: bool,
+    reinitialize: bool,
+) -> Result<Value, AppError> {
     settings.validate()?;
     let outcome = {
         let transport = WebDavTransport::new(settings, RemoteLayout::Current);
-        sync_engine::upload(
+        sync_engine::upload_with(
             &transport,
             db,
-            settings.status.last_remote_manifest_hash.as_deref(),
-            force,
+            sync_engine::UploadOptions {
+                last_known_remote_hash: settings.status.last_remote_manifest_hash.as_deref(),
+                force,
+                reinitialize,
+            },
         )
         .await?
     };
@@ -313,7 +356,34 @@ mod tests {
                 let path = uri.path().to_string();
                 match method.as_str() {
                     "MKCOL" => (StatusCode::CREATED, Vec::new()).into_response_parts(),
-                    "PROPFIND" => (StatusCode::MULTI_STATUS, Vec::new()).into_response_parts(),
+                    "PROPFIND" => {
+                        // Depth-1 listing of the stored objects below `path`.
+                        let dir = format!("{}/", path.trim_end_matches('/'));
+                        let mut children: Vec<String> = store
+                            .lock()
+                            .unwrap()
+                            .keys()
+                            .filter_map(|k| k.strip_prefix(&dir))
+                            .filter_map(|rest| {
+                                let mut parts = rest.splitn(2, '/');
+                                let name = parts.next()?;
+                                Some(match parts.next() {
+                                    Some(_) => format!("{dir}{name}/"),
+                                    None => format!("{dir}{name}"),
+                                })
+                            })
+                            .collect();
+                        children.sort();
+                        children.dedup();
+                        let body = std::iter::once(dir.clone())
+                            .chain(children)
+                            .map(|href| format!("<D:response><D:href>{href}</D:href></D:response>"))
+                            .collect::<String>();
+                        let xml = format!(
+                            "<?xml version=\"1.0\"?><D:multistatus xmlns:D=\"DAV:\">{body}</D:multistatus>"
+                        );
+                        (StatusCode::MULTI_STATUS, xml.into_bytes()).into_response_parts()
+                    }
                     "PUT" => {
                         store.lock().unwrap().insert(path, body.to_vec());
                         (StatusCode::CREATED, Vec::new()).into_response_parts()

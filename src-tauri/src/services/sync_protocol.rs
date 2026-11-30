@@ -24,10 +24,17 @@ pub(crate) use super::webdav_sync::archive::{
 /// Retains historic "webdav" naming for backward compatibility with existing remotes.
 pub(crate) const PROTOCOL_FORMAT: &str = "cc-switch-webdav-sync";
 pub(crate) const PROTOCOL_VERSION: u32 = 2;
-/// Manifest version of end-to-end encrypted snapshots (CCS-301). The remote
-/// directory layout stays `v2`; older clients reject v3 manifests instead of
-/// trying to import ciphertext.
-pub(crate) const ENCRYPTED_MANIFEST_VERSION: u32 = 3;
+/// Manifest version of end-to-end encrypted snapshots written by this
+/// version: authenticated manifests (CCS-403) with a MAC and artifacts bound
+/// to their snapshot. The remote directory layout stays `v2`; older clients
+/// reject the version instead of trying to import ciphertext.
+pub(crate) const ENCRYPTED_MANIFEST_VERSION: u32 = 4;
+/// Encrypted manifests of CCS-301 (no MAC, AAD = artifact name). Still read
+/// for one release (dual-read) and migrated on the next upload.
+pub(crate) const LEGACY_ENCRYPTED_MANIFEST_VERSION: u32 = 3;
+/// Length of snapshot ids written by this version: 12 hex digits of the
+/// creation time in ms followed by 32 hex digits.
+pub(crate) const SNAPSHOT_ID_LEN: usize = 44;
 pub(crate) const DB_COMPAT_VERSION: u32 = 6;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
@@ -84,6 +91,47 @@ pub(crate) struct SyncManifest {
     /// `None` = next to the manifest. Used by snapshot manifests (CCS-302).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_dir: Option<String>,
+    /// Monotonic counter of this remote's commits (CCS-403): a manifest with
+    /// a lower sequence than this device already saw is a rollback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
+    /// Exact database schema version of the writer (CCS-521). Clients with
+    /// an older schema may download but never upload over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<i64>,
+    /// HMAC-SHA256 of the canonical manifest without this field (CCS-403);
+    /// present on encrypted manifests from version 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+}
+
+/// Write precondition of a conditional upload (CCS-406).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PutPrecondition {
+    /// Replace only if the current object has this ETag.
+    IfMatch(String),
+    /// Create only if the object does not exist yet.
+    IfNoneMatch,
+}
+
+impl PutPrecondition {
+    /// `(header name, value)` of the precondition.
+    pub(crate) fn header(&self) -> (&'static str, String) {
+        match self {
+            Self::IfMatch(etag) => ("if-match", etag.clone()),
+            Self::IfNoneMatch => ("if-none-match", "*".to_string()),
+        }
+    }
+}
+
+/// Result of a conditional write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConditionalPutOutcome {
+    Written,
+    /// The precondition did not hold (HTTP 412): another writer won.
+    PreconditionFailed,
+    /// The backend rejected conditional writes; fall back to a plain write.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +168,7 @@ impl RemoteLayout {
 pub(crate) fn build_local_snapshot(
     db: &crate::database::Database,
     crypto: Option<&super::sync_crypto::SyncCrypto>,
+    sequence: u64,
 ) -> Result<LocalSnapshot, AppError> {
     // Export database to SQL string
     // Keychain-held provider keys only travel inside encrypted snapshots;
@@ -150,8 +199,9 @@ pub(crate) fn build_local_snapshot(
         (REMOTE_SKILLS_ZIP.to_string(), skills_zip),
     ];
 
-    // The snapshot id is derived from the plaintext so that identical data
-    // keeps the same id even though encryption uses fresh nonces.
+    // Every upload gets its own immutable snapshot directory (CCS-406):
+    // creation time (for retention of abandoned uploads) + content id +
+    // randomness, so two uploads never share an id.
     let plain_meta: BTreeMap<String, ArtifactMeta> = plain
         .iter()
         .map(|(name, bytes)| {
@@ -164,13 +214,18 @@ pub(crate) fn build_local_snapshot(
             )
         })
         .collect();
-    let snapshot_id = compute_snapshot_id(&plain_meta);
+    let snapshot_id = new_snapshot_id(&compute_snapshot_id(&plain_meta));
+    let version = if crypto.is_some() {
+        ENCRYPTED_MANIFEST_VERSION
+    } else {
+        PROTOCOL_VERSION
+    };
 
     let artifacts: Vec<(String, Vec<u8>)> = match crypto {
         Some(crypto) => plain
             .into_iter()
             .map(|(name, bytes)| {
-                let sealed = crypto.encrypt_artifact(&name, &bytes)?;
+                let sealed = crypto.seal_artifact(version, &snapshot_id, &name, &bytes)?;
                 Ok((name, sealed))
             })
             .collect::<Result<_, AppError>>()?,
@@ -189,21 +244,26 @@ pub(crate) fn build_local_snapshot(
         })
         .collect();
 
-    let manifest = SyncManifest {
+    let mut manifest = SyncManifest {
         format: PROTOCOL_FORMAT.to_string(),
-        version: if crypto.is_some() {
-            ENCRYPTED_MANIFEST_VERSION
-        } else {
-            PROTOCOL_VERSION
-        },
+        version,
         db_compat_version: Some(DB_COMPAT_VERSION),
         device_name: detect_system_device_name().unwrap_or_else(|| "Unknown Device".to_string()),
         created_at: Utc::now().to_rfc3339(),
         artifacts: artifact_meta,
+        artifact_dir: Some(format!("snapshots/{snapshot_id}")),
         snapshot_id,
         encryption: crypto.map(|c| c.info.clone()),
-        artifact_dir: None,
+        sequence: Some(sequence),
+        schema_version: Some(i64::from(crate::database::SCHEMA_VERSION)),
+        mac: None,
     };
+    if let Some(crypto) = crypto {
+        let unsigned =
+            serde_json::to_vec(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
+        let (canonical, _) = manifest_mac_input(&unsigned)?;
+        manifest.mac = Some(crypto.manifest_mac(&canonical));
+    }
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
     let manifest_hash = sha256_hex(&manifest_bytes);
@@ -217,6 +277,58 @@ pub(crate) fn build_local_snapshot(
 }
 
 // ─── Manifest handling ───────────────────────────────────────
+
+/// `<12 hex digits of unix ms><20 hex of the content id><12 random hex>`.
+fn new_snapshot_id(content_id: &str) -> String {
+    let millis = Utc::now().timestamp_millis().max(0) as u64;
+    let random = uuid::Uuid::new_v4().simple().to_string();
+    let content = content_id.get(..20).unwrap_or(content_id);
+    let id = format!(
+        "{:012x}{content}{}",
+        millis & 0xffff_ffff_ffff,
+        random.get(..12).unwrap_or(&random)
+    );
+    debug_assert_eq!(id.len(), SNAPSHOT_ID_LEN);
+    id
+}
+
+fn canonicalize(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut out = serde_json::Map::new();
+            for key in keys {
+                out.insert(key.clone(), canonicalize(&map[key]));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canonicalize).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Canonical bytes covered by the manifest MAC (sorted keys, compact, the
+/// `mac` field removed) plus the MAC found in `manifest_bytes`. Works on the
+/// raw JSON so fields unknown to this version are covered too.
+pub(crate) fn manifest_mac_input(
+    manifest_bytes: &[u8],
+) -> Result<(Vec<u8>, Option<String>), AppError> {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(manifest_bytes).map_err(|e| AppError::Json {
+            path: REMOTE_MANIFEST.to_string(),
+            source: e,
+        })?;
+    let mac = value
+        .as_object_mut()
+        .and_then(|map| map.remove("mac"))
+        .and_then(|v| v.as_str().map(str::to_string));
+    let canonical = serde_json::to_vec(&canonicalize(&value))
+        .map_err(|e| AppError::JsonSerialize { source: e })?;
+    Ok((canonical, mac))
+}
 
 /// Compute a deterministic snapshot identity from artifact hashes.
 ///
@@ -254,7 +366,8 @@ pub(crate) fn validate_manifest_compat(
     }
     let version_ok = match manifest.version {
         PROTOCOL_VERSION => manifest.encryption.is_none(),
-        ENCRYPTED_MANIFEST_VERSION => manifest.encryption.is_some(),
+        LEGACY_ENCRYPTED_MANIFEST_VERSION => manifest.encryption.is_some(),
+        ENCRYPTED_MANIFEST_VERSION => manifest.encryption.is_some() && manifest.mac.is_some(),
         _ => false,
     };
     if !version_ok {
@@ -468,8 +581,11 @@ pub(crate) fn sync_conflict_error(device: &str, created_at: &str) -> AppError {
     )
 }
 
+/// Conflicts and detected rollbacks (CCS-403) both pause auto-sync and open
+/// the conflict UI; neither is ever applied silently.
 pub(crate) fn is_sync_conflict(err: &AppError) -> bool {
-    matches!(err, AppError::Localized { key, .. } if *key == "sync.conflict")
+    matches!(err, AppError::Localized { key, .. }
+        if *key == "sync.conflict" || *key == "sync.rollback_detected")
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
@@ -626,6 +742,9 @@ mod tests {
             snapshot_id: "snap-1".to_string(),
             encryption: None,
             artifact_dir: None,
+            sequence: None,
+            schema_version: None,
+            mac: None,
         }
     }
 
@@ -777,6 +896,57 @@ mod tests {
             size: data.len() as u64,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod manifest_auth_tests {
+    use super::*;
+
+    #[test]
+    fn mac_input_is_canonical_and_excludes_the_mac() {
+        let a = br#"{"b":1,"a":{"y":2,"x":[3,{"k":1,"j":2}]},"mac":"00"}"#;
+        let b = br#"{ "a": {"x": [3, {"j": 2, "k": 1}], "y": 2}, "b": 1 }"#;
+        let (ca, mac) = manifest_mac_input(a).unwrap();
+        let (cb, none) = manifest_mac_input(b).unwrap();
+        assert_eq!(ca, cb);
+        assert_eq!(mac.as_deref(), Some("00"));
+        assert!(none.is_none());
+        assert_eq!(ca, br#"{"a":{"x":[3,{"j":2,"k":1}],"y":2},"b":1}"#.to_vec());
+    }
+
+    #[test]
+    fn snapshot_ids_are_unique_and_time_prefixed() {
+        let a = new_snapshot_id(&sha256_hex(b"same"));
+        let b = new_snapshot_id(&sha256_hex(b"same"));
+        assert_ne!(a, b);
+        assert_eq!(a.len(), SNAPSHOT_ID_LEN);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+        let millis = u64::from_str_radix(&a[..12], 16).unwrap();
+        assert!(millis.abs_diff(Utc::now().timestamp_millis() as u64) < 60_000);
+    }
+
+    #[test]
+    fn v4_manifest_requires_encryption_and_mac() {
+        let mut manifest: SyncManifest = serde_json::from_value(serde_json::json!({
+            "format": PROTOCOL_FORMAT,
+            "version": ENCRYPTED_MANIFEST_VERSION,
+            "dbCompatVersion": DB_COMPAT_VERSION,
+            "deviceName": "d",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "artifacts": {},
+            "snapshotId": "ab",
+            "encryption": {
+                "kdf": "argon2id", "cipher": "xchacha20poly1305", "salt": "",
+                "mCost": 1, "tCost": 1, "pCost": 1, "keyCheck": ""
+            }
+        }))
+        .unwrap();
+        assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_err());
+        manifest.mac = Some("00".into());
+        assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_ok());
+        manifest.version = LEGACY_ENCRYPTED_MANIFEST_VERSION;
+        assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_ok());
     }
 }
 

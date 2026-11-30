@@ -4,7 +4,6 @@
 //! primitives in [`super::s3`]. Artifact set: `db.sql` + `skills.zip`.
 
 use std::future::Future;
-use std::sync::OnceLock;
 
 use chrono::Utc;
 use serde_json::Value;
@@ -15,15 +14,16 @@ use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_engine::{self, SyncTransport};
 use super::sync_protocol::{
-    localized, persist_sync_success_best_effort, sha256_hex, RemoteLayout, DB_COMPAT_VERSION,
-    PROTOCOL_VERSION,
+    localized, persist_sync_success_best_effort, sha256_hex, ConditionalPutOutcome,
+    PutPrecondition, RemoteLayout, DB_COMPAT_VERSION, PROTOCOL_VERSION,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
 
+/// The process-wide sync lock, shared with WebDAV (CCS-413): both apply to
+/// the same database and skills directory.
 pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    sync_engine::sync_apply_lock()
 }
 
 pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
@@ -56,6 +56,15 @@ impl SyncTransport for S3Transport<'_> {
         "S3"
     }
 
+    fn remote_key(&self) -> String {
+        format!(
+            "s3:{}|{}|{}",
+            self.settings.endpoint,
+            self.settings.bucket,
+            s3_dir_display(self.settings)
+        )
+    }
+
     async fn ensure_dir(&self, _rel_dir: &str) -> Result<(), AppError> {
         Ok(())
     }
@@ -70,12 +79,37 @@ impl SyncTransport for S3Transport<'_> {
         .await
     }
 
+    async fn put_if(
+        &self,
+        rel: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        precondition: &PutPrecondition,
+    ) -> Result<ConditionalPutOutcome, AppError> {
+        s3::put_object_conditional(
+            &self.creds,
+            &s3_key(self.settings, rel),
+            bytes,
+            content_type,
+            precondition,
+        )
+        .await
+    }
+
     async fn get(
         &self,
         rel: &str,
         max_bytes: usize,
     ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
         s3::get_object(&self.creds, &s3_key(self.settings, rel), max_bytes).await
+    }
+
+    async fn list_dir(&self, rel_dir: &str) -> Result<Vec<String>, AppError> {
+        let prefix = format!(
+            "{}/",
+            s3_key(self.settings, rel_dir.trim_end_matches('/')).trim_end_matches('/')
+        );
+        s3::list_children(&self.creds, &prefix).await
     }
 
     async fn etag(&self, rel: &str) -> Result<Option<String>, AppError> {
@@ -106,14 +140,27 @@ pub async fn upload(
     settings: &mut S3SyncSettings,
     force: bool,
 ) -> Result<Value, AppError> {
+    upload_with_options(db, settings, force, false).await
+}
+
+/// [`upload`] with the explicit "re-initialise remote" option (CCS-404).
+pub async fn upload_with_options(
+    db: &crate::database::Database,
+    settings: &mut S3SyncSettings,
+    force: bool,
+    reinitialize: bool,
+) -> Result<Value, AppError> {
     settings.validate()?;
     let outcome = {
         let transport = S3Transport::new(settings);
-        sync_engine::upload(
+        sync_engine::upload_with(
             &transport,
             db,
-            settings.status.last_remote_manifest_hash.as_deref(),
-            force,
+            sync_engine::UploadOptions {
+                last_known_remote_hash: settings.status.last_remote_manifest_hash.as_deref(),
+                force,
+                reinitialize,
+            },
         )
         .await?
     };
@@ -282,6 +329,42 @@ mod tests {
         assert_eq!(parts[2], "db-v6");
         assert_eq!(parts[3], "default");
         assert_eq!(parts[4], "skills.zip");
+    }
+
+    /// CCS-413: a WebDAV and an S3 sync never apply at the same time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_webdav_and_s3_apply_serialises() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        assert!(std::ptr::eq(
+            sync_mutex(),
+            crate::services::webdav_sync::sync_mutex()
+        ));
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let mut tasks = Vec::new();
+        for i in 0..8 {
+            let active = active.clone();
+            let max_seen = max_seen.clone();
+            tasks.push(tokio::spawn(async move {
+                let op = async move {
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_seen.fetch_max(now, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    Ok::<(), AppError>(())
+                };
+                if i % 2 == 0 {
+                    crate::services::webdav_sync::run_with_sync_lock(op).await
+                } else {
+                    run_with_sync_lock(op).await
+                }
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap().unwrap();
+        }
+        assert_eq!(max_seen.load(Ordering::SeqCst), 1);
     }
 
     #[test]

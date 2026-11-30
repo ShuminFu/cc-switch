@@ -1,7 +1,15 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Pencil, RotateCcw, Check, X, Download, Trash2 } from "lucide-react";
+import {
+  Pencil,
+  Pin,
+  RotateCcw,
+  Check,
+  X,
+  Download,
+  Trash2,
+} from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -21,7 +29,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useBackupManager } from "@/hooks/useBackupManager";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { extractErrorMessage, translateBackendError } from "@/utils/errorUtils";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
@@ -154,6 +162,7 @@ export function BackupListSection({
       );
     } catch (error) {
       const detail =
+        translateBackendError(error, t) ||
         extractErrorMessage(error) ||
         t("settings.backupManager.renameFailed", {
           defaultValue: "Rename failed",
@@ -348,8 +357,23 @@ export function BackupListSection({
                     </div>
                   ) : (
                     <>
-                      <div className="font-mono text-xs truncate">
-                        {getDisplayName(backup.filename)}
+                      <div className="flex items-center gap-1 font-mono text-xs">
+                        <span className="truncate">
+                          {getDisplayName(backup.filename)}
+                        </span>
+                        {backup.pinned ? (
+                          <span
+                            className="shrink-0"
+                            title={t("settings.backupManager.pinnedHint")}
+                          >
+                            <Pin
+                              className="h-3 w-3 text-muted-foreground"
+                              aria-label={t(
+                                "settings.backupManager.pinnedHint",
+                              )}
+                            />
+                          </span>
+                        ) : null}
                       </div>
                       <div className="text-xs text-muted-foreground">
                         {formatBackupDate(backup.createdAt)} &middot;{" "}

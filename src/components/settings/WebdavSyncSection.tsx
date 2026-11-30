@@ -35,12 +35,15 @@ import {
 import { settingsApi } from "@/lib/api";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { SyncConflictDialog } from "@/components/settings/SyncConflictDialog";
+import { SyncReinitDialog } from "@/components/settings/SyncReinitDialog";
 import { SecretStorageNotice } from "@/components/settings/SecretStorageNotice";
 import { ProviderKeyStorageToggle } from "@/components/settings/ProviderKeyStorageToggle";
 import {
   SYNC_CONFLICT_ERROR_SOURCE,
   isSyncConflictError,
   stripSyncConflictMarker,
+  syncReinitReason,
+  type SyncReinitReason,
 } from "@/lib/syncConflict";
 import { backendErrorText, extractErrorMessage } from "@/utils/errorUtils";
 import {
@@ -204,6 +207,12 @@ interface SyncConflictState {
   detail: string;
 }
 
+/** Pending "re-initialise remote" confirmation (CCS-403/CCS-404). */
+interface SyncReinitState {
+  backend: "webdav" | "s3";
+  reason: SyncReinitReason;
+}
+
 interface WebdavSyncSectionProps {
   config?: WebDavSyncSettings;
   s3Config?: S3SyncSettings;
@@ -334,6 +343,7 @@ export function WebdavSyncSection({
   const [syncConflict, setSyncConflict] = useState<SyncConflictState | null>(
     null,
   );
+  const [syncReinit, setSyncReinit] = useState<SyncReinitState | null>(null);
   const [remoteInfo, setRemoteInfo] = useState<RemoteSnapshotInfo | null>(null);
   const [showAutoSyncConfirm, setShowAutoSyncConfirm] = useState(false);
 
@@ -591,14 +601,21 @@ export function WebdavSyncSection({
   /** Actually perform the upload after user confirms. */
   /** Upload; a remote conflict opens the conflict dialog (CCS-302). */
   const runWebdavUpload = useCallback(
-    async (force: boolean) => {
+    async (force: boolean, reinitialize = false) => {
       setActionState("uploading");
       try {
-        await settingsApi.webdavSyncUpload(force);
+        if (reinitialize) {
+          await settingsApi.webdavSyncUpload(true, true);
+        } else {
+          await settingsApi.webdavSyncUpload(force);
+        }
         toast.success(t("settings.webdavSync.uploadSuccess"));
         await queryClient.invalidateQueries();
       } catch (error) {
-        if (!force && isSyncConflictError(error)) {
+        const reinitReason = reinitialize ? null : syncReinitReason(error);
+        if (reinitReason) {
+          setSyncReinit({ backend: "webdav", reason: reinitReason });
+        } else if (!force && isSyncConflictError(error)) {
           setSyncConflict({
             backend: "webdav",
             detail: stripSyncConflictMarker(extractErrorMessage(error)),
@@ -671,6 +688,19 @@ export function WebdavSyncSection({
       toast.success(t("settings.webdavSync.downloadSuccess"));
       await queryClient.invalidateQueries();
     } catch (error) {
+      const reinitReason = syncReinitReason(error);
+      if (reinitReason) {
+        setSyncReinit({ backend: "webdav", reason: reinitReason });
+        return;
+      }
+      if (isSyncConflictError(error)) {
+        // Rollback/replay detected (CCS-403): never applied silently.
+        setSyncConflict({
+          backend: "webdav",
+          detail: stripSyncConflictMarker(extractErrorMessage(error)),
+        });
+        return;
+      }
       toast.error(
         t("settings.webdavSync.downloadFailed", {
           error: backendErrorText(error, t),
@@ -826,14 +856,21 @@ export function WebdavSyncSection({
 
   /** Upload; a remote conflict opens the conflict dialog (CCS-302). */
   const runS3Upload = useCallback(
-    async (force: boolean) => {
+    async (force: boolean, reinitialize = false) => {
       setS3ActionState("uploading");
       try {
-        await settingsApi.s3SyncUpload(force);
+        if (reinitialize) {
+          await settingsApi.s3SyncUpload(true, true);
+        } else {
+          await settingsApi.s3SyncUpload(force);
+        }
         toast.success(t("settings.s3Sync.uploadSuccess"));
         await queryClient.invalidateQueries();
       } catch (error) {
-        if (!force && isSyncConflictError(error)) {
+        const reinitReason = reinitialize ? null : syncReinitReason(error);
+        if (reinitReason) {
+          setSyncReinit({ backend: "s3", reason: reinitReason });
+        } else if (!force && isSyncConflictError(error)) {
           setSyncConflict({
             backend: "s3",
             detail: stripSyncConflictMarker(extractErrorMessage(error)),
@@ -901,6 +938,19 @@ export function WebdavSyncSection({
       toast.success(t("settings.s3Sync.downloadSuccess"));
       await queryClient.invalidateQueries();
     } catch (error) {
+      const reinitReason = syncReinitReason(error);
+      if (reinitReason) {
+        setSyncReinit({ backend: "s3", reason: reinitReason });
+        return;
+      }
+      if (isSyncConflictError(error)) {
+        // Rollback/replay detected (CCS-403): never applied silently.
+        setSyncConflict({
+          backend: "s3",
+          detail: stripSyncConflictMarker(extractErrorMessage(error)),
+        });
+        return;
+      }
       toast.error(
         t("settings.s3Sync.downloadFailed", {
           error: backendErrorText(error, t),
@@ -943,6 +993,15 @@ export function WebdavSyncSection({
       syncConflict,
     ],
   );
+
+  /** Confirmed "re-initialise remote" (CCS-404). */
+  const confirmSyncReinit = useCallback(async () => {
+    const current = syncReinit;
+    setSyncReinit(null);
+    if (!current) return;
+    if (current.backend === "webdav") await runWebdavUpload(true, true);
+    else await runS3Upload(true, true);
+  }, [runS3Upload, runWebdavUpload, syncReinit]);
 
   // ─── Sync type switching with mutual exclusion ─────────────
 
@@ -1686,6 +1745,14 @@ export function WebdavSyncSection({
         onDownloadRemote={() => void resolveSyncConflict("download")}
         onOverwriteRemote={() => void resolveSyncConflict("overwrite")}
         onCancel={() => setSyncConflict(null)}
+      />
+
+      {/* ─── Re-initialise remote (CCS-403/CCS-404) ───────────── */}
+      <SyncReinitDialog
+        open={syncReinit !== null}
+        reason={syncReinit?.reason}
+        onConfirm={() => void confirmSyncReinit()}
+        onCancel={() => setSyncReinit(null)}
       />
 
       {/* ─── WebDAV Upload confirmation dialog ───────────── */}
