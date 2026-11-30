@@ -1648,18 +1648,31 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
             }
         }
 
-        if let Some(config_value) = config_to_write {
-            write_json_file(&settings_path, &config_value)?;
-        }
-
-        // Set security.auth.selectedType based on auth type
-        // - Google Official: OAuth mode
-        // - All others: API Key mode
-        match auth_type {
-            GeminiAuthType::GoogleOfficial => ensure_google_oauth_security_flag(provider)?,
-            GeminiAuthType::Packycode | GeminiAuthType::Generic => {
-                crate::gemini_config::write_packycode_settings()?;
+        // security.auth.selectedType 跟随认证方式：Google 官方 → OAuth，其余 → API Key。
+        // 有要写入的 settings.json 时直接并入同一次写入，不再写两遍（LIVE-18）
+        let selected_type = match auth_type {
+            GeminiAuthType::GoogleOfficial => {
+                super::gemini_auth::is_google_official_gemini(provider).then_some("oauth-personal")
             }
+            GeminiAuthType::Packycode | GeminiAuthType::Generic => Some("gemini-api-key"),
+        };
+
+        match config_to_write {
+            Some(mut config_value) => {
+                if let Some(selected_type) = selected_type {
+                    crate::gemini_config::set_selected_type_in_value(
+                        &mut config_value,
+                        selected_type,
+                    );
+                }
+                write_json_file(&settings_path, &config_value)?;
+            }
+            None => match auth_type {
+                GeminiAuthType::GoogleOfficial => ensure_google_oauth_security_flag(provider)?,
+                GeminiAuthType::Packycode | GeminiAuthType::Generic => {
+                    crate::gemini_config::write_packycode_settings()?;
+                }
+            },
         }
         Ok(())
     })

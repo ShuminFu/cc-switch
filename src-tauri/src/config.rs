@@ -527,16 +527,48 @@ pub fn with_file_rollback<T>(
     paths: &[&Path],
     f: impl FnOnce() -> Result<T, AppError>,
 ) -> Result<T, AppError> {
-    let snapshots: Vec<(PathBuf, Option<Vec<u8>>)> = paths
-        .iter()
-        .map(|p| (p.to_path_buf(), fs::read(p).ok()))
-        .collect();
+    file_rollback_impl(paths, false, f)
+}
+
+/// 与 [`with_file_rollback`] 相同，但恢复时用 [`atomic_write_secret`]（新文件 0600），
+/// 适用于含密钥的配置文件（如 Claude Desktop）。
+pub fn with_secret_file_rollback<T>(
+    paths: &[&Path],
+    f: impl FnOnce() -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    file_rollback_impl(paths, true, f)
+}
+
+fn file_rollback_impl<T>(
+    paths: &[&Path],
+    secret: bool,
+    f: impl FnOnce() -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let mut snapshots: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(paths.len());
+    for p in paths {
+        let original = if p.exists() {
+            Some(fs::read(p).map_err(|e| AppError::io(p, e))?)
+        } else {
+            None
+        };
+        snapshots.push((p.to_path_buf(), original));
+    }
     match f() {
         Ok(value) => Ok(value),
         Err(err) => {
+            let mut failures = Vec::new();
             for (path, original) in &snapshots {
                 let restored = match original {
-                    Some(bytes) => atomic_write(path, bytes),
+                    Some(bytes) => {
+                        if let Some(parent) = path.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        if secret {
+                            atomic_write_secret(path, bytes)
+                        } else {
+                            atomic_write(path, bytes)
+                        }
+                    }
                     None if path.exists() => {
                         fs::remove_file(path).map_err(|e| AppError::io(path, e))
                     }
@@ -544,9 +576,17 @@ pub fn with_file_rollback<T>(
                 };
                 if let Err(e) = restored {
                     log::error!("回滚 {} 失败: {e}", path.display());
+                    failures.push(e.to_string());
                 }
             }
-            Err(err)
+            if failures.is_empty() {
+                Err(err)
+            } else {
+                Err(AppError::Message(format!(
+                    "{err}; rollback failed: {}",
+                    failures.join("; ")
+                )))
+            }
         }
     }
 }

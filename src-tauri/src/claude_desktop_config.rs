@@ -1,11 +1,10 @@
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[cfg(any(target_os = "macos", windows))]
 use crate::config::get_home_dir;
-use crate::config::{atomic_write_secret, delete_file, read_json_file, write_json_file};
+use crate::config::{delete_file, read_json_file, write_json_file};
 use crate::database::Database;
 use crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID;
 use crate::error::AppError;
@@ -85,12 +84,6 @@ struct ClaudeDesktopPaths {
 pub struct DirectGatewayCredentials {
     pub base_url: String,
     pub api_key: String,
-}
-
-#[derive(Debug, Clone)]
-struct FileSnapshot {
-    path: PathBuf,
-    content: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -951,19 +944,16 @@ fn with_rollback<F>(paths: &ClaudeDesktopPaths, op: F) -> Result<(), AppError>
 where
     F: FnOnce(&ClaudeDesktopPaths) -> Result<(), AppError>,
 {
-    let snapshots = snapshot_files(paths)?;
-    match op(paths) {
-        Ok(()) => Ok(()),
-        Err(err) => match restore_snapshots(&snapshots) {
-            Ok(()) => Err(err),
-            Err(rollback_err) => {
-                log::error!("Failed to rollback Claude Desktop config after error: {rollback_err}");
-                Err(AppError::Message(format!(
-                    "{err}; rollback failed: {rollback_err}"
-                )))
-            }
-        },
-    }
+    // 共用 config::with_secret_file_rollback（LIVE-18）
+    crate::config::with_secret_file_rollback(
+        &[
+            &paths.normal_config_path,
+            &paths.threep_config_path,
+            &paths.profile_path,
+            &paths.meta_path,
+        ],
+        || op(paths),
+    )
 }
 
 fn apply_provider_to_paths_inner(
@@ -1071,45 +1061,6 @@ fn read_user_json_object(path: &Path) -> Result<Value, AppError> {
             path.display()
         )))
     }
-}
-
-fn snapshot_files(paths: &ClaudeDesktopPaths) -> Result<Vec<FileSnapshot>, AppError> {
-    [
-        &paths.normal_config_path,
-        &paths.threep_config_path,
-        &paths.profile_path,
-        &paths.meta_path,
-    ]
-    .into_iter()
-    .map(|path| {
-        let content = if path.exists() {
-            Some(fs::read(path).map_err(|e| AppError::io(path, e))?)
-        } else {
-            None
-        };
-        Ok(FileSnapshot {
-            path: path.clone(),
-            content,
-        })
-    })
-    .collect()
-}
-
-fn restore_snapshots(snapshots: &[FileSnapshot]) -> Result<(), AppError> {
-    for snapshot in snapshots {
-        match &snapshot.content {
-            Some(content) => {
-                if let Some(parent) = snapshot.path.parent() {
-                    fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-                }
-                atomic_write_secret(&snapshot.path, content)?;
-            }
-            None => {
-                delete_file(&snapshot.path)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn write_deployment_mode(path: &Path, mode: &str) -> Result<(), AppError> {
@@ -1413,6 +1364,7 @@ mod tests {
     }
 
     use super::*;
+    use std::fs;
     use crate::database::Database;
     use crate::provider::{ClaudeDesktopModelRoute, ProviderMeta};
     use serde_json::json;
