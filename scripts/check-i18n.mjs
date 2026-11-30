@@ -2,11 +2,13 @@
 // i18n key parity + usage check (QA-02).
 // - every locale must have the same key set as en.json
 // - every literal key used via t("...") / i18n.t("...") / i18nKey="..." in src/ must exist in en.json
+// - zh-TW catalogs use Taiwan wording (scripts/check-zh-tw.mjs)
 import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
 import { check as checkFallbacks } from "./check-i18n-fallbacks.mjs";
 import { check as checkBackendLiterals, checkCatalogs as checkBackendCatalogs } from "./check-backend-i18n.mjs";
+import { check as checkZhTw } from "./check-zh-tw.mjs";
 
 const root = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "..");
 const localeDir = path.join(root, "src/i18n/locales");
@@ -86,6 +88,12 @@ export function check() {
     problems.push(
       `backend messages (I18N-03; build user-facing text with crate::tr! and src-tauri/locales/*.json, ` +
         `or mark intentional literals with "i18n-allow: <reason>"):\n  ${backend.join("\n  ")}`,
+    );
+  const zhTw = checkZhTw();
+  if (zhTw.length)
+    problems.push(
+      `zh-TW wording (I18N-04; use the Taiwan form from the glossary in CONTRIBUTING.md, or allowlist a ` +
+        `legitimate use in scripts/check-zh-tw.mjs):\n  ${zhTw.join("\n  ")}`,
     );
   return problems;
 }

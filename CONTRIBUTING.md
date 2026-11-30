@@ -164,6 +164,55 @@ CC Switch supports three languages. When modifying user-facing text:
    `src-tauri/locales/{zh,zh-TW,en,ja}.json`; they render in the UI language.
    `pnpm check:i18n` fails on new Chinese-only literals outside log macros.
 
+### Traditional Chinese (Taiwan) glossary
+
+`src/i18n/locales/zh-TW.json` and `src-tauri/locales/zh-TW.json` use Taiwan
+Mandarin, not character-converted mainland Chinese. `pnpm check:i18n` runs
+`scripts/check-zh-tw.mjs`, which flags Simplified-only characters and the
+mainland terms below; add a legitimate use to its `ALLOWED_PHRASES` or
+`ALLOWLIST` (with a reason) rather than rewording around it.
+
+| English | Use | Not |
+| --- | --- | --- |
+| settings, config, configure | 設定 (file: 設定檔) | 設置, 配置 |
+| default | 預設 | 默認 |
+| data / database | 資料 / 資料庫 | 數據 / 數據庫 |
+| server / client | 伺服器 / 用戶端 | 服務器 / 客戶端 |
+| file / folder / directory | 檔案 / 資料夾 / 目錄 | 文件, 文件夾 |
+| documentation | 文件, 說明文件 | 文檔 |
+| network / address / URL / port | 網路 / 位址 / 網址 or URL / 連接埠 | 網絡 / 地址 / 端口, 埠 alone |
+| local (this computer) | 本機 (本機路由, 本機代理) | 本地 |
+| current | 目前 | 當前 |
+| session | 工作階段 | 會話 |
+| connection, connect | 連線 | 連接 |
+| response / request header / body | 回應 / 標頭 / 主體 | 響應 / 頭 / 體 |
+| timeout | 逾時 | 超時 |
+| token (credential) | 權杖; LLM usage stays Token / tokens | 令牌 |
+| key / certificate / credentials | 金鑰 (API Key stays) / 憑證 / 憑證 | 密鑰, 憑據 |
+| account / login / logout | 帳號 / 登入 / 登出 | 賬號, 帳戶 / 登錄 |
+| import / export | 匯入 / 匯出 | 導入 / 導出 |
+| cache / clipboard / string / character | 快取 / 剪貼簿 / 字串 / 字元 | 緩存 / 剪貼板 / 字符串 / 字符 |
+| parameter / identifier / type | 參數 / 識別碼 / 類型 (程式型別 only for code types) | 引數 / 標識 |
+| plugin / script / program / thread | 外掛 / 腳本 / 程式 / 執行緒 | 插件 / 指令碼 / 程序 / 線程 |
+| command / command line | 指令 / 命令列 | 命令 (alone) |
+| load / get, fetch / save | 載入 / 取得 / 儲存 | 加載 / 獲取 / 保存 |
+| open / click / enable / disable | 開啟 / 點選 / 啟用 / 停用 | 打開 / 點擊 / 激活 / 禁用 |
+| exit, quit / restart / reset | 結束 / 重新啟動 / 重設 | 退出 / 重啟 / 重置 |
+| restore / override / match | 還原 / 覆寫 / 符合 | 恢復 (backups) / 覆蓋 / 匹配 |
+| list / menu / tray / window | 清單 / 選單 / 系統匣 / 視窗 | 列表 / 菜單 / 托盤 / 窗口 |
+| mapping / forward / relay | 對應 / 轉送 / 中繼 | 映射 / 轉發 / 中轉 |
+| permission / read-only / temporary | 權限 / 唯讀 / 暫存 | 許可權 / 只讀 / 臨時 |
+| circuit breaker | 斷路器 (開啟 / 關閉) | 熔斷 |
+| table / column / row (DB) | 資料表 / 欄位 / 資料列 | 表 / 列 / 行 |
+| provider / app | 供應商 / 應用程式 | 提供商 / 應用 (alone) |
+
+Characters: 著 (not 着), 裡 (not 裏), 台 (not 臺), 為, 啟, 線, 眾, 群.
+
+Punctuation: full-width （），：；！？ and 「」 (『』 inside) in Chinese prose,
+with no space before （ or ：. Keep ASCII inside code, paths, URLs,
+`{placeholders}`, product names and example values (`例如：gpt-5`).
+Never change `{placeholders}`, product names, code identifiers or keys.
+
 ## Questions?
 
 - [Open a question](https://github.com/farion1231/cc-switch/issues/new?template=question.yml)
@@ -309,6 +358,8 @@ CC Switch 支持三种语言。修改用户可见文本时：
 4. 后端（Rust）返回给界面的文案（命令错误、对话框）使用
    `crate::tr!("key", name = value)`，并在 `src-tauri/locales/{zh,zh-TW,en,ja}.json`
    中补齐该 key；文案会按界面语言渲染。`pnpm check:i18n` 会拦截日志宏之外新增的纯中文字面量。
+5. 繁体中文（台湾）文案遵循上文英文部分的 “Traditional Chinese (Taiwan) glossary” 词汇表；
+   `pnpm check:i18n` 会通过 `scripts/check-zh-tw.mjs` 拦截简体字与大陆用语。
 
 ## 有疑问？
 
