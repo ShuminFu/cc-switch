@@ -15,11 +15,8 @@ import {
   FolderOpen,
   FileText,
   X,
-  ListTree,
-  List,
   ChevronDown,
   ChevronRight,
-  ChevronsDownUp,
   Pin,
   HardDrive,
   Download,
@@ -80,6 +77,7 @@ import {
 } from "./VirtualSessionRows";
 import { SessionSearchInput } from "./SessionSearchInput";
 import { BatchModeToggle } from "./BatchModeToggle";
+import { ListViewModeControls } from "./ListViewModeControls";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
@@ -104,7 +102,6 @@ import { queryKeys } from "@/lib/query/keys";
 import {
   filterSetToAllowedValues,
   useSessionListPrefs,
-  type SessionListViewMode,
 } from "./useSessionListPrefs";
 
 type ProviderFilter =
@@ -344,15 +341,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       ) || null
     );
   }, [filteredSessions, selectedKey]);
-
-  const listViewModeLabel =
-    listViewMode === "grouped"
-      ? t("sessionManager.viewModeGrouped", {
-          defaultValue: "分类",
-        })
-      : t("sessionManager.viewModeFlat", {
-          defaultValue: "列表",
-        });
 
   const {
     data: messages = [],
@@ -1145,85 +1133,11 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             onExit={exitSelectionMode}
                           />
                         )}
-                        <Select
-                          value={listViewMode}
-                          onValueChange={(value) =>
-                            setListViewMode(value as SessionListViewMode)
-                          }
-                        >
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <SelectTrigger
-                                className="size-7 p-0 justify-center border-0 bg-transparent hover:bg-muted"
-                                aria-label={t(
-                                  "sessionManager.viewModeTooltip",
-                                  {
-                                    defaultValue: "查看方式",
-                                  },
-                                )}
-                              >
-                                <span className="sr-only">
-                                  {t("sessionManager.viewModeTooltip", {
-                                    defaultValue: "查看方式",
-                                  })}
-                                </span>
-                                {listViewMode === "grouped" ? (
-                                  <ListTree className="size-3.5" />
-                                ) : (
-                                  <List className="size-3.5" />
-                                )}
-                              </SelectTrigger>
-                            </TooltipTrigger>
-                            <TooltipContent>{listViewModeLabel}</TooltipContent>
-                          </Tooltip>
-                          <SelectContent className="w-40">
-                            <SelectItem value="flat">
-                              <div className="flex items-center gap-2">
-                                <List className="size-3.5" />
-                                <span>
-                                  {t("sessionManager.viewModeFlat", {
-                                    defaultValue: "列表",
-                                  })}
-                                </span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="grouped">
-                              <div className="flex items-center gap-2">
-                                <ListTree className="size-3.5" />
-                                <span>
-                                  {t("sessionManager.viewModeGrouped", {
-                                    defaultValue: "分类",
-                                  })}
-                                </span>
-                              </div>
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                        {listViewMode === "grouped" && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="size-7"
-                                aria-label={t(
-                                  "sessionManager.collapseAllGroups",
-                                  {
-                                    defaultValue: "全部收起",
-                                  },
-                                )}
-                                onClick={handleCollapseAllGroups}
-                              >
-                                <ChevronsDownUp className="size-3.5" />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {t("sessionManager.collapseAllGroups", {
-                                defaultValue: "全部收起",
-                              })}
-                            </TooltipContent>
-                          </Tooltip>
-                        )}
+                        <ListViewModeControls
+                          mode={listViewMode}
+                          onModeChange={setListViewMode}
+                          onCollapseAll={handleCollapseAllGroups}
+                        />
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
