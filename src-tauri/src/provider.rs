@@ -272,6 +272,13 @@ pub struct UsageScript {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "teamProjectId")]
     pub team_project_id: Option<String>,
+    /// 脚本来源：深链导入的脚本为 "deeplink"（CCS-525，限制访问私有网络）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// 用户批准的私有网络主机（仅对深链导入的脚本生效）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "approvedPrivateHosts")]
+    pub approved_private_hosts: Option<Vec<String>>,
 }
 
 /// 用量数据

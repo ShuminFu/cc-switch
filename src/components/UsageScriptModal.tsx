@@ -348,6 +348,9 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
   );
 
   const [showApiKey, setShowApiKey] = useState(false);
+  const [approvedHostsText, setApprovedHostsText] = useState(() =>
+    (provider.meta?.usage_script?.approvedPrivateHosts ?? []).join(", "),
+  );
   const [showAccessToken, setShowAccessToken] = useState(false);
 
   const handleEnableToggle = (checked: boolean) => {
@@ -1414,6 +1417,35 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
               </div>
             </div>
           </div>
+
+          {/* CCS-525: deep-link scripts may not reach private networks unless approved */}
+          {script.origin === "deeplink" && (
+            <div
+              className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100"
+              data-testid="usage-private-network"
+            >
+              <p>{t("usageScript.privateNetwork.notice")}</p>
+              <Label htmlFor="usage-approved-private-hosts">
+                {t("usageScript.privateNetwork.approvedHosts")}
+              </Label>
+              <Input
+                id="usage-approved-private-hosts"
+                value={approvedHostsText}
+                onChange={(e) => {
+                  setApprovedHostsText(e.target.value);
+                  setScript({
+                    ...script,
+                    approvedPrivateHosts: e.target.value
+                      .split(",")
+                      .map((h) => h.trim())
+                      .filter(Boolean),
+                  });
+                }}
+                placeholder="192.168.1.10, nas.local"
+                autoComplete="off"
+              />
+            </div>
+          )}
 
           {/* 提取器代码 - 专用模板不需要 */}
           {!NATIVE_USAGE_TEMPLATES.has(selectedTemplate || "") && (

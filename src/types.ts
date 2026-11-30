@@ -69,6 +69,10 @@ export interface UsageScript {
   codingPlanProvider?: string; // Coding Plan 供应商标识（如 "kimi", "zhipu", "minimax"）
   autoQueryInterval?: number; // 自动查询间隔（单位：分钟，0 表示禁用）
   autoIntervalMinutes?: number; // 自动查询间隔（分钟）- 别名字段
+  /** "deeplink" when the script was imported via ccswitch:// (CCS-525). */
+  origin?: string;
+  /** Private-network hosts the user approved for a deep-link script (CCS-525). */
+  approvedPrivateHosts?: string[];
   request?: {
     // 请求配置
     url?: string; // 请求 URL
