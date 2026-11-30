@@ -168,7 +168,9 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   2. Only an explicit empty string empties the file.
 - **AC:** switching to an auth-only Codex provider leaves the existing `config.toml` byte-identical.
 
-### LIVE-20 · Grok and Codex `config.toml` are replaced wholesale from the DB snapshot
+### LIVE-20 · Grok and Codex `config.toml` are replaced wholesale from the DB snapshot · 🟡 Trust entries preserved
+> The new `merge_cli_owned_codex_tables`, built on toml_edit, carries over `[projects.\"…\"]` entries (trust levels) that are in the live `config.toml` but not in the provider snapshot, without overwriting entries the snapshot does define. It is applied to both Codex write paths and to Grok. Unit test covers the AC (a trust entry added between two switches survives). Still open: the full inverse approach of editing only provider-owned keys, so other CLI-written keys are kept too.
+
 **Type** robustness · **P2** · **M** · `grok_config.rs:~345–358`, `write_codex_live_config_atomic`
 - **Problem:** anything the CLI added since the last backfill, such as `[projects."…"] trust_level`, is lost.
 - **Steps:** with `toml_edit`, edit only the provider-owned keys (`model_provider`, `model`, `model_providers.<id>`, `model_catalog_json`) in the live document.

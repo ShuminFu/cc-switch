@@ -354,7 +354,13 @@ pub fn write_grok_live_settings(settings: &Value) -> Result<(), AppError> {
             )
         })?;
     validate_config_toml(config)?;
-    write_text_file(&get_grok_config_path(), config)
+    let path = get_grok_config_path();
+    // 与 Codex 相同：保留 CLI 自己写入的 [projects.*] 信任记录（LIVE-20）
+    let merged = match std::fs::read_to_string(&path) {
+        Ok(live) => crate::codex_config::merge_cli_owned_codex_tables(&live, config),
+        Err(_) => config.to_string(),
+    };
+    write_text_file(&path, &merged)
 }
 
 #[cfg(test)]

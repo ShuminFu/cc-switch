@@ -211,6 +211,50 @@ pub fn delete_codex_provider_config(
     Ok(())
 }
 
+/// 把 live `config.toml` 中由 CLI 自己维护、而供应商快照里没有的条目合并进新文本
+/// （LIVE-20）：目前是 `[projects."<path>"]`（目录信任级别）。两次切换之间 Codex
+/// 新增的信任记录不会因为用数据库快照整体覆盖而丢失；其余键仍以供应商配置为准。
+pub fn merge_cli_owned_codex_tables(live_text: &str, new_text: &str) -> String {
+    use toml_edit::{DocumentMut, Item};
+    let (Ok(live), Ok(mut next)) = (
+        live_text.parse::<DocumentMut>(),
+        new_text.parse::<DocumentMut>(),
+    ) else {
+        return new_text.to_string();
+    };
+    let Some(live_projects) = live.get("projects").and_then(Item::as_table_like) else {
+        return new_text.to_string();
+    };
+    if next.get("projects").is_none() {
+        let mut table = toml_edit::Table::new();
+        table.set_implicit(true);
+        next.insert("projects", Item::Table(table));
+    }
+    let Some(next_projects) = next.get_mut("projects").and_then(Item::as_table_like_mut) else {
+        return new_text.to_string();
+    };
+    let mut changed = false;
+    for (path, entry) in live_projects.iter() {
+        if next_projects.get(path).is_none() {
+            next_projects.insert(path, entry.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        next.to_string()
+    } else {
+        new_text.to_string()
+    }
+}
+
+/// 读取当前 live config.toml 并合并 CLI 自有条目（文件不存在时原样返回）。
+fn with_live_cli_tables(config_path: &std::path::Path, new_text: &str) -> String {
+    match fs::read_to_string(config_path) {
+        Ok(live) => merge_cli_owned_codex_tables(&live, new_text),
+        Err(_) => new_text.to_string(),
+    }
+}
+
 /// 原子写 Codex 的 `auth.json` 与 `config.toml`，在第二步失败时回滚第一步
 pub fn write_codex_live_atomic(
     auth: &Value,
@@ -247,6 +291,7 @@ pub fn write_codex_live_atomic(
     if !cfg_text.trim().is_empty() {
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
+    let cfg_text = with_live_cli_tables(&config_path, &cfg_text);
 
     // 第一步：写 auth.json
     write_json_file(&auth_path, auth)?;
@@ -324,6 +369,7 @@ pub fn write_codex_live_config_atomic(config_text_opt: Option<&str>) -> Result<(
     if !cfg_text.trim().is_empty() {
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
+    let cfg_text = with_live_cli_tables(&config_path, &cfg_text);
 
     write_text_file(&config_path, &cfg_text)
 }
@@ -1924,6 +1970,29 @@ pub fn remove_codex_toml_base_url_if(toml_str: &str, predicate: impl Fn(&str) ->
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn trust_entries_added_by_codex_survive_a_switch() {
+        let live = "model = \"old\"\n\n[projects.\"/work/app\"]\ntrust_level = \"trusted\"\n";
+        let snapshot = "model_provider = \"p\"\nmodel = \"new\"\n\n[model_providers.p]\nbase_url = \"https://x\"\n";
+        let merged = merge_cli_owned_codex_tables(live, snapshot);
+        let doc: toml::Table = toml::from_str(&merged).unwrap();
+        assert_eq!(doc["model"].as_str(), Some("new"), "provider keys win");
+        assert_eq!(
+            doc["projects"]["/work/app"]["trust_level"].as_str(),
+            Some("trusted")
+        );
+
+        // Entries already present in the snapshot are not overwritten.
+        let snapshot_with = "[projects.\"/work/app\"]\ntrust_level = \"untrusted\"\n";
+        let merged = merge_cli_owned_codex_tables(live, snapshot_with);
+        let doc: toml::Table = toml::from_str(&merged).unwrap();
+        assert_eq!(
+            doc["projects"]["/work/app"]["trust_level"].as_str(),
+            Some("untrusted")
+        );
+    }
+
     use super::*;
     use serde_json::json;
 
