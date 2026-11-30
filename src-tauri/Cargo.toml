@@ -118,3 +118,5 @@ strip = "symbols"
 [dev-dependencies]
 serial_test = "3"
 tempfile = "3"
+# QA-04: tauri::test::mock_app() gives real `State<AppState>` to command tests
+tauri = { version = "2.8.2", features = ["test"] }

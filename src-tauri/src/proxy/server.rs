@@ -140,6 +140,11 @@ impl ProxyServer {
         let state = self.state.clone();
         let handle = tokio::spawn(async move {
             let mut shutdown_rx = shutdown_rx;
+            // QA-04: stop() must also end keep-alive connections accepted
+            // earlier; otherwise they keep forwarding with the old state
+            // after the server is "stopped" (or restarted on the same port).
+            let (conn_shutdown_tx, conn_shutdown_rx) = tokio::sync::watch::channel(false);
+            let mut connections = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     result = listener.accept() => {
@@ -153,7 +158,8 @@ impl ProxyServer {
                         };
 
                         let app = app.clone();
-                        tokio::spawn(async move {
+                        let mut conn_shutdown = conn_shutdown_rx.clone();
+                        connections.spawn(async move {
                             // Peek raw TCP bytes to capture original header casing
                             // before hyper parses (and lowercases) the header names.
                             let original_cases = {
@@ -193,20 +199,56 @@ impl ProxyServer {
                                 }
                             });
 
-                            if let Err(e) = hyper::server::conn::http1::Builder::new()
+                            let conn = hyper::server::conn::http1::Builder::new()
                                 .preserve_header_case(true)
-                                .serve_connection(TokioIo::new(stream), service)
-                                .await
-                            {
+                                .serve_connection(TokioIo::new(stream), service);
+                            tokio::pin!(conn);
+                            let finished = tokio::select! {
+                                result = conn.as_mut() => Some(result),
+                                _ = async {
+                                    // Err only if the server task is gone: stop as well.
+                                    let _ = conn_shutdown.wait_for(|stop| *stop).await;
+                                } => None,
+                            };
+                            let result = match finished {
+                                Some(result) => result,
+                                None => {
+                                    // Finish the in-flight request, then close.
+                                    conn.as_mut().graceful_shutdown();
+                                    conn.as_mut().await
+                                }
+                            };
+                            if let Err(e) = result {
                                 // Connection reset / broken pipe 等在代理场景下很常见，debug 级别
                                 log::debug!("[{SRV}] connection error: {e}", SRV = log_srv::CONN_ERR);
                             }
                         });
                     }
                     _ = &mut shutdown_rx => {
+                        if conn_shutdown_tx.send(true).is_err() {
+                            log::debug!("[ProxyServer] no open connections to close");
+                        }
                         break;
                     }
+                    // Reap finished connection tasks so the set does not grow.
+                    Some(_) = connections.join_next(), if !connections.is_empty() => {}
                 }
+            }
+            drop(listener);
+
+            // Idle keep-alive connections close at once; give in-flight
+            // requests a moment to finish. Long streams are detached and
+            // still close when they end (graceful shutdown was requested).
+            let drained = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while connections.join_next().await.is_some() {}
+            })
+            .await;
+            if drained.is_err() {
+                log::info!(
+                    "[ProxyServer] {} connection(s) still streaming after stop; letting them finish",
+                    connections.len()
+                );
+                connections.detach_all();
             }
 
             // 服务器停止后更新状态

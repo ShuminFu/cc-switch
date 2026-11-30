@@ -23,6 +23,8 @@ mod profile;
 mod prompt;
 mod provider;
 mod proxy;
+#[cfg(test)]
+mod proxy_command_tests;
 mod session_manager;
 mod settings;
 pub mod skill;

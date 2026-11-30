@@ -29,9 +29,13 @@ pub mod providers;
 pub mod request_guard;
 pub mod response_processor;
 pub(crate) mod server;
+#[cfg(test)]
+mod server_tests;
 pub mod session;
 pub(crate) mod sse;
 pub(crate) mod switch_lock;
+#[cfg(test)]
+pub(crate) mod test_upstream;
 pub mod thinking_budget_rectifier;
 pub mod thinking_optimizer;
 pub mod thinking_rectifier;
