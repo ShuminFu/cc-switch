@@ -404,9 +404,7 @@ export function HermesFormFields({
                         onChange={(e) =>
                           handleModelChange(index, "id", e.target.value)
                         }
-                        placeholder={t("hermes.form.modelIdPlaceholder", {
-                          defaultValue: "anthropic/claude-opus-4-8",
-                        })}
+                        placeholder={t("hermes.form.modelIdPlaceholder")}
                         className="flex-1"
                       />
                       {fetchedModels.length > 0 && (
@@ -459,9 +457,7 @@ export function HermesFormFields({
                       onChange={(e) =>
                         handleModelChange(index, "name", e.target.value)
                       }
-                      placeholder={t("hermes.form.modelNamePlaceholder", {
-                        defaultValue: "Claude Opus 4.8",
-                      })}
+                      placeholder={t("hermes.form.modelNamePlaceholder")}
                     />
                   </div>
                   <Button

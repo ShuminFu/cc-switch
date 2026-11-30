@@ -124,7 +124,10 @@ export function RequestLogTable({
               setPage(0);
             }}
           >
-            <SelectTrigger className="h-8 w-[100px] bg-background text-xs">
+            <SelectTrigger
+              aria-label={t("usage.statusCode")}
+              className="h-8 w-[100px] bg-background text-xs"
+            >
               <SelectValue placeholder={t("usage.statusCode")} />
             </SelectTrigger>
             <SelectContent>
@@ -180,7 +183,7 @@ export function RequestLogTable({
                     {t("usage.status")}
                   </TableHead>
                   <TableHead className="text-center whitespace-nowrap">
-                    {t("usage.source", { defaultValue: "Source" })}
+                    {t("usage.source")}
                   </TableHead>
                 </TableRow>
               </TableHeader>
@@ -329,6 +332,7 @@ export function RequestLogTable({
                 variant="outline"
                 disabled={page === 0}
                 onClick={() => setPage((p) => Math.max(0, p - 1))}
+                aria-label={t("common.previousPage")}
               >
                 <ChevronLeft className="h-4 w-4" />
               </Button>
@@ -378,6 +382,7 @@ export function RequestLogTable({
                 variant="outline"
                 disabled={page >= totalPages - 1}
                 onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                aria-label={t("common.nextPage")}
               >
                 <ChevronRight className="h-4 w-4" />
               </Button>

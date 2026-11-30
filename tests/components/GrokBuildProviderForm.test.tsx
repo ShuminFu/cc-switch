@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { parse as parseToml } from "smol-toml";
 import { describe, expect, it, vi } from "vitest";
+import { useEnLocale } from "../utils/enLocale";
 import { GrokBuildProviderForm } from "@/components/providers/forms/GrokBuildProviderForm";
 
 vi.mock("@/components/JsonEditor", () => ({
@@ -21,6 +22,9 @@ vi.mock("@/components/JsonEditor", () => ({
 }));
 
 describe("GrokBuildProviderForm", () => {
+  // English copy formerly supplied by defaultValue (CCS-734).
+  useEnLocale(["grokBuild.invalidToml"]);
+
   it("offers Codex-compatible provider presets and applies one", async () => {
     const user = userEvent.setup();
     const { container } = render(

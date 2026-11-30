@@ -106,7 +106,7 @@ pub(crate) fn thinking_cannot_be_disabled(model: &str) -> bool {
 }
 
 fn normalize_model_name(model: &str) -> String {
-    model.trim().to_ascii_lowercase().replace(['.', '_'], "-")
+    crate::model_id::family(model)
 }
 
 /// 追加 beta 标识到 anthropic_beta 数组（去重）

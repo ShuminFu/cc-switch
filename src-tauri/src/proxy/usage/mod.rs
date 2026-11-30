@@ -3,9 +3,11 @@
 //! 提供 API 请求的使用量跟踪、成本计算和日志记录功能
 
 pub mod calculator;
+pub mod collector;
 pub mod logger;
 pub mod parser;
 pub(crate) mod pricing_cache;
+pub(crate) mod recorder;
 
 // 仅导出内部使用的类型,避免未使用警告
 #[allow(unused_imports)]

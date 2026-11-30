@@ -23,9 +23,7 @@ export function AuthCenterPanel() {
               {t("settings.authCenter.description")}
             </p>
           </div>
-          <Badge variant="secondary">
-            {t("settings.authCenter.beta", { defaultValue: "Beta" })}
-          </Badge>
+          <Badge variant="secondary">{t("settings.authCenter.beta")}</Badge>
         </div>
       </section>
 

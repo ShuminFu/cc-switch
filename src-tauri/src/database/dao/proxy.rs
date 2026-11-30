@@ -616,6 +616,25 @@ impl Database {
         error_msg: Option<String>,
         failure_threshold: u32,
     ) -> Result<(), AppError> {
+        self.update_provider_health_with_threshold_sync(
+            provider_id,
+            app_type,
+            success,
+            error_msg,
+            failure_threshold,
+        )
+    }
+
+    /// Synchronous body of [`Self::update_provider_health_with_threshold`],
+    /// for callers already on the blocking pool.
+    pub fn update_provider_health_with_threshold_sync(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        success: bool,
+        error_msg: Option<String>,
+        failure_threshold: u32,
+    ) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         let now = chrono::Utc::now().to_rfc3339();

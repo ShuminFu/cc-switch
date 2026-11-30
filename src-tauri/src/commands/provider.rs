@@ -305,15 +305,8 @@ pub(crate) fn suggested_claude_desktop_routes(
 
         // Claude 端 env 值可能带 [1M] 后缀；Claude Desktop schema 不接受后缀，
         // 改用 supports1m 字段表达 1M 能力。在 import 边界做单向翻译。
-        let marker = crate::claude_desktop_config::ONE_M_CONTEXT_MARKER.as_bytes();
-        let raw_bytes = raw_model.as_bytes();
-        let has_1m_marker = raw_bytes.len() >= marker.len()
-            && raw_bytes[raw_bytes.len() - marker.len()..].eq_ignore_ascii_case(marker);
-        let stripped_model: &str = if has_1m_marker {
-            raw_model[..raw_model.len() - marker.len()].trim_end()
-        } else {
-            raw_model
-        };
+        let has_1m_marker = crate::model_id::has_context_marker(raw_model);
+        let stripped_model: &str = crate::model_id::strip_context_marker(raw_model);
         if stripped_model.is_empty() {
             return;
         }

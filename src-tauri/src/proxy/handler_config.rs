@@ -120,6 +120,14 @@ fn codex_auto_model_extractor(events: &[Value], fallback_model: &str) -> String 
         .to_string()
 }
 
+/// Bridged Responses stream: model from the parsed usage only.
+fn codex_usage_model_extractor(events: &[Value], fallback_model: &str) -> String {
+    TokenUsage::from_codex_stream_events_auto(events)
+        .and_then(|usage| usage.model)
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| fallback_model.to_string())
+}
+
 /// Gemini 流式响应模型提取（优先使用 usage.model）
 fn gemini_model_extractor(events: &[Value], fallback_model: &str) -> String {
     // 首先尝试从解析的 usage 中获取模型
@@ -158,6 +166,16 @@ pub const CODEX_PARSER_CONFIG: UsageParserConfig = UsageParserConfig {
     stream_parser: TokenUsage::from_codex_stream_events_auto,
     response_parser: TokenUsage::from_codex_response_auto,
     model_extractor: codex_auto_model_extractor,
+    stream_event_filter: Some(codex_stream_usage_event_filter),
+    app_type_str: "codex",
+};
+
+/// Responses streams produced by a bridge (Chat/Anthropic → Responses): the
+/// model comes from the parsed usage, else the outbound/request model.
+pub const CODEX_BRIDGE_PARSER_CONFIG: UsageParserConfig = UsageParserConfig {
+    stream_parser: TokenUsage::from_codex_stream_events_auto,
+    response_parser: TokenUsage::from_codex_response_auto,
+    model_extractor: codex_usage_model_extractor,
     stream_event_filter: Some(codex_stream_usage_event_filter),
     app_type_str: "codex",
 };

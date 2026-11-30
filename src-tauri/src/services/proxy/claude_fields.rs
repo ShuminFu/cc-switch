@@ -239,14 +239,11 @@ impl ProxyService {
     }
 
     pub(super) fn has_claude_one_m_marker(model: &str) -> bool {
-        model
-            .trim_end()
-            .to_ascii_lowercase()
-            .ends_with(crate::claude_desktop_config::ONE_M_CONTEXT_MARKER)
+        crate::model_id::has_context_marker(model)
     }
 
     pub(super) fn strip_claude_one_m_marker(model: &str) -> String {
-        crate::proxy::model_mapper::strip_one_m_suffix_for_upstream(model)
+        crate::model_id::strip_context_marker(model)
             .trim()
             .to_string()
     }

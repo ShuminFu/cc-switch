@@ -1,0 +1,120 @@
+import { Suspense } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { View } from "@/components/app/types";
+import type { AppId } from "@/lib/api";
+import { ThemeProvider } from "@/components/theme-provider";
+import { setSettings } from "../msw/state";
+import { createTestQueryClient } from "../utils/testQueryClient";
+import { seriousAxeViolations } from "../utils/axe";
+
+vi.mock("@/components/UpdateBadge", () => ({ UpdateBadge: () => null }));
+
+beforeAll(() => {
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {};
+  }
+});
+
+/** Every routable view, with an app that offers it (CCS-733). */
+const VIEWS: Array<[View, AppId]> = [
+  ["providers", "claude"],
+  ["settings", "claude"],
+  ["prompts", "claude"],
+  ["skills", "claude"],
+  ["skillsDiscovery", "claude"],
+  ["mcp", "claude"],
+  ["universal", "claude"],
+  ["sessions", "claude"],
+  ["workspace", "openclaw"],
+  ["openclawEnv", "openclaw"],
+  ["openclawTools", "openclaw"],
+  ["openclawAgents", "openclaw"],
+  ["hermesMemory", "hermes"],
+];
+
+const renderView = async (view: View, app: AppId) => {
+  localStorage.setItem("cc-switch-last-view", view);
+  localStorage.setItem("cc-switch-last-app", app);
+  setSettings({ firstRunNoticeConfirmed: true });
+  const { default: App } = await import("@/App");
+  render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <ThemeProvider>
+        <Suspense fallback={null}>
+          <App />
+        </Suspense>
+      </ThemeProvider>
+    </QueryClientProvider>,
+  );
+  await waitFor(
+    () => {
+      expect(screen.queryByTestId("view-skeleton")).not.toBeInTheDocument();
+      expect(
+        document.querySelector("main")?.textContent?.length,
+      ).toBeGreaterThan(0);
+    },
+    { timeout: 10000 },
+  );
+  // Let the view's queries settle (loading spinners → content).
+  await new Promise((resolve) => setTimeout(resolve, 300));
+};
+
+describe(
+  "axe: zero serious violations per view (CCS-733)",
+  { timeout: 30000 },
+  () => {
+    it.each(VIEWS)("%s view (%s)", async (view, app) => {
+      await renderView(view, app);
+      expect(await seriousAxeViolations()).toEqual([]);
+    });
+  },
+);
+
+describe(
+  "axe: settings tabs and shell dialogs (CCS-733)",
+  { timeout: 30000 },
+  () => {
+    it.each(["proxy", "auth", "advanced", "usage", "about"])(
+      "settings %s tab",
+      async (tab) => {
+        const user = userEvent.setup();
+        await renderView("settings", "claude");
+        const labels: Record<string, string> = {
+          proxy: "settings.tabProxy",
+          auth: "settings.tabAuth",
+          advanced: "settings.tabAdvanced",
+          usage: "usage.title",
+          about: "common.about",
+        };
+        await user.click(screen.getByRole("tab", { name: labels[tab] }));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(await seriousAxeViolations()).toEqual([]);
+      },
+    );
+
+    it("command palette and shortcut cheat sheet", async () => {
+      const user = userEvent.setup();
+      await renderView("providers", "claude");
+      await user.keyboard("{Control>}k{/Control}");
+      await screen.findByRole("combobox");
+      expect(await seriousAxeViolations()).toEqual([]);
+      await user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(screen.queryByRole("combobox")).not.toBeInTheDocument(),
+      );
+      await user.keyboard("?");
+      await screen.findByRole("dialog");
+      expect(await seriousAxeViolations()).toEqual([]);
+    });
+
+    it("offers a skip link to the main content", async () => {
+      await renderView("providers", "claude");
+      const link = screen.getByRole("link", { name: "a11y.skipToContent" });
+      expect(link).toHaveAttribute("href", "#main-content");
+      expect(document.getElementById("main-content")?.tagName).toBe("MAIN");
+    });
+  },
+);

@@ -1,4 +1,12 @@
-import { lazy, Suspense, useEffect, useMemo, useState, useRef } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useRef,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
@@ -23,10 +31,19 @@ import { ProviderList } from "@/components/providers/ProviderList";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { TitleBar } from "@/components/TitleBar";
+import { LiveAnnouncer } from "@/components/LiveAnnouncer";
+import { useShellAnnouncements } from "@/components/app/useShellAnnouncements";
+import { useAppearance } from "@/components/theme-provider";
+import {
+  getSettingsEntry,
+  parseSettingsHash,
+} from "@/components/settings/settingsIndex";
 import { AppHeader, type AppHeaderProps } from "@/components/app/AppHeader";
 import { AppViewRouter } from "@/components/app/AppViewRouter";
+import { usePanelActionRunner } from "@/components/app/usePanelActionRunner";
+import type { PaletteHost, PaletteMode } from "@/components/palette/types";
 import {
-  HEADER_HEIGHT,
+  getHeaderHeight,
   VIEW_STORAGE_KEY,
   getInitialView,
   type View,
@@ -39,7 +56,6 @@ import type {
 } from "@/components/skills/SkillsPage";
 import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
-import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import UsageScriptModal from "@/components/UsageScriptModal";
 
@@ -54,6 +70,18 @@ const EditProviderDialog = lazy(() =>
   import("@/components/providers/EditProviderDialog").then((m) => ({
     default: m.EditProviderDialog,
   })),
+);
+
+// CCS-725: the palette (cmdk) and the cheat sheet load on first use.
+const CommandPalette = lazy(
+  () => import("@/components/palette/CommandPalette"),
+);
+const ShortcutCheatSheet = lazy(
+  () => import("@/components/palette/ShortcutCheatSheet"),
+);
+// CCS-730: first-run wizard (replaces the welcome notice), loaded on demand.
+const OnboardingWizard = lazy(
+  () => import("@/components/onboarding/OnboardingWizard"),
 );
 
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
@@ -123,7 +151,8 @@ function App() {
   const useAppWindowControls =
     isLinux() && (settingsData?.useAppWindowControls ?? false);
   const dragBarHeight = useAppWindowControls ? 32 : DEFAULT_DRAG_BAR_HEIGHT;
-  const contentTopOffset = dragBarHeight + HEADER_HEIGHT;
+  const { density } = useAppearance();
+  const contentTopOffset = dragBarHeight + getHeaderHeight(density);
   const visibleApps: VisibleApps =
     settingsData?.visibleApps ?? ALL_APPS_VISIBLE;
 
@@ -181,11 +210,22 @@ function App() {
     return target?.provider_id;
   }, [proxyStatus?.active_targets, activeApp]);
 
-  const { data, isLoading, refetch } = useProvidersQuery(activeApp, {
-    isProxyRunning,
-  });
+  const { data, isLoading, isPlaceholderData, refetch } = useProvidersQuery(
+    activeApp,
+    {
+      isProxyRunning,
+    },
+  );
   const providers = useMemo(() => data?.providers ?? {}, [data]);
   const currentProviderId = data?.currentProviderId ?? "";
+  useShellAnnouncements({
+    activeApp,
+    providers,
+    currentProviderId,
+    providersReady: !isLoading && !isPlaceholderData,
+    isProxyRunning,
+    takeoverEnabled: isCurrentAppTakeoverActive,
+  });
   const isOpenClawView =
     activeApp === "openclaw" &&
     (currentView === "providers" ||
@@ -224,7 +264,30 @@ function App() {
   const { envConflicts, showEnvBanner, dismissEnvBanner, recheckEnvConflicts } =
     useStartupChecks(activeApp);
 
-  useAppShortcuts(currentView, setCurrentView);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMode, setPaletteMode] = useState<PaletteMode>("commands");
+  const [focusSessionKey, setFocusSessionKey] = useState<string | undefined>();
+  const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
+  // null: follow the first-run flag; true/false: opened/closed this session.
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean | null>(null);
+  const showOnboarding =
+    onboardingOpen ??
+    (settingsData != null && settingsData.firstRunNoticeConfirmed !== true);
+  const shortcutHandlers = useMemo(
+    () => ({
+      onOpenPalette: () => {
+        setPaletteMode("commands");
+        setPaletteOpen(true);
+      },
+      onOpenSearch: () => {
+        setPaletteMode("search");
+        setPaletteOpen(true);
+      },
+      onOpenCheatSheet: () => setCheatSheetOpen(true),
+    }),
+    [],
+  );
+  useAppShortcuts(currentView, setCurrentView, shortcutHandlers);
 
   const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
   const openHermesWebUI = useOpenHermesWebUI(() =>
@@ -269,6 +332,70 @@ function App() {
     setCurrentView("skillsDiscovery");
   };
 
+  const panelRefs = useMemo(
+    () => ({
+      promptPanelRef,
+      mcpPanelRef,
+      skillsPageRef,
+      unifiedSkillsPanelRef,
+    }),
+    [],
+  );
+  const runPanelAction = usePanelActionRunner(panelRefs, setCurrentView);
+
+  const [settingsAnchor, setSettingsAnchor] = useState<{
+    id: string;
+    request: number;
+  } | null>(null);
+  const openSettings = useCallback((tab: string, anchor?: string) => {
+    setSettingsDefaultTab(tab);
+    setSettingsAnchor(
+      anchor
+        ? (prev) => ({ id: anchor, request: (prev?.request ?? 0) + 1 })
+        : null,
+    );
+    setCurrentView("settings");
+  }, []);
+
+  // Deep links to a setting: #settings/<id> (CCS-736).
+  useEffect(() => {
+    const openFromHash = () => {
+      const id = parseSettingsHash(window.location.hash);
+      const entry = id ? getSettingsEntry(id) : undefined;
+      if (entry) openSettings(entry.tab, entry.id);
+    };
+    openFromHash();
+    window.addEventListener("hashchange", openFromHash);
+    return () => window.removeEventListener("hashchange", openFromHash);
+  }, [openSettings]);
+
+  const paletteHost: PaletteHost = {
+    activeApp,
+    visibleApps,
+    currentView,
+    hasSkillsSupport,
+    hasSessionSupport,
+    providers,
+    currentProviderId,
+    enableLocalProxy: settingsData?.enableLocalProxy ?? false,
+    setActiveApp,
+    navigate: setCurrentView,
+    openSettings,
+    switchProvider: (provider) => switchProvider(provider),
+    openAddProvider: () => setIsAddOpen(true),
+    runPanelAction,
+    openCheatSheet: () => setCheatSheetOpen(true),
+    openOnboarding: () => setOnboardingOpen(true),
+    openSession: (sessionKey, sessionProviderId) => {
+      const app = sessionProviderId as AppId;
+      if (VALID_APPS.includes(app) && visibleApps[app]) {
+        setActiveApp(app);
+      }
+      setFocusSessionKey(sessionKey);
+      setCurrentView("sessions");
+    },
+  };
+
   const providerListView = (
     <div className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden">
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-12 px-1">
@@ -279,7 +406,7 @@ function App() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
-            className="space-y-4"
+            className="space-y-4 compact:space-y-2"
           >
             <ProviderList
               providers={providers}
@@ -345,16 +472,15 @@ function App() {
     hasSkillsSupport,
     hasSessionSupport,
     skillsDiscoverySource,
-    panelRefs: {
-      promptPanelRef,
-      mcpPanelRef,
-      skillsPageRef,
-      unifiedSkillsPanelRef,
-    },
+    panelRefs,
     setSettingsDefaultTab,
     handleOpenSkillsDiscovery,
     openHermesWebUI,
     setIsAddOpen,
+    onOpenPalette: () => {
+      setPaletteMode("commands");
+      setPaletteOpen(true);
+    },
   };
 
   return (
@@ -362,6 +488,9 @@ function App() {
       className="flex flex-col h-screen overflow-hidden bg-background text-foreground selection:bg-primary/30 pb-4"
       style={{ overflowX: "hidden", paddingTop: contentTopOffset }}
     >
+      <a href="#main-content" className="skip-link">
+        {t("a11y.skipToContent")}
+      </a>
       <TitleBar
         dragBarHeight={dragBarHeight}
         useAppWindowControls={useAppWindowControls}
@@ -377,7 +506,11 @@ function App() {
 
       <AppHeader {...headerProps} />
 
-      <main className="flex-1 min-h-0 flex flex-col overflow-y-auto animate-fade-in">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="flex-1 min-h-0 flex flex-col overflow-y-auto animate-fade-in focus:outline-none"
+      >
         {isOpenClawView && openclawHealthWarnings.length > 0 && (
           <OpenClawHealthBanner warnings={openclawHealthWarnings} />
         )}
@@ -386,6 +519,8 @@ function App() {
           setCurrentView={setCurrentView}
           sharedFeatureApp={sharedFeatureApp}
           settingsDefaultTab={settingsDefaultTab}
+          settingsAnchor={settingsAnchor ?? undefined}
+          focusSessionKey={focusSessionKey}
           panelRefs={headerProps.panelRefs}
           handleImportSuccess={handleImportSuccess}
           handleOpenSkillsDiscovery={handleOpenSkillsDiscovery}
@@ -477,8 +612,36 @@ function App() {
         onCancel={() => setLaunchDashboardOpen(false)}
       />
 
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onOpenChange={setPaletteOpen}
+            host={paletteHost}
+            mode={paletteMode}
+          />
+        </Suspense>
+      )}
+      {cheatSheetOpen && (
+        <Suspense fallback={null}>
+          <ShortcutCheatSheet
+            open={cheatSheetOpen}
+            onOpenChange={setCheatSheetOpen}
+          />
+        </Suspense>
+      )}
+
+      <LiveAnnouncer />
       <DeepLinkImportDialog />
-      <FirstRunNoticeDialog />
+      {showOnboarding && (
+        <Suspense fallback={null}>
+          <OnboardingWizard
+            open={showOnboarding}
+            onClose={() => setOnboardingOpen(false)}
+            openSettings={openSettings}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

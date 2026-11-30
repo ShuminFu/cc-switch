@@ -39,6 +39,7 @@ pub mod transform_responses;
 
 use crate::app_config::AppType;
 use crate::provider::Provider;
+use crate::proxy::kinds::{ApiFormat, ProviderKind};
 use serde::{Deserialize, Serialize};
 
 pub const CHATGPT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
@@ -47,9 +48,8 @@ pub const CHATGPT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex"
 pub use adapter::ProviderAdapter;
 pub use auth::{AuthInfo, AuthStrategy};
 pub use claude::{
-    claude_api_format_needs_transform, get_claude_api_format,
-    normalize_anthropic_messages_for_provider, transform_claude_request_for_api_format,
-    ClaudeAdapter,
+    claude_api_format, normalize_anthropic_messages_for_provider,
+    transform_claude_request_for_api_format, ClaudeAdapter,
 };
 pub use codex::CodexAdapter;
 pub use codex::{
@@ -123,7 +123,7 @@ impl ProviderType {
     pub fn from_app_type_and_config(app_type: &AppType, provider: &Provider) -> Self {
         match app_type {
             AppType::Claude | AppType::ClaudeDesktop => {
-                if get_claude_api_format(provider) == "gemini_native" {
+                if claude_api_format(provider) == ApiFormat::GeminiNative {
                     let adapter = ClaudeAdapter::new();
                     return match adapter.extract_auth(provider).map(|auth| auth.strategy) {
                         Some(AuthStrategy::GoogleOAuth) => ProviderType::GeminiCli,
@@ -132,13 +132,10 @@ impl ProviderType {
                 }
 
                 // 检测是否为 GitHub Copilot
-                if let Some(meta) = provider.meta.as_ref() {
-                    if meta.provider_type.as_deref() == Some("github_copilot") {
-                        return ProviderType::GitHubCopilot;
-                    }
-                    if meta.provider_type.as_deref() == Some("codex_oauth") {
-                        return ProviderType::CodexOAuth;
-                    }
+                match ProviderKind::of(provider) {
+                    ProviderKind::GithubCopilot => return ProviderType::GitHubCopilot,
+                    ProviderKind::CodexOauth => return ProviderType::CodexOAuth,
+                    ProviderKind::Other => {}
                 }
 
                 // 检测 base_url 是否为 GitHub Copilot

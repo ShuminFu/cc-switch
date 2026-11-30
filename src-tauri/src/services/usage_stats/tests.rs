@@ -2,9 +2,9 @@
 
 use super::backfill::*;
 use super::limits::*;
-use super::model_names::*;
 use super::pricing_resolve::*;
 use super::*;
+use crate::model_id::strip_model_date_suffix;
 use crate::services::sql_helpers::INPUT_TOKEN_SEMANTICS_TOTAL;
 
 fn local_ts(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {

@@ -78,6 +78,7 @@ import type {
 import type { InitErrorPayload } from "./system";
 import type { AppId } from "./types";
 import type { EndpointLatencyResult } from "./vscode";
+import type { AppUpdateInfo } from "@/lib/updater";
 import type { DailyMemoryFileInfo, DailyMemorySearchResult } from "./workspace";
 import type { TemplateType } from "@/config/constants";
 import type {
@@ -223,6 +224,10 @@ export interface Commands {
   auth_start_login: {
     args: { authProvider: ManagedAuthProvider; githubDomain: string | null };
     result: ManagedAuthDeviceCodeResponse;
+  };
+  check_app_update: {
+    args: { timeoutMs?: number };
+    result: AppUpdateInfo | null;
   };
   check_app_update_available: {
     args: void;
@@ -1501,6 +1506,7 @@ export const COMMAND_NAMES = [
   "auth_remove_account",
   "auth_set_default_account",
   "auth_start_login",
+  "check_app_update",
   "check_app_update_available",
   "check_env_conflicts",
   "check_for_updates",

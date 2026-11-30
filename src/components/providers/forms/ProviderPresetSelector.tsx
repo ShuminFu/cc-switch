@@ -26,6 +26,7 @@ import {
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { matchesShortcut } from "@/lib/shortcuts";
 
 type PresetTranslator = (key: string) => unknown;
 
@@ -180,7 +181,7 @@ export function ProviderPresetSelector({
   // 这里用 rAF 命令式地把焦点移回搜索框（不 select，避免吞掉随后输入的首字符）。
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+      if (matchesShortcut(event, "presets.search")) {
         event.preventDefault();
         event.stopPropagation();
         setSearchOpen(true);
@@ -300,12 +301,8 @@ export function ProviderPresetSelector({
                   setSearchOpen(false);
                 }
               }}
-              placeholder={t("providerPreset.searchPlaceholder", {
-                defaultValue: "Search presets...",
-              })}
-              aria-label={t("providerPreset.searchAriaLabel", {
-                defaultValue: "Search provider presets",
-              })}
+              placeholder={t("providerPreset.searchPlaceholder")}
+              aria-label={t("providerPreset.searchAriaLabel")}
               className="w-60 h-8"
               autoFocus
             />
@@ -314,17 +311,13 @@ export function ProviderPresetSelector({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label={t("providerPreset.searchAriaLabel", {
-              defaultValue: "Search provider presets",
-            })}
+            aria-label={t("providerPreset.searchAriaLabel")}
             aria-pressed={searchOpen}
             onClick={() => {
               setSearchOpen((v) => !v);
               if (searchOpen) setSearchQuery("");
             }}
-            title={t("providerPreset.searchTooltip", {
-              defaultValue: "Search presets",
-            })}
+            title={t("providerPreset.searchTooltip")}
             className={
               searchOpen || searchQuery.trim()
                 ? "size-8 bg-accent text-foreground"
@@ -338,19 +331,13 @@ export function ProviderPresetSelector({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label={t("providerPreset.sortAriaLabel", {
-              defaultValue: "Toggle preset sorting",
-            })}
+            aria-label={t("providerPreset.sortAriaLabel")}
             aria-pressed={sortMode === PresetSortMode.NameAsc}
             onClick={toggleSortMode}
             title={
               sortMode === PresetSortMode.NameAsc
-                ? t("providerPreset.sortOriginalTooltip", {
-                    defaultValue: "Restore original order",
-                  })
-                : t("providerPreset.sortNameAscTooltip", {
-                    defaultValue: "Sort A-Z",
-                  })
+                ? t("providerPreset.sortOriginalTooltip")
+                : t("providerPreset.sortNameAscTooltip")
             }
             className={
               sortMode === PresetSortMode.NameAsc
@@ -378,9 +365,7 @@ export function ProviderPresetSelector({
 
         {visiblePresetEntries.length === 0 && (
           <div className="col-span-full rounded-md border border-dashed border-border-default px-3 py-2 text-xs text-muted-foreground">
-            {t("providerPreset.noSearchResults", {
-              defaultValue: "No matching presets.",
-            })}
+            {t("providerPreset.noSearchResults")}
           </div>
         )}
 

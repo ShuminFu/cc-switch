@@ -1,7 +1,7 @@
 //! Cost backfill for zero-cost usage rows once pricing becomes available.
 
-use super::model_names::model_pricing_candidates;
 use super::pricing_resolve::log_pricing_scope_matches;
+use crate::model_id::pricing_candidates as model_pricing_candidates;
 use crate::proxy::usage::calculator::{CostBreakdown, CostCalculator, InputTokenSemantics};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::usage_stats::*;

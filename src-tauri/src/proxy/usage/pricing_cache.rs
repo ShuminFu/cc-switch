@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use rust_decimal::Decimal;
 
 use super::calculator::ModelPricing;
+use crate::proxy::kinds::PricingSource;
 
 /// Tables whose writes invalidate the pricing cache.
 pub(crate) fn invalidates_pricing(table: &str) -> bool {
@@ -87,7 +88,7 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
 struct Inner {
     generation: u64,
     models: Lru<String, Option<ModelPricing>>,
-    configs: Lru<(String, String), (Decimal, String)>,
+    configs: Lru<(String, String), (Decimal, PricingSource)>,
 }
 
 impl Inner {
@@ -163,7 +164,11 @@ impl PricingCache {
     }
 
     /// Cached `(cost multiplier, pricing-model source)` for a provider.
-    pub(crate) fn config(&self, provider_id: &str, app_type: &str) -> Option<(Decimal, String)> {
+    pub(crate) fn config(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<(Decimal, PricingSource)> {
         self.with_inner(|inner| {
             inner
                 .configs
@@ -177,7 +182,7 @@ impl PricingCache {
         generation: u64,
         provider_id: &str,
         app_type: &str,
-        config: (Decimal, String),
+        config: (Decimal, PricingSource),
     ) {
         self.with_inner(|inner| {
             if inner.generation == generation {

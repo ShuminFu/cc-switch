@@ -1,6 +1,6 @@
 //! Model pricing lookup (exact match, then family prefix match).
 
-use super::model_names::model_pricing_candidates;
+use crate::model_id::pricing_candidates as model_pricing_candidates;
 use crate::services::usage_stats::*;
 
 pub(crate) fn find_model_pricing(conn: &Connection, model_id: &str) -> Option<ModelPricing> {
@@ -66,8 +66,7 @@ pub(super) fn log_pricing_scope_matches(
 }
 
 pub(crate) fn is_placeholder_pricing_model(model_id: &str) -> bool {
-    let normalized = model_id.trim().to_ascii_lowercase();
-    normalized.is_empty() || matches!(normalized.as_str(), "unknown" | "null" | "none")
+    crate::model_id::is_placeholder(model_id)
 }
 
 pub(super) fn query_model_pricing_exact(

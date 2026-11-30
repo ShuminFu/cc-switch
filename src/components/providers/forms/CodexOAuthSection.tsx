@@ -119,7 +119,7 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
             value={selectedAccountId || "none"}
             onValueChange={handleAccountSelect}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label={t("codexOauth.selectAccount")}>
               <SelectValue
                 placeholder={t("codexOauth.selectAccountPlaceholder")}
               />
@@ -150,10 +150,7 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
               {t("codexOauth.fastMode", "FAST mode")}
             </Label>
             <p className="text-xs text-muted-foreground">
-              {t("codexOauth.fastModeDescription", {
-                defaultValue:
-                  'Send service_tier="priority" for lower latency. Turn it off if the ChatGPT Codex backend rejects the parameter.',
-              })}
+              {t("codexOauth.fastModeDescription")}
             </p>
           </div>
           <Switch

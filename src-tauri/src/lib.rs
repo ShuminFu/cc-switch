@@ -25,6 +25,7 @@ mod lightweight;
 mod linux_fix;
 mod mcp;
 mod model_capabilities;
+mod model_id;
 mod openclaw_config;
 mod opencode_config;
 mod panic_hook;
@@ -42,6 +43,7 @@ mod temp_files;
 
 mod tray;
 mod ui_events;
+mod update_channel;
 mod usage_events;
 mod usage_script;
 
@@ -423,6 +425,7 @@ pub fn run() {
             commands::restart_app,
             commands::install_update_and_restart,
             commands::check_app_update_available,
+            commands::check_app_update,
             commands::check_for_updates,
             commands::is_portable_mode,
             commands::copy_text_to_clipboard,

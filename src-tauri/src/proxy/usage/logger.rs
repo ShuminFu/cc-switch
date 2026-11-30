@@ -2,8 +2,9 @@
 
 use super::calculator::{CostBreakdown, CostCalculator, ModelPricing};
 use super::parser::TokenUsage;
-use crate::database::{Database, PRICING_SOURCE_REQUEST, PRICING_SOURCE_RESPONSE};
+use crate::database::Database;
 use crate::error::AppError;
+use crate::proxy::kinds::PricingSource;
 use crate::services::sql_helpers::{INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL};
 use crate::services::usage_stats::{find_model_pricing_row, is_placeholder_pricing_model};
 use rust_decimal::Decimal;
@@ -77,6 +78,10 @@ impl<'a> UsageLogger<'a> {
             INPUT_TOKEN_SEMANTICS_FRESH
         };
 
+        // CCS-505: a successful request whose response carried no billable usage
+        // still gets a row; the flag tells it apart from a real zero-token answer.
+        let usage_missing = log.error_message.is_none() && !log.usage.has_billable_tokens();
+
         conn.execute(
             "INSERT OR REPLACE INTO proxy_request_logs (
                 request_id, provider_id, app_type, model, request_model, pricing_model,
@@ -84,8 +89,8 @@ impl<'a> UsageLogger<'a> {
                 input_token_semantics,
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                 latency_ms, first_token_ms, status_code, error_message, session_id,
-                provider_type, is_streaming, cost_multiplier, created_at, trace_id
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                provider_type, is_streaming, cost_multiplier, created_at, trace_id, usage_missing
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
             rusqlite::params![
                 log.request_id,
                 log.provider_id,
@@ -113,6 +118,7 @@ impl<'a> UsageLogger<'a> {
                 log.cost_multiplier,
                 created_at,
                 crate::proxy::trace::current(),
+                usage_missing as i64,
             ],
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
@@ -225,33 +231,42 @@ impl<'a> UsageLogger<'a> {
         Ok(pricing)
     }
 
-    /// 获取有效的倍率与计费模式来源（供应商优先，未配置则回退全局默认）
-    ///
-    /// 结果按 `(provider_id, app_type)` 缓存；`providers` / `proxy_config` 的任何写入
-    /// 都会让缓存失效（CCS-511）。
+    /// 获取有效的倍率与计费模式来源（字符串形式，见 [`Self::resolve_pricing`]）
+    #[cfg(test)]
     pub async fn resolve_pricing_config(
         &self,
         provider_id: &str,
         app_type: &str,
     ) -> (Decimal, String) {
+        let (multiplier, source) = self.resolve_pricing(provider_id, app_type).await;
+        (multiplier, source.as_str().to_string())
+    }
+
+    /// 获取有效的倍率与计费模式来源（供应商优先，未配置则回退全局默认）
+    ///
+    /// 结果按 `(provider_id, app_type)` 缓存；`providers` / `proxy_config` 的任何写入
+    /// 都会让缓存失效（CCS-511）。
+    pub async fn resolve_pricing(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> (Decimal, PricingSource) {
         let cache = &self.db.pricing_cache;
         if let Some(config) = cache.config(provider_id, app_type) {
             return config;
         }
         let generation = cache.generation();
         cache.note_db_load();
-        let config = self
-            .resolve_pricing_config_uncached(provider_id, app_type)
-            .await;
-        cache.store_config(generation, provider_id, app_type, config.clone());
+        let config = self.resolve_pricing_uncached(provider_id, app_type).await;
+        cache.store_config(generation, provider_id, app_type, config);
         config
     }
 
-    async fn resolve_pricing_config_uncached(
+    async fn resolve_pricing_uncached(
         &self,
         provider_id: &str,
         app_type: &str,
-    ) -> (Decimal, String) {
+    ) -> (Decimal, PricingSource) {
         // Claude Desktop 网关没有独立的全局计费配置（proxy_config 的 CHECK 仅
         // 允许 claude/codex/gemini，前端也只暴露三项），全局默认继承 claude；
         // 供应商级 meta 覆盖仍按 claude-desktop 查找（providers 表按该 app_type 存）。
@@ -283,19 +298,16 @@ impl<'a> UsageLogger<'a> {
                 Ok(value) => value,
                 Err(e) => {
                     log::warn!("[USG-003] 获取默认计费模式失败 (app_type={app_type}): {e}");
-                    PRICING_SOURCE_RESPONSE.to_string()
+                    PricingSource::Response.as_str().to_string()
                 }
             };
-        let default_pricing_source = if default_pricing_source_raw == PRICING_SOURCE_RESPONSE
-            || default_pricing_source_raw == PRICING_SOURCE_REQUEST
-        {
-            default_pricing_source_raw
-        } else {
-            log::warn!(
-                "[USG-003] 默认计费模式无效 (app_type={app_type}): {default_pricing_source_raw}"
-            );
-            PRICING_SOURCE_RESPONSE.to_string()
-        };
+        let default_pricing_source = PricingSource::parse(&default_pricing_source_raw)
+            .unwrap_or_else(|| {
+                log::warn!(
+                    "[USG-003] 默认计费模式无效 (app_type={app_type}): {default_pricing_source_raw}"
+                );
+                PricingSource::Response
+            });
 
         let provider = self
             .db
@@ -328,14 +340,11 @@ impl<'a> UsageLogger<'a> {
         };
 
         let pricing_model_source = match provider_pricing_source {
-            Some(value) if value == PRICING_SOURCE_RESPONSE || value == PRICING_SOURCE_REQUEST => {
-                value.to_string()
-            }
-            Some(value) => {
+            Some(value) => PricingSource::parse(value).unwrap_or_else(|| {
                 log::warn!("[USG-003] 供应商计费模式无效 (provider_id={provider_id}): {value}");
-                default_pricing_source.clone()
-            }
-            None => default_pricing_source.clone(),
+                default_pricing_source
+            }),
+            None => default_pricing_source,
         };
 
         (cost_multiplier, pricing_model_source)
@@ -668,7 +677,7 @@ mod tests {
             let (multiplier, source) = logger
                 .resolve_pricing_config("cache-provider", "claude")
                 .await;
-            assert_eq!(source, PRICING_SOURCE_RESPONSE);
+            assert_eq!(source, crate::database::PRICING_SOURCE_RESPONSE);
             assert_eq!(log_and_read_cost(multiplier)?, Decimal::from(1));
         }
         assert_eq!(

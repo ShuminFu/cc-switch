@@ -30,7 +30,7 @@ pub const CLAUDE_ROUTE_PREFIX: &str = "claude-";
 pub const ANTHROPIC_CLAUDE_ROUTE_PREFIX: &str = "anthropic/claude-";
 /// Claude Code env 中通过 `[1M]` 后缀声明 1M 上下文能力（匹配用 `eq_ignore_ascii_case`）。
 /// Claude Desktop schema 不接受此后缀，import 边界翻译为 `supports1m` 字段。
-pub const ONE_M_CONTEXT_MARKER: &str = "[1m]";
+pub const ONE_M_CONTEXT_MARKER: &str = crate::model_id::CONTEXT_MARKER;
 
 const CURRENT_OPUS_ROUTE_ID: &str = "claude-opus-4-8";
 const LEGACY_OPUS_ROUTE_ID: &str = "claude-opus-4-7";
@@ -749,15 +749,7 @@ pub fn map_proxy_request_model(mut body: Value, provider: &Provider) -> Result<V
 }
 
 fn strip_one_m_suffix_for_route_lookup(model: &str) -> &str {
-    let trimmed = model.trim();
-    let marker = ONE_M_CONTEXT_MARKER.as_bytes();
-    let bytes = trimmed.as_bytes();
-    if bytes.len() >= marker.len()
-        && bytes[bytes.len() - marker.len()..].eq_ignore_ascii_case(marker)
-    {
-        return trimmed[..trimmed.len() - marker.len()].trim_end();
-    }
-    trimmed
+    crate::model_id::strip_context_marker(model.trim())
 }
 
 fn legacy_raw_route_upstream_model(provider: &Provider, requested: &str) -> Option<String> {

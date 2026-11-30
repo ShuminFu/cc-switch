@@ -4,6 +4,7 @@ use super::*;
 use crate::proxy::codec::protocol::{
     bridge_request, AnthropicCodec, ChatCodec, ResponsesCodec, TargetCaps,
 };
+use crate::proxy::kinds::{ApiFormat, ProviderKind};
 
 impl RequestForwarder {
     /// 转发单个请求（使用适配器）
@@ -21,7 +22,7 @@ impl RequestForwarder {
         headers: &axum::http::HeaderMap,
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
-    ) -> Result<(ProxyResponse, Option<String>, Option<String>), ProxyError> {
+    ) -> Result<(ProxyResponse, Option<ApiFormat>, Option<String>), ProxyError> {
         // 使用适配器提取 base_url
         let mut base_url = adapter.extract_base_url(provider)?;
 
@@ -32,12 +33,8 @@ impl RequestForwarder {
             .unwrap_or(false);
 
         // GitHub Copilot API 使用 /chat/completions（无 /v1 前缀）
-        let is_copilot = provider
-            .meta
-            .as_ref()
-            .and_then(|m| m.provider_type.as_deref())
-            == Some("github_copilot")
-            || base_url.contains("githubcopilot.com");
+        let is_copilot =
+            ProviderKind::is_github_copilot(provider) || base_url.contains("githubcopilot.com");
 
         // Codex upstream conversion mode — computed early because the [1m]-suffix strip
         // below must be skipped on the Anthropic path (the marker has to survive to
@@ -204,10 +201,9 @@ impl RequestForwarder {
                 let copilot_auth = copilot_state.0.read().await;
 
                 // 从 provider.meta 获取关联的 GitHub 账号 ID
-                let account_id = provider
-                    .meta
-                    .as_ref()
-                    .and_then(|m| m.managed_account_id_for("github_copilot"));
+                let account_id = provider.meta.as_ref().and_then(|m| {
+                    m.managed_account_id_for(crate::proxy::kinds::ProviderKind::GITHUB_COPILOT)
+                });
 
                 let dynamic_endpoint = match &account_id {
                     Some(id) => copilot_auth.get_api_endpoint(id).await,
@@ -234,7 +230,7 @@ impl RequestForwarder {
             None
         };
         if adapter.name() == "Claude" {
-            if let Some(api_format) = resolved_claude_api_format.as_deref() {
+            if let Some(api_format) = resolved_claude_api_format {
                 crate::proxy::providers::normalize_anthropic_messages_for_provider(
                     &mut mapped_body,
                     provider,
@@ -243,10 +239,8 @@ impl RequestForwarder {
                 self.apply_media_prevention(&mut mapped_body, provider);
             }
         }
-        let needs_transform = match resolved_claude_api_format.as_deref() {
-            Some(api_format) => {
-                crate::proxy::providers::claude_api_format_needs_transform(api_format)
-            }
+        let needs_transform = match resolved_claude_api_format {
+            Some(api_format) => api_format.needs_transform(),
             None => adapter.needs_transform(provider),
         };
         // Codex → Anthropic: Claude Code emulation is off by default and only
@@ -267,8 +261,7 @@ impl RequestForwarder {
             rewrite_codex_responses_endpoint_to_anthropic(endpoint)
         } else if needs_transform && adapter.name() == "Claude" {
             let api_format = resolved_claude_api_format
-                .as_deref()
-                .unwrap_or_else(|| crate::proxy::providers::get_claude_api_format(provider));
+                .unwrap_or_else(|| crate::proxy::providers::claude_api_format(provider));
             rewrite_claude_transform_endpoint(endpoint, api_format, is_copilot, &mapped_body)
         } else {
             (
@@ -290,7 +283,7 @@ impl RequestForwarder {
         let codex_anthropic_base_is_full_endpoint =
             codex_responses_to_anthropic && base_url_is_full_endpoint(&base_url, "/v1/messages");
 
-        let url = if matches!(resolved_claude_api_format.as_deref(), Some("gemini_native")) {
+        let url = if resolved_claude_api_format == Some(ApiFormat::GeminiNative) {
             crate::proxy::gemini_url::resolve_gemini_native_url(
                 &base_url,
                 &effective_endpoint,
@@ -412,8 +405,7 @@ impl RequestForwarder {
         } else if needs_transform {
             if adapter.name() == "Claude" {
                 let api_format = resolved_claude_api_format
-                    .as_deref()
-                    .unwrap_or_else(|| crate::proxy::providers::get_claude_api_format(provider));
+                    .unwrap_or_else(|| crate::proxy::providers::claude_api_format(provider));
                 crate::proxy::providers::transform_claude_request_for_api_format(
                     mapped_body,
                     provider,
@@ -459,7 +451,7 @@ impl RequestForwarder {
             app_type,
             provider,
             &effective_endpoint,
-            resolved_claude_api_format.as_deref(),
+            resolved_claude_api_format.map(ApiFormat::as_str),
             &filtered_body,
             self.session_client_provided,
         );
@@ -484,10 +476,9 @@ impl RequestForwarder {
                         copilot_state.0.read().await;
 
                     // 从 provider.meta 获取关联的 GitHub 账号 ID（多账号支持）
-                    let account_id = provider
-                        .meta
-                        .as_ref()
-                        .and_then(|m| m.managed_account_id_for("github_copilot"));
+                    let account_id = provider.meta.as_ref().and_then(|m| {
+                        m.managed_account_id_for(crate::proxy::kinds::ProviderKind::GITHUB_COPILOT)
+                    });
 
                     // 根据账号 ID 获取对应 token（向后兼容：无账号 ID 时使用第一个账号）
                     let token_result = match &account_id {
@@ -535,10 +526,9 @@ impl RequestForwarder {
                         codex_state.0.read().await;
 
                     // 从 provider.meta 获取关联的 ChatGPT 账号 ID
-                    let account_id = provider
-                        .meta
-                        .as_ref()
-                        .and_then(|m| m.managed_account_id_for("codex_oauth"));
+                    let account_id = provider.meta.as_ref().and_then(|m| {
+                        m.managed_account_id_for(crate::proxy::kinds::ProviderKind::CODEX_OAUTH)
+                    });
 
                     let token_result = match &account_id {
                         Some(id) => {
@@ -683,8 +673,8 @@ impl RequestForwarder {
             .ok()
             .and_then(|u| u.authority().map(|a| a.to_string()));
 
-        let should_send_anthropic_headers = adapter.name() == "Claude"
-            && matches!(resolved_claude_api_format.as_deref(), Some("anthropic"));
+        let should_send_anthropic_headers =
+            adapter.name() == "Claude" && resolved_claude_api_format == Some(ApiFormat::Anthropic);
 
         // 预计算 anthropic-beta 值（仅 Claude）
         let anthropic_beta_value = if should_send_anthropic_headers {
@@ -882,7 +872,7 @@ impl RequestForwarder {
         let preserve_exact_header_case = should_preserve_exact_header_case(
             adapter.name(),
             provider,
-            resolved_claude_api_format.as_deref(),
+            resolved_claude_api_format.map(ApiFormat::as_str),
             is_copilot,
         );
 
@@ -953,10 +943,7 @@ impl RequestForwarder {
                 response = self
                     .validate_codex_anthropic_success_response(response)
                     .await?;
-            } else if matches!(
-                resolved_claude_api_format.as_deref(),
-                Some("openai_responses")
-            ) {
+            } else if resolved_claude_api_format == Some(ApiFormat::OpenaiResponses) {
                 if !request_is_streaming || response.is_json() {
                     // Claude→Responses gateways can also return a semantic failure in an
                     // HTTP 2xx Response object. Validate buffered/JSON bodies inside the

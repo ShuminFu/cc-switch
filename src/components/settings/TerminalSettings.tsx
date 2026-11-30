@@ -87,7 +87,7 @@ export function TerminalSettings({ value, onChange }: TerminalSettingsProps) {
   const currentValue = value || defaultTerminal;
 
   return (
-    <section className="space-y-2">
+    <section className="space-y-2" data-settings-anchor="terminal">
       <header className="space-y-1">
         <h3 className="text-sm font-medium">{t("settings.terminal.title")}</h3>
         <p className="text-xs text-muted-foreground">
@@ -95,7 +95,10 @@ export function TerminalSettings({ value, onChange }: TerminalSettingsProps) {
         </p>
       </header>
       <Select value={currentValue} onValueChange={onChange}>
-        <SelectTrigger className="w-[200px]">
+        <SelectTrigger
+          className="w-[200px]"
+          aria-label={t("settings.terminal.title")}
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

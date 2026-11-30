@@ -16,6 +16,51 @@ import globals from "globals";
 const RAW_INVOKE_MESSAGE =
   "Call Tauri commands through typedInvoke (src/lib/api/commands.ts) instead of importing `invoke` directly.";
 
+const RESTRICTED_SYNTAX = [
+  {
+    selector:
+      "JSXOpeningElement[name.name='Button']:has(JSXAttribute[name.name='size'][value.value=/^icon/]):not(:has(JSXAttribute[name.name=/^(aria-label|aria-labelledby|title)$/])):not(:has(JSXSpreadAttribute))",
+    message:
+      'Icon-only <Button size="icon"> needs an aria-label (or title) for screen readers.',
+  },
+  {
+    selector: "Property[key.name='queryKey'] > ArrayExpression",
+    message:
+      "Use a key from queryKeys (src/lib/query/keys.ts) instead of a raw array literal.",
+  },
+  {
+    selector:
+      "CallExpression[callee.property.name=/^(setQueryData|getQueryData|setQueriesData|getQueriesData)$/] > ArrayExpression.arguments:first-child",
+    message:
+      "Use a key from queryKeys (src/lib/query/keys.ts) instead of a raw array literal.",
+  },
+  // CCS-528: never write a (possibly stale) cached settings snapshot back
+  {
+    selector:
+      "CallExpression[callee.object.name='settingsApi'][callee.property.name='save'] > ObjectExpression > SpreadElement",
+    message:
+      "Do not spread a settings object into settingsApi.save(); use settingsApi.patch({ key: value }) or useAcknowledgeFlag(key).",
+  },
+];
+
+// CCS-812: raw palette colours (gray-*, white, black) ignore the theme; use
+// the design tokens (bg-background, text-foreground, text-muted-foreground,
+// bg-muted, border-border, bg-primary / text-primary-foreground, ...).
+const RAW_COLOR_PATTERN =
+  "/(^|[\\s:])(bg|text|border|ring|divide|from|to|via|fill|stroke|outline|placeholder|shadow|decoration|caret|accent)-(gray-[0-9]+|white|black)(?![-\\w])/";
+const RAW_COLOR_MESSAGE =
+  "Use a theme token (bg-background, text-foreground, text-muted-foreground, bg-muted, border-border, ...) instead of raw gray-*/white/black classes.";
+const RAW_COLOR_SYNTAX = [
+  {
+    selector: `Literal[value=${RAW_COLOR_PATTERN}]`,
+    message: RAW_COLOR_MESSAGE,
+  },
+  {
+    selector: `TemplateElement[value.raw=${RAW_COLOR_PATTERN}]`,
+    message: RAW_COLOR_MESSAGE,
+  },
+];
+
 export default tseslint.config(
   {
     ignores: ["dist/**", "src-tauri/**", "node_modules/**", "**/*.d.ts"],
@@ -65,30 +110,8 @@ export default tseslint.config(
       // CCS-127: icon-only buttons need an accessible name
       "no-restricted-syntax": [
         "error",
-        {
-          selector:
-            "JSXOpeningElement[name.name='Button']:has(JSXAttribute[name.name='size'][value.value=/^icon/]):not(:has(JSXAttribute[name.name=/^(aria-label|aria-labelledby|title)$/])):not(:has(JSXSpreadAttribute))",
-          message:
-            'Icon-only <Button size="icon"> needs an aria-label (or title) for screen readers.',
-        },
-        {
-          selector: "Property[key.name='queryKey'] > ArrayExpression",
-          message:
-            "Use a key from queryKeys (src/lib/query/keys.ts) instead of a raw array literal.",
-        },
-        {
-          selector:
-            "CallExpression[callee.property.name=/^(setQueryData|getQueryData|setQueriesData|getQueriesData)$/] > ArrayExpression.arguments:first-child",
-          message:
-            "Use a key from queryKeys (src/lib/query/keys.ts) instead of a raw array literal.",
-        },
-        // CCS-528: never write a (possibly stale) cached settings snapshot back
-        {
-          selector:
-            "CallExpression[callee.object.name='settingsApi'][callee.property.name='save'] > ObjectExpression > SpreadElement",
-          message:
-            "Do not spread a settings object into settingsApi.save(); use settingsApi.patch({ key: value }) or useAcknowledgeFlag(key).",
-        },
+        ...RESTRICTED_SYNTAX,
+        ...RAW_COLOR_SYNTAX,
       ],
       // autoFocus is only used on inputs revealed by an explicit user action
       // (inline rename, search toggles); allow it on component props.
@@ -105,6 +128,52 @@ export default tseslint.config(
           ],
         },
       ],
+    },
+  },
+  // CCS-812: files that still use raw gray-*/white/black classes. The rule
+  // is on everywhere else; remove a file from this list once it uses theme
+  // tokens. Do not add files.
+  {
+    files: [
+      "src/components/CopilotQuotaFooter.tsx",
+      "src/components/DatabaseUpgrade.tsx",
+      "src/components/DeepLinkImportDialog.tsx",
+      "src/components/JsonEditorImpl.tsx",
+      "src/components/MarkdownEditorImpl.tsx",
+      "src/components/SubscriptionQuotaFooter.tsx",
+      "src/components/UsageFooter.tsx",
+      "src/components/UsageScriptModal.tsx",
+      "src/components/app/AppHeader.tsx",
+      "src/components/common/AppCountBar.tsx",
+      "src/components/env/EnvWarningBanner.tsx",
+      "src/components/mcp/McpFormModal.tsx",
+      "src/components/mcp/McpWizardModal.tsx",
+      "src/components/profiles/ProfileSwitcher.tsx",
+      "src/components/prompts/PromptFormPanel.tsx",
+      "src/components/prompts/PromptPanel.tsx",
+      "src/components/prompts/PromptToggle.tsx",
+      "src/components/providers/ProviderActions.tsx",
+      "src/components/providers/ProviderCard.tsx",
+      "src/components/providers/ProviderList.tsx",
+      "src/components/providers/forms/CodexConfigSections.tsx",
+      "src/components/providers/forms/CommonConfigEditor.tsx",
+      "src/components/providers/forms/EndpointSpeedTest.tsx",
+      "src/components/providers/forms/GeminiConfigSections.tsx",
+      "src/components/providers/forms/ProviderForm.tsx",
+      "src/components/providers/forms/ProviderPresetSelector.tsx",
+      "src/components/proxy/AutoFailoverConfigPanel.tsx",
+      "src/components/settings/AboutSection.tsx",
+      "src/components/settings/ImportExportSection.tsx",
+      "src/components/skills/RepoManagerPanel.tsx",
+      "src/components/skills/SkillCard.tsx",
+      "src/components/skills/UnifiedSkillsPanel.tsx",
+      "src/components/ui/button.tsx",
+      "src/components/ui/dialog.tsx",
+      "src/components/ui/switch.tsx",
+      "src/components/ui/tabs.tsx",
+    ],
+    rules: {
+      "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX],
     },
   },
   {

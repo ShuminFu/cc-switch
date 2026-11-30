@@ -511,7 +511,6 @@ fn local_day_start_rfc3339(day: NaiveDate) -> String {
 
 mod backfill;
 mod limits;
-mod model_names;
 mod pricing_resolve;
 mod queries;
 #[cfg(test)]
