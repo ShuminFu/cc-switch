@@ -118,6 +118,22 @@ pub struct ProxyTakeoverStatus {
     pub openclaw: bool,
 }
 
+impl ProxyTakeoverStatus {
+    /// 指定应用是否处于接管状态（REF-10：按应用查询，替代逐字段判断）
+    pub fn is_taken_over(&self, app: &crate::app_config::AppType) -> bool {
+        use crate::app_config::AppType;
+        match app {
+            AppType::Claude => self.claude,
+            AppType::Codex => self.codex,
+            AppType::Gemini => self.gemini,
+            AppType::GrokBuild => self.grokbuild,
+            AppType::OpenCode => self.opencode,
+            AppType::OpenClaw => self.openclaw,
+            AppType::ClaudeDesktop | AppType::Hermes => false,
+        }
+    }
+}
+
 /// API 格式类型（预留，当前不需要格式转换）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]

@@ -1017,7 +1017,9 @@ impl ProxyService {
             .map_err(|e| format!("清除接管状态失败: {e}"))?;
 
         // 4. 清除所有应用的 enabled 状态（用户手动关闭，不需要下次自动恢复）
-        for app_type in ["claude", "codex", "gemini", "grokbuild"] {
+        for adapter in live_adapter::live_adapters() {
+            let app = adapter.app();
+            let app_type = app.as_str();
             if let Ok(mut config) = self.db.get_proxy_config_for_app(app_type) {
                 if config.enabled {
                     config.enabled = false;
@@ -1363,42 +1365,16 @@ impl ProxyService {
     }
 
     async fn restore_live_config_for_app_inner(&self, app_type: &AppType) -> Result<(), String> {
-        match app_type {
-            AppType::Claude => {
-                if let Ok(Some(backup)) = self.db.get_live_backup("claude") {
-                    let config: Value = serde_json::from_str(&backup.original_config)
-                        .map_err(|e| format!("解析 Claude 备份失败: {e}"))?;
-                    self.write_claude_live(&config)?;
-                    log::info!("Claude Live 配置已恢复");
-                }
-            }
-            AppType::Codex => {
-                if let Ok(Some(backup)) = self.db.get_live_backup("codex") {
-                    let config: Value = serde_json::from_str(&backup.original_config)
-                        .map_err(|e| format!("解析 Codex 备份失败: {e}"))?;
-                    self.write_codex_live(&config)?;
-                    log::info!("Codex Live 配置已恢复");
-                }
-            }
-            AppType::Gemini => {
-                if let Ok(Some(backup)) = self.db.get_live_backup("gemini") {
-                    let config: Value = serde_json::from_str(&backup.original_config)
-                        .map_err(|e| format!("解析 Gemini 备份失败: {e}"))?;
-                    self.write_gemini_live(&config)?;
-                    log::info!("Gemini Live 配置已恢复");
-                }
-            }
-            AppType::GrokBuild => {
-                if let Ok(Some(backup)) = self.db.get_live_backup("grokbuild") {
-                    let config: Value = serde_json::from_str(&backup.original_config)
-                        .map_err(|e| format!("解析 Grok Build 备份失败: {e}"))?;
-                    self.write_grok_live(&config)?;
-                    log::info!("Grok Build Live 配置已恢复");
-                }
-            }
-            _ => {}
+        let Some(adapter) = live_adapter::live_adapter(app_type) else {
+            return Ok(());
+        };
+        let name = app_type.as_str();
+        if let Ok(Some(backup)) = self.db.get_live_backup(name) {
+            let config: Value = serde_json::from_str(&backup.original_config)
+                .map_err(|e| format!("解析 {name} 备份失败: {e}"))?;
+            adapter.write_live(self, &config)?;
+            log::info!("{name} Live 配置已恢复");
         }
-
         Ok(())
     }
 
@@ -1406,12 +1382,7 @@ impl ProxyService {
     async fn restore_live_configs(&self) -> Result<(), String> {
         let mut errors = Vec::new();
 
-        for app_type in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::GrokBuild,
-        ] {
+        for app_type in live_adapter::live_adapters().map(|adapter| adapter.app()) {
             if let Err(e) = self
                 .restore_live_config_for_app_with_fallback(&app_type)
                 .await
@@ -2067,25 +2038,11 @@ impl ProxyService {
             if let Ok(takeover) = self.get_takeover_status().await {
                 let mut updated_any = false;
 
-                if takeover.claude {
-                    self.takeover_live_config_best_effort(&AppType::Claude)
-                        .await?;
-                    updated_any = true;
-                }
-                if takeover.codex {
-                    self.takeover_live_config_best_effort(&AppType::Codex)
-                        .await?;
-                    updated_any = true;
-                }
-                if takeover.gemini {
-                    self.takeover_live_config_best_effort(&AppType::Gemini)
-                        .await?;
-                    updated_any = true;
-                }
-                if takeover.grokbuild {
-                    self.takeover_live_config_best_effort(&AppType::GrokBuild)
-                        .await?;
-                    updated_any = true;
+                for app in live_adapter::live_adapters().map(|adapter| adapter.app()) {
+                    if takeover.is_taken_over(&app) {
+                        self.takeover_live_config_best_effort(&app).await?;
+                        updated_any = true;
+                    }
                 }
 
                 if updated_any {
