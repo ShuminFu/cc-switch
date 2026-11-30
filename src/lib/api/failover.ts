@@ -1,6 +1,6 @@
 import { commands as proxyCommands } from "./bindings/proxy";
 import { commands as failoverCommands } from "./bindings/failover";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { unwrap, unwrapAs, denseRecord } from "@/lib/api/invoke";
 
 export type RoutingStrategy =
   | "priority"
@@ -59,7 +59,9 @@ export const failoverApi = {
   async getRateLimitCooldowns(
     appType: string,
   ): Promise<Record<string, number>> {
-    return unwrapAs(failoverCommands.getRateLimitCooldowns(appType));
+    return denseRecord(
+      await unwrap(failoverCommands.getRateLimitCooldowns(appType)),
+    );
   },
 
   async getProviderHealth(
