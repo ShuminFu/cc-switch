@@ -1,15 +1,5 @@
-export interface ProxyConfig {
-  listen_address: string;
-  listen_port: number;
-  max_retries: number;
-  request_timeout: number;
-  enable_logging: boolean;
-  live_takeover_active?: boolean;
-  // 超时配置
-  streaming_first_byte_timeout: number;
-  streaming_idle_timeout: number;
-  non_streaming_timeout: number;
-}
+/** 由 Rust 生成（REF-02） */
+export type ProxyConfig = import("../lib/api/bindings/proxy").ProxyConfig;
 
 export interface ProxyStatus {
   running: boolean;

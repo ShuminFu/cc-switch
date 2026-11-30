@@ -1,5 +1,5 @@
 import { commands as proxyCommands } from "./bindings/proxy";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 import type {
   ProxyConfig,
   ProxyStatus,
@@ -79,7 +79,7 @@ export const proxyApi = {
 
   // 获取代理配置（旧版 v2 兼容接口）
   async getProxyConfig(): Promise<ProxyConfig> {
-    return unwrapAs(proxyCommands.getProxyConfig());
+    return unwrap(proxyCommands.getProxyConfig());
   },
 
   // 更新代理配置（旧版 v2 兼容接口）

@@ -1,10 +1,6 @@
-export interface OmoLocalFileData {
-  agents?: Record<string, Record<string, unknown>>;
-  categories?: Record<string, Record<string, unknown>>;
-  otherFields?: Record<string, unknown>;
-  filePath: string;
-  lastModified?: string;
-}
+/** 由 Rust 生成（REF-02） */
+export type OmoLocalFileData =
+  import("../lib/api/bindings/omo").OmoLocalFileData;
 
 export interface OmoAgentDef {
   key: string;

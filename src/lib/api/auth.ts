@@ -1,40 +1,23 @@
 import { commands as authCommands } from "./bindings/auth";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 
 export type ManagedAuthProvider = "github_copilot" | "codex_oauth";
 
-export interface ManagedAuthAccount {
-  id: string;
-  provider: ManagedAuthProvider;
-  login: string;
-  avatar_url: string | null;
-  authenticated_at: number;
-  is_default: boolean;
-  github_domain: string;
-}
+/** 由 Rust 生成（REF-02） */
+export type ManagedAuthAccount = import("./bindings/auth").ManagedAuthAccount;
 
-export interface ManagedAuthStatus {
-  provider: ManagedAuthProvider;
-  authenticated: boolean;
-  default_account_id: string | null;
-  migration_error?: string | null;
-  accounts: ManagedAuthAccount[];
-}
+/** 由 Rust 生成（REF-02） */
+export type ManagedAuthStatus = import("./bindings/auth").ManagedAuthStatus;
 
-export interface ManagedAuthDeviceCodeResponse {
-  provider: ManagedAuthProvider;
-  device_code: string;
-  user_code: string;
-  verification_uri: string;
-  expires_in: number;
-  interval: number;
-}
+/** 由 Rust 生成（REF-02） */
+export type ManagedAuthDeviceCodeResponse =
+  import("./bindings/auth").ManagedAuthDeviceCodeResponse;
 
 export async function authStartLogin(
   authProvider: ManagedAuthProvider,
   githubDomain?: string,
 ): Promise<ManagedAuthDeviceCodeResponse> {
-  return unwrapAs(
+  return unwrap(
     authCommands.authStartLogin(authProvider, (githubDomain || null) ?? null),
   );
 }
@@ -44,7 +27,7 @@ export async function authPollForAccount(
   deviceCode: string,
   githubDomain?: string,
 ): Promise<ManagedAuthAccount | null> {
-  return unwrapAs(
+  return unwrap(
     authCommands.authPollForAccount(
       authProvider,
       deviceCode,
@@ -56,13 +39,13 @@ export async function authPollForAccount(
 export async function authListAccounts(
   authProvider: ManagedAuthProvider,
 ): Promise<ManagedAuthAccount[]> {
-  return unwrapAs(authCommands.authListAccounts(authProvider));
+  return unwrap(authCommands.authListAccounts(authProvider));
 }
 
 export async function authGetStatus(
   authProvider: ManagedAuthProvider,
 ): Promise<ManagedAuthStatus> {
-  return unwrapAs(authCommands.authGetStatus(authProvider));
+  return unwrap(authCommands.authGetStatus(authProvider));
 }
 
 export async function authRemoveAccount(

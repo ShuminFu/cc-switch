@@ -1,5 +1,5 @@
 import { commands as hermesCommands } from "./bindings/hermes";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 import type {
   HermesMemoryKind,
   HermesMemoryLimits,
@@ -18,7 +18,7 @@ import type {
  */
 export const hermesApi = {
   async getModelConfig(): Promise<HermesModelConfig | null> {
-    return await unwrapAs(hermesCommands.getHermesModelConfig());
+    return await unwrap(hermesCommands.getHermesModelConfig());
   },
 
   /**

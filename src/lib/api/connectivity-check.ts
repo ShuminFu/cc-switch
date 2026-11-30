@@ -1,5 +1,5 @@
 import { commands as reachabilityCommands } from "./bindings/reachability";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 import type { AppId } from "./types";
 
 // ===== 连通性检查类型 =====
@@ -16,15 +16,9 @@ export interface ReachabilityConfig {
   degradedThresholdMs: number;
 }
 
-export interface ReachabilityResult {
-  status: HealthStatus;
-  success: boolean;
-  message: string;
-  responseTimeMs?: number;
-  httpStatus?: number;
-  testedAt: number;
-  retryCount: number;
-}
+/** 由 Rust 生成（REF-02） */
+export type ReachabilityResult =
+  import("./bindings/reachability").ReachabilityResult;
 
 // ===== 连通性检查 API =====
 
@@ -35,7 +29,7 @@ export async function checkProviderReachability(
   appType: AppId,
   providerId: string,
 ): Promise<ReachabilityResult> {
-  return unwrapAs(
+  return unwrap(
     reachabilityCommands.checkProviderReachability(appType, providerId),
   );
 }
@@ -47,7 +41,7 @@ export async function checkAllProvidersReachability(
   appType: AppId,
   proxyTargetsOnly: boolean = false,
 ): Promise<Array<[string, ReachabilityResult]>> {
-  return unwrapAs(
+  return unwrap(
     reachabilityCommands.checkAllProvidersReachability(
       appType,
       proxyTargetsOnly,

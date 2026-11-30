@@ -105,3 +105,11 @@ export async function unwrapAs<T>(
  * 方便日后逐个替换为生成类型。
  */
 export const trustArg = <T>(value: unknown): T => value as T;
+
+/**
+ * specta 把 Rust 的 `HashMap` 导出为 `Partial<Record<…>>`；JSON 对象里不存在
+ * `undefined` 值，所以收窄为 `Record` 是安全的（REF-02）。
+ */
+export const denseRecord = <V>(
+  map: Partial<{ [key in string]: V }>,
+): Record<string, V> => map as Record<string, V>;

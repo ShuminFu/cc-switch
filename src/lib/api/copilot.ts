@@ -6,7 +6,7 @@ import { commands as copilotCommands } from "./bindings/copilot";
  * 支持多账号管理。
  */
 
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 
 /**
  * GitHub 设备码响应
@@ -22,36 +22,14 @@ export interface CopilotDeviceCodeResponse {
 /**
  * GitHub 账号信息（公开信息）
  */
-export interface GitHubAccount {
-  /** GitHub 用户 ID（唯一标识） */
-  id: string;
-  /** GitHub 用户名 */
-  login: string;
-  /** 头像 URL */
-  avatar_url: string | null;
-  /** 认证时间戳（Unix 秒） */
-  authenticated_at: number;
-  /** GitHub 域名（github.com 或 GHES 域名） */
-  github_domain: string;
-}
+/** 由 Rust 生成（REF-02） */
+export type GitHubAccount = import("./bindings/copilot").GitHubAccount;
 
 /**
  * Copilot 认证状态（多账号版本）
  */
-export interface CopilotAuthStatus {
-  /** 是否已认证（有任意账号）- 向后兼容 */
-  authenticated: boolean;
-  /** 默认账号 ID */
-  default_account_id: string | null;
-  /** 旧认证数据迁移失败时的状态消息 */
-  migration_error?: string | null;
-  /** 第一个账号的用户名 - 向后兼容 */
-  username: string | null;
-  /** Copilot Token 过期时间 - 向后兼容 */
-  expires_at: number | null;
-  /** 所有已认证账号列表 */
-  accounts: GitHubAccount[];
-}
+/** 由 Rust 生成（REF-02） */
+export type CopilotAuthStatus = import("./bindings/copilot").CopilotAuthStatus;
 
 /**
  * 启动 GitHub OAuth 设备码流程
@@ -80,7 +58,7 @@ export async function copilotPollForAuth(deviceCode: string): Promise<boolean> {
  * @returns 认证状态，包含是否已认证、用户名和过期时间
  */
 export async function copilotGetAuthStatus(): Promise<CopilotAuthStatus> {
-  return unwrapAs(copilotCommands.copilotGetAuthStatus());
+  return unwrap(copilotCommands.copilotGetAuthStatus());
 }
 
 /**
@@ -174,7 +152,7 @@ export async function copilotGetUsage(): Promise<CopilotUsageResponse> {
  * @returns 账号列表
  */
 export async function copilotListAccounts(): Promise<GitHubAccount[]> {
-  return unwrapAs(copilotCommands.copilotListAccounts());
+  return unwrap(copilotCommands.copilotListAccounts());
 }
 
 /**
@@ -189,7 +167,7 @@ export async function copilotListAccounts(): Promise<GitHubAccount[]> {
 export async function copilotPollForAccount(
   deviceCode: string,
 ): Promise<GitHubAccount | null> {
-  return unwrapAs(copilotCommands.copilotPollForAccount(deviceCode, null));
+  return unwrap(copilotCommands.copilotPollForAccount(deviceCode, null));
 }
 
 /**

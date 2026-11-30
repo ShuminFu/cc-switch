@@ -1,5 +1,5 @@
 import { commands as envCommands } from "./bindings/env";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 import type { EnvConflict, BackupInfo } from "@/types/env";
 
 /**
@@ -14,7 +14,7 @@ import type { EnvConflict, BackupInfo } from "@/types/env";
 export async function checkEnvConflicts(
   appType: string,
 ): Promise<EnvConflict[]> {
-  return unwrapAs(envCommands.checkEnvConflicts(appType));
+  return unwrap(envCommands.checkEnvConflicts(appType));
 }
 
 /**
@@ -25,7 +25,7 @@ export async function checkEnvConflicts(
 export async function deleteEnvVars(
   conflicts: EnvConflict[],
 ): Promise<BackupInfo> {
-  return unwrapAs(envCommands.deleteEnvVars(conflicts));
+  return unwrap(envCommands.deleteEnvVars(conflicts));
 }
 
 /**

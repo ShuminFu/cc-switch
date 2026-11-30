@@ -1,20 +1,16 @@
-import { commands as promptCommands } from "./bindings/prompt";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import {
+  commands as promptCommands,
+  type Prompt as GeneratedPrompt,
+} from "./bindings/prompt";
+import { denseRecord, unwrap } from "@/lib/api/invoke";
 import type { AppId } from "./types";
 
-export interface Prompt {
-  id: string;
-  name: string;
-  content: string;
-  description?: string;
-  enabled: boolean;
-  createdAt?: number;
-  updatedAt?: number;
-}
+/** 由 Rust 生成（REF-02） */
+export type Prompt = GeneratedPrompt;
 
 export const promptsApi = {
   async getPrompts(app: AppId): Promise<Record<string, Prompt>> {
-    return await unwrapAs(promptCommands.getPrompts(app));
+    return denseRecord(await unwrap(promptCommands.getPrompts(app)));
   },
 
   async upsertPrompt(app: AppId, id: string, prompt: Prompt): Promise<void> {

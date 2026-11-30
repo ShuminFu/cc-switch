@@ -1,10 +1,10 @@
 import { commands as omoCommands } from "./bindings/omo";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 import type { OmoLocalFileData } from "@/types/omo";
 
 export const omoApi = {
   readLocalFile: (): Promise<OmoLocalFileData> =>
-    unwrapAs(omoCommands.readOmoLocalFile()),
+    unwrap(omoCommands.readOmoLocalFile()),
   getCurrentOmoProviderId: (): Promise<string> =>
     unwrap(omoCommands.getCurrentOmoProviderId()),
   disableCurrentOmo: (): Promise<void> =>
@@ -13,7 +13,7 @@ export const omoApi = {
 
 export const omoSlimApi = {
   readLocalFile: (): Promise<OmoLocalFileData> =>
-    unwrapAs(omoCommands.readOmoSlimLocalFile()),
+    unwrap(omoCommands.readOmoSlimLocalFile()),
   getCurrentProviderId: (): Promise<string> =>
     unwrap(omoCommands.getCurrentOmoSlimProviderId()),
   disableCurrent: (): Promise<void> =>

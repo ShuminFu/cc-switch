@@ -730,14 +730,9 @@ export interface OpenClawToolsConfig {
 // Hermes Agent 专属配置
 // ============================================================================
 
-export interface HermesModelConfig {
-  default?: string;
-  provider?: string;
-  base_url?: string;
-  context_length?: number;
-  max_tokens?: number;
-  [key: string]: unknown;
-}
+/** 由 Rust 生成（REF-02） */
+export type HermesModelConfig =
+  import("./lib/api/bindings/hermes").HermesModelConfig;
 
 export type HermesMemoryKind = "memory" | "user";
 
