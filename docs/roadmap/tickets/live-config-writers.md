@@ -148,7 +148,9 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
 - **Steps:** chmod only directories CC Switch created; downgrade a chmod failure to a warning.
 - **AC:** a pre-existing 0750 directory stays 0750.
 
-### LIVE-18 · Gemini two-file write is not transactional
+### LIVE-18 · Gemini two-file write is not transactional · 🟡 Rollback done
+> The new `config::with_file_rollback(paths, f)` snapshots each file's bytes and, if `f` fails, restores them (or removes files that didn't exist before). The Gemini `.env` + `settings.json` + `selectedType` writes are wrapped in it, and a fault-injection unit test checks that `.env` is restored and a newly created `settings.json` is removed. Still open: building `settings.json` once instead of writing it twice, and moving Claude Desktop's own snapshot helper onto the shared one.
+
 **Type** fix · **P2** · **M** · `live.rs:~1638–1657`
 - **Problem:** `.env` is written, then `settings.json`, then `settings.json` again. There is no rollback, unlike Codex (`codex_config.rs:~246`) and Claude Desktop (`claude_desktop_config.rs:~950`).
 - **Steps:**

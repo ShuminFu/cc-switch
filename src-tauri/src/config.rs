@@ -427,6 +427,36 @@ pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
     atomic_write_secret(path, data.as_bytes())
 }
 
+/// 多文件写入的简易事务（LIVE-18）：先记录各文件的原始字节，执行 `f`；
+/// `f` 返回错误时把每个文件恢复为原状（原本不存在的则删除），再把错误返回。
+pub fn with_file_rollback<T>(
+    paths: &[&Path],
+    f: impl FnOnce() -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let snapshots: Vec<(PathBuf, Option<Vec<u8>>)> = paths
+        .iter()
+        .map(|p| (p.to_path_buf(), fs::read(p).ok()))
+        .collect();
+    match f() {
+        Ok(value) => Ok(value),
+        Err(err) => {
+            for (path, original) in &snapshots {
+                let restored = match original {
+                    Some(bytes) => atomic_write(path, bytes),
+                    None if path.exists() => {
+                        fs::remove_file(path).map_err(|e| AppError::io(path, e))
+                    }
+                    None => Ok(()),
+                };
+                if let Err(e) = restored {
+                    log::error!("回滚 {} 失败: {e}", path.display());
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
 /// 原子写入：写入临时文件后 rename 替换，避免半写状态
 ///
 /// 保证：
@@ -887,5 +917,39 @@ pub fn get_claude_config_status() -> ConfigStatus {
     ConfigStatus {
         exists: path.exists(),
         path: path.to_string_lossy().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::*;
+
+    #[test]
+    fn failed_multi_file_write_restores_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        let settings = dir.path().join("settings.json");
+        fs::write(&env, "GEMINI_API_KEY=old\n").unwrap();
+
+        let result: Result<(), AppError> = with_file_rollback(&[&env, &settings], || {
+            atomic_write(&env, b"GEMINI_API_KEY=new\n")?;
+            atomic_write(&settings, b"{}")?;
+            Err(AppError::Config("injected settings.json failure".into()))
+        });
+
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&env).unwrap(), "GEMINI_API_KEY=old\n");
+        assert!(
+            !settings.exists(),
+            "file created during the failed write is removed"
+        );
+    }
+
+    #[test]
+    fn successful_multi_file_write_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        with_file_rollback(&[&a], || atomic_write(&a, b"x")).unwrap();
+        assert_eq!(fs::read(&a).unwrap(), b"x");
     }
 }

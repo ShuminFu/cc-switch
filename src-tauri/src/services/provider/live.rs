@@ -1632,34 +1632,37 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
         config_to_write = Some(read_json_file(&settings_path)?);
     }
 
-    match auth_type {
-        GeminiAuthType::GoogleOfficial => {
-            // Google Official uses OAuth, no API key validation needed.
-            // Write user's env vars as-is (e.g. GEMINI_MODEL, custom vars).
-            write_gemini_env_atomic(&env_map)?;
+    // .env 与 settings.json 作为一个整体写入：任一步失败都恢复两份文件（LIVE-18）
+    let env_path = crate::gemini_config::get_gemini_env_path();
+    crate::config::with_file_rollback(&[env_path.as_path(), settings_path.as_path()], || {
+        match auth_type {
+            GeminiAuthType::GoogleOfficial => {
+                // Google Official uses OAuth, no API key validation needed.
+                // Write user's env vars as-is (e.g. GEMINI_MODEL, custom vars).
+                write_gemini_env_atomic(&env_map)?;
+            }
+            GeminiAuthType::Packycode | GeminiAuthType::Generic => {
+                // API Key mode -- require GEMINI_API_KEY
+                validate_gemini_settings_strict(&provider.settings_config)?;
+                write_gemini_env_atomic(&env_map)?;
+            }
         }
-        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
-            // API Key mode -- require GEMINI_API_KEY
-            validate_gemini_settings_strict(&provider.settings_config)?;
-            write_gemini_env_atomic(&env_map)?;
+
+        if let Some(config_value) = config_to_write {
+            write_json_file(&settings_path, &config_value)?;
         }
-    }
 
-    if let Some(config_value) = config_to_write {
-        write_json_file(&settings_path, &config_value)?;
-    }
-
-    // Set security.auth.selectedType based on auth type
-    // - Google Official: OAuth mode
-    // - All others: API Key mode
-    match auth_type {
-        GeminiAuthType::GoogleOfficial => ensure_google_oauth_security_flag(provider)?,
-        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
-            crate::gemini_config::write_packycode_settings()?;
+        // Set security.auth.selectedType based on auth type
+        // - Google Official: OAuth mode
+        // - All others: API Key mode
+        match auth_type {
+            GeminiAuthType::GoogleOfficial => ensure_google_oauth_security_flag(provider)?,
+            GeminiAuthType::Packycode | GeminiAuthType::Generic => {
+                crate::gemini_config::write_packycode_settings()?;
+            }
         }
-    }
-
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Remove an OpenCode provider from the live configuration
