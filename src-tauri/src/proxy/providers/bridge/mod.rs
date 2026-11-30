@@ -23,8 +23,10 @@
 //! corpus in `corpus.rs` (oracles: `legacy_oracle.rs`, `legacy_streams/`).
 
 pub(crate) mod anthropic;
+pub(crate) mod gemini;
 pub(crate) mod ir;
 pub(crate) mod openai_chat;
+pub(crate) mod openai_responses;
 pub(crate) mod schema;
 
 #[cfg(test)]

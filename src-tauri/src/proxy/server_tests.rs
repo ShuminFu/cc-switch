@@ -308,14 +308,14 @@ async fn switch_storm_during_takeover_keeps_backup_in_sync() {
     }
 }
 
-/// Known bug (found by the interleaving test; owned by the services/proxy
-/// refactor): a proxy-mode switch that lands just before takeover is
-/// enabled only commits the current provider (no backup yet, live not taken
-/// over, so hot_switch writes nothing). Takeover then backs up the old live
-/// file and releasing it restores provider A while B is current.
+/// Regression (found by the interleaving test): a proxy-mode switch that
+/// lands just before takeover used to only commit the current provider (no
+/// backup yet, live not taken over, so hot_switch wrote nothing). Takeover
+/// then backed up the old live file and releasing it restored provider A
+/// while B was current. hot_switch now writes the live config of an app the
+/// proxy does not own yet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial]
-#[ignore = "known bug: switch before takeover is lost on release (services/proxy hot_switch)"]
 async fn switch_just_before_takeover_is_restored_on_release() {
     let _home = TestHome::new();
     let a = MockUpstream::spawn("a").await;

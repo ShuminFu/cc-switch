@@ -1,12 +1,14 @@
 //! Anthropic Messages codec for the bridge IR.
 //!
-//! Implemented: request decode, response encode (the directions the
-//! Anthropic-client → OpenAI-Chat-upstream bridge needs).
+//! Implemented: request decode, response decode / encode, stream-event
+//! encode.
 
 use super::ir::{
     ContentBlock, Message, MessageContent, Request, Response, StreamBlock, StreamEvent, Tool,
-    ToolChoice,
+    ToolChoice, Usage,
 };
+use crate::proxy::error::ProxyError;
+use crate::proxy::providers::bridge_common::StopReason;
 use crate::proxy::providers::transform::{
     resolve_reasoning_effort, strip_leading_anthropic_billing_header,
 };
@@ -123,8 +125,20 @@ fn decode_block(block: &Value) -> Option<ContentBlock> {
             .filter(|t| !t.is_empty())
             .map(|thinking| ContentBlock::Thinking {
                 thinking: thinking.to_string(),
+                signature: block
+                    .get("signature")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string),
+                source: None,
             }),
-        "redacted_thinking" => Some(ContentBlock::RedactedThinking),
+        "redacted_thinking" => Some(ContentBlock::RedactedThinking {
+            data: block
+                .get("data")
+                .and_then(|d| d.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            source: None,
+        }),
         _ => None,
     }
 }
@@ -182,10 +196,19 @@ pub(crate) fn encode_response(response: &Response) -> Value {
     })
 }
 
-fn encode_block(block: &ContentBlock) -> Value {
+pub(crate) fn encode_block(block: &ContentBlock) -> Value {
     match block {
         ContentBlock::Text { text } => json!({"type": "text", "text": text}),
-        ContentBlock::Thinking { thinking } => json!({"type": "thinking", "thinking": thinking}),
+        ContentBlock::Thinking {
+            thinking,
+            signature: None,
+            ..
+        } => json!({"type": "thinking", "thinking": thinking}),
+        ContentBlock::Thinking {
+            thinking,
+            signature: Some(signature),
+            ..
+        } => json!({"type": "thinking", "thinking": thinking, "signature": signature}),
         ContentBlock::ToolUse { id, name, input } => json!({
             "type": "tool_use",
             "id": id,
@@ -206,10 +229,73 @@ fn encode_block(block: &ContentBlock) -> Value {
             }
             out
         }
-        // The encrypted payload is not carried by the IR (no decoder produces
-        // it from a response), so an empty `data` is the faithful rendering.
-        ContentBlock::RedactedThinking => json!({"type": "redacted_thinking", "data": ""}),
+        ContentBlock::RedactedThinking { data, .. } => {
+            json!({"type": "redacted_thinking", "data": data})
+        }
     }
+}
+
+/// Decode a non-streaming Anthropic Messages response body.
+///
+/// An error envelope (`type: "error"` or an `error` field) is rejected.
+/// Thinking blocks keep their source block verbatim (`source`), because the
+/// Responses encoder replays it as the reasoning item's `encrypted_content`.
+pub(crate) fn decode_response(body: &Value) -> Result<Response, ProxyError> {
+    if body.get("type").and_then(Value::as_str) == Some("error") || body.get("error").is_some() {
+        let error = body.get("error").unwrap_or(body);
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| error.as_str())
+            .unwrap_or("Anthropic upstream returned an error envelope");
+        let error_type = error.get("type").and_then(Value::as_str).unwrap_or("error");
+        return Err(ProxyError::TransformError(format!(
+            "Anthropic upstream {error_type}: {message}"
+        )));
+    }
+
+    let field =
+        |block: &Value, key: &str| block.get(key).and_then(Value::as_str).map(str::to_string);
+    let content = body
+        .get("content")
+        .and_then(|c| c.as_array())
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|block| {
+                    match block.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                        "text" => field(block, "text").map(|text| ContentBlock::Text { text }),
+                        "tool_use" => Some(ContentBlock::ToolUse {
+                            id: field(block, "id").unwrap_or_default(),
+                            name: field(block, "name").unwrap_or_default(),
+                            input: block.get("input").cloned().unwrap_or(json!({})),
+                        }),
+                        "thinking" => Some(ContentBlock::Thinking {
+                            thinking: field(block, "thinking").unwrap_or_default(),
+                            signature: field(block, "signature"),
+                            source: Some(block.clone()),
+                        }),
+                        "redacted_thinking" => Some(ContentBlock::RedactedThinking {
+                            data: field(block, "data").unwrap_or_default(),
+                            source: Some(block.clone()),
+                        }),
+                        _ => None,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(Response {
+        id: field(body, "id").unwrap_or_default(),
+        model: field(body, "model").unwrap_or_default(),
+        content,
+        stop_reason: body
+            .get("stop_reason")
+            .and_then(|s| s.as_str())
+            .map(StopReason::from_anthropic),
+        usage: Usage::AnthropicJson(body.get("usage").cloned().unwrap_or(Value::Null)),
+    })
 }
 
 /// Encode one stream IR event as an Anthropic Messages SSE event.
@@ -233,8 +319,18 @@ pub(crate) fn encode_stream_event(event: &StreamEvent) -> bytes::Bytes {
             let content_block = match block {
                 StreamBlock::Text => json!({ "type": "text", "text": "" }),
                 StreamBlock::Thinking => json!({ "type": "thinking", "thinking": "" }),
-                StreamBlock::ToolUse { id, name } => {
-                    json!({ "type": "tool_use", "id": id, "name": name })
+                StreamBlock::ToolUse {
+                    id,
+                    name,
+                    empty_input: false,
+                } => json!({ "type": "tool_use", "id": id, "name": name }),
+                StreamBlock::ToolUse {
+                    id,
+                    name,
+                    empty_input: true,
+                } => json!({ "type": "tool_use", "id": id, "name": name, "input": {} }),
+                StreamBlock::RedactedThinking { data } => {
+                    json!({ "type": "redacted_thinking", "data": data })
                 }
             };
             Codec::encode(
@@ -259,6 +355,10 @@ pub(crate) fn encode_stream_event(event: &StreamEvent) -> bytes::Bytes {
         } => block_delta(
             *index,
             json!({ "type": "input_json_delta", "partial_json": partial_json }),
+        ),
+        StreamEvent::SignatureDelta { index, signature } => block_delta(
+            *index,
+            json!({ "type": "signature_delta", "signature": signature }),
         ),
         StreamEvent::BlockStop { index } => Codec::encode(
             "content_block_stop",

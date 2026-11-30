@@ -10,10 +10,7 @@
 //! - `transform_responses.rs`: Anthropic request → Responses request, Responses response → Anthropic response
 //! - this module:               Responses request → Anthropic request, Anthropic response → Responses response
 
-use super::transform_codex_chat::{
-    build_codex_tool_context_from_request, response_tool_call_item_from_chat_name,
-    response_tool_call_item_id_from_chat_name, CodexToolContext,
-};
+use super::transform_codex_chat::{build_codex_tool_context_from_request, CodexToolContext};
 use super::transform_responses::{sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER};
 use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
@@ -1153,109 +1150,12 @@ pub(crate) fn anthropic_response_to_responses_with_context(
     body: Value,
     tool_context: &CodexToolContext,
 ) -> Result<Value, ProxyError> {
-    if body.get("type").and_then(Value::as_str) == Some("error") || body.get("error").is_some() {
-        let error = body.get("error").unwrap_or(&body);
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .or_else(|| error.as_str())
-            .unwrap_or("Anthropic upstream returned an error envelope");
-        let error_type = error.get("type").and_then(Value::as_str).unwrap_or("error");
-        return Err(ProxyError::TransformError(format!(
-            "Anthropic upstream {error_type}: {message}"
-        )));
-    }
-
-    let id = body.get("id").and_then(|i| i.as_str()).unwrap_or("");
-    let response_id = if id.is_empty() {
-        "resp_ccswitch".to_string()
-    } else if id.starts_with("resp_") {
-        id.to_string()
-    } else {
-        format!("resp_{id}")
-    };
-    let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("");
-
-    let mut output: Vec<Value> = Vec::new();
-    let mut text_parts: Vec<Value> = Vec::new();
-
-    let flush_text = |output: &mut Vec<Value>, text_parts: &mut Vec<Value>| {
-        if !text_parts.is_empty() {
-            let idx = output.len();
-            output.push(json!({
-                "id": format!("{response_id}_msg_{idx}"),
-                "type": "message",
-                "status": "completed",
-                "role": "assistant",
-                "content": std::mem::take(text_parts)
-            }));
-        }
-    };
-
-    if let Some(blocks) = body.get("content").and_then(|c| c.as_array()) {
-        for block in blocks {
-            match block.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-                "text" => {
-                    if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-                        text_parts.push(json!({
-                            "type": "output_text",
-                            "text": text,
-                            "annotations": []
-                        }));
-                    }
-                }
-                "tool_use" => {
-                    flush_text(&mut output, &mut text_parts);
-                    let call_id = block.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                    let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let input = block.get("input").cloned().unwrap_or(json!({}));
-                    let input = sanitize_anthropic_tool_use_input(name, input);
-                    let item_id =
-                        response_tool_call_item_id_from_chat_name(call_id, name, tool_context);
-                    output.push(response_tool_call_item_from_chat_name(
-                        &item_id,
-                        "completed",
-                        call_id,
-                        name,
-                        &canonical_json_string(&input),
-                        None,
-                        tool_context,
-                    ));
-                }
-                "thinking" | "redacted_thinking" => {
-                    flush_text(&mut output, &mut text_parts);
-                    let idx = output.len();
-                    if let Some(item) = responses_reasoning_item_from_anthropic_block(
-                        &format!("rs_{response_id}_{idx}"),
-                        block,
-                    ) {
-                        output.push(item);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    flush_text(&mut output, &mut text_parts);
-
-    let (status, incomplete_reason) =
-        map_anthropic_stop_reason_to_status(body.get("stop_reason").and_then(|s| s.as_str()));
-    let usage = build_responses_usage_from_anthropic(body.get("usage"));
-
-    let mut result = json!({
-        "id": response_id,
-        "object": "response",
-        "created_at": 0,
-        "status": status,
-        "model": model,
-        "output": output,
-        "usage": usage
-    });
-    if let Some(reason) = incomplete_reason {
-        result["incomplete_details"] = json!({ "reason": reason });
-    }
-
-    Ok(result)
+    // REF-04: Anthropic → IR → Responses.
+    let response = super::bridge::anthropic::decode_response(&body)?;
+    Ok(super::bridge::openai_responses::encode_response(
+        &response,
+        tool_context,
+    ))
 }
 
 /// Aggregates an Anthropic Messages **SSE stream** (with no Content-Type marker)
