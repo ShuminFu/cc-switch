@@ -164,8 +164,9 @@ export function AddProviderDialog({
       if (!hasCustomEndpoints && values.presetCategory !== "omo") {
         const urlSet = new Set<string>();
 
-        const addUrl = (rawUrl?: string) => {
-          const url = (rawUrl || "").trim().replace(/\/+$/, "");
+        const addUrl = (rawUrl?: unknown) => {
+          if (typeof rawUrl !== "string") return;
+          const url = rawUrl.trim().replace(/\/+$/, "");
           if (url && url.startsWith("http")) {
             urlSet.add(url);
           }
@@ -235,12 +236,12 @@ export function AddProviderDialog({
         }
 
         if (appId === "claude") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
+          const env = parsedConfig.env as Record<string, unknown> | undefined;
           if (env?.ANTHROPIC_BASE_URL) {
             addUrl(env.ANTHROPIC_BASE_URL);
           }
         } else if (appId === "claude-desktop") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
+          const env = parsedConfig.env as Record<string, unknown> | undefined;
           if (env?.ANTHROPIC_BASE_URL) {
             addUrl(env.ANTHROPIC_BASE_URL);
           }
@@ -253,7 +254,7 @@ export function AddProviderDialog({
             }
           }
         } else if (appId === "gemini") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
+          const env = parsedConfig.env as Record<string, unknown> | undefined;
           if (env?.GOOGLE_GEMINI_BASE_URL) {
             addUrl(env.GOOGLE_GEMINI_BASE_URL);
           }
@@ -264,7 +265,7 @@ export function AddProviderDialog({
           }
         } else if (appId === "opencode") {
           const options = parsedConfig.options as
-            | Record<string, any>
+            | Record<string, unknown>
             | undefined;
           if (options?.baseURL) {
             addUrl(options.baseURL);

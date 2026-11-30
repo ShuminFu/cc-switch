@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { parse as parseToml } from "smol-toml";
+
+/** The parts of a parsed Grok Build config.toml these tests inspect. */
+interface GrokToml {
+  models: { default?: string };
+  model: Record<string, Record<string, unknown>>;
+}
+const parseGrokToml = (text: string) => parseToml(text) as unknown as GrokToml;
 import {
   buildGrokBuildConfig,
   extractGrokBuildBaseUrl,
@@ -18,7 +25,7 @@ describe("Grok Build config", () => {
       apiBackend: "responses",
       contextWindow: 500000,
     });
-    const parsed = parseToml(config) as any;
+    const parsed = parseGrokToml(config);
 
     expect(parsed.models.default).toBe("grok-4.5");
     expect(parsed.model["grok-4.5"]).toEqual({
@@ -77,7 +84,7 @@ context_window = 500000
       ...parseGrokBuildConfig(config),
       baseUrl: "https://updated.example.com/v1",
     });
-    const parsed = parseToml(updated) as any;
+    const parsed = parseGrokToml(updated);
     expect(parsed.model["env-profile"].env_key).toBe("XAI_API_KEY");
     expect(parsed.model["env-profile"]).not.toHaveProperty("api_key");
   });
@@ -133,7 +140,7 @@ context_window = 500000
       ...parseGrokBuildConfig(original),
       model: "new-profile",
     });
-    const parsed = parseToml(renamed) as any;
+    const parsed = parseGrokToml(renamed);
 
     expect(parsed.models.default).toBe("new-profile");
     expect(parsed.model["new-profile"].model).toBe("grok-upstream");
