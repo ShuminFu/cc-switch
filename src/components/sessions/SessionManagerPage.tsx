@@ -31,15 +31,6 @@ import {
 } from "@/lib/query";
 import { annotationKey } from "@/lib/api/sessions";
 import { sessionsApi, settingsApi } from "@/lib/api";
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import type { SessionMeta } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -77,6 +68,7 @@ import { SessionSearchInput } from "./SessionSearchInput";
 import { BatchModeToggle } from "./BatchModeToggle";
 import { ListViewModeControls } from "./ListViewModeControls";
 import { SessionStorageMenu } from "./SessionStorageMenu";
+import { SessionFilterMenu, type TimeRange } from "./SessionFilterMenu";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
@@ -120,7 +112,6 @@ type GroupSelectionState = {
   selectableCount: number;
 };
 
-type TimeRange = "all" | "1d" | "7d" | "30d";
 const TIME_RANGE_MS: Record<Exclude<TimeRange, "all">, number> = {
   "1d": 24 * 60 * 60 * 1000,
   "7d": 7 * 24 * 60 * 60 * 1000,
@@ -1148,57 +1139,12 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                           onSelectOlderThan={selectSessionsOlderThan}
                         />
 
-                        <DropdownMenu>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <DropdownMenuTrigger asChild>
-                                <Button
-                                  aria-label={t("sessionManager.filters.label")}
-                                  variant={
-                                    timeRange !== "all" || hasDirectoryOnly
-                                      ? "secondary"
-                                      : "ghost"
-                                  }
-                                  size="icon"
-                                  className="size-7"
-                                >
-                                  <Clock className="size-3.5" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {t("sessionManager.filters.label")}
-                            </TooltipContent>
-                          </Tooltip>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuRadioGroup
-                              value={timeRange}
-                              onValueChange={(value) =>
-                                setTimeRange(value as TimeRange)
-                              }
-                            >
-                              {(["all", "1d", "7d", "30d"] as const).map(
-                                (range) => (
-                                  <DropdownMenuRadioItem
-                                    key={range}
-                                    value={range}
-                                  >
-                                    {t(`sessionManager.filters.range.${range}`)}
-                                  </DropdownMenuRadioItem>
-                                ),
-                              )}
-                            </DropdownMenuRadioGroup>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuCheckboxItem
-                              checked={hasDirectoryOnly}
-                              onCheckedChange={(checked) =>
-                                setHasDirectoryOnly(Boolean(checked))
-                              }
-                            >
-                              {t("sessionManager.filters.hasDirectory")}
-                            </DropdownMenuCheckboxItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                        <SessionFilterMenu
+                          timeRange={timeRange}
+                          onTimeRangeChange={setTimeRange}
+                          hasDirectoryOnly={hasDirectoryOnly}
+                          onHasDirectoryOnlyChange={setHasDirectoryOnly}
+                        />
 
                         <Tooltip>
                           <TooltipTrigger asChild>
