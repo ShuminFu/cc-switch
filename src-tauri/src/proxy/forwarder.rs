@@ -153,6 +153,22 @@ impl RequestForwarder {
     /// 受 `enabled && request_media_fallback` 管辖；其中"启发式模型名单预测"
     /// 再受 `request_media_heuristic` 单独管辖（显式声明 text-only 始终生效）。
     /// 返回被替换的图片块数量（0 = 未触发或开关关闭）。
+    /// 每个供应商各自的请求体副本；Bedrock 供应商按配置应用 thinking 优化与
+    /// cache 注入（REF-12：从重试循环抽出）。始终 clone，避免优化字段在故障
+    /// 转移时泄漏到下一个非 Bedrock 供应商。
+    fn pre_send_body(&self, body: &Value, provider: &Provider) -> Value {
+        let mut provider_body = body.clone();
+        if self.optimizer_config.enabled && is_bedrock_provider(provider) {
+            if self.optimizer_config.thinking_optimizer {
+                super::thinking_optimizer::optimize(&mut provider_body, &self.optimizer_config);
+            }
+            if self.optimizer_config.cache_injection {
+                super::cache_injector::inject(&mut provider_body, &self.optimizer_config);
+            }
+        }
+        provider_body
+    }
+
     fn apply_media_prevention(&self, body: &mut Value, provider: &Provider) -> usize {
         if !(self.rectifier_config.enabled && self.rectifier_config.request_media_fallback) {
             return 0;
@@ -467,19 +483,7 @@ impl RequestForwarder {
 
             // PRE-SEND 优化器：每个 provider 独立决定是否优化
             // clone body 以避免 Bedrock 优化字段泄漏到非 Bedrock provider（failover 场景）
-            let mut provider_body =
-                if self.optimizer_config.enabled && is_bedrock_provider(provider) {
-                    let mut b = body.clone();
-                    if self.optimizer_config.thinking_optimizer {
-                        super::thinking_optimizer::optimize(&mut b, &self.optimizer_config);
-                    }
-                    if self.optimizer_config.cache_injection {
-                        super::cache_injector::inject(&mut b, &self.optimizer_config);
-                    }
-                    b
-                } else {
-                    body.clone()
-                };
+            let mut provider_body = self.pre_send_body(&body, provider);
 
             attempted_providers += 1;
 
