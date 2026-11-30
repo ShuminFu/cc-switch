@@ -1098,3 +1098,62 @@ fn sync_all_enabled_removes_known_disabled_but_preserves_unknown_live_entries() 
         "live entries unknown to DB should be preserved"
     );
 }
+
+/// MCP-11: importing an id that already exists with a different spec keeps the
+/// stored spec but reports the conflict instead of silently ignoring it.
+#[test]
+fn import_reports_spec_conflicts_for_existing_ids() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    fs::write(
+        get_claude_mcp_path(),
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "same": {"type": "stdio", "command": "echo"},
+                "diff": {"type": "stdio", "command": "new-cmd"}
+            }
+        }))
+        .unwrap(),
+    )
+    .expect("seed claude mcp");
+
+    let state = create_test_state().expect("create test state");
+    for (id, cmd) in [("same", "echo"), ("diff", "old-cmd")] {
+        state
+            .db
+            .save_mcp_server(&McpServer {
+                id: id.to_string(),
+                name: id.to_string(),
+                server: json!({"type": "stdio", "command": cmd}),
+                apps: McpApps {
+                    claude: false,
+                    codex: false,
+                    gemini: false,
+                    grokbuild: false,
+                    opencode: false,
+                    hermes: false,
+                },
+                description: None,
+                homepage: None,
+                docs: None,
+                tags: Vec::new(),
+            })
+            .expect("seed server");
+    }
+
+    McpService::import_from_all_apps(&state).expect("import");
+    let conflicts = cc_switch_lib::last_mcp_import_conflicts();
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert_eq!(conflicts[0].id, "diff");
+    assert_eq!(conflicts[0].app, "claude");
+    assert_eq!(conflicts[0].live["command"], "new-cmd");
+
+    let stored = state.db.get_all_mcp_servers().unwrap();
+    assert_eq!(
+        stored["diff"].server["command"], "old-cmd",
+        "stored spec kept"
+    );
+    assert!(stored["diff"].apps.claude, "app is still enabled");
+}

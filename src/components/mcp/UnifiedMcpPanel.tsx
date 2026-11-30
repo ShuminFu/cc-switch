@@ -8,11 +8,14 @@ import {
   useToggleMcpApp,
   useDeleteMcpServer,
   useImportMcpFromApps,
+  useUpsertMcpServer,
 } from "@/hooks/useMcp";
 import type { McpServer } from "@/types";
 import type { AppId } from "@/lib/api/types";
 import McpFormModal from "./McpFormModal";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { McpImportConflictsDialog } from "./McpImportConflictsDialog";
+import { mcpApi, type McpImportConflict } from "@/lib/api/mcp";
 import { Edit3, Trash2, ExternalLink } from "lucide-react";
 import { settingsApi } from "@/lib/api";
 import { mcpPresets } from "@/config/mcpPresets";
@@ -49,6 +52,10 @@ const UnifiedMcpPanel = React.forwardRef<
   const toggleAppMutation = useToggleMcpApp();
   const deleteServerMutation = useDeleteMcpServer();
   const importMutation = useImportMcpFromApps();
+  const upsertMutation = useUpsertMcpServer();
+  const [importConflicts, setImportConflicts] = useState<
+    McpImportConflict[] | null
+  >(null);
 
   const serverEntries = useMemo((): Array<[string, McpServer]> => {
     if (!serversMap) return [];
@@ -99,6 +106,11 @@ const UnifiedMcpPanel = React.forwardRef<
   const handleImport = async () => {
     try {
       const count = await importMutation.mutateAsync();
+      // 已存在但定义不同的服务器不会被覆盖：列出来让用户决定（MCP-11）
+      const conflicts = await mcpApi.importConflicts().catch(() => []);
+      if (conflicts.length > 0) {
+        setImportConflicts(conflicts);
+      }
       if (count === 0) {
         toast.success(t("mcp.unifiedPanel.noImportFound"), {
           closeButton: true,
@@ -197,6 +209,17 @@ const UnifiedMcpPanel = React.forwardRef<
             setEditingId(null);
           }}
           onClose={handleCloseForm}
+        />
+      )}
+
+      {importConflicts && (
+        <McpImportConflictsDialog
+          conflicts={importConflicts}
+          servers={serversMap}
+          onUseLive={async (server) => {
+            await upsertMutation.mutateAsync(server);
+          }}
+          onClose={() => setImportConflicts(null)}
         />
       )}
 

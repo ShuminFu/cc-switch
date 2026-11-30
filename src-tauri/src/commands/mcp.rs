@@ -199,3 +199,10 @@ pub async fn toggle_mcp_app(
 pub async fn import_mcp_from_apps(state: State<'_, AppState>) -> Result<usize, String> {
     McpService::import_from_all_apps(&state).map_err(|e| e.to_string())
 }
+
+/// 最近一次 MCP 导入发现的规格冲突（MCP-11）
+#[tauri::command]
+pub async fn get_mcp_import_conflicts(
+) -> Result<Vec<crate::services::mcp::McpImportConflict>, String> {
+    Ok(crate::services::mcp::last_import_conflicts())
+}

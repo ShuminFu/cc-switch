@@ -1914,6 +1914,15 @@
         "name": "@upstash/context7-mcp",
         "description": "Context7 documentation search tool providing latest library docs and code examples, with higher limits when configured with a key"
       }
+    },
+    "importConflicts": {
+      "title": "Some MCP servers differ",
+      "description": "These servers are defined differently in the app's config than in CC Switch. The CC Switch definition is kept; you can switch each one to the app's definition.",
+      "stored": "In CC Switch",
+      "live": "In app config",
+      "useLive": "Use app definition",
+      "usedLive": "Switched",
+      "done": "Done"
     }
   },
   "prompts": {

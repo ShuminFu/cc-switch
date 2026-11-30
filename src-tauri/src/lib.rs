@@ -56,6 +56,7 @@ pub use mcp::{
 };
 pub use prompt::Prompt;
 pub use provider::{Provider, ProviderMeta};
+pub use services::mcp::{last_import_conflicts as last_mcp_import_conflicts, McpImportConflict};
 pub use services::{
     profile::{ProfilePayload, ProfileScope, ProfileService},
     provider::reapply_current_codex_official_live,
@@ -1300,6 +1301,7 @@ pub fn run() {
             commands::delete_mcp_server,
             commands::toggle_mcp_app,
             commands::import_mcp_from_apps,
+            commands::get_mcp_import_conflicts,
             // Prompt management
             commands::get_prompts,
             commands::upsert_prompt,

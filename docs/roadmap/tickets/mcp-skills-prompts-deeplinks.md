@@ -73,12 +73,16 @@ Line references are against `613fef7`.
 - **Steps:** build one map per app and write it once. Use the batch functions that already exist (`sync_enabled_to_claude/codex/gemini`).
 - **AC:** exactly one write per app per sync, verified with a counter.
 
-### MCP-10 · Six near-identical `import_from_*` wrappers and duplicated validators
+### MCP-10 · Six near-identical `import_from_*` wrappers and duplicated validators · 🟡 Wrappers done
+> The six service-level `import_from_*` functions now delegate to a single `import_via(state, app, importer)`, which also does the conflict detection for MCP-11. Net change in `services/mcp.rs` is -105 lines, and the existing tests pass. Still open: deduplicating the validators.
+
 **Type** refactor · **P3** · **M** · `services/mcp.rs:~294–507`; `claude_mcp.rs:~197–237`
 - **Steps:** add a generic `import_via(app, fn)`, and make `upsert_mcp_server` call `validation::validate_server_spec`.
 - **AC:** roughly 200 fewer lines, with the existing tests still passing.
 
-### MCP-11 · Import silently ignores spec conflicts
+### MCP-11 · Import silently ignores spec conflicts · ✅ Done (Keep / Take live)
+> On import, an id that already exists with a different normalized spec is recorded as an `McpImportConflict`. The stored spec is kept and the app is still enabled. The conflicts are returned by the new `get_mcp_import_conflicts` command. After an import, UnifiedMcpPanel opens a dialog showing the stored and live definitions side by side, with a "Use app definition" button for each. Covered by an integration test (`import_reports_spec_conflicts_for_existing_ids`) and a component test. "Rename" isn't offered.
+
 **Type** ux · **P2** · **S** · `mcp/claude.rs:~184–190`; `services/mcp.rs:~309`
 - **Problem:** when an id already exists, the importer only flips the app flag, even if the live spec differs.
 - **Steps:**

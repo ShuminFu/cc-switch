@@ -1914,6 +1914,15 @@
         "name": "@upstash/context7-mcp",
         "description": "最新のライブラリドキュメントとコード例を提供する Context7 ドキュメント検索ツール。キー設定で上限が拡張されます"
       }
+    },
+    "importConflicts": {
+      "title": "一部の MCP サーバー定義が一致しません",
+      "description": "次のサーバーはアプリの設定と CC Switch とで定義が異なります。CC Switch の定義を保持しますが、項目ごとにアプリの定義へ切り替えることもできます。",
+      "stored": "CC Switch",
+      "live": "アプリの設定",
+      "useLive": "アプリの定義を使う",
+      "usedLive": "切り替え済み",
+      "done": "完了"
     }
   },
   "prompts": {

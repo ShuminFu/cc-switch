@@ -1914,6 +1914,15 @@
         "name": "@upstash/context7-mcp",
         "description": "Context7 文档搜索工具，提供最新的库文档和代码示例，配置 key 会有更高限额"
       }
+    },
+    "importConflicts": {
+      "title": "部分 MCP 服务器定义不一致",
+      "description": "以下服务器在应用配置中与 CC Switch 中的定义不同。默认保留 CC Switch 中的定义，你也可以逐项改用应用中的定义。",
+      "stored": "CC Switch 中",
+      "live": "应用配置中",
+      "useLive": "改用应用中的定义",
+      "usedLive": "已改用",
+      "done": "完成"
     }
   },
   "prompts": {

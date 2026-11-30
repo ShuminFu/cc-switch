@@ -8,6 +8,14 @@ import type {
 } from "@/types";
 import type { AppId } from "./types";
 
+/** 导入时发现的规格冲突：同 id 在应用 live 与 CC Switch 中定义不同（MCP-11） */
+export interface McpImportConflict {
+  id: string;
+  app: string;
+  existing: Record<string, unknown>;
+  live: Record<string, unknown>;
+}
+
 export const mcpApi = {
   async getStatus(): Promise<McpStatus> {
     return await invoke("get_claude_mcp_status");
@@ -125,5 +133,10 @@ export const mcpApi = {
    */
   async importFromApps(): Promise<number> {
     return await invoke("import_mcp_from_apps");
+  },
+
+  /** 最近一次导入发现的规格冲突（MCP-11） */
+  async importConflicts(): Promise<McpImportConflict[]> {
+    return await invoke("get_mcp_import_conflicts");
   },
 };
