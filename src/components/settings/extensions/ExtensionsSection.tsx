@@ -7,6 +7,7 @@ import {
 } from "@/components/ui/accordion";
 import { McpRegistrySettings } from "./McpRegistrySettings";
 import { PluginSettings } from "./PluginSettings";
+import { RollbackSettings } from "./RollbackSettings";
 
 /** Settings → Advanced → Extensions (N4: registry, plugins, rollback). */
 export function ExtensionsSection() {
@@ -33,6 +34,7 @@ export function ExtensionsSection() {
       <AccordionContent className="space-y-6 px-6 pb-6 pt-4 border-t border-border/50">
         <McpRegistrySettings />
         <PluginSettings />
+        <RollbackSettings />
       </AccordionContent>
     </AccordionItem>
   );

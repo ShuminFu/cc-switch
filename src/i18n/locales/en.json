@@ -962,6 +962,18 @@
         "invalid": "Not loaded:",
         "declaredPaths": "May write:",
         "presetsFor": "Adds presets for {{apps}}"
+      },
+      "rollback": {
+        "title": "Roll back the last update",
+        "description": "When CC Switch installs an update, it keeps a copy of the version you were using. You can go back to it here if the update causes problems.",
+        "none": "No previous version is kept yet. A copy is made automatically the next time you install an update.",
+        "available": "Previous version: v{{version}}",
+        "keptAt": "Kept on {{when}}",
+        "incompatible": "Not possible: the database was upgraded to v{{current}}, but this version can only read up to v{{supported}}.",
+        "button": "Roll back",
+        "confirmTitle": "Roll back to v{{version}}?",
+        "confirmMessage": "CC Switch closes, restores the previous version and starts it again. Your data stays as it is.",
+        "failed": "Rollback failed"
       }
     }
   },

@@ -962,6 +962,18 @@
         "invalid": "読み込まれていません：",
         "declaredPaths": "書き込み先：",
         "presetsFor": "{{apps}} のプリセットを追加"
+      },
+      "rollback": {
+        "title": "前回のアップデートを元に戻す",
+        "description": "CC Switch はアップデートのインストール時に、使用中のバージョンのコピーを保持します。問題が起きた場合はここから戻せます。",
+        "none": "以前のバージョンはまだ保持されていません。次にアップデートをインストールすると自動でコピーされます。",
+        "available": "以前のバージョン：v{{version}}",
+        "keptAt": "{{when}} に保持",
+        "incompatible": "戻せません：データベースは v{{current}} にアップグレード済みですが、このバージョンは v{{supported}} までしか読み込めません。",
+        "button": "元に戻す",
+        "confirmTitle": "v{{version}} に戻しますか？",
+        "confirmMessage": "CC Switch を終了し、以前のバージョンを復元して再起動します。データはそのまま残ります。",
+        "failed": "元に戻せませんでした"
       }
     }
   },

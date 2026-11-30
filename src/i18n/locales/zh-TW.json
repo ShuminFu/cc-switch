@@ -962,6 +962,18 @@
         "invalid": "未載入：",
         "declaredPaths": "可寫入：",
         "presetsFor": "為 {{apps}} 新增預設"
+      },
+      "rollback": {
+        "title": "回復上次更新",
+        "description": "CC Switch 安裝更新時會保留目前版本的副本。如果更新出現問題，可以在這裡退回該版本。",
+        "none": "尚未保留舊版本。下次安裝更新時會自動保留副本。",
+        "available": "舊版本：v{{version}}",
+        "keptAt": "保留於 {{when}}",
+        "incompatible": "無法回復：資料庫已升級到 v{{current}}，而該版本只能讀取到 v{{supported}}。",
+        "button": "回復",
+        "confirmTitle": "回復到 v{{version}}？",
+        "confirmMessage": "CC Switch 將關閉、還原舊版本並重新啟動。你的資料保持不變。",
+        "failed": "回復失敗"
       }
     }
   },

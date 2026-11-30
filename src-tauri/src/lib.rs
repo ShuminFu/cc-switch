@@ -450,6 +450,8 @@ pub fn run() {
             commands::list_plugins,
             commands::set_plugin_enabled,
             commands::get_plugins_dir,
+            commands::get_rollback_info,
+            commands::rollback_to_previous_version,
             commands::restore_prompt_version,
             // Profile management (项目配置方案)
             commands::list_profiles,

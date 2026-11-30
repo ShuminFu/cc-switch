@@ -57,6 +57,7 @@ import type { ReplayResult } from "./ReplayResult";
 import type { ResourceTags } from "./ResourceTags";
 import type { ResponseCacheSettings } from "./ResponseCacheSettings";
 import type { RetentionSettings } from "./RetentionSettings";
+import type { RollbackInfo } from "./RollbackInfo";
 import type { RoutingRule } from "./RoutingRule";
 import type { ScheduledBackupEntry } from "./ScheduledBackupEntry";
 import type { ScheduledBackupSettings } from "./ScheduledBackupSettings";
@@ -180,6 +181,8 @@ export const commands = {
   listPlugins: () => invoke<PluginInfo[]>("list_plugins"),
   setPluginEnabled: (id: string, enabled: boolean) => invoke<PluginInfo[]>("set_plugin_enabled", { id, enabled }),
   getPluginsDir: () => invoke<string>("get_plugins_dir"),
+  getRollbackInfo: () => invoke<RollbackInfo | null>("get_rollback_info"),
+  rollbackToPreviousVersion: () => invoke<boolean>("rollback_to_previous_version"),
   discoverLocalModels: () => invoke<LocalServer[]>("discover_local_models"),
   probeLocalModelServer: (runtime: LocalRuntime, baseUrl: string) => invoke<LocalServer | null>("probe_local_model_server", { runtime, baseUrl }),
   addLocalModelProvider: (app: string, runtime: LocalRuntime, baseUrl: string, model: string) => invoke<Provider>("add_local_model_provider", { app, runtime, baseUrl, model }),

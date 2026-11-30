@@ -962,6 +962,18 @@
         "invalid": "未加载：",
         "declaredPaths": "可写入：",
         "presetsFor": "为 {{apps}} 添加预设"
+      },
+      "rollback": {
+        "title": "回滚上次更新",
+        "description": "CC Switch 安装更新时会保留当前版本的副本。如果更新出现问题，可以在这里退回到该版本。",
+        "none": "尚未保留旧版本。下次安装更新时会自动保留副本。",
+        "available": "旧版本：v{{version}}",
+        "keptAt": "保留于 {{when}}",
+        "incompatible": "无法回滚：数据库已升级到 v{{current}}，而该版本只能读取到 v{{supported}}。",
+        "button": "回滚",
+        "confirmTitle": "回滚到 v{{version}}？",
+        "confirmMessage": "CC Switch 将关闭、恢复旧版本并重新启动。你的数据保持不变。",
+        "failed": "回滚失败"
       }
     }
   },

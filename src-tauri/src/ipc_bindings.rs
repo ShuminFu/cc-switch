@@ -33,6 +33,7 @@ mod generate {
     use crate::services::provider::{BulkDeleteResult, BulkFailure, LiveChangePreview};
     use crate::services::provider_status::ProviderRuntimeStatus;
     use crate::services::resource_tags::ResourceTags;
+    use crate::services::rollback::RollbackInfo;
     use crate::services::scheduled_backup::{ScheduledBackupEntry, ScheduledBackupSettings};
     use crate::services::session_cost::SessionCost;
     use crate::services::sync_local::SyncPreferences;
@@ -900,6 +901,20 @@ mod generate {
                 name: "get_plugins_dir",
                 args: vec![],
                 ret: ty::<String>(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "get_rollback_info",
+                args: vec![],
+                ret: format!("{} | null", ty::<RollbackInfo>()),
+                imports: vec![ty::<RollbackInfo>()],
+                generic: false,
+            },
+            Cmd {
+                name: "rollback_to_previous_version",
+                args: vec![],
+                ret: ty::<bool>(),
                 imports: vec![],
                 generic: false,
             },

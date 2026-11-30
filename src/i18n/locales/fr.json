@@ -962,6 +962,18 @@
         "invalid": "Non chargé :",
         "declaredPaths": "Peut écrire :",
         "presetsFor": "Ajoute des modèles pour {{apps}}"
+      },
+      "rollback": {
+        "title": "Annuler la dernière mise à jour",
+        "description": "Lors de l’installation d’une mise à jour, CC Switch garde une copie de la version utilisée. Vous pouvez y revenir ici si la mise à jour pose problème.",
+        "none": "Aucune version précédente n’est conservée. Une copie sera faite automatiquement à la prochaine mise à jour.",
+        "available": "Version précédente : v{{version}}",
+        "keptAt": "Conservée le {{when}}",
+        "incompatible": "Impossible : la base de données a été mise à niveau en v{{current}}, mais cette version ne lit que jusqu’à la v{{supported}}.",
+        "button": "Revenir en arrière",
+        "confirmTitle": "Revenir à la v{{version}} ?",
+        "confirmMessage": "CC Switch se ferme, restaure la version précédente et la redémarre. Vos données restent inchangées.",
+        "failed": "Échec du retour en arrière"
       }
     }
   },

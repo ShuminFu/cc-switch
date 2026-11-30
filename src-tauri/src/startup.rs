@@ -738,6 +738,10 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     app.manage(commands::skill::SkillServiceState(Arc::clone(
         &skill_service,
     )));
+    // PL-10: delete files a Windows rollback could not remove while running.
+    if let Some(target) = crate::services::rollback::detect() {
+        std::thread::spawn(move || crate::services::rollback::cleanup_leftovers(&target));
+    }
     // PL-13: daily skills update check (respects catalogAutoUpdate).
     crate::services::skill::update_check::spawn_periodic(
         app.handle().clone(),

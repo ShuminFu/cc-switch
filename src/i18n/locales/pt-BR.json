@@ -962,6 +962,18 @@
         "invalid": "Não carregado:",
         "declaredPaths": "Pode gravar:",
         "presetsFor": "Adiciona predefinições para {{apps}}"
+      },
+      "rollback": {
+        "title": "Reverter a última atualização",
+        "description": "Ao instalar uma atualização, o CC Switch guarda uma cópia da versão em uso. Se a atualização der problema, você pode voltar para ela aqui.",
+        "none": "Nenhuma versão anterior foi guardada ainda. Uma cópia é feita automaticamente na próxima vez que você instalar uma atualização.",
+        "available": "Versão anterior: v{{version}}",
+        "keptAt": "Guardada em {{when}}",
+        "incompatible": "Não é possível: o banco de dados foi atualizado para v{{current}}, mas esta versão só lê até v{{supported}}.",
+        "button": "Reverter",
+        "confirmTitle": "Voltar para v{{version}}?",
+        "confirmMessage": "O CC Switch fecha, restaura a versão anterior e a inicia novamente. Seus dados continuam como estão.",
+        "failed": "Falha ao reverter"
       }
     }
   },

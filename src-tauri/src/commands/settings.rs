@@ -315,6 +315,9 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, AppError
         .map_err(|e| format!("下载更新失败: {e}"))?;
 
     log::info!("开始安装应用更新: {}", update.version);
+    // PL-10: keep the running version for a one-click rollback (best effort).
+    let _ = tauri::async_runtime::spawn_blocking(crate::services::rollback::snapshot_before_update)
+        .await;
 
     #[cfg(target_os = "windows")]
     {

@@ -962,6 +962,18 @@
         "invalid": "Nicht geladen:",
         "declaredPaths": "Darf schreiben:",
         "presetsFor": "Fügt Vorlagen für {{apps}} hinzu"
+      },
+      "rollback": {
+        "title": "Letztes Update zurücknehmen",
+        "description": "Beim Installieren eines Updates behält CC Switch eine Kopie der bisherigen Version. Macht das Update Probleme, können Sie hier zu ihr zurückkehren.",
+        "none": "Noch keine frühere Version gespeichert. Beim nächsten Update wird automatisch eine Kopie angelegt.",
+        "available": "Frühere Version: v{{version}}",
+        "keptAt": "Gespeichert am {{when}}",
+        "incompatible": "Nicht möglich: Die Datenbank wurde auf v{{current}} aktualisiert, diese Version kann aber nur bis v{{supported}} lesen.",
+        "button": "Zurücknehmen",
+        "confirmTitle": "Zu v{{version}} zurückkehren?",
+        "confirmMessage": "CC Switch wird beendet, stellt die frühere Version wieder her und startet sie. Ihre Daten bleiben unverändert.",
+        "failed": "Zurücknehmen fehlgeschlagen"
       }
     }
   },

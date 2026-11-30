@@ -962,6 +962,18 @@
         "invalid": "로드되지 않음:",
         "declaredPaths": "쓰기 가능:",
         "presetsFor": "{{apps}}용 프리셋 추가"
+      },
+      "rollback": {
+        "title": "마지막 업데이트 되돌리기",
+        "description": "CC Switch는 업데이트를 설치할 때 사용하던 버전의 복사본을 보관합니다. 업데이트에 문제가 있으면 여기에서 되돌릴 수 있습니다.",
+        "none": "아직 보관된 이전 버전이 없습니다. 다음에 업데이트를 설치할 때 자동으로 복사본이 만들어집니다.",
+        "available": "이전 버전: v{{version}}",
+        "keptAt": "{{when}}에 보관됨",
+        "incompatible": "되돌릴 수 없음: 데이터베이스가 v{{current}}(으)로 업그레이드되었지만 이 버전은 v{{supported}}까지만 읽을 수 있습니다.",
+        "button": "되돌리기",
+        "confirmTitle": "v{{version}}(으)로 되돌릴까요?",
+        "confirmMessage": "CC Switch가 종료되고 이전 버전을 복원한 뒤 다시 시작합니다. 데이터는 그대로 유지됩니다.",
+        "failed": "되돌리지 못했습니다"
       }
     }
   },
