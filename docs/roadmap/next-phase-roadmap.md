@@ -847,7 +847,8 @@ Today failover is an ordered queue only (`failover_switch.rs`, `circuit_breaker.
 **Type** feature · **Priority** P2 · **Size** L · **Depends on** REF-10, REF-11
 `get_takeover_status` (`services/proxy.rs:~686–724`) always returns false for OpenCode and OpenClaw and has no Hermes field. Implement `apply_takeover`/`detect_takeover` in their adapters, which brings failover, proxy usage stats and budgets to these apps. This closes the biggest gaps in the parity matrix.
 
-### FEAT-10 · OpenClaw MCP sync
+### FEAT-10 · ⛔ Blocked upstream · OpenClaw MCP sync
+> OpenClaw has no native MCP configuration to project into: upstream issue openclaw/openclaw#4834 ("Native MCP support") was closed as *not planned* on 2026-02-01, and its ACP client ignores `mcpServers`. Only an unshipped proposal (`agents.list[].mcp.servers`) exists, so writing it into users' configs would be guesswork. Revisit if OpenClaw ships and documents an MCP config key.
 **Type** feature · **Priority** P2 · **Size** M
 `services/mcp.rs:~142` says "OpenClaw MCP support is still in development (Issue #4834)", and MCP sync skips OpenClaw (`~230`). Implement `project_mcp` for OpenClaw's config, with import, export and round-trip tests.
 
