@@ -85,6 +85,7 @@ fn forwarder(max_attempts: usize) -> RequestForwarder {
         timeouts: crate::proxy::timeout_policy::TimeoutPolicy::default(),
         failover_enabled: true,
         max_attempts,
+        attempts: Default::default(),
     }
 }
 

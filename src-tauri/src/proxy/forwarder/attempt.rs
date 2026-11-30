@@ -959,6 +959,13 @@ impl RequestForwarder {
             Ok((response, resolved_claude_api_format, outbound_model))
         } else {
             let status_code = status.as_u16();
+            // CCS-704: a 429 cools the provider down for as long as the
+            // upstream asks; it is not a breaker failure.
+            if status_code == 429 {
+                self.router
+                    .record_rate_limit(&provider.id, app_type.as_str(), response.headers())
+                    .await;
+            }
             // CCS-502：错误体只用于诊断——最多读 64 KiB，且限时（首包超时），
             // 慢速吐字的 5xx 不能拖住故障转移，超大的错误体也不能驻留内存。
             // read_error_body 同样会按 content-encoding 解压（reqwest 未启用自动解压）。

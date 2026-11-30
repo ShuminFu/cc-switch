@@ -1,0 +1,72 @@
+import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
+import { useProvidersQuery } from "@/lib/query/queries";
+import type { AppId } from "@/lib/api";
+import { ProviderCooldowns } from "./ProviderCooldowns";
+import { RoutingJournal } from "./RoutingJournal";
+
+export interface RoutingPanelProps {
+  appType: AppId;
+  proxyRunning: boolean;
+}
+
+function Section({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="space-y-2">
+      <div>
+        <h4 className="text-sm font-semibold">{title}</h4>
+        {description && (
+          <p className="text-xs text-muted-foreground">{description}</p>
+        )}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/**
+ * Routing policy of one app (lazy-loaded into the proxy settings):
+ * cooldowns (CCS-704) and the explained routing journal.
+ */
+export default function RoutingPanel({
+  appType,
+  proxyRunning,
+}: RoutingPanelProps) {
+  const { t } = useTranslation();
+  const { data } = useProvidersQuery(appType);
+  const providerNames = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.values(data?.providers ?? {}).map((p) => [p.id, p.name]),
+      ),
+    [data],
+  );
+  return (
+    <div className="space-y-6">
+      <Section
+        title={t("routing.cooldowns.title")}
+        description={t("routing.cooldowns.description")}
+      >
+        <ProviderCooldowns
+          appType={appType}
+          providerNames={providerNames}
+          proxyRunning={proxyRunning}
+        />
+      </Section>
+      <Section
+        title={t("routing.journal.title")}
+        description={t("routing.journal.description")}
+      >
+        <RoutingJournal appType={appType} proxyRunning={proxyRunning} />
+      </Section>
+    </div>
+  );
+}

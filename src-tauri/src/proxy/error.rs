@@ -82,10 +82,43 @@ pub enum ProxyError {
     #[allow(dead_code)]
     #[error("内部错误: {0}")]
     Internal(String),
+
+    /// Routing policy excluded every provider (all rate limited, budget
+    /// blocked …); answered locally (CCS-704, CCS-701).
+    #[error("{message}")]
+    RouteUnavailable {
+        status: u16,
+        message: String,
+        retry_after_secs: Option<u64>,
+    },
 }
 
 impl IntoResponse for ProxyError {
     fn into_response(self) -> Response {
+        if let ProxyError::RouteUnavailable {
+            status,
+            message,
+            retry_after_secs,
+        } = &self
+        {
+            let http_status =
+                StatusCode::from_u16(*status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+            let body = json!({
+                "error": {
+                    "message": message,
+                    "type": if *status == 429 { "rate_limit_error" } else { "proxy_error" },
+                }
+            });
+            let mut response = (http_status, Json(body)).into_response();
+            if let Some(secs) = retry_after_secs {
+                if let Ok(value) = axum::http::HeaderValue::from_str(&secs.to_string()) {
+                    response
+                        .headers_mut()
+                        .insert(axum::http::header::RETRY_AFTER, value);
+                }
+            }
+            return response;
+        }
         let (status, body) = match &self {
             ProxyError::UpstreamError {
                 status: upstream_status,
@@ -168,7 +201,9 @@ impl IntoResponse for ProxyError {
                     ProxyError::Internal(_) => {
                         (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
                     }
-                    ProxyError::UpstreamError { .. } => unreachable!(),
+                    ProxyError::UpstreamError { .. } | ProxyError::RouteUnavailable { .. } => {
+                        unreachable!()
+                    }
                 };
 
                 let error_body = json!({

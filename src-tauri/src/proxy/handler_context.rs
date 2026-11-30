@@ -67,6 +67,8 @@ pub struct RequestContext {
     pub optimizer_config: OptimizerConfig,
     /// Copilot 优化器配置
     pub copilot_optimizer_config: CopilotOptimizerConfig,
+    /// Why the providers were picked in this order (roadmap risk #4).
+    pub routing: crate::proxy::routing::decision::RoutingDecision,
 }
 
 impl RequestContext {
@@ -128,17 +130,37 @@ impl RequestContext {
 
         // 使用共享的 ProviderRouter 选择 Provider（熔断器状态跨请求保持）
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
-        let providers = state
+        let route_request = crate::proxy::provider_router::RouteRequest {
+            model: request_model.clone(),
+            session_id: session_id.clone(),
+        };
+        let selection = state
             .provider_router
-            .select_providers(app_type_str)
+            .select(app_type_str, &route_request)
             .await
-            .map_err(|e| match e {
-                crate::error::AppError::AllProvidersCircuitOpen => {
-                    ProxyError::AllProvidersCircuitOpen
+            .map_err(|e| {
+                use crate::proxy::provider_router::SelectError;
+                match e {
+                    SelectError::AllCircuitOpen => ProxyError::AllProvidersCircuitOpen,
+                    SelectError::NoProviders => ProxyError::NoProvidersConfigured,
+                    SelectError::Unavailable {
+                        status,
+                        message,
+                        retry_after_secs,
+                        decision,
+                    } => {
+                        crate::proxy::routing::decision::publish(&decision, None);
+                        ProxyError::RouteUnavailable {
+                            status,
+                            message,
+                            retry_after_secs,
+                        }
+                    }
+                    SelectError::Internal(e) => ProxyError::DatabaseError(e.to_string()),
                 }
-                crate::error::AppError::NoProvidersConfigured => ProxyError::NoProvidersConfigured,
-                _ => ProxyError::DatabaseError(e.to_string()),
             })?;
+        let routing = selection.decision;
+        let providers = selection.providers;
 
         let provider = providers
             .first()
@@ -173,6 +195,7 @@ impl RequestContext {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
+            routing,
         })
     }
 

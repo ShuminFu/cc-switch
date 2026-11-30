@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   Server,
   Activity,
@@ -28,6 +28,11 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import type { SettingsFormState } from "@/hooks/useSettings";
+
+// Routing policy UI (CCS-701…714) is its own chunk.
+const RoutingPanel = lazy(
+  () => import("@/components/proxy/routing/RoutingPanel"),
+);
 
 interface ProxyTabContentProps {
   settings: SettingsFormState;
@@ -239,6 +244,14 @@ export function ProxyTabContent({
                           appType={appType}
                           disabled={failoverDisabled}
                         />
+                      </div>
+                      <div className="border-t border-border/50 pt-6">
+                        <Suspense fallback={null}>
+                          <RoutingPanel
+                            appType={appType}
+                            proxyRunning={isRunning}
+                          />
+                        </Suspense>
                       </div>
                     </TabsContent>
                   );

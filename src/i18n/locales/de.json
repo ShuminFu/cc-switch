@@ -3391,5 +3391,21 @@
       "summary": "CC Switch ist bereit. Wechsle Anbieter über die Liste, das Menü im Infobereich oder die Befehlspalette (Strg/Cmd+K).",
       "reopen": "Du kannst diesen Assistenten jederzeit über die Befehlspalette erneut starten."
     }
+  },
+  "routing": {
+    "inspectorLabel": "Weiterleitung:",
+    "cooldowns": {
+      "title": "Abkühlphasen",
+      "description": "Anbieter, die mit 429 antworten, werden bis zur angekündigten Rücksetzzeit übersprungen; Anbieter mit aufgebrauchtem Kontingent werden zuletzt versucht.",
+      "none": "Kein Anbieter befindet sich in einer Abkühlphase.",
+      "rateLimited": "Ratenlimit, noch {{seconds}} s",
+      "quotaExhausted": "Kontingent aufgebraucht, noch {{seconds}} s",
+      "clear": "Abkühlphase jetzt beenden"
+    },
+    "journal": {
+      "title": "Routing-Entscheidungen",
+      "description": "Warum jede der letzten Anfragen an ihren Anbieter ging.",
+      "empty": "Noch keine gerouteten Anfragen."
+    }
   }
 }

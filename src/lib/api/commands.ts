@@ -131,6 +131,7 @@ import type {
   InspectorSummary,
   InspectorEntry,
 } from "@/types/proxy";
+import type { CooldownView, RoutingJournalEntry } from "@/types/routing";
 import type { SubscriptionQuota } from "@/types/subscription";
 import type {
   DailyStats,
@@ -662,6 +663,22 @@ export interface Commands {
   get_proxy_config_for_app: {
     args: { appType: string };
     result: AppProxyConfig;
+  };
+  get_provider_cooldowns: {
+    args: { appType: string };
+    result: CooldownView[];
+  };
+  clear_provider_cooldown: {
+    args: { appType: string; providerId: string };
+    result: void;
+  };
+  get_routing_journal: {
+    args: {
+      appType: string | null;
+      traceId: string | null;
+      limit: number | null;
+    };
+    result: RoutingJournalEntry[];
   };
   get_proxy_metrics: {
     args: void;
@@ -1610,6 +1627,9 @@ export const COMMAND_NAMES = [
   "get_proxy_config",
   "get_proxy_config_for_app",
   "get_proxy_metrics",
+  "get_provider_cooldowns",
+  "clear_provider_cooldown",
+  "get_routing_journal",
   "set_request_inspector_enabled",
   "get_request_inspector_enabled",
   "list_inspected_requests",

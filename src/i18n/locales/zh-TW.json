@@ -3391,5 +3391,21 @@
       "summary": "CC Switch 已就緒。可以在列表、系統匣選單或命令面板（Ctrl/Cmd+K）中切換供應商。",
       "reopen": "隨時可以從命令面板再次執行此精靈。"
     }
+  },
+  "routing": {
+    "inspectorLabel": "路由：",
+    "cooldowns": {
+      "title": "冷卻",
+      "description": "回傳 429 的供應商會在其宣告的重設時間之前被略過；額度耗盡的供應商排到最後嘗試。",
+      "none": "目前沒有處於冷卻中的供應商。",
+      "rateLimited": "已限流，剩餘 {{seconds}} 秒",
+      "quotaExhausted": "額度已用盡，剩餘 {{seconds}} 秒",
+      "clear": "立即結束冷卻"
+    },
+    "journal": {
+      "title": "路由決策",
+      "description": "最近每個請求為何被送往對應的供應商。",
+      "empty": "尚無經過路由的請求。"
+    }
   }
 }

@@ -3391,5 +3391,21 @@
       "summary": "CC Switch 已就绪。可以在列表、托盘菜单或命令面板（Ctrl/Cmd+K）中切换供应商。",
       "reopen": "随时可以从命令面板再次运行此向导。"
     }
+  },
+  "routing": {
+    "inspectorLabel": "路由：",
+    "cooldowns": {
+      "title": "冷却",
+      "description": "返回 429 的供应商会在其声明的重置时间之前被跳过；额度耗尽的供应商排到最后尝试。",
+      "none": "当前没有处于冷却中的供应商。",
+      "rateLimited": "已限流，剩余 {{seconds}} 秒",
+      "quotaExhausted": "额度已用尽，剩余 {{seconds}} 秒",
+      "clear": "立即结束冷却"
+    },
+    "journal": {
+      "title": "路由决策",
+      "description": "最近每个请求为何被发往对应的供应商。",
+      "empty": "暂无经过路由的请求。"
+    }
   }
 }

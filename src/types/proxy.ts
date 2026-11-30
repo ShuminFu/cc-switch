@@ -194,4 +194,6 @@ export interface InspectorEntry {
   upstreamRequest?: CapturedMessage | null;
   upstreamStream?: CapturedMessage | null;
   clientResponse?: CapturedMessage | null;
+  /** Why the request was routed where it went. */
+  routing?: string | null;
 }

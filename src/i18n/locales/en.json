@@ -3391,5 +3391,21 @@
       "summary": "CC Switch is ready. Switch providers from the list, the tray menu or the command palette (Ctrl/Cmd+K).",
       "reopen": "Run this wizard again any time from the command palette."
     }
+  },
+  "routing": {
+    "inspectorLabel": "Routing:",
+    "cooldowns": {
+      "title": "Cooldowns",
+      "description": "Providers that answered 429 are skipped until the reset time they announced; providers with an exhausted quota are tried last.",
+      "none": "No provider is cooling down.",
+      "rateLimited": "rate limited, {{seconds}}s left",
+      "quotaExhausted": "quota exhausted, {{seconds}}s left",
+      "clear": "End cooldown now"
+    },
+    "journal": {
+      "title": "Routing decisions",
+      "description": "Why each recent request went to its provider.",
+      "empty": "No routed requests yet."
+    }
   }
 }

@@ -157,6 +157,8 @@ pub struct RequestForwarder {
     /// `max_attempts = max_retries + 1`，所以 max_retries=0 表示仅尝试一家、
     /// max_retries=3（默认）表示最多 4 家。loop 同时受 providers.len() 自然限制。
     max_attempts: usize,
+    /// Attempt outcomes for the routing explanation ("A failed: 502").
+    attempts: std::sync::Mutex<Vec<String>>,
 }
 
 impl RequestForwarder {
@@ -244,6 +246,33 @@ impl RequestForwarder {
             timeouts,
             failover_enabled,
             max_attempts,
+            attempts: Default::default(),
+        }
+    }
+
+    /// Records one attempt outcome for the routing explanation.
+    fn note_attempt(&self, note: String) {
+        self.attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(note);
+    }
+
+    /// Attempt outcomes recorded so far (drained).
+    pub fn take_attempts(&self) -> Vec<String> {
+        std::mem::take(&mut *self.attempts.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// Short form of an attempt error for the routing explanation.
+fn attempt_error_label(error: &ProxyError) -> String {
+    match error {
+        ProxyError::UpstreamError { status, .. } => format!("HTTP {status}"),
+        ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => "timeout".to_string(),
+        ProxyError::ForwardFailed(_) => "connection failed".to_string(),
+        other => {
+            let text = other.to_string();
+            text.chars().take(80).collect()
         }
     }
 }

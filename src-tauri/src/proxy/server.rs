@@ -474,7 +474,6 @@ impl ProxyServer {
     }
 
     /// The shared router (routing snapshot, writer, breakers).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn provider_router(&self) -> Arc<ProviderRouter> {
         self.state.provider_router.clone()
     }

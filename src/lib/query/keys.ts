@@ -108,6 +108,13 @@ export const queryKeys = {
       ["inspectedRequests", traceId] as const,
   },
 
+  /** Routing policy state (CCS-701…714). */
+  routing: {
+    all: ["routing"] as const,
+    cooldowns: (appType: string) => ["routing", "cooldowns", appType] as const,
+    journal: (appType: string) => ["routing", "journal", appType] as const,
+  },
+
   failover: {
     queue: (appType: string) => ["failoverQueue", appType] as const,
     availableProviders: (appType: string) =>

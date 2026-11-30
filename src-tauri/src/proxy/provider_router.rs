@@ -7,6 +7,8 @@ use crate::error::AppError;
 use crate::provider::Provider;
 use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerConfig};
 use crate::proxy::kinds::BreakerKey;
+use crate::proxy::routing::cooldown::{self, CooldownKind, CooldownRegistry, CooldownView};
+use crate::proxy::routing::decision::{NoteAction, RoutingDecision};
 use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
 use crate::proxy::usage::writer::{DbWriter, HealthWrite, OnWritten};
 use std::collections::HashMap;
@@ -42,6 +44,58 @@ pub struct ProviderRouter {
     snapshots: SnapshotStore,
     /// Batched writer for usage and health rows (CCS-512).
     writer: DbWriter,
+    /// Rate-limit cooldowns and exhausted quotas (CCS-704, CCS-714).
+    cooldowns: CooldownRegistry,
+}
+
+/// What the router knows about a request when it picks providers.
+#[derive(Debug, Clone, Default)]
+pub struct RouteRequest {
+    /// Model the client asked for.
+    pub model: String,
+    pub session_id: String,
+}
+
+/// Providers to try, in order, and why.
+#[derive(Debug, Clone)]
+pub struct Selection {
+    pub providers: Vec<Provider>,
+    pub decision: RoutingDecision,
+}
+
+/// Why no provider could be selected.
+#[derive(Debug)]
+pub enum SelectError {
+    NoProviders,
+    AllCircuitOpen,
+    /// Every candidate is excluded by policy (cooldown, budget …); the
+    /// request is answered locally with `status`.
+    Unavailable {
+        status: u16,
+        message: String,
+        retry_after_secs: Option<u64>,
+        decision: Box<RoutingDecision>,
+    },
+    Internal(AppError),
+}
+
+impl From<SelectError> for AppError {
+    fn from(e: SelectError) -> Self {
+        match e {
+            SelectError::NoProviders => AppError::NoProvidersConfigured,
+            SelectError::AllCircuitOpen => AppError::AllProvidersCircuitOpen,
+            SelectError::Unavailable { message, .. } => AppError::Message(message),
+            SelectError::Internal(e) => e,
+        }
+    }
+}
+
+fn provider_label(provider: &Provider) -> String {
+    if provider.name.is_empty() {
+        provider.id.clone()
+    } else {
+        provider.name.clone()
+    }
 }
 
 impl ProviderRouter {
@@ -50,6 +104,7 @@ impl ProviderRouter {
         Self {
             snapshots: SnapshotStore::new(db.clone()),
             writer: DbWriter::spawn(db.clone()),
+            cooldowns: CooldownRegistry::default(),
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             written_health: std::sync::Mutex::new(HashMap::new()),
@@ -118,55 +173,182 @@ impl ProviderRouter {
     /// - 故障转移关闭时：仅返回当前供应商
     /// - 故障转移开启时：仅使用故障转移队列，按队列顺序依次尝试（P1 → P2 → ...）
     pub async fn select_providers(&self, app_type: &str) -> Result<Vec<Provider>, AppError> {
-        let mut result = Vec::new();
-        let mut total_providers = 0usize;
-        let mut circuit_open_count = 0usize;
+        self.select(app_type, &RouteRequest::default())
+            .await
+            .map(|s| s.providers)
+            .map_err(AppError::from)
+    }
 
+    /// Picks the providers to try for one request and records why (CCS-704
+    /// and the later routing policies): base candidates (failover queue or
+    /// current provider) → circuit breakers → cooldowns.
+    pub async fn select(
+        &self,
+        app_type: &str,
+        request: &RouteRequest,
+    ) -> Result<Selection, SelectError> {
+        let _ = request;
         // CCS-512: everything comes from the routing snapshot.
-        let snapshot = self.snapshot().await?;
+        let snapshot = self.snapshot().await.map_err(SelectError::Internal)?;
         let routing = snapshot.app(app_type);
         let auto_failover_enabled = routing.config.auto_failover_enabled;
+        let mut decision = RoutingDecision::new(app_type);
 
-        if auto_failover_enabled {
+        // 1. Base candidates.
+        let base: Vec<Provider> = if auto_failover_enabled {
             // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...）
-            total_providers = routing.queue.len();
+            routing
+                .queue
+                .iter()
+                .filter_map(|id| routing.providers.get(id).cloned())
+                .collect()
+        } else {
+            // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
+            routing
+                .current_provider_id(app_type)
+                .and_then(|id| routing.providers.get(&id).cloned())
+                .into_iter()
+                .collect()
+        };
+        if base.is_empty() {
+            log::warn!("[{app_type}] [FO-005] 未配置供应商");
+            return Err(SelectError::NoProviders);
+        }
 
-            for provider_id in &routing.queue {
-                let Some(provider) = routing.providers.get(provider_id).cloned() else {
-                    continue;
-                };
-
+        // 2. Circuit breakers (failover mode only).
+        let mut candidates = Vec::with_capacity(base.len());
+        if auto_failover_enabled {
+            for provider in base {
                 let breaker = self
                     .get_or_create_circuit_breaker(BreakerKey::new(app_type, &provider.id))
                     .await;
-
                 if breaker.is_available().await {
-                    result.push(provider);
+                    candidates.push(provider);
                 } else {
-                    circuit_open_count += 1;
+                    decision.note(
+                        &provider.id,
+                        &provider_label(&provider),
+                        NoteAction::Skipped,
+                        "circuit breaker open",
+                    );
                 }
+            }
+            if candidates.is_empty() {
+                log::warn!("[{app_type}] [FO-004] 所有供应商均已熔断");
+                return Err(SelectError::AllCircuitOpen);
             }
         } else {
-            // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
-            if let Some(current_id) = routing.current_provider_id(app_type) {
-                if let Some(current) = routing.providers.get(&current_id).cloned() {
-                    total_providers = 1;
-                    result.push(current);
+            candidates = base;
+        }
+
+        // 3. Cooldowns (CCS-704): rate-limited providers are skipped until
+        //    their reset, exhausted quotas are tried last (CCS-714).
+        let mut ready = Vec::with_capacity(candidates.len());
+        let mut demoted = Vec::new();
+        let mut shortest_wait: Option<u64> = None;
+        for provider in candidates {
+            let key = BreakerKey::new(app_type, &provider.id);
+            match self.cooldowns.get(&key) {
+                Some(view) if view.kind == CooldownKind::RateLimited => {
+                    shortest_wait = Some(
+                        shortest_wait.map_or(view.remaining_secs, |w| w.min(view.remaining_secs)),
+                    );
+                    decision.note(
+                        &provider.id,
+                        &provider_label(&provider),
+                        NoteAction::Skipped,
+                        format!("cooldown {}s ({})", view.remaining_secs, view.source),
+                    );
                 }
+                Some(view) => {
+                    decision.note(
+                        &provider.id,
+                        &provider_label(&provider),
+                        NoteAction::Demoted,
+                        format!(
+                            "quota exhausted for {}s ({})",
+                            view.remaining_secs, view.source
+                        ),
+                    );
+                    demoted.push(provider);
+                }
+                None => ready.push(provider),
             }
         }
+        ready.extend(demoted);
 
-        if result.is_empty() {
-            if total_providers > 0 && circuit_open_count == total_providers {
-                log::warn!("[{app_type}] [FO-004] 所有供应商均已熔断");
-                return Err(AppError::AllProvidersCircuitOpen);
-            } else {
-                log::warn!("[{app_type}] [FO-005] 未配置供应商");
-                return Err(AppError::NoProvidersConfigured);
-            }
+        if ready.is_empty() {
+            let wait = shortest_wait.unwrap_or(1).max(1);
+            let message =
+                format!("All providers for {app_type} are rate limited; retry in {wait}s");
+            log::warn!("[{app_type}] [FO-006] {message}");
+            return Err(SelectError::Unavailable {
+                status: 429,
+                message,
+                retry_after_secs: Some(wait),
+                decision: Box::new(decision),
+            });
         }
 
-        Ok(result)
+        decision.order = ready.iter().map(|p| p.id.clone()).collect();
+        Ok(Selection {
+            providers: ready,
+            decision,
+        })
+    }
+
+    /// A 429 from `provider_id`: cool it down for as long as the response
+    /// asks (CCS-704). The breaker is not touched, but an open breaker does
+    /// not half-open before the cooldown ends. Returns the cooldown.
+    pub async fn record_rate_limit(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        headers: &http::HeaderMap,
+    ) -> Duration {
+        let (duration, source) =
+            cooldown::rate_limit_cooldown(headers, std::time::SystemTime::now());
+        self.set_cooldown(
+            provider_id,
+            app_type,
+            duration,
+            CooldownKind::RateLimited,
+            source,
+        )
+        .await;
+        duration
+    }
+
+    /// Puts a provider in a cooldown and holds its breaker until it ends.
+    pub async fn set_cooldown(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        duration: Duration,
+        kind: CooldownKind,
+        source: String,
+    ) {
+        let key = BreakerKey::new(app_type, provider_id);
+        self.cooldowns.set(key.clone(), duration, kind, source);
+        if kind == CooldownKind::RateLimited {
+            if let Some(until) = self.cooldowns.until(&key) {
+                self.get_or_create_circuit_breaker(key)
+                    .await
+                    .hold_until(until);
+            }
+        }
+        crate::ui_events::emit_provider_health_changed();
+    }
+
+    /// Active cooldowns of an app (UI countdown).
+    pub fn list_cooldowns(&self, app_type: &str) -> Vec<CooldownView> {
+        self.cooldowns.list(app_type)
+    }
+
+    /// Ends a provider's cooldown (manual reset).
+    pub fn clear_cooldown(&self, provider_id: &str, app_type: &str) {
+        self.cooldowns
+            .clear(&BreakerKey::new(app_type, provider_id));
     }
 
     /// 请求执行前获取熔断器“放行许可”
@@ -233,6 +415,19 @@ impl ProviderRouter {
             breaker
                 .record_failure_with_reason(used_half_open_permit, reason)
                 .await;
+            // CCS-704: a rate-limit error seen without reset headers (e.g. a
+            // mid-stream error event) still cools the provider down, and a
+            // RateLimited breaker waits for that cooldown.
+            if reason == super::circuit_breaker::OpenReason::RateLimited {
+                self.set_cooldown(
+                    provider_id,
+                    app_type,
+                    cooldown::DEFAULT_RATE_LIMIT_COOLDOWN,
+                    CooldownKind::RateLimited,
+                    "rate limit error".to_string(),
+                )
+                .await;
+            }
         }
 
         // 2. 更新数据库健康状态：只在状态变化时写（CCS-514）。
@@ -267,6 +462,7 @@ impl ProviderRouter {
 
     /// 重置指定供应商的熔断器
     pub async fn reset_provider_breaker(&self, provider_id: &str, app_type: &str) {
+        self.clear_cooldown(provider_id, app_type);
         self.reset_circuit_breaker(&BreakerKey::new(app_type, provider_id))
             .await;
     }
@@ -362,6 +558,7 @@ impl ProviderRouter {
             .write()
             .await
             .retain(|key, _| key.provider != provider_id);
+        self.cooldowns.remove_provider(provider_id);
         self.written_health
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -710,5 +907,132 @@ mod tests {
         let third = router.allow_provider_request("a", "claude").await;
         assert!(third.allowed);
         assert!(third.used_half_open_permit);
+    }
+
+    async fn failover_router(ids: &[&str]) -> (Arc<Database>, ProviderRouter) {
+        let db = Arc::new(Database::memory().unwrap());
+        for (i, id) in ids.iter().enumerate() {
+            let mut p = Provider::with_id(id.to_string(), id.to_uppercase(), json!({}), None);
+            p.sort_index = Some(i);
+            db.save_provider("claude", &p).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        let router = ProviderRouter::new(db.clone());
+        (db, router)
+    }
+
+    fn ids(selection: &Selection) -> Vec<&str> {
+        selection.providers.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    /// CCS-704: `retry-after: 30` → skipped for 30 s, breaker untouched;
+    /// an exhausted quota only demotes; all rate limited → local 429.
+    #[tokio::test]
+    #[serial]
+    async fn rate_limit_cooldown_skips_provider_without_touching_the_breaker() {
+        let _home = TempHome::new();
+        let (_db, router) = failover_router(&["a", "b"]).await;
+        let mut headers = http::HeaderMap::new();
+        headers.insert("retry-after", "30".parse().unwrap());
+        let cooldown = router.record_rate_limit("a", "claude", &headers).await;
+        assert_eq!(cooldown, Duration::from_secs(30));
+
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b"]);
+        assert_eq!(selection.decision.notes[0].action, NoteAction::Skipped);
+        assert!(selection.decision.notes[0]
+            .reason
+            .starts_with("cooldown 30s"));
+        let stats = router
+            .get_circuit_breaker_stats("a", "claude")
+            .await
+            .unwrap();
+        assert_eq!(stats.failed_requests, 0);
+        assert_eq!(
+            stats.state,
+            crate::proxy::circuit_breaker::CircuitState::Closed
+        );
+
+        router
+            .set_cooldown(
+                "b",
+                "claude",
+                Duration::from_secs(60),
+                CooldownKind::QuotaExhausted,
+                "test".into(),
+            )
+            .await;
+        router.clear_cooldown("a", "claude");
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["a", "b"], "exhausted quota is tried last");
+
+        router.record_rate_limit("a", "claude", &headers).await;
+        router.record_rate_limit("b", "claude", &headers).await;
+        match router.select("claude", &RouteRequest::default()).await {
+            Err(SelectError::Unavailable {
+                status,
+                retry_after_secs,
+                ..
+            }) => {
+                assert_eq!(status, 429);
+                assert!(retry_after_secs.unwrap() <= 30);
+            }
+            other => panic!("expected local 429, got {other:?}"),
+        }
+    }
+
+    /// CCS-704: a rate-limit error without headers (mid-stream) counts for
+    /// the breaker but also cools the provider down; the RateLimited breaker
+    /// does not half-open before the cooldown ends.
+    #[tokio::test]
+    #[serial]
+    async fn rate_limited_breaker_waits_for_cooldown() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b"]).await;
+        db.update_circuit_breaker_config(&CircuitBreakerConfig {
+            failure_threshold: 1,
+            timeout_seconds: 0,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let router = {
+            drop(router);
+            ProviderRouter::new(db.clone())
+        };
+        router
+            .record_result(
+                "a",
+                "claude",
+                false,
+                false,
+                Some("rate_limit_error: too many requests".into()),
+            )
+            .await
+            .unwrap();
+        let stats = router
+            .get_circuit_breaker_stats("a", "claude")
+            .await
+            .unwrap();
+        assert_eq!(
+            stats.open_reason,
+            Some(crate::proxy::circuit_breaker::OpenReason::RateLimited)
+        );
+        // Breaker timeout is 0 s, but the cooldown holds it open.
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b"]);
+        assert!(!router.allow_provider_request("a", "claude").await.allowed);
     }
 }

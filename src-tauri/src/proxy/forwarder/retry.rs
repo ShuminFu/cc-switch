@@ -700,7 +700,37 @@ impl RequestForwarder {
                     let category = self.categorize_proxy_error(&e, provider);
 
                     match category {
+                        ErrorCategory::Retryable
+                            if matches!(e, ProxyError::UpstreamError { status: 429, .. }) =>
+                        {
+                            // CCS-704: rate limited — the provider is cooling
+                            // down (set in `forward`), the breaker is untouched.
+                            self.router
+                                .release_permit_neutral(
+                                    &provider.id,
+                                    app_type_str,
+                                    used_half_open_permit,
+                                )
+                                .await;
+                            self.note_attempt(format!(
+                                "{} rate limited (429), cooling down",
+                                provider.name
+                            ));
+                            {
+                                let mut status = self.status.write().await;
+                                status.last_error =
+                                    Some(format!("Provider {} 限流: {}", provider.name, e));
+                            }
+                            last_error = Some(e);
+                            last_provider = Some(provider.clone());
+                            continue;
+                        }
                         ErrorCategory::Retryable => {
+                            self.note_attempt(format!(
+                                "{} failed: {}",
+                                provider.name,
+                                attempt_error_label(&e)
+                            ));
                             // 可重试：真正的 provider 故障 → 记录失败并更新熔断器/DB 健康度
                             let _ = self
                                 .router

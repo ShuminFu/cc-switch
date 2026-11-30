@@ -90,6 +90,12 @@ function EntryDetail({ entry }: { entry: InspectorEntry }) {
   const { t } = useTranslation();
   return (
     <Tabs defaultValue="clientRequest" className="w-full">
+      {entry.routing && (
+        <p className="mb-2 rounded border bg-muted/40 px-3 py-1.5 text-xs">
+          <span className="font-medium">{t("routing.inspectorLabel")}</span>{" "}
+          {entry.routing}
+        </p>
+      )}
       <TabsList className="grid w-full grid-cols-4">
         {PHASES.map((phase) => (
           <TabsTrigger key={phase} value={phase} className="text-xs">

@@ -153,6 +153,9 @@ struct Inner {
     next_permit_id: u64,
     /// 最近一次打开熔断器的原因（Open 期间有效）
     open_reason: Option<OpenReason>,
+    /// An Open breaker does not half-open before this instant: the
+    /// provider's rate-limit cooldown (CCS-704).
+    hold_until: Option<Instant>,
 }
 
 impl Inner {
@@ -168,6 +171,7 @@ impl Inner {
             outstanding_probes: Vec::new(),
             next_permit_id: 1,
             open_reason: None,
+            hold_until: None,
         }
     }
 
@@ -213,6 +217,7 @@ impl Inner {
     fn enter_closed(&mut self) {
         self.state = CircuitState::Closed;
         self.open_reason = None;
+        self.hold_until = None;
         self.opened_at = None;
         self.consecutive_failures = 0;
         self.consecutive_successes = 0;
@@ -225,6 +230,9 @@ impl Inner {
     /// Open 且超时已到 → 转为 HalfOpen
     fn maybe_recover(&mut self, timeout_seconds: u64) -> bool {
         if self.state == CircuitState::Open {
+            if self.hold_until.is_some_and(|until| Instant::now() < until) {
+                return false;
+            }
             if let Some(opened_at) = self.opened_at {
                 if opened_at.elapsed().as_secs() >= timeout_seconds {
                     log::info!(
@@ -267,6 +275,43 @@ impl Inner {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    /// CCS-501 + CCS-704: a RateLimited breaker waits for the cooldown even
+    /// when its own timeout has passed, and a probe cannot re-admit it.
+    #[tokio::test]
+    async fn rate_limited_breaker_waits_for_the_cooldown() {
+        let breaker = CircuitBreaker::new(CircuitBreakerConfig {
+            failure_threshold: 1,
+            timeout_seconds: 0,
+            ..Default::default()
+        });
+        breaker
+            .record_failure_with_reason(false, OpenReason::RateLimited)
+            .await;
+        breaker.hold_until(Instant::now() + std::time::Duration::from_secs(60));
+        assert!(!breaker.is_available().await);
+        assert!(!breaker.probe_succeeded());
+        assert!(!breaker.allow_request().await.allowed);
+
+        breaker.hold_until(Instant::now()); // an earlier hold does not shorten it
+        assert!(!breaker.is_available().await);
+
+        let released = CircuitBreaker::new(CircuitBreakerConfig {
+            failure_threshold: 1,
+            timeout_seconds: 0,
+            ..Default::default()
+        });
+        released
+            .record_failure_with_reason(false, OpenReason::RateLimited)
+            .await;
+        released.hold_until(Instant::now() - std::time::Duration::from_millis(1));
+        assert!(released.is_available().await, "expired hold releases it");
     }
 }
 
@@ -333,6 +378,15 @@ impl CircuitBreaker {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .failure_threshold
+    }
+
+    /// Keeps an Open breaker from half-opening before `until` (the
+    /// provider's rate-limit cooldown, CCS-704). Does not open it.
+    pub fn hold_until(&self, until: Instant) {
+        let mut inner = self.lock();
+        if inner.hold_until.is_none_or(|current| current < until) {
+            inner.hold_until = Some(until);
+        }
     }
 
     /// 更新熔断器配置（热更新，不重置状态）
@@ -513,6 +567,10 @@ impl CircuitBreaker {
     /// 让下一个真实请求作为探测请求验证恢复。
     pub fn probe_succeeded(&self) -> bool {
         let mut inner = self.lock();
+        if inner.hold_until.is_some_and(|until| Instant::now() < until) {
+            // Rate limited: wait for the cooldown, not the probe (CCS-704).
+            return false;
+        }
         if inner.state == CircuitState::Open {
             log::info!(
                 "[{}] 主动探测成功，熔断器 Open → HalfOpen",

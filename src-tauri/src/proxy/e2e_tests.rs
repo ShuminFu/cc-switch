@@ -1354,3 +1354,117 @@ async fn p99_overhead_unchanged_while_dashboard_query_holds_the_database() {
     wait_for_written_rows(&harness, 125).await;
     harness.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// CCS-704: rate-limit-aware cooldowns
+// ---------------------------------------------------------------------------
+
+fn rate_limited_body() -> Canned {
+    Canned {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        content_type: "application/json",
+        body:
+            json!({"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
+                .to_string(),
+    }
+}
+
+fn named_provider(upstream: &str, id: &str) -> Provider {
+    let mut p = claude_provider(upstream, None);
+    p.id = id.to_string();
+    p.name = id.to_uppercase();
+    p
+}
+
+/// CCS-704 AC: a 429 with `retry-after: 30` puts the provider in a 30 s
+/// cooldown — the next request skips it — and the breaker is untouched. The
+/// routing journal explains both decisions.
+#[tokio::test]
+#[serial_test::serial]
+async fn retry_after_429_skips_provider_for_the_cooldown_and_leaves_breaker_alone() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let limited = spawn_upstream_with_headers(rate_limited_body(), &[("retry-after", "30")]).await;
+    let healthy = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start_with(
+        vec![
+            named_provider(&limited.url, "a"),
+            named_provider(&healthy.url, "b"),
+        ],
+        true,
+    )
+    .await;
+
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "first request fails over: {text}");
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        limited.requests.lock().unwrap().len(),
+        1,
+        "provider A is skipped during its cooldown"
+    );
+    assert_eq!(healthy.requests.lock().unwrap().len(), 2);
+
+    let router = harness.server.provider_router();
+    let cooldowns = router.list_cooldowns("claude");
+    assert_eq!(cooldowns.len(), 1);
+    assert_eq!(cooldowns[0].provider_id, "a");
+    assert!(
+        (28..=30).contains(&cooldowns[0].remaining_secs),
+        "{cooldowns:?}"
+    );
+    assert_eq!(cooldowns[0].source, "retry-after: 30");
+    let stats = harness
+        .server
+        .get_circuit_breaker_stats("a", "claude")
+        .await
+        .expect("breaker exists");
+    assert_eq!(stats.failed_requests, 0, "429 is not a breaker failure");
+    assert_eq!(
+        stats.state,
+        super::circuit_breaker::CircuitState::Closed,
+        "{stats:?}"
+    );
+
+    let journal = super::routing::decision::journal().recent(Some("claude"), 2);
+    assert!(
+        journal[0].explanation.contains("skipped A: cooldown")
+            && journal[0].explanation.contains("retry-after: 30")
+            && journal[0].explanation.starts_with("routed to B"),
+        "{}",
+        journal[0].explanation
+    );
+    assert!(
+        journal[1].explanation.contains("A rate limited (429)"),
+        "{}",
+        journal[1].explanation
+    );
+    harness.stop().await;
+}
+
+/// CCS-704: with failover off, a rate-limited current provider is not
+/// hammered — requests during its cooldown are answered locally with 429
+/// and a `Retry-After`.
+#[tokio::test]
+#[serial_test::serial]
+async fn rate_limited_single_provider_answers_locally_during_cooldown() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let limited = spawn_upstream_with_headers(rate_limited_body(), &[("retry-after", "20")]).await;
+    let harness = Harness::start(claude_provider(&limited.url, None)).await;
+
+    let (status, _) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let (status, headers, text) = harness
+        .post_messages_with_headers(non_stream_request())
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+    let retry_after: u64 = headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .expect("retry-after header");
+    assert!((18..=20).contains(&retry_after), "{retry_after}");
+    assert!(text.contains("rate limited"), "{text}");
+    assert_eq!(limited.requests.lock().unwrap().len(), 1);
+    harness.stop().await;
+}

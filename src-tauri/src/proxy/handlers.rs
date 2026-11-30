@@ -309,6 +309,11 @@ async fn run_pipeline<T>(
             if let Some(provider) = err.provider.take() {
                 ctx.provider = provider;
             }
+            ctx.routing.attempts = forwarder.take_attempts();
+            super::routing::decision::publish(
+                &ctx.routing,
+                Some((&ctx.provider.id, &ctx.provider.name)),
+            );
             log_forward_error(state, &ctx, is_stream, &err.error);
             return match spec.errors {
                 ErrorStyle::Proxy => Err(err.error),
@@ -322,6 +327,8 @@ async fn run_pipeline<T>(
     let connection_guard = result.connection_guard.take();
     ctx.outbound_model = result.outbound_model.take();
     ctx.provider = result.provider;
+    ctx.routing.attempts = forwarder.take_attempts();
+    super::routing::decision::publish(&ctx.routing, Some((&ctx.provider.id, &ctx.provider.name)));
     Ok(Pipeline::Forwarded(Box::new(Forwarded {
         ctx,
         response: result.response,

@@ -1213,6 +1213,17 @@ impl ProxyService {
         }
     }
 
+    /// The running proxy's router (cooldowns, budgets, routing state).
+    pub async fn provider_router(
+        &self,
+    ) -> Option<std::sync::Arc<crate::proxy::provider_router::ProviderRouter>> {
+        self.server
+            .read()
+            .await
+            .as_ref()
+            .map(|server| server.provider_router())
+    }
+
     /// 供应商被删除后清理运行中代理里的熔断器
     pub async fn remove_provider_breakers(&self, provider_id: &str) {
         if let Some(server) = self.server.read().await.as_ref() {
