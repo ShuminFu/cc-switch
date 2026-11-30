@@ -806,9 +806,9 @@ Only the message pane is virtualised (~331). The left list renders every row in 
 **Acceptance criteria**
 - Redaction tests for at least 10 secret formats. The export round-trips (re-parsing the JSONL gives the same message count).
 
-### FEAT-04 · Session lifecycle features · 🟡 Pin, tags, filters and cleanup done
+### FEAT-04 · Session lifecycle features · ✅ Done
 
-> Done: `session_annotations` table (created idempotently, no schema bump) + DAO with tag normalisation; `list_session_annotations` / `set_session_annotation` commands; pin toggle and tag editor in the session header, pinned-first sorting, "pinned only" filter, tag badges and tag filter chip in the list; time-range (24h/7d/30d) and "has project directory" filters. Disk usage: `get_session_disk_usage` sums session files per source; the session toolbar's storage menu shows it and can pre-select sessions older than 30 / 90 / 180 days for the existing batch-delete confirmation. Still open: resume-command templates.
+> Done: `session_annotations` table (created idempotently, no schema bump) + DAO with tag normalisation; `list_session_annotations` / `set_session_annotation` commands; pin toggle and tag editor in the session header, pinned-first sorting, "pinned only" filter, tag badges and tag filter chip in the list; time-range (24h/7d/30d) and "has project directory" filters. Disk usage: `get_session_disk_usage` sums session files per source; the session toolbar's storage menu shows it and can pre-select sessions older than 30 / 90 / 180 days for the existing batch-delete confirmation. Resume-command templates: per-CLI `sessionResumeTemplates` (Settings → Terminal) with `{id}` substitution; templates with shell operators or without `{id}` are ignored, and the backend still rejects metacharacters.
 **Type** feature · **Priority** P3 · **Size** M
 From the PRD backlog (§13): pin/favourite, tags, filtering by time range / "has directory" / app (FR-5), configurable resume-command templates, and a "disk usage" view with cleanup of sessions older than N days. Pins and tags are stored in the CC Switch DB, never written into the CLI's files.
 

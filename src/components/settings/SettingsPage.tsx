@@ -290,6 +290,10 @@ export function SettingsPage({
                       onChange={(terminal) =>
                         handleAutoSave({ preferredTerminal: terminal })
                       }
+                      resumeTemplates={settings.sessionResumeTemplates}
+                      onResumeTemplatesChange={(templates) =>
+                        handleAutoSave({ sessionResumeTemplates: templates })
+                      }
                     />
                   </motion.div>
                 ) : null}

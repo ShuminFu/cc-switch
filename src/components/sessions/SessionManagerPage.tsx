@@ -30,6 +30,7 @@ import {
   useSessionsQuery,
   useSessionScanIssuesQuery,
   useSessionAnnotationsQuery,
+  useSettingsQuery,
   useSetSessionAnnotationMutation,
 } from "@/lib/query";
 import { annotationKey } from "@/lib/api/sessions";
@@ -93,6 +94,7 @@ import {
   type SessionDirectoryGroup,
   type SessionProviderGroup,
   shouldHideCodexMessageFromToc,
+  effectiveResumeCommand,
 } from "./utils";
 import { queryKeys } from "@/lib/query/keys";
 
@@ -222,6 +224,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
   const { data: scanIssues = [] } = useSessionScanIssuesQuery(dataUpdatedAt);
   const sessions = data ?? [];
+  const { data: settingsData } = useSettingsQuery();
   // 后端监听会话目录，有变化时推送（SESS-08）：刷新列表与当前打开的会话
   useTauriEvent("sessions-changed", () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
@@ -590,16 +593,22 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
   const handleResume = async () => {
     if (!selectedSession?.resumeCommand) return;
+    // 用户自定义的恢复命令模板（FEAT-04）
+    const command =
+      effectiveResumeCommand(
+        selectedSession,
+        settingsData?.sessionResumeTemplates,
+      ) ?? selectedSession.resumeCommand;
 
     // 会话恢复已支持 macOS / Windows / Linux（FEAT-02）；启动失败时回退为复制命令
     try {
       await sessionsApi.launchTerminal({
-        command: selectedSession.resumeCommand,
+        command,
         cwd: selectedSession.projectDir ?? undefined,
       });
       toast.success(t("sessionManager.terminalLaunched"));
     } catch (error) {
-      const fallback = selectedSession.resumeCommand;
+      const fallback = command;
       await handleCopy(fallback, t("sessionManager.resumeFallbackCopied"));
       toast.error(extractErrorMessage(error) || t("sessionManager.openFailed"));
     }

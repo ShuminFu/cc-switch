@@ -762,7 +762,9 @@
           "kitty": "Kitty",
           "ghostty": "Ghostty"
         }
-      }
+      },
+      "resumeTemplates": "恢复命令",
+      "resumeTemplatesHint": "可选。用 {id} 表示会话 ID，如 claude --resume {id} --verbose。不允许使用 shell 运算符。"
     },
     "configDirectoryOverride": "配置目录覆盖（高级）",
     "configDirectoryDescription": "在 WSL 等环境使用 Claude Code 或 Codex 的时候，可手动指定为 WSL 里的配置目录，供应商数据与主环境保持一致。",

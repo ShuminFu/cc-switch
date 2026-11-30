@@ -249,3 +249,24 @@ export const highlightText = (text: string, query: string): ReactNode => {
       : part,
   );
 };
+
+/** 恢复命令模板只允许这些字符（后端还会再拒绝 shell 元字符，FEAT-04） */
+const RESUME_TEMPLATE_ALLOWED = /^[A-Za-z0-9 _./:=@{}+,-]*$/;
+
+export const isValidResumeTemplate = (template: string) =>
+  RESUME_TEMPLATE_ALLOWED.test(template) && template.includes("{id}");
+
+/**
+ * 生效的恢复命令（FEAT-04）：用户为该 CLI 设置了合法模板时，用会话 ID 替换
+ * `{id}`；否则使用扫描时得到的默认命令。
+ */
+export const effectiveResumeCommand = (
+  session: Pick<SessionMeta, "providerId" | "sessionId" | "resumeCommand">,
+  templates?: Record<string, string> | null,
+): string | undefined => {
+  const template = templates?.[session.providerId]?.trim();
+  if (template && isValidResumeTemplate(template) && session.resumeCommand) {
+    return template.split("{id}").join(session.sessionId);
+  }
+  return session.resumeCommand ?? undefined;
+};

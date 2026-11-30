@@ -7,6 +7,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { isMac, isWindows, isLinux } from "@/lib/platform";
+import { Input } from "@/components/ui/input";
+import { isValidResumeTemplate } from "@/components/sessions/utils";
 
 // Terminal options per platform
 const MACOS_TERMINALS = [
@@ -76,9 +78,25 @@ function getDefaultTerminal(): string {
 export interface TerminalSettingsProps {
   value?: string;
   onChange: (value: string) => void;
+  resumeTemplates?: Record<string, string>;
+  onResumeTemplatesChange?: (templates: Record<string, string>) => void;
 }
 
-export function TerminalSettings({ value, onChange }: TerminalSettingsProps) {
+/** 可自定义恢复命令的 CLI 及其默认命令（FEAT-04） */
+const RESUME_TEMPLATE_APPS: { id: string; label: string; example: string }[] = [
+  { id: "claude", label: "Claude Code", example: "claude --resume {id}" },
+  { id: "codex", label: "Codex", example: "codex resume {id}" },
+  { id: "gemini", label: "Gemini CLI", example: "gemini --resume {id}" },
+  { id: "grokbuild", label: "Grok Build", example: "grok --resume {id}" },
+  { id: "opencode", label: "OpenCode", example: "opencode -s {id}" },
+];
+
+export function TerminalSettings({
+  value,
+  onChange,
+  resumeTemplates,
+  onResumeTemplatesChange,
+}: TerminalSettingsProps) {
   const { t } = useTranslation();
   const terminals = getTerminalOptions();
   const defaultTerminal = getDefaultTerminal();
@@ -109,6 +127,39 @@ export function TerminalSettings({ value, onChange }: TerminalSettingsProps) {
       <p className="text-xs text-muted-foreground">
         {t("settings.terminal.fallbackHint")}
       </p>
+      {onResumeTemplatesChange && (
+        <div className="space-y-2 pt-2">
+          <h4 className="text-xs font-medium">
+            {t("settings.terminal.resumeTemplates")}
+          </h4>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.terminal.resumeTemplatesHint")}
+          </p>
+          {RESUME_TEMPLATE_APPS.map((app) => (
+            <label key={app.id} className="flex items-center gap-2 text-xs">
+              <span className="w-24 shrink-0 text-muted-foreground">
+                {app.label}
+              </span>
+              <Input
+                className="h-8 font-mono text-xs"
+                placeholder={app.example}
+                defaultValue={resumeTemplates?.[app.id] ?? ""}
+                aria-invalid={
+                  !!resumeTemplates?.[app.id] &&
+                  !isValidResumeTemplate(resumeTemplates[app.id])
+                }
+                onBlur={(event) => {
+                  const next = { ...(resumeTemplates ?? {}) };
+                  const text = event.target.value.trim();
+                  if (text) next[app.id] = text;
+                  else delete next[app.id];
+                  onResumeTemplatesChange(next);
+                }}
+              />
+            </label>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

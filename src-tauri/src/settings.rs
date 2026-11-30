@@ -507,6 +507,10 @@ pub struct AppSettings {
     /// - Linux: "gnome-terminal" | "konsole" | "xfce4-terminal" | "alacritty" | "kitty" | "ghostty"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_terminal: Option<String>,
+    /// 会话恢复命令模板（FEAT-04）：CLI → 模板，`{id}` 替换为会话 ID，
+    /// 如 `claude --resume {id} --verbose`。后端启动终端时仍会拒绝 shell 元字符。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_resume_templates: Option<std::collections::HashMap<String, String>>,
 
     // ===== 本机自动迁移状态 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -578,6 +582,7 @@ impl Default for AppSettings {
             backup_exclude_logs: None,
             backup_max_total_mb: None,
             preferred_terminal: None,
+            session_resume_templates: None,
             local_migrations: None,
         }
     }

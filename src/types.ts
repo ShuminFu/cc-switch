@@ -452,6 +452,8 @@ export interface Settings {
   logProxyBodies?: boolean;
 
   // ===== 终端设置 =====
+  // 会话恢复命令模板：CLI → 模板（`{id}` 为会话 ID，FEAT-04）
+  sessionResumeTemplates?: Record<string, string>;
   // 首选终端应用（可选，默认使用系统默认终端）
   // macOS: "terminal" | "iterm2" | "warp" | "alacritty" | "kitty" | "ghostty" | "wezterm" | "kaku"
   // Windows: "cmd" | "powershell" | "wt"

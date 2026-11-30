@@ -762,7 +762,9 @@
           "kitty": "Kitty",
           "ghostty": "Ghostty"
         }
-      }
+      },
+      "resumeTemplates": "再開コマンド",
+      "resumeTemplatesHint": "任意。セッション ID には {id} を使います（例: claude --resume {id} --verbose）。シェル演算子は使えません。"
     },
     "configDirectoryOverride": "設定ディレクトリの上書き（詳細）",
     "configDirectoryDescription": "WSL などで Claude Code や Codex を使う場合、ここで設定ディレクトリを WSL 側に合わせるとデータを揃えられます。",
