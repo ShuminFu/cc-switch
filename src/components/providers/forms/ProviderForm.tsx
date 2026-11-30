@@ -65,10 +65,9 @@ import {
   type SubmitMessage,
 } from "./helpers/validateProviderSubmit";
 import {
-  buildCodexSettingsConfig,
-  buildGeminiSettingsConfig,
-  buildOmoSettingsConfig,
-} from "./helpers/buildSettingsConfig";
+  resolveSubmitProviderKey,
+  selectSettingsConfig,
+} from "./adapters/submitPayload";
 import {
   codexApiFormatFromWireApi,
   extractCodexWireApi,
@@ -1046,36 +1045,24 @@ function ProviderFormFull({
         baseUrl,
       });
 
-    const fallbackSettings = values.settingsConfig.trim();
-    let settingsConfig: string;
-    if (appId === "codex") {
-      settingsConfig = buildCodexSettingsConfig({
+    const settingsConfig = selectSettingsConfig(appId, category, {
+      fallback: values.settingsConfig,
+      codex: {
         auth: codexAuth,
         config: codexConfig,
         catalogModels: codexCatalogModels,
-        category,
-        fallback: fallbackSettings,
-      });
-    } else if (appId === "gemini") {
-      settingsConfig = buildGeminiSettingsConfig({
+      },
+      gemini: {
         env: geminiEnv,
         config: geminiConfig,
         parseEnv: envStringToObj,
-        fallback: fallbackSettings,
-      });
-    } else if (
-      appId === "opencode" &&
-      (category === "omo" || category === "omo-slim")
-    ) {
-      settingsConfig = buildOmoSettingsConfig({
-        category,
+      },
+      omo: {
         agents: omoDraft.omoAgents,
         categories: omoDraft.omoCategories,
         otherFieldsStr: omoDraft.omoOtherFieldsStr,
-      });
-    } else {
-      settingsConfig = fallbackSettings;
-    }
+      },
+    });
 
     const payload: ProviderFormValues = {
       ...values,
@@ -1084,20 +1071,16 @@ function ProviderFormFull({
       settingsConfig,
     };
 
-    if (appId === "opencode") {
-      if (isAnyOmoCategory) {
-        if (!isEditMode) {
-          const prefix = category === "omo" ? "omo" : "omo-slim";
-          payload.providerKey = `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
-        }
-      } else {
-        payload.providerKey = opencodeForm.opencodeProviderKey;
-      }
-    } else if (appId === "openclaw") {
-      payload.providerKey = openclawForm.openclawProviderKey;
-    } else if (appId === "hermes") {
-      payload.providerKey = hermesForm.hermesProviderKey;
-    }
+    const providerKey = resolveSubmitProviderKey(appId, {
+      category,
+      isEditMode,
+      keys: {
+        opencode: opencodeForm.opencodeProviderKey,
+        openclaw: openclawForm.openclawProviderKey,
+        hermes: hermesForm.hermesProviderKey,
+      },
+    });
+    if (providerKey !== undefined) payload.providerKey = providerKey;
 
     if (isAnyOmoCategory && !payload.presetCategory) {
       payload.presetCategory = category;
