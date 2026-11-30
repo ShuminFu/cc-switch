@@ -413,6 +413,10 @@ impl ProxyService {
 
         if outcome.logical_target_changed {
             log::info!("代理模式：已切换 {app_type} 的目标供应商为 {provider_id}");
+            // PX-13: open a connection to the new target before its first request.
+            if self.is_running().await {
+                crate::proxy::prewarm::spawn_app(self.db.clone(), app_type);
+            }
         } else {
             log::debug!("代理模式：{app_type} 已对齐到目标供应商 {provider_id}");
         }

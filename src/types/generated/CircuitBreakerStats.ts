@@ -24,4 +24,9 @@ openedSecondsAgo: number | null,
 /**
  * Seconds until an Open breaker allows a probe (None unless Open).
  */
-secondsUntilProbe: number | null, };
+secondsUntilProbe: number | null, 
+/**
+ * Unix epoch milliseconds until which the provider is parked after a
+ * rate-limit response (PX-01); None when not rate limited.
+ */
+rateLimitedUntil: number | null, };

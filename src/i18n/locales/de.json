@@ -2732,7 +2732,8 @@
       },
       "errorRate": "Fehlerrate {{rate}} % ({{failed}}/{{total}} letzte Anfragen)",
       "nextProbe": "nächste Prüfung in {{seconds}} s",
-      "reset": "Schutzschalter zurücksetzen"
+      "reset": "Schutzschalter zurücksetzen",
+      "rateLimitedUntil": "Ratenbegrenzt bis {{time}}"
     }
   },
   "streamCheck": {
@@ -3076,7 +3077,24 @@
       "afterDwell": "Nach dem Mindestintervall",
       "manual": "Nur manuell"
     },
-    "saved": "Failover-Richtlinie gespeichert"
+    "saved": "Failover-Richtlinie gespeichert",
+    "balancing": "Lastverteilung",
+    "balancingModes": {
+      "ordered": "Warteschlangenreihenfolge",
+      "weighted": "Gewichtet",
+      "fastest": "Schnellster (Latenz)"
+    },
+    "balancingHint": "Gewichtet verteilt Anfragen nach den Gewichten unten; Schnellster bevorzugt den Anbieter mit der niedrigsten aktuellen Zeit bis zum ersten Byte. Circuit Breaker, Ratenlimits und Ausgabenlimits gelten immer.",
+    "stickySessions": "Unterhaltungen beim selben Anbieter halten",
+    "stickySessionsHint": "Bindet jede Sitzung an den Anbieter, der sie zuerst bedient hat, damit Prompt-Caches weiter greifen; gewechselt wird nur bei Fehlern.",
+    "stickyTtlSeconds": "Bindungsdauer (Sekunden)",
+    "queueTimeoutMs": "Maximale Wartezeit auf einen freien Slot (ms)",
+    "providerSettings": "Einstellungen pro Anbieter",
+    "weight": "Gewicht",
+    "maxConcurrency": "Max. gleichzeitig (0 = unbegrenzt)",
+    "emergencyProvider": "Notfall-Anbieter",
+    "emergencyProviderHint": "Wird nur verwendet, wenn alle Anbieter ausgefallen oder ratenbegrenzt sind; ignoriert Circuit Breaker.",
+    "emergencyNone": "Keiner"
   },
   "trash": {
     "title": "Papierkorb",

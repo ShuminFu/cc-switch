@@ -29,8 +29,15 @@ pub enum ProxyError {
     #[error("无可用的Provider")]
     NoAvailableProvider,
 
-    #[error("所有供应商已熔断，无可用渠道")]
-    AllProvidersCircuitOpen,
+    /// Every provider is unavailable (breaker open or rate limited). Rendered
+    /// in the client's own protocol with the providers tried and the next
+    /// probe time (PX-14).
+    #[error("{}", all_providers_down_message(providers, *retry_after_secs))]
+    AllProvidersCircuitOpen {
+        providers: Vec<String>,
+        retry_after_secs: Option<u64>,
+        protocol: ErrorProtocol,
+    },
 
     #[error("未配置供应商")]
     NoProvidersConfigured,
@@ -68,8 +75,86 @@ pub enum ProxyError {
     Internal(String),
 }
 
+/// Wire protocol of the client, used to shape proxy-generated errors (PX-14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ErrorProtocol {
+    /// Anthropic Messages (Claude Code, Claude Desktop).
+    #[default]
+    Anthropic,
+    /// OpenAI Chat / Responses (Codex, Grok Build).
+    OpenAi,
+    /// Gemini generateContent.
+    Gemini,
+}
+
+impl ErrorProtocol {
+    pub fn from_app(app_type: &str) -> Self {
+        match app_type {
+            "codex" | "grokbuild" => Self::OpenAi,
+            "gemini" => Self::Gemini,
+            _ => Self::Anthropic,
+        }
+    }
+}
+
+/// Human-readable all-down message naming the providers and next probe.
+pub fn all_providers_down_message(providers: &[String], retry_after_secs: Option<u64>) -> String {
+    let mut msg = String::from(
+        "CC Switch: all providers are unavailable (circuit breaker open or rate limited)",
+    );
+    if !providers.is_empty() {
+        msg.push_str(&format!("; tried: {}", providers.join(", ")));
+    }
+    match retry_after_secs {
+        Some(secs) => msg.push_str(&format!(". Next probe in {secs}s.")),
+        None => msg.push('.'),
+    }
+    msg
+}
+
+fn all_providers_down_response(
+    message: String,
+    retry_after_secs: Option<u64>,
+    protocol: ErrorProtocol,
+) -> Response {
+    let body = match protocol {
+        ErrorProtocol::Anthropic => json!({
+            "type": "error",
+            "error": { "type": "overloaded_error", "message": message },
+        }),
+        ErrorProtocol::OpenAi => json!({
+            "error": {
+                "message": message,
+                "type": "server_error",
+                "code": "cc_switch_all_providers_circuit_open",
+                "param": null,
+            }
+        }),
+        ErrorProtocol::Gemini => json!({
+            "error": { "code": 503, "message": message, "status": "UNAVAILABLE" }
+        }),
+    };
+    let mut response = (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
+    if let Some(secs) = retry_after_secs {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&secs.max(1).to_string()) {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, value);
+        }
+    }
+    response
+}
+
 impl IntoResponse for ProxyError {
     fn into_response(self) -> Response {
+        if let ProxyError::AllProvidersCircuitOpen {
+            retry_after_secs,
+            protocol,
+            ..
+        } = &self
+        {
+            return all_providers_down_response(self.to_string(), *retry_after_secs, *protocol);
+        }
         let (status, body) = match &self {
             ProxyError::UpstreamError {
                 status: upstream_status,
@@ -120,7 +205,7 @@ impl IntoResponse for ProxyError {
                     ProxyError::NoAvailableProvider => {
                         (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
                     }
-                    ProxyError::AllProvidersCircuitOpen => {
+                    ProxyError::AllProvidersCircuitOpen { .. } => {
                         (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
                     }
                     ProxyError::NoProvidersConfigured => {
@@ -211,6 +296,51 @@ mod response_tests {
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(body["error"]["message"], "slow down");
+    }
+
+    #[tokio::test]
+    async fn all_providers_down_is_protocol_correct_for_each_client() {
+        let make = |protocol| ProxyError::AllProvidersCircuitOpen {
+            providers: vec!["Alpha".into(), "Beta".into()],
+            retry_after_secs: Some(42),
+            protocol,
+        };
+
+        let resp = make(ErrorProtocol::Anthropic).into_response();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(resp.headers()["retry-after"], "42");
+        let (_, body) = status_and_body(make(ErrorProtocol::Anthropic)).await;
+        assert_eq!(body["type"], "error");
+        assert_eq!(body["error"]["type"], "overloaded_error");
+        let msg = body["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("Alpha, Beta") && msg.contains("42s"), "{msg}");
+
+        let (_, body) = status_and_body(make(ErrorProtocol::OpenAi)).await;
+        assert_eq!(
+            body["error"]["code"],
+            "cc_switch_all_providers_circuit_open"
+        );
+        assert!(body["error"]["message"].as_str().unwrap().contains("Alpha"));
+
+        let (status, body) = status_and_body(make(ErrorProtocol::Gemini)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], 503);
+        assert_eq!(body["error"]["status"], "UNAVAILABLE");
+        assert!(body["error"]["message"].as_str().unwrap().contains("Beta"));
+    }
+
+    #[test]
+    fn all_down_message_without_probe_time() {
+        assert_eq!(
+            all_providers_down_message(&[], None),
+            "CC Switch: all providers are unavailable (circuit breaker open or rate limited)."
+        );
+        assert_eq!(ErrorProtocol::from_app("codex"), ErrorProtocol::OpenAi);
+        assert_eq!(ErrorProtocol::from_app("gemini"), ErrorProtocol::Gemini);
+        assert_eq!(
+            ErrorProtocol::from_app("claude-desktop"),
+            ErrorProtocol::Anthropic
+        );
     }
 
     #[tokio::test]

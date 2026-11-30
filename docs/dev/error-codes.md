@@ -27,3 +27,13 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 Commands still returning `Result<_, String>` reject with a plain string (`code` undefined). New commands should return `AppError`.
 
 Proxy HTTP errors use a separate envelope (`{"error": {"type", "message"}}`) with types `invalid_request_error` (400), `authentication_error` (401), `billing_error` (402, spend limit), `proxy_error`.
+
+When every provider is unavailable (breaker open or rate limited, PX-14) the proxy answers `503` with `Retry-After` and a body in the client's protocol, whose message names the providers and the next probe time:
+
+| Client | Body |
+|---|---|
+| Claude / Claude Desktop | `{"type":"error","error":{"type":"overloaded_error","message":…}}` |
+| Codex / Grok Build | `{"error":{"message":…,"type":"server_error","code":"cc_switch_all_providers_circuit_open"}}` |
+| Gemini | `{"error":{"code":503,"message":…,"status":"UNAVAILABLE"}}` |
+
+When every candidate is at its concurrency limit (PX-08) the proxy answers `429` with an Anthropic `rate_limit_error` body so clients back off and retry.

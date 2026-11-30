@@ -34,7 +34,12 @@ pub async fn add_to_failover_queue(
     app_type: String,
     provider_id: String,
 ) -> Result<(), AppError> {
-    state.db.add_to_failover_queue(&app_type, &provider_id)
+    state.db.add_to_failover_queue(&app_type, &provider_id)?;
+    // PX-13: warm a connection to the new failover target.
+    if state.proxy_service.is_running().await {
+        crate::proxy::prewarm::spawn_app(state.db.clone(), &app_type);
+    }
+    Ok(())
 }
 
 /// 从故障转移队列移除供应商
@@ -136,6 +141,8 @@ pub async fn set_auto_failover_enabled(
     state.db.update_proxy_config_for_app(config).await?;
 
     if enabled {
+        // PX-13: warm connections to the whole failover queue.
+        crate::proxy::prewarm::spawn_app(state.db.clone(), &app_type);
         // 发射 provider-switched 事件（让前端刷新当前供应商）
         let event_data = serde_json::json!({
             "appType": app_type,

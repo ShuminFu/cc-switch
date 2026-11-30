@@ -67,6 +67,11 @@ pub struct ForwardResult {
     /// 活跃连接 RAII guard：随响应一起流转到 response_processor / handle_claude_transform，
     /// 最终被 move 进流式 body future（或非流式响应作用域），覆盖整个响应生命周期。
     pub(crate) connection_guard: Option<ActiveConnectionGuard>,
+    /// Concurrency slot on the serving provider (PX-08); moved into the
+    /// connection guard so it is held until the response body ends.
+    pub(crate) concurrency_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// Time this request waited for a provider concurrency slot (PX-08).
+    pub queue_wait_ms: Option<u64>,
 }
 
 pub struct ForwardError {
@@ -86,6 +91,8 @@ pub struct ForwardError {
 /// 不需要每条出口路径都手动调用。
 pub(crate) struct ActiveConnectionGuard {
     status: Arc<RwLock<ProxyStatus>>,
+    /// Provider concurrency slot released together with the response (PX-08).
+    _slot: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl ActiveConnectionGuard {
@@ -94,7 +101,10 @@ impl ActiveConnectionGuard {
             let mut s = status.write().await;
             s.active_connections = s.active_connections.saturating_add(1);
         }
-        Self { status }
+        Self {
+            status,
+            _slot: None,
+        }
     }
 }
 
@@ -148,6 +158,12 @@ pub struct RequestForwarder {
     /// Same-provider retries for transient errors (FEAT-13).
     per_provider_retries: u32,
     retry_backoff: std::time::Duration,
+    /// Full per-app policy (concurrency limits, emergency provider, ...).
+    policy: super::types::FailoverPolicy,
+    /// Sticky-routing key of this request when sticky sessions are on (PX-07).
+    sticky_key: Option<String>,
+    /// Park time parsed from the last rate-limit response (PX-01).
+    rate_limit_hint: std::sync::Mutex<Option<std::time::Duration>>,
 }
 
 impl RequestForwarder {
@@ -240,6 +256,46 @@ impl RequestForwarder {
             max_attempts,
             per_provider_retries: 0,
             retry_backoff: std::time::Duration::from_millis(500),
+            policy: super::types::FailoverPolicy::default(),
+            sticky_key: None,
+            rate_limit_hint: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Set the sticky-routing key recorded on success (PX-07).
+    pub fn with_sticky_key(mut self, key: Option<String>) -> Self {
+        self.sticky_key = key;
+        self
+    }
+
+    /// Remember the park time of a rate-limit response (PX-01).
+    pub(crate) fn set_rate_limit_hint(&self, hint: Option<std::time::Duration>) {
+        *self
+            .rate_limit_hint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = hint;
+    }
+
+    fn take_rate_limit_hint(&self) -> Option<std::time::Duration> {
+        self.rate_limit_hint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    fn peek_rate_limit_hint(&self) -> bool {
+        self.rate_limit_hint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// Bookkeeping shared by every successful attempt: latency sample
+    /// (PX-06) and sticky pin (PX-07).
+    fn note_success(&self, provider: &Provider, app_type: &str, ttfb: std::time::Duration) {
+        self.router.record_latency(&provider.id, app_type, ttfb);
+        if let Some(key) = self.sticky_key.as_deref() {
+            self.router.pin_session(app_type, key, &provider.id);
         }
     }
 
@@ -380,6 +436,15 @@ impl RequestForwarder {
         // 在流式 body 的 future 内才真正 drop。
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
         result.map(|mut fr| {
+            if let Some(waited) = fr.queue_wait_ms {
+                log::info!(
+                    "[{}] [PX-08] waited {waited} ms for a concurrency slot on {}",
+                    app_type.as_str(),
+                    fr.provider.name
+                );
+            }
+            let mut guard = guard;
+            guard._slot = fr.concurrency_permit.take();
             fr.connection_guard = Some(guard);
             fr
         })
@@ -389,6 +454,7 @@ impl RequestForwarder {
     pub fn with_failover_policy(mut self, policy: &super::types::FailoverPolicy) -> Self {
         self.per_provider_retries = policy.per_provider_retries;
         self.retry_backoff = std::time::Duration::from_millis(policy.retry_backoff_ms);
+        self.policy = policy.clone();
         self
     }
 

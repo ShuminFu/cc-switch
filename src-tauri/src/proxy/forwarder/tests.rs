@@ -54,6 +54,9 @@ fn test_forwarder(
         max_attempts: 1,
         per_provider_retries: 0,
         retry_backoff: std::time::Duration::from_millis(500),
+        policy: Default::default(),
+        sticky_key: None,
+        rate_limit_hint: std::sync::Mutex::new(None),
     }
 }
 

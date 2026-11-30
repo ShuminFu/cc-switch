@@ -51,7 +51,19 @@ client CLI ──► server.rs (hyper accept loop, access control, header-case r
 
 * **Takeover**: when the proxy "takes over" an app, its live config is rewritten to point at the proxy with the placeholder key `PROXY_MANAGED`; the original is backed up and restored on stop (`services/proxy/`).
 * **Failover**: with auto-failover on, providers in the failover queue are tried in order; each has a circuit breaker (sliding-window error rate + consecutive failures). Automatic live-config switches have a 5-minute dwell (`failover_switch.rs`).
+* **Failover policy** (`FailoverPolicy`, JSON in the `settings` table under `failover_policy.<app>`) also controls:
+  * **Rate-limit parking** (PX-01, `rate_limit.rs`): a 429/503 with `Retry-After` / `anthropic-ratelimit-*-reset` / `x-ratelimit-reset-*` parks the provider in its breaker until the reset (1 s – 1 h) instead of counting a failure. The UI shows "rate limited until HH:MM" (`CircuitBreakerStats.rateLimitedUntil`).
+  * **Balancing** (PX-06, `balancing.rs`): `ordered` (queue order), `weighted` (static weights; others stay as fallbacks) or `fastest` (EWMA of time-to-first-byte from real traffic and health probes). Breaker, park and spend-limit filtering runs first.
+  * **Sticky sessions** (PX-07): a conversation (client session id, else a hash of system prompt + first message) is pinned to the provider that served it for `stickyTtlSeconds`; it only moves when that provider is unavailable or fails.
+  * **Concurrency limits** (PX-08): per-provider semaphores; a full provider is skipped, the last candidate waits up to `queueTimeoutMs`. The slot is held until the response body ends.
+  * **All providers down** (PX-14): the client gets a 503 in its own protocol (Anthropic `overloaded_error`, OpenAI `error.code`, Gemini `UNAVAILABLE`) naming the providers and the next probe time, plus `Retry-After`. An opt-in emergency provider is appended as the last resort and ignores breakers and the attempt cap.
 * **Long-lived state** (breakers, Gemini shadow, Codex chat history, failover hysteresis) lives in `ProxySharedState` and survives proxy restarts.
+
+### Upstream connections (PX-13)
+
+* Anthropic-format Claude providers use the raw HTTP/1.1 path in `hyper_client.rs` (exact header casing, pooled keep-alive connections). Everything else uses the shared reqwest client (HTTP/1.1, pooled).
+* `prewarm.rs` opens one pooled connection per routable provider (failover queue, or the current provider) when the proxy starts, after a provider switch and when failover / the queue changes, so the first request skips TCP + TLS setup (`prewarm_cuts_first_request_ttfb` e2e). Raw-path providers get an idle connection put into the raw pool; reqwest-path providers get a credential-less `HEAD` on the base URL.
+* **HTTP/2: evaluated, not adopted.** (1) HTTP/2 lowercases header names on the wire, which defeats the header-case fidelity the raw path exists for (PRX-05), and the Anthropic-format upstreams are exactly the ones that need it. (2) The reqwest path would need the `http2` feature and ALPN; relays in front of OpenAI-compatible APIs are inconsistent about h2 with long-lived SSE, so a regression is likely for little gain. (3) The first-request cost was the handshake, which pooling plus pre-warming already removes; CLI workloads stay well within HTTP/1.1 keep-alive pools (8 idle connections per host). Revisit if a provider requires h2 or connection counts become a problem.
 * **Network exposure**: binding to a non-loopback address requires remote clients to send the per-install access token (`proxy/access.rs`).
 
 ## Threading

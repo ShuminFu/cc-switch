@@ -2732,7 +2732,8 @@
       },
       "errorRate": "エラー率 {{rate}}%（直近 {{total}} 件中 {{failed}} 件）",
       "nextProbe": "{{seconds}} 秒後に再試行",
-      "reset": "サーキットブレーカーをリセット"
+      "reset": "サーキットブレーカーをリセット",
+      "rateLimitedUntil": "{{time}} までレート制限中"
     }
   },
   "streamCheck": {
@@ -3076,7 +3077,24 @@
       "afterDwell": "最小間隔の後",
       "manual": "手動のみ"
     },
-    "saved": "フェイルオーバーポリシーを保存しました"
+    "saved": "フェイルオーバーポリシーを保存しました",
+    "balancing": "負荷分散",
+    "balancingModes": {
+      "ordered": "キュー順",
+      "weighted": "重み付け",
+      "fastest": "最速（レイテンシ）"
+    },
+    "balancingHint": "重み付け：下の重みに従ってリクエストを分散します。最速：直近の最初のバイトまでの時間が最も短いプロバイダーを優先します。サーキットブレーカー、レート制限、利用上限は常に適用されます。",
+    "stickySessions": "会話を同じプロバイダーに固定",
+    "stickySessionsHint": "各セッションを最初に応答したプロバイダーに固定し、プロンプトキャッシュを活かします。エラー時のみ切り替えます。",
+    "stickyTtlSeconds": "固定の有効期間（秒）",
+    "queueTimeoutMs": "空きスロットの最大待ち時間（ms）",
+    "providerSettings": "プロバイダー別設定",
+    "weight": "重み",
+    "maxConcurrency": "最大同時実行数（0 = 無制限）",
+    "emergencyProvider": "緊急用プロバイダー",
+    "emergencyProviderHint": "すべてのプロバイダーが停止またはレート制限中の場合にのみ使用され、サーキットブレーカーを無視します。",
+    "emergencyNone": "なし"
   },
   "trash": {
     "title": "ゴミ箱",

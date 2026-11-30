@@ -2732,7 +2732,8 @@
       },
       "errorRate": "错误率 {{rate}}%（最近 {{total}} 次中失败 {{failed}} 次）",
       "nextProbe": "{{seconds}} 秒后探测",
-      "reset": "重置熔断器"
+      "reset": "重置熔断器",
+      "rateLimitedUntil": "限流至 {{time}}"
     }
   },
   "streamCheck": {
@@ -3076,7 +3077,24 @@
       "afterDwell": "满足最短间隔后",
       "manual": "仅手动"
     },
-    "saved": "故障转移策略已保存"
+    "saved": "故障转移策略已保存",
+    "balancing": "负载均衡",
+    "balancingModes": {
+      "ordered": "按队列顺序",
+      "weighted": "按权重",
+      "fastest": "最快（延迟）"
+    },
+    "balancingHint": "按权重：按下方权重分配请求；最快：优先选择近期首字节延迟最低的供应商。熔断、限流和消费限额始终生效。",
+    "stickySessions": "会话保持在同一供应商",
+    "stickySessionsHint": "将每个会话固定到首次响应它的供应商，以持续命中提示词缓存；仅在出错时切换。",
+    "stickyTtlSeconds": "固定时长（秒）",
+    "queueTimeoutMs": "等待空闲并发槽的最长时间（毫秒）",
+    "providerSettings": "按供应商设置",
+    "weight": "权重",
+    "maxConcurrency": "最大并发（0 = 不限）",
+    "emergencyProvider": "应急供应商",
+    "emergencyProviderHint": "仅在所有供应商都不可用或被限流时使用；忽略熔断器。",
+    "emergencyNone": "无"
   },
   "trash": {
     "title": "回收站",

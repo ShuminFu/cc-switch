@@ -56,13 +56,16 @@ export function ProviderStatsTable({
             <TableHead className="text-right">
               {t("usage.avgLatency")}
             </TableHead>
+            <TableHead className="text-right">
+              {t("usage.cacheHitRate")}
+            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {stats?.length === 0 ? (
             <TableRow>
               <TableCell
-                colSpan={6}
+                colSpan={7}
                 className="text-center text-muted-foreground"
               >
                 {t("usage.noData")}
@@ -88,6 +91,9 @@ export function ProviderStatsTable({
                 </TableCell>
                 <TableCell className="text-right">
                   {stat.avgLatencyMs}ms
+                </TableCell>
+                <TableCell className="text-right">
+                  {((stat.cacheHitRate ?? 0) * 100).toFixed(1)}%
                 </TableCell>
               </TableRow>
             ))
