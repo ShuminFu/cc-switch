@@ -69,6 +69,11 @@ export const queryKeys = {
     ["sessionSearch", query, providerFilter, scanAt] as const,
   sessionManagerSettings: ["sessionManagerSettings"] as const,
 
+  /** First-run wizard (CCS-730). */
+  onboarding: {
+    tools: ["onboarding", "tools"] as const,
+  },
+
   /** Global search sources (CCS-726); refetched when the palette opens. */
   globalSearch: {
     providers: (appId: string) => ["globalSearch", "providers", appId] as const,

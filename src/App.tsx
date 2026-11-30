@@ -56,7 +56,6 @@ import type {
 } from "@/components/skills/SkillsPage";
 import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
-import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import UsageScriptModal from "@/components/UsageScriptModal";
 
@@ -79,6 +78,10 @@ const CommandPalette = lazy(
 );
 const ShortcutCheatSheet = lazy(
   () => import("@/components/palette/ShortcutCheatSheet"),
+);
+// CCS-730: first-run wizard (replaces the welcome notice), loaded on demand.
+const OnboardingWizard = lazy(
+  () => import("@/components/onboarding/OnboardingWizard"),
 );
 
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
@@ -265,6 +268,11 @@ function App() {
   const [paletteMode, setPaletteMode] = useState<PaletteMode>("commands");
   const [focusSessionKey, setFocusSessionKey] = useState<string | undefined>();
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
+  // null: follow the first-run flag; true/false: opened/closed this session.
+  const [onboardingOpen, setOnboardingOpen] = useState<boolean | null>(null);
+  const showOnboarding =
+    onboardingOpen ??
+    (settingsData != null && settingsData.firstRunNoticeConfirmed !== true);
   const shortcutHandlers = useMemo(
     () => ({
       onOpenPalette: () => {
@@ -377,6 +385,7 @@ function App() {
     openAddProvider: () => setIsAddOpen(true),
     runPanelAction,
     openCheatSheet: () => setCheatSheetOpen(true),
+    openOnboarding: () => setOnboardingOpen(true),
     openSession: (sessionKey, sessionProviderId) => {
       const app = sessionProviderId as AppId;
       if (VALID_APPS.includes(app) && visibleApps[app]) {
@@ -624,7 +633,15 @@ function App() {
 
       <LiveAnnouncer />
       <DeepLinkImportDialog />
-      <FirstRunNoticeDialog />
+      {showOnboarding && (
+        <Suspense fallback={null}>
+          <OnboardingWizard
+            open={showOnboarding}
+            onClose={() => setOnboardingOpen(false)}
+            openSettings={openSettings}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

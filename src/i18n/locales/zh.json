@@ -3269,5 +3269,87 @@
     "proxyStopped": "本地代理已停止",
     "takeoverOn": "{{app}} 已走本地代理",
     "takeoverOff": "{{app}} 已不再走本地代理"
+  },
+  "onboarding": {
+    "intro": "简短的可选设置，每一步都可以跳过。",
+    "welcomeOptional": "需要帮忙完成设置吗？向导会检测已安装的 CLI、导入现有配置、添加供应商并测试是否可用。你可以随时中断，下次从中断处继续。",
+    "start": "逐步设置",
+    "back": "上一步",
+    "next": "下一步",
+    "skipStep": "跳过此步",
+    "finish": "完成",
+    "finishLater": "稍后继续",
+    "skipSetup": "跳过设置",
+    "reopen": "运行设置向导",
+    "progress": "第 {{current}} 步，共 {{total}} 步",
+    "steps": {
+      "welcome": {
+        "title": "欢迎",
+        "description": "CC Switch 能做什么"
+      },
+      "detect": {
+        "title": "已安装的命令行工具",
+        "description": "CC Switch 管理这些 CLI 的配置。缺少的工具可在“设置 → 关于”中安装。"
+      },
+      "import": {
+        "title": "导入现有配置",
+        "description": "把各 CLI 当前使用的配置保存为供应商，随时可以切换回来。"
+      },
+      "preset": {
+        "title": "添加供应商",
+        "description": "选择一个 Claude Code 预设并粘贴 API Key。其他应用和更多选项请使用完整的供应商表单。"
+      },
+      "proxy": {
+        "title": "本地代理（可选）",
+        "description": "本地代理提供故障转移、用量统计和请求检查，也可以之后在“设置 → 代理”中开启。"
+      },
+      "test": {
+        "title": "测试供应商",
+        "description": "检查刚添加的供应商是否可以访问。"
+      },
+      "done": {
+        "title": "设置完成",
+        "description": "以上内容之后都可以修改。"
+      }
+    },
+    "detect": {
+      "checking": "检测中…",
+      "installed": "已安装（{{version}}）",
+      "notFound": "未找到",
+      "failed": "无法检测已安装的工具。",
+      "recheck": "重新检测",
+      "installHelp": "如何安装"
+    },
+    "import": {
+      "button": "导入",
+      "action": "导入当前的 {{app}} 配置",
+      "imported": "已导入",
+      "nothing": "没有可导入的配置",
+      "failed": "导入失败"
+    },
+    "preset": {
+      "preset": "预设",
+      "apiKey": "API 密钥",
+      "keyHint": "在 {{url}} 获取密钥",
+      "add": "添加供应商",
+      "added": "已添加 {{name}}",
+      "failed": "添加供应商失败"
+    },
+    "proxy": {
+      "enable": "显示本地代理开关",
+      "start": "立即启动代理",
+      "started": "本地代理已启动",
+      "startFailed": "代理启动失败，请查看“设置 → 代理”"
+    },
+    "test": {
+      "run": "测试 {{name}}",
+      "noProvider": "本次设置没有添加供应商。你可以在供应商列表中对任意供应商进行测试。",
+      "success": "可以访问（{{ms}} 毫秒）",
+      "failure": "无法访问：{{message}}"
+    },
+    "done": {
+      "summary": "CC Switch 已就绪。可以在列表、托盘菜单或命令面板（Ctrl/Cmd+K）中切换供应商。",
+      "reopen": "随时可以从命令面板再次运行此向导。"
+    }
   }
 }

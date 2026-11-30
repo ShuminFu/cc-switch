@@ -3269,5 +3269,87 @@
     "proxyStopped": "本機代理已停止",
     "takeoverOn": "{{app}} 已透過本機代理",
     "takeoverOff": "{{app}} 已不再透過本機代理"
+  },
+  "onboarding": {
+    "intro": "簡短的選用設定，每一步都可以略過。",
+    "welcomeOptional": "需要協助完成設定嗎？精靈會偵測已安裝的 CLI、匯入現有設定、新增供應商並測試是否可用。你可以隨時中斷，下次從中斷處繼續。",
+    "start": "逐步設定",
+    "back": "上一步",
+    "next": "下一步",
+    "skipStep": "略過此步",
+    "finish": "完成",
+    "finishLater": "稍後繼續",
+    "skipSetup": "略過設定",
+    "reopen": "執行設定精靈",
+    "progress": "第 {{current}} 步，共 {{total}} 步",
+    "steps": {
+      "welcome": {
+        "title": "歡迎",
+        "description": "CC Switch 能做什麼"
+      },
+      "detect": {
+        "title": "已安裝的命令列工具",
+        "description": "CC Switch 管理這些 CLI 的設定。缺少的工具可在「設定 → 關於」中安裝。"
+      },
+      "import": {
+        "title": "匯入現有設定",
+        "description": "把各 CLI 目前使用的設定儲存為供應商，隨時可以切換回來。"
+      },
+      "preset": {
+        "title": "新增供應商",
+        "description": "選擇一個 Claude Code 預設並貼上 API Key。其他應用程式和更多選項請使用完整的供應商表單。"
+      },
+      "proxy": {
+        "title": "本機代理（選用）",
+        "description": "本機代理提供容錯移轉、用量統計和請求檢查，也可以之後在「設定 → 代理」中開啟。"
+      },
+      "test": {
+        "title": "測試供應商",
+        "description": "檢查剛新增的供應商是否可以連線。"
+      },
+      "done": {
+        "title": "設定完成",
+        "description": "以上內容之後都可以修改。"
+      }
+    },
+    "detect": {
+      "checking": "偵測中…",
+      "installed": "已安裝（{{version}}）",
+      "notFound": "未找到",
+      "failed": "無法偵測已安裝的工具。",
+      "recheck": "重新偵測",
+      "installHelp": "如何安裝"
+    },
+    "import": {
+      "button": "匯入",
+      "action": "匯入目前的 {{app}} 設定",
+      "imported": "已匯入",
+      "nothing": "沒有可匯入的設定",
+      "failed": "匯入失敗"
+    },
+    "preset": {
+      "preset": "預設",
+      "apiKey": "API 金鑰",
+      "keyHint": "在 {{url}} 取得金鑰",
+      "add": "新增供應商",
+      "added": "已新增 {{name}}",
+      "failed": "新增供應商失敗"
+    },
+    "proxy": {
+      "enable": "顯示本機代理開關",
+      "start": "立即啟動代理",
+      "started": "本機代理已啟動",
+      "startFailed": "代理啟動失敗，請查看「設定 → 代理」"
+    },
+    "test": {
+      "run": "測試 {{name}}",
+      "noProvider": "本次設定沒有新增供應商。你可以在供應商列表中測試任何供應商。",
+      "success": "可以連線（{{ms}} 毫秒）",
+      "failure": "無法連線：{{message}}"
+    },
+    "done": {
+      "summary": "CC Switch 已就緒。可以在列表、系統匣選單或命令面板（Ctrl/Cmd+K）中切換供應商。",
+      "reopen": "隨時可以從命令面板再次執行此精靈。"
+    }
   }
 }

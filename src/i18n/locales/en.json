@@ -3269,5 +3269,87 @@
     "proxyStopped": "Local proxy stopped",
     "takeoverOn": "{{app}} is routed through the local proxy",
     "takeoverOff": "{{app}} no longer uses the local proxy"
+  },
+  "onboarding": {
+    "intro": "A short, optional setup. Every step can be skipped.",
+    "welcomeOptional": "Want help getting set up? The wizard finds your installed CLIs, imports their current configs, adds a provider and checks that it answers. You can stop at any time and pick up where you left off.",
+    "start": "Set up step by step",
+    "back": "Back",
+    "next": "Next",
+    "skipStep": "Skip this step",
+    "finish": "Finish",
+    "finishLater": "Finish later",
+    "skipSetup": "Skip setup",
+    "reopen": "Run the setup wizard",
+    "progress": "Step {{current}} of {{total}}",
+    "steps": {
+      "welcome": {
+        "title": "Welcome",
+        "description": "What CC Switch does"
+      },
+      "detect": {
+        "title": "Installed command-line tools",
+        "description": "CC Switch manages the configs of these CLIs. Install any that are missing from Settings → About."
+      },
+      "import": {
+        "title": "Import existing configs",
+        "description": "Save the configuration each CLI uses today as a provider, so you can always switch back to it."
+      },
+      "preset": {
+        "title": "Add a provider",
+        "description": "Pick a Claude Code preset and paste its API key. Other apps and options are in the full provider form."
+      },
+      "proxy": {
+        "title": "Local proxy (optional)",
+        "description": "The local proxy enables failover, usage statistics and request inspection. You can turn it on later in Settings → Proxy."
+      },
+      "test": {
+        "title": "Test the provider",
+        "description": "Check that the provider you added is reachable."
+      },
+      "done": {
+        "title": "All set",
+        "description": "You can change everything later."
+      }
+    },
+    "detect": {
+      "checking": "Checking…",
+      "installed": "Installed ({{version}})",
+      "notFound": "Not found",
+      "failed": "Could not check the installed tools.",
+      "recheck": "Check again",
+      "installHelp": "How to install"
+    },
+    "import": {
+      "button": "Import",
+      "action": "Import the current {{app}} config",
+      "imported": "Imported",
+      "nothing": "Nothing to import",
+      "failed": "Import failed"
+    },
+    "preset": {
+      "preset": "Preset",
+      "apiKey": "API key",
+      "keyHint": "Get a key at {{url}}",
+      "add": "Add provider",
+      "added": "Added {{name}}",
+      "failed": "Could not add the provider"
+    },
+    "proxy": {
+      "enable": "Show the local proxy controls",
+      "start": "Start the proxy now",
+      "started": "The local proxy is running",
+      "startFailed": "The proxy could not start; see Settings → Proxy"
+    },
+    "test": {
+      "run": "Test {{name}}",
+      "noProvider": "No provider was added in this setup. You can test any provider from its card in the provider list.",
+      "success": "Reachable ({{ms}} ms)",
+      "failure": "Not reachable: {{message}}"
+    },
+    "done": {
+      "summary": "CC Switch is ready. Switch providers from the list, the tray menu or the command palette (Ctrl/Cmd+K).",
+      "reopen": "Run this wizard again any time from the command palette."
+    }
   }
 }

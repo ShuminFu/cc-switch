@@ -385,6 +385,15 @@ export function buildPaletteActions(
     shortcut: "cheatSheet.open",
     run: host.openCheatSheet,
   });
+  if (host.openOnboarding) {
+    actions.push({
+      id: "help.onboarding",
+      group: "help",
+      label: t("onboarding.reopen"),
+      keywords: ["setup", "wizard", "onboarding", "welcome", "first run"],
+      run: host.openOnboarding,
+    });
+  }
 
   return actions;
 }
