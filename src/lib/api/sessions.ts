@@ -85,6 +85,13 @@ export const sessionsApi = {
     });
   },
 
+  /** 各来源会话的磁盘占用（FEAT-04） */
+  async diskUsage(): Promise<
+    { providerId: string; sessions: number; bytes: number }[]
+  > {
+    return await invoke("get_session_disk_usage");
+  },
+
   /** 会话置顶 / 标签（FEAT-04，仅存于 CC Switch 数据库） */
   async listAnnotations(): Promise<SessionAnnotation[]> {
     return await invoke("list_session_annotations");

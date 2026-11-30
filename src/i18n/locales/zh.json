@@ -1055,6 +1055,12 @@
         "7d": "最近 7 天",
         "30d": "最近 30 天"
       }
+    },
+    "storage": {
+      "label": "磁盘占用与清理",
+      "selectOlder": "选中 {{days}} 天前的会话…",
+      "selected": "已选中 {{count}} 个 {{days}} 天前的会话，确认后再删除。",
+      "nothingOlder": "当前视图中没有 {{days}} 天前的会话。"
     }
   },
   "console": {

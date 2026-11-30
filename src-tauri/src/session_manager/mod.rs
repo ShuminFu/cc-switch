@@ -106,6 +106,41 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
+/// 每个来源的会话磁盘占用（FEAT-04）
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDiskUsage {
+    pub provider_id: String,
+    pub sessions: u64,
+    pub bytes: u64,
+}
+
+/// 汇总会话文件大小（按来源）；非文件来源（如 SQLite 存储）只计数不计大小
+pub fn summarize_disk_usage(sessions: &[SessionMeta]) -> Vec<SessionDiskUsage> {
+    let mut by_provider: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
+    for session in sessions {
+        let entry = by_provider
+            .entry(session.provider_id.clone())
+            .or_insert((0, 0));
+        entry.0 += 1;
+        if let Some(path) = session.source_path.as_deref() {
+            if let Ok(meta) = std::fs::metadata(path) {
+                if meta.is_file() {
+                    entry.1 += meta.len();
+                }
+            }
+        }
+    }
+    by_provider
+        .into_iter()
+        .map(|(provider_id, (sessions, bytes))| SessionDiskUsage {
+            provider_id,
+            sessions,
+            bytes,
+        })
+        .collect()
+}
+
 pub fn scan_sessions() -> Vec<SessionMeta> {
     type Scanner = fn() -> Vec<SessionMeta>;
     const SCANNERS: &[(&str, Scanner)] = &[
@@ -488,5 +523,48 @@ mod scan_issue_tests {
             Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
             None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
         }
+    }
+}
+
+#[cfg(test)]
+mod disk_usage_tests {
+    use super::*;
+
+    #[test]
+    fn sums_file_sizes_per_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.jsonl");
+        std::fs::write(&a, vec![0u8; 100]).unwrap();
+        let meta = |provider: &str, path: Option<String>| SessionMeta {
+            provider_id: provider.to_string(),
+            session_id: "s".into(),
+            title: None,
+            summary: None,
+            project_dir: None,
+            created_at: None,
+            last_active_at: None,
+            source_path: path,
+            resume_command: None,
+        };
+        let usage = summarize_disk_usage(&[
+            meta("claude", Some(a.to_string_lossy().to_string())),
+            meta("claude", Some("/definitely/missing.jsonl".into())),
+            meta("opencode", Some("sqlite:1".into())),
+        ]);
+        assert_eq!(
+            usage,
+            vec![
+                SessionDiskUsage {
+                    provider_id: "claude".into(),
+                    sessions: 2,
+                    bytes: 100
+                },
+                SessionDiskUsage {
+                    provider_id: "opencode".into(),
+                    sessions: 1,
+                    bytes: 0
+                },
+            ]
+        );
     }
 }

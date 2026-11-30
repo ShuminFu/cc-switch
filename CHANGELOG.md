@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Project profiles for Gemini CLI and Grok Build** (FEAT-06).
 - **Profile drift indicator**: the profile switcher shows when the active profile was changed after it was applied, and flags corrupt profiles (PROF-03).
 - **Keyboard shortcut sheet** (press `?`); shortcuts use Ctrl on Windows/Linux and ⌘ on macOS (UX-22).
-- **Pin and tag sessions** (stored in CC Switch only), with pinned-first sorting and pinned / tag filters (FEAT-04).
+- **Pin and tag sessions** (stored in CC Switch only), with pinned-first sorting, pinned / tag / time-range filters, and a disk-usage menu that pre-selects old sessions for cleanup (FEAT-04).
 - **Session export** as Markdown or JSONL (to a file or the clipboard), with API keys, tokens and emails masked (FEAT-03).
 - **Spending limits per provider** (daily / monthly) with a policy to warn, fail over, or block once exceeded; cards show spend vs. limit.
 - **Session resume on Windows and Linux** in your preferred terminal.

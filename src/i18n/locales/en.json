@@ -1055,6 +1055,12 @@
         "7d": "Last 7 days",
         "30d": "Last 30 days"
       }
+    },
+    "storage": {
+      "label": "Disk usage and cleanup",
+      "selectOlder": "Select sessions older than {{days}} days…",
+      "selected": "Selected {{count}} session(s) older than {{days}} days. Review them, then delete.",
+      "nothingOlder": "No sessions older than {{days}} days in this view."
     }
   },
   "console": {

@@ -13,6 +13,16 @@ pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, String
     Ok(sessions)
 }
 
+/// 各来源会话的磁盘占用（FEAT-04）
+#[tauri::command]
+pub async fn get_session_disk_usage() -> Result<Vec<session_manager::SessionDiskUsage>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        session_manager::summarize_disk_usage(&session_manager::scan_sessions())
+    })
+    .await
+    .map_err(|e| format!("Failed to compute session disk usage: {e}"))
+}
+
 #[tauri::command]
 pub async fn get_session_messages(
     providerId: String,

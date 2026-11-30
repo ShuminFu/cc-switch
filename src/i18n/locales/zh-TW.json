@@ -1055,6 +1055,12 @@
         "7d": "最近 7 天",
         "30d": "最近 30 天"
       }
+    },
+    "storage": {
+      "label": "磁碟占用與清理",
+      "selectOlder": "選取 {{days}} 天前的工作階段…",
+      "selected": "已選取 {{count}} 個 {{days}} 天前的工作階段，確認後再刪除。",
+      "nothingOlder": "目前檢視中沒有 {{days}} 天前的工作階段。"
     }
   },
   "console": {
