@@ -16,6 +16,10 @@ pub(crate) mod ir;
 pub(crate) mod openai_chat;
 
 #[cfg(test)]
+mod corpus;
+#[cfg(test)]
 mod differential_tests;
 #[cfg(test)]
 mod legacy_oracle;
+#[cfg(test)]
+mod legacy_streams;
