@@ -1,0 +1,19 @@
+{
+  "mcpHealth": {
+    "checkAll": "Check all servers",
+    "unchecked": "Not checked",
+    "clickToCheck": "Click to run the MCP handshake (initialize + tools/list).",
+    "tools_one": "{{count}} tool",
+    "tools_other": "{{count}} tools",
+    "latency": "{{ms}} ms",
+    "approve": "Approve",
+    "unapprovedHint": "Imported via link: approve it before cc-switch starts this server for a health check.",
+    "status": {
+      "healthy": "Healthy",
+      "unhealthy": "Failing",
+      "timeout": "Timed out",
+      "unapproved": "Needs approval",
+      "unsupported": "Cannot check"
+    }
+  }
+}

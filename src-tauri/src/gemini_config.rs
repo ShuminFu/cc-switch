@@ -293,11 +293,11 @@ pub fn parse_env_file_strict(content: &str) -> Result<HashMap<String, String>, A
 pub fn read_gemini_env() -> Result<HashMap<String, String>, AppError> {
     let path = get_gemini_env_path();
 
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(HashMap::new());
     }
 
-    let content = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content = crate::dry_run::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
 
     Ok(parse_env_file(&content))
 }
@@ -314,7 +314,7 @@ pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppE
 /// The `.env` text [`write_gemini_env_atomic`] would write, without writing.
 pub(crate) fn render_gemini_env(map: &HashMap<String, String>) -> Result<String, AppError> {
     let path = get_gemini_env_path();
-    let existing = match fs::read_to_string(&path) {
+    let existing = match crate::dry_run::read_to_string(&path) {
         Ok(content) => Some(content),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(AppError::io(&path, err)),
@@ -478,7 +478,7 @@ pub(crate) fn set_selected_type(settings: &mut Value, selected_type: &str) {
 /// Raw text of `~/.gemini/settings.json`, `None` when it does not exist.
 pub(crate) fn read_gemini_settings_source() -> Result<Option<String>, AppError> {
     let path = get_gemini_settings_path();
-    match fs::read_to_string(&path) {
+    match crate::dry_run::read_to_string(&path) {
         Ok(content) => Ok(Some(content)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(AppError::io(&path, err)),
@@ -591,7 +591,7 @@ pub(crate) fn reset_settings_file_with_backup(
     path: &std::path::Path,
     backup: &std::path::Path,
 ) -> Result<bool, AppError> {
-    let backed_up = match fs::read(path) {
+    let backed_up = match crate::dry_run::read(path) {
         Ok(bytes) => {
             crate::config::atomic_write_with_mode(backup, &bytes, 0o600)?;
             true
@@ -630,7 +630,7 @@ pub(crate) fn gemini_provider_keys_path() -> PathBuf {
 
 pub(crate) fn load_gemini_provider_paths() -> Vec<Vec<String>> {
     let path = gemini_provider_keys_path();
-    let Ok(text) = fs::read_to_string(&path) else {
+    let Ok(text) = crate::dry_run::read_to_string(&path) else {
         return Vec::new();
     };
     serde_json::from_str::<Value>(&text)

@@ -1,0 +1,19 @@
+{
+  "mcpHealth": {
+    "checkAll": "すべてのサーバーを確認",
+    "unchecked": "未確認",
+    "clickToCheck": "クリックすると MCP ハンドシェイク（initialize + tools/list）を実行します。",
+    "tools_one": "ツール {{count}} 個",
+    "tools_other": "ツール {{count}} 個",
+    "latency": "{{ms}} ミリ秒",
+    "approve": "承認",
+    "unapprovedHint": "リンクからインポートされました。承認するまで cc-switch はヘルスチェックのためにこのサーバーを起動しません。",
+    "status": {
+      "healthy": "正常",
+      "unhealthy": "異常",
+      "timeout": "タイムアウト",
+      "unapproved": "承認待ち",
+      "unsupported": "確認できません"
+    }
+  }
+}

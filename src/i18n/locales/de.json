@@ -1033,6 +1033,18 @@
       "updateAvailable": "Update verfügbar",
       "switchFailed": "Wechsel über die Taskleiste fehlgeschlagen"
     },
+    "lifecycle": {
+      "title": "Konfigurationsverlauf",
+      "description": "Wechselvorschau, Wechselverlauf, Anbieter pro Projekt und Team-Pakete",
+      "switchPreview": "Vorschau vor dem Wechsel",
+      "switchPreviewHint": "Zeigt die genauen Dateiänderungen, bevor ein Anbieterwechsel geschrieben wird.",
+      "history": "Wechselverlauf",
+      "historyHint": "Jeder Wechsel mit seinen Dateiänderungen; jeder Stand lässt sich wiederherstellen.",
+      "projects": "Anbieter pro Projekt",
+      "projectsHint": "Ein Verzeichnis an einen Anbieter binden.",
+      "mcpHealth": "MCP-Statusprüfung",
+      "bundles": "Signierte Team-Pakete"
+    },
     "backupSchedule": {
       "remoteUpload": "Verschlüsselte Backups auf das Sync-Ziel hochladen",
       "remoteUploadHint": "Jedes geplante Backup wird zusätzlich, mit der Sync-Passphrase verschlüsselt, auf das WebDAV- oder S3-Ziel hochgeladen.",

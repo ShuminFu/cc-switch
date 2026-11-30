@@ -15,6 +15,7 @@ mod commands;
 mod config;
 mod database;
 mod deeplink;
+pub mod dry_run;
 mod error;
 mod gemini_config;
 mod gemini_mcp;
@@ -73,6 +74,7 @@ pub use services::{
     profile::{ProfilePayload, ProfileScope, ProfileService},
     provider::reapply_current_codex_official_live,
     skill::{migrate_skills_to_ssot, ImportSkillSelection},
+    switch_history::{revert as revert_switch, RevertTarget, SwitchHistory},
     ConfigService, EndpointLatency, McpService, PromptService, ProviderService, ProxyService,
     SkillService, SpeedtestService,
 };
@@ -399,6 +401,24 @@ pub fn run() {
             commands::delete_provider,
             commands::remove_provider_from_live_config,
             commands::switch_provider,
+            commands::preview_switch,
+            commands::list_switch_history,
+            commands::get_switch_history_diff,
+            commands::revert_switch_history,
+            commands::list_project_bindings,
+            commands::bind_project_provider,
+            commands::unbind_project_provider,
+            commands::get_mcp_health,
+            commands::check_mcp_server_health,
+            commands::check_all_mcp_health,
+            commands::approve_mcp_server,
+            commands::get_bundle_signing_key,
+            commands::generate_bundle_signing_key,
+            commands::list_trusted_bundle_keys,
+            commands::remove_trusted_bundle_key,
+            commands::export_team_bundle,
+            commands::preview_team_bundle,
+            commands::import_team_bundle,
             commands::import_default_config,
             commands::get_claude_desktop_status,
             commands::get_claude_desktop_default_routes,

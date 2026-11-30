@@ -62,6 +62,35 @@ for (const locale of locales) {
 
 const problems = [];
 
+// Feature locales (src/i18n/features/<feature>/<locale>.json) are loaded
+// with their lazy UI chunk instead of at startup; they are checked as if
+// they were part of the main locale files.
+const featuresDir = path.join(root, "src/i18n/features");
+if (fs.existsSync(featuresDir)) {
+  for (const feature of fs.readdirSync(featuresDir).sort()) {
+    const dir = path.join(featuresDir, feature);
+    if (!fs.statSync(dir).isDirectory()) continue;
+    for (const locale of locales) {
+      const file = path.join(dir, `${locale}.json`);
+      if (!fs.existsSync(file)) {
+        problems.push(`[feature] ${feature}/${locale}.json is missing`);
+        continue;
+      }
+      const keys = keysByLocale.get(locale);
+      for (const [key, value] of flatten(
+        JSON.parse(fs.readFileSync(file, "utf8")),
+      )) {
+        if (keys.has(key)) {
+          problems.push(
+            `[feature] ${feature}/${locale}.json redefines the key ${key}`,
+          );
+        }
+        keys.set(key, value);
+      }
+    }
+  }
+}
+
 // ---- 1. parity -------------------------------------------------------------
 const union = new Set();
 for (const keys of keysByLocale.values()) {

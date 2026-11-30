@@ -1033,6 +1033,18 @@
       "empty": "没有匹配的设置",
       "results": "匹配的设置"
     },
+    "lifecycle": {
+      "title": "配置生命周期",
+      "description": "切换预览、切换历史、按项目的供应商与团队配置包",
+      "switchPreview": "切换前预览",
+      "switchPreviewHint": "在写入供应商切换前，显示确切的文件改动。",
+      "history": "切换历史",
+      "historyHint": "每次切换及其文件改动，可恢复到任意时间点。",
+      "projects": "按项目的供应商",
+      "projectsHint": "将目录绑定到某个供应商。",
+      "mcpHealth": "MCP 健康检查",
+      "bundles": "签名团队配置包"
+    },
     "backupSchedule": {
       "remoteUpload": "将加密备份上传到同步远端",
       "remoteUploadHint": "每次定时备份也会使用同步口令加密后上传到 WebDAV 或 S3 远端。",

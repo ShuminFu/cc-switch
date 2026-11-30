@@ -1,0 +1,19 @@
+{
+  "mcpHealth": {
+    "checkAll": "檢查全部伺服器",
+    "unchecked": "未檢查",
+    "clickToCheck": "點擊執行 MCP 握手（initialize + tools/list）。",
+    "tools_one": "{{count}} 個工具",
+    "tools_other": "{{count}} 個工具",
+    "latency": "{{ms}} 毫秒",
+    "approve": "核准",
+    "unapprovedHint": "透過連結匯入：核准後 cc-switch 才會啟動此伺服器進行健康檢查。",
+    "status": {
+      "healthy": "正常",
+      "unhealthy": "異常",
+      "timeout": "逾時",
+      "unapproved": "待核准",
+      "unsupported": "無法檢查"
+    }
+  }
+}

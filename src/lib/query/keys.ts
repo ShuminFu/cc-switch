@@ -23,6 +23,19 @@ export const queryKeys = {
     all: ["providers"] as const,
     list: (appId: string) => ["providers", appId] as const,
   },
+  switchPreview: (appId: string, providerId: string) =>
+    ["switchPreview", appId, providerId] as const,
+  switchHistory: {
+    all: ["switchHistory"] as const,
+    list: (appId: string) => ["switchHistory", "list", appId] as const,
+    diff: (id: string) => ["switchHistory", "diff", id] as const,
+  },
+  projectBindings: ["projectBindings"] as const,
+  teamBundles: {
+    signingKey: ["teamBundles", "signingKey"] as const,
+    trustedKeys: ["teamBundles", "trustedKeys"] as const,
+    prompts: (appId: string) => ["teamBundles", "prompts", appId] as const,
+  },
   opencodeLiveProviderIds: ["opencodeLiveProviderIds"] as const,
   claudeDesktopStatus: ["claudeDesktopStatus"] as const,
   claudeDesktopDefaultRoutes: ["claudeDesktopDefaultRoutes"] as const,
@@ -44,6 +57,7 @@ export const queryKeys = {
 
   mcp: {
     all: ["mcp", "all"] as const,
+    health: ["mcp", "health"] as const,
   },
 
   skills: {

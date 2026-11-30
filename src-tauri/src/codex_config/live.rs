@@ -8,7 +8,7 @@ use super::*;
 /// is still importable; both files empty is treated as "no live install".
 pub fn read_codex_live_settings() -> Result<Value, AppError> {
     let auth_path = get_codex_auth_path();
-    let auth_present = auth_path.exists();
+    let auth_present = crate::dry_run::exists(&auth_path);
     let auth: Value = if auth_present {
         read_json_file(&auth_path)?
     } else {

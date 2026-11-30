@@ -56,6 +56,7 @@ import type {
 } from "@/components/skills/SkillsPage";
 import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
+import { SwitchPreviewHost } from "@/components/providers/SwitchPreviewHost";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 
 // CCS-529: the provider forms (react-hook-form, zod, presets) are split out
@@ -654,6 +655,7 @@ function App() {
 
       <LiveAnnouncer />
       <DeepLinkImportDialog />
+      <SwitchPreviewHost />
       {showOnboarding && (
         <Suspense fallback={null}>
           <OnboardingWizard

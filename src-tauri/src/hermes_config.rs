@@ -35,6 +35,7 @@ use crate::error::AppError;
 use crate::settings::get_hermes_override_dir;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+#[cfg(test)]
 use std::fs;
 #[cfg(any(target_os = "windows", test))]
 use std::path::Path;
@@ -147,11 +148,11 @@ pub struct HermesModelConfig {
 /// 如果文件不存在，返回空 Mapping
 pub fn read_hermes_config() -> Result<serde_yaml::Value, AppError> {
     let path = get_hermes_config_path();
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
     }
 
-    let content = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content = crate::dry_run::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
     if content.trim().is_empty() {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
     }
@@ -1155,7 +1156,7 @@ fn memories_dir() -> PathBuf {
 /// when the file doesn't exist yet (first-run case).
 pub fn read_memory(kind: MemoryKind) -> Result<String, AppError> {
     let path = memories_dir().join(kind.filename());
-    match fs::read_to_string(&path) {
+    match crate::dry_run::read_to_string(&path) {
         Ok(content) => Ok(content),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(AppError::io(&path, e)),

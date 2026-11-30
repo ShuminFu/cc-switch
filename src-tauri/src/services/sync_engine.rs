@@ -163,6 +163,30 @@ fn remember_manifest(remote_key: &str, manifest: &SyncManifest, hash: &str) {
     }
 }
 
+/// Row hashes of the snapshot last uploaded to / applied from a remote: the
+/// base of the per-entity merge (CCS-724), kept in the database itself.
+fn remember_merge_base(
+    db: &crate::database::Database,
+    remote_key: &str,
+    base: crate::database::sync_merge::MergeBase,
+) {
+    if let Err(e) = db.set_sync_merge_base(remote_key, &base) {
+        log::warn!("[sync] Failed to persist the merge base: {e}");
+    }
+}
+
+/// How a downloaded bundle is applied (CCS-724).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApplyMode {
+    /// Replace the local data (restoring a chosen snapshot).
+    Replace,
+    /// Per-entity merge; same-row conflicts take the remote row.
+    Merge,
+    /// Per-entity merge that refuses any same-row conflict (automatic
+    /// merge before an upload).
+    MergeStrict,
+}
+
 pub(crate) fn rollback_error(remote_sequence: u64, last_sequence: u64) -> AppError {
     localized(
         "sync.rollback_detected",
@@ -336,7 +360,43 @@ pub(crate) async fn upload_with<T: SyncTransport>(
             None => (None, None),
         };
     if !options.force && !options.reinitialize {
-        detect_upload_conflict(remote_bytes.as_deref(), options.last_known_remote_hash)?;
+        if let Err(conflict) =
+            detect_upload_conflict(remote_bytes.as_deref(), options.last_known_remote_hash)
+        {
+            // CCS-724: the remote changed on another device. When the two
+            // sides edited different entities, merge the remote in and upload
+            // the result; a same-row conflict still asks the user.
+            let merged = match remote_bytes.as_deref().map(|bytes| {
+                serde_json::from_slice::<SyncManifest>(bytes).map(|manifest| RemoteManifest {
+                    manifest,
+                    bytes: bytes.to_vec(),
+                    etag: remote_etag.clone(),
+                })
+            }) {
+                Some(Ok(remote)) if remote.manifest.artifacts.contains_key(REMOTE_BUNDLE) => {
+                    download_and_apply_inner(
+                        transport,
+                        db,
+                        &remote,
+                        RemoteLayout::Current,
+                        true,
+                        ApplyMode::MergeStrict,
+                    )
+                    .await
+                }
+                _ => Err(AppError::Message(
+                    "the remote has no structured bundle to merge".to_string(),
+                )),
+            };
+            if let Err(e) = merged {
+                log::info!("[{}] Automatic merge not possible: {e}", transport.name());
+                return Err(conflict);
+            }
+            log::info!(
+                "[{}] Merged remote changes from another device before uploading",
+                transport.name()
+            );
+        }
     }
     let remote_manifest = remote_bytes
         .as_deref()
@@ -463,6 +523,10 @@ pub(crate) async fn upload_with<T: SyncTransport>(
     }
 
     remember_manifest(&remote_key, &snapshot.manifest, &snapshot.manifest_hash);
+    match super::sync_protocol::merge_base_of_local(db, encrypted) {
+        Ok(base) => remember_merge_base(db, &remote_key, base),
+        Err(e) => log::warn!("[sync] Failed to compute the merge base: {e}"),
+    }
 
     // 4. Retention (CCS-522), best-effort.
     if let Err(e) = prune_snapshots(transport, &snapshot_id, options.reinitialize).await {
@@ -551,7 +615,7 @@ pub(crate) async fn download_and_apply<T: SyncTransport>(
     remote: &RemoteManifest,
     layout: RemoteLayout,
 ) -> Result<(), AppError> {
-    download_and_apply_inner(transport, db, remote, layout, true).await
+    download_and_apply_inner(transport, db, remote, layout, true, ApplyMode::Merge).await
 }
 
 async fn download_and_apply_inner<T: SyncTransport>(
@@ -560,6 +624,7 @@ async fn download_and_apply_inner<T: SyncTransport>(
     remote: &RemoteManifest,
     layout: RemoteLayout,
     check_sequence: bool,
+    mode: ApplyMode,
 ) -> Result<(), AppError> {
     let manifest = &remote.manifest;
     validate_manifest_compat(manifest, layout)?;
@@ -577,7 +642,24 @@ async fn download_and_apply_inner<T: SyncTransport>(
     // remotes written by older clients.
     if manifest.artifacts.contains_key(REMOTE_BUNDLE) {
         let bundle = fetch_artifact(transport, manifest, REMOTE_BUNDLE, crypto.as_ref()).await?;
-        apply_bundle_snapshot(db, &bundle, &skills_zip)?;
+        let new_base = if mode == ApplyMode::Replace {
+            apply_bundle_snapshot(db, &bundle, &skills_zip)?;
+            None
+        } else {
+            Some(super::sync_protocol::apply_bundle_snapshot_merging(
+                db,
+                &bundle,
+                &skills_zip,
+                db.sync_merge_base(&remote_key).as_ref(),
+                crypto.is_some(),
+                mode == ApplyMode::MergeStrict,
+            )?)
+        };
+        let base = match new_base {
+            Some(base) => base,
+            None => super::sync_protocol::merge_base_of_bundle(db, &bundle)?,
+        };
+        remember_merge_base(db, &remote_key, base);
     } else {
         let db_sql = fetch_artifact(transport, manifest, REMOTE_DB_SQL, crypto.as_ref()).await?;
         apply_snapshot(db, &db_sql, &skills_zip)?;
@@ -793,7 +875,15 @@ pub(crate) async fn restore_snapshot<T: SyncTransport>(
         bytes,
         etag,
     };
-    download_and_apply_inner(transport, db, &remote, RemoteLayout::Current, false).await
+    download_and_apply_inner(
+        transport,
+        db,
+        &remote,
+        RemoteLayout::Current,
+        false,
+        ApplyMode::Replace,
+    )
+    .await
 }
 
 /// Summary of a remote manifest for the UI.

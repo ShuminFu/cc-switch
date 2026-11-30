@@ -13,7 +13,7 @@ use crate::app_config::AppType;
 use crate::codex_config::{get_codex_auth_path, get_codex_config_path};
 use crate::config::{get_claude_settings_path, read_json_file, write_json_file};
 use crate::error::AppError;
-use crate::provider::Provider;
+use crate::provider::{first_non_empty, str_at, Provider};
 
 use super::live::{
     remove_hermes_provider_from_live, remove_openclaw_provider_from_live,
@@ -76,12 +76,105 @@ pub trait AppAdapter: Send + Sync {
     fn owned_keys(&self) -> Option<&'static dyn super::ownership::KeyOwnership> {
         None
     }
+    /// How the common-config snippet is merged into (and stripped from) the
+    /// provider settings written live; `None`: the app has no snippet merge.
+    fn common_config_format(&self) -> Option<CommonConfigFormat> {
+        None
+    }
+    /// Reads the live config for the generic "import current config as the
+    /// default provider" flow (exclusive apps only).
+    fn read_live_for_import(&self) -> Result<Value, AppError> {
+        self.read_live()
+    }
+    /// Checks the shape of a provider's settings before it is saved.
+    fn validate_settings(&self, provider: &Provider) -> Result<(), AppError>;
+    /// Strict (api key, base URL) of a provider; errors when missing.
+    fn extract_credentials(&self, provider: &Provider) -> Result<(String, String), AppError>;
+    /// Lenient (base URL, api key) for usage scripts; empty when absent.
+    fn usage_credentials(&self, settings: &Value) -> (String, String);
+    /// Settings of a provider imported via deep link.
+    fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value;
+    /// Env variable of the provider `env` map that carries the base URL when
+    /// launching a terminal with the provider's environment.
+    fn launch_base_url_env(&self) -> Option<&'static str> {
+        None
+    }
+    /// Whether the app's config exists and where it lives, for the settings
+    /// page. `None`: the status depends on the database (Claude Desktop).
+    fn config_status(&self) -> Option<crate::config::ConfigStatus> {
+        None
+    }
+    /// How a provider is written into a project directory so that sessions
+    /// started there use it (CCS-717); `None`: not supported.
+    fn project_local(&self) -> Option<ProjectLocalFormat> {
+        None
+    }
+    /// Writes the current provider for the legacy `config.json` migration
+    /// and returns what to store back on it (`None`: nothing to write).
+    fn sync_legacy_live(&self, _provider: &Provider) -> Result<Option<LegacyReadBack>, AppError> {
+        Ok(None)
+    }
     /// Key paths a provider writes into the app's live settings, compared
     /// against organisation-managed settings (CCS-719). `None` when the app
     /// has no known managed-settings location.
     fn managed_settings_keys(&self) -> Option<ManagedKeysExtractor> {
         None
     }
+}
+
+/// Shape of an app's common-config snippet (CCS-519 / CCS-608).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommonConfigFormat {
+    /// A JSON object deep-merged into the settings root (Claude).
+    JsonRoot,
+    /// A JSON object deep-merged into the settings `env` map (Gemini).
+    JsonEnv,
+    /// A TOML document merged into the settings `config` string (Codex).
+    CodexToml,
+}
+
+/// Project-local provider settings of an app (CCS-717).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectLocalFormat {
+    /// `<project>/.claude/settings.local.json` `env` keys (Claude Code).
+    ClaudeSettingsLocal,
+    /// `<project>/.codex/config.toml` model provider (Codex).
+    CodexProjectToml,
+    /// `<project>/.gemini/.env` (Gemini CLI).
+    GeminiDotenv,
+}
+
+/// Live content read back after a legacy sync.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LegacyReadBack {
+    /// Replace the stored settings.
+    Replace(Value),
+    /// Replace these top-level keys of the stored settings.
+    MergeKeys(Value),
+}
+
+fn status_of(exists: bool, dir: PathBuf) -> Option<crate::config::ConfigStatus> {
+    Some(crate::config::ConfigStatus {
+        exists,
+        path: dir.to_string_lossy().to_string(),
+    })
+}
+
+/// Claude and Claude Desktop both use the Anthropic-style env map, keeping
+/// the OpenRouter/Google key fallbacks the JS-script path relies on.
+fn anthropic_usage_credentials(settings: &Value) -> (String, String) {
+    let env = settings.get("env");
+    let base_url = str_at(env.and_then(|e| e.get("ANTHROPIC_BASE_URL")));
+    let api_key = first_non_empty(
+        env,
+        &[
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GOOGLE_API_KEY",
+        ],
+    );
+    (base_url, api_key)
 }
 
 /// Lists the live-settings key paths a provider's settings write.
@@ -112,6 +205,38 @@ fn dir_of(primary: PathBuf, fallback_dir: &str) -> Result<PathBuf, AppError> {
 pub struct ClaudeAdapter;
 
 impl AppAdapter for ClaudeAdapter {
+    fn project_local(&self) -> Option<ProjectLocalFormat> {
+        Some(ProjectLocalFormat::ClaudeSettingsLocal)
+    }
+    fn common_config_format(&self) -> Option<CommonConfigFormat> {
+        Some(CommonConfigFormat::JsonRoot)
+    }
+    fn read_live_for_import(&self) -> Result<Value, AppError> {
+        let mut settings = self.read_live()?;
+        let _ = super::normalize_claude_models_in_value(&mut settings);
+        Ok(settings)
+    }
+    fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
+        super::validation::validate_claude_settings(provider)
+    }
+    fn extract_credentials(&self, provider: &Provider) -> Result<(String, String), AppError> {
+        super::validation::extract_claude_credentials(provider)
+    }
+    fn usage_credentials(&self, settings: &Value) -> (String, String) {
+        anthropic_usage_credentials(settings)
+    }
+    fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
+        crate::deeplink::build_claude_settings(request)
+    }
+    fn launch_base_url_env(&self) -> Option<&'static str> {
+        Some("ANTHROPIC_BASE_URL")
+    }
+    fn config_status(&self) -> Option<crate::config::ConfigStatus> {
+        Some(crate::config::get_claude_config_status())
+    }
+    fn sync_legacy_live(&self, provider: &Provider) -> Result<Option<LegacyReadBack>, AppError> {
+        crate::services::config::sync_claude_live(provider)
+    }
     fn config_dir(&self) -> Result<PathBuf, AppError> {
         Ok(crate::config::get_claude_config_dir())
     }
@@ -172,6 +297,28 @@ impl AppAdapter for ClaudeAdapter {
 pub struct ClaudeDesktopAdapter;
 
 impl AppAdapter for ClaudeDesktopAdapter {
+    fn read_live_for_import(&self) -> Result<Value, AppError> {
+        Err(AppError::localized(
+            "claude_desktop.import_unsupported",
+            "Claude Desktop 3P 配置不能通过通用导入读取，请使用“从 Claude 导入兼容供应商”。",
+            "Claude Desktop 3P config cannot be imported through the generic import flow. Use 'Import compatible providers from Claude' instead.",
+        ))
+    }
+    fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
+        super::validation::validate_claude_desktop_settings(provider)
+    }
+    fn extract_credentials(&self, provider: &Provider) -> Result<(String, String), AppError> {
+        super::validation::extract_claude_desktop_credentials(provider)
+    }
+    fn usage_credentials(&self, settings: &Value) -> (String, String) {
+        anthropic_usage_credentials(settings)
+    }
+    fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
+        crate::deeplink::build_claude_settings(request)
+    }
+    fn launch_base_url_env(&self) -> Option<&'static str> {
+        Some("ANTHROPIC_BASE_URL")
+    }
     fn config_dir(&self) -> Result<PathBuf, AppError> {
         crate::claude_desktop_config::get_config_library_path()
     }
@@ -211,6 +358,45 @@ impl AppAdapter for ClaudeDesktopAdapter {
 pub struct CodexAdapter;
 
 impl AppAdapter for CodexAdapter {
+    fn project_local(&self) -> Option<ProjectLocalFormat> {
+        Some(ProjectLocalFormat::CodexProjectToml)
+    }
+    fn common_config_format(&self) -> Option<CommonConfigFormat> {
+        Some(CommonConfigFormat::CodexToml)
+    }
+    fn read_live_for_import(&self) -> Result<Value, AppError> {
+        crate::codex_config::read_codex_live_settings()
+    }
+    fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
+        super::validation::validate_codex_settings(provider)
+    }
+    fn extract_credentials(&self, provider: &Provider) -> Result<(String, String), AppError> {
+        super::validation::extract_codex_credentials(provider)
+    }
+    fn usage_credentials(&self, settings: &Value) -> (String, String) {
+        // Codex keeps its key in `auth.OPENAI_API_KEY` and its base URL
+        // inside a TOML `config` string, not in an `env` map.
+        let auth = settings.get("auth");
+        let config_text = settings.get("config").and_then(|v| v.as_str());
+        let api_key =
+            crate::codex_config::extract_codex_api_key(auth, config_text).unwrap_or_default();
+        let base_url = config_text
+            .and_then(crate::codex_config::extract_codex_base_url)
+            .unwrap_or_default();
+        (base_url, api_key)
+    }
+    fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
+        crate::deeplink::build_codex_settings(request)
+    }
+    fn config_status(&self) -> Option<crate::config::ConfigStatus> {
+        let auth_path = get_codex_auth_path();
+        let config_text = crate::codex_config::read_codex_config_text().unwrap_or_default();
+        let exists = auth_path.exists() || !config_text.trim().is_empty();
+        status_of(exists, crate::codex_config::get_codex_config_dir())
+    }
+    fn sync_legacy_live(&self, provider: &Provider) -> Result<Option<LegacyReadBack>, AppError> {
+        crate::services::config::sync_codex_live(provider)
+    }
     fn config_dir(&self) -> Result<PathBuf, AppError> {
         Ok(crate::codex_config::get_codex_config_dir())
     }
@@ -295,6 +481,50 @@ impl AppAdapter for CodexAdapter {
 pub struct GeminiAdapter;
 
 impl AppAdapter for GeminiAdapter {
+    fn project_local(&self) -> Option<ProjectLocalFormat> {
+        Some(ProjectLocalFormat::GeminiDotenv)
+    }
+    fn common_config_format(&self) -> Option<CommonConfigFormat> {
+        Some(CommonConfigFormat::JsonEnv)
+    }
+    fn read_live_for_import(&self) -> Result<Value, AppError> {
+        if !crate::gemini_config::get_gemini_env_path().exists() {
+            return Err(AppError::localized(
+                "gemini.live.missing",
+                "Gemini 配置文件不存在",
+                "Gemini configuration file is missing",
+            ));
+        }
+        self.read_live()
+    }
+    fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
+        super::validation::validate_gemini_settings(provider)
+    }
+    fn extract_credentials(&self, provider: &Provider) -> Result<(String, String), AppError> {
+        super::validation::extract_gemini_credentials(provider)
+    }
+    fn usage_credentials(&self, settings: &Value) -> (String, String) {
+        // Gemini uses Google-specific env keys (with a legacy GOOGLE_API_KEY fallback).
+        let env = settings.get("env");
+        let base_url = str_at(env.and_then(|e| e.get("GOOGLE_GEMINI_BASE_URL")));
+        let api_key = first_non_empty(env, &["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+        (base_url, api_key)
+    }
+    fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
+        crate::deeplink::build_gemini_settings(request)
+    }
+    fn launch_base_url_env(&self) -> Option<&'static str> {
+        Some("GOOGLE_GEMINI_BASE_URL")
+    }
+    fn config_status(&self) -> Option<crate::config::ConfigStatus> {
+        status_of(
+            crate::gemini_config::get_gemini_env_path().exists(),
+            crate::gemini_config::get_gemini_dir(),
+        )
+    }
+    fn sync_legacy_live(&self, provider: &Provider) -> Result<Option<LegacyReadBack>, AppError> {
+        crate::services::config::sync_gemini_live(provider)
+    }
     fn config_dir(&self) -> Result<PathBuf, AppError> {
         Ok(crate::gemini_config::get_gemini_dir())
     }
@@ -376,6 +606,37 @@ impl AppAdapter for GeminiAdapter {
 pub struct GrokBuildAdapter;
 
 impl AppAdapter for GrokBuildAdapter {
+    fn read_live_for_import(&self) -> Result<Value, AppError> {
+        let mut settings = crate::grok_config::read_grok_live_settings()?;
+        crate::grok_config::strip_grok_mcp_servers_from_settings(&mut settings)?;
+        Ok(settings)
+    }
+    fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
+        super::validation::validate_grokbuild_settings(provider)
+    }
+    fn extract_credentials(&self, provider: &Provider) -> Result<(String, String), AppError> {
+        super::validation::extract_grokbuild_credentials(provider)
+    }
+    fn usage_credentials(&self, settings: &Value) -> (String, String) {
+        settings
+            .get("config")
+            .and_then(Value::as_str)
+            .and_then(crate::grok_config::extract_credentials)
+            .unwrap_or_default()
+    }
+    fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
+        crate::deeplink::build_grokbuild_settings(request)
+    }
+    fn config_status(&self) -> Option<crate::config::ConfigStatus> {
+        status_of(
+            crate::grok_config::get_grok_config_path().exists(),
+            crate::grok_config::get_grok_config_dir(),
+        )
+    }
+    fn sync_legacy_live(&self, provider: &Provider) -> Result<Option<LegacyReadBack>, AppError> {
+        crate::grok_config::write_grok_provider_live(provider)?;
+        Ok(None)
+    }
     fn config_dir(&self) -> Result<PathBuf, AppError> {
         Ok(crate::grok_config::get_grok_config_dir())
     }
@@ -417,6 +678,29 @@ impl AppAdapter for GrokBuildAdapter {
 pub struct OpenCodeAdapter;
 
 impl AppAdapter for OpenCodeAdapter {
+    fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
+        super::validation::validate_opencode_settings(provider)
+    }
+    fn extract_credentials(&self, provider: &Provider) -> Result<(String, String), AppError> {
+        super::validation::extract_opencode_credentials(provider)
+    }
+    fn usage_credentials(&self, settings: &Value) -> (String, String) {
+        // OpenCode (OMO) nests credentials under `options` (the SDK options object).
+        let options = settings.get("options");
+        (
+            str_at(options.and_then(|o| o.get("baseURL"))),
+            str_at(options.and_then(|o| o.get("apiKey"))),
+        )
+    }
+    fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
+        crate::deeplink::build_opencode_settings(request)
+    }
+    fn config_status(&self) -> Option<crate::config::ConfigStatus> {
+        status_of(
+            crate::opencode_config::get_opencode_config_path().exists(),
+            crate::opencode_config::get_opencode_dir(),
+        )
+    }
     fn config_dir(&self) -> Result<PathBuf, AppError> {
         Ok(crate::opencode_config::get_opencode_dir())
     }
@@ -538,6 +822,28 @@ impl AppAdapter for OpenCodeAdapter {
 pub struct OpenClawAdapter;
 
 impl AppAdapter for OpenClawAdapter {
+    fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
+        super::validation::validate_openclaw_settings(provider)
+    }
+    fn extract_credentials(&self, provider: &Provider) -> Result<(String, String), AppError> {
+        super::validation::extract_openclaw_hermes_credentials(provider)
+    }
+    fn usage_credentials(&self, settings: &Value) -> (String, String) {
+        // OpenClaw (openclaw.json) flattens credentials at the top level, camelCase.
+        (
+            str_at(settings.get("baseUrl")),
+            str_at(settings.get("apiKey")),
+        )
+    }
+    fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
+        crate::deeplink::build_additive_app_settings(request)
+    }
+    fn config_status(&self) -> Option<crate::config::ConfigStatus> {
+        status_of(
+            crate::openclaw_config::get_openclaw_config_path().exists(),
+            crate::openclaw_config::get_openclaw_dir(),
+        )
+    }
     fn config_dir(&self) -> Result<PathBuf, AppError> {
         Ok(crate::openclaw_config::get_openclaw_dir())
     }
@@ -638,6 +944,28 @@ impl AppAdapter for OpenClawAdapter {
 pub struct HermesAdapter;
 
 impl AppAdapter for HermesAdapter {
+    fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
+        super::validation::validate_hermes_settings(provider)
+    }
+    fn extract_credentials(&self, provider: &Provider) -> Result<(String, String), AppError> {
+        super::validation::extract_openclaw_hermes_credentials(provider)
+    }
+    fn usage_credentials(&self, settings: &Value) -> (String, String) {
+        // Hermes (config.yaml) flattens credentials at the top level, snake_case.
+        (
+            str_at(settings.get("base_url")),
+            str_at(settings.get("api_key")),
+        )
+    }
+    fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
+        crate::deeplink::build_hermes_settings(request)
+    }
+    fn config_status(&self) -> Option<crate::config::ConfigStatus> {
+        status_of(
+            crate::hermes_config::get_hermes_config_path().exists(),
+            crate::hermes_config::get_hermes_dir(),
+        )
+    }
     fn config_dir(&self) -> Result<PathBuf, AppError> {
         Ok(crate::hermes_config::get_hermes_dir())
     }

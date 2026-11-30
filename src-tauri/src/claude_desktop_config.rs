@@ -145,7 +145,8 @@ pub fn get_status(db: &Database, proxy_running: bool) -> Result<ClaudeDesktopSta
 
     let paths = current_platform_paths()?;
     let applied_id = read_applied_id(&paths.meta_path);
-    let configured = paths.profile_path.exists() || meta_has_profile_entry(&paths.meta_path);
+    let configured =
+        crate::dry_run::exists(&paths.profile_path) || meta_has_profile_entry(&paths.meta_path);
     let profile = read_json_or_empty(&paths.profile_path).unwrap_or_else(|_| json!({}));
     let actual_base_url = profile
         .get("inferenceGatewayBaseUrl")
@@ -645,7 +646,7 @@ fn restore_official_at_paths_inner(paths: &ClaudeDesktopPaths) -> Result<(), App
     write_deployment_mode(&paths.threep_config_path, "1p")?;
     remove_cc_switch_enterprise_config(&paths.threep_config_path)?;
 
-    if paths.profile_path.exists() {
+    if crate::dry_run::exists(&paths.profile_path) {
         delete_file(&paths.profile_path)?;
     }
     write_meta(&paths.meta_path, None)?;
@@ -676,7 +677,7 @@ fn build_gateway_profile(
 }
 
 fn read_json_or_empty(path: &Path) -> Result<Value, AppError> {
-    let value = if path.exists() {
+    let value = if crate::dry_run::exists(path) {
         read_json_file(path)?
     } else {
         json!({})
@@ -698,8 +699,8 @@ fn snapshot_files(paths: &ClaudeDesktopPaths) -> Result<Vec<FileSnapshot>, AppEr
     ]
     .into_iter()
     .map(|path| {
-        let content = if path.exists() {
-            Some(fs::read(path).map_err(|e| AppError::io(path, e))?)
+        let content = if crate::dry_run::exists(path) {
+            Some(crate::dry_run::read(path).map_err(|e| AppError::io(path, e))?)
         } else {
             None
         };
@@ -743,7 +744,7 @@ fn write_deployment_mode(path: &Path, mode: &str) -> Result<(), AppError> {
 }
 
 fn remove_cc_switch_enterprise_config(path: &Path) -> Result<(), AppError> {
-    if !path.exists() {
+    if !crate::dry_run::exists(path) {
         return Ok(());
     }
 
@@ -889,7 +890,7 @@ fn windows_paths_from_local_app_data(local_app_data: &Path) -> ClaudeDesktopPath
 fn pick_windows_claude_dir(local_app_data: &Path, threep: bool) -> Option<PathBuf> {
     let exact_name = if threep { "Claude-3p" } else { "Claude" };
     let exact = local_app_data.join(exact_name);
-    if exact.exists() {
+    if crate::dry_run::exists(&exact) {
         return Some(exact);
     }
 

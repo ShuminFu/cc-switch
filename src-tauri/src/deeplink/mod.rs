@@ -23,9 +23,15 @@ mod tests;
 use serde::{Deserialize, Serialize};
 
 // Re-export public API
+pub(crate) use env_policy::{unusual_mcp_env_keys, unusual_provider_env_keys};
 pub use mcp::import_mcp_from_deeplink;
 pub use parser::parse_deeplink_url;
 pub use prompt::import_prompt_from_deeplink;
+pub(crate) use provider::{
+    build_additive_app_settings, build_claude_settings, build_codex_settings,
+    build_gemini_settings, build_grokbuild_settings, build_hermes_settings,
+    build_opencode_settings,
+};
 pub use provider::{import_provider_from_deeplink, parse_and_merge_config};
 pub use skill::import_skill_from_deeplink;
 

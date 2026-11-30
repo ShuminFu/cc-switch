@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -17,11 +19,22 @@ import {
   HardDriveDownload,
   FlaskConical,
   Search,
+  History,
   Package,
 } from "lucide-react";
 import i18next from "i18next";
 import { Input } from "@/components/ui/input";
 import { getSettingsEntry, searchSettings } from "./settingsIndex";
+import { withFeatureLocale } from "@/i18n/featureLocales";
+
+// CCS-715/716/717/723: lazy, with its feature locale.
+const ConfigLifecycleSection = lazy(
+  withFeatureLocale("lifecycle", () =>
+    import("@/components/settings/ConfigLifecycleSection").then((m) => ({
+      default: m.ConfigLifecycleSection,
+    })),
+  ),
+);
 
 const SETTINGS_TAB_LABEL_KEYS: Record<string, string> = {
   general: "settings.tabGeneral",
@@ -598,6 +611,34 @@ export function SettingsPage({
                               handleAutoSave(updates)
                             }
                           />
+                        </AccordionContent>
+                      </AccordionItem>
+
+                      <AccordionItem
+                        value="configLifecycle"
+                        data-settings-anchor="configLifecycle"
+                        className="rounded-xl glass-card overflow-hidden"
+                      >
+                        <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+                          <div className="flex items-center gap-3">
+                            <History className="h-5 w-5 text-violet-500" />
+                            <div className="text-left">
+                              <h3 className="text-base font-semibold">
+                                {t("settings.lifecycle.title")}
+                              </h3>
+                              <p className="text-sm text-muted-foreground font-normal">
+                                {t("settings.lifecycle.description")}
+                              </p>
+                            </div>
+                          </div>
+                        </AccordionTrigger>
+                        <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+                          <Suspense fallback={null}>
+                            <ConfigLifecycleSection
+                              settings={settings}
+                              onAutoSave={handleAutoSave}
+                            />
+                          </Suspense>
                         </AccordionContent>
                       </AccordionItem>
 

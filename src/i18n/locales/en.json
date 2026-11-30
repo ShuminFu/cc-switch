@@ -1033,6 +1033,18 @@
       "empty": "No matching settings",
       "results": "Matching settings"
     },
+    "lifecycle": {
+      "title": "Configuration lifecycle",
+      "description": "Switch previews, switch history, per-project providers and team bundles",
+      "switchPreview": "Preview before switching",
+      "switchPreviewHint": "Show the exact file changes before a provider switch is written.",
+      "history": "Switch history",
+      "historyHint": "Every switch with its file changes; revert to any point.",
+      "projects": "Per-project providers",
+      "projectsHint": "Bind a directory to a provider.",
+      "mcpHealth": "MCP health checks",
+      "bundles": "Signed team bundles"
+    },
     "backupSchedule": {
       "remoteUpload": "Upload encrypted backups to the sync remote",
       "remoteUploadHint": "Each scheduled backup is also uploaded to the WebDAV or S3 remote, encrypted with the sync passphrase.",

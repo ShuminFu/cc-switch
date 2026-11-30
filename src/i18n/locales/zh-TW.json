@@ -1033,6 +1033,18 @@
       "empty": "沒有符合的設定",
       "results": "符合的設定"
     },
+    "lifecycle": {
+      "title": "設定生命週期",
+      "description": "切換預覽、切換歷史、依專案的供應商與團隊設定包",
+      "switchPreview": "切換前預覽",
+      "switchPreviewHint": "在寫入供應商切換前，顯示確切的檔案變更。",
+      "history": "切換歷史",
+      "historyHint": "每次切換及其檔案變更，可還原到任意時間點。",
+      "projects": "依專案的供應商",
+      "projectsHint": "將目錄綁定到某個供應商。",
+      "mcpHealth": "MCP 健康檢查",
+      "bundles": "簽章團隊設定包"
+    },
     "backupSchedule": {
       "remoteUpload": "將加密備份上傳到同步遠端",
       "remoteUploadHint": "每次排程備份也會使用同步口令加密後上傳到 WebDAV 或 S3 遠端。",
