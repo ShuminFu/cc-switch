@@ -3,6 +3,7 @@ import type { AppId } from "@/lib/api";
 import type { CustomEndpoint } from "@/types";
 import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
+import { getProviderFormAppTraits } from "../adapters/appTraits";
 
 type PresetEntry = {
   id: string;
@@ -59,11 +60,11 @@ export function useCustomEndpoints({
     }
 
     // 3. 当前 Base URL
-    if (appId === "codex") {
-      push(codexBaseUrl);
-    } else {
-      push(baseUrl);
-    }
+    push(
+      getProviderFormAppTraits(appId).customEndpointBaseUrl === "codexBaseUrl"
+        ? codexBaseUrl
+        : baseUrl,
+    );
 
     // 构建 CustomEndpoint map
     const urls = Array.from(urlSet.values());

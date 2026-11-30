@@ -12,7 +12,6 @@ const renderOpencodeFormState = (
 
   const hook = renderHook(() =>
     useOpencodeFormState({
-      appId: "opencode",
       initialData: { settingsConfig: initialSettingsConfig },
       onSettingsConfigChange,
       getSettingsConfig: () => settingsConfig,

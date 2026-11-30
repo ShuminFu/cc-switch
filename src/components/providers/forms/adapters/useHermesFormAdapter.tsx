@@ -36,7 +36,6 @@ export function useHermesFormAdapter({
 
   const hermesForm = useHermesFormState({
     initialData,
-    appId: "hermes",
     providerId,
     onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
     getSettingsConfig: () => form.getValues("settingsConfig"),

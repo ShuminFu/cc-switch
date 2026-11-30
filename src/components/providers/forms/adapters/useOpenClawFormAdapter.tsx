@@ -40,7 +40,6 @@ export function useOpenClawFormAdapter({
 
   const openclawForm = useOpenclawFormState({
     initialData,
-    appId: "openclaw",
     providerId,
     onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
     getSettingsConfig: () => form.getValues("settingsConfig"),
