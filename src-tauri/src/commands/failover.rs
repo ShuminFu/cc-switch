@@ -98,42 +98,15 @@ pub async fn set_auto_failover_enabled(
     }
 
     // 队列为空时把当前供应商自动加入作为 P1，避免用户陷入"必须先加队列才能开启"的死锁
-    let mut auto_added_provider_id: Option<String> = None;
-    let p1_provider_id = if enabled {
-        let mut queue = state
-            .db
-            .get_failover_queue(&app_type)
-            .map_err(|e| e.to_string())?;
-
-        if queue.is_empty() {
-            let app_enum = crate::app_config::AppType::from_str(&app_type)
-                .map_err(|_| format!("无效的应用类型: {app_type}"))?;
-
-            let current_id = crate::settings::get_effective_current_provider(&state.db, &app_enum)
+    let (p1_provider_id, auto_added_provider_id) = if enabled {
+        let app_enum = crate::app_config::AppType::from_str(&app_type)
+            .map_err(|_| format!("无效的应用类型: {app_type}"))?;
+        let head =
+            crate::services::failover::FailoverService::ensure_queue_head(&state.db, &app_enum)
                 .map_err(|e| e.to_string())?;
-
-            let Some(current_id) = current_id else {
-                return Err("故障转移队列为空，且未设置当前供应商，无法开启故障转移".to_string());
-            };
-
-            state
-                .db
-                .add_to_failover_queue(&app_type, &current_id)
-                .map_err(|e| e.to_string())?;
-            auto_added_provider_id = Some(current_id);
-
-            queue = state
-                .db
-                .get_failover_queue(&app_type)
-                .map_err(|e| e.to_string())?;
-        }
-
-        queue
-            .first()
-            .map(|item| item.provider_id.clone())
-            .ok_or_else(|| "故障转移队列为空，无法开启故障转移".to_string())?
+        (head.provider_id, head.auto_added)
     } else {
-        String::new()
+        (String::new(), None)
     };
 
     // 开启前先切到 P1。只有切换成功后才写入 auto_failover_enabled=true，

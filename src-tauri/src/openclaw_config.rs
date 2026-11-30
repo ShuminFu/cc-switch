@@ -691,8 +691,8 @@ pub fn set_tools_config(tools: &OpenClawToolsConfig) -> Result<OpenClawWriteOutc
 mod tests {
     use super::*;
     use crate::config::get_app_config_dir;
-    use std::path::Path;
     use serial_test::serial;
+    use std::path::Path;
     use std::sync::{Mutex, OnceLock};
 
     fn test_guard() -> std::sync::MutexGuard<'static, ()> {

@@ -34,7 +34,65 @@ pub use gemini::{
 pub use grokbuild::{
     import_from_grokbuild, remove_server_from_grokbuild, sync_single_server_to_grokbuild,
 };
-pub use hermes::{import_from_hermes, remove_server_from_hermes, sync_single_server_to_hermes};
-pub use opencode::{
-    import_from_opencode, remove_server_from_opencode, sync_single_server_to_opencode,
+pub use hermes::{import_from_hermes, remove_server_from_hermes};
+pub use opencode::{import_from_opencode, remove_server_from_opencode};
+
+/// How the unified MCP servers are projected into one app's live config
+/// (CCS-612): one entry per app that supports MCP sync, so the service layer
+/// needs no per-app code.
+#[derive(Clone, Copy)]
+pub(crate) struct McpProjection {
+    /// Adds or replaces one server.
+    pub upsert: fn(&str, &serde_json::Value) -> Result<(), crate::error::AppError>,
+    /// Removes one server.
+    pub remove: fn(&str) -> Result<(), crate::error::AppError>,
+    /// Reads the app's servers into `config.mcp.servers` (enabled for the
+    /// app); returns how many were found.
+    pub import: fn(&mut crate::app_config::MultiAppConfig) -> Result<usize, crate::error::AppError>,
+}
+
+pub(crate) const CLAUDE: McpProjection = McpProjection {
+    upsert: claude::upsert_server,
+    remove: remove_server_from_claude,
+    import: import_from_claude,
 };
+pub(crate) const CODEX: McpProjection = McpProjection {
+    upsert: codex::upsert_server,
+    remove: remove_server_from_codex,
+    import: import_from_codex,
+};
+pub(crate) const GEMINI: McpProjection = McpProjection {
+    upsert: gemini::upsert_server,
+    remove: remove_server_from_gemini,
+    import: import_from_gemini,
+};
+pub(crate) const GROKBUILD: McpProjection = McpProjection {
+    upsert: grokbuild::upsert_server,
+    remove: remove_server_from_grokbuild,
+    import: import_from_grokbuild,
+};
+pub(crate) const OPENCODE: McpProjection = McpProjection {
+    upsert: opencode::upsert_server,
+    remove: remove_server_from_opencode,
+    import: import_from_opencode,
+};
+pub(crate) const HERMES: McpProjection = McpProjection {
+    upsert: hermes::upsert_server,
+    remove: remove_server_from_hermes,
+    import: import_from_hermes,
+};
+
+/// The MCP projection of an app; `None` for apps without MCP sync
+/// (Claude Desktop 3P profiles, OpenClaw).
+pub(crate) fn projection_for(app: &crate::app_config::AppType) -> Option<McpProjection> {
+    use crate::app_config::AppType;
+    match app {
+        AppType::Claude => Some(CLAUDE),
+        AppType::Codex => Some(CODEX),
+        AppType::Gemini => Some(GEMINI),
+        AppType::GrokBuild => Some(GROKBUILD),
+        AppType::OpenCode => Some(OPENCODE),
+        AppType::Hermes => Some(HERMES),
+        AppType::ClaudeDesktop | AppType::OpenClaw => None,
+    }
+}

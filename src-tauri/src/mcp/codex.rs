@@ -365,6 +365,12 @@ pub fn sync_single_server_to_codex(
     id: &str,
     server_spec: &Value,
 ) -> Result<(), AppError> {
+    upsert_server(id, server_spec)
+}
+
+/// Adds or replaces one server in Codex's live MCP config (no-op when the
+/// app is not installed).
+pub(crate) fn upsert_server(id: &str, server_spec: &Value) -> Result<(), AppError> {
     if !should_sync_codex_mcp() {
         return Ok(());
     }
