@@ -30,7 +30,7 @@ export const mcpApi = {
     id: string,
     spec: McpServerSpec | Record<string, any>,
   ): Promise<boolean> {
-    return await unwrap(mcpCommands.upsertClaudeMcpServer(id, spec));
+    return await unwrap(mcpCommands.upsertClaudeMcpServer(id, trustArg(spec)));
   },
 
   async deleteServer(id: string): Promise<boolean> {

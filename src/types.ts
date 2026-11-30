@@ -480,20 +480,11 @@ export type {
 } from "@/lib/api/bindings/sessions";
 
 // MCP 服务器连接参数（宽松：允许扩展字段）
-export interface McpServerSpec {
-  // 可选：社区常见 .mcp.json 中 stdio 配置可不写 type
-  type?: "stdio" | "http" | "sse";
-  // stdio 字段
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  cwd?: string;
-  // http 和 sse 字段
-  url?: string;
-  headers?: Record<string, string>;
-  // 通用字段
-  [key: string]: any;
-}
+/** MCP 服务器定义（由 Rust 的 McpServerSpecShape 生成，REF-24）；
+ * 社区配置里的额外字段原样保留 */
+export type McpServerSpec = import("./lib/api/bindings/mcp").McpServerSpec & {
+  [key: string]: unknown;
+};
 
 // v3.7.0: MCP 服务器应用启用状态
 export interface McpApps {

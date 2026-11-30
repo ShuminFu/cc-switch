@@ -242,10 +242,43 @@ pub struct UnmanagedSkill {
 }
 
 /// MCP 服务器定义（v3.7.0 统一结构）
+/// MCP 服务器定义在前端的类型形状（REF-24）：只用于生成 TS 类型，
+/// Rust 端仍以 `serde_json::Value` 存储，未知字段原样保留。
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "McpServerSpec")]
+#[allow(dead_code)]
+pub struct McpServerSpecShape {
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    kind: Option<McpTransportShape>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    args: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    env: Option<std::collections::HashMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    headers: Option<std::collections::HashMap<String, String>>,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+#[allow(dead_code)]
+pub enum McpTransportShape {
+    Stdio,
+    Http,
+    Sse,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct McpServer {
     pub id: String,
     pub name: String,
+    /// 存储层保持任意 JSON（兼容未知字段）；生成的 TS 类型使用 `McpServerSpecShape`（REF-24）
+    #[specta(type = McpServerSpecShape)]
     pub server: serde_json::Value,
     pub apps: McpApps,
     #[serde(skip_serializing_if = "Option::is_none")]

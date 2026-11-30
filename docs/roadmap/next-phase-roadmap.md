@@ -726,7 +726,8 @@ Has 15 useState. Extract `useSessionListPrefs` (localStorage, ~78–170), `useSe
 **Type** refactor · **Priority** P2 · **Size** M
 Move templates to `config/usageTemplates.ts`. Add a typed `extractCredentials(provider, appId)` util with tests (removes 13 `as any`, ~236–289). Split the 150-line `handleTest` (~507–690) into per-template test adapters (Copilot, Coding Plan, balance, custom). Load prettier/babel/estree with `import()` only when "Format" is clicked (~19–21).
 
-### REF-24 · Typed `settingsConfig` discriminated union
+### REF-24 · 🟡 Technique proven on MCP · Typed `settingsConfig` discriminated union
+> Rust keeps the untyped `serde_json::Value` in storage, so unknown fields round-trip unchanged, while a `#[specta(type = Shape)]` field override gives the generated TS a precise type. First use: `McpServer.server` → `McpServerSpecShape` (`type`/`command`/`args`/`env`/`cwd`/`url`/`headers`). The frontend `McpServerSpec` is now that generated type plus an index signature for community extras. Still open: the same shape types for each app's `settingsConfig` (Claude env/settings, Codex `{auth, config}`, Gemini, …) as a discriminated union. Also surfaced: the frontend `McpApps` declares `claude-desktop` / `openclaw` flags that Rust's `McpApps` neither stores nor returns.
 **Type** refactor · **Priority** P2 · **Size** M · **Depends on** REF-02
 `Provider.settingsConfig: Record<string, any>` (`types.ts:14`) is the root of 48 casts. Replace it with `ClaudeSettings | CodexSettings { auth, config } | GeminiSettings | …` keyed by app, generated from Rust (specta) and validated with zod at the API boundary.
 

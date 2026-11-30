@@ -195,11 +195,19 @@ export type McpConfigResponse = { configPath: string; servers: Partial<{ [key in
  * 导入时发现的规格冲突（MCP-11）：同 id 的服务器在 live 与库中定义不同。
  */
 export type McpImportConflict = { id: string; app: string; existing: JsonValue; live: JsonValue }
+export type McpServer = { id: string; name: string; 
+/**
+ * 存储层保持任意 JSON（兼容未知字段）；生成的 TS 类型使用 `McpServerSpecShape`（REF-24）
+ */
+server: McpServerSpec; apps: McpApps; description?: string | null; homepage?: string | null; docs?: string | null; tags: string[] }
 /**
  * MCP 服务器定义（v3.7.0 统一结构）
+ * MCP 服务器定义在前端的类型形状（REF-24）：只用于生成 TS 类型，
+ * Rust 端仍以 `serde_json::Value` 存储，未知字段原样保留。
  */
-export type McpServer = { id: string; name: string; server: JsonValue; apps: McpApps; description?: string | null; homepage?: string | null; docs?: string | null; tags: string[] }
+export type McpServerSpec = { type?: McpTransportShape | null; command?: string | null; args?: string[] | null; env?: Partial<{ [key in string]: string }> | null; cwd?: string | null; url?: string | null; headers?: Partial<{ [key in string]: string }> | null }
 export type McpStatus = { userConfigPath: string; userConfigExists: boolean; serverCount: number }
+export type McpTransportShape = "stdio" | "http" | "sse"
 
 /** tauri-specta globals **/
 
