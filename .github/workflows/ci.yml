@@ -11,11 +11,54 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # CCS-807: docs-only pull requests skip the build/test jobs. Skipped jobs
+  # count as passed for required checks, unlike a workflow-level
+  # paths-ignore, which would leave required checks pending forever.
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          # The PR merge commit and its parents (base tip, PR head).
+          fetch-depth: 2
+
+      - name: Classify changed files
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            # main pushes and release tags always run everything.
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          echo "$changed"
+          # Anything outside docs/, Markdown and LICENSE counts as code.
+          if echo "$changed" | grep -qvE '^(docs/|.*\.md$|LICENSE$|\.github/ISSUE_TEMPLATE/)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Docs-only change: skipping build and test jobs."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
   workflows:
     name: Workflow Lint
     runs-on: ubuntu-latest
@@ -47,6 +90,8 @@ jobs:
 
   frontend:
     name: Frontend Checks
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -118,6 +163,8 @@ jobs:
 
   backend:
     name: Backend Checks
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -129,10 +176,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          components: rustfmt, clippy
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
 
       - name: Install Linux system deps
         if: runner.os == 'Linux'
@@ -147,14 +193,11 @@ jobs:
             || sudo apt-get install -y --no-install-recommends libsoup2.4-dev
 
       - name: Cache Cargo registry and build
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+          workspaces: src-tauri -> target
+          # PRs restore main's cache but never write one.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Create frontend dist placeholder
         shell: bash
@@ -175,6 +218,8 @@ jobs:
 
   dependencies:
     name: Dependency Audit
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -190,6 +235,9 @@ jobs:
 
   coverage:
     name: Coverage
+    # CCS-807: backend coverage is slow (instrumented build) and only
+    # reported, so it runs on main, not on every PR.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     # Reporting only: coverage numbers are uploaded as an artifact, no threshold yet.
     continue-on-error: true
@@ -199,10 +247,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          components: llvm-tools-preview
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools-preview
 
       - name: Install Linux system deps
         run: |
@@ -211,6 +259,12 @@ jobs:
             build-essential pkg-config libssl-dev \
             libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
             libwebkit2gtk-4.1-dev libsoup-3.0-dev
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          key: coverage
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
