@@ -73,7 +73,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 - **AC:** importing SQL that contains ATTACH fails and creates no file.
 
 ### SYNC-08 · No retry or backoff, and a failed auto-sync drops the dirty state · 🟡 In-process retry done
-> A failed auto-upload now leaves the WebDAV and S3 workers "dirty". They retry on a jittered exponential backoff (30 s, 60 s, 120 s and so on, capped at 30 min, ±20 %) until an upload succeeds, and any new change signal restarts the normal debounce. This means a transient 503, or an edit made while offline, still gets uploaded once the network is back. Tested in `retry_delay_backs_off_with_jitter_and_caps`. Still open: per-request retries inside the HTTP clients, and persisting the dirty flag across app restarts.
+> A failed auto-upload now leaves the WebDAV and S3 workers "dirty". They retry on a jittered exponential backoff (30 s, 60 s, 120 s and so on, capped at 30 min, ±20 %) until an upload succeeds, and any new change signal restarts the normal debounce. This means a transient 503, or an edit made while offline, still gets uploaded once the network is back. Tested in `retry_delay_backs_off_with_jitter_and_caps`. The dirty state now survives restarts: a failed upload writes `.{webdav,s3}-auto-sync-pending` in the config dir (a file, because writing the settings table would itself trigger a sync), a successful one removes it, and the worker starts in retry mode when it exists. Still open: per-request retries inside the HTTP clients.
 
 **Type** fix · **P2** · **M** · `services/webdav.rs:~13–15`; `s3.rs:~15–17`; `s3_auto_sync.rs:~186–188`
 - **Steps:**

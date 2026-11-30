@@ -721,3 +721,57 @@ mod conflict_tests {
         assert!(changed(Some("\"a\""), Some("\"b\"")));
     }
 }
+
+/// 自动同步的"待上传"标记文件（SYNC-08）：上传失败时写入，成功后删除，
+/// 下次启动时据此重试，避免改动在重启后被遗忘。不写数据库——settings 表
+/// 本身会触发自动同步，写在库里会自我循环。
+fn auto_sync_pending_path(backend: &str) -> std::path::PathBuf {
+    crate::config::get_app_config_dir().join(format!(".{backend}-auto-sync-pending"))
+}
+
+pub(crate) fn auto_sync_pending(backend: &str) -> bool {
+    auto_sync_pending_path(backend).exists()
+}
+
+pub(crate) fn set_auto_sync_pending(backend: &str, pending: bool) {
+    let path = auto_sync_pending_path(backend);
+    let result = if pending {
+        std::fs::write(&path, b"1")
+    } else if path.exists() {
+        std::fs::remove_file(&path)
+    } else {
+        Ok(())
+    };
+    if let Err(e) = result {
+        log::debug!(
+            "[AutoSync] failed to update pending marker {}: {e}",
+            path.display()
+        );
+    }
+}
+
+#[cfg(test)]
+mod pending_marker_tests {
+    use super::*;
+
+    #[test]
+    #[serial_test::serial]
+    fn pending_marker_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+        std::fs::create_dir_all(crate::config::get_app_config_dir()).unwrap();
+
+        assert!(!auto_sync_pending("webdav"));
+        set_auto_sync_pending("webdav", true);
+        assert!(auto_sync_pending("webdav"));
+        assert!(!auto_sync_pending("s3"), "markers are per backend");
+        set_auto_sync_pending("webdav", false);
+        assert!(!auto_sync_pending("webdav"));
+
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
+}

@@ -158,8 +158,10 @@ async fn run_worker_loop(
     mut rx: Receiver<String>,
     app: tauri::AppHandle,
 ) {
-    // 上传失败后保持"脏"状态并按退避重试（SYNC-08）；新的变更信号会照常触发防抖上传
-    let mut failed_attempts: u32 = 0;
+    // 上传失败后保持"脏"状态并按退避重试（SYNC-08）；新的变更信号会照常触发防抖上传。
+    // 脏状态用标记文件跨重启保留：上次退出前没传上去的改动，启动后会重试
+    let mut failed_attempts: u32 =
+        u32::from(crate::services::sync_protocol::auto_sync_pending("s3"));
     loop {
         let first_table = if failed_attempts > 0 {
             let delay = crate::services::webdav_auto_sync::auto_sync_retry_delay(failed_attempts);
@@ -194,9 +196,13 @@ async fn run_worker_loop(
         );
 
         match run_auto_sync_upload(&db, &app).await {
-            Ok(()) => failed_attempts = 0,
+            Ok(()) => {
+                failed_attempts = 0;
+                crate::services::sync_protocol::set_auto_sync_pending("s3", false);
+            }
             Err(err) => {
                 failed_attempts = failed_attempts.saturating_add(1);
+                crate::services::sync_protocol::set_auto_sync_pending("s3", true);
                 log::warn!(
                     "[S3][AutoSync] Upload failed (attempt {failed_attempts}), will retry: {err}"
                 );
