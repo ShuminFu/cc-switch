@@ -1,0 +1,91 @@
+id,title,type,priority,area,size,milestone,depends_on
+NX-01,Stream request JSON into the upstream socket (PRX-11 follow-up),perf,P2,proxy,M,N0,—
+NX-02,Activate Windows/Linux signing and verify a signed release (QA-09 follow-up),chore,P1,release,S,N0,owner decision
+NX-03,Ship a preset through the remote catalog end-to-end (FEAT-08 follow-up),chore,P1,presets,S,N0,NX-02 (signing secret)
+NX-04,Drop the legacy `enabled_<app>` columns (REF-02 phase 2),refactor,P2,database,S,N0,one release after v17
+NX-05,Move the remaining 209 hand-written invokes onto generated bindings (REF-04 phase 2),refactor,P1,ipc,L,N0,REF-04
+NX-06,Fix the 47 remaining lint warnings and make warnings fatal,chore,P2,frontend,S,N0,—
+NX-07,Ratchet frontend coverage from 61% to 70% lines,test,P2,frontend,M,N0,QA-06
+NX-08,Split the five largest Rust modules,refactor,P2,backend,L,N0,—
+NX-09,Split `providerConfig/toml.ts` and the large preset files,refactor,P3,frontend,M,N0,FE-02
+NX-10,Run macOS clippy and the keychain integration test in CI,test,P1,"ci, security",S,N0,FEAT-06
+NX-11,Remove the stray `/nonexistent` test artifact and guard tests against root writes,fix,P3,tests,S,N0,—
+NX-12,Native-speaker review of German and new locale QA process,docs,P3,i18n,S,N0,—
+PX-01,Honor `Retry-After` and rate-limit headers in failover,feature,P1,proxy,M,N1,PRX-04
+PX-02,Rule-based model routing,feature,P1,proxy,L,N1,—
+PX-03,Request inspector: live log of proxied requests,feature,P1,"proxy, ui",M,N1,—
+PX-04,Replay a logged request against another provider,feature,P2,proxy,M,N1,PX-03
+PX-05,Provider A/B and shadow testing,feature,P3,proxy,L,N1,PX-03
+PX-06,Latency-aware and weighted load balancing,feature,P2,proxy,M,N1,FEAT-03
+PX-07,Prompt-cache aware sticky routing,feature,P2,proxy,M,N1,—
+PX-08,Per-provider concurrency limits and queueing,feature,P2,proxy,M,N1,—
+PX-09,Response cache for identical non-streaming requests,feature,P3,proxy,M,N1,—
+PX-10,Request/response hooks (transform scripts),feature,P3,"proxy, extensibility",L,N1,SEC-06
+PX-11,Native OpenAI Responses API passthrough for Claude-format clients,feature,P3,proxy,L,N1,—
+PX-12,Proxy metrics endpoint (Prometheus/OpenMetrics),feature,P3,"proxy, ops",S,N1,SEC-08
+PX-13,HTTP/2 and connection pre-warming for upstreams,perf,P3,proxy,M,N1,—
+PX-14,Graceful degradation when every provider is down,feature,P2,proxy,S,N1,—
+CO-01,Budgets with alerts and soft/hard enforcement,feature,P1,usage,M,N2,"FEAT-02, FEAT-15"
+CO-02,Cost forecast for the current month,feature,P2,usage,S,N2,CO-01
+CO-03,Export usage as CSV/JSON,feature,P1,usage,S,N2,—
+CO-04,Per-project cost attribution,feature,P2,"usage, profiles",M,N2,FEAT-09
+CO-05,Pricing source of truth from models.dev with diffing,feature,P2,pricing,S,N2,FEAT-08
+CO-06,Token usage for subscription (non-metered) providers,feature,P3,usage,M,N2,—
+CO-07,Usage webhooks,feature,P3,"usage, integrations",S,N2,"FEAT-06, FEAT-15"
+CO-08,Daily/weekly usage digest,feature,P3,usage,S,N2,FEAT-15
+CO-09,Anomaly detection on spend and errors,feature,P3,usage,M,N2,CO-01
+CO-10,Usage database retention and size controls,feature,P2,"usage, database",S,N2,—
+TS-01,Conflict-aware sync (three-way merge per record),feature,P1,sync,L,N3,FEAT-07
+TS-02,Background sync with change detection,feature,P2,sync,M,N3,TS-01
+TS-03,Team workspaces: shared provider/MCP/skill bundles,feature,P2,teams,L,N3,"FEAT-08, FEAT-09"
+TS-04,Git-backed configuration repository,feature,P3,sync,M,N3,FEAT-06
+TS-05,Device management for sync,feature,P3,sync,S,N3,FEAT-07
+TS-06,"Encrypted, scheduled local backups to a folder",feature,P2,backup,S,N3,FEAT-07
+TS-07,Provider key rotation helper,feature,P2,"security, providers",M,N3,FEAT-06
+TS-08,Import from other tools,feature,P2,import,M,N3,FEAT-06
+PL-01,`cc-switch` companion CLI,feature,P1,cli,L,N4,FEAT-09
+PL-02,Local socket API for automation,feature,P2,api,M,N4,FEAT-06
+PL-03,VS Code / JetBrains extension,feature,P3,integrations,L,N4,PL-02
+PL-04,Raycast / Alfred / PowerToys Run commands,feature,P3,integrations,S,N4,PL-01
+PL-05,Plugin system for new apps and provider formats,feature,P3,extensibility,L,N4,"REF-01, FEAT-08"
+PL-06,"Support more AI CLIs (Qwen Code, Crush, Kimi CLI, Cursor CLI…)",feature,P2,apps,L,N4,PL-05 (soft)
+PL-07,Local model providers: Ollama / LM Studio / llama.cpp discovery,feature,P2,providers,M,N4,—
+PL-08,Flatpak and AUR/Homebrew/winget packages,chore,P2,packaging,M,N4,NX-02
+PL-09,Portable mode hardening and USB profile,feature,P3,packaging,S,N4,—
+PL-10,Auto-update with delta packages and rollback,feature,P3,release,L,N4,FEAT-17
+PL-11,Linux ARM64 and Windows ARM64 parity in CI,test,P2,ci,S,N4,—
+PL-12,MCP server registry browser with health checks,feature,P2,mcp,M,N4,"FEAT-08, FEAT-11"
+PL-13,Skills update checker,feature,P3,skills,S,N4,—
+PL-14,Prompt library with versions and variables,feature,P2,prompts,M,N4,—
+UX-01,Command palette (Ctrl/Cmd+K),feature,P1,ui,M,N5,—
+UX-02,First-run onboarding wizard,feature,P2,ui,M,N5,TS-08
+UX-03,Accessibility audit (WCAG 2.2 AA),fix,P1,a11y,M,N5,NX-06
+UX-04,Provider health and status at a glance,feature,P2,ui,S,N5,"FEAT-03, PX-01"
+UX-05,Bulk actions on providers,feature,P3,ui,S,N5,FEAT-16
+UX-06,"Tags and search across providers, MCP, skills, prompts",feature,P3,ui,M,N5,—
+UX-07,Diff view before writing live configs,feature,P2,"ui, safety",M,N5,—
+UX-08,Live-config drift detection,feature,P2,safety,M,N5,—
+UX-09,Tray menu redesign,feature,P3,ui,S,N5,CO-01
+UX-10,Theming: high-contrast and custom accent colours,feature,P3,ui,S,N5,—
+UX-11,Session manager: full-text search across all sessions,feature,P2,sessions,M,N5,FEAT-05
+UX-12,Session export to Markdown/HTML,feature,P3,sessions,S,N5,FEAT-05
+UX-13,Session analytics: tokens and cost per session,feature,P3,"sessions, usage",M,N5,CO-04
+UX-14,"Localization: French, Spanish, Korean, Brazilian Portuguese",feature,P3,i18n,M,N5,NX-12
+UX-15,Undo for more destructive actions,feature,P2,ui,S,N5,FEAT-16
+UX-16,Settings search and reorganisation,feature,P3,ui,S,N5,—
+SR-01,Per-provider secret scopes and redaction audit,security,P1,security,M,N3,FEAT-06
+SR-02,Threat model and security review of the proxy and deeplinks,security,P1,security,M,N3,—
+SR-03,Signed deeplinks for team distribution,security,P2,deeplinks,S,N3,TS-03
+SR-04,"Crash reporting (opt-in, privacy-preserving)",feature,P2,reliability,M,N3,—
+SR-05,Database integrity checks and automatic repair,fix,P2,database,S,N3,FIX-02
+SR-06,Atomic multi-file apply with rollback,fix,P2,safety,M,N3,SEC-04
+SR-07,Resource limits for MCP/skill test runs and usage scripts audit,security,P3,security,S,N3,PL-12
+DX-01,Developer setup script and devcontainer,chore,P2,dx,S,N0,—
+DX-02,Faster CI: shared Rust cache and split jobs,chore,P2,ci,S,N0,—
+DX-03,Storybook (or Ladle) for UI components,chore,P3,frontend,M,N0,QA-06
+DX-04,End-to-end UI tests with tauri-driver/WebdriverIO,test,P2,tests,L,N0,—
+DX-05,Benchmark suite in CI,test,P3,performance,S,N0,—
+DX-06,Architecture decision records,docs,P3,docs,S,N0,—
+DX-07,"User manual: proxy, security and sync chapters",docs,P2,docs,M,N0,—
+DX-08,Public changelog site and release notes automation,docs,P3,"docs, release",S,N0,FEAT-17
+DX-09,Error-code catalogue in the UI,feature,P3,"errors, ui",S,N0,REF-03
