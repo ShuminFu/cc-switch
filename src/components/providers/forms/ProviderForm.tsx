@@ -125,6 +125,7 @@ import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { useHermesLiveProviderIds } from "@/hooks/useHermes";
 import { queryKeys } from "@/lib/query/keys";
 import { settingsOf } from "@/types/providerSettings";
+import { useProviderKeyLock } from "./hooks/useProviderKeyLock";
 
 type PresetEntry = {
   id: string;
@@ -964,48 +965,35 @@ function ProviderFormFull({
     providerId,
   ]);
 
-  const isProviderKeyLockStateLoading = useMemo(() => {
-    if (!isEditMode) return false;
-    if (appId === "opencode" && !isAnyOmoCategory) {
-      return isOpencodeLiveProviderIdsLoading;
-    }
-    if (appId === "openclaw") {
-      return isOpenclawLiveProviderIdsLoading;
-    }
-    if (appId === "hermes") {
-      return isHermesLiveProviderIdsLoading;
-    }
-    return false;
-  }, [
+  // 已写入 live 配置的供应商 key 不可改名（REF-19：规则见 useProviderKeyLock）
+  const providerKeyLock = useProviderKeyLock({
     appId,
-    isAnyOmoCategory,
     isEditMode,
-    isHermesLiveProviderIdsLoading,
-    isOpenclawLiveProviderIdsLoading,
-    isOpencodeLiveProviderIdsLoading,
-  ]);
-
-  const isProviderKeyLocked = useMemo(() => {
-    if (!isEditMode || !providerId) return false;
-    if (appId === "opencode" && !isAnyOmoCategory) {
-      return opencodeLiveProviderIds.includes(providerId);
-    }
-    if (appId === "openclaw") {
-      return openclawLiveProviderIds.includes(providerId);
-    }
-    if (appId === "hermes") {
-      return hermesLiveProviderIds.includes(providerId);
-    }
-    return false;
-  }, [
-    appId,
-    hermesLiveProviderIds,
-    isAnyOmoCategory,
-    isEditMode,
-    openclawLiveProviderIds,
-    opencodeLiveProviderIds,
     providerId,
-  ]);
+    isAnyOmoCategory,
+    liveProviderIds: useMemo(
+      () => ({
+        opencode: opencodeLiveProviderIds,
+        openclaw: openclawLiveProviderIds,
+        hermes: hermesLiveProviderIds,
+      }),
+      [opencodeLiveProviderIds, openclawLiveProviderIds, hermesLiveProviderIds],
+    ),
+    liveIdsLoading: useMemo(
+      () => ({
+        opencode: isOpencodeLiveProviderIdsLoading,
+        openclaw: isOpenclawLiveProviderIdsLoading,
+        hermes: isHermesLiveProviderIdsLoading,
+      }),
+      [
+        isOpencodeLiveProviderIdsLoading,
+        isOpenclawLiveProviderIdsLoading,
+        isHermesLiveProviderIdsLoading,
+      ],
+    ),
+  });
+  const isProviderKeyLocked = providerKeyLock.locked;
+  const isProviderKeyLockStateLoading = providerKeyLock.loading;
 
   const [isCommonConfigModalOpen, setIsCommonConfigModalOpen] = useState(false);
 
