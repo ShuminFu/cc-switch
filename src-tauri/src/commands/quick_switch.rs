@@ -91,8 +91,9 @@ pub fn set_mini_switcher_hotkey(
     })
 }
 
+/// Async: creating a window from a synchronous command deadlocks on Windows.
 #[tauri::command]
-pub fn show_mini_switcher(app_handle: AppHandle) -> Result<(), String> {
+pub async fn show_mini_switcher(app_handle: AppHandle) -> Result<(), String> {
     crate::mini_switcher::show_window(&app_handle).map_err(|e| e.to_string())
 }
 

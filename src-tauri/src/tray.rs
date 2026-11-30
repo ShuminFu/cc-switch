@@ -1090,14 +1090,15 @@ pub fn create_tray_menu(
         .map_err(|e| AppError::Message(format!("创建代理菜单失败: {e}")))?;
         menu_builder = menu_builder.item(&proxy_item);
     }
-    let quick_item = MenuItem::with_id(
-        app,
-        QUICK_SWITCHER_ID,
-        tray_texts.quick_switcher_label,
-        true,
-        app_settings.mini_switcher_hotkey.as_deref(),
-    )
-    .map_err(|e| AppError::Message(format!("创建快速切换菜单失败: {e}")))?;
+    // The hotkey is shown in the label, not passed as a menu accelerator:
+    // the menu's accelerator parser differs from the global-shortcut one and
+    // a refused accelerator would fail the whole menu.
+    let quick_label = match app_settings.mini_switcher_hotkey.as_deref() {
+        Some(hotkey) => format!("{} ({hotkey})", tray_texts.quick_switcher_label),
+        None => tray_texts.quick_switcher_label.to_string(),
+    };
+    let quick_item = MenuItem::with_id(app, QUICK_SWITCHER_ID, &quick_label, true, None::<&str>)
+        .map_err(|e| AppError::Message(format!("创建快速切换菜单失败: {e}")))?;
     menu_builder = menu_builder.item(&quick_item).separator();
 
     let lightweight_item = CheckMenuItem::with_id(
