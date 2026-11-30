@@ -8,7 +8,6 @@ import {
   Copy,
   RefreshCw,
   Search,
-  Play,
   Trash2,
   MessageSquare,
   Clock,
@@ -21,12 +20,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
-  Download,
-  Eye,
-  EyeOff,
   Pin,
-  PinOff,
-  Tag,
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
@@ -37,17 +31,11 @@ import {
   useSetSessionAnnotationMutation,
 } from "@/lib/query";
 import { annotationKey } from "@/lib/api/sessions";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { sessionsApi, settingsApi } from "@/lib/api";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -81,6 +69,7 @@ import {
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
+import { SessionDetailActions } from "./SessionDetailActions";
 import {
   SESSION_LIST_VIRTUALIZE_THRESHOLD,
   VirtualSessionRows,
@@ -271,7 +260,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     });
   };
   const [tagFilter, setTagFilter] = useState<string | null>(null);
-  const [tagDraft, setTagDraft] = useState("");
   const detailRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [activeMessageIndex, setActiveMessageIndex] = useState<number | null>(
@@ -1797,244 +1785,27 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                       </div>
 
                       {/* 右侧：操作按钮组 */}
-                      <div className="flex items-center gap-2 shrink-0">
-                        {
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                size="sm"
-                                className="gap-1.5"
-                                onClick={() => void handleResume()}
-                                disabled={!selectedSession.resumeCommand}
-                              >
-                                <Play className="size-3.5" />
-                                <span className="hidden sm:inline">
-                                  {t("sessionManager.resume", {
-                                    defaultValue: "恢复会话",
-                                  })}
-                                </span>
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {selectedSession.resumeCommand
-                                ? t("sessionManager.resumeTooltip", {
-                                    defaultValue: "在终端中恢复此会话",
-                                  })
-                                : t("sessionManager.noResumeCommand", {
-                                    defaultValue: "此会话无法恢复",
-                                  })}
-                            </TooltipContent>
-                          </Tooltip>
+                      <SessionDetailActions
+                        session={selectedSession}
+                        annotation={getAnnotation(selectedSession)}
+                        maskSecrets={maskSecrets}
+                        isDeleting={isDeleting}
+                        onTogglePin={() =>
+                          updateAnnotation(selectedSession, {
+                            pinned: !getAnnotation(selectedSession)?.pinned,
+                          })
                         }
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="px-2"
-                              disabled={!selectedSession.sourcePath}
-                              aria-pressed={Boolean(
-                                getAnnotation(selectedSession)?.pinned,
-                              )}
-                              aria-label={
-                                getAnnotation(selectedSession)?.pinned
-                                  ? t("sessionManager.annotations.unpin")
-                                  : t("sessionManager.annotations.pin")
-                              }
-                              onClick={() =>
-                                updateAnnotation(selectedSession, {
-                                  pinned:
-                                    !getAnnotation(selectedSession)?.pinned,
-                                })
-                              }
-                            >
-                              {getAnnotation(selectedSession)?.pinned ? (
-                                <PinOff className="size-3.5" />
-                              ) : (
-                                <Pin className="size-3.5" />
-                              )}
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {getAnnotation(selectedSession)?.pinned
-                              ? t("sessionManager.annotations.unpin")
-                              : t("sessionManager.annotations.pin")}
-                          </TooltipContent>
-                        </Tooltip>
-                        <Popover
-                          onOpenChange={(open) => {
-                            if (open) {
-                              setTagDraft(
-                                (
-                                  getAnnotation(selectedSession)?.tags ?? []
-                                ).join(", "),
-                              );
-                            }
-                          }}
-                        >
-                          <PopoverTrigger asChild>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="px-2"
-                              disabled={!selectedSession.sourcePath}
-                              aria-label={t(
-                                "sessionManager.annotations.editTags",
-                              )}
-                              title={t("sessionManager.annotations.editTags")}
-                            >
-                              <Tag className="size-3.5" />
-                            </Button>
-                          </PopoverTrigger>
-                          <PopoverContent
-                            align="end"
-                            className="w-72 space-y-2"
-                          >
-                            <p className="text-xs text-muted-foreground">
-                              {t("sessionManager.annotations.tagsHint")}
-                            </p>
-                            <form
-                              className="flex gap-2"
-                              onSubmit={(event) => {
-                                event.preventDefault();
-                                updateAnnotation(selectedSession, {
-                                  tags: tagDraft
-                                    .split(/[,，]/)
-                                    .map((tag) => tag.trim())
-                                    .filter(Boolean),
-                                });
-                              }}
-                            >
-                              <Input
-                                value={tagDraft}
-                                onChange={(event) =>
-                                  setTagDraft(event.target.value)
-                                }
-                                placeholder={t(
-                                  "sessionManager.annotations.tagsPlaceholder",
-                                )}
-                                className="h-8 text-sm"
-                              />
-                              <Button type="submit" size="sm">
-                                {t("common.save")}
-                              </Button>
-                            </form>
-                            {(getAnnotation(selectedSession)?.tags ?? [])
-                              .length > 0 && (
-                              <div className="flex flex-wrap gap-1">
-                                {getAnnotation(selectedSession)!.tags.map(
-                                  (tag) => (
-                                    <button
-                                      key={tag}
-                                      type="button"
-                                      className="rounded bg-muted px-1.5 py-0.5 text-xs hover:bg-muted/70"
-                                      onClick={() => setTagFilter(tag)}
-                                      title={t(
-                                        "sessionManager.annotations.filterByTag",
-                                      )}
-                                    >
-                                      #{tag}
-                                    </button>
-                                  ),
-                                )}
-                              </div>
-                            )}
-                          </PopoverContent>
-                        </Popover>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              size="sm"
-                              variant={maskSecrets ? "secondary" : "outline"}
-                              className="px-2"
-                              aria-pressed={maskSecrets}
-                              aria-label={t("sessionManager.mask.toggle")}
-                              onClick={toggleMaskSecrets}
-                            >
-                              {maskSecrets ? (
-                                <EyeOff className="size-3.5" />
-                              ) : (
-                                <Eye className="size-3.5" />
-                              )}
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {maskSecrets
-                              ? t("sessionManager.mask.on")
-                              : t("sessionManager.mask.off")}
-                          </TooltipContent>
-                        </Tooltip>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="gap-1.5"
-                              disabled={!selectedSession.sourcePath}
-                              title={t("sessionManager.export.maskHint")}
-                            >
-                              <Download className="size-3.5" />
-                              <span className="hidden sm:inline">
-                                {t("sessionManager.export.button")}
-                              </span>
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem
-                              onSelect={() =>
-                                void handleExport("markdown", "file")
-                              }
-                            >
-                              {t("sessionManager.export.markdown")}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onSelect={() =>
-                                void handleExport("jsonl", "file")
-                              }
-                            >
-                              {t("sessionManager.export.jsonl")}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onSelect={() =>
-                                void handleExport("markdown", "clipboard")
-                              }
-                            >
-                              {t("sessionManager.export.copyMarkdown")}
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              size="sm"
-                              variant="destructive"
-                              className="gap-1.5"
-                              onClick={() =>
-                                setDeleteTargets([selectedSession])
-                              }
-                              disabled={
-                                !selectedSession.sourcePath || isDeleting
-                              }
-                            >
-                              <Trash2 className="size-3.5" />
-                              <span className="hidden sm:inline">
-                                {isDeleting
-                                  ? t("sessionManager.deleting", {
-                                      defaultValue: "删除中...",
-                                    })
-                                  : t("sessionManager.delete", {
-                                      defaultValue: "删除会话",
-                                    })}
-                              </span>
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {t("sessionManager.deleteTooltip", {
-                              defaultValue: "永久删除此本地会话记录",
-                            })}
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
+                        onSaveTags={(tags) =>
+                          updateAnnotation(selectedSession, { tags })
+                        }
+                        onFilterByTag={setTagFilter}
+                        onToggleMask={toggleMaskSecrets}
+                        onExport={(format, target) =>
+                          void handleExport(format, target)
+                        }
+                        onResume={() => void handleResume()}
+                        onDelete={() => setDeleteTargets([selectedSession])}
+                      />
                     </div>
 
                     {/* 恢复命令预览 */}

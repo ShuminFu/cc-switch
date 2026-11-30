@@ -703,7 +703,8 @@ Has 13 useState and 13 useEffect. Extract `useStartupNotices()` (migration toast
 **Type** refactor · **Priority** P2 · **Size** M
 Has 28 useState, 6 dialogs and overlapping confirm flows that can race (bug class). Steps: move the WebDAV and S3 presets to `config/syncPresets.ts`; add a `useReducer` machine (`idle → testing → saving → confirmUpload → uploading → confirmDownload → downloading → error`); use react-query mutations; split into `<WebdavForm>`, `<S3Form>` and `<SyncActions>`. Add reducer unit tests for every transition.
 
-### REF-22 · Decompose `SessionManagerPage`
+### REF-22 · Decompose `SessionManagerPage` · 🟡 Started
+> Extracted `SessionDetailActions` (pin / tags / masking / export / resume / delete) and `VirtualSessionRows`. Still open: list toolbar, grouped list and message pane.
 **Type** refactor · **Priority** P2 · **Size** M
 Has 15 useState. Extract `useSessionListPrefs` (localStorage, ~78–170), `useSessionSelection` (multi-select and batch delete, ~442–569), and the components `<SessionToolbar>`, `<SessionList>` (grouped and flat; target of PERF-02) and `<SessionDetail>`.
 
