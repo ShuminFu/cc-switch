@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { FormLabel } from "@/components/ui/form";
 import { Button } from "@/components/ui/button";
@@ -137,7 +144,7 @@ interface ProviderPresetSelectorProps {
   category?: ProviderCategory; // 当前选中的分类
 }
 
-export function ProviderPresetSelector({
+function ProviderPresetSelectorImpl({
   selectedPresetId,
   presetEntries,
   presetCategoryLabels,
@@ -448,3 +455,7 @@ export function ProviderPresetSelector({
     </div>
   );
 }
+
+// The preset grid renders dozens of icons; memoized so typing in the form
+// fields (which re-renders the form) does not re-render it.
+export const ProviderPresetSelector = memo(ProviderPresetSelectorImpl);

@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { memo, useMemo } from "react";
 import {
   getIcon,
   hasIcon,
@@ -17,7 +17,7 @@ interface ProviderIconProps {
   showFallback?: boolean; // 是否显示 fallback
 }
 
-export const ProviderIcon: React.FC<ProviderIconProps> = ({
+const ProviderIconImpl: React.FC<ProviderIconProps> = ({
   icon,
   name,
   color,
@@ -32,6 +32,10 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
     }
     return "";
   }, [icon]);
+  // React compares dangerouslySetInnerHTML by object identity: a fresh
+  // { __html } on every render re-parses the SVG into the DOM on every commit
+  // (dozens of icons per re-render in the provider forms' preset list).
+  const iconHtml = useMemo(() => ({ __html: iconSvg }), [iconSvg]);
 
   // 获取图标 URL（URL_ICONS 列表中的 SVG / 光栅图片）
   const iconUrl = useMemo(() => {
@@ -76,7 +80,7 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
         )}
         title={name}
         style={{ ...sizeStyle, color: effectiveColor }}
-        dangerouslySetInnerHTML={{ __html: iconSvg }}
+        dangerouslySetInnerHTML={iconHtml}
       />
     );
   }
@@ -131,3 +135,6 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
 
   return null;
 };
+
+// Props are primitives; skip re-rendering when a parent re-renders.
+export const ProviderIcon = memo(ProviderIconImpl);

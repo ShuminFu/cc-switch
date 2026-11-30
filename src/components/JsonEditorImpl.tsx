@@ -42,6 +42,11 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
   // force a rebuild (and onChange is never stale).
   const latestRef = useRef({ onChange, value, placeholderText });
   latestRef.current = { onChange, value, placeholderText };
+  // Set while the editor is being brought in line with the `value` prop, so
+  // that sync is not reported back through onChange. Echoing it would cost the
+  // parent a second render per update and, when it lands after a newer edit
+  // elsewhere, could write an older value back over that edit.
+  const applyingExternalValueRef = useRef(false);
 
   // JSON linter 函数
   const jsonLinter = useMemo(
@@ -148,7 +153,7 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
       sizingTheme,
       jsonLinter,
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
+        if (update.docChanged && !applyingExternalValueRef.current) {
           const newValue = update.state.doc.toString();
           latestRef.current.onChange(newValue);
         }
@@ -225,7 +230,12 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
           insert: value,
         },
       });
-      viewRef.current.dispatch(transaction);
+      applyingExternalValueRef.current = true;
+      try {
+        viewRef.current.dispatch(transaction);
+      } finally {
+        applyingExternalValueRef.current = false;
+      }
     }
   }, [value]);
 

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from "react";
+import React, { Suspense, lazy, memo } from "react";
 import type { JsonEditorProps } from "./JsonEditorImpl";
 
 export type { JsonEditorProps };
@@ -29,4 +29,6 @@ const JsonEditor: React.FC<JsonEditorProps> = (props) => {
   );
 };
 
-export default JsonEditor;
+// Memoized: a parent re-render (e.g. a keystroke in a sibling field) does not
+// reach CodeMirror unless the editor's own props changed.
+export default memo(JsonEditor);
