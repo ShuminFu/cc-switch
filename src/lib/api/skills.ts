@@ -202,8 +202,11 @@ export const skillsApi = {
   },
 
   /** 更新单个 Skill */
-  async updateSkill(id: string): Promise<InstalledSkill> {
-    return await typedInvoke("update_skill", { id });
+  async updateSkill(
+    id: string,
+    overwriteLocalChanges = false,
+  ): Promise<InstalledSkill> {
+    return await typedInvoke("update_skill", { id, overwriteLocalChanges });
   },
 
   /** 迁移 Skill 存储位置 */

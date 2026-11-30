@@ -2355,6 +2355,9 @@
     "updateAll": "全部更新 ({{count}})",
     "updatingAll": "更新中...",
     "updateAllSuccess": "已成功更新 {{count}} 个技能",
+    "localChangesTitle": "覆盖本地修改？",
+    "localChangesMessage": "技能 {{name}} 在安装或上次更新后被本地修改过。更新会用仓库版本替换你的修改（会保留备份）。取消即可保留你的版本。",
+    "overwriteLocalChanges": "覆盖并更新",
     "error": {
       "skillNotFound": "技能不存在：{{directory}}",
       "missingRepoInfo": "缺少仓库信息（owner 或 name）",
@@ -2362,6 +2365,8 @@
       "downloadTimeoutHint": "请检查网络连接或稍后重试",
       "skillPathNotFound": "仓库 {{owner}}/{{name}} 中未找到技能路径 '{{path}}'",
       "skillDirNotFound": "技能目录不存在：{{path}}",
+      "localChanges": "技能 {{name}} 有本地修改，更新会覆盖这些修改",
+      "backupFailed": "更新前无法备份技能 {{name}}，已取消更新：{{error}}",
       "directoryConflict": "技能目录 '{{directory}}' 已被 {{existing_repo}} 占用，无法从 {{new_repo}} 安装",
       "emptyArchive": "下载的压缩包为空",
       "downloadFailed": "下载失败：HTTP {{status}}",

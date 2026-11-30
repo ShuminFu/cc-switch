@@ -2355,6 +2355,9 @@
     "updateAll": "Update All ({{count}})",
     "updatingAll": "Updating...",
     "updateAllSuccess": "Successfully updated {{count}} skill(s)",
+    "localChangesTitle": "Overwrite local changes?",
+    "localChangesMessage": "Skill {{name}} was edited locally since it was installed or last updated. Updating replaces your changes with the repository version (a backup is kept). Keep your version by cancelling.",
+    "overwriteLocalChanges": "Overwrite and update",
     "error": {
       "skillNotFound": "Skill not found: {{directory}}",
       "missingRepoInfo": "Missing repository info (owner or name)",
@@ -2362,6 +2365,8 @@
       "downloadTimeoutHint": "Please check network connection or retry later",
       "skillPathNotFound": "Skill path '{{path}}' not found in repository {{owner}}/{{name}}",
       "skillDirNotFound": "Skill directory not found: {{path}}",
+      "localChanges": "Skill {{name}} has local changes that the update would overwrite",
+      "backupFailed": "Could not back up skill {{name}} before updating, so the update was cancelled: {{error}}",
       "directoryConflict": "Skill directory '{{directory}}' is already occupied by {{existing_repo}}, cannot install from {{new_repo}}",
       "emptyArchive": "Downloaded archive is empty",
       "downloadFailed": "Download failed: HTTP {{status}}",

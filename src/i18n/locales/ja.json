@@ -2355,6 +2355,9 @@
     "updateAll": "すべて更新 ({{count}})",
     "updatingAll": "更新中...",
     "updateAllSuccess": "{{count}} 個のスキルを更新しました",
+    "localChangesTitle": "ローカルの変更を上書きしますか？",
+    "localChangesMessage": "スキル {{name}} はインストールまたは前回の更新以降にローカルで編集されています。更新するとリポジトリ版で置き換えられます（バックアップは保持されます）。キャンセルすると現在のバージョンを保持します。",
+    "overwriteLocalChanges": "上書きして更新",
     "error": {
       "skillNotFound": "スキルが見つかりません: {{directory}}",
       "missingRepoInfo": "リポジトリ情報（owner または name）が不足しています",
@@ -2362,6 +2365,8 @@
       "downloadTimeoutHint": "ネットワークを確認するか、時間をおいて再試行してください",
       "skillPathNotFound": "リポジトリ {{owner}}/{{name}} にスキルパス '{{path}}' がありません",
       "skillDirNotFound": "スキルディレクトリが見つかりません: {{path}}",
+      "localChanges": "スキル {{name}} にはローカルの変更があり、更新すると上書きされます",
+      "backupFailed": "更新前にスキル {{name}} をバックアップできなかったため、更新を中止しました: {{error}}",
       "directoryConflict": "スキルディレクトリ '{{directory}}' は既に {{existing_repo}} で使用されています。{{new_repo}} からインストールできません",
       "emptyArchive": "ダウンロードしたアーカイブが空です",
       "downloadFailed": "ダウンロードに失敗しました: HTTP {{status}}",

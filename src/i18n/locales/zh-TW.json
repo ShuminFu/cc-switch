@@ -2355,6 +2355,9 @@
     "updateAll": "全部更新 ({{count}})",
     "updatingAll": "更新中...",
     "updateAllSuccess": "已成功更新 {{count}} 個技能",
+    "localChangesTitle": "覆寫本機修改？",
+    "localChangesMessage": "技能 {{name}} 在安裝或上次更新後被本機修改過。更新會以儲存庫版本取代你的修改（會保留備份）。取消即可保留你的版本。",
+    "overwriteLocalChanges": "覆寫並更新",
     "error": {
       "skillNotFound": "技能不存在：{{directory}}",
       "missingRepoInfo": "缺少儲存庫資訊（owner 或 name）",
@@ -2362,6 +2365,8 @@
       "downloadTimeoutHint": "請檢查網路連線或稍後重試",
       "skillPathNotFound": "儲存庫 {{owner}}/{{name}} 中未找到技能路徑 '{{path}}'",
       "skillDirNotFound": "技能目錄不存在：{{path}}",
+      "localChanges": "技能 {{name}} 有本機修改，更新會覆寫這些修改",
+      "backupFailed": "更新前無法備份技能 {{name}}，已取消更新：{{error}}",
       "directoryConflict": "技能目錄 '{{directory}}' 已被 {{existing_repo}} 佔用，無法從 {{new_repo}} 安裝",
       "emptyArchive": "下載的壓縮檔為空",
       "downloadFailed": "下載失敗：HTTP {{status}}",

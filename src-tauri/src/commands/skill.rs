@@ -147,12 +147,13 @@ pub async fn check_skill_updates(
 #[tauri::command]
 pub async fn update_skill(
     id: String,
+    overwrite_local_changes: Option<bool>,
     service: State<'_, SkillServiceState>,
     app_state: State<'_, AppState>,
 ) -> Result<InstalledSkill, String> {
     service
         .0
-        .update_skill(&app_state.db, &id)
+        .update_skill(&app_state.db, &id, overwrite_local_changes.unwrap_or(false))
         .await
         .map_err(|e| e.to_string())
 }
