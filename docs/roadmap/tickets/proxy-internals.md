@@ -173,7 +173,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
 - **AC:** a PDF `document` block plus a 400 "unsupported media" results in one retry without the document.
 
 ### PRX-20 · SSE usage collection grows with stream length, and SSE framing rescans the whole buffer · 🟡 Step 2 done (hot paths)
-> The new `take_sse_block_resume(buffer, &mut scanned)` remembers how far it has scanned and searches again only from `scanned - 3` (a delimiter can be split across chunks), which makes framing linear. A test feeds a ~5 MB event in 4 KB chunks well inside the time limit. It's wired into the passthrough logger (every stream), the forwarder's stream validator and the Claude transform stream; golden outputs are unchanged. Still open: the other provider transform streams, the incremental `UsageAccumulator` (step 1), and byte-literal `strip_prefix` (step 3).
+> The new `take_sse_block_resume(buffer, &mut scanned)` remembers how far it has scanned and searches again only from `scanned - 3` (a delimiter can be split across chunks), which makes framing linear. A test feeds a ~5 MB event in 4 KB chunks well inside the time limit. It's wired into the passthrough logger (every stream), the forwarder's stream validator and all streaming transforms (Claude, Gemini, Codex chat, Responses, Codex↔Anthropic, chat history); golden outputs are unchanged. Still open: the incremental `UsageAccumulator` (step 1) and byte-literal `strip_prefix` (step 3).
 
 **Type** perf · **P2** · **M** · `handler_config.rs:~47–56`; `response_processor.rs:~397`; `sse.rs:~2–23`
 - **Steps:**

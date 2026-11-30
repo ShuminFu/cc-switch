@@ -13,7 +13,7 @@ use super::transform_responses::{
     build_anthropic_usage_from_responses, map_responses_stop_reason, responses_to_anthropic,
     sanitize_anthropic_tool_use_input_json,
 };
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::{strip_sse_field, take_sse_block_resume};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
@@ -294,7 +294,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
-        let mut buffer = String::new();
+        let mut buffer = String::new(); let mut sse_scanned = 0usize;
         let mut utf8_remainder: Vec<u8> = Vec::new();
         let mut message_id: Option<String> = None;
         let mut current_model: Option<String> = None;
@@ -370,7 +370,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                     }
 
                     // SSE 事件由 \n\n 分隔
-                    while let Some(block) = take_sse_block(&mut buffer) {
+                    while let Some(block) = take_sse_block_resume(&mut buffer, &mut sse_scanned) {
                         if block.trim().is_empty() {
                             continue;
                         }
