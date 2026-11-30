@@ -35,8 +35,8 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   - 1,000 successes followed by `min_requests` failures above the threshold opens the breaker.
   - 10 concurrent `record_failure` calls set `last_opened_at` once.
 
-### PRX-04 · 🟡 Steps 1–3 done (UI cooldown display = PRX-F4) · A 429 trips the breaker, and upstream `Retry-After` and rate-limit headers are dropped
-> `UpstreamError` now carries allowlisted headers, which are forwarded by `into_response` and by the Codex error builder. A 429 with a seconds-form `Retry-After` (capped at 120 s) moves that provider to the back of the failover queue for that long; breaker counts are unchanged. Only the HTTP-date form of `Retry-After` is not parsed.
+### PRX-04 · ✅ Done · A 429 trips the breaker, and upstream `Retry-After` and rate-limit headers are dropped
+> `UpstreamError` now carries allowlisted headers, which are forwarded by `into_response` and by the Codex error builder. A 429 with a seconds-form `Retry-After` (capped at 120 s) moves that provider to the back of the failover queue for that long; breaker counts are unchanged. `Retry-After` is parsed in both seconds and HTTP-date form (`parse_retry_after`). The failover queue shows a "Rate limited · Ns" badge from `get_rate_limit_cooldowns` (polled every 5 s while failover is on).
 
 **Type** fix · **P1** · **M** · `forwarder.rs:~2236–2252, 2570`; `error.rs:~82–112`
 - **Steps:**

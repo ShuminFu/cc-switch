@@ -38,6 +38,13 @@ export const failoverApi = {
     return invoke("set_routing_strategy", { appType, strategy });
   },
 
+  /** 因上游 429 冷却中的供应商：id → 剩余秒数（PRX-F4） */
+  async getRateLimitCooldowns(
+    appType: string,
+  ): Promise<Record<string, number>> {
+    return invoke("get_rate_limit_cooldowns", { appType });
+  },
+
   async getProviderHealth(
     providerId: string,
     appType: string,

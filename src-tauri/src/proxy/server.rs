@@ -463,6 +463,11 @@ impl ProxyServer {
             .await;
     }
 
+    /// 当前处于限流冷却中的供应商（PRX-F4）
+    pub fn rate_limit_cooldowns(&self, app_type: &str) -> Vec<(String, u64)> {
+        self.state.provider_router.active_cooldowns(app_type)
+    }
+
     /// 重置指定 Provider 的熔断器
     pub async fn reset_provider_circuit_breaker(&self, provider_id: &str, app_type: &str) {
         self.state

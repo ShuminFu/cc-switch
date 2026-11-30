@@ -212,3 +212,17 @@ pub async fn set_routing_strategy(
         .map_err(|e| e.to_string())?;
     Ok(parsed.as_str().to_string())
 }
+
+/// 当前因上游 429 处于冷却中的供应商（PRX-04 / PRX-F4）：provider id → 剩余秒数
+#[tauri::command]
+pub async fn get_rate_limit_cooldowns(
+    state: tauri::State<'_, crate::store::AppState>,
+    #[allow(non_snake_case)] appType: String,
+) -> Result<std::collections::HashMap<String, u64>, String> {
+    Ok(state
+        .proxy_service
+        .rate_limit_cooldowns(&appType)
+        .await
+        .into_iter()
+        .collect())
+}

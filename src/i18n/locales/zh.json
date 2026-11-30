@@ -2778,7 +2778,9 @@
       "reorderFailed": "更新顺序失败",
       "toggleFailed": "状态更新失败",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "cooldown": "限流冷却 · {{seconds}} 秒",
+      "cooldownHint": "上游返回 429 并带有 Retry-After，冷却结束前该供应商排在队尾。"
     },
     "autoFailover": {
       "info": "当故障转移队列中配置了多个供应商时，系统会在请求失败时按优先级顺序依次尝试。当某个供应商连续失败达到阈值时，熔断器会打开并在一段时间内跳过该供应商。",

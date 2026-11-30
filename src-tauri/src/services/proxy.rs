@@ -2266,6 +2266,14 @@ impl ProxyService {
     /// 重置指定 Provider 的熔断器
     ///
     /// 如果代理服务器正在运行，立即重置内存中的熔断器状态
+    /// 限流冷却中的供应商 → 剩余秒数（PRX-F4）；代理未运行时为空
+    pub async fn rate_limit_cooldowns(&self, app_type: &str) -> Vec<(String, u64)> {
+        match self.server.read().await.as_ref() {
+            Some(server) => server.rate_limit_cooldowns(app_type),
+            None => Vec::new(),
+        }
+    }
+
     pub async fn reset_provider_circuit_breaker(
         &self,
         provider_id: &str,

@@ -63,6 +63,13 @@ export function FailoverQueueManager({
     queryKey: ["routingStrategy", appType],
     queryFn: () => failoverApi.getRoutingStrategy(appType),
   });
+  // 429 冷却中的供应商（PRX-F4）：仅故障转移开启时轮询
+  const { data: cooldowns = {} } = useQuery({
+    queryKey: ["rateLimitCooldowns", appType],
+    queryFn: () => failoverApi.getRateLimitCooldowns(appType),
+    enabled: isFailoverEnabled,
+    refetchInterval: isFailoverEnabled ? 5000 : false,
+  });
   const setRoutingStrategy = useMutation({
     mutationFn: (strategy: RoutingStrategy) =>
       failoverApi.setRoutingStrategy(appType, strategy),
@@ -342,6 +349,7 @@ export function FailoverQueueManager({
               onRemove={handleRemoveProvider}
               onMove={handleMove}
               isRemoving={removeFromQueue.isPending}
+              cooldownSecs={cooldowns[item.providerId]}
             />
           ))}
         </div>
@@ -368,6 +376,8 @@ interface QueueItemProps {
   onRemove: (providerId: string) => void;
   onMove: (providerId: string, direction: -1 | 1) => void;
   isRemoving: boolean;
+  /** 上游限流冷却剩余秒数（PRX-F4） */
+  cooldownSecs?: number;
 }
 
 function QueueItem({
@@ -378,6 +388,7 @@ function QueueItem({
   onRemove,
   onMove,
   isRemoving,
+  cooldownSecs,
 }: QueueItemProps) {
   const { t } = useTranslation();
 
@@ -396,6 +407,14 @@ function QueueItem({
       <div className="flex-1 min-w-0">
         <span className="text-sm font-medium truncate block">
           {item.providerName}
+          {cooldownSecs !== undefined && cooldownSecs > 0 && (
+            <span
+              className="ml-2 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+              title={t("proxy.failoverQueue.cooldownHint")}
+            >
+              {t("proxy.failoverQueue.cooldown", { seconds: cooldownSecs })}
+            </span>
+          )}
           {item.providerNotes && (
             <span className="ml-1 text-xs text-muted-foreground">
               ({item.providerNotes})

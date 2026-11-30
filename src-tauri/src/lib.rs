@@ -868,6 +868,7 @@ pub fn run() {
             commands::list_profiles,
             commands::get_profile_status,
             commands::get_routing_strategy,
+            commands::get_rate_limit_cooldowns,
             commands::set_routing_strategy,
             commands::export_profile_bundle,
             commands::import_profile_bundle,

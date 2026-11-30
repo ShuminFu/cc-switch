@@ -2778,7 +2778,9 @@
       "reorderFailed": "Failed to update order",
       "toggleFailed": "Failed to update status",
       "moveUp": "Move up",
-      "moveDown": "Move down"
+      "moveDown": "Move down",
+      "cooldown": "Rate limited · {{seconds}}s",
+      "cooldownHint": "The upstream returned 429 with Retry-After; this provider is tried last until the cooldown ends."
     },
     "autoFailover": {
       "info": "When the failover queue has multiple providers, the system will try them in priority order when requests fail. When a provider reaches the consecutive failure threshold, the circuit breaker will open and skip it temporarily.",

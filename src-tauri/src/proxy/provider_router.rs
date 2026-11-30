@@ -83,6 +83,25 @@ impl ProviderRouter {
         }
     }
 
+    /// 某应用当前处于 429 冷却中的供应商及剩余秒数（PRX-04 / PRX-F4）
+    pub fn active_cooldowns(&self, app_type: &str) -> Vec<(String, u64)> {
+        let prefix = format!("{app_type}:");
+        let now = std::time::Instant::now();
+        let Ok(mut map) = self.cooldowns.lock() else {
+            return Vec::new();
+        };
+        map.retain(|_, until| *until > now);
+        let mut out: Vec<(String, u64)> = map
+            .iter()
+            .filter_map(|(key, until)| {
+                key.strip_prefix(&prefix)
+                    .map(|id| (id.to_string(), until.duration_since(now).as_secs().max(1)))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
     /// 读取应用的路由策略（未配置时为 priority）
     pub fn routing_strategy(&self, app_type: &str) -> RoutingStrategy {
         self.db

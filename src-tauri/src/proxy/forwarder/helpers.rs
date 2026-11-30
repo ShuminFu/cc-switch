@@ -633,12 +633,28 @@ pub(crate) fn retry_after_cooldown(error: &ProxyError) -> Option<std::time::Dura
     let ProxyError::UpstreamError { headers, .. } = error else {
         return None;
     };
-    headers
+    let value = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_, v)| v.trim().parse::<f64>().ok())
-        .filter(|secs| secs.is_finite() && *secs > 0.0)
-        .map(|secs| std::time::Duration::from_secs_f64(secs.min(120.0)))
+        .map(|(_, v)| v.trim())?;
+    parse_retry_after(value, chrono::Utc::now())
+}
+
+/// `Retry-After` 支持两种形式：秒数或 HTTP-date（PRX-04）；上限 120 s
+pub(crate) fn parse_retry_after(
+    value: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<std::time::Duration> {
+    const MAX_SECS: f64 = 120.0;
+    let secs = match value.parse::<f64>() {
+        Ok(secs) => secs,
+        // HTTP-date（IMF-fixdate，如 `Wed, 21 Oct 2026 07:28:00 GMT`）与 RFC 2822 兼容
+        Err(_) => {
+            let at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+            (at.with_timezone(&chrono::Utc) - now).num_milliseconds() as f64 / 1000.0
+        }
+    };
+    (secs.is_finite() && secs > 0.0).then(|| std::time::Duration::from_secs_f64(secs.min(MAX_SECS)))
 }
 
 pub(crate) fn is_rate_limited(error: &ProxyError) -> bool {

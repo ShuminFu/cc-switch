@@ -2778,7 +2778,9 @@
       "reorderFailed": "更新順序失敗",
       "toggleFailed": "狀態更新失敗",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "cooldown": "限流冷卻 · {{seconds}} 秒",
+      "cooldownHint": "上游回傳 429 並帶有 Retry-After，冷卻結束前此供應商排在佇列最後。"
     },
     "autoFailover": {
       "info": "當故障轉移佇列中設定了多個供應商時，系統會在請求失敗時按優先順序依次嘗試。當某個供應商連續失敗達到閾值時，斷路器會打開並在一段時間內跳過該供應商。",

@@ -1412,3 +1412,29 @@ fn reactive_unaffected_by_heuristic_switch() {
     let body = body_with_image("any-model");
     assert!(fwd.media_retry_should_trigger("Claude", false, &body, &image_unsupported_error()));
 }
+
+#[test]
+fn retry_after_accepts_seconds_and_http_dates() {
+    use chrono::TimeZone;
+    let now = chrono::Utc
+        .with_ymd_and_hms(2026, 10, 21, 7, 28, 0)
+        .unwrap();
+    assert_eq!(
+        parse_retry_after("7", now),
+        Some(std::time::Duration::from_secs(7))
+    );
+    assert_eq!(
+        parse_retry_after("Wed, 21 Oct 2026 07:28:30 GMT", now),
+        Some(std::time::Duration::from_secs(30))
+    );
+    // 过去的时间 / 非法值 → 不冷却；超长值封顶 120 s
+    assert_eq!(
+        parse_retry_after("Wed, 21 Oct 2026 07:00:00 GMT", now),
+        None
+    );
+    assert_eq!(parse_retry_after("soon", now), None);
+    assert_eq!(
+        parse_retry_after("9999", now),
+        Some(std::time::Duration::from_secs(120))
+    );
+}
