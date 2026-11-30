@@ -36,6 +36,8 @@ pub enum RoutingStrategy {
     LowestLatency,
     /// 按 `meta.routingWeight` 平滑加权轮询（nginx smooth WRR），权重越大首选越多
     Weighted,
+    /// 按供应商成本倍率（`meta.costMultiplier`，缺省 1）由低到高；同价保持队列顺序
+    Cheapest,
 }
 
 impl RoutingStrategy {
@@ -44,6 +46,7 @@ impl RoutingStrategy {
             "round_robin" => Self::RoundRobin,
             "lowest_latency" => Self::LowestLatency,
             "weighted" => Self::Weighted,
+            "cheapest" => Self::Cheapest,
             _ => Self::Priority,
         }
     }
@@ -54,8 +57,20 @@ impl RoutingStrategy {
             Self::RoundRobin => "round_robin",
             Self::LowestLatency => "lowest_latency",
             Self::Weighted => "weighted",
+            Self::Cheapest => "cheapest",
         }
     }
+}
+
+/// 供应商成本倍率（`meta.costMultiplier`）；缺省或无法解析时为 1
+fn cost_multiplier(provider: &Provider) -> f64 {
+    provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.cost_multiplier.as_deref())
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .unwrap_or(1.0)
 }
 
 pub fn routing_strategy_setting_key(app_type: &str) -> String {
@@ -189,6 +204,14 @@ impl ProviderRouter {
                     let chosen = providers.remove(index);
                     providers.insert(0, chosen);
                 }
+            }
+            RoutingStrategy::Cheapest => {
+                // 稳定排序：同价供应商保持故障转移队列中的先后
+                providers.sort_by(|a, b| {
+                    cost_multiplier(a)
+                        .partial_cmp(&cost_multiplier(b))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
             }
             RoutingStrategy::LowestLatency => {
                 let latency = |p: &Provider| {
@@ -627,6 +650,7 @@ mod tests {
             RoutingStrategy::RoundRobin,
             RoutingStrategy::LowestLatency,
             RoutingStrategy::Weighted,
+            RoutingStrategy::Cheapest,
         ] {
             assert_eq!(serde_json::to_value(s).unwrap(), s.as_str());
         }
@@ -1021,5 +1045,73 @@ mod tests {
             }
         }
         assert_eq!(heavy, 6, "3:1 weights → 6 of 8 picks");
+    }
+
+    /// FEAT-08 `cheapest`：按成本倍率升序，缺省/非法倍率按 1，同价保持队列顺序
+    #[tokio::test]
+    #[serial]
+    async fn routing_cheapest_orders_by_cost_multiplier() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for (id, multiplier) in [
+            ("premium", Some("2.5")),
+            ("default-a", None),
+            ("budget", Some("0.4")),
+            ("garbage", Some("abc")),
+            ("default-b", Some("1")),
+        ] {
+            let mut provider = Provider::with_id(id.into(), id.into(), json!({}), None);
+            provider.meta = Some(crate::provider::ProviderMeta {
+                cost_multiplier: multiplier.map(str::to_string),
+                ..Default::default()
+            });
+            db.save_provider("claude", &provider).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).unwrap();
+        db.set_setting(&routing_strategy_setting_key("claude"), "cheapest")
+            .unwrap();
+
+        // 基准：priority 策略下的队列顺序
+        let router = ProviderRouter::new(db.clone());
+        db.set_setting(&routing_strategy_setting_key("claude"), "priority")
+            .unwrap();
+        let queue: Vec<String> = router
+            .select_providers_for_session("claude", None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        let rank = |id: &str| queue.iter().position(|q| q == id).unwrap();
+        db.set_setting(&routing_strategy_setting_key("claude"), "cheapest")
+            .unwrap();
+        // 同价（倍率 1）的三者按队列先后
+        let mut ties = vec!["default-a", "garbage", "default-b"];
+        ties.sort_by_key(|id| rank(id));
+        let mut expected = vec!["budget"];
+        expected.extend(ties);
+        expected.push("premium");
+
+        for _ in 0..3 {
+            let order: Vec<String> = router
+                .select_providers_for_session("claude", None)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            assert_eq!(
+                order, expected,
+                "deterministic: cheapest first, ties keep queue order"
+            );
+        }
+        assert_eq!(
+            RoutingStrategy::parse("cheapest"),
+            RoutingStrategy::Cheapest
+        );
+        assert_eq!(RoutingStrategy::Cheapest.as_str(), "cheapest");
     }
 }

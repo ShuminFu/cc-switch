@@ -260,7 +260,13 @@ export function FailoverQueueManager({
           </SelectTrigger>
           <SelectContent>
             {(
-              ["priority", "round_robin", "lowest_latency", "weighted"] as const
+              [
+                "priority",
+                "round_robin",
+                "lowest_latency",
+                "weighted",
+                "cheapest",
+              ] as const
             ).map((strategy) => (
               <SelectItem key={strategy} value={strategy}>
                 {t(`proxy.failover.routing.option.${strategy}`)}

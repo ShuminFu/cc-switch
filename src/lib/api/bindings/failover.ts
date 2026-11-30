@@ -391,7 +391,11 @@ export type RoutingStrategy =
 /**
  * 按 `meta.routingWeight` 平滑加权轮询（nginx smooth WRR），权重越大首选越多
  */
-"weighted"
+"weighted" | 
+/**
+ * 按供应商成本倍率（`meta.costMultiplier`，缺省 1）由低到高；同价保持队列顺序
+ */
+"cheapest"
 /**
  * 用量查询脚本配置
  */

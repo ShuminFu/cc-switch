@@ -2815,13 +2815,15 @@
           "priority": "Priority (queue order)",
           "round_robin": "Round robin",
           "lowest_latency": "Lowest latency",
-          "weighted": "Weighted"
+          "weighted": "Weighted",
+          "cheapest": "Cheapest"
         },
         "description": {
           "priority": "Always try P1 first, then fall back down the queue.",
           "round_robin": "Rotate the first provider on every request to spread load. A conversation stays on one provider so prompt caches keep working.",
           "lowest_latency": "Prefer the provider with the lowest measured response time. A conversation stays on one provider so prompt caches keep working.",
-          "weighted": "Prefer providers by their weight (set per provider below). A conversation stays on one provider so prompt caches keep working."
+          "weighted": "Prefer providers by their weight (set per provider below). A conversation stays on one provider so prompt caches keep working.",
+          "cheapest": "Prefer the provider with the lowest cost multiplier (set in each provider's advanced settings; default ×1). Providers with the same multiplier keep queue order, and a conversation stays on one provider so prompt caches keep working."
         },
         "weight": "Weight"
       }
