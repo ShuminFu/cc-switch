@@ -4,7 +4,7 @@
 //! so the copyable snippet can no longer drift from what the backend runs.
 
 #[cfg(target_os = "windows")]
-use super::tools::{static_fallback_command_for, ToolLifecycleAction};
+use super::{tool_installations::static_fallback_command_for, tool_lifecycle::ToolLifecycleAction};
 
 /// Tools in display order, with their display names.
 const INSTALLABLE_TOOLS: &[(&str, &str)] = &[

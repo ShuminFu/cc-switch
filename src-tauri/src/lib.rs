@@ -200,59 +200,20 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
             RunEvent::Opened { urls } => {
                 if let Some(url) = urls.first() {
                     let url_str = url.to_string();
-                    log::info!(
-                        "RunEvent::Opened with URL: {}",
-                        redact_url_for_log(&url_str)
-                    );
-
-                    if url_str.starts_with("ccswitch://") {
-                        if crate::lightweight::is_lightweight_mode() {
-                            if let Err(e) = crate::lightweight::exit_lightweight_mode(app_handle) {
-                                log::error!("退出轻量模式重建窗口失败: {e}");
-                            }
-                        }
-
-                        // 解析并广播深链接事件，复用与 single_instance 相同的逻辑
-                        match crate::deeplink::parse_deeplink_url(&url_str) {
-                            Ok(request) => {
-                                log::info!(
-                                        "Successfully parsed deep link from RunEvent::Opened: resource={}, app={:?}",
-                                        request.resource,
-                                        request.app
-                                    );
-
-                                if let Err(e) = app_handle.emit("deeplink-import", &request) {
-                                    log::error!(
-                                        "Failed to emit deep link event from RunEvent::Opened: {e}"
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                log::error!(
-                                    "Failed to parse deep link URL from RunEvent::Opened: {e}"
-                                );
-
-                                if let Err(emit_err) = app_handle.emit(
-                                    "deeplink-error",
-                                    serde_json::json!({
-                                        "url": url_str,
-                                        "error": e.to_string()
-                                    }),
-                                ) {
-                                    log::error!(
-                                            "Failed to emit deep link error event from RunEvent::Opened: {emit_err}"
-                                        );
-                                }
-                            }
-                        }
-
-                        // 确保主窗口可见
-                        if let Some(window) = app_handle.get_webview_window("main") {
-                            let _ = window.unminimize();
-                            let _ = window.show();
-                            let _ = window.set_focus();
+                    if url_str.starts_with("ccswitch://")
+                        && crate::lightweight::is_lightweight_mode()
+                    {
+                        if let Err(e) = crate::lightweight::exit_lightweight_mode(app_handle) {
+                            log::error!("退出轻量模式重建窗口失败: {e}");
                         }
                     }
+                    // Same parse/redacted-log/emit/focus path as single_instance (SEC-06).
+                    crate::bootstrap::deeplink::handle_deeplink_url(
+                        app_handle,
+                        &url_str,
+                        true,
+                        "RunEvent::Opened",
+                    );
                 }
             }
             _ => {}
