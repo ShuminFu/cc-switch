@@ -66,7 +66,10 @@ pub fn start(app: AppHandle) {
                     log::warn!("[SessionWatcher] failed to watch {}: {e}", root.display());
                 }
             }
-            log::info!("[SessionWatcher] watching {} session directories", roots.len());
+            log::info!(
+                "[SessionWatcher] watching {} session directories",
+                roots.len()
+            );
 
             while let Ok(first) = rx.recv() {
                 let mut dirty = matches!(&first, Ok(event) if is_relevant(event));

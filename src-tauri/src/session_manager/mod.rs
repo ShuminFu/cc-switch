@@ -1,7 +1,7 @@
 pub mod providers;
 pub mod redact;
-pub mod watcher;
 pub mod terminal;
+pub mod watcher;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

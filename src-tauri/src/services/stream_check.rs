@@ -73,9 +73,54 @@ pub struct StreamCheckResult {
     pub model_used: String,
     pub tested_at: i64,
     pub retry_count: u32,
-    /// 细粒度错误分类；连通性检查不再细分，恒为 None。
+    /// 失败时的错误分类（PLAT-12）：dns / connect / tls / timeout / request / config
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_category: Option<String>,
+}
+
+/// 一次探测失败：分类 + 展示用消息（PLAT-12）
+#[derive(Debug)]
+struct ProbeFailure {
+    category: &'static str,
+    message: String,
+}
+
+/// 按 reqwest 错误本身及其 source 链分类，而不是匹配展示文本（PLAT-12）
+fn classify_request_error(e: &reqwest::Error) -> &'static str {
+    if e.is_timeout() {
+        return "timeout";
+    }
+    let mut chain = String::new();
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(e);
+    while let Some(err) = source {
+        chain.push_str(&err.to_string().to_ascii_lowercase());
+        chain.push(' ');
+        source = err.source();
+    }
+    classify_error_chain(e.is_connect(), &chain)
+}
+
+fn classify_error_chain(is_connect: bool, chain: &str) -> &'static str {
+    if chain.contains("dns")
+        || chain.contains("failed to lookup address")
+        || chain.contains("name or service not known")
+        || chain.contains("no such host")
+        || chain.contains("nodename nor servname")
+    {
+        "dns"
+    } else if chain.contains("certificate")
+        || chain.contains("tls")
+        || chain.contains("ssl")
+        || chain.contains("handshake")
+    {
+        "tls"
+    } else if chain.contains("timed out") {
+        "timeout"
+    } else if is_connect {
+        "connect"
+    } else {
+        "request"
+    }
 }
 
 /// 连通性检查服务
@@ -106,8 +151,9 @@ impl StreamCheckService {
                 });
             }
 
-            // 仅超时 / abort 类网络抖动值得重试；连接被拒、DNS 失败等立即返回。
-            if Self::should_retry(&result.message) && attempt < config.max_retries {
+            // 仅超时类网络抖动值得重试；连接被拒、DNS、TLS 失败等立即返回（PLAT-12）
+            if Self::should_retry(result.error_category.as_deref()) && attempt < config.max_retries
+            {
                 last_result = Some(result);
                 continue;
             }
@@ -200,10 +246,13 @@ impl StreamCheckService {
         base_url: &str,
         timeout: std::time::Duration,
         custom_ua: Option<HeaderValue>,
-    ) -> Result<u16, AppError> {
+    ) -> Result<u16, ProbeFailure> {
         let url = base_url.trim();
         if url.is_empty() {
-            return Err(AppError::Message("base_url 为空".to_string()));
+            return Err(ProbeFailure {
+                category: "config",
+                message: "base_url 为空".to_string(),
+            });
         }
 
         let mut req = client
@@ -224,7 +273,7 @@ impl StreamCheckService {
 
     /// 将探测原始结果包装成 `StreamCheckResult`。
     fn build_result(
-        result: Result<u16, AppError>,
+        result: Result<u16, ProbeFailure>,
         response_time: u64,
         degraded_threshold_ms: u64,
     ) -> StreamCheckResult {
@@ -244,13 +293,13 @@ impl StreamCheckService {
             Err(e) => StreamCheckResult {
                 status: HealthStatus::Failed,
                 success: false,
-                message: e.to_string(),
+                message: e.message,
                 response_time_ms: Some(response_time),
                 http_status: None,
                 model_used: String::new(),
                 tested_at,
                 retry_count: 0,
-                error_category: None,
+                error_category: Some(e.category.to_string()),
             },
         }
     }
@@ -263,19 +312,20 @@ impl StreamCheckService {
         }
     }
 
-    fn should_retry(msg: &str) -> bool {
-        let lower = msg.to_lowercase();
-        lower.contains("timeout") || lower.contains("abort") || lower.contains("timed out")
+    fn should_retry(category: Option<&str>) -> bool {
+        category == Some("timeout")
     }
 
-    fn map_request_error(e: reqwest::Error) -> AppError {
-        if e.is_timeout() {
-            AppError::Message("Request timeout".to_string())
-        } else if e.is_connect() {
-            AppError::Message(format!("Connection failed: {e}"))
-        } else {
-            AppError::Message(e.to_string())
-        }
+    fn map_request_error(e: reqwest::Error) -> ProbeFailure {
+        let category = classify_request_error(&e);
+        let message = match category {
+            "timeout" => "Request timeout".to_string(),
+            "dns" => format!("DNS lookup failed: {e}"),
+            "tls" => format!("TLS handshake failed: {e}"),
+            "connect" => format!("Connection failed: {e}"),
+            _ => e.to_string(),
+        };
+        ProbeFailure { category, message }
     }
 
     /// Provider 级自定义 User-Agent（`meta.customUserAgent`），与转发路径共用单一口径：
@@ -411,14 +461,19 @@ mod tests {
 
     #[test]
     fn test_should_retry_only_on_timeout_like_errors() {
-        assert!(StreamCheckService::should_retry("Request timeout"));
-        assert!(StreamCheckService::should_retry("request timed out"));
-        assert!(StreamCheckService::should_retry("connection abort"));
-        // 连接被拒 / DNS 失败不重试
-        assert!(!StreamCheckService::should_retry(
-            "Connection failed: dns error"
-        ));
-        assert!(!StreamCheckService::should_retry("Reachable"));
+        assert!(StreamCheckService::should_retry(Some("timeout")));
+        assert!(!StreamCheckService::should_retry(Some("dns")));
+        assert!(!StreamCheckService::should_retry(None));
+        assert_eq!(
+            classify_error_chain(true, "dns error: failed to lookup address"),
+            "dns"
+        );
+        assert_eq!(
+            classify_error_chain(true, "invalid peer certificate: unknownissuer"),
+            "tls"
+        );
+        assert_eq!(classify_error_chain(true, "connection refused"), "connect");
+        assert_eq!(classify_error_chain(false, "builder error"), "request");
     }
 
     #[test]
@@ -437,13 +492,17 @@ mod tests {
     #[test]
     fn test_build_result_network_error_is_unreachable() {
         let r = StreamCheckService::build_result(
-            Err(AppError::Message("Connection failed: refused".to_string())),
+            Err(ProbeFailure {
+                category: "connect",
+                message: "Connection failed: refused".to_string(),
+            }),
             5,
             1500,
         );
         assert!(!r.success);
         assert_eq!(r.status, HealthStatus::Failed);
         assert!(r.http_status.is_none());
+        assert_eq!(r.error_category.as_deref(), Some("connect"));
     }
 
     #[test]
