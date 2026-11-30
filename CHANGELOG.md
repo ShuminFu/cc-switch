@@ -33,13 +33,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Profile drift indicator**: the profile switcher shows when the active profile was changed after it was applied, and flags corrupt profiles (PROF-03).
 - **Keyboard shortcut sheet** (press `?`); shortcuts use Ctrl on Windows/Linux and ⌘ on macOS (UX-22).
 - **Pin and tag sessions** (stored in CC Switch only), with pinned-first sorting, pinned / tag / time-range filters, and a disk-usage menu that pre-selects old sessions for cleanup (FEAT-04).
-- **Session export** as Markdown or JSONL (to a file or the clipboard), with API keys, tokens and emails masked (FEAT-03).
+- **Session export** as Markdown or JSONL (to a file or the clipboard, one session or a batch), with API keys, tokens and emails masked; an eye toggle also masks them on screen (FEAT-03).
+- **Custom resume commands** per CLI (Settings → Terminal), e.g. `claude --resume {id} --verbose` (FEAT-04).
+- **Declarative quota adapters**: the custom usage-script template can load ready-made adapters (DeepSeek, OpenRouter, SiliconFlow) (FEAT-15).
+- **Rate-limit cooldown badge** on failover queue entries after an upstream 429 with `Retry-After` (PRX-04).
+- **Copy data to a new config folder** when changing the app config directory (SET-02).
 - **Spending limits per provider** (daily / monthly) with a policy to warn, fail over, or block once exceeded; cards show spend vs. limit.
 - **Session resume on Windows and Linux** in your preferred terminal.
 - ESLint and an i18n key-consistency check in CI.
 - User manual page for Grok Build.
 - **Storage panel** in Settings → Backup: database/backup sizes, configurable request-log and connectivity-check retention, and a "Compact database" action.
-- **Undo** for provider, MCP server and prompt deletes (8 s toast action).
+- **Undo** for provider, MCP server, prompt and universal-provider deletes (8 s toast action).
 - **MCP import conflicts** are listed with both definitions; each can be switched to the app's version.
 - **Reorder the failover queue** directly in the Proxy tab.
 - Last connectivity-check result (status, latency, age) stays visible on provider cards.
