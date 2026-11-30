@@ -70,7 +70,6 @@ export function useOpenCodeFormAdapter({
 
   const opencodeForm = useOpencodeFormState({
     initialData,
-    appId: "opencode",
     providerId,
     onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
     getSettingsConfig: () => form.getValues("settingsConfig"),

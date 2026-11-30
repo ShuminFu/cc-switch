@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { settingsApi, type CopilotOptimizerConfig } from "@/lib/api/settings";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { logger } from "@/lib/log";
 
 type BoolKey = Exclude<keyof CopilotOptimizerConfig, "warmupModel">;
 
@@ -32,7 +33,7 @@ export function CopilotOptimizerPanel() {
       .getCopilotOptimizerConfig()
       .then(setConfig)
       .catch((e) =>
-        console.error("Failed to load copilot optimizer config:", e),
+        logger.error("Failed to load copilot optimizer config:", e),
       );
   }, []);
 
@@ -61,6 +62,7 @@ export function CopilotOptimizerPanel() {
           </p>
         </div>
         <Switch
+          aria-label={t("settings.copilotOptimizer.enabled")}
           checked={config.enabled}
           onCheckedChange={(checked) => void save({ enabled: checked })}
         />
@@ -75,6 +77,7 @@ export function CopilotOptimizerPanel() {
               </p>
             </div>
             <Switch
+              aria-label={t(`settings.copilotOptimizer.${key}`)}
               checked={config[key]}
               disabled={!config.enabled}
               onCheckedChange={(checked) => void save({ [key]: checked })}

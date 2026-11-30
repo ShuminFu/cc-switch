@@ -43,6 +43,7 @@ import { getLocaleFromLanguage } from "./format";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { logger } from "@/lib/log";
 
 const APP_FILTER_OPTIONS: AppTypeFilter[] = ["all", ...KNOWN_APP_TYPES];
 
@@ -130,7 +131,7 @@ export function UsageDashboard({
         setRefreshIntervalMs(previous);
       }
     } catch (error) {
-      console.error(
+      logger.error(
         "[UsageDashboard] Failed to persist refresh interval",
         error,
       );
@@ -151,7 +152,7 @@ export function UsageDashboard({
     );
 
     if (range.liveEndTime) {
-      return `${startStr} → ${t("usage.liveEndTimeNow", "现在")}`;
+      return `${startStr} → ${t("usage.liveEndTimeNow")}`;
     }
 
     const endStr = new Date(resolvedRange.endDate * 1000).toLocaleString(

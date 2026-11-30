@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { healthApi, type HealthCheck } from "@/lib/api/health";
 import { proxyApi } from "@/lib/api/proxy";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 function StatusIcon({ status }: { status: HealthCheck["status"] }) {
   switch (status) {
@@ -32,7 +33,7 @@ function StatusIcon({ status }: { status: HealthCheck["status"] }) {
 export function HealthCheckPanel() {
   const { t } = useTranslation();
   const { data, isFetching, refetch } = useQuery({
-    queryKey: ["healthCheck"],
+    queryKey: queryKeys.healthCheck,
     queryFn: () => healthApi.run(),
     staleTime: 0,
   });

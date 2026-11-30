@@ -44,6 +44,7 @@ import type {
   ProviderCategory,
 } from "@/types";
 import type { AppId } from "@/lib/api";
+import { logger } from "@/lib/log";
 
 interface EndpointCandidate {
   url: string;
@@ -336,7 +337,7 @@ export function CodexFormFields({
       })
       .catch((err) => {
         if (seq !== fetchModelsSeqRef.current) return;
-        console.warn("[ModelFetch] Failed:", err);
+        logger.warn("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => setIsFetchingModels(false));

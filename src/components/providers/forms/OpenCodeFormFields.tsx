@@ -33,6 +33,7 @@ import {
   OPENCODE_HEADER_DRAFT_PREFIX,
 } from "./helpers/opencodeFormUtils";
 import type { ProviderCategory, OpenCodeModel } from "@/types";
+import { logger } from "@/lib/log";
 
 /**
  * Model ID input with local state to prevent focus loss.
@@ -242,7 +243,7 @@ export function OpenCodeFormFields({
         }
       })
       .catch((err) => {
-        console.warn("[ModelFetch] Failed:", err);
+        logger.warn("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => setIsFetchingModels(false));

@@ -108,7 +108,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
         <PopoverTrigger asChild>
           <button
             type="button"
-            role="combobox"
+            aria-haspopup="listbox"
             aria-expanded={open}
             title={t(`profiles.switcherTooltip.${scope}`)}
             className={cn(
@@ -224,6 +224,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               placeholder={t("profiles.namePlaceholder")}
+              // eslint-disable-next-line jsx-a11y/no-autofocus -- name field of a create form the user just opened
               autoFocus
               onKeyDown={(e) => {
                 if (e.key === "Enter") handleCreate();

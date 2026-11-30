@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { homeDir, join } from "@tauri-apps/api/path";
 import { settingsApi, type AppId } from "@/lib/api";
 import type { SettingsFormState } from "./useSettingsForm";
+import { logger } from "@/lib/log";
 
 export type DirectoryAppId = Exclude<AppId, "claude-desktop">;
 type AppDirectoryKey =
@@ -65,7 +66,7 @@ const computeDefaultAppConfigDir = async (): Promise<string | undefined> => {
     const home = await homeDir();
     return await join(home, ".cc-switch");
   } catch (error) {
-    console.error(
+    logger.error(
       "[useDirectorySettings] Failed to resolve default app config dir",
       error,
     );
@@ -80,7 +81,7 @@ const computeDefaultConfigDir = async (
     const home = await homeDir();
     return await join(home, APP_DIRECTORY_META[app].defaultFolder);
   } catch (error) {
-    console.error(
+    logger.error(
       "[useDirectorySettings] Failed to resolve default config dir",
       error,
     );
@@ -225,7 +226,7 @@ export function useDirectorySettings({
           hermes: hermesDir || defaultsRef.current.hermes,
         });
       } catch (error) {
-        console.error(
+        logger.error(
           "[useDirectorySettings] Failed to load directory info",
           error,
         );
@@ -291,7 +292,7 @@ export function useDirectorySettings({
         if (!sanitized) return;
         updateDirectoryState(key, sanitized);
       } catch (error) {
-        console.error("[useDirectorySettings] Failed to pick directory", error);
+        logger.error("[useDirectorySettings] Failed to pick directory", error);
         toast.error(t("settings.selectFileFailed"));
       }
     },
@@ -306,7 +307,7 @@ export function useDirectorySettings({
       if (!sanitized) return;
       updateDirectoryState("appConfig", sanitized);
     } catch (error) {
-      console.error(
+      logger.error(
         "[useDirectorySettings] Failed to pick app config directory",
         error,
       );

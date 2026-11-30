@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { logger } from "@/lib/log";
 
 interface UseWindowControlsOptions {
   /**
@@ -44,7 +45,7 @@ export function useWindowControls({
           void syncWindowMaximizedState();
         });
       } catch (error) {
-        console.error("[App] Failed to sync window maximized state", error);
+        logger.error("[App] Failed to sync window maximized state", error);
       }
     };
 
@@ -63,7 +64,7 @@ export function useWindowControls({
       try {
         await getCurrentWindow().setDecorations(!useAppWindowControls);
       } catch (error) {
-        console.error("[App] Failed to update window decorations", error);
+        logger.error("[App] Failed to update window decorations", error);
       }
     };
 
@@ -85,7 +86,7 @@ export function useWindowControls({
     try {
       await getCurrentWindow().minimize();
     } catch (error) {
-      console.error("[App] Failed to minimize window", error);
+      logger.error("[App] Failed to minimize window", error);
       notifyWindowControlError(error);
     }
   }, [notifyWindowControlError]);
@@ -96,7 +97,7 @@ export function useWindowControls({
       await currentWindow.toggleMaximize();
       setIsWindowMaximized(await currentWindow.isMaximized());
     } catch (error) {
-      console.error("[App] Failed to toggle maximize", error);
+      logger.error("[App] Failed to toggle maximize", error);
       notifyWindowControlError(error);
     }
   }, [notifyWindowControlError]);
@@ -105,7 +106,7 @@ export function useWindowControls({
     try {
       await getCurrentWindow().close();
     } catch (error) {
-      console.error("[App] Failed to close window", error);
+      logger.error("[App] Failed to close window", error);
       notifyWindowControlError(error);
     }
   }, [notifyWindowControlError]);

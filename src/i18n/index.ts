@@ -5,6 +5,7 @@ import resourcesToBackend from "i18next-resources-to-backend";
 // PERF-01: only the fallback language is bundled; the active one (and any
 // later switch) is loaded on demand.
 import en from "./locales/en.json";
+import { logger } from "@/lib/log";
 
 type Language = "zh" | "zh-TW" | "en" | "ja";
 
@@ -23,7 +24,7 @@ const getInitialLanguage = (): Language => {
         return stored;
       }
     } catch (error) {
-      console.warn("[i18n] Failed to read stored language preference", error);
+      logger.warn("[i18n] Failed to read stored language preference", error);
     }
   }
 

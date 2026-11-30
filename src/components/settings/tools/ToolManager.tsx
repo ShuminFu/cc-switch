@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Download,
   Copy,
@@ -28,7 +28,6 @@ import { ToolUpgradeConfirmDialog } from "../ToolUpgradeConfirmDialog";
 import { ToolInstallRow } from "../ToolInstallRow";
 import {
   ENV_BADGE_CONFIG,
-  ONE_CLICK_INSTALL_COMMANDS,
   TOOL_APP_IDS,
   TOOL_DISPLAY_NAMES,
   TOOL_NAMES,
@@ -38,11 +37,26 @@ import {
   type ToolLifecycleAction,
 } from "./toolConfig";
 import { useToolLifecycle } from "./useToolLifecycle";
+import { logger, reportError } from "@/lib/log";
+import { settingsApi } from "@/lib/api/settings";
 
 /** REF-16: local CLI tool checks, install/update and manual install commands. */
 export function ToolManager() {
   const { t } = useTranslation();
   const [showInstallCommands, setShowInstallCommands] = useState(false);
+  // REF-16: the install commands come from the backend (the same commands it
+  // runs for install/update), fetched the first time the section is opened.
+  const [installCommands, setInstallCommands] = useState<string | null>(null);
+  useEffect(() => {
+    if (!showInstallCommands || installCommands !== null) return;
+    settingsApi
+      .getOneClickInstallCommands()
+      .then(setInstallCommands)
+      .catch((error) => {
+        reportError(error, "ToolManager.installCommands");
+        setInstallCommands("");
+      });
+  }, [showInstallCommands, installCommands]);
   const {
     toolVersionByName,
     updatableToolNames,
@@ -66,13 +80,13 @@ export function ToolManager() {
 
   const handleCopyInstallCommands = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(ONE_CLICK_INSTALL_COMMANDS);
+      await navigator.clipboard.writeText(installCommands ?? "");
       toast.success(t("settings.installCommandsCopied"), { closeButton: true });
     } catch (error) {
-      console.error("[ToolManager] Failed to copy install commands", error);
+      logger.error("[ToolManager] Failed to copy install commands", error);
       toast.error(t("settings.installCommandsCopyFailed"));
     }
-  }, [t]);
+  }, [installCommands, t]);
 
   return (
     <>
@@ -372,6 +386,7 @@ export function ToolManager() {
                 size="sm"
                 variant="outline"
                 onClick={handleCopyInstallCommands}
+                disabled={!installCommands}
                 className="h-7 gap-1.5 text-xs"
               >
                 <Copy className="h-3.5 w-3.5" />
@@ -379,7 +394,7 @@ export function ToolManager() {
               </Button>
             </div>
             <pre className="text-xs font-mono bg-background/80 px-3 py-2.5 rounded-lg border border-border/60 overflow-x-auto">
-              {ONE_CLICK_INSTALL_COMMANDS}
+              {installCommands ?? t("common.loading")}
             </pre>
           </div>
         )}

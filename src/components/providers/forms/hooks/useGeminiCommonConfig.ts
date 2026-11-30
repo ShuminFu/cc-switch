@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { configApi } from "@/lib/api";
+import { logger } from "@/lib/log";
 
 const LEGACY_STORAGE_KEY = "cc-switch:gemini-common-config-snippet";
 const DEFAULT_GEMINI_COMMON_CONFIG_SNIPPET = "{}";
@@ -177,7 +178,7 @@ export function useGeminiCommonConfig({
               if (legacySnippet && legacySnippet.trim()) {
                 const parsed = parseSnippetEnv(legacySnippet);
                 if (parsed.error) {
-                  console.warn(
+                  logger.warn(
                     "[迁移] legacy Gemini 通用配置片段格式不符合当前规则，跳过迁移",
                   );
                   return;
@@ -189,17 +190,17 @@ export function useGeminiCommonConfig({
                 }
                 // 清理 localStorage
                 window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-                console.log(
+                logger.info(
                   "[迁移] Gemini 通用配置已从 localStorage 迁移到 config.json",
                 );
               }
             } catch (e) {
-              console.warn("[迁移] 从 localStorage 迁移失败:", e);
+              logger.warn("[迁移] 从 localStorage 迁移失败:", e);
             }
           }
         }
       } catch (error) {
-        console.error("加载 Gemini 通用配置失败:", error);
+        logger.error("加载 Gemini 通用配置失败:", error);
       } finally {
         if (mounted) {
           setIsLoading(false);
@@ -401,7 +402,7 @@ export function useGeminiCommonConfig({
         configApi
           .setCommonConfigSnippet("gemini", "")
           .catch((error: unknown) => {
-            console.error("保存 Gemini 通用配置失败:", error);
+            logger.error("保存 Gemini 通用配置失败:", error);
             setCommonConfigError(
               t("geminiConfig.saveFailed", { error: String(error) }),
             );
@@ -444,7 +445,7 @@ export function useGeminiCommonConfig({
       configApi
         .setCommonConfigSnippet("gemini", value)
         .catch((error: unknown) => {
-          console.error("保存 Gemini 通用配置失败:", error);
+          logger.error("保存 Gemini 通用配置失败:", error);
           setCommonConfigError(
             t("geminiConfig.saveFailed", { error: String(error) }),
           );
@@ -516,7 +517,7 @@ export function useGeminiCommonConfig({
       // 保存到后端
       await configApi.setCommonConfigSnippet("gemini", extracted);
     } catch (error) {
-      console.error("提取 Gemini 通用配置失败:", error);
+      logger.error("提取 Gemini 通用配置失败:", error);
       setCommonConfigError(
         t("geminiConfig.extractFailed", { error: String(error) }),
       );

@@ -16,6 +16,8 @@ import {
   DialogContent,
   DialogTrigger,
   DialogClose,
+  DialogTitle,
+  DialogDescription,
 } from "@/components/ui/dialog";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { IconPicker } from "@/components/IconPicker";
@@ -71,7 +73,6 @@ export function BasicFormFields({ beforeNameSlot }: BasicFormFieldsProps) {
             </button>
           </DialogTrigger>
           <DialogContent
-            aria-describedby={undefined}
             variant="fullscreen"
             zIndex="top"
             overlayClassName="bg-[hsl(var(--background))] backdrop-blur-0"
@@ -90,9 +91,14 @@ export function BasicFormFields({ beforeNameSlot }: BasicFormFieldsProps) {
                       <ArrowLeft className="h-4 w-4" />
                     </Button>
                   </DialogClose>
-                  <p className="text-lg font-semibold leading-tight">
-                    {t("providerIcon.selectIcon")}
-                  </p>
+                  <div>
+                    <DialogTitle className="text-lg font-semibold leading-tight">
+                      {t("providerIcon.selectIcon")}
+                    </DialogTitle>
+                    <DialogDescription className="sr-only">
+                      {t("providerIcon.selectIconDescription")}
+                    </DialogDescription>
+                  </div>
                 </div>
               </div>
               <div className="flex-1 overflow-y-auto">

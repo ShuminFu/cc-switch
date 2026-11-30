@@ -52,10 +52,10 @@ jobs:
       - name: Check formatting
         run: pnpm format:check
 
-      - name: Lint (warning count may only go down)
+      - name: Lint (per-rule warnings may not exceed .eslint-baseline.json)
         run: pnpm lint
 
-      - name: Icon-only buttons have accessible names (A11Y-01)
+      - name: Icon-only buttons named, dialogs described (A11Y-01/02)
         run: pnpm check:a11y
 
       - name: i18n key parity
@@ -186,14 +186,14 @@ jobs:
           path: rust-lcov.info
 
   cargo-deny:
-    name: Dependency advisories
+    name: Dependency advisories, licenses and duplicates
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: cargo deny (advisories)
+      - name: cargo deny (advisories, licenses, duplicate versions)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: src-tauri/Cargo.toml
-          command: check advisories
+          command: check advisories licenses bans

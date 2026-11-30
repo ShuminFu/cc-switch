@@ -303,6 +303,7 @@ export function ProviderPresetSelector({
               placeholder={t("providerPreset.searchPlaceholder")}
               aria-label={t("providerPreset.searchAriaLabel")}
               className="w-60 h-8"
+              // eslint-disable-next-line jsx-a11y/no-autofocus -- search box revealed by the user clicking search
               autoFocus
             />
           )}

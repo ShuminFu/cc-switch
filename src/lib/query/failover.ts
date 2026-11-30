@@ -12,7 +12,7 @@ import { queryKeys } from "@/lib/query/keys";
  */
 export function useProviderHealth(providerId: string, appType: string) {
   return useQuery({
-    queryKey: ["providerHealth", providerId, appType],
+    queryKey: queryKeys.failover.providerHealth(providerId, appType),
     queryFn: () => failoverApi.getProviderHealth(providerId, appType),
     enabled: !!providerId && !!appType,
     refetchInterval: 5000, // 每 5 秒刷新一次
@@ -40,7 +40,10 @@ export function useResetCircuitBreaker() {
     onSuccess: (_, variables) => {
       // 刷新健康状态
       void queryClient.invalidateQueries({
-        queryKey: ["providerHealth", variables.providerId, variables.appType],
+        queryKey: queryKeys.failover.providerHealth(
+          variables.providerId,
+          variables.appType,
+        ),
       });
       // 刷新供应商列表（因为可能发生了自动恢复切换）
       void queryClient.invalidateQueries({
@@ -85,7 +88,7 @@ export function useUpdateCircuitBreakerConfig() {
  */
 export function useCircuitBreakerStats(providerId: string, appType: string) {
   return useQuery({
-    queryKey: ["circuitBreakerStats", providerId, appType],
+    queryKey: queryKeys.failover.circuitBreakerStats(providerId, appType),
     queryFn: () => failoverApi.getCircuitBreakerStats(providerId, appType),
     enabled: !!providerId && !!appType,
     refetchInterval: 5000, // 每 5 秒刷新一次
@@ -99,7 +102,7 @@ export function useCircuitBreakerStats(providerId: string, appType: string) {
  */
 export function useFailoverQueue(appType: string) {
   return useQuery({
-    queryKey: ["failoverQueue", appType],
+    queryKey: queryKeys.failover.queue(appType),
     queryFn: () => failoverApi.getFailoverQueue(appType),
     enabled: !!appType,
   });
@@ -110,7 +113,7 @@ export function useFailoverQueue(appType: string) {
  */
 export function useAvailableProvidersForFailover(appType: string) {
   return useQuery({
-    queryKey: ["availableProvidersForFailover", appType],
+    queryKey: queryKeys.failover.availableProviders(appType),
     queryFn: () => failoverApi.getAvailableProvidersForFailover(appType),
     enabled: !!appType,
   });
@@ -132,10 +135,10 @@ export function useAddToFailoverQueue() {
     }) => failoverApi.addToFailoverQueue(appType, providerId),
     onSuccess: (_, variables) => {
       void queryClient.invalidateQueries({
-        queryKey: ["failoverQueue", variables.appType],
+        queryKey: queryKeys.failover.queue(variables.appType),
       });
       void queryClient.invalidateQueries({
-        queryKey: ["availableProvidersForFailover", variables.appType],
+        queryKey: queryKeys.failover.availableProviders(variables.appType),
       });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.providers.byApp(variables.appType),
@@ -160,25 +163,27 @@ export function useRemoveFromFailoverQueue() {
     }) => failoverApi.removeFromFailoverQueue(appType, providerId),
     onSuccess: (_, variables) => {
       void queryClient.invalidateQueries({
-        queryKey: ["failoverQueue", variables.appType],
+        queryKey: queryKeys.failover.queue(variables.appType),
       });
       void queryClient.invalidateQueries({
-        queryKey: ["availableProvidersForFailover", variables.appType],
+        queryKey: queryKeys.failover.availableProviders(variables.appType),
       });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.providers.byApp(variables.appType),
       });
       // 清除该供应商的健康状态缓存（退出队列后不再需要健康监控）
       void queryClient.invalidateQueries({
-        queryKey: ["providerHealth", variables.providerId, variables.appType],
+        queryKey: queryKeys.failover.providerHealth(
+          variables.providerId,
+          variables.appType,
+        ),
       });
       // 清除该供应商的熔断器统计缓存
       void queryClient.invalidateQueries({
-        queryKey: [
-          "circuitBreakerStats",
+        queryKey: queryKeys.failover.circuitBreakerStats(
           variables.providerId,
           variables.appType,
-        ],
+        ),
       });
     },
   });
@@ -191,7 +196,7 @@ export function useRemoveFromFailoverQueue() {
  */
 export function useAutoFailoverEnabled(appType: string) {
   return useQuery({
-    queryKey: ["autoFailoverEnabled", appType],
+    queryKey: queryKeys.failover.autoEnabled(appType),
     queryFn: () => failoverApi.getAutoFailoverEnabled(appType),
     // 默认值为 false（与后端保持一致）
     placeholderData: false,
@@ -212,14 +217,16 @@ export function useSetAutoFailoverEnabled() {
     // 乐观更新
     onMutate: async ({ appType, enabled }) => {
       await queryClient.cancelQueries({
-        queryKey: ["autoFailoverEnabled", appType],
+        queryKey: queryKeys.failover.autoEnabled(appType),
       });
-      const previousValue = queryClient.getQueryData<boolean>([
-        "autoFailoverEnabled",
-        appType,
-      ]);
+      const previousValue = queryClient.getQueryData<boolean>(
+        queryKeys.failover.autoEnabled(appType),
+      );
 
-      queryClient.setQueryData(["autoFailoverEnabled", appType], enabled);
+      queryClient.setQueryData(
+        queryKeys.failover.autoEnabled(appType),
+        enabled,
+      );
 
       return { previousValue, appType };
     },
@@ -250,7 +257,7 @@ export function useSetAutoFailoverEnabled() {
     onError: (error: Error, _variables, context) => {
       if (context?.previousValue !== undefined) {
         queryClient.setQueryData(
-          ["autoFailoverEnabled", context.appType],
+          queryKeys.failover.autoEnabled(context.appType),
           context.previousValue,
         );
       }
@@ -266,16 +273,16 @@ export function useSetAutoFailoverEnabled() {
     // 无论成功失败，都重新获取
     onSettled: (_, __, variables) => {
       void queryClient.invalidateQueries({
-        queryKey: ["autoFailoverEnabled", variables.appType],
+        queryKey: queryKeys.failover.autoEnabled(variables.appType),
       });
       // 启用/关闭故障转移可能触发：
       // - 立即切到队列 P1（当前供应商变化）
       // - 队列为空时自动把当前供应商加入队列（队列内容变化）
       void queryClient.invalidateQueries({
-        queryKey: ["failoverQueue", variables.appType],
+        queryKey: queryKeys.failover.queue(variables.appType),
       });
       void queryClient.invalidateQueries({
-        queryKey: ["availableProvidersForFailover", variables.appType],
+        queryKey: queryKeys.failover.availableProviders(variables.appType),
       });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.providers.byApp(variables.appType),

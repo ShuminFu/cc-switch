@@ -1283,8 +1283,6 @@ pub fn run() {
             commands::import_claude_desktop_providers_from_claude,
             commands::ensure_claude_desktop_official_provider,
             commands::ensure_codex_official_provider,
-            commands::get_claude_config_status,
-            commands::get_config_status,
             commands::get_claude_code_config_path,
             commands::get_config_dir,
             commands::get_app_capabilities,
@@ -1328,10 +1326,7 @@ pub fn run() {
             commands::check_for_updates,
             commands::is_portable_mode,
             commands::copy_text_to_clipboard,
-            commands::get_claude_plugin_status,
-            commands::read_claude_plugin_config,
             commands::apply_claude_plugin_config,
-            commands::is_claude_plugin_applied,
             commands::apply_claude_onboarding_skip,
             commands::clear_claude_onboarding_skip,
             // Claude MCP management
@@ -1519,6 +1514,7 @@ pub fn run() {
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,
             commands::probe_tool_installations,
+            commands::get_one_click_install_commands,
             // Provider terminal
             commands::open_provider_terminal,
             // Universal Provider management

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Switch } from "@/components/ui/switch";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { cn } from "@/lib/utils";
+import { logger } from "@/lib/log";
 
 interface ClaudeDesktopRouteToggleProps {
   className?: string;
@@ -49,7 +50,7 @@ export function ClaudeDesktopRouteToggle({
 
       await stopProxyServer();
     } catch (error) {
-      console.error("[ClaudeDesktopRouteToggle] Toggle route failed:", error);
+      logger.error("[ClaudeDesktopRouteToggle] Toggle route failed:", error);
     }
   };
 

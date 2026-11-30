@@ -1,3 +1,4 @@
+import { logger } from "@/lib/log";
 /**
  * Decode Base64 encoded UTF-8 string
  *
@@ -31,7 +32,7 @@ export function decodeBase64Utf8(str: string): string {
       return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
     }
   } catch (e) {
-    console.error("Base64 decode error:", e, "Input:", str);
+    logger.error("Base64 decode error:", e, "Input:", str);
     // Last resort fallback using deprecated but sometimes working method
     try {
       return decodeURIComponent(escape(atob(str.replace(/ /g, "+"))));

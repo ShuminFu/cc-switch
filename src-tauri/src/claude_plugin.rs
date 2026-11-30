@@ -37,17 +37,6 @@ pub fn read_claude_config() -> Result<Option<String>, AppError> {
     }
 }
 
-fn is_managed_config(content: &str) -> bool {
-    match serde_json::from_str::<serde_json::Value>(content) {
-        Ok(value) => value
-            .get("primaryApiKey")
-            .and_then(|v| v.as_str())
-            .map(|val| val == "any")
-            .unwrap_or(false),
-        Err(_) => false,
-    }
-}
-
 pub fn write_claude_config() -> Result<bool, AppError> {
     // 增量写入：仅设置 primaryApiKey = "any"，保留其它字段
     let path = claude_config_path()?;
@@ -118,21 +107,25 @@ pub fn clear_claude_config() -> Result<bool, AppError> {
     Ok(true)
 }
 
-pub fn claude_config_status() -> Result<(bool, PathBuf), AppError> {
-    let path = claude_config_path()?;
-    Ok((path.exists(), path))
-}
-
-pub fn is_claude_config_applied() -> Result<bool, AppError> {
-    match read_claude_config()? {
-        Some(content) => Ok(is_managed_config(&content)),
-        None => Ok(false),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn is_managed_config(content: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(content)
+            .ok()
+            .and_then(|value| value.get("primaryApiKey")?.as_str().map(|v| v == "any"))
+            .unwrap_or(false)
+    }
+
+    fn is_claude_config_applied() -> Result<bool, AppError> {
+        Ok(read_claude_config()?.is_some_and(|content| is_managed_config(&content)))
+    }
+
+    fn claude_config_status() -> Result<(bool, PathBuf), AppError> {
+        let path = claude_config_path()?;
+        Ok((path.exists(), path))
+    }
 
     /// Points HOME / USERPROFILE / CC_SWITCH_TEST_HOME at a temp dir.
     struct TestHome {

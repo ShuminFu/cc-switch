@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { settingsApi } from "@/lib/api";
 import { syncCurrentProvidersLiveSafe } from "@/utils/postChangeSync";
+import { logger } from "@/lib/log";
 
 export type ImportStatus =
   | "idle"
@@ -56,7 +57,7 @@ export function useImportExport(
         setErrorMessage(null);
       }
     } catch (error) {
-      console.error("[useImportExport] Failed to open file dialog", error);
+      logger.error("[useImportExport] Failed to open file dialog", error);
       toast.error(t("settings.selectFileFailed"));
     }
   }, [t]);
@@ -94,7 +95,7 @@ export function useImportExport(
         setStatus("success");
         toast.success(t("settings.importSuccess"), { closeButton: true });
       } else {
-        console.error(
+        logger.error(
           "[useImportExport] Failed to sync live config",
           syncResult.error,
         );
@@ -102,7 +103,7 @@ export function useImportExport(
         toast.warning(t("settings.importPartialSuccess"));
       }
     } catch (error) {
-      console.error("[useImportExport] Failed to import config", error);
+      logger.error("[useImportExport] Failed to import config", error);
       setStatus("error");
       const message =
         error instanceof Error ? error.message : String(error ?? "");
@@ -141,7 +142,7 @@ export function useImportExport(
         );
       }
     } catch (error) {
-      console.error("[useImportExport] Failed to export config", error);
+      logger.error("[useImportExport] Failed to export config", error);
       toast.error(
         t("settings.exportFailedError", {
           message: error instanceof Error ? error.message : String(error ?? ""),

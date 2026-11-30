@@ -7,6 +7,7 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -91,7 +92,6 @@ export function SessionTocDialog({
         </Button>
       </DialogTrigger>
       <DialogContent
-        aria-describedby={undefined}
         className="max-w-md max-h-[70vh] flex flex-col p-0 gap-0"
         zIndex="alert"
         onInteractOutside={() => onOpenChange(false)}
@@ -102,6 +102,9 @@ export function SessionTocDialog({
             <List className="size-4 text-primary" />
             {t("sessionManager.tocTitle")}
           </DialogTitle>
+          <DialogDescription className="sr-only">
+            {t("sessionManager.tocDescription")}
+          </DialogDescription>
           <DialogClose
             className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1.5 hover:bg-muted transition-colors focus:outline-hidden focus:ring-2 focus:ring-primary focus:ring-offset-2"
             aria-label={t("common.close")}

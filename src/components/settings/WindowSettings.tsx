@@ -1,10 +1,10 @@
 import { useTranslation } from "react-i18next";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import { AppWindow, MonitorUp, Power, EyeOff, Feather } from "lucide-react";
-import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
-import { settingsApi } from "@/lib/api/settings";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import {
+  lightweightShortcutLabel,
+  useLightweightMode,
+} from "@/hooks/useLightweightMode";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import { AnimatePresence, motion } from "framer-motion";
 import { isLinux } from "@/lib/platform";
@@ -16,6 +16,7 @@ interface WindowSettingsProps {
 
 export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
   const { t } = useTranslation();
+  const lightweight = useLightweightMode();
 
   return (
     <section className="space-y-4">
@@ -93,32 +94,17 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
           />
         )}
 
-        {/* FEAT-06：轻量模式（之前只能从托盘进入） */}
-        <div className="flex items-center justify-between gap-4 rounded-lg border border-border/50 px-4 py-3">
-          <div className="flex items-start gap-3">
-            <Feather className="h-4 w-4 mt-0.5 text-emerald-500" />
-            <div className="space-y-0.5">
-              <p className="text-sm font-medium">
-                {t("settings.lightweightMode.title")}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {t("settings.lightweightMode.description")}
-              </p>
-            </div>
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              settingsApi
-                .enterLightweightMode()
-                .catch((e) => toast.error(extractErrorMessage(e)));
-            }}
-          >
-            {t("settings.lightweightMode.enter")}
-          </Button>
-        </div>
+        {/* FEAT-06：轻量模式（之前只能从托盘进入）；开启后主窗口关闭，托盘保留 */}
+        <ToggleRow
+          icon={<Feather className="h-4 w-4 text-emerald-500" />}
+          title={t("settings.lightweightMode.title")}
+          description={`${t("settings.lightweightMode.description")} ${t(
+            "settings.lightweightMode.shortcutHint",
+            { shortcut: lightweightShortcutLabel() },
+          )}`}
+          checked={lightweight.enabled}
+          onCheckedChange={(value) => void lightweight.setEnabled(value)}
+        />
       </div>
     </section>
   );

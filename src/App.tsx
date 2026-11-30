@@ -1,11 +1,4 @@
-import {
-  lazy,
-  Suspense,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { Suspense, useMemo, useRef, useState, type ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import type { Provider } from "@/types";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
@@ -27,6 +20,7 @@ import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
 import { useWindowControls } from "@/hooks/useWindowControls";
 import { useAppEventBridge } from "@/hooks/useAppEventBridge";
+import { useLightweightModeShortcut } from "@/hooks/useLightweightMode";
 import { isWindows, isLinux } from "@/lib/platform";
 import { AppHeader, HEADER_HEIGHT } from "@/components/app/AppHeader";
 import { WindowTitleBar } from "@/components/app/WindowTitleBar";
@@ -48,34 +42,15 @@ import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { SIMPLE_VIEWS, UsageScriptModal } from "@/components/app/simpleViews";
-
-// PERF-01: views and dialogs that are not on screen at startup (provider
-// forms + CodeMirror, settings, MCP, prompts, skills) load on demand.
-const AddProviderDialog = lazy(() =>
-  import("@/components/providers/AddProviderDialog").then((m) => ({
-    default: m.AddProviderDialog,
-  })),
-);
-const EditProviderDialog = lazy(() =>
-  import("@/components/providers/EditProviderDialog").then((m) => ({
-    default: m.EditProviderDialog,
-  })),
-);
-const SettingsPage = lazy(() =>
-  import("@/components/settings/SettingsPage").then((m) => ({
-    default: m.SettingsPage,
-  })),
-);
-const UnifiedMcpPanel = lazy(() => import("@/components/mcp/UnifiedMcpPanel"));
-const PromptPanel = lazy(() => import("@/components/prompts/PromptPanel"));
-const SkillsPage = lazy(() =>
-  import("@/components/skills/SkillsPage").then((m) => ({
-    default: m.SkillsPage,
-  })),
-);
-const UnifiedSkillsPanel = lazy(
-  () => import("@/components/skills/UnifiedSkillsPanel"),
-);
+import {
+  AddProviderDialog,
+  EditProviderDialog,
+  PromptPanel,
+  SettingsPage,
+  SkillsPage,
+  UnifiedMcpPanel,
+  UnifiedSkillsPanel,
+} from "@/components/app/lazyViews";
 
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
 
@@ -125,6 +100,7 @@ function App() {
     useEnvConflicts(activeApp);
   useStartupMigrationNotices();
   useUsageCacheBridge();
+  useLightweightModeShortcut();
 
   const effectiveEditingProvider = useLastValidValue(editingProvider);
   const effectiveUsageProvider = useLastValidValue(usageProvider);

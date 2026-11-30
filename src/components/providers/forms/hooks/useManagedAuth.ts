@@ -7,6 +7,8 @@ import type {
   ManagedAuthStatus,
   ManagedAuthDeviceCodeResponse,
 } from "@/lib/api";
+import { logger } from "@/lib/log";
+import { queryKeys } from "@/lib/query/keys";
 
 type PollingState = "idle" | "polling" | "success" | "error";
 
@@ -15,7 +17,7 @@ export function useManagedAuth(
   githubDomain?: string,
 ) {
   const queryClient = useQueryClient();
-  const queryKey = ["managed-auth-status", authProvider];
+  const queryKey = queryKeys.managedAuthStatus(authProvider);
 
   const [pollingState, setPollingState] = useState<PollingState>("idle");
   const [deviceCode, setDeviceCode] =
@@ -64,13 +66,13 @@ export function useManagedAuth(
       try {
         await copyText(response.user_code);
       } catch (e) {
-        console.debug("[ManagedAuth] Failed to copy user code:", e);
+        logger.debug("[ManagedAuth] Failed to copy user code:", e);
       }
 
       try {
         await settingsApi.openExternal(response.verification_uri);
       } catch (e) {
-        console.debug("[ManagedAuth] Failed to open browser:", e);
+        logger.debug("[ManagedAuth] Failed to open browser:", e);
       }
 
       // Add a small buffer on top of GitHub's suggested interval to avoid
@@ -142,7 +144,7 @@ export function useManagedAuth(
       await queryClient.invalidateQueries({ queryKey });
     },
     onError: async (e) => {
-      console.error("[ManagedAuth] Failed to logout:", e);
+      logger.error("[ManagedAuth] Failed to logout:", e);
       setError(e instanceof Error ? e.message : String(e));
       await refetchStatus();
     },
@@ -159,7 +161,7 @@ export function useManagedAuth(
       await queryClient.invalidateQueries({ queryKey });
     },
     onError: (e) => {
-      console.error("[ManagedAuth] Failed to remove account:", e);
+      logger.error("[ManagedAuth] Failed to remove account:", e);
       setError(e instanceof Error ? e.message : String(e));
     },
   });
@@ -172,7 +174,7 @@ export function useManagedAuth(
       await queryClient.invalidateQueries({ queryKey });
     },
     onError: (e) => {
-      console.error("[ManagedAuth] Failed to set default account:", e);
+      logger.error("[ManagedAuth] Failed to set default account:", e);
       setError(e instanceof Error ? e.message : String(e));
     },
   });

@@ -91,6 +91,15 @@ export const settingsApi = {
     await invoke("enter_lightweight_mode");
   },
 
+  /** FEAT-06: reopen the main window from lightweight mode */
+  async exitLightweightMode(): Promise<void> {
+    await invoke("exit_lightweight_mode");
+  },
+
+  async isLightweightMode(): Promise<boolean> {
+    return await invoke("is_lightweight_mode");
+  },
+
   async get(): Promise<Settings> {
     return await invoke("get_settings");
   },
@@ -375,6 +384,11 @@ export const settingsApi = {
 
   /** 探测各工具安装分布：枚举所有安装、标记冲突、生成锚定升级命令。
    *  诊断按钮、升级前确认、升级后补诊共用此命令，各取所需字段。 */
+  /** REF-16: copyable install commands for every CLI, built by the backend. */
+  async getOneClickInstallCommands(): Promise<string> {
+    return await invoke("get_one_click_install_commands");
+  },
+
   async probeToolInstallations(
     tools: string[],
   ): Promise<ToolInstallationReport[]> {

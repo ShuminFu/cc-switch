@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { logger } from "@/lib/log";
 
 interface SyncStatusUpdatedPayload {
   source?: string;
@@ -43,7 +44,7 @@ export function useAppEventBridge(
         }
         unsubscribe = off;
       } catch (error) {
-        console.error("[App] Failed to subscribe provider switch event", error);
+        logger.error("[App] Failed to subscribe provider switch event", error);
       }
     };
 
@@ -59,7 +60,7 @@ export function useAppEventBridge(
     try {
       await providersApi.updateTrayMenu();
     } catch (error) {
-      console.error("[App] Failed to update tray menu", error);
+      logger.error("[App] Failed to update tray menu", error);
     }
   });
 

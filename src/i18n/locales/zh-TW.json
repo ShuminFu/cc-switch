@@ -916,7 +916,9 @@
     "lightweightMode": {
       "title": "輕量模式",
       "description": "關閉主視窗，僅保留系統匣圖示執行以節省記憶體。可從系統匣重新開啟。",
-      "enter": "進入輕量模式"
+      "enter": "進入輕量模式",
+      "shortcutHint": "快捷鍵：{{shortcut}}。",
+      "failed": "切換輕量模式失敗：{{error}}"
     },
     "health": {
       "title": "設定健康檢查",
@@ -1088,7 +1090,8 @@
     "messageCopied": "已複製訊息內容",
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "tocDescription": "跳至此工作階段中的某則訊息"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
@@ -1711,7 +1714,9 @@
     "modelsDevDefaultHint": "預設展示最新發布的 {{shown}} 個模型（共 {{total}} 個），輸入關鍵字可全量搜尋",
     "cacheReadCostPerMillion": "快取讀取成本 (每百萬 tokens, USD)",
     "cacheCreationCostPerMillion": "快取寫入成本 (每百萬 tokens, USD)",
-    "unpriced": "未定價"
+    "unpriced": "未定價",
+    "requestDetailDescription": "此請求的耗時、Token 用量和費用",
+    "requestDetailLoading": "正在載入請求詳情"
   },
   "usageScript": {
     "title": "設定用量查詢",
@@ -2028,7 +2033,8 @@
     "confirm": {
       "deleteTitle": "確認刪除",
       "deleteMessage": "確定要刪除提示詞 \"{{name}}\" 嗎？"
-    }
+    },
+    "formDescription": "設定提示詞的名稱、描述和內容"
   },
   "profiles": {
     "switcherTooltip": {
@@ -2112,7 +2118,8 @@
       "searching": "搜尋中...",
       "searchFailed": "搜尋失敗",
       "matchCount": "{{count}} 處相符"
-    }
+    },
+    "openDirectoryFailed": "開啟資料夾失敗"
   },
   "openclaw": {
     "backupCreated": "已建立備份：{{path}}",
@@ -2536,7 +2543,9 @@
       "envKeys": "環境變數",
       "riskyCommand": "此伺服器會執行 shell 直譯器或下載並執行腳本。請僅在信任來源時匯入。",
       "mergeExisting": "同時為目標應用啟用 {{count}} 個已存在的伺服器（不會修改其設定）",
-      "skippedExisting": "{{count}} 個已存在的 MCP 伺服器保持不變"
+      "skippedExisting": "{{count}} 個已存在的 MCP 伺服器保持不變",
+      "revealValue": "顯示 {{key}} 的值",
+      "hideValue": "隱藏 {{key}} 的值"
     },
     "prompt": {
       "title": "匯入系統提示詞",
@@ -2581,7 +2590,8 @@
     "preview": "預覽",
     "clickToChange": "點擊更換圖示",
     "clickToSelect": "點擊選擇圖示",
-    "color": "圖示顏色"
+    "color": "圖示顏色",
+    "selectIconDescription": "為此供應商選擇圖示和顏色"
   },
   "migration": {
     "success": "設定遷移成功",

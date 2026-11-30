@@ -8,12 +8,13 @@ import { resolveManagedAccountId } from "@/lib/authBinding";
 import { PROVIDER_TYPES } from "@/config/constants";
 import { resolveDisplayUsage, type LastGoodSnapshot } from "./queries";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "./keys";
 
 const REFETCH_INTERVAL = 5 * 60 * 1000; // 5 minutes
 
 export const subscriptionKeys = {
-  all: ["subscription"] as const,
-  quota: (appId: AppId) => [...subscriptionKeys.all, "quota", appId] as const,
+  all: queryKeys.subscription.all,
+  quota: (appId: AppId) => queryKeys.subscription.quota(appId),
 };
 
 /**
@@ -126,7 +127,7 @@ export function useCodexOauthQuota(
   const { enabled = true, autoQuery = false } = options;
   const accountId = resolveManagedAccountId(meta, PROVIDER_TYPES.CODEX_OAUTH);
   const query = useQuery({
-    queryKey: ["codex_oauth", "quota", accountId ?? "default"],
+    queryKey: queryKeys.quota.codexOauth(accountId),
     queryFn: () => subscriptionApi.getCodexOauthQuota(accountId),
     enabled,
     refetchInterval: autoQuery ? REFETCH_INTERVAL : false,

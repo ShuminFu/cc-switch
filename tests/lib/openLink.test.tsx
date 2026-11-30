@@ -8,7 +8,7 @@ const reportError = vi.fn();
 vi.mock("@/lib/api", () => ({
   settingsApi: { openExternal: (url: string) => openExternal(url) },
 }));
-vi.mock("@/lib/api/log", () => ({
+vi.mock("@/lib/log", () => ({
   reportError: (...args: unknown[]) => reportError(...args),
 }));
 vi.mock("sonner", () => ({

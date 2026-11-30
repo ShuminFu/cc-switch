@@ -37,6 +37,11 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
   const { t } = useTranslation();
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // The editor is built once per layout/language change; onChange, the
+  // placeholder and the current value are read through a ref so they never
+  // force a rebuild (and onChange is never stale).
+  const latestRef = useRef({ onChange, value, placeholderText });
+  latestRef.current = { onChange, value, placeholderText };
 
   // JSON linter 函数
   const jsonLinter = useMemo(
@@ -138,14 +143,14 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
     const extensions = [
       basicSetup,
       language === "javascript" ? javascript() : json(),
-      placeholder(placeholderText || ""),
+      placeholder(latestRef.current.placeholderText || ""),
       baseTheme,
       sizingTheme,
       jsonLinter,
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           const newValue = update.state.doc.toString();
-          onChange(newValue);
+          latestRef.current.onChange(newValue);
         }
       }),
     ];
@@ -191,7 +196,7 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
 
     // 创建初始状态
     const state = EditorState.create({
-      doc: value,
+      doc: latestRef.current.value,
       extensions,
     });
 
@@ -208,7 +213,7 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
       view.destroy();
       viewRef.current = null;
     };
-  }, [darkMode, rows, height, language, jsonLinter]); // 依赖项中不包含 onChange 和 placeholder，避免不必要的重建
+  }, [darkMode, rows, height, language, jsonLinter]);
 
   // 当 value 从外部改变时更新编辑器内容
   useEffect(() => {

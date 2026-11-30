@@ -1,3 +1,4 @@
+import { autoQueryIntervalMs } from "@/lib/usageAutoQuery";
 import { useRef } from "react";
 import {
   useQuery,
@@ -21,6 +22,7 @@ import type {
 import { usageKeys } from "@/lib/query/usage";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
+import { logger } from "@/lib/log";
 
 const sortProviders = (
   providers: Record<string, Provider>,
@@ -73,13 +75,13 @@ export const useProvidersQuery = (
       try {
         providers = await providersApi.getAll(appId);
       } catch (error) {
-        console.error("获取供应商列表失败:", error);
+        logger.error("获取供应商列表失败:", error);
       }
 
       try {
         currentProviderId = await providersApi.getCurrent(appId);
       } catch (error) {
-        console.error("获取当前供应商失败:", error);
+        logger.error("获取当前供应商失败:", error);
       }
 
       return {
@@ -261,10 +263,8 @@ export const useUsageQuery = (
     queryKey: usageKeys.script(providerId, appId),
     queryFn: async () => usageApi.query(providerId, appId),
     enabled: enabled && !!providerId,
-    refetchInterval:
-      autoQueryInterval > 0
-        ? Math.max(autoQueryInterval, 1) * 60 * 1000 // 最小1分钟
-        : false,
+    // FEAT-09：最小 1 分钟、最大 1440 分钟
+    refetchInterval: autoQueryIntervalMs(autoQueryInterval),
     refetchIntervalInBackground: true, // 后台也继续定时查询
     refetchOnWindowFocus: false,
     // 用量查询面向跨境/第三方端点，单次网络抖动或瞬时 5xx 不应直接判失败。
@@ -318,7 +318,7 @@ export const useSessionMessagesQuery = (
   sourcePath?: string,
 ) => {
   return useQuery<SessionMessage[]>({
-    queryKey: ["sessionMessages", providerId, sourcePath],
+    queryKey: queryKeys.sessionMessages(providerId, sourcePath),
     queryFn: async () => sessionsApi.getMessages(providerId!, sourcePath!),
     enabled: Boolean(providerId && sourcePath),
     staleTime: 30 * 1000,

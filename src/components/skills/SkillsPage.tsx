@@ -41,6 +41,7 @@ import type {
   SkillsShDiscoverableSkill,
 } from "@/lib/api/skills";
 import { formatSkillError } from "@/lib/errors/skillErrorParser";
+import { logger } from "@/lib/log";
 
 export type SkillsPageSource = "repos" | "skillssh";
 
@@ -270,7 +271,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
           description,
           duration: 10000,
         });
-        console.error("Install skill failed:", error);
+        logger.error("Install skill failed:", error);
       }
     };
 

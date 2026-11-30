@@ -17,7 +17,9 @@ import {
   FolderOpen,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { toast } from "sonner";
 import { workspaceApi } from "@/lib/api/workspace";
+import { reportError } from "@/lib/log";
 import WorkspaceFileEditor from "./WorkspaceFileEditor";
 import DailyMemoryPanel from "./DailyMemoryPanel";
 
@@ -84,18 +86,20 @@ const WorkspaceFilesPanel: React.FC = () => {
 
   return (
     <div className="px-6 pt-4 pb-8">
-      <p
+      <button
+        type="button"
         className="text-sm text-muted-foreground mb-6 cursor-pointer hover:text-foreground transition-colors inline-flex items-center gap-1"
         onClick={() => {
-          void workspaceApi
-            .openDirectory("workspace")
-            .catch((e) => console.error("openDirectory failed", e));
+          void workspaceApi.openDirectory("workspace").catch((e) => {
+            reportError(e, "workspace.openDirectory");
+            toast.error(t("workspace.openDirectoryFailed"));
+          });
         }}
         title={t("workspace.openDirectory")}
       >
         ~/.openclaw/workspace/
         <FolderOpen className="w-3.5 h-3.5" />
-      </p>
+      </button>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {WORKSPACE_FILES.map((file) => {

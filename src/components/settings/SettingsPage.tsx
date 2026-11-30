@@ -27,6 +27,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
 } from "@/components/ui/dialog";
 import {
   Accordion,
@@ -61,6 +62,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { useImportExport } from "@/hooks/useImportExport";
 import { useTranslation } from "react-i18next";
 import type { SettingsFormState } from "@/hooks/useSettings";
+import { logger } from "@/lib/log";
 
 // PERF-01：用量统计（含 recharts）按需加载
 const UsageDashboard = lazy(() =>
@@ -159,7 +161,7 @@ export function SettingsPage({
       }
       closeAfterSave();
     } catch (error) {
-      console.error("[SettingsPage] Failed to save settings", error);
+      logger.error("[SettingsPage] Failed to save settings", error);
     }
   }, [closeAfterSave, saveSettings]);
 
@@ -179,7 +181,7 @@ export function SettingsPage({
     try {
       await settingsApi.restart();
     } catch (error) {
-      console.error("[SettingsPage] Failed to restart app", error);
+      logger.error("[SettingsPage] Failed to restart app", error);
       toast.error(t("settings.restartFailed"));
     } finally {
       closeAfterSave();
@@ -208,7 +210,7 @@ export function SettingsPage({
         await autoSaveSettings(updates);
         return true;
       } catch (error) {
-        console.error("[SettingsPage] Failed to autosave settings", error);
+        logger.error("[SettingsPage] Failed to autosave settings", error);
         updateSettings(previousValues);
         toast.error(t("settings.saveFailedGeneric"));
         return false;
@@ -578,18 +580,14 @@ export function SettingsPage({
         open={showRestartPrompt}
         onOpenChange={(open) => !open && handleRestartLater()}
       >
-        <DialogContent
-          aria-describedby={undefined}
-          zIndex="alert"
-          className="max-w-md glass border-border"
-        >
+        <DialogContent zIndex="alert" className="max-w-md glass border-border">
           <DialogHeader>
             <DialogTitle>{t("settings.restartRequired")}</DialogTitle>
           </DialogHeader>
           <div className="px-6">
-            <p className="text-sm text-muted-foreground">
+            <DialogDescription>
               {t("settings.restartRequiredMessage")}
-            </p>
+            </DialogDescription>
           </div>
           <DialogFooter>
             <Button

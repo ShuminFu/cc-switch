@@ -7,6 +7,7 @@ import { settingsApi } from "@/lib/api/settings";
 import { queryKeys } from "@/lib/query/keys";
 import type { AppId } from "@/lib/api/types";
 import type { EnvConflict } from "@/types/env";
+import { logger } from "@/lib/log";
 
 /**
  * Environment-variable conflict detection for the warning banner (REF-14,
@@ -31,7 +32,7 @@ export function useEnvConflicts(activeApp: AppId) {
           }
         }
       } catch (error) {
-        console.error(
+        logger.error(
           "[App] Failed to check environment conflicts on startup:",
           error,
         );
@@ -62,7 +63,7 @@ export function useEnvConflicts(activeApp: AppId) {
           }
         }
       } catch (error) {
-        console.error(
+        logger.error(
           "[App] Failed to check environment conflicts on app switch:",
           error,
         );
@@ -88,10 +89,7 @@ export function useEnvConflicts(activeApp: AppId) {
         setShowEnvBanner(false);
       }
     } catch (error) {
-      console.error(
-        "[App] Failed to re-check conflicts after deletion:",
-        error,
-      );
+      logger.error("[App] Failed to re-check conflicts after deletion:", error);
     }
   };
 
@@ -120,7 +118,7 @@ export function useStartupMigrationNotices() {
           toast.success(t("migration.success"), { closeButton: true });
         }
       } catch (error) {
-        console.error("[App] Failed to check migration result:", error);
+        logger.error("[App] Failed to check migration result:", error);
       }
     };
 
@@ -136,7 +134,7 @@ export function useStartupMigrationNotices() {
             description: t("migration.skillsFailedDescription"),
             closeButton: true,
           });
-          console.error("[App] Skills SSOT migration failed:", result.error);
+          logger.error("[App] Skills SSOT migration failed:", result.error);
           return;
         }
         if (result && result.count > 0) {
@@ -148,7 +146,7 @@ export function useStartupMigrationNotices() {
           });
         }
       } catch (error) {
-        console.error("[App] Failed to check skills migration result:", error);
+        logger.error("[App] Failed to check skills migration result:", error);
       }
     };
 

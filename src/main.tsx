@@ -6,15 +6,16 @@ import { UpdateProvider } from "./contexts/UpdateContext";
 import "./index.css";
 // 导入国际化配置
 import i18n, { i18nReady } from "./i18n";
-import { reportError } from "@/lib/api/log";
+import { reportError } from "@/lib/log";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/components/theme-provider";
 import { queryClient } from "@/lib/query";
 import { Toaster } from "@/components/ui/sonner";
 import { listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
+import { systemApi } from "@/lib/api/system";
 import { message } from "@tauri-apps/plugin-dialog";
 import { exit } from "@tauri-apps/plugin-process";
+import { logger } from "@/lib/log";
 
 // FIX-15：兜底记录未处理的 promise rejection（写入后端日志），避免错误被静默吞掉
 window.addEventListener("unhandledrejection", (event) => {
@@ -72,7 +73,7 @@ try {
   });
 } catch (e) {
   // 忽略事件订阅异常（例如在非 Tauri 环境下）
-  console.error("订阅 configLoadError 事件失败", e);
+  logger.error("订阅 configLoadError 事件失败", e);
 }
 
 async function bootstrap() {
@@ -81,9 +82,7 @@ async function bootstrap() {
 
   // 启动早期主动查询后端初始化错误，避免事件竞态
   try {
-    const initError = (await invoke(
-      "get_init_error",
-    )) as ConfigLoadErrorPayload | null;
+    const initError = await systemApi.getInitError<ConfigLoadErrorPayload>();
     if (initError && initError.kind === "db_version_too_new") {
       // 数据库版本过新：渲染应用内「升级应用」恢复界面，不进入正常 App
       ReactDOM.createRoot(document.getElementById("root")!).render(
@@ -103,7 +102,7 @@ async function bootstrap() {
     }
   } catch (e) {
     // 忽略拉取错误，继续渲染
-    console.error("拉取初始化错误失败", e);
+    logger.error("拉取初始化错误失败", e);
   }
 
   ReactDOM.createRoot(document.getElementById("root")!).render(

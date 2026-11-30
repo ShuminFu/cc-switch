@@ -11,6 +11,7 @@ import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 import type { AppId } from "@/lib/api";
+import { logger } from "@/lib/log";
 
 interface ProxyToggleProps {
   className?: string;
@@ -26,7 +27,7 @@ export function ProxyToggle({ className, activeApp }: ProxyToggleProps) {
     try {
       await setTakeoverForApp({ appType: activeApp, enabled: checked });
     } catch (error) {
-      console.error("[ProxyToggle] Toggle takeover failed:", error);
+      logger.error("[ProxyToggle] Toggle takeover failed:", error);
     }
   };
 

@@ -14,7 +14,6 @@ interface UseOpencodeFormStateParams {
   initialData?: {
     settingsConfig?: Record<string, unknown>;
   };
-  appId: string;
   providerId?: string;
   onSettingsConfigChange: (config: string) => void;
   getSettingsConfig: () => string;
@@ -38,37 +37,34 @@ export interface OpencodeFormState {
   resetOpencodeState: (config?: OpenCodeProviderConfig) => void;
 }
 
+/**
+ * Mounted only by the opencode adapter (REF-10), so no per-app guards are needed.
+ */
 export function useOpencodeFormState({
   initialData,
-  appId,
   providerId,
   onSettingsConfigChange,
   getSettingsConfig,
 }: UseOpencodeFormStateParams): OpencodeFormState {
-  const initialOpencodeConfig =
-    appId === "opencode"
-      ? parseOpencodeConfig(initialData?.settingsConfig)
-      : null;
+  const initialOpencodeConfig = parseOpencodeConfig(
+    initialData?.settingsConfig,
+  );
   const initialOpencodeOptions = initialOpencodeConfig?.options || {};
 
   const [opencodeProviderKey, setOpencodeProviderKey] = useState<string>(() => {
-    if (appId !== "opencode") return "";
     return providerId || "";
   });
 
   const [opencodeNpm, setOpencodeNpm] = useState<string>(() => {
-    if (appId !== "opencode") return OPENCODE_DEFAULT_NPM;
     return initialOpencodeConfig?.npm || OPENCODE_DEFAULT_NPM;
   });
 
   const [opencodeApiKey, setOpencodeApiKey] = useState<string>(() => {
-    if (appId !== "opencode") return "";
     const value = initialOpencodeOptions.apiKey;
     return typeof value === "string" ? value : "";
   });
 
   const [opencodeBaseUrl, setOpencodeBaseUrl] = useState<string>(() => {
-    if (appId !== "opencode") return "";
     const value = initialOpencodeOptions.baseURL;
     return typeof value === "string" ? value : "";
   });
@@ -76,7 +72,6 @@ export function useOpencodeFormState({
   const [opencodeHeaders, setOpencodeHeaders] = useState<
     Record<string, string>
   >(() => {
-    if (appId !== "opencode") return {};
     const headers = initialOpencodeOptions.headers;
     return headers && typeof headers === "object"
       ? (headers as Record<string, string>)
@@ -86,14 +81,12 @@ export function useOpencodeFormState({
   const [opencodeModels, setOpencodeModels] = useState<
     Record<string, OpenCodeModel>
   >(() => {
-    if (appId !== "opencode") return {};
     return initialOpencodeConfig?.models || {};
   });
 
   const [opencodeExtraOptions, setOpencodeExtraOptions] = useState<
     Record<string, string>
   >(() => {
-    if (appId !== "opencode") return {};
     return toOpencodeExtraOptions(initialOpencodeOptions);
   });
 

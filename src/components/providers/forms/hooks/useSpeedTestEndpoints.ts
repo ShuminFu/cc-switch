@@ -4,6 +4,7 @@ import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
 import type { ProviderMeta, EndpointCandidate } from "@/types";
 import { extractCodexBaseUrl } from "@/utils/providerConfigUtils";
+import { getProviderFormAppTraits } from "../adapters/appTraits";
 
 type PresetEntry = {
   id: string;
@@ -41,9 +42,10 @@ export function useSpeedTestEndpoints({
   codexBaseUrl,
   initialData,
 }: UseSpeedTestEndpointsProps) {
+  const source = getProviderFormAppTraits(appId).speedTestEndpoints;
   const claudeEndpoints = useMemo<EndpointCandidate[]>(() => {
-    // Reuse this branch for Claude and Gemini (non-Codex)
-    if (appId !== "claude" && appId !== "gemini") return [];
+    // Env-style base URLs (Claude and Gemini)
+    if (source !== "env") return [];
 
     const map = new Map<string, EndpointCandidate>();
     // 候选端点标记为 isCustom: false，表示来自预设或配置
@@ -102,10 +104,10 @@ export function useSpeedTestEndpoints({
     }
 
     return Array.from(map.values());
-  }, [appId, baseUrl, initialData, selectedPresetId, presetEntries]);
+  }, [source, baseUrl, initialData, selectedPresetId, presetEntries]);
 
   const codexEndpoints = useMemo<EndpointCandidate[]>(() => {
-    if (appId !== "codex") return [];
+    if (source !== "codexToml") return [];
 
     const map = new Map<string, EndpointCandidate>();
     // 候选端点标记为 isCustom: false，表示来自预设或配置
@@ -153,7 +155,7 @@ export function useSpeedTestEndpoints({
     }
 
     return Array.from(map.values());
-  }, [appId, codexBaseUrl, initialData, selectedPresetId, presetEntries]);
+  }, [source, codexBaseUrl, initialData, selectedPresetId, presetEntries]);
 
-  return appId === "codex" ? codexEndpoints : claudeEndpoints;
+  return source === "codexToml" ? codexEndpoints : claudeEndpoints;
 }

@@ -13,6 +13,7 @@ import { invalidateHermesProviderCaches } from "@/hooks/useHermes";
 import { usageKeys } from "@/lib/query/usage";
 import { CODEX_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 import { queryKeys } from "@/lib/query/keys";
+import { logger } from "@/lib/log";
 
 export const useAddProviderMutation = (appId: AppId) => {
   const queryClient = useQueryClient();
@@ -90,16 +91,16 @@ export const useAddProviderMutation = (appId: AppId) => {
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omo.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
+          queryKey: queryKeys.omo.providerCount,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlim.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
+          queryKey: queryKeys.omoSlim.providerCount,
         });
       }
 
@@ -116,7 +117,7 @@ export const useAddProviderMutation = (appId: AppId) => {
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
-        console.error(
+        logger.error(
           "Failed to update tray menu after adding provider",
           trayError,
         );
@@ -202,16 +203,16 @@ export const useDeleteProviderMutation = (appId: AppId) => {
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omo.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
+          queryKey: queryKeys.omo.providerCount,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlim.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
+          queryKey: queryKeys.omoSlim.providerCount,
         });
       }
 
@@ -228,7 +229,7 @@ export const useDeleteProviderMutation = (appId: AppId) => {
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
-        console.error(
+        logger.error(
           "Failed to update tray menu after deleting provider",
           trayError,
         );
@@ -276,10 +277,10 @@ export const useSwitchProviderMutation = (appId: AppId) => {
           queryKey: queryKeys.opencodeLiveProviderIds,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omo.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlim.currentProviderId,
         });
       }
       if (appId === "openclaw") {
@@ -300,7 +301,7 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
-        console.error(
+        logger.error(
           "Failed to update tray menu after switching provider",
           trayError,
         );
@@ -335,7 +336,7 @@ export const useDeleteSessionMutation = () => {
       return input;
     },
     onSuccess: async (input) => {
-      queryClient.setQueryData<SessionMeta[]>(["sessions"], (current) =>
+      queryClient.setQueryData<SessionMeta[]>(queryKeys.sessions, (current) =>
         (current ?? []).filter(
           (session) =>
             !(
@@ -346,7 +347,7 @@ export const useDeleteSessionMutation = () => {
         ),
       );
       queryClient.removeQueries({
-        queryKey: ["sessionMessages", input.providerId, input.sourcePath],
+        queryKey: queryKeys.sessionMessages(input.providerId, input.sourcePath),
       });
 
       await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });

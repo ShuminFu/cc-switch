@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import i18n from "i18next";
 import { settingsApi } from "@/lib/api";
-import { reportError } from "@/lib/api/log";
+import { reportError } from "@/lib/log";
 
 /**
  * FIX-15: open a URL in the system browser. A failure (no browser, blocked

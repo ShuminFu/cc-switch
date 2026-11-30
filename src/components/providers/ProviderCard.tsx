@@ -29,6 +29,7 @@ import {
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { useProviderHealth } from "@/lib/query/failover";
 import { useUsageQuery } from "@/lib/query/queries";
+import { usageScriptRunPolicy } from "@/lib/usageAutoQuery";
 import { resolveProviderIcon } from "@/utils/providerIcon";
 import { asRecord } from "@/utils/typeGuards";
 
@@ -247,14 +248,16 @@ export function ProviderCard({
   const shouldAutoQuery = getAppCapabilities(appId).additiveMode
     ? isInConfig
     : isCurrent;
-  // FEAT-09：深链接导入且未经用户审阅保存的脚本不自动定时执行
-  const autoQueryInterval =
-    shouldAutoQuery && !provider.meta?.usage_script?.untrusted
-      ? provider.meta?.usage_script?.autoQueryInterval || 0
-      : 0;
+  // FEAT-09：深链接导入且未经用户审阅保存的脚本不自动执行
+  const { untrusted: untrustedUsageScript, autoQueryInterval } =
+    usageScriptRunPolicy(provider, shouldAutoQuery);
 
   const { data: usage } = useUsageQuery(provider.id, appId, {
-    enabled: usageEnabled && !isOfficial && !isOfficialSubscriptionUsage,
+    enabled:
+      usageEnabled &&
+      !untrustedUsageScript &&
+      !isOfficial &&
+      !isOfficialSubscriptionUsage,
     autoQueryInterval,
   });
 

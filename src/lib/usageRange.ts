@@ -62,7 +62,7 @@ export function resolveUsageRange(
 
 export function getUsageRangePresetLabel(
   preset: UsageRangePreset,
-  t: (key: string, options?: { defaultValue?: string }) => string,
+  t: (key: string) => string,
 ): string {
   switch (preset) {
     case "today":

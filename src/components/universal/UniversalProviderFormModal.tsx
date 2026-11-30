@@ -468,6 +468,7 @@ requires_openai_auth = true`;
                 <span className="font-medium">Claude Code</span>
               </div>
               <Switch
+                aria-label="Claude Code"
                 checked={claudeEnabled}
                 onCheckedChange={setClaudeEnabled}
               />
@@ -478,6 +479,7 @@ requires_openai_auth = true`;
                 <span className="font-medium">OpenAI Codex</span>
               </div>
               <Switch
+                aria-label="OpenAI Codex"
                 checked={codexEnabled}
                 onCheckedChange={setCodexEnabled}
               />
@@ -488,6 +490,7 @@ requires_openai_auth = true`;
                 <span className="font-medium">Gemini CLI</span>
               </div>
               <Switch
+                aria-label="Gemini CLI"
                 checked={geminiEnabled}
                 onCheckedChange={setGeminiEnabled}
               />

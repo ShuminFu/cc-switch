@@ -1,5 +1,4 @@
 import { useState, useCallback, useMemo } from "react";
-import type { AppId } from "@/lib/api";
 import { useProvidersQuery } from "@/lib/query/queries";
 import {
   HERMES_DEFAULT_API_MODE,
@@ -12,7 +11,6 @@ interface UseHermesFormStateParams {
   initialData?: {
     settingsConfig?: Record<string, unknown>;
   };
-  appId: AppId;
   providerId?: string;
   onSettingsConfigChange: (config: string) => void;
   getSettingsConfig: () => string;
@@ -71,9 +69,11 @@ function parseRateLimitDelay(raw: unknown): number | undefined {
     : undefined;
 }
 
+/**
+ * Mounted only by the hermes adapter (REF-10), so no per-app guards are needed.
+ */
 export function useHermesFormState({
   initialData,
-  appId,
   providerId,
   onSettingsConfigChange,
   getSettingsConfig,
@@ -87,22 +87,18 @@ export function useHermesFormState({
   }, [hermesProvidersData?.providers, providerId]);
 
   const [hermesProviderKey, setHermesProviderKey] = useState<string>(() => {
-    if (appId !== "hermes") return "";
     return providerId || "";
   });
 
   const [hermesBaseUrl, setHermesBaseUrl] = useState<string>(() => {
-    if (appId !== "hermes") return "";
     return parseHermesField(initialData, "base_url", "");
   });
 
   const [hermesApiKey, setHermesApiKey] = useState<string>(() => {
-    if (appId !== "hermes") return "";
     return parseHermesField(initialData, "api_key", "");
   });
 
   const [hermesApiMode, setHermesApiMode] = useState<HermesApiMode>(() => {
-    if (appId !== "hermes") return HERMES_DEFAULT_API_MODE;
     const stored = parseHermesField<HermesApiMode | "">(
       initialData,
       "api_mode",
@@ -112,14 +108,12 @@ export function useHermesFormState({
   });
 
   const [hermesModels, setHermesModels] = useState<HermesModel[]>(() => {
-    if (appId !== "hermes") return [];
     return parseHermesField<HermesModel[]>(initialData, "models", []);
   });
 
   const [hermesRateLimitDelay, setHermesRateLimitDelay] = useState<
     number | undefined
   >(() => {
-    if (appId !== "hermes") return undefined;
     return parseRateLimitDelay(initialData?.settingsConfig?.rate_limit_delay);
   });
 
