@@ -9,9 +9,7 @@ import {
   RefreshCw,
   Search,
   MessageSquare,
-  Clock,
   FolderOpen,
-  FileText,
   X,
   ChevronDown,
   ChevronRight,
@@ -59,6 +57,7 @@ import { SessionSearchInput } from "./SessionSearchInput";
 import { BatchModeToggle } from "./BatchModeToggle";
 import { BatchActionBar } from "./BatchActionBar";
 import { ResumeCommandPreview } from "./ResumeCommandPreview";
+import { SessionMetaRow } from "./SessionMetaRow";
 import { ListViewModeControls } from "./ListViewModeControls";
 import { SessionStorageMenu } from "./SessionStorageMenu";
 import { SessionFilterMenu, type TimeRange } from "./SessionFilterMenu";
@@ -72,8 +71,6 @@ import {
   extractCodexPromptPreview,
   formatSessionMessagePreview,
   formatSessionTitle,
-  formatTimestamp,
-  getBaseName,
   getProviderIconName,
   getProviderLabel,
   getSessionDirectoryGroupKey,
@@ -1344,82 +1341,12 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         </div>
 
                         {/* 元信息 */}
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                          <div className="flex items-center gap-1">
-                            <Clock className="size-3" />
-                            <span>
-                              {formatTimestamp(
-                                selectedSession.lastActiveAt ??
-                                  selectedSession.createdAt ??
-                                  undefined,
-                              )}
-                            </span>
-                          </div>
-                          {selectedSession.projectDir && (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleCopy(
-                                      selectedSession.projectDir!,
-                                      t("sessionManager.projectDirCopied"),
-                                    )
-                                  }
-                                  className="flex items-center gap-1 hover:text-foreground transition-colors"
-                                >
-                                  <FolderOpen className="size-3" />
-                                  <span className="truncate max-w-[200px]">
-                                    {getBaseName(selectedSession.projectDir)}
-                                  </span>
-                                </button>
-                              </TooltipTrigger>
-                              <TooltipContent
-                                side="bottom"
-                                className="max-w-xs"
-                              >
-                                <p className="font-mono text-xs break-all">
-                                  {selectedSession.projectDir}
-                                </p>
-                                <p className="text-muted-foreground mt-1">
-                                  {t("sessionManager.clickToCopyPath")}
-                                </p>
-                              </TooltipContent>
-                            </Tooltip>
-                          )}
-                          {selectedSession.sourcePath && (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleCopy(
-                                      selectedSession.sourcePath!,
-                                      t("sessionManager.sourcePathCopied"),
-                                    )
-                                  }
-                                  className="flex items-center gap-1 hover:text-foreground transition-colors"
-                                >
-                                  <FileText className="size-3 shrink-0" />
-                                  <span className="font-mono truncate max-w-[200px]">
-                                    {getBaseName(selectedSession.sourcePath)}
-                                  </span>
-                                </button>
-                              </TooltipTrigger>
-                              <TooltipContent
-                                side="bottom"
-                                className="max-w-xs"
-                              >
-                                <p className="font-mono text-xs break-all">
-                                  {selectedSession.sourcePath}
-                                </p>
-                                <p className="text-muted-foreground mt-1">
-                                  {t("sessionManager.clickToCopyPath")}
-                                </p>
-                              </TooltipContent>
-                            </Tooltip>
-                          )}
-                        </div>
+                        <SessionMetaRow
+                          session={selectedSession}
+                          onCopy={(text, message) =>
+                            void handleCopy(text, message)
+                          }
+                        />
                       </div>
 
                       {/* 右侧：操作按钮组 */}
