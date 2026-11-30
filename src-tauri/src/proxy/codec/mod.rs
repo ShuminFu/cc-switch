@@ -11,6 +11,7 @@
 use serde_json::{json, Value};
 
 pub(crate) mod anthropic_sse;
+pub(crate) mod model;
 pub(crate) mod protocol;
 pub(crate) mod stream;
 pub(crate) mod tools;
