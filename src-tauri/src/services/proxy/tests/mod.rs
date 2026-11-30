@@ -98,3 +98,4 @@ mod codex;
 mod hot_switch;
 mod lifecycle;
 mod recovery;
+mod takeover;
