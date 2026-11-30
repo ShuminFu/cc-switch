@@ -590,6 +590,7 @@ pub fn run() {
             commands::set_routing_policy,
             commands::get_budget_status,
             commands::preview_routing,
+            commands::get_rate_limit_headers,
             commands::set_request_inspector_enabled,
             commands::get_request_inspector_enabled,
             commands::list_inspected_requests,

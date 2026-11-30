@@ -29,6 +29,19 @@ pub async fn get_provider_cooldowns(
     })
 }
 
+/// Rate-limit headers last seen per provider (CCS-714; empty while the
+/// proxy is stopped).
+#[tauri::command]
+pub async fn get_rate_limit_headers(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<Vec<crate::proxy::provider_router::RateLimitSnapshot>, String> {
+    Ok(match state.proxy_service.provider_router().await {
+        Some(router) => router.rate_limit_headers(&app_type),
+        None => Vec::new(),
+    })
+}
+
 /// Ends a provider's cooldown early.
 #[tauri::command]
 pub async fn clear_provider_cooldown(

@@ -937,6 +937,11 @@ impl RequestForwarder {
         let status = response.status();
 
         if status.is_success() {
+            // CCS-714: quota headers (`*-remaining: 0`) demote the provider
+            // until the announced reset.
+            self.router
+                .observe_quota_headers(&provider.id, app_type.as_str(), response.headers())
+                .await;
             let mut response = self
                 .prepare_success_response_for_failover(response, request_is_streaming)
                 .await?;

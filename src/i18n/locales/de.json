@@ -3511,6 +3511,11 @@
         "connect_error": "Verbindungsfehler",
         "timeout": "Zeitüberschreitungen"
       }
+    },
+    "rateLimits": {
+      "title": "Kontingente der Anbieter",
+      "description": "Zuletzt von jedem Anbieter gelieferte Ratenlimit-Header. Ein Fenster ohne Rest oder ein Coding-Plan bzw. Abo-Tarif bei 100 % stuft den Anbieter bis zur Rücksetzung nach hinten.",
+      "empty": "Noch keine Ratenlimit-Header empfangen."
     }
   }
 }

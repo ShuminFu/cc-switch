@@ -3,6 +3,7 @@ import type {
   BudgetStatus,
   CooldownView,
   RoutingJournalEntry,
+  RateLimitSnapshot,
   RoutingPolicy,
   RoutingPreview,
   RoutingPreviewRequest,
@@ -13,6 +14,11 @@ export const routingApi = {
   /** Active cooldowns of an app's providers (empty while the proxy is off). */
   async getCooldowns(appType: string): Promise<CooldownView[]> {
     return typedInvoke("get_provider_cooldowns", { appType });
+  },
+
+  /** Upstream rate-limit headers last seen per provider (CCS-714). */
+  async getRateLimitHeaders(appType: string): Promise<RateLimitSnapshot[]> {
+    return typedInvoke("get_rate_limit_headers", { appType });
   },
 
   async clearCooldown(appType: string, providerId: string): Promise<void> {

@@ -544,6 +544,8 @@ async fn query_provider_usage_inner(
         )
         .await
         .map_err(|e| format!("Failed to query coding plan: {e}"))?;
+        // CCS-714: an exhausted plan demotes the provider until its reset.
+        crate::proxy::routing::quota::global().report(app_type.as_str(), provider_id, &quota);
 
         // 将 SubscriptionQuota 转换为 UsageResult
         if !quota.success {
@@ -637,6 +639,8 @@ async fn query_provider_usage_inner(
         let quota = crate::services::subscription::get_subscription_quota(app_type.as_str())
             .await
             .map_err(|e| format!("Failed to query subscription quota: {e}"))?;
+        // CCS-714: an exhausted subscription tier demotes the provider.
+        crate::proxy::routing::quota::global().report(app_type.as_str(), provider_id, &quota);
 
         if !quota.success {
             return Ok(crate::provider::UsageResult {

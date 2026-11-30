@@ -15,6 +15,13 @@ export interface CooldownView {
   source: string;
 }
 
+/** Rate-limit headers last seen on a provider's response (CCS-714). */
+export interface RateLimitSnapshot {
+  providerId: string;
+  observedAt: number;
+  headers: [string, string][];
+}
+
 export type NoteAction = "skipped" | "demoted" | "noted";
 
 export interface CandidateNote {

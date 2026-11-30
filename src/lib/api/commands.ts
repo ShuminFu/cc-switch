@@ -134,6 +134,7 @@ import type {
 import type {
   BudgetStatus,
   CooldownView,
+  RateLimitSnapshot,
   RoutingJournalEntry,
   RoutingPolicy,
   RoutingPreview,
@@ -702,6 +703,10 @@ export interface Commands {
   preview_routing: {
     args: { appType: string; request: RoutingPreviewRequest };
     result: RoutingPreview;
+  };
+  get_rate_limit_headers: {
+    args: { appType: string };
+    result: RateLimitSnapshot[];
   };
   get_proxy_metrics: {
     args: void;
@@ -1650,6 +1655,7 @@ export const COMMAND_NAMES = [
   "get_proxy_config",
   "get_proxy_config_for_app",
   "get_proxy_metrics",
+  "get_rate_limit_headers",
   "preview_routing",
   "get_routing_policy",
   "set_routing_policy",

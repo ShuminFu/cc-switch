@@ -4,6 +4,7 @@ import { useProvidersQuery } from "@/lib/query/queries";
 import type { AppId } from "@/lib/api";
 import { BudgetPanel } from "./BudgetPanel";
 import { ProviderCooldowns } from "./ProviderCooldowns";
+import { RateLimitHeaders } from "./RateLimitHeaders";
 import { RetryPolicyPanel } from "./RetryPolicyPanel";
 import { RoutingJournal } from "./RoutingJournal";
 import { RulesEditor } from "./RulesEditor";
@@ -38,7 +39,7 @@ function Section({
 
 /**
  * Routing policy of one app (lazy-loaded into the proxy settings): model
- * routing rules (CCS-702), load-balancing strategy (CCS-703), retry policy (CCS-706), spend budgets (CCS-701), cooldowns (CCS-704) and the explained routing journal.
+ * routing rules (CCS-702), load-balancing strategy (CCS-703), retry policy (CCS-706), spend budgets (CCS-701), cooldowns (CCS-704), quota headers (CCS-714) and the explained routing journal.
  */
 export default function RoutingPanel({
   appType,
@@ -92,6 +93,16 @@ export default function RoutingPanel({
         description={t("routing.cooldowns.description")}
       >
         <ProviderCooldowns
+          appType={appType}
+          providerNames={providerNames}
+          proxyRunning={proxyRunning}
+        />
+      </Section>
+      <Section
+        title={t("routing.rateLimits.title")}
+        description={t("routing.rateLimits.description")}
+      >
+        <RateLimitHeaders
           appType={appType}
           providerNames={providerNames}
           proxyRunning={proxyRunning}

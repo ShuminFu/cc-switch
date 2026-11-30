@@ -57,6 +57,26 @@ pub struct ProviderRouter {
     round_robin: RoundRobin,
     /// TTFT EWMA per provider for `least_latency` (CCS-703).
     latency: Arc<LatencyTracker>,
+    /// Exhausted subscription / coding-plan quotas (CCS-714).
+    quotas: &'static crate::proxy::routing::quota::QuotaRegistry,
+    /// Last upstream rate-limit headers per provider (CCS-714).
+    rate_limit_headers: std::sync::Mutex<HashMap<BreakerKey, RateLimitSnapshot>>,
+}
+
+/// Rate-limit headers last seen on a provider's response (CCS-507/714).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitSnapshot {
+    pub provider_id: String,
+    pub observed_at: i64,
+    pub headers: Vec<(String, String)>,
+}
+
+fn is_rate_limit_header(name: &str) -> bool {
+    name.starts_with("anthropic-ratelimit-")
+        || name.starts_with("x-ratelimit-")
+        || name == "retry-after"
+        || name == "retry-after-ms"
 }
 
 /// Limits and action of one provider's budget: the routing policy's entry,
@@ -190,6 +210,8 @@ impl ProviderRouter {
             spend_seeded: tokio::sync::OnceCell::new(),
             round_robin: RoundRobin::default(),
             latency: Arc::new(LatencyTracker::default()),
+            quotas: crate::proxy::routing::quota::global(),
+            rate_limit_headers: Default::default(),
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             written_health: std::sync::Mutex::new(HashMap::new()),
@@ -511,7 +533,27 @@ impl ProviderRouter {
                     );
                     demoted.push(provider);
                 }
-                None => ready.push(provider),
+                None => match self.quotas.active(app_type, &provider.id) {
+                    // CCS-714: subscription / coding plan used up → tried last
+                    // until its reset, restored after.
+                    Some(exhausted) => {
+                        let secs = ((exhausted.until_epoch_ms
+                            - chrono::Utc::now().timestamp_millis())
+                            / 1000)
+                            .max(0);
+                        decision.note(
+                            &provider.id,
+                            &provider_label(&provider),
+                            NoteAction::Demoted,
+                            format!(
+                                "subscription quota exhausted for {secs}s ({})",
+                                exhausted.source
+                            ),
+                        );
+                        demoted.push(provider);
+                    }
+                    None => ready.push(provider),
+                },
             }
         }
         ready.extend(demoted);
@@ -792,13 +834,97 @@ impl ProviderRouter {
         crate::ui_events::emit_provider_health_changed();
     }
 
-    /// Active cooldowns of an app (UI countdown).
+    /// Active cooldowns of an app (UI countdown), including exhausted
+    /// subscription quotas (CCS-714).
     pub fn list_cooldowns(&self, app_type: &str) -> Vec<CooldownView> {
-        self.cooldowns.list(app_type)
+        let mut out = self.cooldowns.list(app_type);
+        let now = chrono::Utc::now().timestamp_millis();
+        for q in self.quotas.list(app_type) {
+            if out.iter().any(|c| c.provider_id == q.provider_id) {
+                continue;
+            }
+            out.push(CooldownView {
+                provider_id: q.provider_id,
+                kind: CooldownKind::QuotaExhausted,
+                remaining_secs: ((q.until_epoch_ms - now).max(0) / 1000) as u64,
+                until_epoch_ms: q.until_epoch_ms,
+                source: format!("subscription {}", q.source),
+            });
+        }
+        out
+    }
+
+    /// CCS-714: rate-limit headers of a successful response. Remembers them
+    /// for the UI and, when a window reports `*-remaining: 0` with a reset,
+    /// demotes the provider until that reset.
+    pub async fn observe_quota_headers(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        headers: &http::HeaderMap,
+    ) {
+        let captured: Vec<(String, String)> = headers
+            .iter()
+            .filter(|(name, _)| is_rate_limit_header(name.as_str()))
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+            })
+            .collect();
+        if captured.is_empty() {
+            return;
+        }
+        self.rate_limit_headers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                BreakerKey::new(app_type, provider_id),
+                RateLimitSnapshot {
+                    provider_id: provider_id.to_string(),
+                    observed_at: chrono::Utc::now().timestamp_millis(),
+                    headers: captured,
+                },
+            );
+        if let Some((duration, source)) =
+            cooldown::exhausted_window(headers, std::time::SystemTime::now())
+        {
+            self.set_cooldown(
+                provider_id,
+                app_type,
+                duration,
+                CooldownKind::QuotaExhausted,
+                source,
+            )
+            .await;
+        }
+    }
+
+    /// Last rate-limit headers per provider of an app.
+    pub fn rate_limit_headers(&self, app_type: &str) -> Vec<RateLimitSnapshot> {
+        let mut out: Vec<RateLimitSnapshot> = self
+            .rate_limit_headers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(k, _)| k.app == app_type)
+            .map(|(_, v)| v.clone())
+            .collect();
+        out.sort_by(|a, b| a.provider_id.cmp(&b.provider_id));
+        out
+    }
+
+    /// Uses another quota registry (tests: isolation from the global one).
+    #[cfg(test)]
+    pub fn with_quota_registry(
+        mut self,
+        quotas: &'static crate::proxy::routing::quota::QuotaRegistry,
+    ) -> Self {
+        self.quotas = quotas;
+        self
     }
 
     /// Ends a provider's cooldown (manual reset).
     pub fn clear_cooldown(&self, provider_id: &str, app_type: &str) {
+        self.quotas.clear(app_type, provider_id);
         self.cooldowns
             .clear(&BreakerKey::new(app_type, provider_id));
     }
@@ -1983,5 +2109,72 @@ mod tests {
             .explanation
             .starts_with("routed to B because rule 1 'small'"));
         assert!(preview.error.is_none());
+    }
+
+    /// CCS-714 AC: an exhausted plan demotes the provider; it is restored
+    /// once the reset time passed.
+    #[tokio::test]
+    #[serial]
+    async fn exhausted_plan_demotes_provider_until_reset() {
+        let _home = TempHome::new();
+        let quotas: &'static crate::proxy::routing::quota::QuotaRegistry =
+            Box::leak(Box::default());
+        let (_db, router) = failover_router(&["a", "b"]).await;
+        let router = router.with_quota_registry(quotas);
+        quotas.insert_for_test("claude", "a", chrono::Utc::now().timestamp_millis() + 400);
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "a"]);
+        assert_eq!(selection.decision.notes[0].action, NoteAction::Demoted);
+        assert!(selection.decision.notes[0]
+            .reason
+            .contains("subscription quota exhausted"));
+        assert_eq!(router.list_cooldowns("claude").len(), 1);
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["a", "b"], "restored after the reset");
+        assert!(router.list_cooldowns("claude").is_empty());
+    }
+
+    /// CCS-714: a successful response whose window reports remaining 0
+    /// demotes the provider until the announced reset; headers are kept
+    /// for the UI.
+    #[tokio::test]
+    #[serial]
+    async fn remaining_zero_headers_demote_until_reset() {
+        let _home = TempHome::new();
+        let (_db, router) = failover_router(&["a", "b"]).await;
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-ratelimit-remaining-tokens", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset-tokens", "1s".parse().unwrap());
+        headers.insert("content-type", "application/json".parse().unwrap());
+        router.observe_quota_headers("a", "claude", &headers).await;
+        let snapshot = router.rate_limit_headers("claude");
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].headers.len(), 2, "only rate-limit headers kept");
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "a"]);
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["a", "b"]);
+
+        // A window with room left changes nothing.
+        let mut ok = http::HeaderMap::new();
+        ok.insert("x-ratelimit-remaining-tokens", "10".parse().unwrap());
+        ok.insert("x-ratelimit-reset-tokens", "1m".parse().unwrap());
+        router.observe_quota_headers("a", "claude", &ok).await;
+        assert!(router.list_cooldowns("claude").is_empty());
     }
 }

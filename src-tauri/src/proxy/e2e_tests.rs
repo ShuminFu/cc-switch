@@ -1740,3 +1740,48 @@ async fn connect_error_bucket_retries_unreachable_provider() {
     );
     harness.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// CCS-714: upstream quota headers
+// ---------------------------------------------------------------------------
+
+/// CCS-714: a successful answer whose quota window is used up
+/// (`x-ratelimit-remaining-requests: 0`) demotes its provider until the
+/// announced reset — the next request starts with the other provider.
+#[tokio::test]
+#[serial_test::serial]
+async fn exhausted_quota_headers_demote_provider_for_the_next_request() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let exhausted = spawn_upstream_with_headers(
+        json_upstream_body(),
+        &[
+            ("x-ratelimit-remaining-requests", "0"),
+            ("x-ratelimit-reset-requests", "45s"),
+        ],
+    )
+    .await;
+    let other = spawn_upstream(json_upstream_body()).await;
+    let harness = two_provider_harness(&exhausted, &other).await;
+
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(exhausted.requests.lock().unwrap().len(), 1);
+    assert_eq!(other.requests.lock().unwrap().len(), 1);
+    let journal = super::routing::decision::journal().recent(Some("claude"), 1);
+    assert!(
+        journal[0].explanation.starts_with("routed to B")
+            && journal[0]
+                .explanation
+                .contains("demoted A: quota exhausted"),
+        "{}",
+        journal[0].explanation
+    );
+    let headers = harness
+        .server
+        .provider_router()
+        .rate_limit_headers("claude");
+    assert_eq!(headers[0].provider_id, "a");
+    harness.stop().await;
+}

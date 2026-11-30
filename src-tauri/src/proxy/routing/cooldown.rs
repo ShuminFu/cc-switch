@@ -302,7 +302,6 @@ pub fn rate_limit_cooldown(headers: &HeaderMap, now: SystemTime) -> (Duration, S
 
 /// CCS-714: on a successful response, a window whose `*-remaining` reached 0
 /// and announced its reset — the provider is out of quota until then.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn exhausted_window(headers: &HeaderMap, now: SystemTime) -> Option<(Duration, String)> {
     let mut best: Option<(Duration, String)> = None;
     for (reset, remaining) in RESET_HEADERS {

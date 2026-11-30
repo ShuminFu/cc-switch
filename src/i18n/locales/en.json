@@ -3511,6 +3511,11 @@
         "connect_error": "Connection errors",
         "timeout": "Timeouts"
       }
+    },
+    "rateLimits": {
+      "title": "Upstream quotas",
+      "description": "Rate-limit headers last returned by each provider. A window with nothing remaining, or a coding plan / subscription tier at 100 %, demotes the provider until its reset.",
+      "empty": "No rate-limit headers seen yet."
     }
   }
 }
