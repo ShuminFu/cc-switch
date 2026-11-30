@@ -2,6 +2,7 @@ import { typedInvoke } from "./commands";
 import type {
   BudgetStatus,
   CooldownView,
+  LimitUsage,
   RoutingJournalEntry,
   RateLimitSnapshot,
   RoutingPolicy,
@@ -19,6 +20,11 @@ export const routingApi = {
   /** Upstream rate-limit headers last seen per provider (CCS-714). */
   async getRateLimitHeaders(appType: string): Promise<RateLimitSnapshot[]> {
     return typedInvoke("get_rate_limit_headers", { appType });
+  },
+
+  /** Live concurrency / RPM / TPM usage of limited providers (CCS-705). */
+  async getLimitUsage(appType: string): Promise<LimitUsage[]> {
+    return typedInvoke("get_provider_limit_usage", { appType });
   },
 
   async clearCooldown(appType: string, providerId: string): Promise<void> {

@@ -89,6 +89,7 @@ fn forwarder(max_attempts: usize) -> RequestForwarder {
         route: Default::default(),
         retry: Default::default(),
         prepared: Default::default(),
+        held_limit: Default::default(),
     }
 }
 

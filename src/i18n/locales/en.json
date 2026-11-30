@@ -3651,6 +3651,24 @@
       "title": "Upstream quotas",
       "description": "Rate-limit headers last returned by each provider. A window with nothing remaining, or a coding plan / subscription tier at 100 %, demotes the provider until its reset.",
       "empty": "No rate-limit headers seen yet."
+    },
+    "limits": {
+      "title": "Provider limits",
+      "description": "Optional concurrency and requests / tokens per minute for each provider. Tokens are estimated from the request size and corrected with the usage the provider reports.",
+      "provider": "Provider",
+      "maxConcurrency": "Max concurrent",
+      "rpm": "Requests / min",
+      "tpm": "Tokens / min",
+      "whenExhausted": "When reached",
+      "maxWait": "Max queue wait (ms)",
+      "unlimited": "No limit",
+      "action": {
+        "queue": "Queue",
+        "failover": "Fail over"
+      },
+      "live": "{{inFlight}} in flight · {{requests}} req / {{tokens}} tokens last minute · {{rejected}} gave up",
+      "hint": "Queued requests wait at most the configured time (up to 120000 ms), then fail over; when every provider is at its limits the client gets a 429.",
+      "noProviders": "No providers configured for this app."
     }
   }
 }

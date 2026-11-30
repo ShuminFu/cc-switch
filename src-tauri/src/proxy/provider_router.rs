@@ -12,6 +12,7 @@ use crate::proxy::routing::budget::{
 };
 use crate::proxy::routing::cooldown::{self, CooldownKind, CooldownRegistry, CooldownView};
 use crate::proxy::routing::decision::{NoteAction, RoutingDecision};
+use crate::proxy::routing::limits::LimitRegistry;
 use crate::proxy::routing::strategy::{self, LatencyTracker, RoundRobin, Strategy};
 use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
 use crate::proxy::usage::writer::{DbWriter, HealthWrite, OnWritten};
@@ -61,6 +62,8 @@ pub struct ProviderRouter {
     quotas: &'static crate::proxy::routing::quota::QuotaRegistry,
     /// Last upstream rate-limit headers per provider (CCS-714).
     rate_limit_headers: std::sync::Mutex<HashMap<BreakerKey, RateLimitSnapshot>>,
+    /// Per-provider concurrency and RPM / TPM state (CCS-705).
+    limits: Arc<LimitRegistry>,
 }
 
 /// Rate-limit headers last seen on a provider's response (CCS-507/714).
@@ -258,6 +261,7 @@ impl ProviderRouter {
             latency: Arc::new(LatencyTracker::default()),
             quotas: crate::proxy::routing::quota::global(),
             rate_limit_headers: Default::default(),
+            limits: Arc::new(LimitRegistry::default()),
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             written_health: std::sync::Mutex::new(HashMap::new()),
@@ -275,12 +279,35 @@ impl ProviderRouter {
         &self.writer
     }
 
+    /// Concurrency and RPM / TPM limit state (CCS-705).
+    pub fn limits(&self) -> &Arc<LimitRegistry> {
+        &self.limits
+    }
+
     /// Hook run by the writer after a usage row is stored: feeds the spend
     /// counters and emits budget alerts at 80 % / 100 % (CCS-701).
     pub(crate) fn on_usage_written(&self, snapshot: Arc<RoutingSnapshot>) -> Option<OnWritten> {
         let spend = self.spend.clone();
         let latency = self.latency.clone();
+        let limits = self.limits.clone();
+        // The request's trace id ties the reported usage to the TPM charge
+        // estimated when its attempt started (CCS-705).
+        let trace_id = crate::proxy::trace::current();
         Some(Box::new(move |log| {
+            if let Some(trace_id) = &trace_id {
+                let u = &log.usage;
+                let actual = u64::from(u.input_tokens)
+                    + u64::from(u.output_tokens)
+                    + u64::from(u.cache_read_tokens)
+                    + u64::from(u.cache_creation_tokens);
+                if actual > 0 {
+                    limits.correct(
+                        &BreakerKey::new(&log.app_type, &log.provider_id),
+                        trace_id,
+                        actual,
+                    );
+                }
+            }
             // CCS-703: TTFT (or total latency of non-streaming answers) of
             // successful requests feeds `least_latency`.
             if (200..300).contains(&log.status_code) {

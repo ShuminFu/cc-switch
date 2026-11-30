@@ -89,6 +89,38 @@ export interface AppPolicy {
   aliases?: ModelAlias[];
   /** Retry policy (CCS-706). */
   retry?: RetryPolicy;
+  /** Concurrency and RPM / TPM limits, by provider id (CCS-705). */
+  providerLimits?: Record<string, ProviderLimits>;
+}
+
+// ---------------------------------------------------------------------------
+// Provider limits (CCS-705)
+// ---------------------------------------------------------------------------
+
+/** What an attempt does when its provider is at a limit. */
+export type LimitAction = "queue" | "failover";
+
+export interface ProviderLimits {
+  maxConcurrency?: number | null;
+  /** Requests per minute. */
+  rpm?: number | null;
+  /** Tokens per minute (estimated, corrected from reported usage). */
+  tpm?: number | null;
+  whenExhausted: LimitAction;
+  /** Longest wait in the queue (ms, at most 120000). */
+  maxWaitMs: number;
+}
+
+/** Live usage of one provider's limits. */
+export interface LimitUsage {
+  providerId: string;
+  inFlight: number;
+  peakInFlight: number;
+  requestsLastMinute: number;
+  tokensLastMinute: number;
+  queued: number;
+  rejected: number;
+  estimateRatio: number;
 }
 
 // ---------------------------------------------------------------------------

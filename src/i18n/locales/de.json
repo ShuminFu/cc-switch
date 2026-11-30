@@ -3651,6 +3651,24 @@
       "title": "Kontingente der Anbieter",
       "description": "Zuletzt von jedem Anbieter gelieferte Ratenlimit-Header. Ein Fenster ohne Rest oder ein Coding-Plan bzw. Abo-Tarif bei 100 % stuft den Anbieter bis zur Rücksetzung nach hinten.",
       "empty": "Noch keine Ratenlimit-Header empfangen."
+    },
+    "limits": {
+      "title": "Anbieter-Limits",
+      "description": "Optionale Parallelität sowie Anfragen / Tokens pro Minute je Anbieter. Tokens werden anhand der Anfragegröße geschätzt und mit dem vom Anbieter gemeldeten Verbrauch korrigiert.",
+      "provider": "Anbieter",
+      "maxConcurrency": "Max. parallel",
+      "rpm": "Anfragen / Min.",
+      "tpm": "Tokens / Min.",
+      "whenExhausted": "Bei Erreichen",
+      "maxWait": "Max. Wartezeit (ms)",
+      "unlimited": "Kein Limit",
+      "action": {
+        "queue": "Warteschlange",
+        "failover": "Failover"
+      },
+      "live": "{{inFlight}} aktiv · {{requests}} Anfragen / {{tokens}} Tokens in der letzten Minute · {{rejected}} aufgegeben",
+      "hint": "Wartende Anfragen warten höchstens die eingestellte Zeit (bis 120000 ms) und wechseln dann zum nächsten Anbieter; sind alle Anbieter am Limit, erhält der Client einen 429.",
+      "noProviders": "Für diese App sind keine Anbieter konfiguriert."
     }
   }
 }

@@ -3651,6 +3651,24 @@
       "title": "上游额度",
       "description": "各供应商最近返回的限流响应头。剩余为 0 的窗口，或已用到 100% 的编程套餐/订阅档位，会让该供应商在重置前排到最后。",
       "empty": "尚未见到限流响应头。"
+    },
+    "limits": {
+      "title": "供应商限额",
+      "description": "为每个供应商设置可选的并发数及每分钟请求数 / Token 数。Token 按请求大小估算，并按供应商返回的用量校正。",
+      "provider": "供应商",
+      "maxConcurrency": "最大并发",
+      "rpm": "每分钟请求数",
+      "tpm": "每分钟 Token 数",
+      "whenExhausted": "达到上限时",
+      "maxWait": "最长排队时间（毫秒）",
+      "unlimited": "不限",
+      "action": {
+        "queue": "排队",
+        "failover": "故障转移"
+      },
+      "live": "进行中 {{inFlight}} · 最近一分钟 {{requests}} 次请求 / {{tokens}} Token · 放弃 {{rejected}} 次",
+      "hint": "排队的请求最多等待设定的时间（不超过 120000 毫秒），之后转移到下一个供应商；所有供应商都达到上限时客户端收到 429。",
+      "noProviders": "此应用尚未配置供应商。"
     }
   }
 }

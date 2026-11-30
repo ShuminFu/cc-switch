@@ -60,6 +60,7 @@ fn test_forwarder(
         route: Default::default(),
         retry: Default::default(),
         prepared: Default::default(),
+        held_limit: Default::default(),
     }
 }
 

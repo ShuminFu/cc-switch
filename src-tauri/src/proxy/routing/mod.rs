@@ -12,6 +12,8 @@
 //!   statuses (CCS-706).
 //! - [`capability`]: skip providers whose model lacks a capability the
 //!   request needs (CCS-713).
+//! - [`limits`]: per-provider concurrency and RPM / TPM limits, enforced
+//!   on the attempt path (CCS-705).
 //! - [`decision`]: why a request was routed where it went, and the journal
 //!   of recent decisions (roadmap risk #4).
 
@@ -19,6 +21,9 @@ pub mod budget;
 pub mod capability;
 pub mod cooldown;
 pub mod decision;
+#[cfg(test)]
+mod e2e_tests;
+pub mod limits;
 pub mod policy;
 pub mod quota;
 pub mod retry_policy;

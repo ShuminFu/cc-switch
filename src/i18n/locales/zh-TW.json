@@ -3651,6 +3651,24 @@
       "title": "上游額度",
       "description": "各供應商最近回傳的限流回應標頭。剩餘為 0 的視窗，或已用到 100% 的程式套餐/訂閱方案，會讓該供應商在重設前排到最後。",
       "empty": "尚未看到限流回應標頭。"
+    },
+    "limits": {
+      "title": "供應商限額",
+      "description": "為每個供應商設定可選的並行數及每分鐘請求數 / Token 數。Token 依請求大小估算，並依供應商回報的用量校正。",
+      "provider": "供應商",
+      "maxConcurrency": "最大並行",
+      "rpm": "每分鐘請求數",
+      "tpm": "每分鐘 Token 數",
+      "whenExhausted": "達到上限時",
+      "maxWait": "最長排隊時間（毫秒）",
+      "unlimited": "不限",
+      "action": {
+        "queue": "排隊",
+        "failover": "故障轉移"
+      },
+      "live": "進行中 {{inFlight}} · 最近一分鐘 {{requests}} 次請求 / {{tokens}} Token · 放棄 {{rejected}} 次",
+      "hint": "排隊的請求最多等待設定的時間（不超過 120000 毫秒），之後轉移到下一個供應商；所有供應商都達到上限時用戶端收到 429。",
+      "noProviders": "此應用尚未設定供應商。"
     }
   }
 }

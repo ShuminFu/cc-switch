@@ -1,4 +1,4 @@
-//! The user's routing policy (CCS-701…706).
+//! The user's routing policy (CCS-701…706, CCS-705 limits).
 //!
 //! Stored as one JSON document in the `settings` table (key
 //! [`POLICY_SETTING_KEY`]), so it travels with database backups and sync and
@@ -7,6 +7,7 @@
 //! update hook.
 
 use super::budget::{BudgetAction, BudgetLimits};
+use super::limits::ProviderLimits;
 use super::retry_policy::RetryPolicy;
 use super::rules::{ModelAlias, RoutingRule};
 use super::strategy::Strategy;
@@ -57,6 +58,9 @@ pub struct AppPolicy {
     /// Retry policy (CCS-706).
     #[serde(default)]
     pub retry: RetryPolicy,
+    /// Concurrency and RPM / TPM limits, by provider id (CCS-705).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_limits: BTreeMap<String, ProviderLimits>,
 }
 
 fn warn_action() -> BudgetAction {
@@ -109,6 +113,9 @@ impl RoutingPolicy {
                 .map_err(|e| format!("{app}: retry policy: {e}"))?;
             for (id, budget) in &policy.provider_budgets {
                 check(&budget.limits, &format!("{app}/{id}"))?;
+            }
+            for (id, limits) in &policy.provider_limits {
+                limits.validate().map_err(|e| format!("{app}/{id}: {e}"))?;
             }
         }
         Ok(())

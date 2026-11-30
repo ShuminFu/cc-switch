@@ -80,7 +80,10 @@ An optional local HTTP proxy that the CLIs are pointed at ("routing",
    (`capability.rs`); capabilities come from `model_capabilities.rs`
    (provider catalog → model-list metadata → shipped
    `resources/model_capabilities.json` → pricing data, unknown never
-   skips). Every request's decision is explained
+   skips). Optional per-provider concurrency / RPM / TPM limits
+   (`limits.rs`) are enforced on the attempt path: an attempt waits for a
+   slot (bounded queue) or fails over, and the slot is held until the
+   response ends. Every request's decision is explained
    in one line (`decision.rs`) — log, request inspector and routing journal.
 4. `forwarder/` — attempts, retries and failover across providers, header
    handling (`headers.rs`), response streaming (`response.rs`). A request

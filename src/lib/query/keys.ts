@@ -137,6 +137,7 @@ export const queryKeys = {
     budget: (appType: string) => ["routing", "budget", appType] as const,
     rateLimits: (appType: string) =>
       ["routing", "rateLimits", appType] as const,
+    limits: (appType: string) => ["routing", "limits", appType] as const,
   },
 
   failover: {
