@@ -964,7 +964,21 @@
     "density": "表示密度",
     "densityHint": "コンパクトではより多くのプロバイダーを表示し、ヘッダーを細くします",
     "densityComfortable": "標準",
-    "densityCompact": "コンパクト"
+    "densityCompact": "コンパクト",
+    "accent": "アクセントカラー",
+    "accentHint": "ボタン・リンク・フォーカス枠に使われます。上に載る文字はコントラストに応じて黒か白になります",
+    "accentReset": "既定の色に戻す",
+    "highContrast": "ハイコントラスト",
+    "highContrastHint": "文字と枠線をより明瞭にします（7:1 のコントラスト）。アクセントカラーより優先されます",
+    "fontScale": "文字サイズ",
+    "fontScaleHint": "ウィンドウ内の文字と余白をまとめて拡大・縮小します",
+    "reducedMotion": "視差効果を減らす",
+    "reducedMotionHint": "アニメーションとトランジションをオフにします",
+    "reducedMotionOptions": {
+      "system": "システムに従う",
+      "always": "常に",
+      "never": "しない"
+    }
   },
   "apps": {
     "claude": "Claude",

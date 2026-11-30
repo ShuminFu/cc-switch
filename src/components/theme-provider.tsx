@@ -5,7 +5,9 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import { MotionConfig } from "framer-motion";
 import { systemApi } from "@/lib/api/system";
+import { accentTokens } from "@/lib/theme/accent";
 
 type Theme = "light" | "dark" | "system";
 
@@ -13,6 +15,73 @@ type Theme = "light" | "dark" | "system";
 export type Density = "comfortable" | "compact";
 
 const DENSITY_STORAGE_KEY = "cc-switch-density";
+const APPEARANCE_STORAGE_KEY = "cc-switch-appearance";
+
+/** Font size scale applied to the root font size (CCS-732). */
+export const FONT_SCALES = [0.875, 1, 1.125, 1.25] as const;
+export type FontScale = (typeof FONT_SCALES)[number];
+
+/** "system" follows prefers-reduced-motion (CCS-732). */
+export type ReducedMotion = "system" | "always" | "never";
+
+export interface AppearancePrefs {
+  /** Hex accent colour; null keeps the theme's primary colour. */
+  accent: string | null;
+  highContrast: boolean;
+  fontScale: FontScale;
+  reducedMotion: ReducedMotion;
+}
+
+export const DEFAULT_APPEARANCE_PREFS: AppearancePrefs = {
+  accent: null,
+  highContrast: false,
+  fontScale: 1,
+  reducedMotion: "system",
+};
+
+const readAppearance = (): AppearancePrefs => {
+  try {
+    const raw = readStored(APPEARANCE_STORAGE_KEY);
+    if (!raw) return DEFAULT_APPEARANCE_PREFS;
+    const parsed = JSON.parse(raw) as Partial<AppearancePrefs>;
+    return {
+      accent:
+        typeof parsed.accent === "string" && accentTokens(parsed.accent)
+          ? parsed.accent
+          : null,
+      highContrast: parsed.highContrast === true,
+      fontScale: FONT_SCALES.includes(parsed.fontScale as FontScale)
+        ? (parsed.fontScale as FontScale)
+        : 1,
+      reducedMotion:
+        parsed.reducedMotion === "always" || parsed.reducedMotion === "never"
+          ? parsed.reducedMotion
+          : "system",
+    };
+  } catch {
+    return DEFAULT_APPEARANCE_PREFS;
+  }
+};
+
+const ACCENT_PROPERTIES = ["--primary", "--ring", "--primary-foreground"];
+
+/** Applies accent, contrast, font scale and motion to <html>. */
+export function applyAppearance(root: HTMLElement, prefs: AppearancePrefs) {
+  root.classList.toggle("high-contrast", prefs.highContrast);
+  // The high-contrast palette has its own primary; an accent would undo it.
+  const tokens =
+    prefs.accent && !prefs.highContrast ? accentTokens(prefs.accent) : null;
+  if (tokens) {
+    root.style.setProperty("--primary", tokens.primary);
+    root.style.setProperty("--ring", tokens.primary);
+    root.style.setProperty("--primary-foreground", tokens.primaryForeground);
+  } else {
+    ACCENT_PROPERTIES.forEach((p) => root.style.removeProperty(p));
+  }
+  root.style.fontSize =
+    prefs.fontScale === 1 ? "" : `${prefs.fontScale * 100}%`;
+  root.dataset.reducedMotion = prefs.reducedMotion;
+}
 
 const readStored = (key: string): string | null => {
   try {
@@ -41,6 +110,8 @@ interface ThemeContextValue {
   setTheme: (theme: Theme) => void;
   density: Density;
   setDensity: (density: Density) => void;
+  appearance: AppearancePrefs;
+  setAppearance: (update: Partial<AppearancePrefs>) => void;
 }
 
 const ThemeProviderContext = createContext<ThemeContextValue | undefined>(
@@ -72,6 +143,16 @@ export function ThemeProvider({
       ? "compact"
       : "comfortable",
   );
+
+  const [appearance, setAppearanceState] = useState<AppearancePrefs>(() =>
+    typeof window === "undefined" ? DEFAULT_APPEARANCE_PREFS : readAppearance(),
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    writeStored(APPEARANCE_STORAGE_KEY, JSON.stringify(appearance));
+    applyAppearance(window.document.documentElement, appearance);
+  }, [appearance]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -174,13 +255,24 @@ export function ThemeProvider({
       },
       density,
       setDensity,
+      appearance,
+      setAppearance: (update: Partial<AppearancePrefs>) =>
+        setAppearanceState((prev) => ({ ...prev, ...update })),
     }),
-    [theme, density],
+    [theme, density, appearance],
   );
 
   return (
     <ThemeProviderContext.Provider value={value}>
-      {children}
+      <MotionConfig
+        reducedMotion={
+          appearance.reducedMotion === "system"
+            ? "user"
+            : appearance.reducedMotion
+        }
+      >
+        {children}
+      </MotionConfig>
     </ThemeProviderContext.Provider>
   );
 }
@@ -198,6 +290,8 @@ const DEFAULT_APPEARANCE: ThemeContextValue = {
   setTheme: () => {},
   density: "comfortable",
   setDensity: () => {},
+  appearance: DEFAULT_APPEARANCE_PREFS,
+  setAppearance: () => {},
 };
 
 /**

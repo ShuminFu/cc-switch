@@ -54,6 +54,8 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
             )}
             style={{ backgroundColor: color }}
             title={color}
+            aria-label={color}
+            aria-pressed={value === color}
           />
         ))}
       </div>
@@ -64,6 +66,7 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
           type="color"
           value={value}
           onChange={(e) => onValueChange(e.target.value)}
+          aria-label={displayLabel}
           className="w-16 h-10 p-1 cursor-pointer"
         />
         <Input
@@ -71,6 +74,7 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
           value={value}
           onChange={(e) => onValueChange(e.target.value)}
           placeholder="#4285F4"
+          aria-label={`${displayLabel} (hex)`}
           className="flex-1 font-mono"
         />
       </div>

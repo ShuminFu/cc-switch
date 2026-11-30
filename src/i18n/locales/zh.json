@@ -964,7 +964,21 @@
     "density": "界面密度",
     "densityHint": "紧凑模式可显示更多供应商，标题栏更窄",
     "densityComfortable": "宽松",
-    "densityCompact": "紧凑"
+    "densityCompact": "紧凑",
+    "accent": "强调色",
+    "accentHint": "用于按钮、链接和焦点框；其上的文字会自动选择黑色或白色以保证对比度",
+    "accentReset": "恢复默认颜色",
+    "highContrast": "高对比度",
+    "highContrastHint": "更清晰的文字与边框（7:1 对比度），会覆盖强调色",
+    "fontScale": "文字大小",
+    "fontScaleHint": "按比例缩放窗口中的文字与间距",
+    "reducedMotion": "减少动态效果",
+    "reducedMotionHint": "关闭动画与过渡效果",
+    "reducedMotionOptions": {
+      "system": "跟随系统",
+      "always": "始终",
+      "never": "从不"
+    }
   },
   "apps": {
     "claude": "Claude",

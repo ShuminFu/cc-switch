@@ -964,7 +964,21 @@
     "density": "介面密度",
     "densityHint": "緊湊模式可顯示更多供應商，標題列更窄",
     "densityComfortable": "寬鬆",
-    "densityCompact": "緊湊"
+    "densityCompact": "緊湊",
+    "accent": "強調色",
+    "accentHint": "用於按鈕、連結和焦點框；其上的文字會自動選擇黑色或白色以確保對比度",
+    "accentReset": "恢復預設顏色",
+    "highContrast": "高對比",
+    "highContrastHint": "更清晰的文字與邊框（7:1 對比度），會覆寫強調色",
+    "fontScale": "文字大小",
+    "fontScaleHint": "依比例縮放視窗中的文字與間距",
+    "reducedMotion": "減少動態效果",
+    "reducedMotionHint": "關閉動畫與轉場效果",
+    "reducedMotionOptions": {
+      "system": "跟隨系統",
+      "always": "總是",
+      "never": "從不"
+    }
   },
   "apps": {
     "claude": "Claude",

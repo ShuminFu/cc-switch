@@ -373,6 +373,8 @@ export const handlers = [
 
   http.post(`${TAURI_ENDPOINT}/is_live_takeover_active`, () => success(false)),
 
+  http.post(`${TAURI_ENDPOINT}/set_window_theme`, () => success(true)),
+
   http.post(`${TAURI_ENDPOINT}/list_profiles`, () =>
     success({
       profiles: [],

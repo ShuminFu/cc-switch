@@ -964,7 +964,21 @@
     "density": "Density",
     "densityHint": "Compact shows more providers and a slimmer header",
     "densityComfortable": "Comfortable",
-    "densityCompact": "Compact"
+    "densityCompact": "Compact",
+    "accent": "Accent colour",
+    "accentHint": "Used for buttons, links and focus rings; text on it switches to black or white for contrast",
+    "accentReset": "Use the default colour",
+    "highContrast": "High contrast",
+    "highContrastHint": "Stronger text and borders (7:1 contrast); overrides the accent colour",
+    "fontScale": "Text size",
+    "fontScaleHint": "Scales all text and spacing in the window",
+    "reducedMotion": "Reduce motion",
+    "reducedMotionHint": "Turns off animations and transitions",
+    "reducedMotionOptions": {
+      "system": "Follow system",
+      "always": "Always",
+      "never": "Never"
+    }
   },
   "apps": {
     "claude": "Claude",
