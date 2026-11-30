@@ -8,6 +8,7 @@ import type {
 import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { asRecord, isBlank } from "@/utils/record";
 import { ProviderActions } from "@/components/providers/ProviderActions";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import UsageFooter from "@/components/UsageFooter";
@@ -77,31 +78,22 @@ function isOfficialProvider(provider: Provider, appId: AppId): boolean {
     return true;
   }
 
-  const config = provider.settingsConfig as Record<string, any>;
+  const config = asRecord(provider.settingsConfig);
+  const env = asRecord(config.env);
   if (appId === "claude") {
-    const baseUrl = config?.env?.ANTHROPIC_BASE_URL;
-    return !baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === "");
+    return isBlank(env.ANTHROPIC_BASE_URL);
   }
   if (appId === "codex") {
     // 无 OPENAI_API_KEY → 使用 Codex CLI 内置 OAuth（官方）
-    const apiKey = config?.auth?.OPENAI_API_KEY;
     const bearerToken =
-      typeof config?.config === "string"
+      typeof config.config === "string"
         ? extractCodexExperimentalBearerToken(config.config)
         : undefined;
-    return (
-      !bearerToken &&
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === ""))
-    );
+    return !bearerToken && isBlank(asRecord(config.auth).OPENAI_API_KEY);
   }
   if (appId === "gemini") {
     // 无 GEMINI_API_KEY 且无 GOOGLE_GEMINI_BASE_URL → Google OAuth 官方模式
-    const apiKey = config?.env?.GEMINI_API_KEY;
-    const baseUrl = config?.env?.GOOGLE_GEMINI_BASE_URL;
-    return (
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === "")) &&
-      (!baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === ""))
-    );
+    return isBlank(env.GEMINI_API_KEY) && isBlank(env.GOOGLE_GEMINI_BASE_URL);
   }
   return false;
 }
@@ -118,14 +110,14 @@ const extractApiUrl = (provider: Provider, fallbackText: string) => {
   const config = provider.settingsConfig;
 
   if (config && typeof config === "object") {
+    const configEnv = asRecord(asRecord(config).env);
     const envBase =
-      (config as Record<string, any>)?.env?.ANTHROPIC_BASE_URL ||
-      (config as Record<string, any>)?.env?.GOOGLE_GEMINI_BASE_URL;
+      configEnv.ANTHROPIC_BASE_URL || configEnv.GOOGLE_GEMINI_BASE_URL;
     if (typeof envBase === "string" && envBase.trim()) {
       return envBase;
     }
 
-    const baseUrl = (config as Record<string, any>)?.config;
+    const baseUrl = asRecord(config).config;
 
     if (typeof baseUrl === "string" && baseUrl.includes("base_url")) {
       const extractedBaseUrl = extractCodexBaseUrl(baseUrl);
@@ -232,6 +224,7 @@ export function ProviderCard({
     appId === "hermes" && isHermesReadOnlyProvider(provider.settingsConfig);
   const isCodexOauth =
     provider.meta?.providerType === PROVIDER_TYPES.CODEX_OAUTH;
+  const codexConfigText = asRecord(provider.settingsConfig).config;
   const codexNeedsRouting = useMemo(() => {
     if (appId !== "codex" || provider.category === "official") return false;
     if (
@@ -239,18 +232,13 @@ export function ProviderCard({
       provider.meta?.apiFormat === "anthropic"
     )
       return true;
-    const config = (provider.settingsConfig as Record<string, any>)?.config;
+    const config = codexConfigText;
     return (
       typeof config === "string" &&
       (isCodexChatWireApi(extractCodexWireApi(config)) ||
         isCodexAnthropicWireApi(extractCodexWireApi(config)))
     );
-  }, [
-    appId,
-    provider.category,
-    provider.meta?.apiFormat,
-    (provider.settingsConfig as Record<string, any>)?.config,
-  ]);
+  }, [appId, provider.category, provider.meta?.apiFormat, codexConfigText]);
   // 获取用量数据以判断是否有多套餐
   // 累加模式应用（OpenCode/OpenClaw/Hermes）：使用 isInConfig 代替 isCurrent
   const shouldAutoQuery =

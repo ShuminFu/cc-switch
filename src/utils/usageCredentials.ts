@@ -5,18 +5,14 @@ import {
   extractCodexExperimentalBearerToken,
 } from "@/utils/providerConfigUtils";
 import { parseGrokBuildConfig } from "@/utils/grokBuildConfig";
+import { asRecord } from "@/utils/record";
 
 export interface UsageCredentials {
   apiKey: string | undefined;
   baseUrl: string | undefined;
 }
 
-type JsonObject = Record<string, unknown>;
-
-const asObject = (value: unknown): JsonObject =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as JsonObject)
-    : {};
+const asObject = asRecord;
 
 const asString = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() ? value : undefined;
