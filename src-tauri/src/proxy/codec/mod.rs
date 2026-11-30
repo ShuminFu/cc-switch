@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 pub(crate) mod anthropic_sse;
 pub(crate) mod chat;
+pub(crate) mod gemini;
 pub(crate) mod model;
 pub(crate) mod protocol;
 pub(crate) mod responses;
@@ -142,28 +143,6 @@ pub(crate) fn copy_fields(result: &mut Value, body: &Value, fields: &[(&str, &st
             result[*to] = value.clone();
         }
     }
-}
-
-/// Anthropic request `tools` without `BatchTool` entries, as
-/// `(name, description, input_schema)`.
-pub(crate) fn anthropic_tools(body: &Value) -> Vec<(&str, Option<&Value>, Value)> {
-    let tools = body.get("tools").and_then(Value::as_array);
-    tools
-        .into_iter()
-        .flatten()
-        .filter(|tool| str_at(tool, "type") != Some("BatchTool"))
-        .map(|tool| {
-            let schema = tool
-                .get("input_schema")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            (
-                str_at(tool, "name").unwrap_or(""),
-                tool.get("description"),
-                schema,
-            )
-        })
-        .collect()
 }
 
 /// `data:<media_type>;base64,<data>`.
