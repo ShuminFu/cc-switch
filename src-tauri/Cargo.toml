@@ -116,5 +116,7 @@ panic = "unwind"
 strip = "symbols"
 
 [dev-dependencies]
+# Mock runtime for the command ACL runtime test (PLAT-14)
+tauri = { version = "2.8.2", features = ["tray-icon", "image-png", "test"] }
 serial_test = "3"
 tempfile = "3"
