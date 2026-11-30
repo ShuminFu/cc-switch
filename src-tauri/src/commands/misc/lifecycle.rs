@@ -25,11 +25,73 @@ pub(super) const TOOL_LIFECYCLE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(15 * 60);
 
 /// 运行子进程并收集输出；超过 `timeout` 仍未结束则 kill 并返回错误。
+/// 安装 / 升级进行中时的取消请求（PLAT-10）
+static CANCEL_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 输出逐行回调（PLAT-10）：`(line, is_stderr)`，用于把安装日志实时推给前端
+pub(crate) type LineSink = std::sync::Arc<dyn Fn(&str, bool) + Send + Sync>;
+
+fn line_sink_slot() -> &'static std::sync::Mutex<Option<LineSink>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<LineSink>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(Default::default)
+}
+
+/// 设置 / 清除当前的输出回调
+pub(crate) fn set_line_sink(sink: Option<LineSink>) {
+    if let Ok(mut slot) = line_sink_slot().lock() {
+        *slot = sink;
+    }
+}
+
+fn current_line_sink() -> Option<LineSink> {
+    line_sink_slot().lock().ok().and_then(|s| s.clone())
+}
+
+pub(crate) fn request_cancel() {
+    CANCEL_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn reset_cancel() {
+    CANCEL_REQUESTED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 逐行读取管道：累积全部字节（供错误摘要），并把每行交给回调
+fn drain_pipe(
+    pipe: Option<impl std::io::Read>,
+    sink: Option<LineSink>,
+    is_stderr: bool,
+) -> Vec<u8> {
+    use std::io::BufRead;
+    let mut out = Vec::new();
+    let Some(pipe) = pipe else {
+        return out;
+    };
+    let mut reader = std::io::BufReader::new(pipe);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                out.extend_from_slice(&line);
+                if let Some(sink) = &sink {
+                    let text = String::from_utf8_lossy(&line);
+                    let text = text.trim_end_matches(['\r', '\n']);
+                    if !text.is_empty() {
+                        sink(text, is_stderr);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn output_with_timeout(
     mut cmd: std::process::Command,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output, String> {
-    use std::io::Read;
     use std::process::Stdio;
 
     let mut child = cmd
@@ -39,23 +101,13 @@ pub(super) fn output_with_timeout(
         .spawn()
         .map_err(|e| format!("启动安装进程失败: {e}"))?;
 
-    // 独立线程读取管道，避免输出写满管道缓冲区导致子进程阻塞
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let out_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(p) = stdout_pipe.as_mut() {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(p) = stderr_pipe.as_mut() {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
+    // 独立线程读取管道，避免输出写满管道缓冲区导致子进程阻塞；逐行转发给回调
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let sink = current_line_sink();
+    let out_sink = sink.clone();
+    let out_reader = std::thread::spawn(move || drain_pipe(stdout_pipe, out_sink, false));
+    let err_reader = std::thread::spawn(move || drain_pipe(stderr_pipe, sink, true));
 
     let deadline = std::time::Instant::now() + timeout;
     let status = loop {
@@ -68,6 +120,11 @@ pub(super) fn output_with_timeout(
                     "命令执行超时（{} 分钟），已终止",
                     timeout.as_secs() / 60
                 ));
+            }
+            Ok(None) if CANCEL_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("已取消".to_string());
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
             Err(e) => return Err(format!("等待安装进程失败: {e}")),
@@ -579,4 +636,50 @@ pub(super) fn win_double_quote(value: &str) -> String {
 #[cfg(target_os = "windows")]
 pub(super) fn windows_cmd_double_quote_arg(value: &str) -> String {
     win_double_quote(value)
+}
+
+#[cfg(all(test, unix))]
+mod cancel_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    #[serial_test::serial]
+    fn cancel_kills_a_running_command() {
+        reset_cancel();
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "sleep 5"]);
+        let canceller = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            request_cancel();
+        });
+        let started = std::time::Instant::now();
+        let err = output_with_timeout(cmd, Duration::from_secs(30)).unwrap_err();
+        canceller.join().unwrap();
+        reset_cancel();
+        assert_eq!(err, "已取消");
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn line_sink_receives_stdout_and_stderr_lines() {
+        reset_cancel();
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+        let sink_lines = lines.clone();
+        set_line_sink(Some(std::sync::Arc::new(move |line: &str, is_stderr| {
+            sink_lines
+                .lock()
+                .unwrap()
+                .push((line.to_string(), is_stderr));
+        })));
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "echo one; echo two 1>&2"]);
+        let out = output_with_timeout(cmd, Duration::from_secs(10)).unwrap();
+        set_line_sink(None);
+        assert!(out.status.success());
+        let got = lines.lock().unwrap().clone();
+        assert!(got.contains(&("one".to_string(), false)));
+        assert!(got.contains(&("two".to_string(), true)));
+    }
 }

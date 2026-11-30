@@ -214,6 +214,7 @@ pub async fn get_tool_versions(
 
 #[tauri::command]
 pub async fn run_tool_lifecycle_action(
+    app: AppHandle,
     tools: Vec<String>,
     action: String,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
@@ -231,13 +232,33 @@ pub async fn run_tool_lifecycle_action(
 
     // build 阶段含锚定探测（对每个工具跑 `--version` 定位命令行实际命中那处），
     // 与执行一并放进 blocking 线程，避免阻塞 async runtime。
-    tokio::task::spawn_blocking(move || {
+    // 实时输出与取消（PLAT-10）：逐行推送 `tool-lifecycle-log`，取消命令置位后杀进程
+    lifecycle::reset_cancel();
+    let emitter = app.clone();
+    let tool_label = requested.join(",");
+    lifecycle::set_line_sink(Some(std::sync::Arc::new(move |line: &str, is_stderr| {
+        use tauri::Emitter;
+        let _ = emitter.emit(
+            "tool-lifecycle-log",
+            serde_json::json!({ "tools": tool_label, "line": line, "stderr": is_stderr }),
+        );
+    })));
+    let result = tokio::task::spawn_blocking(move || {
         let command_line =
             build_tool_lifecycle_command(&requested, action, wsl_shell_by_tool.as_ref())?;
         run_tool_lifecycle_silently(&command_line, label)
     })
     .await
-    .map_err(|e| format!("tool lifecycle task join error: {e}"))?
+    .map_err(|e| format!("tool lifecycle task join error: {e}"));
+    lifecycle::set_line_sink(None);
+    result?
+}
+
+/// 取消正在进行的工具安装 / 升级（PLAT-10）
+#[tauri::command]
+pub async fn cancel_tool_lifecycle_action() -> Result<(), String> {
+    lifecycle::request_cancel();
+    Ok(())
 }
 
 /// 获取单个工具的版本信息（内部实现）
@@ -944,6 +965,7 @@ mod lifecycle_timeout_tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    #[serial_test::serial]
     fn collects_output_of_fast_commands() {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg("echo out; echo err 1>&2");
@@ -954,6 +976,7 @@ mod lifecycle_timeout_tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn kills_hung_commands_at_the_timeout() {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg("sleep 30");

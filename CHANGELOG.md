@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Live installer output and Cancel** for tool installs and updates in About (PLAT-10).
 - **`cc-switch-cli`** (preview): list, inspect and switch providers, list profiles and print usage from the terminal, with `--json` output (FEAT-13).
 - **Storage controls**: keep daily usage summaries for a chosen number of months, and optionally leave request logs out of automatic backups (DB-05).
 - **Live session list**: new and updated sessions appear within about a second, without refocusing the window (SESS-08); rescans reuse cached parses for unchanged files (SESS-02).

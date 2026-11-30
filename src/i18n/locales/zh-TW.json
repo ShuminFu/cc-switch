@@ -904,6 +904,11 @@
       "forever": "永久",
       "months": "{{count}} 個月",
       "backupExcludeLogs": "自動備份不包含請求日誌（備份更小）"
+    },
+    "toolLifecycle": {
+      "liveOutput": "安裝輸出",
+      "cancel": "取消",
+      "waiting": "等待輸出…"
     }
   },
   "apps": {

@@ -341,6 +341,11 @@ export const settingsApi = {
     });
   },
 
+  /** 取消正在进行的安装 / 升级（PLAT-10） */
+  async cancelToolLifecycleAction(): Promise<void> {
+    await invoke("cancel_tool_lifecycle_action");
+  },
+
   /** 探测各工具安装分布：枚举所有安装、标记冲突、生成锚定升级命令。
    *  诊断按钮、升级前确认、升级后补诊共用此命令，各取所需字段。 */
   async probeToolInstallations(

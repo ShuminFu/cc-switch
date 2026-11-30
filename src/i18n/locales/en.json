@@ -904,6 +904,11 @@
       "forever": "Forever",
       "months": "{{count}} months",
       "backupExcludeLogs": "Leave request logs out of automatic backups (smaller backups)"
+    },
+    "toolLifecycle": {
+      "liveOutput": "Installer output",
+      "cancel": "Cancel",
+      "waiting": "Waiting for output…"
     }
   },
   "apps": {

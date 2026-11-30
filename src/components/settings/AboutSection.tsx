@@ -42,6 +42,7 @@ import { isWindows } from "@/lib/platform";
 import { isUpdateAvailable } from "@/lib/version";
 import { ToolUpgradeConfirmDialog } from "./ToolUpgradeConfirmDialog";
 import { ToolInstallRow } from "./ToolInstallRow";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 
 interface AboutSectionProps {
   isPortable: boolean;
@@ -233,6 +234,11 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
   const [toolActions, setToolActions] = useState<
     Partial<Record<ToolName, ToolLifecycleAction>>
   >({});
+  // 安装 / 升级实时输出（PLAT-10）：只保留最近若干行
+  const [lifecycleLog, setLifecycleLog] = useState<string[]>([]);
+  useTauriEvent<{ line: string }>("tool-lifecycle-log", (payload) => {
+    setLifecycleLog((prev) => [...prev, payload.line].slice(-8));
+  });
   const [batchAction, setBatchAction] = useState<ToolLifecycleAction | null>(
     null,
   );
@@ -583,6 +589,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
       }[] = [];
       let succeeded = 0;
 
+      setLifecycleLog([]);
       for (const toolName of toolNames) {
         setToolActions((prev) => ({ ...prev, [toolName]: action }));
         try {
@@ -1004,6 +1011,29 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
             </Button>
           </div>
         </div>
+
+        {Object.keys(toolActions).length > 0 && (
+          <div className="mx-1 rounded-lg border border-border-default bg-muted/40 p-2">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                {t("settings.toolLifecycle.liveOutput")}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-xs"
+                onClick={() => void settingsApi.cancelToolLifecycleAction()}
+              >
+                {t("settings.toolLifecycle.cancel")}
+              </Button>
+            </div>
+            <pre className="max-h-32 overflow-y-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-snug text-muted-foreground">
+              {lifecycleLog.length > 0
+                ? lifecycleLog.join("\n")
+                : t("settings.toolLifecycle.waiting")}
+            </pre>
+          </div>
+        )}
 
         <div className="grid gap-3 px-1 sm:grid-cols-2 xl:grid-cols-3">
           {TOOL_NAMES.map((toolName, index) => {

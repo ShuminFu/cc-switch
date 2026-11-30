@@ -904,6 +904,11 @@
       "forever": "無期限",
       "months": "{{count}} か月",
       "backupExcludeLogs": "自動バックアップにリクエストログを含めない（バックアップを小さく）"
+    },
+    "toolLifecycle": {
+      "liveOutput": "インストーラーの出力",
+      "cancel": "キャンセル",
+      "waiting": "出力を待っています…"
     }
   },
   "apps": {
