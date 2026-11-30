@@ -365,15 +365,16 @@ use crate::prompt_files::prompt_file_path;
 use crate::provider::ProviderManager;
 
 /// 应用类型
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// Deserialized through [`FromStr`] (CCS-608), so a Tauri command can take
+/// `app: AppType` and an unknown id is rejected at the IPC boundary with the
+/// same `unsupported_app` error as before; the accepted spellings are a
+/// superset of the serialized ones (trimmed, case-insensitive, aliases).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AppType {
     Claude,
-    #[serde(
-        rename = "claude-desktop",
-        alias = "claude_desktop",
-        alias = "claudeDesktop"
-    )]
+    #[serde(rename = "claude-desktop")]
     ClaudeDesktop,
     Codex,
     Gemini,
@@ -421,6 +422,16 @@ impl AppType {
             AppType::Hermes,
         ]
         .into_iter()
+    }
+}
+
+impl<'de> Deserialize<'de> for AppType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        AppType::from_str(&raw).map_err(serde::de::Error::custom)
     }
 }
 

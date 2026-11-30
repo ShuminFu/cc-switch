@@ -1092,14 +1092,14 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
             let state = app.state::<AppState>();
             let copilot_state = app.state::<CopilotAuthState>();
             let provider_id = current_id.clone();
-            let app_str = app_type_str.to_string();
+            let app_typed = section.app_type.clone();
             script_futures.push(async move {
                 if let Err(e) = crate::commands::queryProviderUsage(
                     app_clone,
                     state,
                     copilot_state,
                     provider_id.clone(),
-                    app_str,
+                    app_typed,
                 )
                 .await
                 {

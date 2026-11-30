@@ -2,21 +2,21 @@
 //!
 //! 管理代理模式下的故障转移队列（基于 providers 表的 in_failover_queue 字段）
 
+use crate::app_config::AppType;
 use crate::database::FailoverQueueItem;
 use crate::provider::Provider;
 use crate::store::AppState;
-use std::str::FromStr;
 use tauri::Emitter;
 
 /// 获取故障转移队列
 #[tauri::command]
 pub async fn get_failover_queue(
     state: tauri::State<'_, AppState>,
-    app_type: String,
+    app_type: AppType,
 ) -> Result<Vec<FailoverQueueItem>, String> {
     state
         .db
-        .get_failover_queue(&app_type)
+        .get_failover_queue(app_type.as_str())
         .map_err(|e| e.to_string())
 }
 
@@ -24,11 +24,11 @@ pub async fn get_failover_queue(
 #[tauri::command]
 pub async fn get_available_providers_for_failover(
     state: tauri::State<'_, AppState>,
-    app_type: String,
+    app_type: AppType,
 ) -> Result<Vec<Provider>, String> {
     state
         .db
-        .get_available_providers_for_failover(&app_type)
+        .get_available_providers_for_failover(app_type.as_str())
         .map_err(|e| e.to_string())
 }
 
@@ -36,12 +36,12 @@ pub async fn get_available_providers_for_failover(
 #[tauri::command]
 pub async fn add_to_failover_queue(
     state: tauri::State<'_, AppState>,
-    app_type: String,
+    app_type: AppType,
     provider_id: String,
 ) -> Result<(), String> {
     state
         .db
-        .add_to_failover_queue(&app_type, &provider_id)
+        .add_to_failover_queue(app_type.as_str(), &provider_id)
         .map_err(|e| e.to_string())
 }
 
@@ -49,12 +49,12 @@ pub async fn add_to_failover_queue(
 #[tauri::command]
 pub async fn remove_from_failover_queue(
     state: tauri::State<'_, AppState>,
-    app_type: String,
+    app_type: AppType,
     provider_id: String,
 ) -> Result<(), String> {
     state
         .db
-        .remove_from_failover_queue(&app_type, &provider_id)
+        .remove_from_failover_queue(app_type.as_str(), &provider_id)
         .map_err(|e| e.to_string())
 }
 
@@ -62,11 +62,11 @@ pub async fn remove_from_failover_queue(
 #[tauri::command]
 pub async fn get_auto_failover_enabled(
     state: tauri::State<'_, AppState>,
-    app_type: String,
+    app_type: AppType,
 ) -> Result<bool, String> {
     state
         .db
-        .get_proxy_config_for_app(&app_type)
+        .get_proxy_config_for_app(app_type.as_str())
         .await
         .map(|config| config.auto_failover_enabled)
         .map_err(|e| e.to_string())
@@ -79,17 +79,17 @@ pub async fn get_auto_failover_enabled(
 pub async fn set_auto_failover_enabled(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-    app_type: String,
+    app_type: AppType,
     enabled: bool,
 ) -> Result<(), String> {
     log::info!(
-        "[Failover] Setting auto_failover_enabled: app_type='{app_type}', enabled={enabled}"
+        "[Failover] Setting auto_failover_enabled: app_type={app_type:?}, enabled={enabled}"
     );
 
     // 读取当前配置
     let mut config = state
         .db
-        .get_proxy_config_for_app(&app_type)
+        .get_proxy_config_for_app(app_type.as_str())
         .await
         .map_err(|e| e.to_string())?;
 
@@ -99,8 +99,7 @@ pub async fn set_auto_failover_enabled(
 
     // 队列为空时把当前供应商自动加入作为 P1，避免用户陷入"必须先加队列才能开启"的死锁
     let (p1_provider_id, auto_added_provider_id) = if enabled {
-        let app_enum = crate::app_config::AppType::from_str(&app_type)
-            .map_err(|_| format!("无效的应用类型: {app_type}"))?;
+        let app_enum = app_type.clone();
         let head =
             crate::services::failover::FailoverService::ensure_queue_head(&state.db, &app_enum)
                 .map_err(|e| e.to_string())?;
@@ -114,11 +113,13 @@ pub async fn set_auto_failover_enabled(
     if enabled {
         if let Err(e) = state
             .proxy_service
-            .switch_proxy_target(&app_type, &p1_provider_id)
+            .switch_proxy_target(app_type.as_str(), &p1_provider_id)
             .await
         {
             if let Some(provider_id) = auto_added_provider_id {
-                let _ = state.db.remove_from_failover_queue(&app_type, &provider_id);
+                let _ = state
+                    .db
+                    .remove_from_failover_queue(app_type.as_str(), &provider_id);
             }
             return Err(e.into());
         }

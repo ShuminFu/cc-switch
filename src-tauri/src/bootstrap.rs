@@ -499,7 +499,10 @@ pub(crate) fn run_startup_imports(app_state: &AppState) -> StepResult {
 
         // Same order as before: Claude, Codex, Gemini, Grok Build, OpenCode, Hermes.
         for app in crate::app_config::AppType::all() {
-            if crate::mcp::projection_for(&app).is_none() {
+            if crate::services::provider::adapters::adapter_for(&app)
+                .mcp()
+                .is_none()
+            {
                 continue;
             }
             match crate::services::mcp::McpService::import_from_app(app_state, &app) {

@@ -3,7 +3,6 @@ use std::collections::HashMap;
 
 use crate::app_config::{AppType, McpServer};
 use crate::error::AppError;
-use crate::mcp;
 use crate::store::AppState;
 
 /// MCP 相关业务逻辑（v3.7.0 统一结构）
@@ -89,7 +88,7 @@ impl McpService {
 
     /// 将 MCP 服务器同步到指定应用（不支持 MCP 同步的应用跳过）
     fn sync_server_to_app(server: &McpServer, app: &AppType) -> Result<(), AppError> {
-        match mcp::projection_for(app) {
+        match crate::services::provider::adapters::adapter_for(app).mcp() {
             Some(projection) => (projection.upsert)(&server.id, &server.server),
             None => {
                 log::debug!("{app:?} does not use CC Switch MCP sync, skipping");
@@ -107,7 +106,7 @@ impl McpService {
     }
 
     fn remove_server_from_app(id: &str, app: &AppType) -> Result<(), AppError> {
-        match mcp::projection_for(app) {
+        match crate::services::provider::adapters::adapter_for(app).mcp() {
             Some(projection) => (projection.remove)(id),
             None => {
                 log::debug!("{app:?} does not use CC Switch MCP sync, skipping remove");
@@ -155,7 +154,10 @@ impl McpService {
         servers: &IndexMap<String, McpServer>,
         app: &AppType,
     ) -> Result<(), AppError> {
-        if mcp::projection_for(app).is_none() {
+        if crate::services::provider::adapters::adapter_for(app)
+            .mcp()
+            .is_none()
+        {
             return Ok(());
         }
 
@@ -224,7 +226,7 @@ impl McpService {
     /// 已有配置，不反向写回任何应用的 live 配置（显式编辑、启用/禁用或手动
     /// 同步时再写回）。不支持 MCP 同步的应用导入 0 个。
     pub fn import_from_app(state: &AppState, app: &AppType) -> Result<usize, AppError> {
-        let Some(projection) = mcp::projection_for(app) else {
+        let Some(projection) = crate::services::provider::adapters::adapter_for(app).mcp() else {
             return Ok(0);
         };
         let mut temp_config = crate::app_config::MultiAppConfig::default();
@@ -293,7 +295,11 @@ impl McpService {
         let mut failures: Vec<String> = Vec::new();
 
         let results: Vec<(String, Result<usize, AppError>)> = AppType::all()
-            .filter(|app| mcp::projection_for(app).is_some())
+            .filter(|app| {
+                crate::services::provider::adapters::adapter_for(app)
+                    .mcp()
+                    .is_some()
+            })
             .map(|app| (app.as_str().to_string(), Self::import_from_app(state, &app)))
             .collect();
         for (app, result) in results {

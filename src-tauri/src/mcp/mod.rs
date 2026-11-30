@@ -81,18 +81,3 @@ pub(crate) const HERMES: McpProjection = McpProjection {
     remove: remove_server_from_hermes,
     import: import_from_hermes,
 };
-
-/// The MCP projection of an app; `None` for apps without MCP sync
-/// (Claude Desktop 3P profiles, OpenClaw).
-pub(crate) fn projection_for(app: &crate::app_config::AppType) -> Option<McpProjection> {
-    use crate::app_config::AppType;
-    match app {
-        AppType::Claude => Some(CLAUDE),
-        AppType::Codex => Some(CODEX),
-        AppType::Gemini => Some(GEMINI),
-        AppType::GrokBuild => Some(GROKBUILD),
-        AppType::OpenCode => Some(OPENCODE),
-        AppType::Hermes => Some(HERMES),
-        AppType::ClaudeDesktop | AppType::OpenClaw => None,
-    }
-}

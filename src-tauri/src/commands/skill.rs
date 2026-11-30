@@ -12,17 +12,11 @@ use crate::services::skill::{
     SkillsShSearchResult,
 };
 use crate::store::AppState;
-use std::str::FromStr;
 use std::sync::Arc;
 use tauri::State;
 
 /// SkillService 状态包装
 pub struct SkillServiceState(pub Arc<SkillService>);
-
-/// 解析 app 参数为 AppType
-fn parse_app_type(app: &str) -> Result<AppType, String> {
-    AppType::from_str(app).map_err(|e| e.to_string())
-}
 
 // ========== 统一管理命令 ==========
 
@@ -51,11 +45,11 @@ pub fn delete_skill_backup(backup_id: String) -> Result<bool, String> {
 #[tauri::command]
 pub async fn install_skill_unified(
     skill: DiscoverableSkill,
-    current_app: String,
+    current_app: AppType,
     service: State<'_, SkillServiceState>,
     app_state: State<'_, AppState>,
 ) -> Result<InstalledSkill, String> {
-    let app_type = parse_app_type(&current_app)?;
+    let app_type = current_app;
 
     service
         .0
@@ -76,10 +70,10 @@ pub fn uninstall_skill_unified(
 #[tauri::command]
 pub fn restore_skill_backup(
     backup_id: String,
-    current_app: String,
+    current_app: AppType,
     app_state: State<'_, AppState>,
 ) -> Result<InstalledSkill, String> {
-    let app_type = parse_app_type(&current_app)?;
+    let app_type = current_app;
     SkillService::restore_from_backup(&app_state.db, &backup_id, &app_type)
         .map_err(|e| e.to_string())
 }
@@ -88,11 +82,11 @@ pub fn restore_skill_backup(
 #[tauri::command]
 pub fn toggle_skill_app(
     id: String,
-    app: String,
+    app: AppType,
     enabled: bool,
     app_state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    let app_type = parse_app_type(&app)?;
+    let app_type = app;
     SkillService::toggle_app(&app_state.db, &id, &app_type, enabled).map_err(|e| e.to_string())?;
     Ok(true)
 }
@@ -213,12 +207,12 @@ pub async fn get_skills(
 /// 获取指定应用的技能列表（兼容旧 API）
 #[tauri::command]
 pub async fn get_skills_for_app(
-    app: String,
+    app: AppType,
     service: State<'_, SkillServiceState>,
     app_state: State<'_, AppState>,
 ) -> Result<Vec<Skill>, String> {
-    // 新版本不再区分应用，统一返回所有技能
-    let _ = parse_app_type(&app)?; // 验证 app 参数有效
+    // 新版本不再区分应用，统一返回所有技能（app 仅在反序列化时校验）
+    let _ = app;
     get_skills(service, app_state).await
 }
 
@@ -229,18 +223,18 @@ pub async fn install_skill(
     service: State<'_, SkillServiceState>,
     app_state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    install_skill_for_app("claude".to_string(), directory, service, app_state).await
+    install_skill_for_app(AppType::Claude, directory, service, app_state).await
 }
 
 /// 安装指定应用的技能（兼容旧 API）
 #[tauri::command]
 pub async fn install_skill_for_app(
-    app: String,
+    app: AppType,
     directory: String,
     service: State<'_, SkillServiceState>,
     app_state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    let app_type = parse_app_type(&app)?;
+    let app_type = app;
 
     // 先获取技能信息
     let repos = app_state.db.get_skill_repos().map_err(|e| e.to_string())?;
@@ -283,17 +277,17 @@ pub fn uninstall_skill(
     directory: String,
     app_state: State<'_, AppState>,
 ) -> Result<SkillUninstallResult, String> {
-    uninstall_skill_for_app("claude".to_string(), directory, app_state)
+    uninstall_skill_for_app(AppType::Claude, directory, app_state)
 }
 
 /// 卸载指定应用的技能（兼容旧 API）
 #[tauri::command]
 pub fn uninstall_skill_for_app(
-    app: String,
+    app: AppType,
     directory: String,
     app_state: State<'_, AppState>,
 ) -> Result<SkillUninstallResult, String> {
-    let _ = parse_app_type(&app)?; // 验证参数
+    let _ = app; // validated by deserialization
 
     // 通过 directory 找到对应的 skill id
     let skills = SkillService::get_all_installed(&app_state.db).map_err(|e| e.to_string())?;
@@ -342,10 +336,10 @@ pub fn remove_skill_repo(
 #[tauri::command]
 pub fn install_skills_from_zip(
     file_path: String,
-    current_app: String,
+    current_app: AppType,
     app_state: State<'_, AppState>,
 ) -> Result<Vec<InstalledSkill>, String> {
-    let app_type = parse_app_type(&current_app)?;
+    let app_type = current_app;
     let path = std::path::Path::new(&file_path);
 
     SkillService::install_from_zip(&app_state.db, path, &app_type).map_err(|e| e.to_string())
