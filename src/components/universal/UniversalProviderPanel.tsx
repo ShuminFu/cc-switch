@@ -1,20 +1,32 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Layers } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { UniversalProviderCard } from "./UniversalProviderCard";
 import { UniversalProviderFormModal } from "./UniversalProviderFormModal";
-import { universalProvidersApi } from "@/lib/api";
 import type { UniversalProvider, UniversalProvidersMap } from "@/types";
+import {
+  useDeleteUniversalProvider,
+  useSaveUniversalProvider,
+  useSyncUniversalProvider,
+  useUniversalProvidersQuery,
+} from "@/lib/query/universal";
 import { deepClone } from "@/utils/deepClone";
 
 export function UniversalProviderPanel() {
   const { t } = useTranslation();
 
   // 状态
-  const [providers, setProviders] = useState<UniversalProvidersMap>({});
-  const [loading, setLoading] = useState(true);
+  const providersQuery = useUniversalProvidersQuery();
+  const providers: UniversalProvidersMap = useMemo(
+    () => providersQuery.data ?? {},
+    [providersQuery.data],
+  );
+  const loading = providersQuery.isPending;
+  const { mutateAsync: saveProvider } = useSaveUniversalProvider();
+  const { mutateAsync: deleteProvider } = useDeleteUniversalProvider();
+  const { mutateAsync: syncProvider } = useSyncUniversalProvider();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingProvider, setEditingProvider] =
     useState<UniversalProvider | null>(null);
@@ -29,38 +41,27 @@ export function UniversalProviderPanel() {
     name: string;
   }>({ open: false, id: "", name: "" });
 
-  // 加载数据
-  const loadProviders = useCallback(async () => {
-    try {
-      setLoading(true);
-      const data = await universalProvidersApi.getAll();
-      setProviders(data);
-    } catch (error) {
-      console.error("Failed to load universal providers:", error);
+  // 加载失败提示（列表本身由 react-query 管理）
+  useEffect(() => {
+    if (providersQuery.isError) {
+      console.error(
+        "Failed to load universal providers:",
+        providersQuery.error,
+      );
       toast.error(
         t("universalProvider.loadError", {
           defaultValue: "加载统一供应商失败",
         }),
       );
-    } finally {
-      setLoading(false);
     }
-  }, [t]);
-
-  useEffect(() => {
-    loadProviders();
-  }, [loadProviders]);
+  }, [providersQuery.isError, providersQuery.error, t]);
 
   // 添加/编辑供应商
   const handleSave = useCallback(
     async (provider: UniversalProvider) => {
       try {
-        await universalProvidersApi.upsert(provider);
-
         // 新建模式下自动同步到各应用
-        if (!editingProvider) {
-          await universalProvidersApi.sync(provider.id);
-        }
+        await saveProvider({ provider, sync: !editingProvider });
 
         toast.success(
           editingProvider
@@ -71,7 +72,6 @@ export function UniversalProviderPanel() {
                 defaultValue: "统一供应商已添加并同步",
               }),
         );
-        loadProviders();
         setEditingProvider(null);
       } catch (error) {
         console.error("Failed to save universal provider:", error);
@@ -82,21 +82,19 @@ export function UniversalProviderPanel() {
         );
       }
     },
-    [editingProvider, loadProviders, t],
+    [editingProvider, saveProvider, t],
   );
 
   // 保存并同步供应商
   const handleSaveAndSync = useCallback(
     async (provider: UniversalProvider) => {
       try {
-        await universalProvidersApi.upsert(provider);
-        await universalProvidersApi.sync(provider.id);
+        await saveProvider({ provider, sync: true });
         toast.success(
           t("universalProvider.savedAndSynced", {
             defaultValue: "已保存并同步到所有应用",
           }),
         );
-        loadProviders();
         setEditingProvider(null);
       } catch (error) {
         console.error("Failed to save and sync universal provider:", error);
@@ -107,7 +105,7 @@ export function UniversalProviderPanel() {
         );
       }
     },
-    [loadProviders, t],
+    [saveProvider, t],
   );
 
   // 删除供应商
@@ -117,7 +115,7 @@ export function UniversalProviderPanel() {
     // 删除前保留完整定义，供 toast 上的“撤销”原样恢复并重新同步到各应用（UX-12）
     const deleted = providers[deleteConfirm.id];
     try {
-      await universalProvidersApi.delete(deleteConfirm.id);
+      await deleteProvider(deleteConfirm.id);
       toast.success(
         t("universalProvider.deleted", { defaultValue: "统一供应商已删除" }),
         {
@@ -129,9 +127,10 @@ export function UniversalProviderPanel() {
                 onClick: () => {
                   void (async () => {
                     try {
-                      await universalProvidersApi.upsert(deleted);
-                      await universalProvidersApi.sync(deleted.id);
-                      loadProviders();
+                      await saveProvider({
+                        provider: deleted,
+                        sync: true,
+                      });
                     } catch (error) {
                       toast.error(t("notifications.undoFailed"), {
                         description: String(error),
@@ -143,7 +142,6 @@ export function UniversalProviderPanel() {
             : undefined,
         },
       );
-      loadProviders();
     } catch (error) {
       console.error("Failed to delete universal provider:", error);
       toast.error(
@@ -154,14 +152,14 @@ export function UniversalProviderPanel() {
     } finally {
       setDeleteConfirm({ open: false, id: "", name: "" });
     }
-  }, [deleteConfirm.id, loadProviders, providers, t]);
+  }, [deleteConfirm.id, deleteProvider, saveProvider, providers, t]);
 
   // 同步供应商
   const handleSync = useCallback(async () => {
     if (!syncConfirm.id) return;
 
     try {
-      await universalProvidersApi.sync(syncConfirm.id);
+      await syncProvider(syncConfirm.id);
       toast.success(
         t("universalProvider.synced", { defaultValue: "已同步到所有应用" }),
       );
@@ -175,7 +173,7 @@ export function UniversalProviderPanel() {
     } finally {
       setSyncConfirm({ open: false, id: "", name: "" });
     }
-  }, [syncConfirm.id, t]);
+  }, [syncConfirm.id, syncProvider, t]);
 
   // 打开同步确认
   const handleSyncClick = useCallback(
@@ -200,14 +198,12 @@ export function UniversalProviderPanel() {
         createdAt: Date.now(),
       };
       try {
-        await universalProvidersApi.upsert(duplicated);
-        await universalProvidersApi.sync(duplicated.id);
+        await saveProvider({ provider: duplicated, sync: true });
         toast.success(
           t("universalProvider.duplicatedAndSynced", {
             defaultValue: "统一供应商已复制并同步",
           }),
         );
-        loadProviders();
       } catch (error) {
         console.error("Failed to duplicate universal provider:", error);
         toast.error(
@@ -217,7 +213,7 @@ export function UniversalProviderPanel() {
         );
       }
     },
-    [loadProviders, t],
+    [saveProvider, t],
   );
 
   // 打开编辑
