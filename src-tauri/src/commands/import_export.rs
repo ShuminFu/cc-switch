@@ -77,16 +77,39 @@ pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<V
 
 // ─── File dialogs ────────────────────────────────────────────
 
+/// 文件对话框过滤器：未指定时为 SQL；扩展名只保留字母数字
+fn dialog_filter(name: Option<String>, extensions: Option<Vec<String>>) -> (String, Vec<String>) {
+    let exts: Vec<String> = extensions
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.trim_start_matches('.').to_string())
+        .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .collect();
+    if exts.is_empty() {
+        return ("SQL".to_string(), vec!["sql".to_string()]);
+    }
+    let name = name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| exts.join(", ").to_uppercase());
+    (name, exts)
+}
+
 /// 保存文件对话框
 #[tauri::command]
 pub async fn save_file_dialog<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     #[allow(non_snake_case)] defaultName: String,
+    #[allow(non_snake_case)] filterName: Option<String>,
+    extensions: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
     let dialog = app.dialog();
+    // 默认仍是 SQL（数据库导出）；会话 / 项目包导出传入各自的过滤器
+    let (name, exts) = dialog_filter(filterName, extensions);
+    let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
     let result = dialog
         .file()
-        .add_filter("SQL", &["sql"])
+        .add_filter(&name, &ext_refs)
         .set_file_name(&defaultName)
         .blocking_save_file();
 
@@ -97,11 +120,15 @@ pub async fn save_file_dialog<R: tauri::Runtime>(
 #[tauri::command]
 pub async fn open_file_dialog<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    #[allow(non_snake_case)] filterName: Option<String>,
+    extensions: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
     let dialog = app.dialog();
+    let (name, exts) = dialog_filter(filterName, extensions);
+    let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
     let result = dialog
         .file()
-        .add_filter("SQL", &["sql"])
+        .add_filter(&name, &ext_refs)
         .blocking_pick_file();
 
     Ok(result.map(|p| p.to_string()))

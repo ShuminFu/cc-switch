@@ -59,6 +59,7 @@ pub use provider::{Provider, ProviderMeta};
 pub use services::mcp::{last_import_conflicts as last_mcp_import_conflicts, McpImportConflict};
 pub use services::{
     profile::{ProfilePayload, ProfileScope, ProfileService},
+    profile_bundle,
     provider::reapply_current_codex_official_live,
     skill::{migrate_skills_to_ssot, ImportSkillSelection},
     ConfigService, EndpointLatency, McpService, PromptService, ProviderService, ProxyService,
@@ -1312,6 +1313,8 @@ pub fn run() {
             // Profile management (项目配置方案)
             commands::list_profiles,
             commands::get_profile_status,
+            commands::export_profile_bundle,
+            commands::import_profile_bundle,
             commands::create_profile,
             commands::update_profile,
             commands::delete_profile,

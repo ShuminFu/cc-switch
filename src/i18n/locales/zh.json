@@ -2053,6 +2053,16 @@
       "modifiedDetail": "应用此项目后已有改动：{{slots}}",
       "corrupt": "数据损坏",
       "updateFromCurrent": "用当前状态更新此项目"
+    },
+    "bundle": {
+      "export": "导出为分享包（已去除密钥）",
+      "import": "导入分享包…",
+      "exported": "分享包已保存到 {{path}}，API Key 已去除。",
+      "exportFailed": "导出项目分享包失败",
+      "imported": "已导入「{{name}}」：新增 {{providers}} 个供应商、{{mcp}} 个 MCP 服务器",
+      "importFailed": "导入项目分享包失败",
+      "missingSecrets": "请为以下供应商补填 API Key：{{names}}",
+      "skillsToInstall": "请从仓库安装以下 Skills：{{names}}"
     }
   },
   "workspace": {

@@ -559,7 +559,10 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         (selectedSession.sessionId || "session").replace(/[^\w.-]+/g, "_") +
         "." +
         ext;
-      const filePath = await settingsApi.saveFileDialog(safeName);
+      const filePath = await settingsApi.saveFileDialog(safeName, {
+        name: format === "markdown" ? "Markdown" : "JSON Lines",
+        extensions: [ext],
+      });
       if (!filePath) return;
       const saved = await sessionsApi.exportSession({
         providerId: selectedSession.providerId,

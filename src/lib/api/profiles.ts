@@ -75,7 +75,38 @@ export interface ProfileStatus {
   corrupt: boolean;
 }
 
+/** 项目分享包导入结果（FEAT-07） */
+export interface ProfileBundleImportResult {
+  profileId: string;
+  profileName: string;
+  providersAdded: number;
+  mcpAdded: number;
+  promptsAdded: number;
+  missingSecrets: {
+    app: string;
+    providerId: string;
+    providerName: string;
+    fields: string[];
+  }[];
+  skillsToInstall: {
+    id: string;
+    name: string;
+    directory: string;
+    repoOwner?: string | null;
+    repoName?: string | null;
+  }[];
+}
+
 export const profilesApi = {
+  /** 导出去密钥的项目分享包（FEAT-07） */
+  async exportBundle(id: string, filePath: string): Promise<string> {
+    return await invoke("export_profile_bundle", { id, filePath });
+  },
+
+  async importBundle(filePath: string): Promise<ProfileBundleImportResult> {
+    return await invoke("import_profile_bundle", { filePath });
+  },
+
   async status(scope: ProfileScope): Promise<ProfileStatus | null> {
     return await invoke("get_profile_status", { scope });
   },

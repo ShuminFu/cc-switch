@@ -175,12 +175,26 @@ export const settingsApi = {
     return await invoke("clear_claude_onboarding_skip");
   },
 
-  async saveFileDialog(defaultName: string): Promise<string | null> {
-    return await invoke("save_file_dialog", { defaultName });
+  /** 保存文件对话框；不传 filter 时为 SQL（数据库导出） */
+  async saveFileDialog(
+    defaultName: string,
+    filter?: { name: string; extensions: string[] },
+  ): Promise<string | null> {
+    return await invoke("save_file_dialog", {
+      defaultName,
+      filterName: filter?.name ?? null,
+      extensions: filter?.extensions ?? null,
+    });
   },
 
-  async openFileDialog(): Promise<string | null> {
-    return await invoke("open_file_dialog");
+  async openFileDialog(filter?: {
+    name: string;
+    extensions: string[];
+  }): Promise<string | null> {
+    return await invoke("open_file_dialog", {
+      filterName: filter?.name ?? null,
+      extensions: filter?.extensions ?? null,
+    });
   },
 
   async exportConfigToFile(filePath: string): Promise<ConfigTransferResult> {

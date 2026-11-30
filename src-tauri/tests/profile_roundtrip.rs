@@ -928,3 +928,56 @@ fn gemini_profile_scope_roundtrip() {
         Some(project.id.as_str())
     );
 }
+
+/// FEAT-07: exporting a profile strips secrets; importing into a fresh install
+/// recreates the providers (keys blank) and a new profile that references them.
+#[test]
+fn profile_bundle_export_strips_secrets_and_import_recreates_profile() {
+    use cc_switch_lib::profile_bundle;
+
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    state
+        .db
+        .save_provider(
+            AppType::Claude.as_str(),
+            &claude_provider("p1", "sk-secret-1"),
+        )
+        .expect("save provider");
+    state
+        .db
+        .set_current_provider(AppType::Claude.as_str(), "p1")
+        .expect("set current");
+    let profile =
+        ProfileService::create(&state, "Team", ProfileScope::Claude).expect("create profile");
+
+    let bundle = profile_bundle::export_bundle(&state, &profile.id).expect("export bundle");
+    let json = serde_json::to_string(&bundle).expect("serialize bundle");
+    assert!(!json.contains("sk-secret-1"), "secret leaked into bundle");
+    assert_eq!(bundle.providers.len(), 1);
+
+    // 在一个全新的环境里导入
+    reset_test_fs();
+    let fresh = create_test_state().expect("create fresh state");
+    let result = profile_bundle::import_bundle(&fresh, bundle).expect("import bundle");
+    assert_eq!(result.providers_added, 1);
+    assert_eq!(result.missing_secrets.len(), 1);
+    assert_eq!(result.missing_secrets[0].provider_id, "p1");
+    let imported = fresh
+        .db
+        .get_provider_by_id("p1", AppType::Claude.as_str())
+        .expect("query provider")
+        .expect("provider imported");
+    assert_eq!(
+        imported.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"], "",
+        "imported provider has a blank key"
+    );
+    assert!(fresh
+        .db
+        .get_profile(&result.profile_id)
+        .expect("query profile")
+        .is_some());
+}

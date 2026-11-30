@@ -2053,6 +2053,16 @@
       "modifiedDetail": "Changed since this profile was applied: {{slots}}",
       "corrupt": "Corrupt",
       "updateFromCurrent": "Update profile from current state"
+    },
+    "bundle": {
+      "export": "Export as shareable bundle (keys removed)",
+      "import": "Import bundle…",
+      "exported": "Bundle saved to {{path}}. API keys were removed.",
+      "exportFailed": "Failed to export the profile bundle",
+      "imported": "Imported \"{{name}}\": {{providers}} provider(s), {{mcp}} MCP server(s) added",
+      "importFailed": "Failed to import the profile bundle",
+      "missingSecrets": "Add API keys for: {{names}}",
+      "skillsToInstall": "Install these skills from their repos: {{names}}"
     }
   },
   "workspace": {

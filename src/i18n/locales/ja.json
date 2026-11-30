@@ -2053,6 +2053,16 @@
       "modifiedDetail": "このプロファイルを適用した後に変更があります: {{slots}}",
       "corrupt": "破損",
       "updateFromCurrent": "現在の状態でプロファイルを更新"
+    },
+    "bundle": {
+      "export": "共有用バンドルとしてエクスポート（キーは除去）",
+      "import": "バンドルをインポート…",
+      "exported": "バンドルを {{path}} に保存しました。API キーは除去されています。",
+      "exportFailed": "プロファイルバンドルのエクスポートに失敗しました",
+      "imported": "「{{name}}」をインポートしました：プロバイダー {{providers}} 件、MCP サーバー {{mcp}} 件を追加",
+      "importFailed": "プロファイルバンドルのインポートに失敗しました",
+      "missingSecrets": "次のプロバイダーに API キーを入力してください：{{names}}",
+      "skillsToInstall": "次の Skills をリポジトリからインストールしてください：{{names}}"
     }
   },
   "workspace": {

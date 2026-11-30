@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Pencil, Trash2, X } from "lucide-react";
+import { Check, Download, Pencil, Trash2, Upload, X } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { profilesApi } from "@/lib/api/profiles";
+import { settingsApi } from "@/lib/api";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   Dialog,
   DialogContent,
@@ -48,6 +53,64 @@ export function ProfileManageDialog({
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
 
   const profiles = data?.profiles ?? [];
+  const queryClient = useQueryClient();
+  const bundleFilter = { name: "CC Switch Profile", extensions: ["json"] };
+
+  // 分享包导出 / 导入（FEAT-07）：导出会去掉所有密钥
+  const exportBundle = async (id: string, name: string) => {
+    try {
+      const safeName = `${name.replace(/[^\w.-]+/g, "_") || "profile"}.ccswitch-profile.json`;
+      const filePath = await settingsApi.saveFileDialog(safeName, bundleFilter);
+      if (!filePath) return;
+      await profilesApi.exportBundle(id, filePath);
+      toast.success(t("profiles.bundle.exported", { path: filePath }));
+    } catch (error) {
+      toast.error(t("profiles.bundle.exportFailed"), {
+        description: extractErrorMessage(error) || undefined,
+      });
+    }
+  };
+
+  const importBundle = async () => {
+    try {
+      const filePath = await settingsApi.openFileDialog(bundleFilter);
+      if (!filePath) return;
+      const result = await profilesApi.importBundle(filePath);
+      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      const notes: string[] = [];
+      if (result.missingSecrets.length > 0) {
+        notes.push(
+          t("profiles.bundle.missingSecrets", {
+            names: result.missingSecrets.map((m) => m.providerName).join(", "),
+          }),
+        );
+      }
+      if (result.skillsToInstall.length > 0) {
+        notes.push(
+          t("profiles.bundle.skillsToInstall", {
+            names: result.skillsToInstall.map((s) => s.name).join(", "),
+          }),
+        );
+      }
+      toast.success(
+        t("profiles.bundle.imported", {
+          name: result.profileName,
+          providers: result.providersAdded,
+          mcp: result.mcpAdded,
+        }),
+        {
+          description: notes.join("\n") || undefined,
+          duration: notes.length > 0 ? 12000 : undefined,
+          closeButton: true,
+        },
+      );
+    } catch (error) {
+      toast.error(t("profiles.bundle.importFailed"), {
+        description: extractErrorMessage(error) || undefined,
+      });
+    }
+  };
 
   const startRename = (id: string, name: string) => {
     setEditingId(id);
@@ -141,6 +204,18 @@ export function ProfileManageDialog({
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
+                      title={t("profiles.bundle.export")}
+                      aria-label={t("profiles.bundle.export")}
+                      onClick={() =>
+                        void exportBundle(profile.id, profile.name)
+                      }
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
                       title={t("profiles.rename")}
                       onClick={() => startRename(profile.id, profile.name)}
                     >
@@ -166,6 +241,15 @@ export function ProfileManageDialog({
             ))}
           </div>
           <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              className="mr-auto gap-1.5"
+              onClick={() => void importBundle()}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {t("profiles.bundle.import")}
+            </Button>
             <Button
               type="button"
               variant="outline"

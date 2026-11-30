@@ -1,3 +1,4 @@
+#![allow(non_snake_case)]
 //! 项目 Profile 管理命令
 
 use serde::Serialize;
@@ -155,6 +156,37 @@ pub fn get_profile_status(
             changed,
             corrupt,
         }))
+}
+
+/// 导出项目分享包（FEAT-07）：去掉密钥后写入 `filePath`（0600）
+#[tauri::command]
+pub fn export_profile_bundle(
+    state: State<'_, AppState>,
+    id: String,
+    filePath: String,
+) -> Result<String, String> {
+    let bundle =
+        crate::services::profile_bundle::export_bundle(&state, &id).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+    let path = std::path::PathBuf::from(&filePath);
+    crate::config::atomic_write_secret(&path, json.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(filePath)
+}
+
+/// 导入项目分享包（FEAT-07）：只新增本机缺少的条目，返回需补填密钥的供应商
+#[tauri::command]
+pub fn import_profile_bundle(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    filePath: String,
+) -> Result<crate::services::profile_bundle::BundleImportResult, String> {
+    let raw = std::fs::read_to_string(&filePath).map_err(|e| e.to_string())?;
+    let bundle: crate::services::profile_bundle::ProfileBundle =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid profile bundle: {e}"))?;
+    let result = crate::services::profile_bundle::import_bundle(&state, bundle)
+        .map_err(|e| e.to_string())?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(result)
 }
 
 #[tauri::command]
