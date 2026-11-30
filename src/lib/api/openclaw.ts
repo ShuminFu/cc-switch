@@ -36,7 +36,7 @@ export const openclawApi = {
   async setDefaultModel(
     model: OpenClawDefaultModel,
   ): Promise<OpenClawWriteOutcome> {
-    return await unwrapAs(
+    return await unwrap(
       openclawCommands.setOpenclawDefaultModel(trustArg(model)),
     );
   },
@@ -57,7 +57,7 @@ export const openclawApi = {
   async setModelCatalog(
     catalog: Record<string, OpenClawModelCatalogEntry>,
   ): Promise<OpenClawWriteOutcome> {
-    return await unwrapAs(
+    return await unwrap(
       openclawCommands.setOpenclawModelCatalog(trustArg(catalog)),
     );
   },
@@ -75,7 +75,7 @@ export const openclawApi = {
   async setAgentsDefaults(
     defaults: OpenClawAgentsDefaults,
   ): Promise<OpenClawWriteOutcome> {
-    return await unwrapAs(
+    return await unwrap(
       openclawCommands.setOpenclawAgentsDefaults(trustArg(defaults)),
     );
   },
@@ -95,7 +95,7 @@ export const openclawApi = {
    * Set env config (env section of openclaw.json)
    */
   async setEnv(env: OpenClawEnvConfig): Promise<OpenClawWriteOutcome> {
-    return await unwrapAs(openclawCommands.setOpenclawEnv(trustArg(env)));
+    return await unwrap(openclawCommands.setOpenclawEnv(trustArg(env)));
   },
 
   // ============================================================
@@ -113,11 +113,11 @@ export const openclawApi = {
    * Set tools config (tools section of openclaw.json)
    */
   async setTools(tools: OpenClawToolsConfig): Promise<OpenClawWriteOutcome> {
-    return await unwrapAs(openclawCommands.setOpenclawTools(trustArg(tools)));
+    return await unwrap(openclawCommands.setOpenclawTools(trustArg(tools)));
   },
 
   async scanHealth(): Promise<OpenClawHealthWarning[]> {
-    return await unwrapAs(openclawCommands.scanOpenclawConfigHealth());
+    return await unwrap(openclawCommands.scanOpenclawConfigHealth());
   },
 
   async getLiveProvider(

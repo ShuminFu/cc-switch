@@ -651,16 +651,11 @@ export interface OpenClawModelCatalogEntry {
   alias?: string;
 }
 
-export interface OpenClawHealthWarning {
-  code: string;
-  message: string;
-  path?: string;
-}
-
-export interface OpenClawWriteOutcome {
-  backupPath?: string;
-  warnings: OpenClawHealthWarning[];
-}
+/** 由 Rust 生成（REF-02） */
+export type OpenClawHealthWarning =
+  import("./lib/api/bindings/openclaw").OpenClawHealthWarning;
+export type OpenClawWriteOutcome =
+  import("./lib/api/bindings/openclaw").OpenClawWriteOutcome;
 
 export type OpenClawToolsProfile = "minimal" | "coding" | "messaging" | "full";
 
