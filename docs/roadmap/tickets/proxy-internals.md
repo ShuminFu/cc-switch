@@ -111,8 +111,8 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   2. Use it on all three paths: `use_preconfigured_tls` for reqwest and `with_tls_config` for the hyper connector.
 - **AC:** with a custom root in the native store, all three paths succeed. This matters for corporate MITM CAs.
 
-### PRX-13 · The raw path has no connection pooling and no connect timeout · 🟡 Step 2 done
-> A 10 s timeout now covers TCP connect, the CONNECT tunnel and the TLS handshake on the raw path, and the hyper connector has the same connect timeout. Timeouts are classified as pre-send failures, so failover applies. Still open: step 1, a keep-alive pool for raw `SendRequest`.
+### PRX-13 · ✅ Done · The raw path has no connection pooling and no connect timeout
+> A 10 s timeout now covers TCP connect, the CONNECT tunnel and the TLS handshake on the raw path, and the hyper connector has the same connect timeout. Timeouts are classified as pre-send failures, so failover applies. The raw path now keeps a per-(scheme, host, port, proxy) pool of up to 4 idle `http1::SendRequest` handles (60 s idle limit). A `RawWriter` swaps hyper's placeholder request bytes for the real, case-preserved request bytes on every send, so a connection carries sequential requests. A connection is only picked when `is_ready()` (previous body fully read). If `try_send_request` hands the request back unsent, the next connection is tried; once bytes are written, errors are never retried. Tests: 50 sequential requests use fewer than 5 connections with header casing intact; 12 concurrent requests each get their own response; a server that closes after every response never fails a request.
 
 **Type** perf · **P2** · **M** · `hyper_client.rs:~395–415`
 - **Steps:**

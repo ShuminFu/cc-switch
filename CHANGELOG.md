@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Skills modified locally are flagged before an update overwrites them.
 - A one-time notice after a crash, with a link to the log folder.
 
+### Performance
+
+- **The proxy reuses upstream connections on the header-preserving path** (PRX-13): sequential requests to the same provider no longer pay a new TCP + TLS handshake each time.
+
 ### Fixed
 
 - **A usage script that runs out of memory can no longer crash CC Switch.** The bundled QuickJS (rquickjs 0.8) segfaulted when the 5-second timeout fired while a script was allocating near the 32 MB limit; rquickjs is now 0.15 (QuickJS-NG), and a regression test exercises the timeout during an allocation storm.
