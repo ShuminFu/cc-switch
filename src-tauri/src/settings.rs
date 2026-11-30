@@ -635,6 +635,9 @@ pub struct NotificationSettings {
     pub update_available: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_failed: Option<bool>,
+    /// A spend budget crossed 80 % / 100 % (CCS-701).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_alert: Option<bool>,
 }
 
 /// Session manager preferences (CCS-306).
@@ -1591,5 +1594,24 @@ mod tests {
             .expect("serialize")
             .get("notifications")
             .is_none());
+    }
+
+    #[test]
+    fn notification_settings_budget_alert_is_optional() {
+        // Settings written before the budget switch existed still load, and
+        // leave it unset (= on).
+        let old: NotificationSettings =
+            serde_json::from_value(serde_json::json!({ "breakerOpen": false }))
+                .expect("old settings");
+        assert_eq!(old.budget_alert, None);
+
+        let off: NotificationSettings =
+            serde_json::from_value(serde_json::json!({ "budgetAlert": false }))
+                .expect("budget alert off");
+        assert_eq!(off.budget_alert, Some(false));
+        assert_eq!(
+            serde_json::to_value(&off).expect("serialize"),
+            serde_json::json!({ "budgetAlert": false })
+        );
     }
 }

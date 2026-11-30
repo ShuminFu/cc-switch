@@ -295,7 +295,9 @@
       "syncConflictTitle": "Sync conflict",
       "syncConflictBody": "Automatic sync is paused until you resolve the conflict in Settings.",
       "updateAvailableTitle": "Update available",
-      "updateAvailableBody": "CC Switch {{version}} is ready to install."
+      "updateAvailableBody": "CC Switch {{version}} is ready to install.",
+      "budgetWarningTitle": "Spend budget at 80%",
+      "budgetExhaustedTitle": "Spend budget used up"
     }
   },
   "confirm": {
@@ -1008,7 +1010,8 @@
       "quotaNearLimit": "Quota nearly used up (90%)",
       "syncConflict": "Sync conflict",
       "updateAvailable": "Update available",
-      "switchFailed": "Tray switch failed"
+      "switchFailed": "Tray switch failed",
+      "budgetAlert": "Spend budget reached 80% / 100%"
     },
     "density": "Density",
     "densityHint": "Compact shows more providers and a slimmer header",
@@ -3704,30 +3707,7 @@
     }
   },
   "healthDashboard": {
-    "title": "Provider Health",
-    "subtitle": "Breaker state and the last 24 hours of proxied requests for every provider. Updates as the proxy records results.",
-    "proxyOff": "The local proxy is not running: breaker state is unknown; statistics cover the last 24 hours of proxied requests.",
-    "filterApp": "Filter by app",
-    "allApps": "All apps",
-    "testAll": "Test all endpoints",
-    "loadFailed": "Could not load provider health.",
-    "empty": "No providers to show.",
-    "colProvider": "Provider",
-    "colApp": "App",
-    "colState": "State",
-    "colLatency": "Latency p50 / p95",
-    "colTtft": "TTFT p50",
-    "colErrorRate": "Error rate",
-    "colTrend": "24 h",
-    "colEndpoint": "Endpoint",
-    "current": "current",
-    "stateUnknown": "No data",
-    "reset": "Reset breaker",
-    "unreachable": "unreachable",
-    "footnote": "Latency and TTFT are over successful requests; error rate counts non-2xx/3xx responses. Routing cooldowns and budgets are not shown yet.",
-    "sparklineLabel": "{{total}} requests, {{errors}} failed in the last 24 hours",
-    "sparklineBucket": "{{hours}} h ago: {{requests}} requests, {{errors}} failed",
-    "speedTestFailed": "Endpoint speed test failed."
+    "title": "Provider Health"
   },
   "miniSwitcher": {
     "title": "Quick switcher",

@@ -13,7 +13,13 @@ import {
   nearLimitTier,
   newlyOpenedBreakers,
 } from "@/lib/notifications/detectors";
+import {
+  BudgetAlertLedger,
+  budgetAlertKey,
+  budgetPeriodId,
+} from "@/lib/notifications/budget";
 import type { NotificationSettings } from "@/types";
+import type { BudgetAlert } from "@/types/routing";
 import type { ProviderHealth } from "@/types/proxy";
 
 function mockNotifier(delivers = true) {
@@ -172,5 +178,104 @@ describe("notification detectors (CCS-727)", () => {
     [null, false],
   ])("sync conflict status %j -> %s", (payload, expected) => {
     expect(isSyncConflictStatus(payload)).toBe(expected);
+  });
+});
+
+describe("BudgetAlertLedger (CCS-701 → CCS-727)", () => {
+  const alert = (
+    threshold: 80 | 100,
+    period: "daily" | "monthly",
+    providerId = "p1",
+  ): BudgetAlert => ({
+    threshold,
+    usage: {
+      scope: { kind: "provider", app: "claude", providerId },
+      period,
+      spentUsd: 9,
+      limitUsd: 10,
+      percent: threshold,
+    },
+  });
+
+  function memoryStorage() {
+    const data = new Map<string, string>();
+    return {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      data,
+    };
+  }
+
+  const day1 = new Date(2026, 10, 29, 23, 0);
+  const day2 = new Date(2026, 10, 30, 9, 0);
+  const nextMonth = new Date(2026, 11, 1, 9, 0);
+
+  it("keys a crossing by scope, period, threshold and calendar period", () => {
+    expect(budgetPeriodId("daily", day1)).toBe("2026-11-29");
+    expect(budgetPeriodId("monthly", day1)).toBe("2026-11");
+    expect(budgetAlertKey(alert(80, "daily"), day1)).toBe(
+      "provider:claude:p1|daily|80|2026-11-29",
+    );
+    expect(
+      budgetAlertKey(
+        {
+          threshold: 100,
+          usage: { ...alert(100, "monthly").usage, scope: { kind: "global" } },
+        },
+        day1,
+      ),
+    ).toBe("global|monthly|100|2026-11");
+  });
+
+  it("claims each crossing once per period", () => {
+    const ledger = new BudgetAlertLedger(memoryStorage());
+    expect(ledger.claim(alert(80, "daily"), day1)).toBe(true);
+    expect(ledger.claim(alert(80, "daily"), day1)).toBe(false);
+    expect(ledger.claim(alert(100, "daily"), day1)).toBe(true);
+    expect(ledger.claim(alert(80, "monthly"), day1)).toBe(true);
+    expect(ledger.claim(alert(80, "daily", "p2"), day1)).toBe(true);
+    // A new day: the daily crossing can notify again, the monthly cannot.
+    expect(ledger.claim(alert(80, "daily"), day2)).toBe(true);
+    expect(ledger.claim(alert(80, "monthly"), day2)).toBe(false);
+    // A new month: both again.
+    expect(ledger.claim(alert(80, "monthly"), nextMonth)).toBe(true);
+  });
+
+  it("survives a restart through storage and prunes past periods", () => {
+    const storage = memoryStorage();
+    new BudgetAlertLedger(storage).claim(alert(80, "daily"), day1);
+    new BudgetAlertLedger(storage).claim(alert(80, "monthly"), day1);
+    const restarted = new BudgetAlertLedger(storage);
+    expect(restarted.claim(alert(80, "daily"), day1)).toBe(false);
+    expect(restarted.claim(alert(80, "monthly"), day1)).toBe(false);
+
+    restarted.claim(alert(100, "daily"), day2);
+    const stored = JSON.parse(
+      storage.data.get("cc-switch:budget-alerts-notified")!,
+    ) as string[];
+    expect(stored).not.toContain("provider:claude:p1|daily|80|2026-11-29");
+    expect(stored).toContain("provider:claude:p1|monthly|80|2026-11");
+  });
+
+  it("still deduplicates when storage is unavailable or broken", () => {
+    const broken = {
+      getItem: () => "{not json",
+      setItem: () => {
+        throw new Error("quota");
+      },
+    };
+    const ledger = new BudgetAlertLedger(broken);
+    expect(ledger.claim(alert(80, "daily"), day1)).toBe(true);
+    expect(ledger.claim(alert(80, "daily"), day1)).toBe(false);
+    expect(new BudgetAlertLedger(null).claim(alert(80, "daily"), day1)).toBe(
+      true,
+    );
+  });
+
+  it("budgetAlert is a notification event that can be switched off", () => {
+    expect(isNotificationEnabled(undefined, "budgetAlert")).toBe(true);
+    expect(isNotificationEnabled({ budgetAlert: false }, "budgetAlert")).toBe(
+      false,
+    );
   });
 });

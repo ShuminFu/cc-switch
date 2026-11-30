@@ -365,7 +365,8 @@ export type NotificationEvent =
   | "quotaNearLimit"
   | "syncConflict"
   | "updateAvailable"
-  | "switchFailed";
+  | "switchFailed"
+  | "budgetAlert";
 
 /** Per-event notification switches; an absent event is enabled. */
 export type NotificationSettings = Partial<Record<NotificationEvent, boolean>>;

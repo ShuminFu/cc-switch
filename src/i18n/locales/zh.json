@@ -295,7 +295,9 @@
       "syncConflictTitle": "同步冲突",
       "syncConflictBody": "自动同步已暂停，请在设置中解决冲突。",
       "updateAvailableTitle": "有可用更新",
-      "updateAvailableBody": "CC Switch {{version}} 已可安装。"
+      "updateAvailableBody": "CC Switch {{version}} 已可安装。",
+      "budgetWarningTitle": "花费预算已达 80%",
+      "budgetExhaustedTitle": "花费预算已用完"
     }
   },
   "confirm": {
@@ -1008,7 +1010,8 @@
       "quotaNearLimit": "额度即将用尽（90%）",
       "syncConflict": "同步冲突",
       "updateAvailable": "有可用更新",
-      "switchFailed": "托盘切换失败"
+      "switchFailed": "托盘切换失败",
+      "budgetAlert": "花费预算达到 80% / 100%"
     },
     "density": "界面密度",
     "densityHint": "紧凑模式可显示更多供应商，标题栏更窄",
@@ -3704,30 +3707,7 @@
     }
   },
   "healthDashboard": {
-    "title": "供应商健康",
-    "subtitle": "每个供应商的熔断状态与最近 24 小时的代理请求统计，代理记录结果时自动更新。",
-    "proxyOff": "本地代理未运行：熔断状态未知；统计数据为最近 24 小时的代理请求。",
-    "filterApp": "按应用筛选",
-    "allApps": "全部应用",
-    "testAll": "测试全部端点",
-    "loadFailed": "无法加载供应商健康状态。",
-    "empty": "没有可显示的供应商。",
-    "colProvider": "供应商",
-    "colApp": "应用",
-    "colState": "状态",
-    "colLatency": "延迟 p50 / p95",
-    "colTtft": "首字 p50",
-    "colErrorRate": "错误率",
-    "colTrend": "24 小时",
-    "colEndpoint": "端点",
-    "current": "当前",
-    "stateUnknown": "无数据",
-    "reset": "重置熔断器",
-    "unreachable": "不可达",
-    "footnote": "延迟与首字耗时只统计成功请求；错误率按非 2xx/3xx 响应计算。路由冷却与预算暂未显示。",
-    "sparklineLabel": "最近 24 小时 {{total}} 个请求，{{errors}} 个失败",
-    "sparklineBucket": "{{hours}} 小时前：{{requests}} 个请求，{{errors}} 个失败",
-    "speedTestFailed": "端点测速失败。"
+    "title": "供应商健康"
   },
   "miniSwitcher": {
     "title": "快速切换",

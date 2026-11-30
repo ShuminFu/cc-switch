@@ -1,10 +1,13 @@
 /**
  * Provider health dashboard (CCS-728): one call returns every provider of
- * every app with breaker state, open reason and 24 h request statistics.
- * Mirrors `get_provider_health_dashboard` in src-tauri/src/commands/proxy.rs.
+ * every app with breaker state, open reason, 24 h request statistics and
+ * its routing state (rate-limit cooldown, quota demotion, budget spend).
+ * Mirrors `get_provider_health_dashboard` in src-tauri/src/commands/proxy.rs
+ * and src-tauri/src/services/provider_health.rs.
  */
 import { typedInvoke } from "./commands";
 import type { CircuitOpenReason } from "@/types/proxy";
+import type { BudgetAction, BudgetUsage, CooldownView } from "@/types/routing";
 
 export type DashboardBreakerState = "closed" | "half_open" | "open" | "unknown";
 
@@ -40,6 +43,17 @@ export interface ProviderHealthRow {
   lastError: string | null;
   lastFailureAt: string | null;
   stats: LatencySummary;
+  /** Rate-limit cooldown: skipped until it ends (CCS-704). */
+  cooldown: CooldownView | null;
+  /** Exhausted quota: tried last until the reset (CCS-714). */
+  quotaDemotion: CooldownView | null;
+  /** The provider's own budget, when it has a limit (CCS-701). */
+  budget: RowBudget | null;
+}
+
+export interface RowBudget {
+  action: BudgetAction;
+  usage: BudgetUsage[];
 }
 
 export interface ProviderHealthDashboard {
@@ -47,6 +61,8 @@ export interface ProviderHealthDashboard {
   generatedAt: number;
   windowSecs: number;
   rows: ProviderHealthRow[];
+  /** App and global budgets with a limit (apply to every provider). */
+  sharedBudgets: BudgetUsage[];
 }
 
 export const healthApi = {

@@ -42,8 +42,14 @@ const AgentsDefaultsPanel = lazy(
 const HermesMemoryPanel = lazy(
   () => import("@/components/hermes/HermesMemoryPanel"),
 );
-const ProviderHealthDashboard = lazy(
-  () => import("@/components/health/ProviderHealthDashboard"),
+// The dashboard and its copy (feature locale) load on first use.
+const ProviderHealthDashboard = lazy(() =>
+  import("@/i18n/featureLocales").then(({ withFeatureLocale }) =>
+    withFeatureLocale(
+      "healthDashboard",
+      () => import("@/components/health/ProviderHealthDashboard"),
+    )(),
+  ),
 );
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import type { AppPanelRefs, View } from "./types";

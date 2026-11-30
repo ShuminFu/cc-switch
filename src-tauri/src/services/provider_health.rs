@@ -6,12 +6,19 @@
 //! latency, time to first token, error rate, an hourly sparkline). The UI
 //! fetches it with a single IPC call and refreshes it on the
 //! `provider-health-changed` / `proxy-state-changed` events, so nothing polls
-//! per row.
+//! per row (`budget-alert` refreshes it too).
 //!
-//! Routing cooldowns and budgets are not modelled here: the breaker's own
-//! "open, retry in N s" is the only cooldown on this branch.
+//! Each row also carries the routing state of the provider, read through the
+//! router's accessors: a rate-limit cooldown from a 429 / `retry-after`
+//! (CCS-704), a quota demotion until the quota resets (CCS-714) and its
+//! spend against its daily / monthly budget (CCS-701). App and global
+//! budgets apply to every provider of their scope, so they are returned
+//! once, in [`ProviderHealthDashboard::shared_budgets`]. While the proxy is
+//! stopped there are no live cooldowns; quota demotions (process-wide) and
+//! budget spend (seeded from the request log) are still shown.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -19,6 +26,12 @@ use crate::app_config::AppType;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::circuit_breaker::{CircuitBreakerStats, CircuitState, OpenReason};
+use crate::proxy::routing::budget::{
+    self, BudgetAction, BudgetLimits, BudgetScope, BudgetUsage, SpendCounters,
+};
+use crate::proxy::routing::cooldown::{CooldownKind, CooldownView};
+use crate::proxy::routing::quota::QuotaExhaustion;
+use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
 use crate::proxy::types::ProviderHealth;
 use crate::store::AppState;
 
@@ -103,6 +116,29 @@ pub struct ProviderHealthRow {
     pub last_error: Option<String>,
     pub last_failure_at: Option<String>,
     pub stats: LatencySummary,
+    /// Active rate-limit cooldown (skipped until it ends, CCS-704).
+    pub cooldown: Option<CooldownView>,
+    /// Active quota demotion (tried last until the reset, CCS-714).
+    pub quota_demotion: Option<CooldownView>,
+    /// The provider's own budget, when it has a daily or monthly limit.
+    pub budget: Option<RowBudget>,
+}
+
+/// A provider's budget: spend vs. limit per configured period (CCS-701).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowBudget {
+    /// What the router does once a period is used up.
+    pub action: BudgetAction,
+    pub usage: Vec<BudgetUsage>,
+}
+
+/// Routing state of one app's providers, by provider id.
+#[derive(Debug, Clone, Default)]
+pub struct AppRoutingState {
+    pub cooldowns: HashMap<String, CooldownView>,
+    pub quotas: HashMap<String, CooldownView>,
+    pub budgets: HashMap<String, RowBudget>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +149,74 @@ pub struct ProviderHealthDashboard {
     pub generated_at: i64,
     pub window_secs: i64,
     pub rows: Vec<ProviderHealthRow>,
+    /// App and global budgets with a limit (they apply to every provider
+    /// of their scope): app scopes in table order, global last.
+    pub shared_budgets: Vec<BudgetUsage>,
+}
+
+/// Splits an app's active cooldowns (the router's list, which already folds
+/// in subscription quotas) into rate-limit cooldowns and quota demotions,
+/// and adds the process-wide quota demotions it does not list (a provider
+/// that is both rate-limited and out of quota). Expired entries are dropped.
+pub fn split_cooldowns(
+    cooldowns: Vec<CooldownView>,
+    quotas: Vec<QuotaExhaustion>,
+    now_epoch_ms: i64,
+) -> (HashMap<String, CooldownView>, HashMap<String, CooldownView>) {
+    let mut rate_limited = HashMap::new();
+    let mut demoted = HashMap::new();
+    for view in cooldowns {
+        if view.until_epoch_ms <= now_epoch_ms {
+            continue;
+        }
+        let target = match view.kind {
+            CooldownKind::RateLimited => &mut rate_limited,
+            CooldownKind::QuotaExhausted => &mut demoted,
+        };
+        target.insert(view.provider_id.clone(), view);
+    }
+    for quota in quotas {
+        if quota.until_epoch_ms <= now_epoch_ms || demoted.contains_key(&quota.provider_id) {
+            continue;
+        }
+        let remaining_ms = (quota.until_epoch_ms - now_epoch_ms) as u64;
+        demoted.insert(
+            quota.provider_id.clone(),
+            CooldownView {
+                provider_id: quota.provider_id,
+                kind: CooldownKind::QuotaExhausted,
+                remaining_secs: remaining_ms.div_ceil(1000),
+                until_epoch_ms: quota.until_epoch_ms,
+                source: format!("subscription {}", quota.source),
+            },
+        );
+    }
+    (rate_limited, demoted)
+}
+
+/// Budgets of an app's providers that have a daily or monthly limit.
+pub fn provider_budgets(
+    app: &str,
+    providers: &indexmap::IndexMap<String, crate::provider::Provider>,
+    budget_of: impl Fn(&crate::provider::Provider) -> (BudgetLimits, BudgetAction),
+    spend: &SpendCounters,
+    today: chrono::NaiveDate,
+) -> HashMap<String, RowBudget> {
+    providers
+        .iter()
+        .filter_map(|(id, provider)| {
+            let (limits, action) = budget_of(provider);
+            let usage = spend.usage(
+                &BudgetScope::Provider {
+                    app: app.to_string(),
+                    provider_id: id.clone(),
+                },
+                &limits,
+                today,
+            );
+            (!usage.is_empty()).then(|| (id.clone(), RowBudget { action, usage }))
+        })
+        .collect()
 }
 
 /// Nearest-rank percentile of an ascending slice.
@@ -249,6 +353,7 @@ pub fn load_health_records(
 }
 
 /// Builds the rows of one app from already-loaded data (pure; tested).
+#[allow(clippy::too_many_arguments)]
 pub fn build_app_rows(
     app: &AppType,
     providers: &indexmap::IndexMap<String, crate::provider::Provider>,
@@ -256,6 +361,7 @@ pub fn build_app_rows(
     breakers: &HashMap<String, CircuitBreakerStats>,
     health: &HashMap<(String, String), ProviderHealth>,
     samples: &HashMap<(String, String), Vec<RequestSample>>,
+    routing: &AppRoutingState,
     now: i64,
 ) -> Vec<ProviderHealthRow> {
     let app_str = app.as_str();
@@ -289,31 +395,89 @@ pub fn build_app_rows(
                 last_error: record.and_then(|h| h.last_error.clone()),
                 last_failure_at: record.and_then(|h| h.last_failure_at.clone()),
                 stats: summarize(samples.get(&key).map(Vec::as_slice).unwrap_or(&[]), now),
+                cooldown: routing.cooldowns.get(id).cloned(),
+                quota_demotion: routing.quotas.get(id).cloned(),
+                budget: routing.budgets.get(id).cloned(),
             }
         })
         .collect()
 }
 
+/// The routing snapshot and spend counters: the running proxy's live ones,
+/// or, while it is stopped, rebuilt from the database and the request log
+/// (as `get_budget_status` does).
+async fn routing_sources(
+    state: &AppState,
+    router: Option<&crate::proxy::provider_router::ProviderRouter>,
+) -> Result<(Arc<RoutingSnapshot>, Arc<SpendCounters>), AppError> {
+    if let Some(router) = router {
+        return Ok((router.snapshot().await?, router.spend_counters().await));
+    }
+    let db = state.db.clone();
+    let snapshot = SnapshotStore::new(db.clone()).load().await?;
+    let today = budget::today();
+    let rows =
+        tokio::task::spawn_blocking(move || crate::proxy::provider_router::seed_rows(&db, today))
+            .await
+            .map_err(|e| AppError::Message(e.to_string()))?;
+    let spend = SpendCounters::default();
+    spend.seed(&rows, today);
+    Ok((snapshot, Arc::new(spend)))
+}
+
 /// The whole dashboard in one call.
 pub async fn build_dashboard(state: &AppState) -> Result<ProviderHealthDashboard, AppError> {
     let now = chrono::Utc::now().timestamp();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let today = budget::today();
     let proxy_running = state.proxy_service.is_running().await;
     let health = load_health_records(&state.db)?;
     let samples = load_samples(&state.db, now - WINDOW_SECS)?;
+    let router = state.proxy_service.provider_router().await;
+    let (snapshot, spend) = routing_sources(state, router.as_deref()).await?;
+    let quota_registry = crate::proxy::routing::quota::global();
 
     let mut rows = Vec::new();
+    let mut shared_budgets = Vec::new();
     for app in AppType::all() {
         let providers = state.db.get_all_providers(app.as_str())?;
         if providers.is_empty() {
             continue;
         }
+        let app_str = app.as_str();
         let current = crate::settings::get_effective_current_provider(&state.db, &app)?;
         let breakers: HashMap<String, CircuitBreakerStats> = state
             .proxy_service
-            .list_circuit_breaker_stats(app.as_str())
+            .list_circuit_breaker_stats(app_str)
             .await
             .into_iter()
             .collect();
+        let (cooldowns, quotas) = split_cooldowns(
+            router
+                .as_ref()
+                .map(|r| r.list_cooldowns(app_str))
+                .unwrap_or_default(),
+            quota_registry.list(app_str),
+            now_ms,
+        );
+        let routing = AppRoutingState {
+            cooldowns,
+            quotas,
+            budgets: provider_budgets(
+                app_str,
+                &providers,
+                |p| crate::proxy::provider_router::provider_budget(&snapshot, app_str, p),
+                &spend,
+                today,
+            ),
+        };
+        shared_budgets.extend(spend.usage(
+            &BudgetScope::App {
+                app: app_str.to_string(),
+            },
+            &snapshot.policy.app(app_str).budget,
+            today,
+        ));
         rows.extend(build_app_rows(
             &app,
             &providers,
@@ -321,15 +485,18 @@ pub async fn build_dashboard(state: &AppState) -> Result<ProviderHealthDashboard
             &breakers,
             &health,
             &samples,
+            &routing,
             now,
         ));
     }
+    shared_budgets.extend(spend.usage(&BudgetScope::Global, &snapshot.policy.global_budget, today));
 
     Ok(ProviderHealthDashboard {
         proxy_running,
         generated_at: now,
         window_secs: WINDOW_SECS,
         rows,
+        shared_budgets,
     })
 }
 

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   Bell,
+  CircleDollarSign,
   Download,
   Gauge,
   RefreshCcw,
@@ -22,6 +23,7 @@ const EVENT_ICONS: Record<NotificationEvent, React.ReactNode> = {
   syncConflict: <RefreshCcw className="h-4 w-4 text-purple-500" />,
   updateAvailable: <Download className="h-4 w-4 text-green-500" />,
   switchFailed: <AlertTriangle className="h-4 w-4 text-yellow-500" />,
+  budgetAlert: <CircleDollarSign className="h-4 w-4 text-amber-500" />,
 };
 
 interface DesktopNotificationSettingsProps {
