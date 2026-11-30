@@ -103,7 +103,7 @@ export const failoverApi = {
 
   // 获取故障转移队列
   async getFailoverQueue(appType: string): Promise<FailoverQueueItem[]> {
-    return unwrapAs(failoverCommands.getFailoverQueue(appType));
+    return unwrap(failoverCommands.getFailoverQueue(appType));
   },
 
   // 获取可添加到队列的供应商（不在队列中的）

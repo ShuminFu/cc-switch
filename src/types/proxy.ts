@@ -100,12 +100,9 @@ export interface ProxyUsageRecord {
 }
 
 // 故障转移队列条目
-export interface FailoverQueueItem {
-  providerId: string;
-  providerName: string;
-  providerNotes?: string;
-  sortIndex?: number;
-}
+// 故障转移队列条目，由 Rust 生成（REF-02）
+export type FailoverQueueItem =
+  import("../lib/api/bindings/failover").FailoverQueueItem;
 
 // 全局代理配置（统一字段，三行镜像）
 export interface GlobalProxyConfig {
