@@ -59,6 +59,8 @@ mod auth;
 mod copilot;
 mod headers;
 mod helpers;
+mod overrides;
+mod rectifiers;
 mod request_builder;
 mod resolution;
 mod retry;
@@ -69,6 +71,7 @@ use headers::{
 };
 #[allow(unused_imports)]
 use helpers::*;
+use overrides::*;
 use request_builder::{PreparedRequest, RouteFlags};
 use retry::AttemptCtx;
 use send::UpstreamSend;
