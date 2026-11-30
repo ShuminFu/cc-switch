@@ -58,6 +58,7 @@ import { BatchModeToggle } from "./BatchModeToggle";
 import { BatchActionBar } from "./BatchActionBar";
 import { ResumeCommandPreview } from "./ResumeCommandPreview";
 import { SessionMetaRow } from "./SessionMetaRow";
+import { SessionMessageList } from "./SessionMessageList";
 import { ListViewModeControls } from "./ListViewModeControls";
 import { SessionStorageMenu } from "./SessionStorageMenu";
 import { SessionFilterMenu, type TimeRange } from "./SessionFilterMenu";
@@ -1400,87 +1401,33 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                   <CardContent className="flex-1 min-h-0 p-0">
                     <div className="flex h-full min-w-0">
                       {/* 消息列表 */}
-                      <div className="flex-1 min-w-0 flex flex-col">
-                        <div className="px-4 pt-4 pb-2 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <MessageSquare className="size-4 text-muted-foreground" />
-                            <span className="text-sm font-medium">
-                              {t("sessionManager.conversationHistory", {
-                                defaultValue: "对话记录",
-                              })}
-                            </span>
-                            <Badge variant="secondary" className="text-xs">
-                              {hasMoreMessages
-                                ? `${messages.length}+`
-                                : messages.length}
-                            </Badge>
-                            {isFetchingMoreMessages && (
-                              <RefreshCw className="size-3 animate-spin text-muted-foreground" />
-                            )}
-                          </div>
-                        </div>
-                        <div
-                          ref={scrollContainerRef}
-                          className="flex-1 overflow-y-auto px-4 pb-4 min-w-0"
-                        >
-                          {isLoadingMessages ? (
-                            <div className="flex items-center justify-center py-12">
-                              <RefreshCw className="size-5 animate-spin text-muted-foreground" />
-                            </div>
-                          ) : messages.length === 0 ? (
-                            <div className="flex flex-col items-center justify-center py-12 text-center">
-                              <MessageSquare className="size-8 text-muted-foreground/50 mb-2" />
-                              <p className="text-sm text-muted-foreground">
-                                {t("sessionManager.emptySession")}
-                              </p>
-                            </div>
-                          ) : (
-                            <div
-                              style={{
-                                height: virtualizer.getTotalSize(),
-                                position: "relative",
-                              }}
-                            >
-                              {virtualizer
-                                .getVirtualItems()
-                                .map((virtualRow) => (
-                                  <div
-                                    key={virtualRow.key}
-                                    data-index={virtualRow.index}
-                                    ref={virtualizer.measureElement}
-                                    style={{
-                                      position: "absolute",
-                                      top: 0,
-                                      left: 0,
-                                      width: "100%",
-                                      transform: `translateY(${virtualRow.start}px)`,
-                                    }}
-                                  >
-                                    <SessionMessageItem
-                                      message={messages[virtualRow.index]}
-                                      isActive={
-                                        activeMessageIndex === virtualRow.index
-                                      }
-                                      searchQuery={search}
-                                      onCopy={handleMessageCopy}
-                                      onLoadFull={
-                                        selectedSession?.sourcePath
-                                          ? () =>
-                                              sessionsApi.getFullMessage(
-                                                selectedSession.providerId,
-                                                selectedSession.sourcePath!,
-                                                virtualRow.index,
-                                                maskSecrets,
-                                              )
-                                          : undefined
-                                      }
-                                    />
-                                  </div>
-                                ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                      <SessionMessageList
+                        count={messages.length}
+                        hasMore={hasMoreMessages}
+                        isLoading={isLoadingMessages}
+                        isFetchingMore={isFetchingMoreMessages}
+                        scrollContainerRef={scrollContainerRef}
+                        virtualizer={virtualizer}
+                        renderMessage={(index) => (
+                          <SessionMessageItem
+                            message={messages[index]}
+                            isActive={activeMessageIndex === index}
+                            searchQuery={search}
+                            onCopy={handleMessageCopy}
+                            onLoadFull={
+                              selectedSession?.sourcePath
+                                ? () =>
+                                    sessionsApi.getFullMessage(
+                                      selectedSession.providerId,
+                                      selectedSession.sourcePath!,
+                                      index,
+                                      maskSecrets,
+                                    )
+                                : undefined
+                            }
+                          />
+                        )}
+                      />
 
                       {/* 右侧目录 - 类似少数派 (大屏幕) */}
                       <SessionTocSidebar
