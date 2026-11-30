@@ -10,6 +10,7 @@
 //! - `transform_responses.rs`: Anthropic request → Responses request, Responses response → Anthropic response
 //! - this module:               Responses request → Anthropic request, Anthropic response → Responses response
 
+use super::codex_responses_sse::{response_object, zero_usage};
 use super::transform_codex_chat::{
     build_codex_tool_context_from_request, response_tool_call_item_from_chat_name,
     response_tool_call_item_id_from_chat_name, CodexToolContext,
@@ -141,43 +142,21 @@ pub(crate) fn map_anthropic_stop_reason_to_status(
 /// The internal billing parser subtracts both subsets before charging the normal
 /// input rate, then prices cache reads and writes separately.
 pub(crate) fn build_responses_usage_from_anthropic(usage: Option<&Value>) -> Value {
-    let u = match usage {
-        Some(v) if v.is_object() => v,
-        _ => {
-            return json!({
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "output_tokens_details": { "reasoning_tokens": 0 }
-            })
-        }
+    let Some(u) = usage.filter(|v| v.is_object()) else {
+        return zero_usage();
     };
-
-    let fresh_input = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-    let output = u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-    let reasoning = u
-        .pointer("/output_tokens_details/thinking_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let cache_read = u
-        .get("cache_read_input_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let cache_creation = u
-        .get("cache_creation_input_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-
-    let input_tokens = fresh_input
+    let tokens = |pointer: &str| u.pointer(pointer).and_then(Value::as_u64).unwrap_or(0);
+    let output = tokens("/output_tokens");
+    let cache_read = tokens("/cache_read_input_tokens");
+    let cache_creation = tokens("/cache_creation_input_tokens");
+    let input_tokens = tokens("/input_tokens")
         .saturating_add(cache_read)
         .saturating_add(cache_creation);
-    let total_tokens = input_tokens.saturating_add(output);
-
     let mut result = json!({
         "input_tokens": input_tokens,
         "output_tokens": output,
-        "total_tokens": total_tokens,
-        "output_tokens_details": { "reasoning_tokens": reasoning }
+        "total_tokens": input_tokens.saturating_add(output),
+        "output_tokens_details": { "reasoning_tokens": tokens("/output_tokens_details/thinking_tokens") }
     });
     if cache_read > 0 || cache_creation > 0 {
         result["input_tokens_details"] = json!({
@@ -468,141 +447,72 @@ fn convert_input_to_messages(
     tool_context: &CodexToolContext,
 ) -> Result<Vec<Value>, ProxyError> {
     let mut messages: Vec<Value> = Vec::new();
-
     for item in items {
-        let item_type = item.get("type").and_then(|t| t.as_str());
-        if matches!(
+        let item_type = item.get("type").and_then(Value::as_str);
+        let call_id = item
+            .get("call_id")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("id").and_then(Value::as_str))
+            .unwrap_or("");
+        let is_tool_call = matches!(
             item_type,
             Some("function_call" | "custom_tool_call" | "tool_search_call")
-        ) && item.get("status").and_then(Value::as_str) == Some("incomplete")
-        {
+        );
+        if is_tool_call && item.get("status").and_then(Value::as_str) == Some("incomplete") {
             log::warn!(
-                "[Codex/Anthropic] Dropping incomplete historical tool call: type={}, call_id={}",
+                "[Codex/Anthropic] Dropping incomplete historical tool call: type={}, call_id={call_id}",
                 item_type.unwrap_or("unknown"),
-                item.get("call_id")
-                    .and_then(Value::as_str)
-                    .or_else(|| item.get("id").and_then(Value::as_str))
-                    .unwrap_or("")
             );
             continue;
         }
 
         match item_type {
-            Some("function_call") => {
-                let call_id = item
-                    .get("call_id")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| item.get("id").and_then(|v| v.as_str()))
-                    .unwrap_or("");
-                let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let namespace = item.get("namespace").and_then(|value| value.as_str());
-                let upstream_name = tool_context.chat_name_for_response_function(name, namespace);
-                let args_str = item.get("arguments").and_then(|v| v.as_str()).unwrap_or("");
-                let input: Value = if args_str.trim().is_empty() {
-                    json!({})
-                } else {
-                    serde_json::from_str(args_str).map_err(|error| {
-                        ProxyError::InvalidRequest(format!(
-                            "Invalid function_call arguments for '{name}': {error}"
-                        ))
-                    })?
+            Some("function_call" | "custom_tool_call" | "tool_search_call") => {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                let (name, input) = match item_type {
+                    Some("function_call") => {
+                        let namespace = item.get("namespace").and_then(Value::as_str);
+                        let upstream_name =
+                            tool_context.chat_name_for_response_function(name, namespace);
+                        (upstream_name, function_call_input(item, name)?)
+                    }
+                    Some("custom_tool_call") => {
+                        let input = item.get("input").cloned().unwrap_or_else(|| json!(""));
+                        (name.to_string(), json!({ "input": input }))
+                    }
+                    _ => {
+                        let input = item.get("arguments").cloned().filter(Value::is_object);
+                        (
+                            TOOL_SEARCH_PROXY_NAME.to_string(),
+                            input.unwrap_or_else(|| json!({})),
+                        )
+                    }
                 };
-                if !input.is_object() {
-                    return Err(ProxyError::InvalidRequest(format!(
-                        "Function call arguments for '{name}' must be a JSON object"
-                    )));
-                }
-                let input = sanitize_anthropic_tool_use_input(name, input);
-                push_block(
-                    &mut messages,
-                    "assistant",
-                    json!({
-                        "type": "tool_use",
-                        "id": call_id,
-                        "name": upstream_name,
-                        "input": input
-                    }),
-                );
-            }
-            Some("custom_tool_call") => {
-                let call_id = item
-                    .get("call_id")
-                    .and_then(|value| value.as_str())
-                    .or_else(|| item.get("id").and_then(|value| value.as_str()))
-                    .unwrap_or("");
-                let name = item
-                    .get("name")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                let input = item.get("input").cloned().unwrap_or_else(|| json!(""));
-                push_block(
-                    &mut messages,
-                    "assistant",
-                    json!({
-                        "type": "tool_use",
-                        "id": call_id,
-                        "name": name,
-                        "input": { "input": input }
-                    }),
-                );
-            }
-            Some("tool_search_call") => {
-                let call_id = item
-                    .get("call_id")
-                    .and_then(|value| value.as_str())
-                    .or_else(|| item.get("id").and_then(|value| value.as_str()))
-                    .unwrap_or("");
-                let input = item
-                    .get("arguments")
-                    .cloned()
-                    .filter(Value::is_object)
-                    .unwrap_or_else(|| json!({}));
-                push_block(
-                    &mut messages,
-                    "assistant",
-                    json!({
-                        "type": "tool_use",
-                        "id": call_id,
-                        "name": TOOL_SEARCH_PROXY_NAME,
-                        "input": input
-                    }),
-                );
+                let block =
+                    json!({ "type": "tool_use", "id": call_id, "name": name, "input": input });
+                push_block(&mut messages, "assistant", block);
             }
             Some("function_call_output" | "custom_tool_call_output" | "tool_search_output") => {
-                let call_id = item.get("call_id").and_then(|v| v.as_str()).unwrap_or("");
-                let output = tool_result_content_from_responses_item(item);
+                let (content, is_error) = tool_result_content_from_responses_item(item);
                 let mut block = json!({
                     "type": "tool_result",
-                    "tool_use_id": call_id,
-                    "content": output.content
+                    "tool_use_id": item.get("call_id").and_then(Value::as_str).unwrap_or(""),
+                    "content": content
                 });
-                if output.is_error {
+                if is_error {
                     block["is_error"] = json!(true);
                 }
                 push_tool_result_block(&mut messages, block);
             }
-            Some("input_text") => {
-                if let Some(text) = item
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .filter(|text| is_meaningful_text(text))
-                {
-                    push_block(
-                        &mut messages,
-                        "user",
-                        json!({ "type": "text", "text": text }),
-                    );
-                }
-            }
-            Some("input_image") => {
-                if let Some(block) = image_block_from_input_image(item) {
+            Some("input_text" | "input_image") => {
+                if let Some(block) = content_part_to_block(item) {
                     push_block(&mut messages, "user", block);
                 }
             }
             Some("reasoning") => {
                 if let Some(block) = item
                     .get("encrypted_content")
-                    .and_then(|value| value.as_str())
+                    .and_then(Value::as_str)
                     .and_then(decode_anthropic_thinking_block)
                 {
                     push_assistant_thinking_block(&mut messages, block);
@@ -610,141 +520,94 @@ fn convert_input_to_messages(
             }
             // message item or an item carrying a role
             _ => {
-                let role = item.get("role").and_then(|r| r.as_str()).unwrap_or("user");
-                if matches!(role, "system" | "developer") {
-                    continue;
-                }
-                let anth_role = if role == "assistant" {
-                    "assistant"
-                } else {
-                    "user"
+                let role = match item.get("role").and_then(Value::as_str).unwrap_or("user") {
+                    "system" | "developer" => continue,
+                    "assistant" => "assistant",
+                    _ => "user",
                 };
-                match item.get("content") {
+                let blocks: Vec<Value> = match item.get("content") {
                     Some(Value::String(text)) if is_meaningful_text(text) => {
-                        push_block(
-                            &mut messages,
-                            anth_role,
-                            json!({ "type": "text", "text": text }),
-                        );
+                        vec![json!({ "type": "text", "text": text })]
                     }
                     Some(Value::Array(parts)) => {
-                        for part in parts {
-                            let part_type = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                            match part_type {
-                                "input_text" | "output_text" => {
-                                    if let Some(text) = part
-                                        .get("text")
-                                        .and_then(|t| t.as_str())
-                                        .filter(|t| is_meaningful_text(t))
-                                    {
-                                        push_block(
-                                            &mut messages,
-                                            anth_role,
-                                            json!({ "type": "text", "text": text }),
-                                        );
-                                    }
-                                }
-                                "refusal" => {
-                                    if let Some(text) = part
-                                        .get("refusal")
-                                        .and_then(|t| t.as_str())
-                                        .filter(|t| is_meaningful_text(t))
-                                    {
-                                        push_block(
-                                            &mut messages,
-                                            anth_role,
-                                            json!({ "type": "text", "text": text }),
-                                        );
-                                    }
-                                }
-                                "input_image" => {
-                                    if let Some(block) = image_block_from_input_image(part) {
-                                        push_block(&mut messages, anth_role, block);
-                                    }
-                                }
-                                "input_file" => {
-                                    if let Some(block) = document_block_from_input_file(part) {
-                                        push_block(&mut messages, anth_role, block);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
+                        parts.iter().filter_map(content_part_to_block).collect()
                     }
-                    _ => {}
+                    _ => Vec::new(),
+                };
+                for block in blocks {
+                    push_block(&mut messages, role, block);
                 }
             }
         }
     }
-
     Ok(messages)
 }
 
-struct ToolResultContent {
-    content: Value,
-    is_error: bool,
+/// `function_call.arguments` as the Anthropic `tool_use.input` object.
+fn function_call_input(item: &Value, name: &str) -> Result<Value, ProxyError> {
+    let args_str = item.get("arguments").and_then(Value::as_str).unwrap_or("");
+    let input: Value = if args_str.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(args_str).map_err(|error| {
+            ProxyError::InvalidRequest(format!(
+                "Invalid function_call arguments for '{name}': {error}"
+            ))
+        })?
+    };
+    if !input.is_object() {
+        return Err(ProxyError::InvalidRequest(format!(
+            "Function call arguments for '{name}' must be a JSON object"
+        )));
+    }
+    Ok(sanitize_anthropic_tool_use_input(name, input))
 }
 
-fn tool_result_content_from_responses_item(item: &Value) -> ToolResultContent {
-    match item.get("output") {
-        Some(Value::String(text)) => ToolResultContent {
-            content: json!(text),
-            is_error: false,
-        },
-        Some(Value::Array(parts)) => {
-            let mut content = Vec::new();
-            let mut is_error = false;
-            for part in parts {
-                match part.get("type").and_then(Value::as_str) {
-                    Some("input_text" | "output_text") => {
-                        if let Some(text) = part.get("text").and_then(Value::as_str) {
-                            if text == TOOL_RESULT_ERROR_MARKER {
-                                is_error = true;
-                            } else {
-                                content.push(json!({"type":"text","text":text}));
-                            }
-                        }
-                    }
-                    Some("input_image") => {
-                        if let Some(image) = image_block_from_input_image(part) {
-                            content.push(image);
-                        } else {
-                            content.push(json!({
-                                "type":"text",
-                                "text":canonical_json_string(part)
-                            }));
-                        }
-                    }
-                    Some("input_file") => {
-                        if let Some(document) = document_block_from_input_file(part) {
-                            content.push(document);
-                        } else {
-                            content.push(json!({
-                                "type":"text",
-                                "text":canonical_json_string(part)
-                            }));
-                        }
-                    }
-                    _ => content.push(json!({
-                        "type":"text",
-                        "text":canonical_json_string(part)
-                    })),
+/// A Responses content part (text / refusal / image / file) as an Anthropic block;
+/// empty or whitespace-only text is dropped.
+fn content_part_to_block(part: &Value) -> Option<Value> {
+    let text = match part.get("type").and_then(Value::as_str).unwrap_or("") {
+        "input_text" | "output_text" => part.get("text"),
+        "refusal" => part.get("refusal"),
+        "input_image" => return image_block_from_input_image(part),
+        "input_file" => return document_block_from_input_file(part),
+        _ => None,
+    };
+    let text = text
+        .and_then(Value::as_str)
+        .filter(|t| is_meaningful_text(t))?;
+    Some(json!({ "type": "text", "text": text }))
+}
+
+/// Tool output content plus whether the bridge marked it as an error.
+fn tool_result_content_from_responses_item(item: &Value) -> (Value, bool) {
+    let parts = match item.get("output") {
+        Some(Value::String(text)) => return (json!(text), false),
+        Some(Value::Array(parts)) => parts,
+        Some(value) => return (json!(canonical_json_string(value)), false),
+        None => return (json!(canonical_json_string(item)), false),
+    };
+    let mut content = Vec::new();
+    let mut is_error = false;
+    for part in parts {
+        let block = match part.get("type").and_then(Value::as_str) {
+            Some("input_text" | "output_text") => match part.get("text").and_then(Value::as_str) {
+                Some(TOOL_RESULT_ERROR_MARKER) => {
+                    is_error = true;
+                    continue;
                 }
-            }
-            ToolResultContent {
-                content: Value::Array(content),
-                is_error,
-            }
-        }
-        Some(value) => ToolResultContent {
-            content: json!(canonical_json_string(value)),
-            is_error: false,
-        },
-        None => ToolResultContent {
-            content: json!(canonical_json_string(item)),
-            is_error: false,
-        },
+                Some(text) => Some(json!({ "type": "text", "text": text })),
+                None => continue,
+            },
+            Some("input_image") => image_block_from_input_image(part),
+            Some("input_file") => document_block_from_input_file(part),
+            _ => None,
+        };
+        content.push(
+            block.unwrap_or_else(|| json!({ "type": "text", "text": canonical_json_string(part) })),
+        );
     }
+    (Value::Array(content), is_error)
 }
 
 /// Ensures the first message is a user: compacted/resumed sessions may start with
@@ -1120,95 +983,84 @@ pub(crate) fn anthropic_response_to_responses_with_context(
         )));
     }
 
-    let id = body.get("id").and_then(|i| i.as_str()).unwrap_or("");
-    let response_id = if id.is_empty() {
-        "resp_ccswitch".to_string()
-    } else if id.starts_with("resp_") {
-        id.to_string()
-    } else {
-        format!("resp_{id}")
+    let response_id = match body.get("id").and_then(Value::as_str).unwrap_or("") {
+        "" => "resp_ccswitch".to_string(),
+        id if id.starts_with("resp_") => id.to_string(),
+        id => format!("resp_{id}"),
     };
-    let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("");
-
     let mut output: Vec<Value> = Vec::new();
+    // Consecutive text blocks become one assistant message item.
     let mut text_parts: Vec<Value> = Vec::new();
-
     let flush_text = |output: &mut Vec<Value>, text_parts: &mut Vec<Value>| {
         if !text_parts.is_empty() {
-            let idx = output.len();
+            let content = std::mem::take(text_parts);
             output.push(json!({
-                "id": format!("{response_id}_msg_{idx}"),
+                "id": format!("{response_id}_msg_{}", output.len()),
                 "type": "message",
                 "status": "completed",
                 "role": "assistant",
-                "content": std::mem::take(text_parts)
+                "content": content
             }));
         }
     };
-
-    if let Some(blocks) = body.get("content").and_then(|c| c.as_array()) {
-        for block in blocks {
-            match block.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-                "text" => {
-                    if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-                        text_parts.push(json!({
-                            "type": "output_text",
-                            "text": text,
-                            "annotations": []
-                        }));
-                    }
+    for block in body
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let text_of = |key: &str| block.get(key).and_then(Value::as_str);
+        match text_of("type").unwrap_or("") {
+            "text" => {
+                if let Some(text) = text_of("text") {
+                    text_parts
+                        .push(json!({ "type": "output_text", "text": text, "annotations": [] }));
                 }
-                "tool_use" => {
-                    flush_text(&mut output, &mut text_parts);
-                    let call_id = block.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                    let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let input = block.get("input").cloned().unwrap_or(json!({}));
-                    let input = sanitize_anthropic_tool_use_input(name, input);
-                    let item_id =
-                        response_tool_call_item_id_from_chat_name(call_id, name, tool_context);
-                    output.push(response_tool_call_item_from_chat_name(
-                        &item_id,
-                        "completed",
-                        call_id,
-                        name,
-                        &canonical_json_string(&input),
-                        None,
-                        tool_context,
-                    ));
-                }
-                "thinking" | "redacted_thinking" => {
-                    flush_text(&mut output, &mut text_parts);
-                    let idx = output.len();
-                    if let Some(item) = responses_reasoning_item_from_anthropic_block(
-                        &format!("rs_{response_id}_{idx}"),
-                        block,
-                    ) {
-                        output.push(item);
-                    }
-                }
-                _ => {}
             }
+            "tool_use" => {
+                flush_text(&mut output, &mut text_parts);
+                let call_id = text_of("id").unwrap_or("");
+                let name = text_of("name").unwrap_or("");
+                let input = block.get("input").cloned().unwrap_or(json!({}));
+                let arguments =
+                    canonical_json_string(&sanitize_anthropic_tool_use_input(name, input));
+                let item_id =
+                    response_tool_call_item_id_from_chat_name(call_id, name, tool_context);
+                output.push(response_tool_call_item_from_chat_name(
+                    &item_id,
+                    "completed",
+                    call_id,
+                    name,
+                    &arguments,
+                    None,
+                    tool_context,
+                ));
+            }
+            "thinking" | "redacted_thinking" => {
+                flush_text(&mut output, &mut text_parts);
+                let item_id = format!("rs_{response_id}_{}", output.len());
+                output.extend(responses_reasoning_item_from_anthropic_block(
+                    &item_id, block,
+                ));
+            }
+            _ => {}
         }
     }
     flush_text(&mut output, &mut text_parts);
 
     let (status, incomplete_reason) =
-        map_anthropic_stop_reason_to_status(body.get("stop_reason").and_then(|s| s.as_str()));
-    let usage = build_responses_usage_from_anthropic(body.get("usage"));
-
-    let mut result = json!({
-        "id": response_id,
-        "object": "response",
-        "created_at": 0,
-        "status": status,
-        "model": model,
-        "output": output,
-        "usage": usage
-    });
+        map_anthropic_stop_reason_to_status(body.get("stop_reason").and_then(Value::as_str));
+    let mut result = response_object(
+        &response_id,
+        0,
+        status,
+        body.get("model").and_then(Value::as_str).unwrap_or(""),
+        output,
+        build_responses_usage_from_anthropic(body.get("usage")),
+    );
     if let Some(reason) = incomplete_reason {
         result["incomplete_details"] = json!({ "reason": reason });
     }
-
     Ok(result)
 }
 
