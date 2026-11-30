@@ -250,14 +250,16 @@ pub fn clear_current_profile(state: State<'_, AppState>, scope: String) -> Resul
 /// 内部使用 block_on 获取切换锁，放进 async 命令会在运行时线程上 panic。
 #[tauri::command]
 #[specta::specta]
-pub fn apply_profile(
+pub async fn apply_profile(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     id: String,
     scope: String,
 ) -> Result<Vec<String>, AppError> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
-    let outcome = ProfileService::apply_detailed(&state, &id, scope).map_err(|e| e.to_string())?;
+    let outcome = ProfileService::apply_detailed(&state, &id, scope)
+        .await
+        .map_err(|e| e.to_string())?;
     let (warnings, should_stop_proxy) = (outcome.warnings, outcome.should_stop_proxy);
 
     if !outcome.restore_takeover.is_empty() {

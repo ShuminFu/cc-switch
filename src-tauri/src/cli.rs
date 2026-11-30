@@ -142,7 +142,10 @@ pub fn run(args: Vec<String>) -> i32 {
         print!("{USAGE}");
         return 0;
     }
-    match execute(parsed) {
+    // CLI 的入口：在此唯一一处同步驱动异步服务层（REF-17）
+    #[allow(clippy::disallowed_methods)]
+    let outcome = tauri::async_runtime::block_on(execute(parsed));
+    match outcome {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e}");
@@ -156,7 +159,7 @@ fn open_state() -> Result<AppState, AppError> {
     Ok(AppState::new(db))
 }
 
-fn execute(parsed: Parsed) -> Result<(), AppError> {
+async fn execute(parsed: Parsed) -> Result<(), AppError> {
     let state = open_state()?;
     let json_out = parsed.json;
     match parsed.command {
@@ -254,7 +257,7 @@ fn execute(parsed: Parsed) -> Result<(), AppError> {
                     }
                 }
             };
-            let result = ProviderService::switch(&state, app.clone(), &id)?;
+            let result = ProviderService::switch(&state, app.clone(), &id).await?;
             for warning in &result.warnings {
                 eprintln!("warning: {warning}");
             }
@@ -316,7 +319,7 @@ fn execute(parsed: Parsed) -> Result<(), AppError> {
                     AppError::InvalidInput(format!("no single profile matches '{profile}'"))
                 })?;
             let (warnings, _stop_proxy) =
-                crate::services::profile::ProfileService::apply(&state, &target.id, scope)?;
+                crate::services::profile::ProfileService::apply(&state, &target.id, scope).await?;
             for warning in &warnings {
                 eprintln!("warning: {warning}");
             }

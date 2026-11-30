@@ -55,7 +55,7 @@ pub fn official_provider_supports_proxy_takeover(app_type: &AppType, provider: &
 /// live 配置，使开关即时生效（无需等下一次切换）。
 /// 当前供应商非官方（或不存在）时为 no-op：注入只作用于官方配置，
 /// 第三方 live 配置不受开关影响。
-pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, AppError> {
+pub async fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, AppError> {
     let current_id = ProviderService::current(state, AppType::Codex)?;
     if current_id.is_empty() {
         return Ok(false);
@@ -81,11 +81,10 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
         .proxy_service
         .detect_takeover_in_live_config_for_app(&AppType::Codex);
     if has_live_backup || live_taken_over {
-        futures::executor::block_on(
-            state
-                .proxy_service
-                .update_live_backup_from_provider(AppType::Codex.as_str(), provider),
-        )
+        (state
+            .proxy_service
+            .update_live_backup_from_provider(AppType::Codex.as_str(), provider))
+        .await
         .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
         return Ok(true);
     }
@@ -301,7 +300,7 @@ impl ProviderService {
     }
 
     /// Update a provider
-    pub fn update(
+    pub async fn update(
         state: &AppState,
         app_type: AppType,
         original_id: Option<&str>,
@@ -479,21 +478,19 @@ impl ProviderService {
                 if matches!(app_type, AppType::ClaudeDesktop) {
                     write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
                 } else {
-                    futures::executor::block_on(
-                        state
-                            .proxy_service
-                            .update_live_backup_from_provider(app_type.as_str(), &provider),
-                    )
+                    (state
+                        .proxy_service
+                        .update_live_backup_from_provider(app_type.as_str(), &provider))
+                    .await
                     .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
                 }
 
-                if futures::executor::block_on(state.proxy_service.is_running()) {
+                if state.proxy_service.is_running().await {
                     if matches!(app_type, AppType::Claude) {
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_claude_live_from_provider_while_proxy_active(&provider),
-                        )
+                        (state
+                            .proxy_service
+                            .sync_claude_live_from_provider_while_proxy_active(&provider))
+                        .await
                         .map_err(|e| {
                             AppError::Message(format!("同步 Claude Live 配置失败: {e}"))
                         })?;
@@ -502,11 +499,10 @@ impl ProviderService {
                         // model_catalog_json file. Refresh takeover-owned Live
                         // immediately so adding/removing mappings cannot leave
                         // the previous catalog pointer and capabilities active.
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_codex_live_from_provider_while_proxy_active(&provider),
-                        )
+                        (state
+                            .proxy_service
+                            .sync_codex_live_from_provider_while_proxy_active(&provider))
+                        .await
                         .map_err(|e| AppError::Message(format!("同步 Codex Live 配置失败: {e}")))?;
                     }
                 }
@@ -667,7 +663,11 @@ impl ProviderService {
     ///    c. Update database is_current (as default for new devices)
     ///    d. Write target provider config to live files
     ///    e. Sync MCP configuration
-    pub fn switch(state: &AppState, app_type: AppType, id: &str) -> Result<SwitchResult, AppError> {
+    pub async fn switch(
+        state: &AppState,
+        app_type: AppType,
+        id: &str,
+    ) -> Result<SwitchResult, AppError> {
         // Check if provider exists
         let providers = state.db.get_all_providers(app_type.as_str())?;
         let _provider = providers
@@ -698,9 +698,12 @@ impl ProviderService {
             app_type,
             AppType::Claude | AppType::Codex | AppType::Gemini | AppType::GrokBuild
         ) {
-            Some(futures::executor::block_on(
-                state.proxy_service.lock_switch_for_app(app_type.as_str()),
-            ))
+            Some(
+                state
+                    .proxy_service
+                    .lock_switch_for_app(app_type.as_str())
+                    .await,
+            )
         } else {
             None
         };
@@ -743,11 +746,10 @@ impl ProviderService {
                 id
             );
 
-            futures::executor::block_on(
-                state
-                    .proxy_service
-                    .hot_switch_provider_inner(app_type.as_str(), id),
-            )
+            (state
+                .proxy_service
+                .hot_switch_provider_inner(app_type.as_str(), id))
+            .await
             .map_err(|e| AppError::Message(format!("热切换失败: {e}")))?;
 
             // The proxy server will route requests to the new provider via is_current.
@@ -916,11 +918,11 @@ impl ProviderService {
     }
 
     /// Sync current provider to live configuration (re-export)
-    pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
-        sync_current_to_live(state)
+    pub async fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
+        sync_current_to_live(state).await
     }
 
-    pub fn sync_current_provider_for_app(
+    pub async fn sync_current_provider_for_app(
         state: &AppState,
         app_type: AppType,
     ) -> Result<(), AppError> {
@@ -958,11 +960,10 @@ impl ProviderService {
                 return Ok(());
             }
 
-            futures::executor::block_on(
-                state
-                    .proxy_service
-                    .update_live_backup_from_provider(app_type.as_str(), provider),
-            )
+            (state
+                .proxy_service
+                .update_live_backup_from_provider(app_type.as_str(), provider))
+            .await
             .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
             return Ok(());
         }

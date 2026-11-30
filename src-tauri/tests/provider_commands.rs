@@ -1,5 +1,7 @@
+#![allow(clippy::disallowed_methods)]
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use support::BlockOnExt;
 
 use cc_switch_lib::{
     get_codex_auth_path, get_codex_config_path, import_default_config_test_hook, read_json_file,
@@ -78,6 +80,7 @@ fn grokbuild_import_and_switch_write_live_config() {
         .expect("save second Grok Build provider");
 
     switch_provider_test_hook(&state, AppType::GrokBuild, "relay")
+        .wait()
         .expect("switch Grok Build provider");
 
     assert_eq!(
@@ -389,6 +392,7 @@ command = "say"
     let app_state = create_test_state_with_config(&config).expect("create test state");
 
     switch_provider_test_hook(&app_state, AppType::Codex, "new-provider")
+        .wait()
         .expect("switch provider should succeed");
 
     let auth_value: serde_json::Value =
@@ -475,6 +479,7 @@ fn switch_provider_missing_provider_returns_error() {
     let app_state = create_test_state_with_config(&config).expect("create test state");
 
     let err = switch_provider_test_hook(&app_state, AppType::Claude, "missing-provider")
+        .wait()
         .expect_err("switching to a missing provider should fail");
 
     let err_str = err.to_string();
@@ -544,6 +549,7 @@ fn switch_provider_updates_claude_live_and_state() {
     let app_state = create_test_state_with_config(&config).expect("create test state");
 
     switch_provider_test_hook(&app_state, AppType::Claude, "new-provider")
+        .wait()
         .expect("switch provider should succeed");
 
     let live_after: serde_json::Value =
@@ -643,6 +649,7 @@ fn switch_provider_codex_missing_auth_returns_error_and_keeps_state() {
     let app_state = create_test_state_with_config(&config).expect("create test state");
 
     let err = switch_provider_test_hook(&app_state, AppType::Codex, "invalid")
+        .wait()
         .expect_err("switching should fail when auth missing");
     match err {
         AppError::Config(msg) => assert!(

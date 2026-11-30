@@ -244,9 +244,16 @@ impl ProxyService {
 
     /// 设置 AppHandle（在应用初始化时调用）
     pub fn set_app_handle(&self, handle: tauri::AppHandle) {
-        futures::executor::block_on(async {
-            *self.app_handle.write().await = Some(handle);
-        });
+        // 初始化时无人持锁，try_write 必然成功；万一被占用则异步写入（REF-17）
+        match self.app_handle.try_write() {
+            Ok(mut guard) => *guard = Some(handle),
+            Err(_) => {
+                let slot = self.app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    *slot.write().await = Some(handle);
+                });
+            }
+        }
     }
 
     pub(crate) async fn lock_switch_for_app(
@@ -639,20 +646,20 @@ impl ProxyService {
         Ok(())
     }
 
-    /// 同步关闭指定应用的 Live 接管（恢复配置并清标志，不停止代理服务）。
+    /// 关闭指定应用的 Live 接管（恢复配置并清标志，不停止代理服务）。
     ///
-    /// 用于 `ProfileService::apply` 等 sync 路径：调用者所在线程可能没有 Tokio
-    /// runtime，无法执行 `set_takeover_for_app(false)` 里的停止服务/等待任务等
-    /// Tokio IO。这里只恢复 Live 文件、删除备份、清除 DB 接管标志，让后续
+    /// 用于 `ProfileService::apply`：不执行 `set_takeover_for_app(false)` 里的
+    /// 停止服务/等待任务，只恢复 Live 文件、删除备份、清除 DB 接管标志，让后续
     /// `ProviderService::switch` 能正常写入官方供应商配置。
     ///
     /// 代理服务本身保持运行；当最后一个应用也关闭接管后，下次用户手动关闭
     /// 代理或程序退出时会自然停止。
-    pub fn disable_takeover_for_app_sync(&self, app_type: &AppType) -> Result<(), String> {
+    pub async fn disable_takeover_for_app(&self, app_type: &AppType) -> Result<(), String> {
         let app_type_str = app_type.as_str();
 
         // 1) 恢复原始 Live 配置（备份 → SSOT → 清理占位符 三层兜底）
-        futures::executor::block_on(self.restore_live_config_for_app_with_fallback_inner(app_type))
+        self.restore_live_config_for_app_with_fallback_inner(app_type)
+            .await
             .map_err(|e| format!("恢复 {app_type_str} Live 配置失败: {e}"))?;
 
         // 2) 删除该 app 的备份

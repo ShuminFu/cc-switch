@@ -1,8 +1,10 @@
+#![allow(clippy::disallowed_methods)]
 //! 项目 Profile 快照/应用的端到端集成测试
 //!
 //! 全链路 apply 会写 live 配置文件——support.rs 已把 HOME 指向临时目录，安全。
 
 use std::fs;
+use support::BlockOnExt;
 
 use serde_json::json;
 
@@ -197,7 +199,9 @@ fn profile_snapshot_apply_roundtrip_restores_configuration() {
     );
 
     // ---- 改动全部四类配置（走真实切换路径）----
-    ProviderService::switch(&state, AppType::Claude, "p2").expect("switch to p2");
+    ProviderService::switch(&state, AppType::Claude, "p2")
+        .wait()
+        .expect("switch to p2");
     // Desktop 现在有自己的项目分组；Claude 分组 apply 不应再影响 Desktop
     #[cfg(any(target_os = "macos", windows))]
     ProviderService::switch(&state, AppType::ClaudeDesktop, "d2").expect("switch desktop to d2");
@@ -209,6 +213,7 @@ fn profile_snapshot_apply_roundtrip_restores_configuration() {
 
     // ---- 应用项目 A（Claude 组）：只复原 Claude 侧 ----
     let (warnings, _) = ProfileService::apply(&state, &profile_a.id, ProfileScope::Claude)
+        .wait()
         .expect("apply profile A");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
 
@@ -323,6 +328,7 @@ fn shared_profile_sides_are_isolated_and_mergeable() {
 
     // 按 Codex 组应用：只动 codex 组的 current 标记，Claude 侧原样不动
     let (warnings, _) = ProfileService::apply(&state, &project.id, ProfileScope::Codex)
+        .wait()
         .expect("apply project on codex side");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
 
@@ -359,6 +365,7 @@ fn shared_profile_sides_are_isolated_and_mergeable() {
 
     // 同一共享项目在 Claude 页应用：该侧未拍过快照 → 不动配置、标记 current、返回提示
     let (warnings, _) = ProfileService::apply(&state, &project.id, ProfileScope::Claude)
+        .wait()
         .expect("apply project on claude side");
     assert_eq!(warnings.len(), 1, "uncaptured side yields one hint");
     assert!(warnings[0].contains("no claude configuration captured"));
@@ -423,6 +430,7 @@ fn profile_apply_reports_dangling_references_and_continues() {
     state.db.save_profile(&profile).expect("save profile");
 
     let (warnings, _) = ProfileService::apply(&state, "dangling-test", ProfileScope::Claude)
+        .wait()
         .expect("apply succeeds");
     assert_eq!(
         warnings.len(),
@@ -540,11 +548,14 @@ fn switching_profile_autosaves_previous_profile_state() {
     let project_a = ProfileService::create(&state, "Project A", ProfileScope::Claude)
         .expect("create project A");
     let (warnings, _) = ProfileService::apply(&state, &project_a.id, ProfileScope::Claude)
+        .wait()
         .expect("apply project A");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
 
     // ---- 在 A 下改到状态 Y（p2 / m2 / pr2），然后据此创建 Project B ----
-    ProviderService::switch(&state, AppType::Claude, "p2").expect("switch to p2");
+    ProviderService::switch(&state, AppType::Claude, "p2")
+        .wait()
+        .expect("switch to p2");
     McpService::toggle_app(&state, "m1", AppType::Claude, false).expect("disable m1");
     McpService::toggle_app(&state, "m2", AppType::Claude, true).expect("enable m2");
     PromptService::enable_prompt(&state, AppType::Claude, "pr2").expect("enable pr2");
@@ -554,6 +565,7 @@ fn switching_profile_autosaves_previous_profile_state() {
 
     // ---- 从 A 切换到 B：自动把当前状态 Y 保存到 A，再加载 B 的 Y ----
     let (warnings, _) = ProfileService::apply(&state, &project_b.id, ProfileScope::Claude)
+        .wait()
         .expect("switch to project B");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
 
@@ -589,12 +601,15 @@ fn switching_profile_autosaves_previous_profile_state() {
     assert_eq!(payload_a.prompts.claude.as_deref(), Some("pr2"));
 
     // ---- 在 B 下改回状态 X，再切换回 A ----
-    ProviderService::switch(&state, AppType::Claude, "p1").expect("switch to p1");
+    ProviderService::switch(&state, AppType::Claude, "p1")
+        .wait()
+        .expect("switch to p1");
     McpService::toggle_app(&state, "m1", AppType::Claude, true).expect("enable m1");
     McpService::toggle_app(&state, "m2", AppType::Claude, false).expect("disable m2");
     PromptService::enable_prompt(&state, AppType::Claude, "pr1").expect("enable pr1");
 
     let (warnings, _) = ProfileService::apply(&state, &project_a.id, ProfileScope::Claude)
+        .wait()
         .expect("switch back to project A");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
 
@@ -677,7 +692,9 @@ fn profile_switch_auto_disables_takeover_before_apply() {
         .expect("save custom2 provider");
 
     // 初始状态：custom1 + 代理接管
-    ProviderService::switch(&state, AppType::Claude, "custom1").expect("switch to custom1");
+    ProviderService::switch(&state, AppType::Claude, "custom1")
+        .wait()
+        .expect("switch to custom1");
     let rt = tokio::runtime::Runtime::new().expect("create tokio runtime");
     rt.block_on(state.proxy_service.set_takeover_for_app("claude", true))
         .expect("enable claude takeover");
@@ -707,6 +724,7 @@ fn profile_switch_auto_disables_takeover_before_apply() {
 
     // ---- 应用项目：应无条件自动关闭接管，再切换到 custom2 ----
     let (warnings, _) = ProfileService::apply(&state, &project.id, ProfileScope::Claude)
+        .wait()
         .expect("apply custom2 project");
     assert!(
         warnings.is_empty(),
@@ -851,8 +869,9 @@ fn applying_profile_captured_without_prompt_disables_active_prompt() {
 
     // Now a prompt gets enabled; applying the profile must turn it off again.
     PromptService::enable_prompt(&state, AppType::Claude, "pr1").expect("enable pr1");
-    let (warnings, _) =
-        ProfileService::apply(&state, &quiet.id, ProfileScope::Claude).expect("apply profile");
+    let (warnings, _) = ProfileService::apply(&state, &quiet.id, ProfileScope::Claude)
+        .wait()
+        .expect("apply profile");
     assert!(
         warnings.iter().all(|w| !w.contains("disable prompt")),
         "{warnings:?}"
@@ -904,9 +923,12 @@ fn gemini_profile_scope_roundtrip() {
     assert_eq!(payload.providers.gemini.as_deref(), Some("g1"));
     assert_eq!(payload.providers.claude, None, "claude slot untouched");
 
-    ProviderService::switch(&state, AppType::Gemini, "g2").expect("switch gemini to g2");
+    ProviderService::switch(&state, AppType::Gemini, "g2")
+        .wait()
+        .expect("switch gemini to g2");
 
     let (warnings, _) = ProfileService::apply(&state, &project.id, ProfileScope::Gemini)
+        .wait()
         .expect("apply gemini profile");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     assert_eq!(
@@ -992,7 +1014,9 @@ fn profile_with_an_invalid_target_provider_leaves_the_app_untouched() {
         .db
         .save_provider(AppType::Claude.as_str(), &claude_provider("good", "k"))
         .expect("save good");
-    ProviderService::switch(&state, AppType::Claude, "good").expect("switch to good");
+    ProviderService::switch(&state, AppType::Claude, "good")
+        .wait()
+        .expect("switch to good");
     // settings_config that is not an object fails validation (PROF-01 step 1).
     let broken = Provider::with_id("broken".into(), "Broken".into(), json!("oops"), None);
     state
@@ -1019,6 +1043,7 @@ fn profile_with_an_invalid_target_provider_leaves_the_app_untouched() {
     state.db.save_profile(&profile).expect("save profile");
 
     let outcome = ProfileService::apply_detailed(&state, "invalid-target", ProfileScope::Claude)
+        .wait()
         .expect("apply returns warnings, not an error");
     assert!(
         outcome.warnings.iter().any(|w| w.contains("is invalid")),
@@ -1073,7 +1098,11 @@ fn apply_fails_before_any_change_when_the_profile_payload_is_corrupt() {
         .save_profile(&mk("corrupt", "{not json"))
         .expect("save corrupt");
 
-    assert!(ProfileService::apply(&state, "corrupt", ProfileScope::Claude).is_err());
+    assert!(
+        ProfileService::apply(&state, "corrupt", ProfileScope::Claude)
+            .wait()
+            .is_err()
+    );
     assert_eq!(
         state.db.get_current_profile_id("claude").expect("current"),
         Some("current".to_string())

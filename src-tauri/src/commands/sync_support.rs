@@ -9,7 +9,11 @@ use crate::store::AppState;
 
 pub(crate) fn run_post_import_sync(db: Arc<Database>) -> Result<(), AppError> {
     let app_state = AppState::new(db);
-    ProviderService::sync_current_to_live(&app_state)?;
+    // 始终在 spawn_blocking 线程上调用：自同步写入标记（`as_sync_own_writes`）
+    // 是线程级的，整个同步必须留在本线程完成，因此这里同步驱动异步的 live 同步。
+    // 这是 REF-17 之后唯一保留的生产代码 block_on。
+    #[allow(clippy::disallowed_methods)]
+    futures::executor::block_on(ProviderService::sync_current_to_live(&app_state))?;
     settings::reload_settings()?;
     Ok(())
 }

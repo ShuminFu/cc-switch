@@ -54,7 +54,7 @@ pub fn add_provider(
 
 #[tauri::command]
 #[specta::specta]
-pub fn update_provider(
+pub async fn update_provider(
     state: State<'_, AppState>,
     app: String,
     provider: Provider,
@@ -62,6 +62,7 @@ pub fn update_provider(
 ) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     (ProviderService::update(state.inner(), app_type, originalId.as_deref(), provider)
+        .await
         .map_err(|e| e.to_string()))
     .map_err(AppError::from)
 }
@@ -94,33 +95,35 @@ pub fn remove_provider_from_live_config(
     .map_err(AppError::from)
 }
 
-fn switch_provider_internal(
+async fn switch_provider_internal(
     state: &AppState,
     app_type: AppType,
     id: &str,
 ) -> Result<SwitchResult, AppError> {
-    ProviderService::switch(state, app_type, id)
+    ProviderService::switch(state, app_type, id).await
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
-pub fn switch_provider_test_hook(
+pub async fn switch_provider_test_hook(
     state: &AppState,
     app_type: AppType,
     id: &str,
 ) -> Result<SwitchResult, AppError> {
-    switch_provider_internal(state, app_type, id)
+    switch_provider_internal(state, app_type, id).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn switch_provider(
+pub async fn switch_provider(
     state: State<'_, AppState>,
     app: String,
     id: String,
 ) -> Result<SwitchResult, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    (switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string()))
-        .map_err(AppError::from)
+    (switch_provider_internal(&state, app_type, &id)
+        .await
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {

@@ -1199,6 +1199,7 @@ wire_api = "responses"
         .expect("enable Codex takeover");
 
     crate::services::provider::ProviderService::sync_current_to_live(&state)
+        .await
         .expect("sync current providers while Codex is taken over");
 
     let live_auth: Value =
@@ -1320,6 +1321,7 @@ wire_api = "responses"
     );
 
     crate::services::provider::ProviderService::sync_current_to_live(&state)
+        .await
         .expect("sync current providers during takeover activation");
 
     let live_auth: Value =
@@ -3167,6 +3169,7 @@ requires_openai_auth = true
     .expect("seed restored backup");
 
     crate::services::provider::ProviderService::switch(&state, AppType::Codex, "b")
+        .await
         .expect("provider switch to provider b");
     state.proxy_service.stop().await.expect("stop proxy server");
 
@@ -3307,6 +3310,7 @@ requires_openai_auth = true
     std::fs::create_dir_all(&catalog_path).expect("turn catalog path into directory");
 
     let err = crate::services::provider::ProviderService::switch(&state, AppType::Codex, "b")
+        .await
         .expect_err("provider switch should fail when catalog cannot be written");
     state.proxy_service.stop().await.expect("stop proxy server");
 
@@ -3390,6 +3394,7 @@ async fn codex_direct_live_write_rolls_back_when_provider_commit_fails() {
     }
 
     let error = crate::services::provider::ProviderService::switch(&state, AppType::Codex, "b")
+        .await
         .expect_err("database commit should fail");
     state.proxy_service.stop().await.expect("stop proxy server");
 

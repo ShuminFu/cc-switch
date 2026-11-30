@@ -1,3 +1,5 @@
+// 测试代码可以同步驱动 future（REF-17 的 disallowed-methods 只约束生产代码）
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 mod app_capabilities;
 mod app_config;
 mod app_store;
@@ -38,6 +40,8 @@ mod services;
 mod session_manager;
 mod settings;
 mod store;
+#[cfg(test)]
+mod test_util;
 
 mod tray;
 mod usage_events;

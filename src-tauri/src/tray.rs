@@ -468,7 +468,7 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
     log::info!("应用项目: {profile_id}（{scope_str} 组）");
     let app_handle = app.clone();
     let profile_id = profile_id.to_string();
-    tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn(async move {
         let Some(app_state) = app_handle.try_state::<AppState>() else {
             return;
         };
@@ -476,7 +476,9 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
             app_state.inner(),
             &profile_id,
             scope,
-        ) {
+        )
+        .await
+        {
             Ok(outcome) => {
                 for warning in &outcome.warnings {
                     log::warn!("[Profile] 应用项目 {profile_id} 警告: {warning}");
@@ -562,8 +564,8 @@ pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> boo
             let app_handle = app.clone();
             let provider_id = suffix.to_string();
             let app_type = section.app_type.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                if let Err(e) = handle_provider_click(&app_handle, &app_type, &provider_id) {
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = handle_provider_click(&app_handle, &app_type, &provider_id).await {
                     log::error!("切换{}供应商失败: {e}", section.log_name);
                 }
             });
@@ -658,7 +660,7 @@ async fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result
 }
 
 /// 处理供应商点击：关闭 auto_failover + 切换供应商
-fn handle_provider_click(
+async fn handle_provider_click(
     app: &tauri::AppHandle,
     app_type: &AppType,
     provider_id: &str,
@@ -674,7 +676,8 @@ fn handle_provider_click(
 
         // 切换供应商。需要本地路由的供应商也不在这里自动启动代理，
         // 由用户在页面/设置中手动开启。
-        crate::services::ProviderService::switch(app_state.inner(), app_type.clone(), provider_id)?;
+        crate::services::ProviderService::switch(app_state.inner(), app_type.clone(), provider_id)
+            .await?;
 
         // 更新托盘菜单（合并重建，PLAT-01）
         request_tray_rebuild(app);
@@ -736,11 +739,17 @@ pub fn create_tray_menu(
         .separator();
 
     // Pre-compute proxy running state (used to disable official providers in tray menu)
-    // 优先非阻塞读取；仅在服务器正处于启动/停止（写锁）时才同步等待
-    let is_proxy_running = app_state
-        .proxy_service
-        .try_is_running()
-        .unwrap_or_else(|| futures::executor::block_on(app_state.proxy_service.is_running()));
+    // 非阻塞读取（REF-17）：服务器正处于启动/停止（写锁）时先按"运行中"保守构建
+    // （只会暂时禁用官方供应商项），并在锁释放后异步重建一次菜单。
+    let is_proxy_running = app_state.proxy_service.try_is_running().unwrap_or_else(|| {
+        let proxy_service = app_state.proxy_service.clone();
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = proxy_service.is_running().await;
+            refresh_tray_menu(&app);
+        });
+        true
+    });
 
     // 每个应用类型折叠为子菜单，避免供应商过多时菜单过长
     for section in TRAY_SECTIONS.iter() {

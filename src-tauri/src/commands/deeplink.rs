@@ -29,8 +29,8 @@ pub fn merge_deeplink_config(
 /// Import a provider from a deep link request (legacy, kept for compatibility)
 #[tauri::command]
 #[specta::specta]
-pub fn import_from_deeplink(
-    state: State<AppState>,
+pub async fn import_from_deeplink(
+    state: State<'_, AppState>,
     request: DeepLinkImportRequest,
 ) -> Result<String, AppError> {
     log::info!(
@@ -39,7 +39,9 @@ pub fn import_from_deeplink(
         request.app
     );
 
-    let provider_id = import_provider_from_deeplink(&state, request).map_err(|e| e.to_string())?;
+    let provider_id = import_provider_from_deeplink(&state, request)
+        .await
+        .map_err(|e| e.to_string())?;
 
     log::info!("Successfully imported provider with ID: {provider_id}");
 
@@ -57,8 +59,9 @@ pub async fn import_from_deeplink_unified(
 
     match request.resource.as_str() {
         "provider" => {
-            let provider_id =
-                import_provider_from_deeplink(&state, request).map_err(|e| e.to_string())?;
+            let provider_id = import_provider_from_deeplink(&state, request)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
                 "type": "provider",
                 "id": provider_id

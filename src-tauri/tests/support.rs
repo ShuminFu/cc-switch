@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -83,3 +84,13 @@ pub fn create_test_state_with_config(
     db.migrate_from_json(config)?;
     Ok(AppState::new(db))
 }
+
+/// `future.wait()` == `futures::executor::block_on(future)`：同步测试驱动 async 服务层（REF-17）
+#[allow(dead_code)]
+pub trait BlockOnExt: std::future::Future + Sized {
+    fn wait(self) -> Self::Output {
+        futures::executor::block_on(self)
+    }
+}
+
+impl<F: std::future::Future> BlockOnExt for F {}

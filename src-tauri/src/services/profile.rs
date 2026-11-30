@@ -434,26 +434,27 @@ impl ProfileService {
     /// 返回 `(warnings, should_stop_proxy)`：当当前分组内所有接管都被关闭、且
     /// 其它应用也没有接管时，建议调用者停止代理服务，以便 Claude Desktop 的
     /// "本地路由"总开关同步显示为关闭。
-    pub fn apply(
+    pub async fn apply(
         state: &AppState,
         profile_id: &str,
         scope: ProfileScope,
     ) -> Result<(Vec<String>, bool), AppError> {
-        let outcome = Self::apply_detailed(state, profile_id, scope)?;
+        let outcome = Self::apply_detailed(state, profile_id, scope).await?;
         Ok((outcome.warnings, outcome.should_stop_proxy))
     }
 
     /// 与 [`Self::apply`] 相同，另外返回需要恢复代理接管的应用（PROF-01）：
     /// 应用前处于接管态、但供应商切换失败的应用。恢复接管需要异步代理服务，
     /// 由调用方（命令 / 托盘）在 async runtime 中执行。
-    pub fn apply_detailed(
+    pub async fn apply_detailed(
         state: &AppState,
         profile_id: &str,
         scope: ProfileScope,
     ) -> Result<ProfileApplyOutcome, AppError> {
         // 托盘与界面可能同时触发应用：串行执行，避免两次应用交错出混合状态（PROF-01）
-        static APPLY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _apply_guard = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // 异步互斥（REF-17）：守卫跨 await 持有，std Mutex 会让 future 非 Send
+        static APPLY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _apply_guard = APPLY_LOCK.lock().await;
 
         let mut warnings = Vec::new();
         let mut provider_switch_failed = false;
@@ -520,7 +521,7 @@ impl ProfileService {
                 .get_proxy_config_for_app(app_str)
                 .map(|c| c.enabled)
                 .unwrap_or(false);
-            if let Err(e) = state.proxy_service.disable_takeover_for_app_sync(app) {
+            if let Err(e) = state.proxy_service.disable_takeover_for_app(app).await {
                 warnings.push(format!(
                     "[{app_str}] auto-disable proxy takeover before profile switch failed: {e}"
                 ));
@@ -536,7 +537,7 @@ impl ProfileService {
                 } else {
                     let current = crate::settings::get_effective_current_provider(&state.db, app)?;
                     if current.as_deref() != Some(target_pid.as_str()) {
-                        match ProviderService::switch(state, app.clone(), target_pid) {
+                        match ProviderService::switch(state, app.clone(), target_pid).await {
                             Ok(result) => warnings.extend(result.warnings),
                             Err(e) => {
                                 provider_switch_failed = true;

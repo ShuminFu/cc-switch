@@ -1,0 +1,8 @@
+# REF-17: the service layer is async-first. Blocking on a future from inside the
+# async runtime stalls a worker thread (and nests executors), so production code
+# must `.await` instead. The two justified entry points carry an explicit allow:
+# the CLI's `run()` and the post-import sync on a `spawn_blocking` thread.
+disallowed-methods = [
+    { path = "futures::executor::block_on", reason = "await the future instead (REF-17)" },
+    { path = "tauri::async_runtime::block_on", reason = "await the future instead (REF-17)" },
+]

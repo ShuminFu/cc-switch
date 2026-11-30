@@ -131,16 +131,14 @@ pub async fn save_settings(
         // 迁走而新会话仍写 openai 桶；关闭=会话还原而 live 仍写 custom）。
         // 报错让前端 saved=false 短路还原；回滚是整次保存的事务语义
         // （本开关的保存只携带开关相关字段）。
-        // reapply 内部使用 futures::executor::block_on；直接在 async 命令里调用会阻塞
-        // tokio 工作线程，与 switch_locks 争用时可能死锁。block_in_place 先把本线程上的
-        // 其他任务迁走再执行同步代码（FIX-08）。
+        // reapply 已是 async（REF-17），直接 await；此前需要 block_in_place 避免
+        // 在 tokio 工作线程上 block_on 与 switch_locks 争用而死锁（FIX-08）。
         // 事务式保存（FIX-10）：新设置先只进内存，live 配置（原子写）成功后才落盘；
         // live 写入失败时回滚内存，磁盘上的设置文件与 live 文件都保持原样，
         // 不会出现"设置已切换而 live 仍是旧桶"的分裂状态。
         let staged_previous = crate::settings::stage_settings_in_memory(merged.clone());
-        let reapply_result = tokio::task::block_in_place(|| {
-            crate::services::provider::reapply_current_codex_official_live(state.inner())
-        });
+        let reapply_result =
+            crate::services::provider::reapply_current_codex_official_live(state.inner()).await;
         if let Err(err) = reapply_result {
             log::warn!("统一 Codex 会话历史开关变更后重写 live 配置失败，回滚设置: {err}");
             crate::settings::restore_settings_in_memory(staged_previous);
@@ -151,9 +149,8 @@ pub async fn save_settings(
         if let Err(err) = crate::settings::update_settings(merged) {
             // 设置落盘失败：live 已按新值写入，尽力把 live 恢复到旧设置对应的状态
             crate::settings::restore_settings_in_memory(staged_previous);
-            let _ = tokio::task::block_in_place(|| {
-                crate::services::provider::reapply_current_codex_official_live(state.inner())
-            });
+            let _ =
+                crate::services::provider::reapply_current_codex_official_live(state.inner()).await;
             return Err(AppError::from(err.to_string()));
         }
 
