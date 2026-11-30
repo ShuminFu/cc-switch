@@ -1,7 +1,7 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Eye, EyeOff } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { mcpApi } from "@/lib/api/mcp";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
@@ -32,6 +32,69 @@ export function isRiskyMcpCommand(spec: McpSpec): boolean {
   const joined = [command, ...(spec.args ?? []).map(String)].join(" ");
   return (
     PIPE_TO_SHELL.test(joined) || /\s-(c|Command|EncodedCommand)\b/.test(joined)
+  );
+}
+
+/** Env var names that usually hold credentials; their values are masked. */
+const SECRET_ENV_KEY =
+  /(key|token|secret|passw(or)?d|pwd|auth|credential|private|session|cookie)/i;
+
+export function isSecretEnvKey(key: string): boolean {
+  return SECRET_ENV_KEY.test(key);
+}
+
+export function maskEnvValue(value: string): string {
+  if (!value) return "";
+  return "•".repeat(Math.min(Math.max(value.length, 4), 12));
+}
+
+/** FEAT-05: env vars with values; secret-looking values masked until revealed. */
+function EnvVarList({ env }: { env: Record<string, unknown> }) {
+  const { t } = useTranslation();
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const entries = Object.entries(env);
+  return (
+    <div className="text-xs text-muted-foreground mt-1">
+      <div>{t("deeplink.mcp.envKeys")}:</div>
+      <ul className="mt-0.5 space-y-0.5 font-mono">
+        {entries.map(([key, raw]) => {
+          const value = raw == null ? "" : String(raw);
+          const secret = isSecretEnvKey(key);
+          const shown = !secret || revealed[key];
+          return (
+            <li key={key} className="flex items-center gap-1 break-all">
+              <span className="text-foreground">{key}</span>
+              <span>=</span>
+              <span data-testid={`env-value-${key}`}>
+                {shown ? value : maskEnvValue(value)}
+              </span>
+              {secret && value && (
+                <button
+                  type="button"
+                  className="ml-1 rounded-sm p-0.5 hover:bg-muted"
+                  aria-label={t(
+                    shown
+                      ? "deeplink.mcp.hideValue"
+                      : "deeplink.mcp.revealValue",
+                    { key },
+                  )}
+                  aria-pressed={shown}
+                  onClick={() =>
+                    setRevealed((prev) => ({ ...prev, [key]: !prev[key] }))
+                  }
+                >
+                  {shown ? (
+                    <EyeOff className="h-3 w-3" />
+                  ) : (
+                    <Eye className="h-3 w-3" />
+                  )}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
@@ -96,7 +159,6 @@ export function McpConfirmation({
           {entries.map(([id, spec]) => {
             const risky = isRiskyMcpCommand(spec);
             const exists = existingIds.includes(id);
-            const envKeys = Object.keys(spec.env ?? {});
             return (
               <div
                 key={id}
@@ -120,10 +182,8 @@ export function McpConfirmation({
                     URL: {spec.url}
                   </div>
                 )}
-                {envKeys.length > 0 && (
-                  <div className="text-xs text-muted-foreground mt-1 font-mono break-all">
-                    {t("deeplink.mcp.envKeys")}: {envKeys.join(", ")}
-                  </div>
+                {spec.env && Object.keys(spec.env).length > 0 && (
+                  <EnvVarList env={spec.env} />
                 )}
                 {risky && (
                   <div className="mt-1 flex items-center gap-1 text-xs text-red-600 dark:text-red-400">

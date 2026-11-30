@@ -2535,7 +2535,9 @@
       "envKeys": "環境變數",
       "riskyCommand": "此伺服器會執行 shell 直譯器或下載並執行腳本。請僅在信任來源時匯入。",
       "mergeExisting": "同時為目標應用啟用 {{count}} 個已存在的伺服器（不會修改其設定）",
-      "skippedExisting": "{{count}} 個已存在的 MCP 伺服器保持不變"
+      "skippedExisting": "{{count}} 個已存在的 MCP 伺服器保持不變",
+      "revealValue": "顯示 {{key}} 的值",
+      "hideValue": "隱藏 {{key}} 的值"
     },
     "prompt": {
       "title": "匯入系統提示詞",

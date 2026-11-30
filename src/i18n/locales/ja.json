@@ -2535,7 +2535,9 @@
       "envKeys": "環境変数",
       "riskyCommand": "このサーバーはシェルインタープリターを実行するか、スクリプトをダウンロードして実行します。信頼できる提供元の場合のみインポートしてください。",
       "mergeExisting": "既存の {{count}} 件のサーバーも対象アプリで有効にする（設定は変更されません）",
-      "skippedExisting": "既存の MCP サーバー {{count}} 件は変更されませんでした"
+      "skippedExisting": "既存の MCP サーバー {{count}} 件は変更されませんでした",
+      "revealValue": "{{key}} の値を表示",
+      "hideValue": "{{key}} の値を隠す"
     },
     "prompt": {
       "title": "システムプロンプトをインポート",

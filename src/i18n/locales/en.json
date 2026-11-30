@@ -2535,7 +2535,9 @@
       "envKeys": "Environment variables",
       "riskyCommand": "This server runs a shell interpreter or downloads and executes a script. Only import it if you trust the source.",
       "mergeExisting": "Also enable {{count}} existing server(s) for the target apps (their configuration will not be changed)",
-      "skippedExisting": "{{count}} existing MCP server(s) were left unchanged"
+      "skippedExisting": "{{count}} existing MCP server(s) were left unchanged",
+      "revealValue": "Show value of {{key}}",
+      "hideValue": "Hide value of {{key}}"
     },
     "prompt": {
       "title": "Import System Prompt",
