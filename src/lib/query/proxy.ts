@@ -185,7 +185,7 @@ export function useProxyConfig() {
  */
 export function useGlobalProxyConfig() {
   return useQuery({
-    queryKey: ["globalProxyConfig"],
+    queryKey: queryKeys.globalProxy.config,
     queryFn: () => proxyApi.getGlobalProxyConfig(),
   });
 }
@@ -202,7 +202,9 @@ export function useUpdateGlobalProxyConfig() {
       proxyApi.updateGlobalProxyConfig(config),
     onSuccess: () => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
-      void queryClient.invalidateQueries({ queryKey: ["globalProxyConfig"] });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.globalProxy.config,
+      });
       void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.config });
       void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
     },
@@ -219,7 +221,7 @@ export function useUpdateGlobalProxyConfig() {
  */
 export function useAppProxyConfig(appType: string) {
   return useQuery({
-    queryKey: ["appProxyConfig", appType],
+    queryKey: queryKeys.appProxyConfig(appType),
     queryFn: () => proxyApi.getProxyConfigForApp(appType),
     enabled: !!appType,
   });
@@ -238,10 +240,10 @@ export function useUpdateAppProxyConfig() {
     onSuccess: (_, variables) => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
       void queryClient.invalidateQueries({
-        queryKey: ["appProxyConfig", variables.appType],
+        queryKey: queryKeys.appProxyConfig(variables.appType),
       });
       void queryClient.invalidateQueries({
-        queryKey: ["autoFailoverEnabled", variables.appType],
+        queryKey: queryKeys.failover.autoEnabled(variables.appType),
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.config });
       void queryClient.invalidateQueries({

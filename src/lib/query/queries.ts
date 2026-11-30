@@ -319,7 +319,7 @@ export const useSessionMessagesQuery = (
   sourcePath?: string,
 ) => {
   return useQuery<SessionMessage[]>({
-    queryKey: ["sessionMessages", providerId, sourcePath],
+    queryKey: queryKeys.sessionMessages(providerId, sourcePath),
     queryFn: async () => sessionsApi.getMessages(providerId!, sourcePath!),
     enabled: Boolean(providerId && sourcePath),
     staleTime: 30 * 1000,

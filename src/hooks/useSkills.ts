@@ -83,7 +83,7 @@ export function useInstallSkill() {
       const { skill } = _vars;
       // 直接更新 installed 缓存
       queryClient.setQueryData<InstalledSkill[]>(
-        ["skills", "installed"],
+        queryKeys.skills.installed,
         (oldData) => {
           if (!oldData) return [installedSkill];
           return [...oldData, installedSkill];
@@ -97,7 +97,7 @@ export function useInstallSkill() {
       const skillKey = `${installName}:${skill.repoOwner.toLowerCase()}:${skill.repoName.toLowerCase()}`;
 
       queryClient.setQueryData<DiscoverableSkill[]>(
-        ["skills", "discoverable"],
+        queryKeys.skills.discoverable,
         (oldData) => {
           if (!oldData) return oldData;
           return oldData.map((s) => {
@@ -126,7 +126,7 @@ export function useUninstallSkill() {
     onSuccess: ({ skillKey }, _vars) => {
       // 直接更新 installed 缓存，移除该 skill
       queryClient.setQueryData<InstalledSkill[]>(
-        ["skills", "installed"],
+        queryKeys.skills.installed,
         (oldData) => {
           if (!oldData) return oldData;
           return oldData.filter((s) => s.id !== _vars.id);
@@ -135,7 +135,7 @@ export function useUninstallSkill() {
 
       // 更新 discoverable 缓存中对应技能的 installed 状态
       queryClient.setQueryData<DiscoverableSkill[]>(
-        ["skills", "discoverable"],
+        queryKeys.skills.discoverable,
         (oldData) => {
           if (!oldData) return oldData;
           return oldData.map((s) => {
@@ -224,7 +224,7 @@ export function useImportSkillsFromApps() {
     onSuccess: (importedSkills) => {
       // 直接更新 installed 缓存
       queryClient.setQueryData<InstalledSkill[]>(
-        ["skills", "installed"],
+        queryKeys.skills.installed,
         (oldData) => mergeImportedSkills(oldData, importedSkills),
       );
       // 刷新 unmanaged 列表（已被导入的应该移除）
@@ -295,7 +295,7 @@ export function useInstallSkillsFromZip() {
     onSuccess: (installedSkills) => {
       // 直接更新 installed 缓存
       queryClient.setQueryData<InstalledSkill[]>(
-        ["skills", "installed"],
+        queryKeys.skills.installed,
         (oldData) => {
           if (!oldData) return installedSkills;
           return [...oldData, ...installedSkills];
@@ -328,7 +328,7 @@ export function useUpdateSkill() {
     mutationFn: (id: string) => skillsApi.updateSkill(id),
     onSuccess: (updatedSkill) => {
       queryClient.setQueryData<InstalledSkill[]>(
-        ["skills", "installed"],
+        queryKeys.skills.installed,
         (oldData) => {
           if (!oldData) return [updatedSkill];
           return oldData.map((s) =>
@@ -337,7 +337,7 @@ export function useUpdateSkill() {
         },
       );
       queryClient.setQueryData<SkillUpdateInfo[]>(
-        ["skills", "updates"],
+        queryKeys.skills.updates,
         (oldData) => {
           if (!oldData) return oldData;
           return oldData.filter((u) => u.id !== updatedSkill.id);
@@ -359,7 +359,7 @@ export function useSearchSkillsSh(
   offset: number,
 ) {
   return useQuery({
-    queryKey: ["skills", "skillssh", query, limit, offset],
+    queryKey: queryKeys.skillsSh(query, limit, offset),
     queryFn: () => skillsApi.searchSkillsSh(query, limit, offset),
     enabled: query.length >= 2,
     staleTime: 5 * 60 * 1000,

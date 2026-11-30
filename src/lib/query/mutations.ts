@@ -91,16 +91,16 @@ export const useAddProviderMutation = (appId: AppId) => {
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omo.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
+          queryKey: queryKeys.omo.providerCount,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlim.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
+          queryKey: queryKeys.omoSlim.providerCount,
         });
       }
 
@@ -203,16 +203,16 @@ export const useDeleteProviderMutation = (appId: AppId) => {
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omo.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
+          queryKey: queryKeys.omo.providerCount,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlim.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
+          queryKey: queryKeys.omoSlim.providerCount,
         });
       }
 
@@ -277,10 +277,10 @@ export const useSwitchProviderMutation = (appId: AppId) => {
           queryKey: queryKeys.opencodeLiveProviderIds,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omo.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlim.currentProviderId,
         });
       }
       if (appId === "openclaw") {
@@ -336,7 +336,7 @@ export const useDeleteSessionMutation = () => {
       return input;
     },
     onSuccess: async (input) => {
-      queryClient.setQueryData<SessionMeta[]>(["sessions"], (current) =>
+      queryClient.setQueryData<SessionMeta[]>(queryKeys.sessions, (current) =>
         (current ?? []).filter(
           (session) =>
             !(
@@ -347,7 +347,7 @@ export const useDeleteSessionMutation = () => {
         ),
       );
       queryClient.removeQueries({
-        queryKey: ["sessionMessages", input.providerId, input.sourcePath],
+        queryKey: queryKeys.sessionMessages(input.providerId, input.sourcePath),
       });
 
       await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });

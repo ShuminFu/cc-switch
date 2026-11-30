@@ -35,4 +35,58 @@ export const queryKeys = {
     circuitBreakerConfig: ["circuitBreakerConfig"] as const,
   },
   claudeDesktopStatus: ["claudeDesktopStatus"] as const,
+  claudeDesktopDefaultRoutes: ["claudeDesktopDefaultRoutes"] as const,
+  modelsDevPricing: ["models-dev-pricing"] as const,
+  healthCheck: ["healthCheck"] as const,
+  dbBackups: ["db-backups"] as const,
+  sessionMessages: (
+    providerId: string | undefined,
+    sourcePath: string | undefined,
+  ) => ["sessionMessages", providerId, sourcePath] as const,
+  skillsSh: (query: string, limit: number, offset: number) =>
+    ["skills", "skillssh", query, limit, offset] as const,
+  globalProxy: {
+    url: ["globalProxyUrl"] as const,
+    upstreamStatus: ["upstreamProxyStatus"] as const,
+    config: ["globalProxyConfig"] as const,
+  },
+  appProxyConfig: (appType: string | undefined) =>
+    ["appProxyConfig", appType] as const,
+  managedAuthStatus: (authProvider: string) =>
+    ["managed-auth-status", authProvider] as const,
+  subscription: {
+    all: ["subscription"] as const,
+    quota: (appId: string) => ["subscription", "quota", appId] as const,
+  },
+  quota: {
+    codexOauth: (accountId: string | null | undefined) =>
+      ["codex_oauth", "quota", accountId ?? "default"] as const,
+    copilot: (accountId: string | null | undefined) =>
+      ["copilot", "quota", accountId ?? "default"] as const,
+  },
+  omo: {
+    currentProviderId: ["omo", "current-provider-id"] as const,
+    providerCount: ["omo", "provider-count"] as const,
+  },
+  omoSlim: {
+    currentProviderId: ["omo-slim", "current-provider-id"] as const,
+    providerCount: ["omo-slim", "provider-count"] as const,
+  },
+  failover: {
+    providerHealthAll: ["providerHealth"] as const,
+    providerHealth: (
+      providerId: string | undefined,
+      appType: string | undefined,
+    ) => ["providerHealth", providerId, appType] as const,
+    circuitBreakerStatsAll: ["circuitBreakerStats"] as const,
+    circuitBreakerStats: (
+      providerId: string | undefined,
+      appType: string | undefined,
+    ) => ["circuitBreakerStats", providerId, appType] as const,
+    queue: (appType: string | undefined) => ["failoverQueue", appType] as const,
+    availableProviders: (appType: string | undefined) =>
+      ["availableProvidersForFailover", appType] as const,
+    autoEnabled: (appType: string | undefined) =>
+      ["autoFailoverEnabled", appType] as const,
+  },
 } as const;

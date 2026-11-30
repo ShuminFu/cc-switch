@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { settingsApi } from "@/lib/api/settings";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 const KEY = ["settings", "providerSecretsVault"] as const;
 
@@ -28,7 +29,9 @@ export function ProviderSecretsCard() {
     try {
       const count = await settingsApi.setProviderSecretsInKeychain(enabled);
       await queryClient.invalidateQueries({ queryKey: KEY });
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.providers.all,
+      });
       toast.success(
         t(
           enabled

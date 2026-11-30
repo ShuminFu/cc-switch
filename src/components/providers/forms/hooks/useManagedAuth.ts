@@ -8,6 +8,7 @@ import type {
   ManagedAuthDeviceCodeResponse,
 } from "@/lib/api";
 import { logger } from "@/lib/log";
+import { queryKeys } from "@/lib/query/keys";
 
 type PollingState = "idle" | "polling" | "success" | "error";
 
@@ -16,7 +17,7 @@ export function useManagedAuth(
   githubDomain?: string,
 ) {
   const queryClient = useQueryClient();
-  const queryKey = ["managed-auth-status", authProvider];
+  const queryKey = queryKeys.managedAuthStatus(authProvider);
 
   const [pollingState, setPollingState] = useState<PollingState>("idle");
   const [deviceCode, setDeviceCode] =

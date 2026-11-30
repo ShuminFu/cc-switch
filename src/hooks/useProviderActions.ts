@@ -299,7 +299,7 @@ export function useProviderActions(
           queryKey: usageKeys.script(provider.id, activeApp),
         });
         await queryClient.invalidateQueries({
-          queryKey: ["subscription", "quota", activeApp],
+          queryKey: queryKeys.subscription.quota(activeApp),
         });
         toast.success(t("provider.usageSaved"), { closeButton: true });
       } catch (error) {

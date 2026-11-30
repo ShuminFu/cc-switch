@@ -17,13 +17,14 @@ import {
   type UpstreamProxyStatus,
   type DetectedProxy,
 } from "@/lib/api/globalProxy";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 获取全局代理 URL
  */
 export function useGlobalProxyUrl() {
   return useQuery({
-    queryKey: ["globalProxyUrl"],
+    queryKey: queryKeys.globalProxy.url,
     queryFn: getGlobalProxyUrl,
     staleTime: 30 * 1000, // 30秒内不重新获取，避免展开时闪烁
   });
@@ -40,8 +41,12 @@ export function useSetGlobalProxyUrl() {
     mutationFn: setGlobalProxyUrl,
     onSuccess: () => {
       toast.success(t("settings.globalProxy.saved"));
-      void queryClient.invalidateQueries({ queryKey: ["globalProxyUrl"] });
-      void queryClient.invalidateQueries({ queryKey: ["upstreamProxyStatus"] });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.globalProxy.url,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.globalProxy.upstreamStatus,
+      });
     },
     onError: (error: unknown) => {
       const message =
@@ -85,7 +90,7 @@ export function useTestProxy() {
  */
 export function useUpstreamProxyStatus() {
   return useQuery<UpstreamProxyStatus>({
-    queryKey: ["upstreamProxyStatus"],
+    queryKey: queryKeys.globalProxy.upstreamStatus,
     queryFn: getUpstreamProxyStatus,
   });
 }
