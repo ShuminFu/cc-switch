@@ -129,6 +129,8 @@ export const handlers = [
 
   http.post(`${TAURI_ENDPOINT}/list_sessions`, () => success(listSessions())),
 
+  http.post(`${TAURI_ENDPOINT}/get_session_scan_issues`, () => success([])),
+
   http.post(`${TAURI_ENDPOINT}/list_session_annotations`, () =>
     success(listSessionAnnotations()),
   ),

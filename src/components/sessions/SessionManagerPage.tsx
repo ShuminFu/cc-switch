@@ -75,6 +75,10 @@ import {
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
+import {
+  SESSION_LIST_VIRTUALIZE_THRESHOLD,
+  VirtualSessionRows,
+} from "./VirtualSessionRows";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
@@ -1551,6 +1555,13 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                           );
                         })}
                       </div>
+                    ) : filteredSessions.length >
+                      SESSION_LIST_VIRTUALIZE_THRESHOLD ? (
+                      <VirtualSessionRows
+                        sessions={filteredSessions}
+                        renderItem={renderSessionItem}
+                        getKey={getSessionKey}
+                      />
                     ) : (
                       <div className="space-y-1">
                         {filteredSessions.map((session) =>

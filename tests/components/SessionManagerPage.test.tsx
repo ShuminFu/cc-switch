@@ -221,6 +221,30 @@ describe("SessionManagerPage", () => {
     setSessionFixtures(sessions, messages);
   });
 
+  it("virtualises long flat session lists (PERF-02)", async () => {
+    const many: SessionMeta[] = Array.from({ length: 300 }, (_, i) => ({
+      providerId: "codex",
+      sessionId: `bulk-${i}`,
+      title: `Bulk Session ${i}`,
+      summary: "",
+      projectDir: "/mock/bulk",
+      createdAt: i,
+      lastActiveAt: 1000 - i,
+      sourcePath: `/mock/bulk/${i}.jsonl`,
+      resumeCommand: null,
+    }));
+    setSessionFixtures(many, {});
+    renderPage();
+
+    await waitFor(() =>
+      expect(screen.getAllByText(/^Bulk Session \d+$/).length).toBeGreaterThan(
+        0,
+      ),
+    );
+    // 只渲染可视窗口 + overscan，而不是全部 300 行
+    expect(screen.getAllByText(/^Bulk Session \d+$/).length).toBeLessThan(60);
+  });
+
   it("pins a session, sorts it first and filters to pinned only (FEAT-04)", async () => {
     renderPage();
 

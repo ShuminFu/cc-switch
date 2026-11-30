@@ -725,7 +725,8 @@ There is no `React.lazy` anywhere. `App.tsx` statically imports SettingsPage, Us
 **Tasks**: lazy-load each top-level view and modal behind `<Suspense>`; add `manualChunks` for codemirror, recharts and the editor stack.
 **Acceptance criteria**: main chunk gzip size reduced by at least 35% against the INFRA-06 baseline, and cold start to first paint measured before and after.
 
-### PERF-02 · Virtualise the session list
+### PERF-02 · Virtualise the session list · 🟡 Flat mode done
+> `VirtualSessionRows` virtualises the flat list once it exceeds 150 sessions (scroll element = the Radix ScrollArea viewport, rows measured with `measureElement`). Still open: grouped mode (flattened header/row list).
 **Type** perf · **Priority** P2 · **Size** M · **Depends on** REF-22
 Only the message pane is virtualised (~331). The left list renders every row in both grouped (~1236–1380) and flat (~1392) modes. Use `@tanstack/react-virtual` over a flattened list of headers and rows, keeping keyboard navigation and the scroll-to-selected behaviour.
 **Acceptance criteria**: 10k synthetic sessions scroll at 60 fps with initial render < 200 ms.
