@@ -1,10 +1,10 @@
+import { openLink } from "@/lib/openLink";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Trash2, ExternalLink, Plus } from "lucide-react";
-import { settingsApi } from "@/lib/api";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { DiscoverableSkill, SkillRepo } from "@/lib/api/skills";
 
@@ -76,11 +76,7 @@ export function RepoManagerPanel({
   };
 
   const handleOpenRepo = async (owner: string, name: string) => {
-    try {
-      await settingsApi.openExternal(`https://github.com/${owner}/${name}`);
-    } catch (error) {
-      console.error("Failed to open URL:", error);
-    }
+    await openLink(`https://github.com/${owner}/${name}`);
   };
 
   return (

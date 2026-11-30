@@ -1,3 +1,4 @@
+import { openLink } from "@/lib/openLink";
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Server } from "lucide-react";
@@ -14,7 +15,6 @@ import type { AppId } from "@/lib/api/types";
 import McpFormModal from "./McpFormModal";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Edit3, Trash2, ExternalLink } from "lucide-react";
-import { settingsApi } from "@/lib/api";
 import { mcpPresets } from "@/config/mcpPresets";
 import { toast } from "sonner";
 import { MCP_APP_IDS } from "@/config/appConfig";
@@ -244,11 +244,7 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
   const openDocs = async () => {
     const url = docsUrl || homepageUrl;
     if (!url) return;
-    try {
-      await settingsApi.openExternal(url);
-    } catch {
-      // ignore
-    }
+    await openLink(url);
   };
 
   return (

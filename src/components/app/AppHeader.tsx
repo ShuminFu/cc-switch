@@ -1,3 +1,4 @@
+import { BrowserLink } from "@/components/ui/browser-link";
 import { useRef } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -129,10 +130,8 @@ export function AppHeader({
           ) : (
             <div className="flex items-center gap-2">
               <div className="relative inline-flex items-center">
-                <a
+                <BrowserLink
                   href="https://ccswitch.io"
-                  target="_blank"
-                  rel="noreferrer"
                   className={cn(
                     "text-xl font-semibold transition-colors",
                     isProxyRunning && isCurrentAppTakeoverActive
@@ -141,7 +140,7 @@ export function AppHeader({
                   )}
                 >
                   CC Switch
-                </a>
+                </BrowserLink>
               </div>
               <Button
                 variant="ghost"

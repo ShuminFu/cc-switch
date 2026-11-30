@@ -1,3 +1,4 @@
+import { BrowserLink } from "@/components/ui/browser-link";
 import { useTranslation } from "react-i18next";
 import ApiKeyInput from "../ApiKeyInput";
 import type { ProviderCategory } from "@/types";
@@ -57,14 +58,12 @@ export function ApiKeySection({
       {/* API Key 获取链接 */}
       {shouldShowLink && websiteUrl && (
         <div className="space-y-2 -mt-1 pl-1">
-          <a
+          <BrowserLink
             href={websiteUrl}
-            target="_blank"
-            rel="noopener noreferrer"
             className="text-xs text-blue-400 dark:text-blue-500 hover:text-blue-500 dark:hover:text-blue-400 transition-colors"
           >
             {t("providerForm.getApiKey")}
-          </a>
+          </BrowserLink>
 
           {/* 促销信息（与 isPartner 解耦：仅凭 partnerPromotionKey 即可展示，星标仍由 isPartner 控制） */}
           {partnerPromotionKey && (

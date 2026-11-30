@@ -1,3 +1,4 @@
+import { openLink } from "@/lib/openLink";
 import { useCallback, useEffect, useState } from "react";
 import {
   Download,
@@ -204,9 +205,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
               variant="outline"
               size="sm"
               onClick={() => {
-                void settingsApi
-                  .openExternal("https://ccswitch.io")
-                  .catch((e) => console.error("openExternal failed", e));
+                void openLink("https://ccswitch.io");
               }}
               className="h-8 gap-1.5 text-xs"
             >
@@ -218,9 +217,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
               variant="outline"
               size="sm"
               onClick={() =>
-                settingsApi.openExternal(
-                  "https://github.com/farion1231/cc-switch",
-                )
+                void openLink("https://github.com/farion1231/cc-switch")
               }
               className="h-8 gap-1.5 text-xs"
             >

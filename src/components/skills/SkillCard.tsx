@@ -1,3 +1,4 @@
+import { openLink } from "@/lib/openLink";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -11,7 +12,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ExternalLink, Download, Trash2, Loader2 } from "lucide-react";
-import { settingsApi } from "@/lib/api";
 import type { DiscoverableSkill } from "@/lib/api/skills";
 
 type SkillCardSkill = DiscoverableSkill & { installed: boolean };
@@ -52,11 +52,7 @@ export function SkillCard({
 
   const handleOpenGithub = async () => {
     if (skill.readmeUrl) {
-      try {
-        await settingsApi.openExternal(skill.readmeUrl);
-      } catch (error) {
-        console.error("Failed to open URL:", error);
-      }
+      await openLink(skill.readmeUrl);
     }
   };
 

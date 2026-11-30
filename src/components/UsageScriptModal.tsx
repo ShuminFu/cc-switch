@@ -1,3 +1,4 @@
+import { openLink } from "@/lib/openLink";
 import React, { useState } from "react";
 import { Play, Wand2, Eye, EyeOff, Save, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
@@ -1186,11 +1187,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          void settingsApi
-                            .openExternal(VOLCENGINE_KEY_CONSOLE_URL)
-                            .catch((e) =>
-                              console.error("openExternal failed", e),
-                            );
+                          void openLink(VOLCENGINE_KEY_CONSOLE_URL);
                         }}
                         className="inline-flex items-center gap-1 text-blue-400 dark:text-blue-500 hover:text-blue-500 dark:hover:text-blue-400 transition-colors break-all align-baseline underline-offset-2 hover:underline"
                       >
@@ -1280,11 +1277,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          void settingsApi
-                            .openExternal(ZHIPU_TEAM_USAGE_URL)
-                            .catch((e) =>
-                              console.error("openExternal failed", e),
-                            );
+                          void openLink(ZHIPU_TEAM_USAGE_URL);
                         }}
                         className="inline-flex items-center gap-1 text-blue-400 dark:text-blue-500 hover:text-blue-500 dark:hover:text-blue-400 transition-colors break-all align-baseline underline-offset-2 hover:underline"
                       >

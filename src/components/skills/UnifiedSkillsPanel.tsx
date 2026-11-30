@@ -1,3 +1,4 @@
+import { openLink } from "@/lib/openLink";
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -29,7 +30,7 @@ import {
 } from "@/hooks/useSkills";
 import type { AppId } from "@/lib/api/types";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { settingsApi, skillsApi } from "@/lib/api";
+import { skillsApi } from "@/lib/api";
 import { toast } from "sonner";
 import { SKILLS_APP_IDS } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
@@ -502,11 +503,7 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
 
   const openDocs = async () => {
     if (!skill.readmeUrl) return;
-    try {
-      await settingsApi.openExternal(skill.readmeUrl);
-    } catch {
-      // ignore
-    }
+    await openLink(skill.readmeUrl);
   };
 
   const sourceLabel = useMemo(() => {

@@ -1,3 +1,4 @@
+import { BrowserLink } from "@/components/ui/browser-link";
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -335,15 +336,13 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
 
           {/* 验证链接 */}
           <div className="text-center">
-            <a
+            <BrowserLink
               href={deviceCode.verification_uri}
-              target="_blank"
-              rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-sm text-blue-500 hover:underline"
             >
               {deviceCode.verification_uri}
               <ExternalLink className="h-3 w-3" />
-            </a>
+            </BrowserLink>
           </div>
 
           {/* 取消按钮 */}
