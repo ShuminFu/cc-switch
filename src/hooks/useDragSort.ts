@@ -13,6 +13,7 @@ import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
 import { notifyError } from "@/lib/errors/notify";
 import type { ProvidersQueryData } from "@/lib/query/queries";
+import { queryKeys } from "@/lib/query/keys";
 
 export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   const queryClient = useQueryClient();
@@ -113,7 +114,7 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
       await queryClient.invalidateQueries({ queryKey });
       // 刷新故障转移队列（因为队列顺序依赖 sort_index）
       await queryClient.invalidateQueries({
-        queryKey: ["failoverQueue", appId],
+        queryKey: queryKeys.failoverQueue(appId),
       });
 
       // 更新托盘菜单以反映新的排序（失败不影响主操作）

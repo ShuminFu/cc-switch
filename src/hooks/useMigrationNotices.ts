@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import { settingsApi } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 启动时提示配置迁移与 Skills SSOT 迁移的结果。自 App.tsx 拆出（REF-20）。
@@ -45,7 +46,7 @@ export function useMigrationNotices() {
           toast.success(t("migration.skillsSuccess", { count: result.count }), {
             closeButton: true,
           });
-          await queryClient.invalidateQueries({ queryKey: ["skills"] });
+          await queryClient.invalidateQueries({ queryKey: queryKeys.skills });
         }
       } catch (error) {
         console.error("[App] Failed to check skills migration result:", error);

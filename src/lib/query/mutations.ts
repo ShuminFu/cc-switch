@@ -15,6 +15,7 @@ import { openclawKeys } from "@/hooks/useOpenClaw";
 import { invalidateHermesProviderCaches } from "@/hooks/useHermes";
 import { usageKeys } from "@/lib/query/usage";
 import { CODEX_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
+import { queryKeys } from "@/lib/query/keys";
 
 export const useAddProviderMutation = (appId: AppId) => {
   const queryClient = useQueryClient();
@@ -87,7 +88,9 @@ export const useAddProviderMutation = (appId: AppId) => {
       return newProvider;
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.providers(appId),
+      });
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
@@ -160,7 +163,9 @@ export const useUpdateProviderMutation = (appId: AppId) => {
       return provider;
     },
     onSuccess: async (provider, variables) => {
-      await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.providers(appId),
+      });
       await queryClient.invalidateQueries({
         queryKey: usageKeys.script(provider.id, appId),
       });
@@ -214,7 +219,9 @@ export const useDeleteProviderMutation = (appId: AppId) => {
       await providersApi.delete(providerId, appId);
     },
     onSuccess: async (_data, _providerId, context) => {
-      await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.providers(appId),
+      });
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
@@ -267,7 +274,7 @@ export const useDeleteProviderMutation = (appId: AppId) => {
                       // 原样恢复：id、名称、排序与 settingsConfig 均保持不变
                       await providersApi.add(deleted, appId, false);
                       await queryClient.invalidateQueries({
-                        queryKey: ["providers", appId],
+                        queryKey: queryKeys.providers(appId),
                       });
                       await providersApi.updateTrayMenu().catch(() => {});
                     } catch (error) {
@@ -306,11 +313,15 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       return await providersApi.switch(providerId, appId);
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.providers(appId),
+      });
       if (appId === "claude-desktop") {
-        await queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
         await queryClient.invalidateQueries({
-          queryKey: ["claudeDesktopStatus"],
+          queryKey: queryKeys.proxyStatus,
+        });
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.claudeDesktopStatus,
         });
       }
 
@@ -389,7 +400,9 @@ export const useSetSessionAnnotationMutation = () => {
   return useMutation({
     mutationFn: (input: Input) => sessionsApi.setAnnotation(input),
     onMutate: async (input) => {
-      await queryClient.cancelQueries({ queryKey: ["sessionAnnotations"] });
+      await queryClient.cancelQueries({
+        queryKey: queryKeys.sessionAnnotations,
+      });
       const previous = queryClient.getQueryData<SessionAnnotation[]>([
         "sessionAnnotations",
       ]);
@@ -410,7 +423,9 @@ export const useSetSessionAnnotationMutation = () => {
       toast.error(extractErrorMessage(error) || t("common.error"));
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ["sessionAnnotations"] });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.sessionAnnotations,
+      });
     },
   });
 };
@@ -439,7 +454,7 @@ export const useDeleteSessionMutation = () => {
         queryKey: ["sessionMessages", input.providerId, input.sourcePath],
       });
 
-      await queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
 
       toast.success(
         t("sessionManager.sessionDeleted", {
@@ -467,7 +482,7 @@ export const useSaveSettingsMutation = () => {
       await settingsApi.save(settings);
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
     },
   });
 };

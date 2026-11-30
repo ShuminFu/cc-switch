@@ -92,6 +92,7 @@ import {
   type SessionProviderGroup,
   shouldHideCodexMessageFromToc,
 } from "./utils";
+import { queryKeys } from "@/lib/query/keys";
 
 const SESSION_LIST_VIEW_MODE_STORAGE_KEY =
   "cc-switch.sessionManager.listViewMode";
@@ -221,7 +222,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const sessions = data ?? [];
   // 后端监听会话目录，有变化时推送（SESS-08）：刷新列表与当前打开的会话
   useTauriEvent("sessions-changed", () => {
-    void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
     void queryClient.invalidateQueries({ queryKey: ["sessionMessages"] });
   });
   const { data: annotations = [] } = useSessionAnnotationsQuery();
@@ -673,7 +674,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         return next;
       });
 
-      await queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
 
       if (deletedKeys.length > 0) {
         toast.success(

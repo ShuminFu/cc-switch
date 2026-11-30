@@ -3,6 +3,7 @@ import { failoverApi } from "@/lib/api/failover";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 // ========== 熔断器 Hooks ==========
 
@@ -48,11 +49,11 @@ export function useResetCircuitBreaker() {
       });
       // 刷新供应商列表（因为可能发生了自动恢复切换）
       queryClient.invalidateQueries({
-        queryKey: ["providers", variables.appType],
+        queryKey: queryKeys.providers(variables.appType),
       });
       // 刷新代理状态（更新 active_targets）
       queryClient.invalidateQueries({
-        queryKey: ["proxyStatus"],
+        queryKey: queryKeys.proxyStatus,
       });
     },
   });
@@ -63,7 +64,7 @@ export function useResetCircuitBreaker() {
  */
 export function useCircuitBreakerConfig() {
   return useQuery({
-    queryKey: ["circuitBreakerConfig"],
+    queryKey: queryKeys.circuitBreakerConfig,
     queryFn: () => failoverApi.getCircuitBreakerConfig(),
   });
 }
@@ -77,7 +78,9 @@ export function useUpdateCircuitBreakerConfig() {
   return useMutation({
     mutationFn: failoverApi.updateCircuitBreakerConfig,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["circuitBreakerConfig"] });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.circuitBreakerConfig,
+      });
     },
   });
 }
@@ -101,7 +104,7 @@ export function useCircuitBreakerStats(providerId: string, appType: string) {
  */
 export function useFailoverQueue(appType: string) {
   return useQuery({
-    queryKey: ["failoverQueue", appType],
+    queryKey: queryKeys.failoverQueue(appType),
     queryFn: () => failoverApi.getFailoverQueue(appType),
     enabled: !!appType,
   });
@@ -112,7 +115,7 @@ export function useFailoverQueue(appType: string) {
  */
 export function useAvailableProvidersForFailover(appType: string) {
   return useQuery({
-    queryKey: ["availableProvidersForFailover", appType],
+    queryKey: queryKeys.availableProvidersForFailover(appType),
     queryFn: () => failoverApi.getAvailableProvidersForFailover(appType),
     enabled: !!appType,
   });
@@ -134,13 +137,13 @@ export function useAddToFailoverQueue() {
     }) => failoverApi.addToFailoverQueue(appType, providerId),
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({
-        queryKey: ["failoverQueue", variables.appType],
+        queryKey: queryKeys.failoverQueue(variables.appType),
       });
       queryClient.invalidateQueries({
-        queryKey: ["availableProvidersForFailover", variables.appType],
+        queryKey: queryKeys.availableProvidersForFailover(variables.appType),
       });
       queryClient.invalidateQueries({
-        queryKey: ["providers", variables.appType],
+        queryKey: queryKeys.providers(variables.appType),
       });
     },
   });
@@ -162,13 +165,13 @@ export function useRemoveFromFailoverQueue() {
     }) => failoverApi.removeFromFailoverQueue(appType, providerId),
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({
-        queryKey: ["failoverQueue", variables.appType],
+        queryKey: queryKeys.failoverQueue(variables.appType),
       });
       queryClient.invalidateQueries({
-        queryKey: ["availableProvidersForFailover", variables.appType],
+        queryKey: queryKeys.availableProvidersForFailover(variables.appType),
       });
       queryClient.invalidateQueries({
-        queryKey: ["providers", variables.appType],
+        queryKey: queryKeys.providers(variables.appType),
       });
       // 清除该供应商的健康状态缓存（退出队列后不再需要健康监控）
       queryClient.invalidateQueries({
@@ -279,16 +282,16 @@ export function useSetAutoFailoverEnabled() {
       // - 立即切到队列 P1（当前供应商变化）
       // - 队列为空时自动把当前供应商加入队列（队列内容变化）
       queryClient.invalidateQueries({
-        queryKey: ["failoverQueue", variables.appType],
+        queryKey: queryKeys.failoverQueue(variables.appType),
       });
       queryClient.invalidateQueries({
-        queryKey: ["availableProvidersForFailover", variables.appType],
+        queryKey: queryKeys.availableProvidersForFailover(variables.appType),
       });
       queryClient.invalidateQueries({
-        queryKey: ["providers", variables.appType],
+        queryKey: queryKeys.providers(variables.appType),
       });
       queryClient.invalidateQueries({
-        queryKey: ["proxyStatus"],
+        queryKey: queryKeys.proxyStatus,
       });
     },
   });

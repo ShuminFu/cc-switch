@@ -22,6 +22,7 @@ import {
   useProfilesQuery,
   useUpdateProfileMutation,
 } from "@/lib/query/profiles";
+import { queryKeys } from "@/lib/query/keys";
 
 interface ProfileManageDialogProps {
   isOpen: boolean;
@@ -76,8 +77,8 @@ export function ProfileManageDialog({
       const filePath = await settingsApi.openFileDialog(bundleFilter);
       if (!filePath) return;
       const result = await profilesApi.importBundle(filePath);
-      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.profiles });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.providersAll });
       const notes: string[] = [];
       if (result.missingSecrets.length > 0) {
         notes.push(

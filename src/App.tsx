@@ -88,6 +88,7 @@ import {
   useDisableCurrentOmoSlim,
 } from "@/lib/query/omo";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
+import { queryKeys } from "@/lib/query/keys";
 
 // 次要视图与弹窗按需加载，缩小首屏主包（PERF-01）
 const SettingsPage = lazy(() =>
@@ -419,7 +420,7 @@ function App() {
   }, [activeApp, refetch]);
 
   useTauriEvent("universal-provider-synced", async () => {
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.providersAll });
     try {
       await providersApi.updateTrayMenu();
     } catch (error) {
@@ -430,11 +431,13 @@ function App() {
   // 应用项目后刷新相关缓存（providers 由既有 provider-switched 监听承接；
   // proxy 状态由后端直接改 DB，不走 mutation，必须显式刷新）
   useTauriEvent("profile-applied", async () => {
-    await queryClient.invalidateQueries({ queryKey: ["profiles"] });
-    await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
-    await queryClient.invalidateQueries({ queryKey: ["skills"] });
-    await queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
-    await queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.profiles });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.mcpAll });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.skills });
+    await queryClient.invalidateQueries({
+      queryKey: queryKeys.proxyTakeoverStatus,
+    });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
     await queryClient.invalidateQueries({
       queryKey: ["providers", "claude-desktop"],
     });
@@ -444,7 +447,7 @@ function App() {
     "webdav-sync-status-updated",
     async (payload) => {
       const statusPayload = payload ?? {};
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }
@@ -460,7 +463,7 @@ function App() {
     "s3-sync-status-updated",
     async (payload) => {
       const statusPayload = payload ?? {};
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }
@@ -718,11 +721,11 @@ function App() {
   const handleImportSuccess = async () => {
     try {
       await queryClient.invalidateQueries({
-        queryKey: ["providers"],
+        queryKey: queryKeys.providersAll,
         refetchType: "all",
       });
       await queryClient.refetchQueries({
-        queryKey: ["providers"],
+        queryKey: queryKeys.providersAll,
         type: "all",
       });
     } catch (error) {

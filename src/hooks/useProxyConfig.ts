@@ -7,6 +7,7 @@ import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type { ProxyConfig } from "@/types/proxy";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 代理配置管理
@@ -17,7 +18,7 @@ export function useProxyConfig() {
 
   // 查询配置
   const { data: config, isLoading } = useQuery({
-    queryKey: ["proxyConfig"],
+    queryKey: queryKeys.proxyConfig,
     queryFn: () => proxyApi.getProxyConfig(),
   });
 
@@ -27,8 +28,8 @@ export function useProxyConfig() {
       proxyApi.updateProxyConfig(newConfig),
     onSuccess: () => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
-      queryClient.invalidateQueries({ queryKey: ["proxyConfig"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxyConfig });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
     },
     onError: (error: Error) => {
       toast.error(

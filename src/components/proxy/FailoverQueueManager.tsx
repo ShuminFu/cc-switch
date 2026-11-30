@@ -44,6 +44,7 @@ import {
   useAutoFailoverEnabled,
   useSetAutoFailoverEnabled,
 } from "@/lib/query/failover";
+import { queryKeys } from "@/lib/query/keys";
 
 interface FailoverQueueManagerProps {
   appType: AppId;
@@ -122,8 +123,12 @@ export function FailoverQueueManager({
         appType,
       );
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["providers", appType] }),
-        queryClient.invalidateQueries({ queryKey: ["failoverQueue", appType] }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.providers(appType),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.failoverQueue(appType),
+        }),
       ]);
     } catch (error) {
       notifyError(
@@ -361,7 +366,7 @@ export function FailoverQueueManager({
                   .setProviderRoutingWeight(appType, item.providerId, weight)
                   .then(() =>
                     queryClient.invalidateQueries({
-                      queryKey: ["providers", appType],
+                      queryKey: queryKeys.providers(appType),
                     }),
                   )
                   .catch((error) =>

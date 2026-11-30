@@ -35,6 +35,7 @@ import {
   generatePresetTemplates,
   isOfficialSubscriptionProvider,
 } from "@/config/usageTemplates";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 火山引擎账号级 AccessKey 的密钥管理页（IAM）。
@@ -232,7 +233,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
     try {
       if (settingsData) {
         await settingsApi.patch({ usageConfirmed: true });
-        await queryClient.invalidateQueries({ queryKey: ["settings"] });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       }
     } catch (error) {
       console.error("Failed to save usage confirmed:", error);

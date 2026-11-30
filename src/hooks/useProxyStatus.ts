@@ -7,6 +7,7 @@ import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 代理服务状态管理
@@ -17,7 +18,7 @@ export function useProxyStatus() {
 
   // 查询状态（自动轮询）
   const { data: status, isLoading } = useQuery({
-    queryKey: ["proxyStatus"],
+    queryKey: queryKeys.proxyStatus,
     queryFn: () => proxyApi.getProxyStatus(),
     // 仅在服务运行时轮询
     refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
@@ -27,7 +28,7 @@ export function useProxyStatus() {
 
   // 查询各应用接管状态
   const { data: takeoverStatus } = useQuery({
-    queryKey: ["proxyTakeoverStatus"],
+    queryKey: queryKeys.proxyTakeoverStatus,
     queryFn: () => proxyApi.getProxyTakeoverStatus(),
     placeholderData: (previousData) => previousData,
   });
@@ -44,7 +45,7 @@ export function useProxyStatus() {
         }),
         { closeButton: true },
       );
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
     },
     onError: (error: Error) => {
       const detail =
@@ -69,7 +70,7 @@ export function useProxyStatus() {
         }),
         { closeButton: true },
       );
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
     },
     onError: (error: Error) => {
       const detail =
@@ -94,8 +95,10 @@ export function useProxyStatus() {
         }),
         { closeButton: true },
       );
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxyTakeoverStatus,
+      });
       // 彻底删除所有供应商健康状态缓存（后端已清空数据库记录）
       queryClient.removeQueries({ queryKey: ["providerHealth"] });
       // 彻底删除所有熔断器统计缓存（代理停止后熔断器状态已重置）
@@ -144,8 +147,10 @@ export function useProxyStatus() {
         { closeButton: true },
       );
 
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxyTakeoverStatus,
+      });
     },
     onError: (error: Error) => {
       const detail =
@@ -170,7 +175,7 @@ export function useProxyStatus() {
       providerId: string;
     }) => proxyApi.switchProxyProvider(appType, providerId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
     },
     onError: (error: Error) => {
       const detail =

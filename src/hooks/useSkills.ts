@@ -15,6 +15,7 @@ import {
 } from "@/lib/api/skills";
 import type { AppId } from "@/lib/api/types";
 import { mergeImportedSkills } from "@/hooks/useSkills.helpers";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 查询所有已安装的 Skills
@@ -23,7 +24,7 @@ import { mergeImportedSkills } from "@/hooks/useSkills.helpers";
  */
 export function useInstalledSkills() {
   return useQuery({
-    queryKey: ["skills", "installed"],
+    queryKey: queryKeys.skillsInstalled,
     queryFn: () => skillsApi.getInstalled(),
     staleTime: Infinity,
     placeholderData: keepPreviousData,
@@ -32,7 +33,7 @@ export function useInstalledSkills() {
 
 export function useSkillBackups() {
   return useQuery({
-    queryKey: ["skills", "backups"],
+    queryKey: queryKeys.skillsBackups,
     queryFn: () => skillsApi.getBackups(),
     enabled: false,
   });
@@ -43,7 +44,7 @@ export function useDeleteSkillBackup() {
   return useMutation({
     mutationFn: (backupId: string) => skillsApi.deleteBackup(backupId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["skills", "backups"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.skillsBackups });
     },
   });
 }
@@ -55,7 +56,7 @@ export function useDeleteSkillBackup() {
  */
 export function useDiscoverableSkills() {
   return useQuery({
-    queryKey: ["skills", "discoverable"],
+    queryKey: queryKeys.skillsDiscoverable,
     queryFn: () => skillsApi.discoverAvailable(),
     staleTime: Infinity,
     placeholderData: keepPreviousData,
@@ -158,8 +159,8 @@ export function useRestoreSkillBackup() {
       currentApp: AppId;
     }) => skillsApi.restoreBackup(backupId, currentApp),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["skills", "installed"] });
-      queryClient.invalidateQueries({ queryKey: ["skills", "backups"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.skillsInstalled });
+      queryClient.invalidateQueries({ queryKey: queryKeys.skillsBackups });
     },
   });
 }
@@ -180,7 +181,7 @@ export function useToggleSkillApp() {
       enabled: boolean;
     }) => skillsApi.toggleApp(id, app, enabled),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["skills", "installed"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.skillsInstalled });
     },
   });
 }
@@ -229,7 +230,7 @@ export function useImportSkillsFromApps() {
  */
 export function useSkillRepos() {
   return useQuery({
-    queryKey: ["skills", "repos"],
+    queryKey: queryKeys.skillsRepos,
     queryFn: () => skillsApi.getRepos(),
   });
 }
@@ -242,8 +243,8 @@ export function useAddSkillRepo() {
   return useMutation({
     mutationFn: skillsApi.addRepo,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["skills", "repos"] });
-      queryClient.invalidateQueries({ queryKey: ["skills", "discoverable"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.skillsRepos });
+      queryClient.invalidateQueries({ queryKey: queryKeys.skillsDiscoverable });
     },
   });
 }
@@ -257,8 +258,8 @@ export function useRemoveSkillRepo() {
     mutationFn: ({ owner, name }: { owner: string; name: string }) =>
       skillsApi.removeRepo(owner, name),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["skills", "repos"] });
-      queryClient.invalidateQueries({ queryKey: ["skills", "discoverable"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.skillsRepos });
+      queryClient.invalidateQueries({ queryKey: queryKeys.skillsDiscoverable });
     },
   });
 }

@@ -512,6 +512,7 @@ Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`,
 - No string-literal `invoke(` calls remain. Renaming a Rust command field breaks `pnpm typecheck`.
 
 ### REF-03 · 🟡 Partly done · Frontend data layer cleanup
+> Query keys: `lib/query/keys.ts` (`queryKeys`) now backs the most common keys (settings, profiles, proxy status/config/takeover, MCP, sessions, skills, providers per app, failover queue); the literal `queryKey:` usages for those were replaced in 22 files with identical values. ~50 less-common literal keys remain.
 **Type** refactor · **Priority** P1 · **Size** M
 
 **Problem**
