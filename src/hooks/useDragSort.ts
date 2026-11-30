@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KeyboardSensor,
   PointerSensor,
@@ -13,12 +13,20 @@ import { useTranslation } from "react-i18next";
 import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
+import type { ProvidersQueryData } from "@/lib/query/queries";
 
 export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   const queryClient = useQueryClient();
   const { t, i18n } = useTranslation();
 
-  const sortedProviders = useMemo(() => {
+  // CCS-530: the dropped order is shown immediately (optimistic) and rolled
+  // back if saving fails, instead of snapping back until the IPC returns.
+  const [optimisticOrder, setOptimisticOrder] = useState<string[] | null>(null);
+  useEffect(() => {
+    setOptimisticOrder(null);
+  }, [providers]);
+
+  const baseSortedProviders = useMemo(() => {
     const locale =
       i18n.language === "zh"
         ? "zh-CN"
@@ -41,6 +49,16 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
       return a.name.localeCompare(b.name, locale);
     });
   }, [providers, i18n.language]);
+
+  const sortedProviders = useMemo(() => {
+    if (!optimisticOrder) return baseSortedProviders;
+    const rank = new Map(optimisticOrder.map((id, index) => [id, index]));
+    return [...baseSortedProviders].sort(
+      (a, b) =>
+        (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+        (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+    );
+  }, [baseSortedProviders, optimisticOrder]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -75,6 +93,25 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         sortIndex: index,
       }));
 
+      const listKey = queryKeys.providers.list(appId);
+      await queryClient.cancelQueries({ queryKey: listKey });
+      const previous = queryClient.getQueryData<ProvidersQueryData>(listKey);
+      setOptimisticOrder(reordered.map((provider) => provider.id));
+      if (previous) {
+        const sortIndexById = new Map(updates.map((u) => [u.id, u.sortIndex]));
+        queryClient.setQueryData<ProvidersQueryData>(listKey, {
+          ...previous,
+          providers: Object.fromEntries(
+            Object.entries(previous.providers).map(([id, provider]) => [
+              id,
+              sortIndexById.has(id)
+                ? { ...provider, sortIndex: sortIndexById.get(id) }
+                : provider,
+            ]),
+          ),
+        });
+      }
+
       try {
         await providersApi.updateSortOrder(updates, appId);
         await queryClient.invalidateQueries({
@@ -97,6 +134,11 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         toast.success(t("provider.sortUpdated"), { closeButton: true });
       } catch (error) {
         console.error("Failed to update provider sort order", error);
+        // Roll back the optimistic order.
+        setOptimisticOrder(null);
+        if (previous) {
+          queryClient.setQueryData(listKey, previous);
+        }
         toast.error(t("provider.sortUpdateFailed"));
       }
     },

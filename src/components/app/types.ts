@@ -11,7 +11,6 @@ export type View =
   | "skills"
   | "skillsDiscovery"
   | "mcp"
-  | "agents"
   | "universal"
   | "sessions"
   | "workspace"
@@ -38,7 +37,8 @@ const VALID_VIEWS: View[] = [
   "skills",
   "skillsDiscovery",
   "mcp",
-  "agents",
+  // "agents" was a routable "Coming Soon" placeholder; hidden until the
+  // feature exists (CCS-530). A stored "agents" view falls back to providers.
   "universal",
   "sessions",
   "workspace",

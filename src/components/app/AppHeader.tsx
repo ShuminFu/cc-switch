@@ -146,7 +146,6 @@ export function AppHeader({
                 {currentView === "skills" && t("skills.title")}
                 {currentView === "skillsDiscovery" && t("skills.title")}
                 {currentView === "mcp" && t("mcp.unifiedPanel.title")}
-                {currentView === "agents" && t("agents.title")}
                 {currentView === "universal" && t("universalProvider.title")}
                 {currentView === "sessions" && t("sessionManager.title")}
                 {currentView === "workspace" && t("workspace.title")}

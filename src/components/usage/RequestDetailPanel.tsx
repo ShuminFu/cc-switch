@@ -11,6 +11,7 @@ import { Copy } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
+import { Skeleton } from "@/components/ui/skeleton";
 
 interface RequestDetailPanelProps {
   requestId: string;
@@ -44,7 +45,7 @@ export function RequestDetailPanel({
     return (
       <Dialog open onOpenChange={onClose}>
         <DialogContent className="max-w-2xl">
-          <div className="h-[400px] animate-pulse rounded bg-gray-100" />
+          <Skeleton className="h-[400px] rounded" />
         </DialogContent>
       </Dialog>
     );

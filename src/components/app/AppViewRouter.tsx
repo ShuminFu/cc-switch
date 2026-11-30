@@ -21,11 +21,6 @@ const SkillsPage = lazy(() =>
 const UnifiedSkillsPanel = lazy(
   () => import("@/components/skills/UnifiedSkillsPanel"),
 );
-const AgentsPanel = lazy(() =>
-  import("@/components/agents/AgentsPanel").then((m) => ({
-    default: m.AgentsPanel,
-  })),
-);
 const UniversalProviderPanel = lazy(() =>
   import("@/components/universal").then((m) => ({
     default: m.UniversalProviderPanel,
@@ -129,8 +124,6 @@ export function AppViewRouter({
             onOpenChange={() => setCurrentView("providers")}
           />
         );
-      case "agents":
-        return <AgentsPanel onOpenChange={() => setCurrentView("providers")} />;
       case "universal":
         return (
           <div className="px-6 pt-4">

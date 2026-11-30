@@ -32,6 +32,7 @@ import {
   getLocaleFromLanguage,
   parseFiniteNumber,
 } from "./format";
+import { Skeleton } from "@/components/ui/skeleton";
 
 interface RequestLogTableProps {
   range: UsageRangeSelection;
@@ -147,7 +148,7 @@ export function RequestLogTable({
       </div>
 
       {isLoading ? (
-        <div className="h-[400px] animate-pulse rounded bg-gray-100" />
+        <Skeleton className="h-[400px] rounded" />
       ) : (
         <>
           <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-x-auto">

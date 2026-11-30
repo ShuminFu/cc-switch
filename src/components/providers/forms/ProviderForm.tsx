@@ -12,6 +12,8 @@ import {
 import type { AppId } from "@/lib/api";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { useAcknowledgeFlag } from "@/hooks/useAcknowledgeFlag";
+import { toast } from "sonner";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import type { ProviderCategory, ProviderMeta } from "@/types";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
@@ -108,11 +110,21 @@ function ProviderFormFull({
   const isDarkMode = useDarkMode();
 
   const acknowledgeCommonConfig = useAcknowledgeFlag("commonConfigConfirmed");
+  // CCS-530: Cancel only hides the notice for now; only Confirm records that
+  // it was read. A failed save is reported instead of only logged.
+  const [commonConfigNoticeDismissed, setCommonConfigNoticeDismissed] =
+    useState(false);
   const handleCommonConfigConfirm = async () => {
+    setCommonConfigNoticeDismissed(true);
     try {
       await acknowledgeCommonConfig();
     } catch (error) {
       console.error("Failed to save commonConfigConfirmed:", error);
+      toast.error(
+        t("confirm.commonConfig.saveFailed", {
+          error: extractErrorMessage(error) || t("common.unknown"),
+        }),
+      );
     }
   };
 
@@ -365,13 +377,13 @@ function ProviderFormFull({
       </Form>
 
       <ConfirmDialog
-        isOpen={showCommonConfigNotice}
+        isOpen={showCommonConfigNotice && !commonConfigNoticeDismissed}
         variant="info"
         title={t("confirm.commonConfig.title")}
         message={t("confirm.commonConfig.message")}
         confirmText={t("confirm.commonConfig.confirm")}
         onConfirm={() => void handleCommonConfigConfirm()}
-        onCancel={() => void handleCommonConfigConfirm()}
+        onCancel={() => setCommonConfigNoticeDismissed(true)}
       />
 
       <ConfirmDialog

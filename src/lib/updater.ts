@@ -1,7 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
 
-export type UpdateChannel = "stable" | "beta";
-
 export interface UpdateInfo {
   currentVersion: string;
   availableVersion: string;
@@ -11,7 +9,8 @@ export interface UpdateInfo {
 
 export interface CheckOptions {
   timeout?: number;
-  channel?: UpdateChannel;
+  // No `channel` option (CCS-530): the updater plugin has no channel input,
+  // so accepting one here silently ignored it. Channels arrive with CCS-801.
 }
 
 export async function getCurrentVersion(): Promise<string> {

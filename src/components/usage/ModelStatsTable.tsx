@@ -10,6 +10,7 @@ import {
 import { useModelStats } from "@/lib/query/usage";
 import { fmtUsd } from "./format";
 import type { UsageRangeSelection } from "@/types/usage";
+import { Skeleton } from "@/components/ui/skeleton";
 
 interface ModelStatsTableProps {
   range: UsageRangeSelection;
@@ -36,7 +37,7 @@ export function ModelStatsTable({
   );
 
   if (isLoading) {
-    return <div className="h-[400px] animate-pulse rounded bg-gray-100" />;
+    return <Skeleton className="h-[400px] rounded" />;
   }
 
   return (
