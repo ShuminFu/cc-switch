@@ -1888,7 +1888,13 @@
   "errors": {
     "usage_query_failed": "Nutzungsabfrage fehlgeschlagen",
     "configLoadFailedTitle": "Konfiguration konnte nicht geladen werden",
-    "configLoadFailedMessage": "Die Konfigurationsdatei konnte nicht gelesen werden:\n{{path}}\n\nFehlerdetails:\n{{detail}}\n\nBitte prüfen Sie, ob das JSON gültig ist, oder stellen Sie eine Sicherungsdatei (z. B. config.json.bak) im selben Verzeichnis wieder her.\n\nDie App wird beendet, damit Sie das Problem beheben können."
+    "configLoadFailedMessage": "Die Konfigurationsdatei konnte nicht gelesen werden:\n{{path}}\n\nFehlerdetails:\n{{detail}}\n\nBitte prüfen Sie, ob das JSON gültig ist, oder stellen Sie eine Sicherungsdatei (z. B. config.json.bak) im selben Verzeichnis wieder her.\n\nDie App wird beendet, damit Sie das Problem beheben können.",
+    "toast": {
+      "code": "Fehlercode",
+      "learnMore": "Mehr erfahren",
+      "copy": "Details kopieren",
+      "copied": "Kopiert"
+    }
   },
   "presetSelector": {
     "title": "Konfigurationstyp auswählen",

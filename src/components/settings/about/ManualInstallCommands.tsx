@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { ChevronDown, Copy } from "lucide-react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { ONE_CLICK_INSTALL_COMMANDS } from "./toolConfig";
 

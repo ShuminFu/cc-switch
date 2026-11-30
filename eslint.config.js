@@ -72,13 +72,19 @@ export default tseslint.config(
               importNames: ["invoke"],
               message: 'Import { invoke } from "@/lib/tauri" instead.',
             },
+            {
+              // DX-09: error toasts show the backend error code.
+              name: "sonner",
+              importNames: ["toast"],
+              message: 'Import { toast } from "@/lib/toast" instead.',
+            },
           ],
         },
       ],
     },
   },
   {
-    files: ["src/lib/tauri.ts", "tests/**/*.{ts,tsx}"],
+    files: ["src/lib/tauri.ts", "src/lib/toast.tsx", "tests/**/*.{ts,tsx}"],
     rules: { "no-restricted-imports": "off" },
   },
   {

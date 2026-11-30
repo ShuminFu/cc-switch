@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { settingsApi } from "@/lib/api";
 import type { RemoteSnapshotInfo, S3SyncSettings } from "@/types";
 import { S3_PRESETS, type ActionState, type DialogType } from "./presets";

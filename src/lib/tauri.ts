@@ -1,4 +1,5 @@
 import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { recordCommandError } from "@/lib/errors/errorCodes";
 
 /**
  * Structured error returned by backend commands that use `AppError`
@@ -61,6 +62,9 @@ export async function invoke<T>(
   try {
     return await tauriInvoke<T>(cmd, args, options);
   } catch (error) {
-    throw normalizeInvokeError(error);
+    const normalized = normalizeInvokeError(error);
+    // DX-09: lets error toasts show the code of the error they display.
+    if (normalized instanceof CommandError) recordCommandError(normalized);
+    throw normalized;
   }
 }
