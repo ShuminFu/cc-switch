@@ -1,16 +1,16 @@
 //! REF-01: one registry for everything CC Switch does with an app's live
 //! configuration.
 //!
-//! Every [`AppType`] has exactly one entry here implementing
-//! [`AppLiveConfig`]: reading and writing its live config, proxy takeover
-//! (apply / detect / strip placeholders), additive-mode provider sets, MCP
-//! projection and the capability flags shown to the frontend. Services look
-//! an app up with [`get`] instead of matching on `AppType`.
+//! Every [`AppType`] is generated from `apps::for_each_app!` together with
+//! its `apps/<module>.rs` entry, which implements [`AppLiveConfig`]: reading
+//! and writing its live config, proxy takeover (apply / detect / strip
+//! placeholders), additive-mode provider sets, MCP projection and the
+//! capability flags shown to the frontend. Services look an app up with
+//! [`get`] (or `AppType::entry()`) instead of matching on `AppType`.
 //!
-//! The per-app behaviour itself stays in the per-app modules
-//! (`config.rs`, `codex_config.rs`, `gemini_config.rs`, ...); each entry below
-//! only names those implementations. Adding an app means one module with its
-//! implementations plus one entry in [`REGISTRY`] (see CONTRIBUTING.md).
+//! Adding an app means one `apps/<module>.rs` plus one line in
+//! `for_each_app!` (see CONTRIBUTING.md); the guard test below keeps generic
+//! code from naming apps again.
 #![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
 use std::path::PathBuf;
@@ -20,16 +20,13 @@ use serde_json::Value;
 
 use crate::app_config::AppType;
 use crate::app_config::MultiAppConfig;
+use crate::apps::AppEntry;
 use crate::error::AppError;
 use crate::provider::Provider;
-use crate::services::provider::live::registry::{
-    AppLive, ClaudeApp, ClaudeDesktopApp, CodexApp, GeminiApp, GrokApp,
-};
-use crate::services::provider::live::{AdditiveLive, HermesLive, OpenClawLive, OpenCodeLive};
+use crate::services::provider::live::registry::AppLive;
+use crate::services::provider::live::AdditiveLive;
 use crate::services::proxy::app_live::{TakeoverLive, TakeoverMode, TakeoverUrls};
-use crate::services::proxy::apps::{ClaudeLive, CodexLive, GeminiLive, GrokLive};
 use crate::services::proxy::ProxyService;
-use crate::services::stream_check::StreamCheckService;
 
 /// What an app supports, as exposed to the frontend (`get_app_capabilities`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -65,6 +62,8 @@ pub(crate) struct McpProjection {
     pub sync_server: fn(&MultiAppConfig, &str, &Value) -> Result<(), AppError>,
     /// Remove one server from the app's live config.
     pub remove_server: fn(&str) -> Result<(), AppError>,
+    /// Import the servers configured in the app into a scratch config.
+    pub import: fn(&mut MultiAppConfig) -> Result<usize, AppError>,
 }
 
 /// The single per-app interface.
@@ -133,21 +132,7 @@ pub(crate) trait AppLiveConfig: Sync {
     }
 }
 
-/// One registry entry: the app's implementations and capability facts.
-struct App {
-    app: AppType,
-    live: &'static dyn AppLive,
-    takeover: Option<&'static dyn TakeoverLive>,
-    additive: Option<&'static dyn AdditiveLive>,
-    mcp: Option<McpProjection>,
-    skills: bool,
-    prompts: bool,
-    paths: fn() -> Result<LivePaths, AppError>,
-    skills_dir: fn() -> PathBuf,
-    base_url: fn(&Provider) -> Result<String, AppError>,
-}
-
-impl AppLiveConfig for App {
+impl AppLiveConfig for AppEntry {
     fn app(&self) -> AppType {
         self.app.clone()
     }
@@ -159,7 +144,7 @@ impl AppLiveConfig for App {
             provider_key_editable: self.additive.is_some(),
             mcp: self.mcp.is_some(),
             skills: self.skills,
-            prompts: self.prompts,
+            prompts: self.prompt_file.is_some(),
         }
     }
 
@@ -192,231 +177,17 @@ impl AppLiveConfig for App {
     }
 }
 
-/// `<override dir>/skills` when the user configured one, else `default`.
-fn skills_dir_with_override(override_dir: Option<PathBuf>, default: PathBuf) -> PathBuf {
-    override_dir
-        .map(|dir| dir.join("skills"))
-        .unwrap_or(default)
-}
-
-/// get_home_dir() 可被 CC_SWITCH_TEST_HOME 覆盖（测试隔离真实用户目录）。
-fn home() -> PathBuf {
-    crate::config::get_home_dir()
-}
-
-/// Every app, in `AppType::all()` order.
-static REGISTRY: [App; 8] = [
-    App {
-        app: AppType::Claude,
-        live: &ClaudeApp,
-        takeover: Some(&ClaudeLive),
-        additive: None,
-        mcp: Some(McpProjection {
-            sync_server: crate::mcp::sync_single_server_to_claude,
-            remove_server: crate::mcp::remove_server_from_claude,
-        }),
-        skills: true,
-        prompts: true,
-        paths: || {
-            Ok(LivePaths {
-                dir: crate::config::get_claude_config_dir(),
-                files: vec![crate::config::get_claude_settings_path()],
-            })
-        },
-        skills_dir: || {
-            skills_dir_with_override(
-                crate::settings::get_claude_override_dir(),
-                home().join(".claude").join("skills"),
-            )
-        },
-        base_url: |p| StreamCheckService::adapter_base_url(&AppType::Claude, p),
-    },
-    App {
-        app: AppType::ClaudeDesktop,
-        live: &ClaudeDesktopApp,
-        takeover: None,
-        additive: None,
-        mcp: None,
-        skills: false,
-        prompts: false,
-        paths: || {
-            let dir = crate::claude_desktop_config::get_config_library_path()?;
-            Ok(LivePaths {
-                files: vec![dir.clone()],
-                dir,
-            })
-        },
-        skills_dir: || {
-            skills_dir_with_override(None, home().join(".claude-desktop").join("skills"))
-        },
-        base_url: StreamCheckService::claude_desktop_base_url,
-    },
-    App {
-        app: AppType::Codex,
-        live: &CodexApp,
-        takeover: Some(&CodexLive),
-        additive: None,
-        mcp: Some(McpProjection {
-            sync_server: crate::mcp::sync_single_server_to_codex,
-            remove_server: crate::mcp::remove_server_from_codex,
-        }),
-        skills: true,
-        prompts: true,
-        paths: || {
-            Ok(LivePaths {
-                dir: crate::codex_config::get_codex_config_dir(),
-                files: vec![
-                    crate::codex_config::get_codex_auth_path(),
-                    crate::codex_config::get_codex_config_path(),
-                ],
-            })
-        },
-        skills_dir: || {
-            skills_dir_with_override(
-                crate::settings::get_codex_override_dir(),
-                home().join(".codex").join("skills"),
-            )
-        },
-        base_url: |p| StreamCheckService::adapter_base_url(&AppType::Codex, p),
-    },
-    App {
-        app: AppType::Gemini,
-        live: &GeminiApp,
-        takeover: Some(&GeminiLive),
-        additive: None,
-        mcp: Some(McpProjection {
-            sync_server: crate::mcp::sync_single_server_to_gemini,
-            remove_server: crate::mcp::remove_server_from_gemini,
-        }),
-        skills: true,
-        prompts: true,
-        paths: || {
-            Ok(LivePaths {
-                dir: crate::gemini_config::get_gemini_dir(),
-                files: vec![
-                    crate::gemini_config::get_gemini_env_path(),
-                    crate::gemini_config::get_gemini_settings_path(),
-                ],
-            })
-        },
-        skills_dir: || {
-            skills_dir_with_override(
-                crate::settings::get_gemini_override_dir(),
-                home().join(".gemini").join("skills"),
-            )
-        },
-        base_url: |p| StreamCheckService::adapter_base_url(&AppType::Gemini, p),
-    },
-    App {
-        app: AppType::GrokBuild,
-        live: &GrokApp,
-        takeover: Some(&GrokLive),
-        additive: None,
-        mcp: Some(McpProjection {
-            sync_server: crate::mcp::sync_single_server_to_grokbuild,
-            remove_server: crate::mcp::remove_server_from_grokbuild,
-        }),
-        skills: true,
-        prompts: true,
-        paths: || {
-            Ok(LivePaths {
-                dir: crate::grok_config::get_grok_config_dir(),
-                files: vec![crate::grok_config::get_grok_config_path()],
-            })
-        },
-        skills_dir: || {
-            skills_dir_with_override(
-                crate::settings::get_grok_override_dir(),
-                home().join(".grok").join("skills"),
-            )
-        },
-        base_url: |p| StreamCheckService::adapter_base_url(&AppType::GrokBuild, p),
-    },
-    App {
-        app: AppType::OpenCode,
-        live: &OpenCodeLive,
-        takeover: None,
-        additive: Some(&OpenCodeLive),
-        mcp: Some(McpProjection {
-            sync_server: crate::mcp::sync_single_server_to_opencode,
-            remove_server: crate::mcp::remove_server_from_opencode,
-        }),
-        skills: true,
-        prompts: true,
-        paths: || {
-            Ok(LivePaths {
-                dir: crate::opencode_config::get_opencode_dir(),
-                files: vec![crate::opencode_config::get_opencode_config_path()],
-            })
-        },
-        skills_dir: || {
-            skills_dir_with_override(
-                crate::settings::get_opencode_override_dir(),
-                home().join(".config").join("opencode").join("skills"),
-            )
-        },
-        base_url: StreamCheckService::opencode_base_url,
-    },
-    App {
-        app: AppType::OpenClaw,
-        live: &OpenClawLive,
-        takeover: None,
-        additive: Some(&OpenClawLive),
-        mcp: None,
-        skills: false,
-        prompts: true,
-        paths: || {
-            Ok(LivePaths {
-                dir: crate::openclaw_config::get_openclaw_dir(),
-                files: vec![crate::openclaw_config::get_openclaw_config_path()],
-            })
-        },
-        skills_dir: || {
-            skills_dir_with_override(
-                crate::settings::get_openclaw_override_dir(),
-                home().join(".openclaw").join("skills"),
-            )
-        },
-        base_url: StreamCheckService::openclaw_base_url,
-    },
-    App {
-        app: AppType::Hermes,
-        live: &HermesLive,
-        takeover: None,
-        additive: Some(&HermesLive),
-        mcp: Some(McpProjection {
-            sync_server: crate::mcp::sync_single_server_to_hermes,
-            remove_server: crate::mcp::remove_server_from_hermes,
-        }),
-        skills: true,
-        prompts: true,
-        paths: || {
-            Ok(LivePaths {
-                dir: crate::hermes_config::get_hermes_dir(),
-                files: vec![crate::hermes_config::get_hermes_config_path()],
-            })
-        },
-        skills_dir: || {
-            skills_dir_with_override(
-                crate::settings::get_hermes_override_dir(),
-                crate::hermes_config::get_hermes_dir().join("skills"),
-            )
-        },
-        base_url: StreamCheckService::hermes_base_url,
-    },
-];
-
-/// Look an app up. Total over `AppType` (checked by a unit test).
+/// Look an app up. Total over `AppType`: every variant is generated from
+/// `for_each_app!` together with its `ENTRY`.
 pub(crate) fn get(app: &AppType) -> &'static dyn AppLiveConfig {
-    REGISTRY
-        .iter()
-        .find(|entry| &entry.app == app)
-        .expect("every AppType has a registry entry")
+    app.entry()
 }
 
 /// Every registered app, in `AppType::all()` order.
 pub(crate) fn all() -> impl Iterator<Item = &'static dyn AppLiveConfig> {
-    REGISTRY.iter().map(|entry| entry as &dyn AppLiveConfig)
+    AppType::ALL
+        .iter()
+        .map(|app| app.entry() as &dyn AppLiveConfig)
 }
 
 /// Capabilities of every app, keyed by `AppType::as_str()`.
@@ -425,7 +196,6 @@ pub fn capabilities_by_app() -> std::collections::BTreeMap<String, AppCapabiliti
         .map(|a| (a.app().as_str().to_string(), a.capabilities()))
         .collect()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,13 +217,86 @@ mod tests {
                 app.is_additive_mode(),
                 "{app:?}"
             );
+            assert_eq!(app.entry().app, app, "entry of {app:?}");
             assert_eq!(
-                REGISTRY.iter().filter(|e| e.app == app).count(),
+                AppType::all()
+                    .filter(|a| a.as_str() == app.as_str())
+                    .count(),
                 1,
-                "{app:?}"
+                "id of {app:?} is unique"
+            );
+            assert_eq!(
+                app.as_str().parse::<AppType>().ok(),
+                Some(app.clone()),
+                "{app:?} parses from its id"
+            );
+            let json = serde_json::to_value(&app).unwrap();
+            assert_eq!(json, Value::String(app.as_str().to_string()));
+            assert_eq!(serde_json::from_value::<AppType>(json).unwrap(), app);
+        }
+    }
+
+    /// The string tables generated from the entries keep every spelling the
+    /// hand-written `AppType` serde / `FromStr` impls accepted.
+    #[test]
+    fn app_type_string_tables_match_the_legacy_spellings() {
+        let serde_names = [
+            ("claude", AppType::Claude),
+            ("claude-desktop", AppType::ClaudeDesktop),
+            ("claude_desktop", AppType::ClaudeDesktop),
+            ("claudeDesktop", AppType::ClaudeDesktop),
+            ("codex", AppType::Codex),
+            ("gemini", AppType::Gemini),
+            ("grokbuild", AppType::GrokBuild),
+            ("opencode", AppType::OpenCode),
+            ("openclaw", AppType::OpenClaw),
+            ("hermes", AppType::Hermes),
+        ];
+        for (name, app) in serde_names {
+            assert_eq!(
+                serde_json::from_value::<AppType>(Value::String(name.into())).unwrap(),
+                app,
+                "{name}"
             );
         }
-        assert_eq!(REGISTRY.len(), AppType::all().count());
+        assert!(serde_json::from_value::<AppType>(Value::String("Claude".into())).is_err());
+        assert!(serde_json::from_value::<AppType>(Value::String("grok".into())).is_err());
+
+        let parse_names = [
+            ("claude", AppType::Claude),
+            (" Claude ", AppType::Claude),
+            ("claude-desktop", AppType::ClaudeDesktop),
+            ("claude_desktop", AppType::ClaudeDesktop),
+            ("claudedesktop", AppType::ClaudeDesktop),
+            ("ClaudeDesktop", AppType::ClaudeDesktop),
+            ("codex", AppType::Codex),
+            ("gemini", AppType::Gemini),
+            ("grokbuild", AppType::GrokBuild),
+            ("grok-build", AppType::GrokBuild),
+            ("grok_build", AppType::GrokBuild),
+            ("grok", AppType::GrokBuild),
+            ("opencode", AppType::OpenCode),
+            ("openclaw", AppType::OpenClaw),
+            ("HERMES", AppType::Hermes),
+        ];
+        for (name, app) in parse_names {
+            assert_eq!(name.parse::<AppType>().unwrap(), app, "{name}");
+        }
+        assert!("cursor".parse::<AppType>().is_err());
+        let ids: Vec<&str> = AppType::ALL.iter().map(|a| a.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "claude",
+                "claude-desktop",
+                "codex",
+                "gemini",
+                "grokbuild",
+                "opencode",
+                "openclaw",
+                "hermes"
+            ]
+        );
     }
 
     #[test]
@@ -467,7 +310,7 @@ mod tests {
             field_names(serde_json::to_value(crate::app_config::SkillApps::default()).unwrap());
         for app in AppType::all() {
             let caps = get(&app).capabilities();
-            let name = app.as_str().replace('-', "");
+            let name = app.as_str().to_string();
             assert_eq!(caps.mcp, mcp_apps.contains(&name), "mcp for {app:?}");
             assert_eq!(
                 caps.skills,
@@ -546,6 +389,7 @@ mod tests {
 
     #[test]
     fn skills_dir_override_wins() {
+        use crate::apps::skills_dir_with_override;
         let custom = PathBuf::from("/custom/claude");
         assert_eq!(
             skills_dir_with_override(Some(custom.clone()), PathBuf::from("/default")),
@@ -557,11 +401,6 @@ mod tests {
         );
     }
 
-    /// REF-01 AC: adding an app needs one per-app module plus one registry
-    /// entry. Every per-app decision in `services/` must therefore go through
-    /// the registry: no service may dispatch on *every* `AppType` variant
-    /// itself (such a `match` would need a new arm per app). The per-app
-    /// implementation modules the registry points at are the only exceptions.
     /// `source` up to its inline `#[cfg(test)] mod x { .. }`. An out-of-line
     /// `#[cfg(test)] mod x;` declaration is skipped rather than taken as the
     /// end of production code (that used to hide most of `provider/mod.rs`).
@@ -587,19 +426,203 @@ mod tests {
         assert_eq!(production_code(src), "a\n#[cfg(test)]\nmod tests;\nb");
     }
 
+    /// Where generic code still names a concrete app. Every finding is
+    /// `(line, what)`; see [`app_dispatch_findings`].
+    #[derive(Debug, PartialEq)]
+    enum Finding {
+        /// `AppType::X =>` / `AppType::X |`: a match arm on a concrete app.
+        MatchArm(usize),
+        /// `matches!(.., AppType::X ..)`: a per-app check.
+        Matches(usize),
+        /// `== AppType::X`, `AppType::X !=`, `if let AppType::X`.
+        Comparison(usize),
+        /// Three or more different apps named within a few lines: an
+        /// if-chain or a hand-written list of apps.
+        AppList(usize),
+    }
+
+    /// Lines within which naming three different apps counts as a list.
+    const APP_LIST_WINDOW: usize = 15;
+
+    /// Every `AppType::<Variant>` in `code`: (byte offset, end offset, variant).
+    fn app_mentions<'a>(code: &str, variants: &'a [String]) -> Vec<(usize, usize, &'a str)> {
+        let mut found = Vec::new();
+        for (at, _) in code.match_indices("AppType::") {
+            let rest = &code[at + "AppType::".len()..];
+            let ident_len = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            let ident = &rest[..ident_len];
+            if let Some(v) = variants.iter().find(|v| v.as_str() == ident) {
+                found.push((at, at + "AppType::".len() + ident_len, v.as_str()));
+            }
+        }
+        found
+    }
+
+    /// Scan production code for per-app dispatch: match arms, `matches!`,
+    /// comparisons on concrete apps, and lists / if-chains naming several apps.
+    fn app_dispatch_findings(code: &str, variants: &[String], check_lists: bool) -> Vec<Finding> {
+        let line_of = |offset: usize| code[..offset].matches('\n').count() + 1;
+        let mentions = app_mentions(code, variants);
+        let mut findings = Vec::new();
+
+        // Spans of every `matches!( .. )` invocation.
+        let mut matches_spans = Vec::new();
+        for (at, _) in code.match_indices("matches!(") {
+            let open = at + "matches!".len();
+            let mut depth = 0usize;
+            for (i, c) in code[open..].char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            matches_spans.push(at..open + i);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        for &(start, end, _) in &mentions {
+            let before = code[..start].trim_end();
+            let after = code[end..].trim_start();
+            let line = line_of(start);
+            if matches_spans.iter().any(|span| span.contains(&start)) {
+                findings.push(Finding::Matches(line));
+            } else if after.starts_with("=>")
+                || (after.starts_with('|') && !after.starts_with("||"))
+            {
+                findings.push(Finding::MatchArm(line));
+            } else if before.ends_with("==")
+                || before.ends_with("!=")
+                || before.ends_with("== &")
+                || before.ends_with("!= &")
+                || after.starts_with("==")
+                || after.starts_with("!=")
+                || before.ends_with("if let")
+                || before.ends_with("if let Some(")
+            {
+                findings.push(Finding::Comparison(line));
+            }
+        }
+
+        if check_lists {
+            let lines: Vec<(usize, &str)> = mentions
+                .iter()
+                .map(|&(start, _, v)| (line_of(start), v))
+                .collect();
+            let mut next_free_line = 0;
+            for (i, &(line, _)) in lines.iter().enumerate() {
+                if line < next_free_line {
+                    continue;
+                }
+                let mut names: Vec<&str> = lines[i..]
+                    .iter()
+                    .take_while(|(l, _)| *l < line + APP_LIST_WINDOW)
+                    .map(|&(_, v)| v)
+                    .collect();
+                names.sort_unstable();
+                names.dedup();
+                if names.len() >= 3 {
+                    findings.push(Finding::AppList(line));
+                    next_free_line = line + APP_LIST_WINDOW;
+                }
+            }
+        }
+        findings
+    }
+
     #[test]
-    fn services_do_not_dispatch_on_every_app_outside_the_registry() {
-        const IMPLEMENTATION_MODULES: [&str; 3] = [
-            "app_registry.rs",
-            "provider/live.rs",
-            "provider/live/registry.rs",
-        ];
+    fn app_dispatch_findings_detect_each_pattern() {
         let variants: Vec<String> = AppType::all().map(|a| format!("{a:?}")).collect();
-        let services = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/services");
-        let mut stack = vec![services.clone()];
+        let dispatch = "\
+fn a(app: &AppType) -> u8 {
+    match app {
+        AppType::Claude | AppType::ClaudeDesktop => 1,
+        _ => 0,
+    }
+}
+fn b(app: &AppType) -> bool {
+    matches!(
+        app,
+        AppType::Codex
+    ) || *app == AppType::Gemini
+}
+fn c(app: &AppType) -> bool {
+    if let AppType::Hermes = app { return true; }
+    app.entry().skills || app == &AppType::OpenClaw
+}
+";
+        assert_eq!(
+            app_dispatch_findings(dispatch, &variants, false),
+            vec![
+                Finding::MatchArm(3),
+                Finding::MatchArm(3),
+                Finding::Matches(10),
+                Finding::Comparison(11),
+                Finding::Comparison(14),
+                Finding::Comparison(15),
+            ]
+        );
+
+        let if_chain = "\
+fn c(apps: &McpApps) {
+    if apps.claude { f(&AppType::Claude) }
+    if apps.codex { f(&AppType::Codex) }
+    if apps.hermes { f(&AppType::Hermes) }
+}
+";
+        assert_eq!(
+            app_dispatch_findings(if_chain, &variants, true),
+            vec![Finding::AppList(2)]
+        );
+        assert!(app_dispatch_findings(if_chain, &variants, false).is_empty());
+
+        // Naming one app (an app-specific feature, a test fixture) is not dispatch.
+        let single = "fn d() -> &'static str { AppType::OpenCode.as_str() }\n";
+        assert!(app_dispatch_findings(single, &variants, true).is_empty());
+    }
+
+    /// REF-01 AC: adding an app needs one per-app module plus one registry
+    /// line. So generic code — anywhere in the crate, not only `services/` —
+    /// must not dispatch on concrete apps: no match arms, `matches!` or
+    /// comparisons on `AppType::X`, and no if-chains / hand-written lists
+    /// naming several apps. Per-app facts and behaviour live in
+    /// `apps/<app>.rs` and the trait implementations it points at.
+    #[test]
+    fn generic_code_does_not_dispatch_on_concrete_apps() {
+        /// The registry itself and the per-app modules.
+        const REGISTRY_MODULES: [&str; 2] = ["apps/", "services/app_registry.rs"];
+        /// Modules holding the `AppLive` / `AdditiveLive` implementations of
+        /// several apps side by side: each impl names its own app, so only
+        /// the app-list rule is waived (they may still not dispatch).
+        const IMPLEMENTATION_MODULES: [&str; 2] = [
+            "services/provider/live.rs",
+            "services/provider/live/registry.rs",
+        ];
+        /// Feature-scoped app sets that are not per-app dispatch.
+        const FEATURE_SCOPED_LISTS: [(&str, &str); 2] = [
+            (
+                "services/profile.rs",
+                "ProfileScope ↔ AppType table: profiles exist for Claude, Claude Desktop and Codex only",
+            ),
+            (
+                "services/health_check.rs",
+                "the self-check inspects a fixed set of live configs",
+            ),
+        ];
+
+        let variants: Vec<String> = AppType::all().map(|a| format!("{a:?}")).collect();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![root.clone()];
         let mut offenders = Vec::new();
+        let mut scanned = 0;
         while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).expect("read services dir") {
+            for entry in std::fs::read_dir(&dir).expect("read src dir") {
                 let path = entry.expect("dir entry").path();
                 if path.is_dir() {
                     if path.file_name().is_some_and(|n| n != "tests") {
@@ -608,34 +631,34 @@ mod tests {
                     continue;
                 }
                 let rel = path
-                    .strip_prefix(&services)
+                    .strip_prefix(&root)
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
                 if !rel.ends_with(".rs")
                     || rel.ends_with("tests.rs")
-                    || IMPLEMENTATION_MODULES.contains(&rel.as_str())
+                    || REGISTRY_MODULES.iter().any(|m| rel.starts_with(m))
                 {
                     continue;
                 }
+                scanned += 1;
                 let source = std::fs::read_to_string(&path).expect("read source");
-                let code = production_code(&source);
-                let arms = |variant: &str| {
-                    let needle = format!("AppType::{variant}");
-                    code.match_indices(&needle).any(|(i, _)| {
-                        let rest = code[i + needle.len()..].trim_start();
-                        rest.starts_with("=>") || rest.starts_with('|')
-                    })
-                };
-                if variants.iter().all(|v| arms(v)) {
-                    offenders.push(rel);
+                let check_lists = !IMPLEMENTATION_MODULES.contains(&rel.as_str())
+                    && !FEATURE_SCOPED_LISTS.iter().any(|(m, _)| *m == rel);
+                for finding in
+                    app_dispatch_findings(production_code(&source), &variants, check_lists)
+                {
+                    offenders.push(format!("{rel}: {finding:?}"));
                 }
             }
         }
+        assert!(scanned > 100, "scanned only {scanned} files");
         assert!(
             offenders.is_empty(),
-            "these services match on every AppType; route the per-app part through \
-             services/app_registry.rs instead: {offenders:?}"
+            "generic code dispatches on concrete apps; move the per-app part into \
+             apps/<app>.rs (an AppEntry fact or an AppLive / TakeoverLive / AdditiveLive \
+             hook) and look it up through the registry:\n{}",
+            offenders.join("\n")
         );
     }
 }

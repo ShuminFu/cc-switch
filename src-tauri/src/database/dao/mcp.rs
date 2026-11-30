@@ -1,22 +1,30 @@
 //! MCP 服务器数据访问对象
 //!
 //! 提供 MCP 服务器的 CRUD 操作。
+//!
+//! 每个支持 MCP 的应用有一列 `enabled_<app>`（列表来自应用 registry）。
 
-use crate::app_config::{McpApps, McpServer};
+use crate::app_config::{enabled_column, McpApps, McpServer};
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use indexmap::IndexMap;
 use rusqlite::params;
+use rusqlite::types::Value as SqlValue;
 
 impl Database {
     /// 获取所有 MCP 服务器
     pub fn get_all_mcp_servers(&self) -> Result<IndexMap<String, McpServer>, AppError> {
+        let flag_apps = McpApps::db_apps();
+        let flag_columns: Vec<String> = flag_apps.iter().map(enabled_column).collect();
         let conn = lock_conn!(self.conn);
-        let mut stmt = conn.prepare(
-            "SELECT id, name, server_config, description, homepage, docs, tags, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode, enabled_hermes
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id, name, server_config, description, homepage, docs, tags, {}
              FROM mcp_servers
-             ORDER BY name ASC, id ASC"
-        ).map_err(|e| AppError::Database(e.to_string()))?;
+             ORDER BY name ASC, id ASC",
+                flag_columns.join(", ")
+            ))
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
         let server_iter = stmt
             .query_map([], |row| {
@@ -27,12 +35,10 @@ impl Database {
                 let homepage: Option<String> = row.get(4)?;
                 let docs: Option<String> = row.get(5)?;
                 let tags_str: String = row.get(6)?;
-                let enabled_claude: bool = row.get(7)?;
-                let enabled_codex: bool = row.get(8)?;
-                let enabled_gemini: bool = row.get(9)?;
-                let enabled_grokbuild: bool = row.get(10)?;
-                let enabled_opencode: bool = row.get(11)?;
-                let enabled_hermes: bool = row.get(12)?;
+                let mut apps = McpApps::default();
+                for (offset, app) in flag_apps.iter().enumerate() {
+                    apps.set_enabled_for(app, row.get(7 + offset)?);
+                }
 
                 let server =
                     serde_json::from_str(&crate::secret_vault::open_json_str(&server_config_str))
@@ -45,14 +51,7 @@ impl Database {
                         id,
                         name,
                         server,
-                        apps: McpApps {
-                            claude: enabled_claude,
-                            codex: enabled_codex,
-                            gemini: enabled_gemini,
-                            grokbuild: enabled_grokbuild,
-                            opencode: enabled_opencode,
-                            hermes: enabled_hermes,
-                        },
+                        apps,
                         description,
                         homepage,
                         docs,
@@ -75,28 +74,38 @@ impl Database {
         // FEAT-01: env tokens / API keys in server configs go to the vault.
         let server_json = serde_json::to_string(&crate::secret_vault::seal(&server.server))
             .map_err(|e| AppError::Database(format!("Failed to serialize server config: {e}")))?;
+        let tags_json = serde_json::to_string(&server.tags)
+            .map_err(|e| AppError::Database(format!("Failed to serialize tags: {e}")))?;
+        let flag_apps = McpApps::db_apps();
+        let columns: Vec<String> = flag_apps.iter().map(enabled_column).collect();
+
+        let mut values: Vec<SqlValue> = vec![
+            server.id.clone().into(),
+            server.name.clone().into(),
+            server_json.into(),
+            server.description.clone().into(),
+            server.homepage.clone().into(),
+            server.docs.clone().into(),
+            tags_json.into(),
+        ];
+        values.extend(
+            flag_apps
+                .iter()
+                .map(|app| SqlValue::from(server.apps.is_enabled_for(app))),
+        );
+        let placeholders: Vec<String> = (1..=values.len()).map(|i| format!("?{i}")).collect();
+
         let conn = lock_conn!(self.conn);
         conn.execute(
-            "INSERT OR REPLACE INTO mcp_servers (
+            &format!(
+                "INSERT OR REPLACE INTO mcp_servers (
                 id, name, server_config, description, homepage, docs, tags,
-                enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode, enabled_hermes
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                server.id,
-                server.name,
-                server_json,
-                server.description,
-                server.homepage,
-                server.docs,
-                serde_json::to_string(&server.tags)
-                    .map_err(|e| AppError::Database(format!("Failed to serialize tags: {e}")))?,
-                server.apps.claude,
-                server.apps.codex,
-                server.apps.gemini,
-                server.apps.grokbuild,
-                server.apps.opencode,
-                server.apps.hermes,
-            ],
+                {}
+            ) VALUES ({})",
+                columns.join(", "),
+                placeholders.join(", ")
+            ),
+            rusqlite::params_from_iter(values),
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(())

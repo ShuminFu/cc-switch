@@ -9,6 +9,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 mod app_config;
 mod app_store;
+mod apps;
 mod auto_launch;
 mod bootstrap;
 mod claude_desktop_config;

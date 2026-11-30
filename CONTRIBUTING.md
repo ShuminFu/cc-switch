@@ -110,36 +110,44 @@ By submitting a PR, you agree to the following:
 
 ## Adding a New App
 
-Everything CC Switch does with an app's live configuration goes through one
-registry: `src-tauri/src/services/app_registry.rs` (`AppLiveConfig`). Services
-(proxy takeover and backup, MCP sync, skills, reachability checks, config
-paths) look the app up there instead of matching on `AppType`. To add an app:
+Every app CC Switch manages is registered in one place: the
+`for_each_app!` list in `src-tauri/src/apps/mod.rs`. Everything per-app lives
+in that app's module `src-tauri/src/apps/<app>.rs` as one `AppEntry`
+(`ENTRY`): ids, display name and parsing aliases, capability flags, config
+paths, prompt file, MCP projection, proxy profile, deep-link and usage
+credential shapes, tray section, plus the trait implementations it points
+at (`AppLive`, and `AdditiveLive` / `TakeoverLive` when supported). The
+`AppType` enum, its string tables and every "one field per app" structure
+(`McpApps`, `SkillApps`, `PromptRoot`, `VisibleApps`, current-provider
+settings, ...) are generated from that list. Generic code asks the registry
+(`AppType::entry()`, `services::app_registry::get`) and never names an app.
+To add an app:
 
-1. Add the `AppType` variant (`src-tauri/src/app_config.rs`) and a config
-   module next to the existing ones (e.g. `src-tauri/src/foo_config.rs`) with
-   its path helpers and read / write functions.
-2. Implement the parts it supports:
-   - `AppLive` (`services/provider/live/registry.rs`): validate, write and read
-     the live snapshot, common-config handling.
-   - Proxy takeover, if the local proxy can take the app over: one module
-     `services/proxy/apps/foo.rs` (declared in `services/proxy/apps/mod.rs`)
-     with a `TakeoverLive` impl — live read / write, takeover field rewriting,
-     placeholder cleanup and detection, token sync, and optionally the
-     hot-switch hooks. Backup, bulk takeover, restore, status and token sync
-     at proxy start iterate the registry, so nothing else in
-     `services/proxy/` changes.
-   - `AdditiveLive` (`services/provider/live.rs`) if several providers coexist
-     in its live config.
-3. Add one entry to `REGISTRY` in `app_registry.rs` naming those
-   implementations, its MCP projection (`crate::mcp::sync_single_server_to_foo`
-   / `remove_server_from_foo`, or `None`), skills directory, prompts support,
-   config paths and reachability base URL.
-4. Run `cargo test app_registry services::proxy::tests::takeover`: the first
-   checks that every `AppType` has exactly one consistent entry, that no
-   service matches on every `AppType` outside the registry, and prints the
-   updated `src/config/appCapabilities.json` for the frontend if the
-   capability table changed; the second checks that backup and takeover cover
-   exactly the registry's takeover-capable apps.
+1. Create `src-tauri/src/apps/foo.rs` with `pub(crate) static ENTRY: AppEntry`
+   and an `AppLive` impl (validate / write / read the live config; override
+   the provider-service hooks such as `normalize_settings` or `after_switch`
+   only where the app differs). `apps/hermes.rs` is a complete example. If
+   several providers coexist in its live config, also implement
+   `AdditiveLive` and set `additive`; for proxy takeover implement
+   `TakeoverLive` and set `takeover`.
+2. Add one line `Foo => foo,` to `for_each_app!` in `src-tauri/src/apps/mod.rs`.
+3. Run `cargo test app_registry apps::tests`. It checks that the entry is
+   consistent, that no generic code dispatches on concrete apps (match arms,
+   `matches!`, comparisons or if-chains on `AppType::X`, anywhere in the
+   crate), and prints the new `src/config/appCapabilities.json` for the
+   frontend; paste it there.
+
+Only if the app supports them:
+
+- MCP servers or skills (`mcp: Some(..)`, `skills: true`): their enable flags
+  are stored in `enabled_<app>` columns of `mcp_servers` / `skills`; add a
+  numbered schema migration in `src-tauri/src/database/schema.rs` that adds
+  the column(s). The DAOs pick the columns up from the registry.
+- Proxy takeover: besides `TakeoverLive`, the app needs its `proxy_config`
+  row (schema migration) and request routing in `src-tauri/src/proxy/`.
+  Backup, bulk takeover, restore, status and token sync already iterate the
+  registry; `cargo test services::proxy::tests::takeover` checks they cover
+  exactly the takeover-capable apps.
 
 ## Internationalization (i18n)
 
@@ -275,16 +283,18 @@ chore(deps): update dependencies
 
 ## 新增应用
 
-CC Switch 对各应用 live 配置的所有操作都经过同一个注册表：
-`src-tauri/src/services/app_registry.rs`（`AppLiveConfig`）。各服务（代理接管与备份、MCP 同步、Skills、连通性检测、配置路径）都在注册表中查找应用，而不是对 `AppType` 做 `match`。新增应用时：
+CC Switch 管理的每个应用都只在一处登记：`src-tauri/src/apps/mod.rs` 中的
+`for_each_app!` 列表。应用的所有专属信息都放在它自己的模块
+`src-tauri/src/apps/<app>.rs` 里，即一个 `AppEntry`（`ENTRY`）：ID、显示名与解析别名、能力标记、配置路径、提示词文件、MCP 投影、代理配置、深链接与用量凭据格式、托盘分区，以及它指向的 trait 实现（`AppLive`，支持时还有 `AdditiveLive` / `TakeoverLive`）。`AppType` 枚举、它的字符串表以及所有"每个应用一个字段"的结构（`McpApps`、`SkillApps`、`PromptRoot`、`VisibleApps`、当前供应商设置等）都由该列表生成。通用代码只查询注册表（`AppType::entry()`、`services::app_registry::get`），从不点名具体应用。新增应用时：
 
-1. 添加 `AppType` 变体（`src-tauri/src/app_config.rs`），并在现有模块旁新增该应用的配置模块（如 `src-tauri/src/foo_config.rs`），提供路径与读写函数。
-2. 实现它支持的部分：
-   - `AppLive`（`services/provider/live/registry.rs`）：校验、写入与读取 live 快照，通用配置处理。
-   - 代理接管（本地代理可接管该应用时）：新增一个模块 `services/proxy/apps/foo.rs`（在 `services/proxy/apps/mod.rs` 中声明），实现 `TakeoverLive`——live 读写、接管字段改写、占位符清理与检测、Token 同步，以及可选的热切换钩子。备份、批量接管、恢复、状态和启动时的 Token 同步都遍历注册表，`services/proxy/` 其余部分无需改动。
-   - `AdditiveLive`（`services/provider/live.rs`）：多个供应商共存于 live 配置时实现。
-3. 在 `app_registry.rs` 的 `REGISTRY` 中添加一条记录，写明上述实现、MCP 投影（`crate::mcp::sync_single_server_to_foo` / `remove_server_from_foo`，或 `None`）、Skills 目录、Prompts 支持、配置路径和连通性检测的 base URL。
-4. 运行 `cargo test app_registry services::proxy::tests::takeover`：前者检查每个 `AppType` 都有且仅有一条一致的记录、注册表之外没有服务对所有 `AppType` 做 `match`，并在能力表变化时输出前端 `src/config/appCapabilities.json` 应更新成的内容；后者检查备份与接管恰好覆盖注册表中支持接管的应用。
+1. 新建 `src-tauri/src/apps/foo.rs`，定义 `pub(crate) static ENTRY: AppEntry` 和一个 `AppLive` 实现（校验、写入、读取 live 配置；只在该应用行为不同时覆盖 `normalize_settings`、`after_switch` 等供应商服务钩子）。完整示例见 `apps/hermes.rs`。若多个供应商共存于其 live 配置，再实现 `AdditiveLive` 并设置 `additive`；支持代理接管时实现 `TakeoverLive` 并设置 `takeover`。
+2. 在 `src-tauri/src/apps/mod.rs` 的 `for_each_app!` 中添加一行 `Foo => foo,`。
+3. 运行 `cargo test app_registry apps::tests`：检查注册条目是否一致、整个 crate 的通用代码是否对具体应用做分派（对 `AppType::X` 的 match 分支、`matches!`、比较或 if 链），并输出前端 `src/config/appCapabilities.json` 的新内容，将其粘贴进去。
+
+仅当应用支持以下功能时：
+
+- MCP 服务器或 Skills（`mcp: Some(..)`、`skills: true`）：启用标记保存在 `mcp_servers` / `skills` 表的 `enabled_<app>` 列中，需要在 `src-tauri/src/database/schema.rs` 中新增一个带版本号的迁移来添加该列；DAO 会从注册表读取列名。
+- 代理接管：除 `TakeoverLive` 外，还需要该应用的 `proxy_config` 行（schema 迁移）以及 `src-tauri/src/proxy/` 中的请求路由。备份、批量接管、恢复、状态与 Token 同步已遍历注册表；`cargo test services::proxy::tests::takeover` 检查它们恰好覆盖支持接管的应用。
 
 ## 国际化（i18n）
 

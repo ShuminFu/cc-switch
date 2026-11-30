@@ -2,7 +2,7 @@
 //! placeholder token, model role aliases), placeholder cleanup and detection.
 //!
 //! Everything specific to this app's proxy takeover lives here (REF-01 /
-//! REF-02); the registry entry in `services/app_registry.rs` points at
+//! REF-02); the app's registry entry (`apps/<app>.rs`) points at
 //! [`ClaudeLive`].
 
 use crate::services::proxy::app_live::{TakeoverLive, TakeoverMode, TakeoverUrls};
@@ -487,6 +487,13 @@ impl TakeoverLive for ClaudeLive {
         provider: &Provider,
     ) -> Result<(), String> {
         svc.sync_claude_live_from_provider_with_urls(urls, provider)
+    }
+    /// Saving the current provider refreshes the proxy-safe live labels.
+    fn resyncs_live_on_save(&self, _live_taken_over: bool) -> bool {
+        true
+    }
+    fn live_sync_failed(&self, error: String) -> String {
+        crate::tr!("provider.syncClaudeLiveFailed", e = error)
     }
     fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
         let provider_id =

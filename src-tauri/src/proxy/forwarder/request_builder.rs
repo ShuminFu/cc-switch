@@ -49,13 +49,14 @@ impl RouteFlags {
         // Codex upstream conversion mode — computed early because the [1m]-suffix
         // strip must be skipped on the Anthropic path (the marker has to survive to
         // catalog matching and to the transform's own strip+beta detection).
-        let codex_responses_to_chat = matches!(app_type, AppType::Codex | AppType::GrokBuild)
+        let proxy = app_type.entry().proxy;
+        let codex_responses_to_chat = proxy.codex_responses
             && crate::proxy::providers::should_convert_codex_responses_to_chat(provider, endpoint);
-        let codex_responses_to_anthropic = matches!(app_type, AppType::Codex | AppType::GrokBuild)
+        let codex_responses_to_anthropic = proxy.codex_responses
             && crate::proxy::providers::should_convert_codex_responses_to_anthropic(
                 provider, endpoint,
             );
-        let codex_official_auth_passthrough = matches!(app_type, AppType::Codex)
+        let codex_official_auth_passthrough = proxy.official_auth_passthrough
             && crate::proxy::providers::is_codex_official_provider(provider);
         let codex_impersonate_claude_code = codex_responses_to_anthropic
             && provider
@@ -181,7 +182,7 @@ impl RequestForwarder {
             )
             .await?;
 
-        if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
+        if app_type.entry().proxy.codex_responses {
             self.apply_media_prevention(&mut request_body, provider);
         }
 
@@ -216,10 +217,11 @@ impl RequestForwarder {
         body: &Value,
         route: &RouteFlags,
     ) -> Result<Value, ProxyError> {
-        // Claude Desktop proxy 模式必须先把 Desktop 可见的 claude-* route
-        // 映射成真实上游模型名，并且未知 route 要直接报错，不能使用默认模型兜底。
-        let mapped_body = if matches!(app_type, AppType::ClaudeDesktop) {
-            crate::claude_desktop_config::map_proxy_request_model(body.clone(), provider)
+        // App-specific mapping (Claude Desktop proxy 模式必须先把 Desktop 可见的
+        // claude-* route 映射成真实上游模型名，并且未知 route 要直接报错，不能使用
+        // 默认模型兜底) replaces the generic model mapper.
+        let mapped_body = if let Some(map_model) = app_type.entry().proxy.map_request_model {
+            map_model(body.clone(), provider)
                 .map_err(|e| ProxyError::InvalidRequest(e.to_string()))?
         } else {
             let (mapped_body, _original_model, _mapped_model) =
@@ -233,7 +235,7 @@ impl RequestForwarder {
         // Grok Build exposes a stable client-side model profile in config.toml.
         // Route requests to the provider's real upstream model before applying
         // the optional Responses -> Chat/Anthropic bridge.
-        if matches!(app_type, AppType::GrokBuild) {
+        if app_type.entry().proxy.pins_upstream_model {
             crate::proxy::providers::apply_codex_upstream_model(provider, &mut mapped_body);
         }
 

@@ -1,168 +1,137 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
-use std::str::FromStr;
 
+use crate::apps::{deserialize_slots, per_app_struct, serialize_per_app, PerApp};
 use crate::services::skill::SkillStore;
 
-/// MCP 服务器应用状态（标记应用到哪些客户端）
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct McpApps {
-    #[serde(default)]
-    pub claude: bool,
-    #[serde(default)]
-    pub codex: bool,
-    #[serde(default)]
-    pub gemini: bool,
-    #[serde(default)]
-    pub grokbuild: bool,
-    #[serde(default)]
-    pub opencode: bool,
-    #[serde(default)]
-    pub hermes: bool,
+pub use crate::apps::AppType;
+
+/// Apps carrying a flag in `McpApps`: those with an MCP projection.
+fn has_mcp(app: &AppType) -> bool {
+    app.entry().mcp.is_some()
+}
+
+/// Apps carrying a flag in `SkillApps`.
+fn has_skills(app: &AppType) -> bool {
+    app.entry().skills
+}
+
+per_app_struct! {
+    /// MCP 服务器应用状态（标记应用到哪些客户端）
+    ///
+    /// Serialized with one `<app id>: bool` key per app that supports MCP.
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct McpApps(bool);
+}
+
+impl Serialize for McpApps {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_per_app(
+            serializer,
+            self,
+            has_mcp,
+            |a| a.as_str().to_string(),
+            |_| false,
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for McpApps {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_slots(deserializer, Self::default(), &|key| {
+            AppType::all().find(|a| has_mcp(a) && a.as_str() == key)
+        })
+    }
+}
+
+/// `enabled_<app>`: the DB column of an app's enable flag (`mcp_servers`, `skills`).
+pub(crate) fn enabled_column(app: &AppType) -> String {
+    format!("enabled_{}", app.field_name())
 }
 
 impl McpApps {
-    /// 检查指定应用是否启用
-    pub fn is_enabled_for(&self, app: &AppType) -> bool {
-        match app {
-            AppType::Claude => self.claude,
-            AppType::Codex => self.codex,
-            AppType::Gemini => self.gemini,
-            AppType::GrokBuild => self.grokbuild,
-            AppType::OpenCode => self.opencode,
-            AppType::OpenClaw => false, // OpenClaw doesn't support MCP
-            AppType::Hermes => self.hermes,
-            AppType::ClaudeDesktop => false,
-        }
+    /// Apps with an `enabled_<app>` column in `mcp_servers`, in registry order.
+    pub(crate) fn db_apps() -> Vec<AppType> {
+        AppType::all().filter(has_mcp).collect()
     }
 
-    /// 设置指定应用的启用状态
+    /// 检查指定应用是否启用
+    pub fn is_enabled_for(&self, app: &AppType) -> bool {
+        has_mcp(app) && *self.slot(app)
+    }
+
+    /// 设置指定应用的启用状态（不支持 MCP 的应用忽略）
     pub fn set_enabled_for(&mut self, app: &AppType, enabled: bool) {
-        match app {
-            AppType::Claude => self.claude = enabled,
-            AppType::Codex => self.codex = enabled,
-            AppType::Gemini => self.gemini = enabled,
-            AppType::GrokBuild => self.grokbuild = enabled,
-            AppType::OpenCode => self.opencode = enabled,
-            AppType::OpenClaw => {} // OpenClaw doesn't support MCP, ignore
-            AppType::Hermes => self.hermes = enabled,
-            AppType::ClaudeDesktop => {} // Claude Desktop 3P provider config doesn't support MCP here
+        if has_mcp(app) {
+            *self.slot_mut(app) = enabled;
         }
     }
 
     /// 获取所有启用的应用列表
     pub fn enabled_apps(&self) -> Vec<AppType> {
-        let mut apps = Vec::new();
-        if self.claude {
-            apps.push(AppType::Claude);
-        }
-        if self.codex {
-            apps.push(AppType::Codex);
-        }
-        if self.gemini {
-            apps.push(AppType::Gemini);
-        }
-        if self.grokbuild {
-            apps.push(AppType::GrokBuild);
-        }
-        if self.opencode {
-            apps.push(AppType::OpenCode);
-        }
-        if self.hermes {
-            apps.push(AppType::Hermes);
-        }
-        apps
+        AppType::all().filter(|a| self.is_enabled_for(a)).collect()
     }
 
     /// 检查是否所有应用都未启用
     pub fn is_empty(&self) -> bool {
-        !self.claude
-            && !self.codex
-            && !self.gemini
-            && !self.grokbuild
-            && !self.opencode
-            && !self.hermes
+        !AppType::all().any(|a| self.is_enabled_for(&a))
     }
 }
 
-/// Skill 应用启用状态（标记 Skill 应用到哪些客户端）
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct SkillApps {
-    #[serde(default)]
-    pub claude: bool,
-    #[serde(default)]
-    pub codex: bool,
-    #[serde(default)]
-    pub gemini: bool,
-    #[serde(default)]
-    pub grokbuild: bool,
-    #[serde(default)]
-    pub opencode: bool,
-    #[serde(default)]
-    pub hermes: bool,
+per_app_struct! {
+    /// Skill 应用启用状态（标记 Skill 应用到哪些客户端）
+    ///
+    /// Serialized with one `<app id>: bool` key per app that supports skills.
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct SkillApps(bool);
+}
+
+impl Serialize for SkillApps {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_per_app(
+            serializer,
+            self,
+            has_skills,
+            |a| a.as_str().to_string(),
+            |_| false,
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for SkillApps {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_slots(deserializer, Self::default(), &|key| {
+            AppType::all().find(|a| has_skills(a) && a.as_str() == key)
+        })
+    }
 }
 
 impl SkillApps {
-    /// 检查指定应用是否启用
-    pub fn is_enabled_for(&self, app: &AppType) -> bool {
-        match app {
-            AppType::Claude => self.claude,
-            AppType::Codex => self.codex,
-            AppType::Gemini => self.gemini,
-            AppType::GrokBuild => self.grokbuild,
-            AppType::OpenCode => self.opencode,
-            AppType::Hermes => self.hermes,
-            AppType::OpenClaw => false, // OpenClaw doesn't support Skills
-            AppType::ClaudeDesktop => false,
-        }
+    /// Apps with an `enabled_<app>` column in `skills`, in registry order.
+    pub(crate) fn db_apps() -> Vec<AppType> {
+        AppType::all().filter(has_skills).collect()
     }
 
-    /// 设置指定应用的启用状态
+    /// 检查指定应用是否启用
+    pub fn is_enabled_for(&self, app: &AppType) -> bool {
+        has_skills(app) && *self.slot(app)
+    }
+
+    /// 设置指定应用的启用状态（不支持 Skills 的应用忽略）
     pub fn set_enabled_for(&mut self, app: &AppType, enabled: bool) {
-        match app {
-            AppType::Claude => self.claude = enabled,
-            AppType::Codex => self.codex = enabled,
-            AppType::Gemini => self.gemini = enabled,
-            AppType::GrokBuild => self.grokbuild = enabled,
-            AppType::OpenCode => self.opencode = enabled,
-            AppType::Hermes => self.hermes = enabled,
-            AppType::OpenClaw => {} // OpenClaw doesn't support Skills, ignore
-            AppType::ClaudeDesktop => {} // Claude Desktop 3P profiles don't use CC Switch skill sync
+        if has_skills(app) {
+            *self.slot_mut(app) = enabled;
         }
     }
 
     /// 获取所有启用的应用列表
     pub fn enabled_apps(&self) -> Vec<AppType> {
-        let mut apps = Vec::new();
-        if self.claude {
-            apps.push(AppType::Claude);
-        }
-        if self.codex {
-            apps.push(AppType::Codex);
-        }
-        if self.gemini {
-            apps.push(AppType::Gemini);
-        }
-        if self.grokbuild {
-            apps.push(AppType::GrokBuild);
-        }
-        if self.opencode {
-            apps.push(AppType::OpenCode);
-        }
-        if self.hermes {
-            apps.push(AppType::Hermes);
-        }
-        apps
+        AppType::all().filter(|a| self.is_enabled_for(a)).collect()
     }
 
     /// 检查是否所有应用都未启用
     pub fn is_empty(&self) -> bool {
-        !self.claude
-            && !self.codex
-            && !self.gemini
-            && !self.grokbuild
-            && !self.opencode
-            && !self.hermes
+        !AppType::all().any(|a| self.is_enabled_for(&a))
     }
 
     /// 仅启用指定应用（其他应用设为禁用）
@@ -186,7 +155,6 @@ impl SkillApps {
         apps
     }
 }
-
 /// 已安装的 Skill（v3.10.0+ 统一结构）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -273,56 +241,88 @@ impl McpConfig {
     }
 }
 
-/// MCP 根配置（v3.7.0 新旧结构并存）
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct McpRoot {
-    /// 统一的 MCP 服务器存储（v3.7.0+）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub servers: Option<HashMap<String, McpServer>>,
+per_app_struct! {
+    /// MCP 根配置（v3.7.0 新旧结构并存）
+    ///
+    /// `servers` is the unified store; the per-app slots are the legacy
+    /// (v3.6.x) per-client sections, keyed by app id and kept only for
+    /// migration.
+    #[derive(Debug, Clone)]
+    pub struct McpRoot {
+        /// 统一的 MCP 服务器存储（v3.7.0+）
+        pub servers: Option<HashMap<String, McpServer>>,
+    } per_app McpConfig;
+}
 
-    /// 旧的分应用存储（v3.6.x 及以前，保留用于迁移）
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub claude: McpConfig,
-    #[serde(
-        rename = "claude-desktop",
-        alias = "claudeDesktop",
-        alias = "claude_desktop",
-        default,
-        skip_serializing_if = "McpConfig::is_empty"
-    )]
-    pub claude_desktop: McpConfig,
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub codex: McpConfig,
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub gemini: McpConfig,
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub grokbuild: McpConfig,
-    /// OpenCode MCP 配置（v4.0.0+，实际使用 opencode.json）
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub opencode: McpConfig,
-    /// OpenClaw MCP 配置（v4.1.0+，实际使用 openclaw.json）
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub openclaw: McpConfig,
-    /// Hermes MCP 配置（实际使用 config.yaml）
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub hermes: McpConfig,
+macro_rules! mcp_root_empty {
+    ([] $($variant:ident => $module:ident,)*) => {
+        McpRoot {
+            servers: None,
+            $($module: McpConfig::default(),)*
+        }
+    };
 }
 
 impl Default for McpRoot {
     fn default() -> Self {
         Self {
-            // v3.7.0+ 默认使用新的统一结构（空 HashMap）
-            servers: Some(HashMap::new()),
+            // v3.7.0+ 默认使用新的统一结构（空 HashMap）；
             // 旧结构保持空，仅用于反序列化旧配置时的迁移
-            claude: McpConfig::default(),
-            claude_desktop: McpConfig::default(),
-            codex: McpConfig::default(),
-            gemini: McpConfig::default(),
-            grokbuild: McpConfig::default(),
-            opencode: McpConfig::default(),
-            openclaw: McpConfig::default(),
-            hermes: McpConfig::default(),
+            servers: Some(HashMap::new()),
+            ..Self::empty_legacy()
         }
+    }
+}
+
+impl McpRoot {
+    /// No unified store and empty legacy sections (deserialization start).
+    fn empty_legacy() -> Self {
+        crate::apps::for_each_app!(mcp_root_empty)
+    }
+}
+
+impl Serialize for McpRoot {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(servers) = &self.servers {
+            map.serialize_entry("servers", servers)?;
+        }
+        crate::apps::serialize_slots(
+            &mut map,
+            self,
+            |_| true,
+            |a| a.as_str().to_string(),
+            McpConfig::is_empty,
+        )?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for McpRoot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{IgnoredAny, MapAccess, Visitor};
+        struct RootVisitor;
+        impl<'de> Visitor<'de> for RootVisitor {
+            type Value = McpRoot;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an MCP root object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<McpRoot, A::Error> {
+                let mut root = McpRoot::empty_legacy();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "servers" {
+                        root.servers = map.next_value()?;
+                    } else if let Some(app) = AppType::from_serde_name(&key) {
+                        *root.slot_mut(&app) = map.next_value()?;
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(root)
+            }
+        }
+        deserializer.deserialize_map(RootVisitor)
     }
 }
 
@@ -333,171 +333,82 @@ pub struct PromptConfig {
     pub prompts: HashMap<String, crate::prompt::Prompt>,
 }
 
-/// Prompt 根：按客户端分开维护
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct PromptRoot {
-    #[serde(default)]
-    pub claude: PromptConfig,
-    #[serde(
-        rename = "claude-desktop",
-        alias = "claudeDesktop",
-        alias = "claude_desktop",
-        default
-    )]
-    pub claude_desktop: PromptConfig,
-    #[serde(default)]
-    pub codex: PromptConfig,
-    #[serde(default)]
-    pub gemini: PromptConfig,
-    #[serde(default)]
-    pub grokbuild: PromptConfig,
-    #[serde(default)]
-    pub opencode: PromptConfig,
-    #[serde(default)]
-    pub openclaw: PromptConfig,
-    #[serde(default)]
-    pub hermes: PromptConfig,
+per_app_struct! {
+    /// Prompt 根：按客户端分开维护（键为 app id）
+    #[derive(Debug, Clone, Default)]
+    pub struct PromptRoot(PromptConfig);
 }
 
+impl Serialize for PromptRoot {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_per_app(
+            serializer,
+            self,
+            |_| true,
+            |a| a.as_str().to_string(),
+            |_| false,
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for PromptRoot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_slots(deserializer, Self::default(), &AppType::from_serde_name)
+    }
+}
 use crate::config::{copy_file, get_app_config_dir, get_app_config_path, write_json_file};
 use crate::error::AppError;
 use crate::prompt_files::prompt_file_path;
 use crate::provider::ProviderManager;
 
-/// 应用类型
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AppType {
-    Claude,
-    #[serde(
-        rename = "claude-desktop",
-        alias = "claude_desktop",
-        alias = "claudeDesktop"
-    )]
-    ClaudeDesktop,
-    Codex,
-    Gemini,
-    GrokBuild,
-    OpenCode,
-    OpenClaw,
-    Hermes,
+/// Apps with a slot in the legacy `common_config_snippets`.
+fn has_legacy_snippet(app: &AppType) -> bool {
+    app.entry().legacy_snippet
 }
 
-impl AppType {
-    pub fn as_str(&self) -> &str {
-        match self {
-            AppType::Claude => "claude",
-            AppType::ClaudeDesktop => "claude-desktop",
-            AppType::Codex => "codex",
-            AppType::Gemini => "gemini",
-            AppType::GrokBuild => "grokbuild",
-            AppType::OpenCode => "opencode",
-            AppType::OpenClaw => "openclaw",
-            AppType::Hermes => "hermes",
-        }
-    }
+per_app_struct! {
+    /// 通用配置片段（按应用分治）
+    #[derive(Debug, Clone, Default)]
+    pub struct CommonConfigSnippets(Option<String>);
+}
 
-    /// Check if this app uses additive mode
-    ///
-    /// - Switch mode (false): Only the current provider is written to live config (Claude, Codex, Gemini)
-    /// - Additive mode (true): All providers are written to live config (OpenCode, OpenClaw, Hermes)
-    pub fn is_additive_mode(&self) -> bool {
-        matches!(
+impl Serialize for CommonConfigSnippets {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_per_app(
+            serializer,
             self,
-            AppType::OpenCode | AppType::OpenClaw | AppType::Hermes
+            has_legacy_snippet,
+            |a| a.as_str().to_string(),
+            Option::is_none,
         )
     }
-
-    /// Return an iterator over all app types
-    pub fn all() -> impl Iterator<Item = AppType> {
-        [
-            AppType::Claude,
-            AppType::ClaudeDesktop,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::GrokBuild,
-            AppType::OpenCode,
-            AppType::OpenClaw,
-            AppType::Hermes,
-        ]
-        .into_iter()
-    }
 }
 
-impl FromStr for AppType {
-    type Err = AppError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let normalized = s.trim().to_lowercase();
-        match normalized.as_str() {
-            "claude" => Ok(AppType::Claude),
-            "claude-desktop" | "claude_desktop" | "claudedesktop" => Ok(AppType::ClaudeDesktop),
-            "codex" => Ok(AppType::Codex),
-            "gemini" => Ok(AppType::Gemini),
-            "grokbuild" | "grok-build" | "grok_build" | "grok" => Ok(AppType::GrokBuild),
-            "opencode" => Ok(AppType::OpenCode),
-            "openclaw" => Ok(AppType::OpenClaw),
-            "hermes" => Ok(AppType::Hermes),
-            other => Err(AppError::localized(
-                "unsupported_app",
-                crate::tr!("app.unsupportedId", other),
-            )),
-        }
+impl<'de> Deserialize<'de> for CommonConfigSnippets {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_slots(deserializer, Self::default(), &|key| {
+            AppType::all().find(|a| has_legacy_snippet(a) && a.as_str() == key)
+        })
     }
-}
-
-/// 通用配置片段（按应用分治）
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct CommonConfigSnippets {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gemini: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opencode: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub openclaw: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hermes: Option<String>,
 }
 
 impl CommonConfigSnippets {
     /// 获取指定应用的通用配置片段
     pub fn get(&self, app: &AppType) -> Option<&String> {
-        match app {
-            AppType::Claude => self.claude.as_ref(),
-            AppType::ClaudeDesktop => None,
-            AppType::Codex => self.codex.as_ref(),
-            AppType::Gemini => self.gemini.as_ref(),
-            AppType::GrokBuild => None,
-            AppType::OpenCode => self.opencode.as_ref(),
-            AppType::OpenClaw => self.openclaw.as_ref(),
-            AppType::Hermes => self.hermes.as_ref(),
+        if has_legacy_snippet(app) {
+            self.slot(app).as_ref()
+        } else {
+            None
         }
     }
 
     /// 设置指定应用的通用配置片段
     pub fn set(&mut self, app: &AppType, snippet: Option<String>) {
-        match app {
-            AppType::Claude => self.claude = snippet,
-            AppType::ClaudeDesktop => {}
-            AppType::Codex => self.codex = snippet,
-            AppType::Gemini => self.gemini = snippet,
-            AppType::GrokBuild => {}
-            AppType::OpenCode => self.opencode = snippet,
-            AppType::OpenClaw => self.openclaw = snippet,
-            AppType::Hermes => self.hermes = snippet,
+        if has_legacy_snippet(app) {
+            *self.slot_mut(app) = snippet;
         }
     }
 }
-
 /// 多应用配置结构（向后兼容）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MultiAppConfig {
@@ -523,21 +434,23 @@ pub struct MultiAppConfig {
     pub claude_common_config_snippet: Option<String>,
 }
 
+/// Legacy (v3.6.x) per-client MCP sections migrated into `mcp.servers`.
+/// This is a frozen file format: apps added later never had such a section,
+/// so new apps are never added here.
+const V36_MCP_SECTIONS: [&str; 4] = ["claude", "codex", "gemini", "opencode"];
+/// The legacy sections cleared after the v3.7.0 migration (unchanged from
+/// the original migration, which kept the `opencode` section).
+const V36_MCP_CLEARED: [&str; 3] = ["claude", "codex", "gemini"];
+
 fn default_version() -> u32 {
     2
 }
 
 impl Default for MultiAppConfig {
     fn default() -> Self {
-        let mut apps = HashMap::new();
-        apps.insert("claude".to_string(), ProviderManager::default());
-        apps.insert("claude-desktop".to_string(), ProviderManager::default());
-        apps.insert("codex".to_string(), ProviderManager::default());
-        apps.insert("gemini".to_string(), ProviderManager::default());
-        apps.insert("grokbuild".to_string(), ProviderManager::default());
-        apps.insert("opencode".to_string(), ProviderManager::default());
-        apps.insert("openclaw".to_string(), ProviderManager::default());
-        apps.insert("hermes".to_string(), ProviderManager::default());
+        let apps = AppType::all()
+            .map(|app| (app.as_str().to_string(), ProviderManager::default()))
+            .collect();
 
         Self {
             version: 2,
@@ -691,30 +604,17 @@ impl MultiAppConfig {
 
     /// 获取指定客户端的 MCP 配置（不可变引用）
     pub fn mcp_for(&self, app: &AppType) -> &McpConfig {
-        match app {
-            AppType::Claude => &self.mcp.claude,
-            AppType::ClaudeDesktop => &self.mcp.claude_desktop,
-            AppType::Codex => &self.mcp.codex,
-            AppType::Gemini => &self.mcp.gemini,
-            AppType::GrokBuild => &self.mcp.grokbuild,
-            AppType::OpenCode => &self.mcp.opencode,
-            AppType::OpenClaw => &self.mcp.openclaw,
-            AppType::Hermes => &self.mcp.hermes,
-        }
+        self.mcp.slot(app)
     }
 
     /// 获取指定客户端的 MCP 配置（可变引用）
     pub fn mcp_for_mut(&mut self, app: &AppType) -> &mut McpConfig {
-        match app {
-            AppType::Claude => &mut self.mcp.claude,
-            AppType::ClaudeDesktop => &mut self.mcp.claude_desktop,
-            AppType::Codex => &mut self.mcp.codex,
-            AppType::Gemini => &mut self.mcp.gemini,
-            AppType::GrokBuild => &mut self.mcp.grokbuild,
-            AppType::OpenCode => &mut self.mcp.opencode,
-            AppType::OpenClaw => &mut self.mcp.openclaw,
-            AppType::Hermes => &mut self.mcp.hermes,
-        }
+        self.mcp.slot_mut(app)
+    }
+
+    /// Apps with a prompt file, in registry order.
+    fn prompt_apps() -> impl Iterator<Item = AppType> {
+        AppType::all().filter(|app| app.entry().prompt_file.is_some())
     }
 
     /// 创建默认配置并自动导入已存在的提示词文件
@@ -724,13 +624,9 @@ impl MultiAppConfig {
         let mut config = Self::default();
 
         // 为每个应用尝试自动导入提示词
-        Self::auto_import_prompt_if_exists(&mut config, AppType::Claude)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::Codex)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::Gemini)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::GrokBuild)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::OpenCode)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::OpenClaw)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::Hermes)?;
+        for app in Self::prompt_apps() {
+            Self::auto_import_prompt_if_exists(&mut config, app)?;
+        }
 
         Ok(config)
     }
@@ -747,30 +643,14 @@ impl MultiAppConfig {
     /// - Ok(false) 表示无需导入或未导入任何内容
     fn maybe_auto_import_prompts_for_existing_config(&mut self) -> Result<bool, AppError> {
         // 如果任一应用已经有提示词配置，说明用户已经在使用 Prompt 功能，避免再次自动导入
-        if !self.prompts.claude.prompts.is_empty()
-            || !self.prompts.claude_desktop.prompts.is_empty()
-            || !self.prompts.codex.prompts.is_empty()
-            || !self.prompts.gemini.prompts.is_empty()
-            || !self.prompts.grokbuild.prompts.is_empty()
-            || !self.prompts.opencode.prompts.is_empty()
-            || !self.prompts.openclaw.prompts.is_empty()
-            || !self.prompts.hermes.prompts.is_empty()
-        {
+        if AppType::all().any(|app| !self.prompts.slot(&app).prompts.is_empty()) {
             return Ok(false);
         }
 
         log::info!("检测到已存在配置文件且 Prompt 列表为空，将尝试从现有提示词文件自动导入");
 
         let mut imported = false;
-        for app in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::GrokBuild,
-            AppType::OpenCode,
-            AppType::OpenClaw,
-            AppType::Hermes,
-        ] {
+        for app in Self::prompt_apps() {
             // 复用已有的单应用导入逻辑
             if Self::auto_import_prompt_if_exists(self, app)? {
                 imported = true;
@@ -835,16 +715,7 @@ impl MultiAppConfig {
         };
 
         // 插入到对应的应用配置中
-        let prompts = match app {
-            AppType::Claude => &mut config.prompts.claude.prompts,
-            AppType::ClaudeDesktop => &mut config.prompts.claude_desktop.prompts,
-            AppType::Codex => &mut config.prompts.codex.prompts,
-            AppType::Gemini => &mut config.prompts.gemini.prompts,
-            AppType::GrokBuild => &mut config.prompts.grokbuild.prompts,
-            AppType::OpenCode => &mut config.prompts.opencode.prompts,
-            AppType::OpenClaw => &mut config.prompts.openclaw.prompts,
-            AppType::Hermes => &mut config.prompts.hermes.prompts,
-        };
+        let prompts = &mut config.prompts.slot_mut(&app).prompts;
 
         prompts.insert(id, prompt);
 
@@ -872,22 +743,11 @@ impl MultiAppConfig {
         let mut conflicts = Vec::new();
 
         // 收集所有应用的 MCP
-        for app in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::OpenCode,
-        ] {
-            let old_servers = match app {
-                AppType::Claude => &self.mcp.claude.servers,
-                AppType::ClaudeDesktop => continue, // Claude Desktop 3P profiles don't use MCP here
-                AppType::Codex => &self.mcp.codex.servers,
-                AppType::Gemini => &self.mcp.gemini.servers,
-                AppType::GrokBuild => continue,
-                AppType::OpenCode => &self.mcp.opencode.servers,
-                AppType::OpenClaw => continue, // OpenClaw MCP is still in development, skip
-                AppType::Hermes => continue,   // Hermes didn't exist in v3.6.x, skip
-            };
+        for app in V36_MCP_SECTIONS
+            .iter()
+            .filter_map(|id| id.parse::<AppType>().ok())
+        {
+            let old_servers = &self.mcp.slot(&app).servers;
 
             for (id, entry) in old_servers {
                 let enabled = entry
@@ -983,9 +843,12 @@ impl MultiAppConfig {
         self.mcp.servers = Some(unified_servers);
 
         // 清空旧的分应用配置
-        self.mcp.claude = McpConfig::default();
-        self.mcp.codex = McpConfig::default();
-        self.mcp.gemini = McpConfig::default();
+        for app in V36_MCP_CLEARED
+            .iter()
+            .filter_map(|id| id.parse::<AppType>().ok())
+        {
+            *self.mcp.slot_mut(&app) = McpConfig::default();
+        }
 
         Ok(true)
     }

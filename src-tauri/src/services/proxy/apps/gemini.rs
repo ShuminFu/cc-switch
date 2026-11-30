@@ -2,7 +2,7 @@
 //! and detection.
 //!
 //! Everything specific to this app's proxy takeover lives here (REF-01 /
-//! REF-02); the registry entry in `services/app_registry.rs` points at
+//! REF-02); the app's registry entry (`apps/<app>.rs`) points at
 //! [`GeminiLive`].
 
 use crate::services::proxy::app_live::{TakeoverLive, TakeoverMode, TakeoverUrls};

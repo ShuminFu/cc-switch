@@ -5,7 +5,7 @@
 use super::utils::{decode_base64_param, infer_homepage_from_endpoint};
 use super::DeepLinkImportRequest;
 use crate::error::AppError;
-use crate::provider::{ClaudeDesktopMode, Provider, ProviderMeta, UsageScript};
+use crate::provider::{Provider, ProviderMeta, UsageScript};
 use crate::services::ProviderService;
 use crate::store::AppState;
 use crate::AppType;
@@ -141,21 +141,13 @@ pub(crate) fn build_provider_from_request(
     app_type: &AppType,
     request: &DeepLinkImportRequest,
 ) -> Result<Provider, AppError> {
-    let settings_config = match app_type {
-        AppType::Claude | AppType::ClaudeDesktop => build_claude_settings(request),
-        AppType::Codex => build_codex_settings(request),
-        AppType::Gemini => build_gemini_settings(request),
-        AppType::GrokBuild => build_grokbuild_settings(request),
-        AppType::OpenCode => build_opencode_settings(request),
-        AppType::OpenClaw => build_additive_app_settings(request),
-        AppType::Hermes => build_hermes_settings(request),
-    };
+    let entry = app_type.entry();
+    let settings_config = (entry.deeplink_settings)(request);
 
     // Build usage script configuration if provided
     let mut meta = build_provider_meta(request)?;
-    if matches!(app_type, AppType::ClaudeDesktop) {
-        meta.get_or_insert_with(ProviderMeta::default)
-            .claude_desktop_mode = Some(ClaudeDesktopMode::Direct);
+    if let Some(adjust_meta) = entry.deeplink_meta {
+        adjust_meta(&mut meta);
     }
 
     let provider = Provider {
@@ -287,7 +279,7 @@ fn build_provider_meta(request: &DeepLinkImportRequest) -> Result<Option<Provide
 /// Non-standard env fields (e.g. `ANTHROPIC_CUSTOM_HEADERS`, `API_TIMEOUT_MS`,
 /// `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`, ...) are preserved as-is so that
 /// providers requiring extra environment variables work after deeplink import.
-fn build_claude_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
+pub(crate) fn build_claude_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
     // Start from the full env block in the inline config (if present), so any
     // custom env vars the user passed via `config=<base64-json>` survive the
     // import. Falling back to an empty map keeps the previous behavior for
@@ -374,7 +366,7 @@ fn extract_claude_config_env(
 }
 
 /// Build Codex settings configuration
-fn build_codex_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
+pub(crate) fn build_codex_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
     let provider_display_name = request
         .name
         .as_deref()
@@ -431,7 +423,7 @@ requires_openai_auth = true
 }
 
 /// Build Gemini settings configuration
-fn build_gemini_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
+pub(crate) fn build_gemini_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
     let mut env = serde_json::Map::new();
     env.insert("GEMINI_API_KEY".to_string(), json!(request.api_key));
     env.insert(
@@ -447,7 +439,7 @@ fn build_gemini_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
     json!({ "env": env })
 }
 
-fn build_grokbuild_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
+pub(crate) fn build_grokbuild_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
     let model = request
         .model
         .as_deref()
@@ -478,7 +470,7 @@ fn build_grokbuild_settings(request: &DeepLinkImportRequest) -> serde_json::Valu
 }
 
 /// Build OpenCode settings configuration
-fn build_opencode_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
+pub(crate) fn build_opencode_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
     let endpoint = get_primary_endpoint(request);
 
     // Build options object
@@ -506,7 +498,7 @@ fn build_opencode_settings(request: &DeepLinkImportRequest) -> serde_json::Value
 
 /// Build settings for OpenClaw (camelCase live config).
 /// Format: { baseUrl, apiKey, api, models }
-fn build_additive_app_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
+pub(crate) fn build_additive_app_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
     let endpoint = get_primary_endpoint(request);
 
     let mut config = serde_json::Map::new();
@@ -543,7 +535,7 @@ fn build_additive_app_settings(request: &DeepLinkImportRequest) -> serde_json::V
 /// protocol) and let the user adjust via the UI after import. We never rely
 /// on Hermes' built-in URL heuristics, which only recognize a handful of
 /// official endpoints.
-fn build_hermes_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
+pub(crate) fn build_hermes_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
     let endpoint = get_primary_endpoint(request);
 
     let mut config = serde_json::Map::new();

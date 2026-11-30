@@ -405,7 +405,7 @@ impl ProxyService {
     }
 
     /// All per-app takeover endpoints (see [`app_live::TakeoverUrls`]).
-    pub(super) async fn takeover_urls(&self) -> Result<app_live::TakeoverUrls, String> {
+    pub(crate) async fn takeover_urls(&self) -> Result<app_live::TakeoverUrls, String> {
         let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
         let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
         Ok(app_live::TakeoverUrls {

@@ -54,6 +54,54 @@ pub(crate) trait AppLive: Sync {
     ) -> Result<(), AppError> {
         Ok(())
     }
+
+    // ── Per-app hooks of the provider service (REF-01). Defaults are the
+    // generic behaviour; an app overrides only what it does differently. ──
+
+    /// Normalize a provider's settings before validation and storage.
+    fn normalize_settings(&self, _provider: &mut Provider) {}
+
+    /// The exclusive OMO-style variant `category` activates instead of the
+    /// live config (OpenCode's Oh-My-OpenCode providers).
+    fn omo_variant(
+        &self,
+        _category: Option<&str>,
+    ) -> Option<&'static crate::services::omo::OmoVariant> {
+        None
+    }
+
+    /// Switching to `provider` always takes the normal (non-proxy) path.
+    fn switches_directly(&self, provider: &Provider) -> bool {
+        self.omo_variant(provider.category.as_deref()).is_some()
+    }
+
+    /// Live writes go straight to the live config even while a takeover
+    /// backup exists (the proxy never owns this app's live config).
+    fn bypasses_takeover_backup(&self) -> bool {
+        false
+    }
+
+    /// Final adjustments of the effective settings (provider + common config).
+    fn finish_effective_settings(&self, _settings: &mut Value, _provider: &Provider) {}
+
+    /// Write the effective provider to the live config.
+    fn write_effective(&self, _db: &Database, provider: &Provider) -> Result<(), AppError> {
+        self.write_snapshot(provider)
+    }
+
+    /// Undo what CC Switch injected into the live settings before they are
+    /// backfilled into `provider`.
+    fn restore_for_backfill(&self, _provider: &Provider, live_settings: Value) -> Value {
+        live_settings
+    }
+
+    /// Category of the provider seeded from the live config on first import.
+    fn import_category(&self, _settings: &Value) -> &'static str {
+        "custom"
+    }
+
+    /// Runs after a normal switch wrote the live config.
+    fn after_switch(&self, _provider: &Provider, _warnings: &mut Vec<String>) {}
 }
 
 pub(crate) struct ClaudeApp;
@@ -74,6 +122,21 @@ impl AppLive for ClaudeApp {
 
     fn app(&self) -> AppType {
         AppType::Claude
+    }
+
+    fn normalize_settings(&self, provider: &mut Provider) {
+        let mut v = provider.settings_config.clone();
+        if normalize_claude_models_in_value(&mut v) {
+            provider.settings_config = v;
+        }
+    }
+
+    fn finish_effective_settings(&self, settings: &mut Value, provider: &Provider) {
+        super::finish_claude_effective_settings(settings, provider);
+    }
+
+    fn restore_for_backfill(&self, provider: &Provider, live_settings: Value) -> Value {
+        super::restore_claude_live_for_backfill(provider, live_settings)
     }
 
     fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
@@ -150,6 +213,25 @@ impl AppLive for ClaudeDesktopApp {
         AppType::ClaudeDesktop
     }
 
+    /// The 3P profile is written directly; the proxy never hot-switches it.
+    fn switches_directly(&self, _provider: &Provider) -> bool {
+        true
+    }
+
+    fn bypasses_takeover_backup(&self) -> bool {
+        true
+    }
+
+    fn write_effective(&self, db: &Database, provider: &Provider) -> Result<(), AppError> {
+        crate::claude_desktop_config::apply_provider(db, provider)?;
+        log::info!(
+            "Claude Desktop 3P profile '{}' written for provider '{}'",
+            crate::claude_desktop_config::PROFILE_ID,
+            provider.id
+        );
+        Ok(())
+    }
+
     fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
         crate::claude_desktop_config::validate_provider(provider)?;
         Ok(())
@@ -189,6 +271,27 @@ impl AppLive for CodexApp {
 
     fn app(&self) -> AppType {
         AppType::Codex
+    }
+
+    fn restore_for_backfill(&self, provider: &Provider, live_settings: Value) -> Value {
+        super::restore_codex_live_for_backfill(provider, live_settings)
+    }
+
+    /// A live config with ChatGPT login material but no provider key is the
+    /// official provider.
+    fn import_category(&self, settings: &Value) -> &'static str {
+        let config_text = settings.get("config").and_then(Value::as_str);
+        let has_provider_key =
+            crate::codex_config::extract_codex_api_key(settings.get("auth"), config_text).is_some();
+        let has_login_material = settings
+            .get("auth")
+            .is_some_and(crate::codex_config::codex_auth_has_login_material);
+
+        if has_login_material && !has_provider_key {
+            "official"
+        } else {
+            "custom"
+        }
     }
 
     fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
@@ -491,6 +594,10 @@ impl AppLive for GrokApp {
         AppType::GrokBuild
     }
 
+    fn restore_for_backfill(&self, provider: &Provider, live_settings: Value) -> Value {
+        super::restore_grok_live_for_backfill(provider, live_settings)
+    }
+
     fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
         let settings = provider.settings_config.as_object().ok_or_else(|| {
             AppError::localized(
@@ -530,6 +637,18 @@ impl AppLive for GrokApp {
 impl AppLive for OpenCodeLive {
     fn app(&self) -> AppType {
         AppType::OpenCode
+    }
+
+    /// OMO / OMO Slim providers are activated through their own config file.
+    fn omo_variant(
+        &self,
+        category: Option<&str>,
+    ) -> Option<&'static crate::services::omo::OmoVariant> {
+        match category {
+            Some("omo") => Some(&crate::services::omo::STANDARD),
+            Some("omo-slim") => Some(&crate::services::omo::SLIM),
+            _ => None,
+        }
     }
 
     fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
@@ -592,34 +711,5 @@ impl AppLive for OpenClawLive {
 
     fn extract_common_config(&self, settings: &Value) -> Result<String, AppError> {
         ProviderService::extract_openclaw_common_config(settings)
-    }
-}
-
-impl AppLive for HermesLive {
-    fn app(&self) -> AppType {
-        AppType::Hermes
-    }
-
-    fn validate_settings(&self, provider: &Provider) -> Result<(), AppError> {
-        // Hermes: accept any JSON object for now
-        if !provider.settings_config.is_object() {
-            return Err(AppError::localized(
-                "provider.hermes.settings.not_object",
-                crate::tr!("provider.hermesSettingsNotObject"),
-            ));
-        }
-        Ok(())
-    }
-
-    fn write_snapshot(&self, provider: &Provider) -> Result<(), AppError> {
-        self.write_provider(provider)
-    }
-
-    fn read_settings(&self) -> Result<Value, AppError> {
-        AdditiveLive::read_live_settings(self)
-    }
-
-    fn read_import_settings(&self) -> Result<Value, AppError> {
-        unreachable!("additive mode apps are handled by early return")
     }
 }

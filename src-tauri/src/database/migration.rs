@@ -304,6 +304,7 @@ mod tests {
                     grokbuild: false,
                     opencode: false,
                     hermes: false,
+                    ..Default::default()
                 },
                 description: Some("files".to_string()),
                 homepage: None,

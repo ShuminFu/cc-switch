@@ -40,6 +40,7 @@ pub mod transform_gemini;
 pub mod transform_responses;
 
 use crate::app_config::AppType;
+use crate::apps::ApiFamily;
 use crate::provider::Provider;
 use serde::{Deserialize, Serialize};
 
@@ -122,8 +123,8 @@ impl ProviderType {
     ///
     /// 根据配置中的 base_url、auth_mode、api_key 格式等信息推断具体的供应商类型
     pub fn from_app_type_and_config(app_type: &AppType, provider: &Provider) -> Self {
-        match app_type {
-            AppType::Claude | AppType::ClaudeDesktop => {
+        match app_type.entry().proxy.api_family {
+            ApiFamily::Anthropic => {
                 if get_claude_api_format(provider) == "gemini_native" {
                     let adapter = ClaudeAdapter::new();
                     return match adapter.extract_auth(provider).map(|auth| auth.strategy) {
@@ -176,8 +177,7 @@ impl ProviderType {
                 }
                 ProviderType::Claude
             }
-            AppType::Codex => ProviderType::Codex,
-            AppType::Gemini => {
+            ApiFamily::Gemini => {
                 // 检测是否为 CLI 模式（OAuth）
                 let adapter = GeminiAdapter::new();
                 if let Some(auth) = adapter.extract_auth(provider) {
@@ -193,8 +193,7 @@ impl ProviderType {
                 }
                 ProviderType::Gemini
             }
-            AppType::GrokBuild => ProviderType::Codex,
-            AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => ProviderType::Codex,
+            ApiFamily::OpenAi => ProviderType::Codex,
         }
     }
 
@@ -241,12 +240,10 @@ impl std::str::FromStr for ProviderType {
 
 /// 根据 AppType 获取对应的适配器
 pub fn get_adapter(app_type: &AppType) -> Box<dyn ProviderAdapter> {
-    match app_type {
-        AppType::Claude | AppType::ClaudeDesktop => Box::new(ClaudeAdapter::new()),
-        AppType::Codex => Box::new(CodexAdapter::new()),
-        AppType::Gemini => Box::new(GeminiAdapter::new()),
-        AppType::GrokBuild => Box::new(CodexAdapter::new()),
-        AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => Box::new(CodexAdapter::new()),
+    match app_type.entry().proxy.api_family {
+        ApiFamily::Anthropic => Box::new(ClaudeAdapter::new()),
+        ApiFamily::OpenAi => Box::new(CodexAdapter::new()),
+        ApiFamily::Gemini => Box::new(GeminiAdapter::new()),
     }
 }
 

@@ -93,12 +93,8 @@ fn extract_env_vars_from_config(
             }
         }
 
-        // 处理 base_url: 根据应用类型添加对应的环境变量
-        let base_url_key = match app_type {
-            AppType::Claude | AppType::ClaudeDesktop => Some("ANTHROPIC_BASE_URL"),
-            AppType::Gemini => Some("GOOGLE_GEMINI_BASE_URL"),
-            _ => None,
-        };
+        // 处理 base_url: 根据应用类型添加对应的环境变量（见各应用 registry 条目）
+        let base_url_key = app_type.entry().terminal_env.base_url_env;
 
         if let Some(key) = base_url_key {
             if let Some(url_str) = env.get(key).and_then(|v| v.as_str()) {
@@ -107,17 +103,11 @@ fn extract_env_vars_from_config(
         }
     }
 
-    // Codex 使用 auth 字段转换为 OPENAI_API_KEY
-    if *app_type == AppType::Codex {
-        if let Some(auth) = obj.get("auth").and_then(|v| v.as_str()) {
-            env_vars.push(("OPENAI_API_KEY".to_string(), auth.to_string()));
-        }
-    }
-
-    // Gemini 使用 api_key 字段转换为 GEMINI_API_KEY
-    if *app_type == AppType::Gemini {
-        if let Some(api_key) = obj.get("api_key").and_then(|v| v.as_str()) {
-            env_vars.push(("GEMINI_API_KEY".to_string(), api_key.to_string()));
+    // 顶层密钥字段转换为环境变量（Codex: auth → OPENAI_API_KEY；
+    // Gemini: api_key → GEMINI_API_KEY）
+    if let Some((field, env_name)) = app_type.entry().terminal_env.key_field {
+        if let Some(value) = obj.get(field).and_then(|v| v.as_str()) {
+            env_vars.push((env_name.to_string(), value.to_string()));
         }
     }
 

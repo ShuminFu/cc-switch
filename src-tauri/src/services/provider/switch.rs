@@ -28,19 +28,10 @@ impl ProviderService {
             .get(id)
             .ok_or_else(|| AppError::Message(crate::tr!("provider.notFoundId", id)))?;
 
-        // OMO providers are switched through their own exclusive path.
-        if matches!(app_type, AppType::OpenCode) && _provider.category.as_deref() == Some("omo") {
-            return Self::switch_normal(state, app_type, id, &providers);
-        }
-
-        // OMO Slim providers are switched through their own exclusive path.
-        if matches!(app_type, AppType::OpenCode)
-            && _provider.category.as_deref() == Some("omo-slim")
-        {
-            return Self::switch_normal(state, app_type, id, &providers);
-        }
-
-        if matches!(app_type, AppType::ClaudeDesktop) {
+        // Claude Desktop profiles and OpenCode's OMO / OMO Slim providers are
+        // switched through their own exclusive path (see `AppLive::switches_directly`).
+        let app = crate::services::app_registry::get(&app_type);
+        if app.live().switches_directly(_provider) {
             return Self::switch_normal(state, app_type, id, &providers);
         }
 
@@ -48,10 +39,7 @@ impl ProviderService {
         // restore backup. Serialize them per app, then decide from the locked
         // current state so a just-started takeover cannot be overwritten by a
         // normal live write.
-        let _switch_guard = if matches!(
-            app_type,
-            AppType::Claude | AppType::Codex | AppType::Gemini | AppType::GrokBuild
-        ) {
+        let _switch_guard = if app.takeover().is_some() {
             Some(
                 state
                     .proxy_service
@@ -126,23 +114,17 @@ impl ProviderService {
             .get(id)
             .ok_or_else(|| AppError::Message(crate::tr!("provider.notFoundId", id)))?;
 
+        let live = crate::services::app_registry::get(&app_type).live();
+
         // OMO ↔ OMO Slim are mutually exclusive; activating one removes the other's config file.
-        if matches!(app_type, AppType::OpenCode) {
-            let omo_pair = match provider.category.as_deref() {
-                Some("omo") => Some((&crate::services::omo::STANDARD, &crate::services::omo::SLIM)),
-                Some("omo-slim") => {
-                    Some((&crate::services::omo::SLIM, &crate::services::omo::STANDARD))
-                }
-                _ => None,
-            };
-            if let Some((enable, disable)) = omo_pair {
-                state
-                    .db
-                    .set_omo_provider_current(app_type.as_str(), id, enable.category)?;
-                crate::services::OmoService::write_config_to_file(state, enable)?;
-                let _ = crate::services::OmoService::delete_config_file(disable);
-                return Ok(SwitchResult::default());
-            }
+        if let Some(enable) = live.omo_variant(provider.category.as_deref()) {
+            let disable = crate::services::omo::counterpart(enable);
+            state
+                .db
+                .set_omo_provider_current(app_type.as_str(), id, enable.category)?;
+            crate::services::OmoService::write_config_to_file(state, enable)?;
+            let _ = crate::services::OmoService::delete_config_file(disable);
+            return Ok(SwitchResult::default());
         }
 
         let mut result = SwitchResult::default();
@@ -202,25 +184,9 @@ impl ProviderService {
 
         // Sync to live (write_gemini_live handles security flag internally for Gemini)
         write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
-
-        // Hermes is additive, so "switching" doesn't overwrite a live config file
-        // — we instead update the top-level `model:` section to point at this
-        // provider's first declared model. Without this, clicking "switch" would
-        // only shuffle entries in custom_providers[] while Hermes keeps using
-        // whatever `model.provider` was set before.
-        if matches!(app_type, AppType::Hermes) {
-            if let Err(e) =
-                crate::hermes_config::apply_switch_defaults(&provider.id, &provider.settings_config)
-            {
-                log::warn!(
-                    "Failed to update Hermes model defaults after switching to '{}': {e}",
-                    provider.id
-                );
-                result
-                    .warnings
-                    .push(format!("hermes_model_defaults_failed:{}", provider.id));
-            }
-        }
+        // Per-app follow-up of a switch (e.g. Hermes points its top-level
+        // `model:` section at the provider's first declared model).
+        live.after_switch(provider, &mut result.warnings);
 
         // For additive-mode providers that were DB-only (live_config_managed == Some(false)),
         // flip the flag to true now that the provider has been successfully written to the live
@@ -306,7 +272,10 @@ impl ProviderService {
         // See the save path above: backup/placeholders are the ownership signal
         // here, not just proxy_config.enabled.
         if has_live_backup || live_taken_over {
-            if matches!(app_type, AppType::ClaudeDesktop) {
+            if crate::services::app_registry::get(&app_type)
+                .live()
+                .bypasses_takeover_backup()
+            {
                 write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
                 return Ok(());
             }

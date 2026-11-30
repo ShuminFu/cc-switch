@@ -559,13 +559,16 @@ pub(crate) fn build_effective_settings_with_common_config(
             }
         }
     }
-
-    if matches!(app_type, AppType::Claude) {
-        apply_codex_oauth_claude_context_defaults(&mut effective_settings, provider);
-        apply_kimi_for_coding_context_defaults(&mut effective_settings, provider);
-    }
+    let live = crate::services::app_registry::get(app_type).live();
+    live.finish_effective_settings(&mut effective_settings, provider);
 
     Ok(effective_settings)
+}
+
+/// Claude: context-window defaults for Codex OAuth / Kimi For Coding providers.
+pub(super) fn finish_claude_effective_settings(settings: &mut Value, provider: &Provider) {
+    apply_codex_oauth_claude_context_defaults(settings, provider);
+    apply_kimi_for_coding_context_defaults(settings, provider);
 }
 
 pub(crate) fn write_live_with_common_config(
@@ -577,17 +580,9 @@ pub(crate) fn write_live_with_common_config(
     effective_provider.settings_config =
         build_effective_settings_with_common_config(db, app_type, provider)?;
 
-    if matches!(app_type, AppType::ClaudeDesktop) {
-        crate::claude_desktop_config::apply_provider(db, &effective_provider)?;
-        log::info!(
-            "Claude Desktop 3P profile '{}' written for provider '{}'",
-            crate::claude_desktop_config::PROFILE_ID,
-            effective_provider.id
-        );
-        return Ok(());
-    }
-
-    write_live_snapshot(app_type, &effective_provider)
+    crate::services::app_registry::get(app_type)
+        .live()
+        .write_effective(db, &effective_provider)
 }
 
 pub(crate) fn strip_common_config_from_live_settings(
@@ -700,26 +695,34 @@ fn restore_live_settings_for_provider_backfill(
     provider: &Provider,
     live_settings: Value,
 ) -> Value {
-    if matches!(app_type, AppType::Claude) {
-        let mut settings = live_settings;
-        strip_injected_codex_oauth_context_defaults(&mut settings, provider);
-        strip_injected_kimi_for_coding_context_defaults(&mut settings, provider);
-        return settings;
-    }
-    if matches!(app_type, AppType::GrokBuild) {
-        let mut settings = live_settings;
-        if let Err(err) = crate::grok_config::strip_grok_mcp_servers_from_settings(&mut settings) {
-            log::warn!(
-                "Failed to strip Grok Build mcp_servers while backfilling '{}': {err}",
-                provider.id
-            );
-        }
-        return settings;
-    }
-    if !matches!(app_type, AppType::Codex) {
-        return live_settings;
-    }
+    crate::services::app_registry::get(app_type)
+        .live()
+        .restore_for_backfill(provider, live_settings)
+}
 
+/// Claude: strip the context defaults CC Switch injected into the live env.
+pub(super) fn restore_claude_live_for_backfill(provider: &Provider, live_settings: Value) -> Value {
+    let mut settings = live_settings;
+    strip_injected_codex_oauth_context_defaults(&mut settings, provider);
+    strip_injected_kimi_for_coding_context_defaults(&mut settings, provider);
+    settings
+}
+
+/// Grok Build: the MCP projection is not part of the provider snapshot.
+pub(super) fn restore_grok_live_for_backfill(provider: &Provider, live_settings: Value) -> Value {
+    let mut settings = live_settings;
+    if let Err(err) = crate::grok_config::strip_grok_mcp_servers_from_settings(&mut settings) {
+        log::warn!(
+            "Failed to strip Grok Build mcp_servers while backfilling '{}': {err}",
+            provider.id
+        );
+    }
+    settings
+}
+
+/// Codex: restore the provider token / auth shape and drop live-only
+/// projections (MCP servers, unified session bucket, model catalog).
+pub(super) fn restore_codex_live_for_backfill(provider: &Provider, live_settings: Value) -> Value {
     let mut settings = live_settings;
     let restore_provider_token =
         crate::codex_config::should_restore_codex_provider_token_for_backfill(
@@ -774,7 +777,6 @@ fn restore_live_settings_for_provider_backfill(
 
     settings
 }
-
 pub(crate) fn normalize_provider_common_config_for_storage(
     db: &Database,
     app_type: &AppType,
@@ -809,12 +811,6 @@ pub(crate) fn normalize_provider_common_config_for_storage(
         }
     }
 
-    Ok(())
-}
-
-/// Write live configuration snapshot for a provider
-pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Result<(), AppError> {
-    crate::services::app_registry::get(app_type).write_live(provider)?;
     Ok(())
 }
 
@@ -907,7 +903,10 @@ async fn sync_current_provider_for_app_respecting_takeover(
     // activation window, backup/live placeholders are the authoritative signal
     // that normal provider sync must not rewrite the managed live file.
     if has_live_backup || live_taken_over {
-        if matches!(app_type, AppType::ClaudeDesktop) {
+        if crate::services::app_registry::get(app_type)
+            .live()
+            .bypasses_takeover_backup()
+        {
             write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
         } else {
             state
@@ -1009,30 +1008,10 @@ pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool
         None,
     );
     provider.category = Some(
-        if matches!(app_type, AppType::Codex) {
-            let config_text = provider
-                .settings_config
-                .get("config")
-                .and_then(Value::as_str);
-            let has_provider_key = crate::codex_config::extract_codex_api_key(
-                provider.settings_config.get("auth"),
-                config_text,
-            )
-            .is_some();
-            let has_login_material = provider
-                .settings_config
-                .get("auth")
-                .is_some_and(crate::codex_config::codex_auth_has_login_material);
-
-            if has_login_material && !has_provider_key {
-                "official"
-            } else {
-                "custom"
-            }
-        } else {
-            "custom"
-        }
-        .to_string(),
+        crate::services::app_registry::get(&app_type)
+            .live()
+            .import_category(&provider.settings_config)
+            .to_string(),
     );
 
     state.db.save_provider(app_type.as_str(), &provider)?;
@@ -1248,7 +1227,7 @@ fn write_openclaw_provider_live(provider: &Provider) -> Result<(), AppError> {
     Ok(())
 }
 
-fn write_hermes_provider_live(provider: &Provider) -> Result<(), AppError> {
+pub(crate) fn write_hermes_provider_live(provider: &Provider) -> Result<(), AppError> {
     crate::hermes_config::set_provider(&provider.id, provider.settings_config.clone())?;
     log::debug!("Hermes provider '{}' written to live config", provider.id);
     Ok(())
@@ -1284,7 +1263,7 @@ fn read_openclaw_live_settings() -> Result<Value, AppError> {
     Ok(config)
 }
 
-fn read_hermes_live_settings() -> Result<Value, AppError> {
+pub(crate) fn read_hermes_live_settings() -> Result<Value, AppError> {
     let config_path = crate::hermes_config::get_hermes_config_path();
     if !config_path.exists() {
         return Err(AppError::localized(
@@ -1325,7 +1304,6 @@ pub(crate) trait AdditiveLive: Sync {
 
 pub(crate) struct OpenCodeLive;
 pub(crate) struct OpenClawLive;
-pub(crate) struct HermesLive;
 
 impl AdditiveLive for OpenCodeLive {
     fn app(&self) -> AppType {
@@ -1397,27 +1375,6 @@ impl AdditiveLive for OpenClawLive {
     }
     fn read_live_settings(&self) -> Result<Value, AppError> {
         read_openclaw_live_settings()
-    }
-}
-
-impl AdditiveLive for HermesLive {
-    fn app(&self) -> AppType {
-        AppType::Hermes
-    }
-    fn live_provider_ids(&self) -> Result<Vec<String>, AppError> {
-        Ok(crate::hermes_config::get_providers()?
-            .keys()
-            .cloned()
-            .collect())
-    }
-    fn remove_provider(&self, provider_id: &str) -> Result<(), AppError> {
-        remove_hermes_provider_from_live(provider_id)
-    }
-    fn write_provider(&self, provider: &Provider) -> Result<(), AppError> {
-        write_hermes_provider_live(provider)
-    }
-    fn read_live_settings(&self) -> Result<Value, AppError> {
-        read_hermes_live_settings()
     }
 }
 

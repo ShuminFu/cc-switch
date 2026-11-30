@@ -71,10 +71,8 @@ client CLI ─▶ request_guard ─▶ handlers (per protocol) ─▶ provider_r
 
 **A new app** (see also CONTRIBUTING.md)
 
-1. Add an `AppType` variant (`app_config.rs`) and its live-config module (`<app>_config.rs`): paths, read, write (atomic).
-2. Implement what it supports next to the existing implementations: `AppLive` (`services/provider/live/registry.rs`), `TakeoverLive` (`services/proxy/app_live.rs`) if the proxy can take it over, `AdditiveLive` (`services/provider/live.rs`) for additive apps.
-3. Add one entry to `REGISTRY` in `services/app_registry.rs`; `cargo test app_registry` checks consistency and prints the updated `src/config/appCapabilities.json`.
-4. Add its `AppId` in `src/lib/api/types.ts`, its presets file and form fields, and locale strings in all four locale files (`pnpm check:i18n` enforces parity).
+1. Backend (see CONTRIBUTING.md for details): create `apps/<app>.rs` with its `AppEntry` (`ENTRY`) and `AppLive` impl (plus `AdditiveLive` / `TakeoverLive` when supported), and add one line to `for_each_app!` in `apps/mod.rs`; `cargo test app_registry apps::tests` checks consistency, rejects per-app dispatch in generic code and prints the updated `src/config/appCapabilities.json`. MCP / skills / takeover support additionally needs a schema migration for the app's columns / `proxy_config` row.
+2. Add its `AppId` in `src/lib/api/types.ts`, its presets file and form fields, and locale strings in all four locale files (`pnpm check:i18n` enforces parity).
 
 **A new provider preset / vendor**
 
