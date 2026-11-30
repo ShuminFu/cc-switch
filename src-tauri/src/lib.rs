@@ -41,6 +41,7 @@ mod services;
 mod session_manager;
 mod settings;
 mod store;
+mod terminal_shared;
 #[cfg(test)]
 mod test_util;
 

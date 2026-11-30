@@ -160,9 +160,7 @@ echo "{config_path}"
 
 /// Escape a value as an AppleScript string literal.
 #[cfg(target_os = "macos")]
-pub(super) fn applescript_string_literal(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-}
+pub(super) use crate::terminal_shared::applescript_string_literal;
 
 /// Build the launcher command literal used by AppleScript.
 #[cfg(target_os = "macos")]
@@ -365,53 +363,12 @@ pub(super) fn launch_macos_open_app(
 
 #[cfg(target_os = "macos")]
 pub(super) fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
-
-    let mut cmd = Command::new("open");
-    cmd.arg("-a").arg("Warp");
-
-    // Warp URI scheme cannot work well with script_file, because:
-    //
-    // 1. script_file's name ends up with .sh, so Warp would open the file rather than execute it
-    // 2. script_file has no execution permission, so we need to add one more indirection
-    let mut second_script_file = tempfile::Builder::new()
-        .disable_cleanup(true)
-        .permissions(std::fs::Permissions::from_mode(0o755))
-        .tempfile()
-        .map_err(|e| format!("Failed to create temporary script file: {e}"))?;
-
-    writeln!(
-        &mut second_script_file,
-        r#"#!/usr/bin/env sh
-
-        rm -- "$0"
-
-        exec sh {quoted_script}
-        "#,
-        quoted_script = shell_single_quote(&script_file.to_string_lossy()),
+    // The provider script is a `.sh` without the exec bit; the shared launcher
+    // wraps it in an executable, self-deleting script Warp can run.
+    crate::terminal_shared::launch_warp_exec(
+        &format!("sh {}", shell_single_quote(&script_file.to_string_lossy())),
+        None,
     )
-    .map_err(|e| format!("Failed to write to temporary script file for Warp: {e}"))?;
-
-    let mut warp_url = url::Url::parse("warp://action/new_tab").unwrap();
-    warp_url
-        .query_pairs_mut()
-        .append_pair("path", &second_script_file.path().to_string_lossy());
-    let warp_url = warp_url.to_string();
-    cmd.arg(warp_url);
-
-    let output = cmd.output().map_err(|e| format!("启动 Warp 失败: {e}"))?;
-    if !output.status.success() {
-        let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
-            "Warp 启动失败 (exit code: {:?}): {}",
-            output.status.code(),
-            stderr
-        ));
-    }
-
-    Ok(())
 }
 
 /// Linux: 根据用户首选终端启动
@@ -526,12 +483,7 @@ echo "{config_path}"
 /// Check if a command exists using `which`
 #[cfg(target_os = "linux")]
 pub(super) fn which_command(cmd: &str) -> bool {
-    use std::process::Command;
-    Command::new("which")
-        .arg(cmd)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    crate::terminal_shared::find_in_path(cmd).is_some()
 }
 
 /// Windows: 根据用户首选终端启动
@@ -591,10 +543,8 @@ del \"%~f0\" >nul 2>&1
     result
 }
 
-#[cfg_attr(windows, allow(dead_code))]
-pub(super) fn shell_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
+#[cfg_attr(windows, allow(unused_imports))]
+pub(super) use crate::terminal_shared::posix_single_quote as shell_single_quote;
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(super) fn is_windows_unc_path(path: &str) -> bool {

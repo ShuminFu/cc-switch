@@ -222,44 +222,9 @@ fn build_wezterm_compatible_args_with_shell(
 
 #[cfg(unix)]
 fn launch_warp(command: &str, cwd: Option<&str>) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-
     let cwd = cwd.ok_or("Failed to resume session without cwd")?;
-
-    let mut script_file = tempfile::Builder::new()
-        .disable_cleanup(true)
-        .permissions(std::fs::Permissions::from_mode(0o755))
-        .tempfile_in(cwd)
-        .map_err(|e| format!("Failed to create temporary script file for launching Warp: {e}"))?;
-
-    writeln!(
-        &mut script_file,
-        r#"#!/usr/bin/env sh
-
-        rm -- "$0"
-
-        exec {command}
-        "#,
-    )
-    .map_err(|e| format!("Failed to write to temporary script file for Warp: {e}"))?;
-
-    let mut warp_url = url::Url::parse("warp://action/new_tab").unwrap();
-    warp_url
-        .query_pairs_mut()
-        .append_pair("path", &script_file.path().to_string_lossy());
-    let warp_url = warp_url.to_string();
-
-    let status = Command::new("open")
-        .args(["-a", "Warp", &warp_url])
-        .status()
-        .map_err(|e| format!("Failed to launch Warp: {e}"))?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Failed to launch Warp.".to_string())
-    }
+    // The launcher script lives in the session directory so Warp opens there.
+    crate::terminal_shared::launch_warp_exec(command, Some(std::path::Path::new(cwd)))
 }
 
 fn launch_alacritty(command: &str, cwd: Option<&str>) -> Result<(), String> {
@@ -348,12 +313,7 @@ const LINUX_TERMINALS: &[(&str, &[&str])] = &[
 ];
 
 /// 在 PATH 中查找可执行文件
-fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-}
+use crate::terminal_shared::find_in_path;
 
 /// 构造 Linux 终端的 argv：先 cd 到会话目录，执行恢复命令，结束后保留交互 shell
 fn linux_terminal_argv(
@@ -474,9 +434,7 @@ fn build_shell_command(command: &str, cwd: Option<&str>) -> String {
 }
 
 /// POSIX 单引号转义：单引号内的内容不会发生任何展开（`$()`、反引号、变量）。
-fn shell_escape(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
+use crate::terminal_shared::posix_single_quote as shell_escape;
 
 /// 是否包含可能导致命令注入的 shell 元字符
 fn contains_shell_metachar(value: &str) -> bool {
@@ -488,9 +446,7 @@ fn contains_shell_metachar(value: &str) -> bool {
     })
 }
 
-fn escape_osascript(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
-}
+use crate::terminal_shared::applescript_escape as escape_osascript;
 
 #[cfg(test)]
 mod tests {
