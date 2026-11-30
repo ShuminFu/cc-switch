@@ -12,6 +12,8 @@ use crate::services::config::ConfigService;
 use crate::services::provider::ProviderService;
 
 pub(crate) trait AppLive: Sync {
+    /// The app this implements (checked against the registry in tests).
+    #[cfg_attr(not(test), allow(dead_code))]
     fn app(&self) -> AppType;
     /// App-specific shape checks for a provider's `settings_config`.
     fn validate_settings(&self, provider: &Provider) -> Result<(), AppError>;
@@ -53,11 +55,11 @@ pub(crate) trait AppLive: Sync {
     }
 }
 
-struct ClaudeApp;
-struct ClaudeDesktopApp;
-struct CodexApp;
-struct GeminiApp;
-struct GrokApp;
+pub(crate) struct ClaudeApp;
+pub(crate) struct ClaudeDesktopApp;
+pub(crate) struct CodexApp;
+pub(crate) struct GeminiApp;
+pub(crate) struct GrokApp;
 
 impl AppLive for ClaudeApp {
     fn sync_legacy_current(
@@ -638,39 +640,5 @@ impl AppLive for HermesLive {
 
     fn read_import_settings(&self) -> Result<Value, AppError> {
         unreachable!("additive mode apps are handled by early return")
-    }
-}
-
-/// Every app, in `AppType::all()` order.
-static APPS: [&dyn AppLive; 8] = [
-    &ClaudeApp,
-    &ClaudeDesktopApp,
-    &CodexApp,
-    &GeminiApp,
-    &GrokApp,
-    &OpenCodeLive,
-    &OpenClawLive,
-    &HermesLive,
-];
-
-/// Registry lookup. Total over `AppType` (checked by a unit test).
-pub(crate) fn app_live(app: &AppType) -> &'static dyn AppLive {
-    APPS.iter()
-        .copied()
-        .find(|a| &a.app() == app)
-        .expect("every AppType has an AppLive implementation")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registry_covers_every_app_exactly_once() {
-        for app in AppType::all() {
-            assert_eq!(app_live(&app).app(), app);
-            assert_eq!(APPS.iter().filter(|a| a.app() == app).count(), 1);
-        }
-        assert_eq!(APPS.len(), AppType::all().count());
     }
 }

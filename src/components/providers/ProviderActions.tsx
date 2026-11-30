@@ -12,6 +12,7 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
+import { getAppCapabilities } from "@/config/appCapabilities";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -86,9 +87,7 @@ export function ProviderActions({
 
   // 累加模式应用（OpenCode 非 OMO / OpenClaw / Hermes）
   const isAdditiveMode =
-    (appId === "opencode" && !isOmo) ||
-    appId === "openclaw" ||
-    appId === "hermes";
+    appId !== undefined && getAppCapabilities(appId).additiveMode && !isOmo;
 
   // 故障转移模式下的按钮逻辑（累加模式和 OMO 应用不支持故障转移）
   const isFailoverMode =

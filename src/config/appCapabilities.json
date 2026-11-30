@@ -1,0 +1,66 @@
+{
+  "claude": {
+    "proxyTakeover": true,
+    "additiveMode": false,
+    "providerKeyEditable": false,
+    "mcp": true,
+    "skills": true,
+    "prompts": true
+  },
+  "claude-desktop": {
+    "proxyTakeover": false,
+    "additiveMode": false,
+    "providerKeyEditable": false,
+    "mcp": false,
+    "skills": false,
+    "prompts": false
+  },
+  "codex": {
+    "proxyTakeover": true,
+    "additiveMode": false,
+    "providerKeyEditable": false,
+    "mcp": true,
+    "skills": true,
+    "prompts": true
+  },
+  "gemini": {
+    "proxyTakeover": true,
+    "additiveMode": false,
+    "providerKeyEditable": false,
+    "mcp": true,
+    "skills": true,
+    "prompts": true
+  },
+  "grokbuild": {
+    "proxyTakeover": true,
+    "additiveMode": false,
+    "providerKeyEditable": false,
+    "mcp": true,
+    "skills": true,
+    "prompts": true
+  },
+  "hermes": {
+    "proxyTakeover": false,
+    "additiveMode": true,
+    "providerKeyEditable": true,
+    "mcp": true,
+    "skills": true,
+    "prompts": true
+  },
+  "openclaw": {
+    "proxyTakeover": false,
+    "additiveMode": true,
+    "providerKeyEditable": true,
+    "mcp": false,
+    "skills": false,
+    "prompts": true
+  },
+  "opencode": {
+    "proxyTakeover": false,
+    "additiveMode": true,
+    "providerKeyEditable": true,
+    "mcp": true,
+    "skills": true,
+    "prompts": true
+  }
+}

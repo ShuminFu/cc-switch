@@ -65,7 +65,7 @@ enum ClaudeTakeoverAuthPolicy {
     ManagedAccount { keep_auth_token: bool },
 }
 
-mod app_live;
+pub(crate) mod app_live;
 mod claude_fields;
 mod hot_switch;
 mod live_io;
@@ -733,7 +733,8 @@ impl ProxyService {
     /// 在清空 Live Token 之前调用，确保数据库中的 Provider 配置有最新的 Token。
     /// 这样代理才能从数据库读取到正确的认证信息。
     async fn sync_live_to_provider(&self, app_type: &AppType) -> Result<(), String> {
-        let live_config = app_live::takeover_live(app_type)
+        let live_config = crate::services::app_registry::get(app_type)
+            .takeover()
             .ok_or_else(app_live::unsupported)?
             .read(self)?;
 
@@ -746,7 +747,7 @@ impl ProxyService {
         app_type: &AppType,
         live_config: &Value,
     ) -> Result<(), String> {
-        match app_live::takeover_live(app_type) {
+        match crate::services::app_registry::get(app_type).takeover() {
             Some(live) => live.sync_live_to_provider(self, live_config),
             None => Ok(()),
         }
@@ -957,7 +958,9 @@ impl ProxyService {
 
     /// 备份指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
     async fn backup_live_config_strict(&self, app_type: &AppType) -> Result<(), String> {
-        let live = app_live::takeover_live(app_type).ok_or_else(app_live::unsupported)?;
+        let live = crate::services::app_registry::get(app_type)
+            .takeover()
+            .ok_or_else(app_live::unsupported)?;
         let (app_type_str, config) = (app_type.as_str(), live.read(self)?);
 
         // 跳过已被代理接管的 Live：避免把代理占位符当作"原始 Live"存进备份槽
@@ -1121,15 +1124,17 @@ impl ProxyService {
 
     async fn takeover_live_config_strict(&self, app_type: &AppType) -> Result<(), String> {
         let urls = self.takeover_urls().await?;
-        app_live::takeover_live(app_type)
-            .ok_or_else(app_live::unsupported)?
-            .apply_takeover(self, &urls, app_live::TakeoverMode::Strict)
+        crate::services::app_registry::get(app_type).apply_takeover(
+            self,
+            &urls,
+            app_live::TakeoverMode::Strict,
+        )
     }
 
     /// 接管指定应用的 Live 配置（尽力而为：配置不存在/读取失败则跳过）
     async fn takeover_live_config_best_effort(&self, app_type: &AppType) -> Result<(), String> {
         let urls = self.takeover_urls().await?;
-        match app_live::takeover_live(app_type) {
+        match crate::services::app_registry::get(app_type).takeover() {
             Some(live) => live.apply_takeover(self, &urls, app_live::TakeoverMode::BestEffort),
             None => Ok(()),
         }
@@ -1138,7 +1143,7 @@ impl ProxyService {
     /// FEAT-03: rewrite the live config of every taken-over app, e.g. after the
     /// access token was rotated, so clients pick up the new token.
     pub async fn reapply_takeover_for_active_apps(&self) -> Result<(), String> {
-        for live in app_live::TAKEOVER_APPS.iter() {
+        for live in crate::services::app_registry::all().filter_map(|a| a.takeover()) {
             let app = live.app();
             let has_backup = self
                 .db

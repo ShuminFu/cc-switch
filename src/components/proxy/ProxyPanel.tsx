@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { getAppCapabilities } from "@/config/appCapabilities";
 import {
   Activity,
   Clock,
@@ -41,6 +42,11 @@ interface ProxyPanelProps {
 }
 
 /** 判断监听地址是否只对本机开放 */
+/** Apps the proxy can take over (REF-01: from the app capability table). */
+const TAKEOVER_APPS = (
+  ["claude", "codex", "gemini", "grokbuild"] as const
+).filter((app) => getAppCapabilities(app).proxyTakeover);
+
 export function isLoopbackAddress(address: string): boolean {
   const a = address
     .trim()
@@ -270,31 +276,29 @@ export function ProxyPanel({
                   {t("proxyConfig.appTakeover")}
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  {(["claude", "codex", "gemini", "grokbuild"] as const).map(
-                    (appType) => {
-                      const isEnabled =
-                        takeoverStatus?.[
-                          appType as keyof typeof takeoverStatus
-                        ] ?? false;
-                      return (
-                        <div
-                          key={appType}
-                          className="flex items-center justify-between rounded-md border border-primary/20 bg-background/60 px-3 py-2"
-                        >
-                          <span className="text-sm font-medium capitalize">
-                            {appType === "grokbuild" ? "Grok Build" : appType}
-                          </span>
-                          <Switch
-                            checked={isEnabled}
-                            onCheckedChange={(checked) =>
-                              handleTakeoverChange(appType, checked)
-                            }
-                            disabled={setTakeoverForApp.isPending}
-                          />
-                        </div>
-                      );
-                    },
-                  )}
+                  {TAKEOVER_APPS.map((appType) => {
+                    const isEnabled =
+                      takeoverStatus?.[
+                        appType as keyof typeof takeoverStatus
+                      ] ?? false;
+                    return (
+                      <div
+                        key={appType}
+                        className="flex items-center justify-between rounded-md border border-primary/20 bg-background/60 px-3 py-2"
+                      >
+                        <span className="text-sm font-medium capitalize">
+                          {appType === "grokbuild" ? "Grok Build" : appType}
+                        </span>
+                        <Switch
+                          checked={isEnabled}
+                          onCheckedChange={(checked) =>
+                            handleTakeoverChange(appType, checked)
+                          }
+                          disabled={setTakeoverForApp.isPending}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {t("proxy.takeover.hint")}

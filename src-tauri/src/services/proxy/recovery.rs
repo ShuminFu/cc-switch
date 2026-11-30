@@ -10,7 +10,7 @@ impl ProxyService {
         app_type: &AppType,
     ) -> Result<(), String> {
         // Non-takeover apps have no live backup to restore.
-        let Some(live) = super::app_live::takeover_live(app_type) else {
+        let Some(live) = crate::services::app_registry::get(app_type).takeover() else {
             return Ok(());
         };
         if let Ok(Some(backup)) = self.db.get_live_backup(app_type.as_str()).await {
@@ -121,16 +121,14 @@ impl ProxyService {
         app_type: &AppType,
         config: &Value,
     ) -> Result<(), String> {
-        match super::app_live::takeover_live(app_type) {
+        match crate::services::app_registry::get(app_type).takeover() {
             Some(live) => live.write(self, config),
             None => Err(super::app_live::unsupported()),
         }
     }
 
     pub fn detect_takeover_in_live_config_for_app(&self, app_type: &AppType) -> bool {
-        super::app_live::takeover_live(app_type)
-            .and_then(|live| live.read(self).ok().map(|c| live.has_proxy_placeholder(&c)))
-            .unwrap_or(false)
+        crate::services::app_registry::get(app_type).is_taken_over(self)
     }
 
     /// 当 Live 备份缺失时，尝试用 SSOT（当前供应商）写回 Live，以解除占位符接管。
@@ -178,10 +176,7 @@ impl ProxyService {
         &self,
         app_type: &AppType,
     ) -> Result<(), String> {
-        match super::app_live::takeover_live(app_type) {
-            Some(live) => live.cleanup_placeholders(self),
-            None => Ok(()),
-        }
+        crate::services::app_registry::get(app_type).strip_placeholders(self)
     }
 
     pub(super) fn is_local_proxy_url(url: &str) -> bool {
@@ -239,7 +234,7 @@ impl ProxyService {
         app_type: &AppType,
     ) -> Result<bool, String> {
         let urls = self.takeover_urls().await?;
-        match app_live::takeover_live(app_type) {
+        match crate::services::app_registry::get(app_type).takeover() {
             Some(live) => live.live_matches_proxy(self, &urls),
             None => Ok(false),
         }
@@ -396,11 +391,7 @@ impl ProxyService {
     /// 用于兜底处理：当数据库备份缺失但 Live 文件已经写成代理占位符时，
     /// 启动流程可以据此触发恢复逻辑。
     pub fn detect_takeover_in_live_configs(&self) -> bool {
-        super::app_live::TAKEOVER_APPS.iter().any(|live| {
-            live.read(self)
-                .map(|config| live.has_proxy_placeholder(&config))
-                .unwrap_or(false)
-        })
+        crate::services::app_registry::all().any(|app| app.is_taken_over(self))
     }
 
     pub(super) fn is_claude_live_taken_over(config: &Value) -> bool {
@@ -478,7 +469,8 @@ impl ProxyService {
     /// 恢复路径不能读取（否则会把代理占位符原样写回 Live，永久卡在代理地址）。
     /// 两种情况下都应该走 SSOT 兜底重建 Live。
     pub(super) fn live_has_proxy_placeholder_for_app(app_type: &AppType, config: &Value) -> bool {
-        super::app_live::takeover_live(app_type)
+        crate::services::app_registry::get(app_type)
+            .takeover()
             .map(|live| live.has_proxy_placeholder(config))
             .unwrap_or(false)
     }

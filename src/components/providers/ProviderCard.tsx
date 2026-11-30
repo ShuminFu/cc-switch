@@ -1,4 +1,5 @@
 import { useMemo, useState, useEffect } from "react";
+import { getAppCapabilities } from "@/config/appCapabilities";
 import { GripVertical, ChevronDown, ChevronUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -243,10 +244,9 @@ export function ProviderCard({
   }, [appId, provider.category, provider.meta?.apiFormat, codexConfigText]);
   // 获取用量数据以判断是否有多套餐
   // 累加模式应用（OpenCode/OpenClaw/Hermes）：使用 isInConfig 代替 isCurrent
-  const shouldAutoQuery =
-    appId === "opencode" || appId === "openclaw" || appId === "hermes"
-      ? isInConfig
-      : isCurrent;
+  const shouldAutoQuery = getAppCapabilities(appId).additiveMode
+    ? isInConfig
+    : isCurrent;
   // FEAT-09：深链接导入且未经用户审阅保存的脚本不自动定时执行
   const autoQueryInterval =
     shouldAutoQuery && !provider.meta?.usage_script?.untrusted

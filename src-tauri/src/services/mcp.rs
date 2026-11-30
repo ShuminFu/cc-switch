@@ -227,7 +227,8 @@ impl McpService {
         servers: &IndexMap<String, McpServer>,
         app: &AppType,
     ) -> Result<(), AppError> {
-        if matches!(app, AppType::OpenClaw | AppType::ClaudeDesktop) {
+        // REF-01: which apps take MCP servers is a registry capability.
+        if !crate::services::app_registry::get(app).capabilities().mcp {
             return Ok(());
         }
 

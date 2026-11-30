@@ -60,10 +60,10 @@ pub(crate) enum TakeoverMode {
     BestEffort,
 }
 
-struct ClaudeLive;
-struct CodexLive;
-struct GeminiLive;
-struct GrokLive;
+pub(crate) struct ClaudeLive;
+pub(crate) struct CodexLive;
+pub(crate) struct GeminiLive;
+pub(crate) struct GrokLive;
 
 impl TakeoverLive for ClaudeLive {
     fn label(&self) -> &'static str {
@@ -561,16 +561,7 @@ impl TakeoverLive for GrokLive {
     }
 }
 
-/// All takeover-capable apps, in the order recovery/detection visits them.
-pub(crate) static TAKEOVER_APPS: [&dyn TakeoverLive; 4] =
-    [&ClaudeLive, &CodexLive, &GeminiLive, &GrokLive];
-
-/// Look up the takeover implementation for an app (None = no proxy support).
-pub(crate) fn takeover_live(app: &AppType) -> Option<&'static dyn TakeoverLive> {
-    TAKEOVER_APPS.iter().copied().find(|t| &t.app() == app)
-}
-
-pub(super) fn unsupported() -> String {
+pub(crate) fn unsupported() -> String {
     "该应用不支持代理功能".to_string()
 }
 
@@ -582,10 +573,12 @@ mod tests {
     fn backup_payload_keeps_whole_document_except_gemini_env_only() {
         let settings = json!({"env": {"K": "v"}, "config": {"mcpServers": {}}});
         for app in [AppType::Claude, AppType::Codex, AppType::GrokBuild] {
-            let live = takeover_live(&app).unwrap();
+            let live = crate::services::app_registry::get(&app).takeover().unwrap();
             assert_eq!(live.backup_payload(&settings), settings, "{}", live.label());
         }
-        let gemini = takeover_live(&AppType::Gemini).unwrap();
+        let gemini = crate::services::app_registry::get(&AppType::Gemini)
+            .takeover()
+            .unwrap();
         assert_eq!(gemini.label(), "Gemini");
         assert_eq!(gemini.backup_payload(&settings), json!({"env": {"K": "v"}}));
         assert_eq!(gemini.backup_payload(&json!({})), json!({"env": {}}));
@@ -593,7 +586,10 @@ mod tests {
 
     #[test]
     fn labels_match_legacy_log_names() {
-        let labels: Vec<_> = TAKEOVER_APPS.iter().map(|t| t.label()).collect();
+        let labels: Vec<_> = crate::services::app_registry::all()
+            .filter_map(|a| a.takeover())
+            .map(|t| t.label())
+            .collect();
         assert_eq!(labels, ["Claude", "Codex", "Gemini", "Grok Build"]);
     }
 
@@ -605,7 +601,12 @@ mod tests {
             AppType::Gemini,
             AppType::GrokBuild,
         ] {
-            assert_eq!(takeover_live(&app).map(|t| t.app()), Some(app.clone()));
+            assert_eq!(
+                crate::services::app_registry::get(&app)
+                    .takeover()
+                    .map(|t| t.app()),
+                Some(app.clone())
+            );
         }
         for app in [
             AppType::OpenCode,
@@ -613,7 +614,9 @@ mod tests {
             AppType::Hermes,
             AppType::ClaudeDesktop,
         ] {
-            assert!(takeover_live(&app).is_none());
+            assert!(crate::services::app_registry::get(&app)
+                .takeover()
+                .is_none());
         }
     }
 }

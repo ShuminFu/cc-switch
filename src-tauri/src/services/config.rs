@@ -119,7 +119,9 @@ impl ConfigService {
             (current_id, provider)
         };
 
-        super::provider::app_live(app_type).sync_legacy_current(config, &current_id, &provider)?;
+        crate::services::app_registry::get(app_type)
+            .live()
+            .sync_legacy_current(config, &current_id, &provider)?;
 
         Ok(())
     }

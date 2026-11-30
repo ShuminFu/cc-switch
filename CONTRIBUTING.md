@@ -108,6 +108,28 @@ By submitting a PR, you agree to the following:
 
 **In short**: AI is a tool, not a substitute for understanding. Use it to help you contribute better, not to shift work onto maintainers.
 
+## Adding a New App
+
+Everything CC Switch does with an app's live configuration goes through one
+registry: `src-tauri/src/services/app_registry.rs` (`AppLiveConfig`). To add
+an app:
+
+1. Add the `AppType` variant (`src-tauri/src/app_config.rs`) and a config
+   module next to the existing ones (e.g. `src-tauri/src/foo_config.rs`) with
+   its path helpers and read / write functions.
+2. Implement the parts it supports, next to the existing implementations:
+   - `AppLive` (`services/provider/live/registry.rs`): validate, write and read
+     the live snapshot, common-config handling.
+   - `TakeoverLive` (`services/proxy/app_live.rs`) if the local proxy can take
+     the app over.
+   - `AdditiveLive` (`services/provider/live.rs`) if several providers coexist
+     in its live config.
+3. Add one entry to `REGISTRY` in `app_registry.rs` naming those
+   implementations, its MCP / skills / prompts support and its paths.
+4. Run `cargo test app_registry`: it checks that every `AppType` has exactly
+   one consistent entry and prints the updated `src/config/appCapabilities.json`
+   for the frontend if the capability table changed.
+
 ## Internationalization (i18n)
 
 CC Switch supports three languages. When modifying user-facing text:
@@ -235,6 +257,19 @@ chore(deps): update dependencies
 5. **维护者可以直接关闭。** 看起来是未经审阅的 AI 产出的 PR——虚构的修复、不必要的重构、缺乏上下文的批量改动——维护者可自行决定关闭。
 
 **一句话总结**：AI 是工具，不是理解力的替代品。用它来帮助你更好地贡献，而不是把工作转移给维护者。
+
+## 新增应用
+
+CC Switch 对各应用 live 配置的所有操作都经过同一个注册表：
+`src-tauri/src/services/app_registry.rs`（`AppLiveConfig`）。新增应用时：
+
+1. 添加 `AppType` 变体（`src-tauri/src/app_config.rs`），并在现有模块旁新增该应用的配置模块（如 `src-tauri/src/foo_config.rs`），提供路径与读写函数。
+2. 在现有实现旁实现它支持的部分：
+   - `AppLive`（`services/provider/live/registry.rs`）：校验、写入与读取 live 快照，通用配置处理。
+   - `TakeoverLive`（`services/proxy/app_live.rs`）：本地代理可接管该应用时实现。
+   - `AdditiveLive`（`services/provider/live.rs`）：多个供应商共存于 live 配置时实现。
+3. 在 `app_registry.rs` 的 `REGISTRY` 中添加一条记录，写明上述实现、MCP / Skills / Prompts 支持情况和路径。
+4. 运行 `cargo test app_registry`：它会检查每个 `AppType` 都有且仅有一条一致的记录；如能力表有变化，会输出前端 `src/config/appCapabilities.json` 应更新成的内容。
 
 ## 国际化（i18n）
 

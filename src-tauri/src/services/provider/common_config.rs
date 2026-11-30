@@ -202,7 +202,9 @@ impl ProviderService {
         app_type: AppType,
         settings_config: &Value,
     ) -> Result<String, AppError> {
-        live::app_live(&app_type).extract_common_config(settings_config)
+        crate::services::app_registry::get(&app_type)
+            .live()
+            .extract_common_config(settings_config)
     }
 
     /// 判断一个 env / 顶层配置键名是否为凭据/机密：凡命中一律不得写入共享的

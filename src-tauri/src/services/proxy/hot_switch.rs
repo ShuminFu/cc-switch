@@ -91,7 +91,8 @@ impl ProxyService {
             }
         }
 
-        let live = super::app_live::takeover_live(&app_type_enum)
+        let live = crate::services::app_registry::get(&app_type_enum)
+            .takeover()
             .ok_or_else(|| format!("未知的应用类型: {app_type}"))?;
         let backup_json = serde_json::to_string(&live.backup_payload(&effective_settings))
             .map_err(|e| format!("序列化 {} 配置失败: {e}", live.label()))?;

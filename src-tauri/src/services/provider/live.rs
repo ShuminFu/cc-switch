@@ -23,8 +23,7 @@ use super::gemini_auth::{
 };
 use super::normalize_claude_models_in_value;
 
-mod registry;
-pub(crate) use registry::app_live;
+pub(crate) mod registry;
 
 /// ChatGPT Codex catalogs gpt-5.6 at a 372K context window with a ~353K
 /// effective budget (openai/codex#31860), far below the 1.05M API spec.
@@ -184,7 +183,7 @@ pub(crate) fn provider_exists_in_live_config(
     app_type: &AppType,
     provider_id: &str,
 ) -> Result<bool, AppError> {
-    match additive_live(app_type) {
+    match crate::services::app_registry::get(app_type).additive() {
         Some(live) => live
             .live_provider_ids()
             .map(|ids| ids.iter().any(|id| id == provider_id)),
@@ -490,7 +489,9 @@ fn settings_contain_common_config(app_type: &AppType, settings: &Value, snippet:
         return false;
     }
 
-    app_live(app_type).contains_common_config(settings, trimmed)
+    crate::services::app_registry::get(app_type)
+        .live()
+        .contains_common_config(settings, trimmed)
 }
 
 pub(crate) fn provider_uses_common_config(
@@ -520,7 +521,9 @@ pub(crate) fn remove_common_config_from_settings(
         return Ok(settings.clone());
     }
 
-    app_live(app_type).remove_common_config(settings, trimmed)
+    crate::services::app_registry::get(app_type)
+        .live()
+        .remove_common_config(settings, trimmed)
 }
 
 fn apply_common_config_to_settings(
@@ -533,7 +536,9 @@ fn apply_common_config_to_settings(
         return Ok(settings.clone());
     }
 
-    app_live(app_type).apply_common_config(settings, trimmed)
+    crate::services::app_registry::get(app_type)
+        .live()
+        .apply_common_config(settings, trimmed)
 }
 
 pub(crate) fn build_effective_settings_with_common_config(
@@ -886,7 +891,7 @@ impl LiveSnapshot {
 
 /// Write live configuration snapshot for a provider
 pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Result<(), AppError> {
-    app_live(app_type).write_snapshot(provider)?;
+    crate::services::app_registry::get(app_type).write_live(provider)?;
     Ok(())
 }
 
@@ -1031,7 +1036,7 @@ pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
 
 /// Read current live settings for an app type
 pub fn read_live_settings(app_type: AppType) -> Result<Value, AppError> {
-    app_live(&app_type).read_settings()
+    crate::services::app_registry::get(&app_type).read_live()
 }
 
 /// Import default configuration from live files
@@ -1069,7 +1074,9 @@ pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool
         ));
     }
 
-    let settings_config = app_live(&app_type).read_import_settings()?;
+    let settings_config = crate::services::app_registry::get(&app_type)
+        .live()
+        .read_import_settings()?;
 
     let mut provider = Provider::with_id(
         "default".to_string(),
@@ -1373,6 +1380,8 @@ fn read_hermes_live_settings() -> Result<Value, AppError> {
 /// Additive-mode apps keep several providers side by side in one live config
 /// file (REF-01): OpenCode, OpenClaw and Hermes.
 pub(crate) trait AdditiveLive: Sync {
+    /// The app this implements (checked against the registry in tests).
+    #[cfg_attr(not(test), allow(dead_code))]
     fn app(&self) -> AppType;
     /// Provider ids currently present in the live config
     fn live_provider_ids(&self) -> Result<Vec<String>, AppError>;
@@ -1393,9 +1402,9 @@ pub(crate) trait AdditiveLive: Sync {
     }
 }
 
-struct OpenCodeLive;
-struct OpenClawLive;
-struct HermesLive;
+pub(crate) struct OpenCodeLive;
+pub(crate) struct OpenClawLive;
+pub(crate) struct HermesLive;
 
 impl AdditiveLive for OpenCodeLive {
     fn app(&self) -> AppType {
@@ -1491,20 +1500,12 @@ impl AdditiveLive for HermesLive {
     }
 }
 
-static ADDITIVE_APPS: [&dyn AdditiveLive; 3] = [&OpenCodeLive, &OpenClawLive, &HermesLive];
-
-/// Registry lookup; None for switch-mode apps. Kept in sync with
-/// `AppType::is_additive_mode` (checked by a unit test).
-pub(crate) fn additive_live(app: &AppType) -> Option<&'static dyn AdditiveLive> {
-    ADDITIVE_APPS.iter().copied().find(|a| &a.app() == app)
-}
-
 /// Remove a provider from an additive-mode app's live config (no-op for others).
 pub(crate) fn remove_additive_provider_from_live(
     app_type: &AppType,
     provider_id: &str,
 ) -> Result<(), AppError> {
-    match additive_live(app_type) {
+    match crate::services::app_registry::get(app_type).additive() {
         Some(live) => live.remove_provider(provider_id),
         None => Ok(()),
     }
@@ -1803,7 +1804,9 @@ mod tests {
     fn additive_registry_matches_is_additive_mode() {
         for app in AppType::all() {
             assert_eq!(
-                additive_live(&app).is_some(),
+                crate::services::app_registry::get(&app)
+                    .additive()
+                    .is_some(),
                 app.is_additive_mode(),
                 "{app:?}"
             );

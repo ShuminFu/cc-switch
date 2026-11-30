@@ -7,7 +7,7 @@
 mod common_config;
 mod endpoints;
 mod gemini_auth;
-mod live;
+pub(crate) mod live;
 mod switch;
 mod universal;
 mod usage;
@@ -34,7 +34,7 @@ pub use live::{
 };
 
 // Internal re-exports (pub(crate))
-pub(crate) use live::app_live;
+
 pub(crate) use live::sanitize_claude_settings_for_live;
 pub(crate) use live::{
     build_effective_settings_with_common_config, normalize_provider_common_config_for_storage,
@@ -597,7 +597,8 @@ impl ProviderService {
         app_type: AppType,
         id: &str,
     ) -> Result<(), AppError> {
-        live::additive_live(&app_type)
+        crate::services::app_registry::get(&app_type)
+            .additive()
             .ok_or_else(|| {
                 AppError::Message(format!(
                     "App {} does not support remove from live config",
@@ -733,7 +734,9 @@ impl ProviderService {
     }
 
     fn validate_provider_settings(app_type: &AppType, provider: &Provider) -> Result<(), AppError> {
-        live::app_live(app_type).validate_settings(provider)?;
+        crate::services::app_registry::get(app_type)
+            .live()
+            .validate_settings(provider)?;
 
         // Validate and clean UsageScript configuration (common for all app types)
         if let Some(meta) = &provider.meta {
