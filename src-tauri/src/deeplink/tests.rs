@@ -229,6 +229,8 @@ fn test_build_gemini_provider_with_model() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     };
@@ -284,6 +286,8 @@ fn test_build_gemini_provider_without_model() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     };
@@ -332,6 +336,8 @@ fn test_deeplink_usage_script_does_not_copy_provider_credentials() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     };
@@ -383,6 +389,8 @@ fn test_deeplink_usage_script_omits_explicit_credentials_that_match_provider() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     };
@@ -433,6 +441,8 @@ fn test_deeplink_usage_script_preserves_distinct_usage_credentials() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     };
@@ -488,6 +498,8 @@ fn test_parse_and_merge_config_claude() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     };
@@ -613,6 +625,8 @@ fn test_parse_and_merge_config_url_override() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     };
@@ -678,6 +692,8 @@ fn test_build_claude_provider_preserves_custom_env_fields() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     };
@@ -735,6 +751,8 @@ fn test_build_claude_provider_without_config_unchanged() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     };
@@ -988,4 +1006,40 @@ fn parses_profile_import_link() {
     .unwrap();
     assert_eq!(req.action.as_deref(), Some("import"));
     assert_eq!(req.name.as_deref(), Some("Shared"));
+}
+
+// =============================================================================
+// SR-03: signed deep links through the full parser
+// =============================================================================
+
+#[test]
+fn signed_deeplink_is_verified_and_tampered_one_rejected() {
+    use super::parser::parse_deeplink_url_with_keys;
+    use super::signature::{parse_trusted_keys, test_signer::Signer, SignatureStatus};
+
+    let signer = Signer::new(42);
+    let trusted = parse_trusted_keys(&[signer.public_key_line()]);
+    let link = "ccswitch://v1/import?resource=provider&app=claude&name=Team&endpoint=https%3A%2F%2Fapi.team.example&apiKey=sk-team";
+
+    let unsigned = parse_deeplink_url_with_keys(link, &trusted).unwrap();
+    assert_eq!(unsigned.signature_status, Some(SignatureStatus::Unsigned));
+
+    let signed = signer.sign_url(link);
+    let request = parse_deeplink_url_with_keys(&signed, &trusted).unwrap();
+    assert_eq!(request.signature_status, Some(SignatureStatus::Verified));
+    assert_eq!(request.name.as_deref(), Some("Team"));
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["signatureStatus"], "verified");
+    assert!(json["signerKeyId"].is_string());
+
+    let tampered = signed.replace("api.team.example", "attacker.example");
+    let err = parse_deeplink_url_with_keys(&tampered, &trusted).unwrap_err();
+    assert!(
+        err.to_string().contains("signature") || err.to_string().contains("签名"),
+        "{err}"
+    );
+
+    // Not trusted (no keys configured): warning, not verified.
+    let request = parse_deeplink_url_with_keys(&signed, &[]).unwrap();
+    assert_eq!(request.signature_status, Some(SignatureStatus::UnknownKey));
 }

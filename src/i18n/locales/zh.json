@@ -903,6 +903,10 @@
       "title": "将密钥保存到系统钥匙串",
       "description": "API 密钥、WebDAV/S3 凭据和同步口令将保存在系统钥匙串中，而不是 CC Switch 数据库和 settings.json。CLI 配置文件中仍会包含 CLI 所需的密钥。降级到旧版本前请先关闭此选项。",
       "unavailable": "系统钥匙串不可用，密钥将以明文保存（{{reason}}）。"
+    },
+    "trustedDeeplinkKeys": {
+      "title": "受信任的深链接密钥",
+      "description": "Minisign 公钥（每行一个）。由这些密钥签名的 ccswitch:// 链接会显示为已验证；签名不匹配的链接会被拒绝。"
     }
   },
   "apps": {
@@ -2681,7 +2685,13 @@
     "profileImportTitle": "导入项目",
     "profileImportDescription": "添加共享项目“{{name}}”。在你激活前不会切换任何配置。",
     "profileActivated": "已切换到项目 {{name}}",
-    "profileImported": "已导入项目 {{name}}"
+    "profileImported": "已导入项目 {{name}}",
+    "signature": {
+      "verified": "已由受信任的密钥签名",
+      "keyId": "密钥 ID {{keyId}}",
+      "unsigned": "此链接未签名。任何网页都可以打开此类链接，请仅在信任其来源时导入。",
+      "unknownKey": "此链接已签名，但签名密钥不在你的受信任列表中。在设置中添加团队密钥即可验证此类链接。"
+    }
   },
   "iconPicker": {
     "search": "搜索图标",

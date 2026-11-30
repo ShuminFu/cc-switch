@@ -289,6 +289,20 @@ pub fn list_subscriptions(state: &AppState) -> Result<Vec<TeamSubscription>, App
         .unwrap_or_default())
 }
 
+/// Public keys of every team subscription. SR-03 trusts them for signed
+/// `ccswitch://` links as well.
+pub fn subscription_public_keys(db: &crate::database::Database) -> Vec<String> {
+    db.get_setting(SUBSCRIPTIONS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<Vec<TeamSubscription>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|sub| sub.public_key)
+        .filter(|k| !k.trim().is_empty())
+        .collect()
+}
+
 fn save_subscriptions(state: &AppState, subs: &[TeamSubscription]) -> Result<(), AppError> {
     let text = serde_json::to_string(subs).map_err(|e| AppError::JsonSerialize { source: e })?;
     state.db.set_setting(SUBSCRIPTIONS_KEY, &text)

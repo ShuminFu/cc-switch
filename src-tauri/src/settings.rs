@@ -610,6 +610,13 @@ pub struct AppSettings {
     #[cfg_attr(test, ts(optional))]
     pub catalog_auto_update: Option<bool>,
 
+    // ===== 签名深链接 (SR-03) =====
+    /// Minisign public keys whose signed `ccswitch://` links are shown as
+    /// verified (key line `RW...`, a `.pub` file, or its base64).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub trusted_deeplink_keys: Option<Vec<String>>,
+
     // ===== 活动中心 (FEAT-15) =====
     /// Activity kinds (`failover_switched`, …) that also raise an OS
     /// notification. Empty/None = in-app only.
@@ -707,6 +714,7 @@ impl Default for AppSettings {
             sync_passphrase: None,
             secure_storage: None,
             catalog_auto_update: None,
+            trusted_deeplink_keys: None,
             activity_notifications: None,
             notification_quiet_hours: None,
             local_migrations: None,

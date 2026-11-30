@@ -903,6 +903,10 @@
       "title": "シークレットをシステムのキーチェーンに保存",
       "description": "API キー、WebDAV/S3 の認証情報、同期パスフレーズを CC Switch のデータベースや settings.json ではなく OS のキーチェーンに保存します。CLI の設定ファイルには CLI が必要とするキーが引き続き含まれます。旧バージョンへダウングレードする前にオフにしてください。",
       "unavailable": "システムのキーチェーンが利用できないため、シークレットは平文で保存されます（{{reason}}）。"
+    },
+    "trustedDeeplinkKeys": {
+      "title": "信頼済みのディープリンク鍵",
+      "description": "Minisign 公開鍵（1 行に 1 つ）。これらの鍵で署名された ccswitch:// リンクは検証済みと表示され、署名が一致しないリンクは拒否されます。"
     }
   },
   "apps": {
@@ -2681,7 +2685,13 @@
     "profileImportTitle": "プロジェクトをインポート",
     "profileImportDescription": "共有プロジェクト「{{name}}」を追加します。有効にするまで何も切り替わりません。",
     "profileActivated": "プロジェクト {{name}} に切り替えました",
-    "profileImported": "プロジェクト {{name}} をインポートしました"
+    "profileImported": "プロジェクト {{name}} をインポートしました",
+    "signature": {
+      "verified": "信頼済みの鍵で署名されています",
+      "keyId": "鍵 ID {{keyId}}",
+      "unsigned": "このリンクは署名されていません。どの Web ページでもこのようなリンクを開けるため、入手元を信頼できる場合のみインポートしてください。",
+      "unknownKey": "このリンクは署名されていますが、信頼済みの鍵ではありません。こうしたリンクを検証するには、設定でチームの鍵を追加してください。"
+    }
   },
   "iconPicker": {
     "search": "アイコンを検索",

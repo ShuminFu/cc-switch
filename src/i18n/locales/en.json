@@ -903,6 +903,10 @@
       "title": "Store secrets in the system keychain",
       "description": "API keys, WebDAV/S3 credentials and the sync passphrase are kept in the OS keychain instead of the CC Switch database and settings.json. CLI config files still contain the keys the CLIs need. Turn this off before downgrading to an older version.",
       "unavailable": "No system keychain is available, so secrets are stored in plaintext ({{reason}})."
+    },
+    "trustedDeeplinkKeys": {
+      "title": "Trusted deep link keys",
+      "description": "Minisign public keys (one per line). ccswitch:// links signed with one of them are shown as verified; links whose signature does not match are rejected."
     }
   },
   "apps": {
@@ -2681,7 +2685,13 @@
     "profileImportTitle": "Import project",
     "profileImportDescription": "Add the shared project \"{{name}}\". Nothing is switched until you activate it.",
     "profileActivated": "Switched to project {{name}}",
-    "profileImported": "Imported project {{name}}"
+    "profileImported": "Imported project {{name}}",
+    "signature": {
+      "verified": "Signed by a trusted key",
+      "keyId": "Key ID {{keyId}}",
+      "unsigned": "This link is not signed. Any web page can open such links; only import it if you trust where it came from.",
+      "unknownKey": "This link is signed, but not by a key you trust. Add your team's key in Settings to verify such links."
+    }
   },
   "iconPicker": {
     "search": "Search Icons",

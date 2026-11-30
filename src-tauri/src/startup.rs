@@ -176,6 +176,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                 }
                 // CO-07: background webhook deliveries need the database.
                 crate::services::usage_controls::webhook::attach_db(Arc::clone(&db));
+                // SR-03: team subscription keys also verify signed deep links.
+                crate::deeplink::signature::attach_db(Arc::clone(&db));
                 // FEAT-05: the session index persists in the database.
                 crate::session_manager::index::attach_db(Arc::clone(&db));
                 let maintenance_db = Arc::clone(&db);

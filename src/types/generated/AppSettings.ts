@@ -157,6 +157,11 @@ secureStorage?: boolean,
  */
 catalogAutoUpdate?: boolean, 
 /**
+ * Minisign public keys whose signed `ccswitch://` links are shown as
+ * verified (key line `RW...`, a `.pub` file, or its base64).
+ */
+trustedDeeplinkKeys?: Array<string>, 
+/**
  * Activity kinds (`failover_switched`, …) that also raise an OS
  * notification. Empty/None = in-app only.
  */

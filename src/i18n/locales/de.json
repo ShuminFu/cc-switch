@@ -903,6 +903,10 @@
       "title": "Geheimnisse im System-Schlüsselbund speichern",
       "description": "API-Schlüssel, WebDAV/S3-Zugangsdaten und die Synchronisierungs-Passphrase werden im Schlüsselbund des Betriebssystems statt in der CC-Switch-Datenbank und settings.json gespeichert. CLI-Konfigurationsdateien enthalten weiterhin die Schlüssel, die die CLIs benötigen. Deaktivieren Sie dies vor einem Downgrade auf eine ältere Version.",
       "unavailable": "Kein System-Schlüsselbund verfügbar, daher werden Geheimnisse im Klartext gespeichert ({{reason}})."
+    },
+    "trustedDeeplinkKeys": {
+      "title": "Vertrauenswürdige Deep-Link-Schlüssel",
+      "description": "Minisign-Public-Keys (einer pro Zeile). Damit signierte ccswitch://-Links werden als verifiziert angezeigt; Links mit nicht passender Signatur werden abgelehnt."
     }
   },
   "apps": {
@@ -2681,7 +2685,13 @@
     "profileImportTitle": "Projekt importieren",
     "profileImportDescription": "Das geteilte Projekt „{{name}}“ hinzufügen. Nichts wird umgeschaltet, bis Sie es aktivieren.",
     "profileActivated": "Zu Projekt {{name}} gewechselt",
-    "profileImported": "Projekt {{name}} importiert"
+    "profileImported": "Projekt {{name}} importiert",
+    "signature": {
+      "verified": "Von einem vertrauenswürdigen Schlüssel signiert",
+      "keyId": "Schlüssel-ID {{keyId}}",
+      "unsigned": "Dieser Link ist nicht signiert. Jede Webseite kann solche Links öffnen; importiere ihn nur, wenn du der Quelle vertraust.",
+      "unknownKey": "Dieser Link ist signiert, aber nicht mit einem Schlüssel, dem du vertraust. Füge den Schlüssel deines Teams in den Einstellungen hinzu, um solche Links zu prüfen."
+    }
   },
   "iconPicker": {
     "search": "Symbole suchen",

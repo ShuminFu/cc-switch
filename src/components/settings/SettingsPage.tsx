@@ -58,6 +58,7 @@ import { AuthCenterPanel } from "@/components/settings/AuthCenterPanel";
 import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
 import { TrashSection } from "@/components/settings/TrashSection";
 import { SecureStorageSettings } from "@/components/settings/SecureStorageSettings";
+import { TrustedDeeplinkKeysSettings } from "@/components/settings/TrustedDeeplinkKeysSettings";
 import { SyncEncryptionSettings } from "@/components/settings/SyncEncryptionSettings";
 import { SyncMergePanel } from "@/components/settings/sync/SyncMergePanel";
 import { TeamBundlesSection } from "@/components/settings/team/TeamBundlesSection";
@@ -401,6 +402,7 @@ export function SettingsPage({
                           />
                           <SecureStorageSettings />
                           <KeyRotationSection />
+                          <TrustedDeeplinkKeysSettings />
                         </AccordionContent>
                       </AccordionItem>
 

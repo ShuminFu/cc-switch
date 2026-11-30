@@ -13,6 +13,26 @@ use url::Url;
 /// Expected format:
 /// ccswitch://v1/import?resource={type}&...
 pub fn parse_deeplink_url(url_str: &str) -> Result<DeepLinkImportRequest, AppError> {
+    parse_deeplink_url_with_keys(url_str, &super::signature::configured_trusted_keys())
+}
+
+/// [`parse_deeplink_url`] with explicit trusted keys (SR-03): the optional
+/// `sig` parameter is verified, and a link whose signature does not match is
+/// rejected with `deeplink.signature_invalid`.
+pub fn parse_deeplink_url_with_keys(
+    url_str: &str,
+    trusted: &[super::signature::TrustedKey],
+) -> Result<DeepLinkImportRequest, AppError> {
+    let url = Url::parse(url_str)
+        .map_err(|e| AppError::InvalidInput(format!("Invalid deep link URL: {e}")))?;
+    let mut request = parse_unsigned(url_str)?;
+    let (status, signer) = super::signature::verify(&url, trusted)?;
+    request.signature_status = Some(status);
+    request.signer_key_id = signer;
+    Ok(request)
+}
+
+fn parse_unsigned(url_str: &str) -> Result<DeepLinkImportRequest, AppError> {
     // Parse URL
     let url = Url::parse(url_str)
         .map_err(|e| AppError::InvalidInput(format!("Invalid deep link URL: {e}")))?;
@@ -243,6 +263,8 @@ fn parse_provider_deeplink(
         usage_auto_interval,
         action: None,
         scope: None,
+        signature_status: None,
+        signer_key_id: None,
     })
 }
 
@@ -313,6 +335,8 @@ fn parse_prompt_deeplink(
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     })
@@ -381,6 +405,8 @@ fn parse_mcp_deeplink(
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     })
@@ -438,6 +464,8 @@ fn parse_skill_deeplink(
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        signature_status: None,
+        signer_key_id: None,
         action: None,
         scope: None,
     })

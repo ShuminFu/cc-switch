@@ -903,6 +903,10 @@
       "title": "將金鑰儲存到系統鑰匙圈",
       "description": "API 金鑰、WebDAV/S3 憑證與同步密語將儲存在系統鑰匙圈中，而非 CC Switch 資料庫與 settings.json。CLI 設定檔中仍會包含 CLI 所需的金鑰。降級到舊版本前請先關閉此選項。",
       "unavailable": "系統鑰匙圈不可用，金鑰將以明文儲存（{{reason}}）。"
+    },
+    "trustedDeeplinkKeys": {
+      "title": "受信任的深層連結金鑰",
+      "description": "Minisign 公鑰（每行一個）。由這些金鑰簽署的 ccswitch:// 連結會顯示為已驗證；簽章不符的連結會被拒絕。"
     }
   },
   "apps": {
@@ -2681,7 +2685,13 @@
     "profileImportTitle": "匯入專案",
     "profileImportDescription": "新增共享專案「{{name}}」。在你啟用前不會切換任何設定。",
     "profileActivated": "已切換到專案 {{name}}",
-    "profileImported": "已匯入專案 {{name}}"
+    "profileImported": "已匯入專案 {{name}}",
+    "signature": {
+      "verified": "已由受信任的金鑰簽署",
+      "keyId": "金鑰 ID {{keyId}}",
+      "unsigned": "此連結未簽署。任何網頁都能開啟這類連結，請僅在信任其來源時匯入。",
+      "unknownKey": "此連結已簽署，但簽署金鑰不在你的受信任清單中。在設定中新增團隊金鑰即可驗證這類連結。"
+    }
   },
   "iconPicker": {
     "search": "搜尋圖示",

@@ -2,9 +2,14 @@ import { invoke } from "@/lib/tauri";
 
 export type ResourceType = "provider" | "prompt" | "mcp" | "skill" | "profile";
 
+/** SR-03: result of verifying the link's optional `sig` parameter. */
+export type DeepLinkSignatureStatus = "verified" | "unsigned" | "unknown_key";
+
 export interface DeepLinkImportRequest {
   version: string;
   resource: ResourceType;
+  signatureStatus?: DeepLinkSignatureStatus;
+  signerKeyId?: string;
 
   // Common fields
   app?: "claude" | "codex" | "gemini";
