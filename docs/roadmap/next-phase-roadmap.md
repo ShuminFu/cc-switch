@@ -545,7 +545,8 @@ Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`,
 **Acceptance criteria**
 - A benchmark of 50 concurrent streaming requests through the mock upstream shows p95 added proxy overhead < 5 ms, and UI commands stay < 50 ms during the load (record before/after numbers in the PR).
 
-### REF-05 · DB schema: single-source migrations, pricing seed as a resource, numeric costs
+### REF-05 · 🟡 Pricing seed moved to a resource · DB schema: single-source migrations, pricing seed as a resource, numeric costs
+> The 174 built-in prices and 27 guarded repairs moved from ~1,230 lines of Rust tuples into `src-tauri/src/resources/model_pricing.json`, loaded once with `include_str!` and serde. A dump of the seeded table is byte-identical before and after, and tests cover resource validity (unique IDs, non-negative prices) and that repairs only touch rows still at the old built-in values. A `seed_version` gate was **not** added: seeding measured 1.7 ms per start on a file-backed WAL DB, and since `model_pricing` is synced between devices a stored version would need extra invalidation on sync import, so the complexity isn't worth it. Still open: single-source DDL (one migration list for fresh installs) and numeric cost columns.
 **Type** refactor · **Priority** P2 · **Size** M · **Area** `database/schema.rs`
 
 **Problem**
