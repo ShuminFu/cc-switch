@@ -2106,7 +2106,8 @@
       "searching": "検索中...",
       "searchFailed": "検索に失敗しました",
       "matchCount": "{{count}}件一致"
-    }
+    },
+    "openDirectoryFailed": "フォルダーを開けませんでした"
   },
   "openclaw": {
     "backupCreated": "バックアップを作成しました: {{path}}",

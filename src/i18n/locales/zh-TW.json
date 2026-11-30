@@ -2106,7 +2106,8 @@
       "searching": "搜尋中...",
       "searchFailed": "搜尋失敗",
       "matchCount": "{{count}} 處相符"
-    }
+    },
+    "openDirectoryFailed": "開啟資料夾失敗"
   },
   "openclaw": {
     "backupCreated": "已建立備份：{{path}}",

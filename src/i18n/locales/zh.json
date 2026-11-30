@@ -2106,7 +2106,8 @@
       "searching": "搜索中...",
       "searchFailed": "搜索失败",
       "matchCount": "{{count}} 处匹配"
-    }
+    },
+    "openDirectoryFailed": "打开文件夹失败"
   },
   "openclaw": {
     "backupCreated": "已创建备份：{{path}}",

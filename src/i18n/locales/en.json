@@ -2106,7 +2106,8 @@
       "searching": "Searching...",
       "searchFailed": "Search failed",
       "matchCount": "{{count}} match(es)"
-    }
+    },
+    "openDirectoryFailed": "Failed to open folder"
   },
   "openclaw": {
     "backupCreated": "Backup created: {{path}}",

@@ -19,6 +19,7 @@ import {
   type DailyMemoryFileInfo,
   type DailyMemorySearchResult,
 } from "@/lib/api/workspace";
+import { reportError } from "@/lib/api/log";
 
 interface DailyMemoryPanelProps {
   isOpen: boolean;
@@ -352,18 +353,20 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
         <div className="space-y-4">
           {/* Header with path, search, and create button */}
           <div className="flex items-center justify-between gap-2">
-            <p
+            <button
+              type="button"
               className="text-sm text-muted-foreground shrink-0 cursor-pointer hover:text-foreground transition-colors inline-flex items-center gap-1"
               onClick={() => {
-                void workspaceApi
-                  .openDirectory("memory")
-                  .catch((e) => console.error("openDirectory failed", e));
+                void workspaceApi.openDirectory("memory").catch((e) => {
+                  reportError(e, "workspace.openDirectory");
+                  toast.error(t("workspace.openDirectoryFailed"));
+                });
               }}
               title={t("workspace.openDirectory")}
             >
               ~/.openclaw/workspace/memory/
               <FolderOpen className="w-3.5 h-3.5" />
-            </p>
+            </button>
             <div className="flex items-center gap-1.5">
               <Button
                 variant="ghost"
