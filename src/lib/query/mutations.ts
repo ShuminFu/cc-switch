@@ -1,3 +1,4 @@
+import { notifyError } from "@/lib/errors/notify";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -199,10 +200,17 @@ export const useDeleteProviderMutation = (appId: AppId) => {
   const { t } = useTranslation();
 
   return useMutation({
+    // 删除前从缓存取出完整实体，供"撤销"按原样恢复（UX-12）
+    onMutate: (providerId: string) => {
+      const cached = queryClient.getQueryData<{
+        providers: Record<string, Provider>;
+      }>(["providers", appId]);
+      return { deleted: cached?.providers?.[providerId] };
+    },
     mutationFn: async (providerId: string) => {
       await providersApi.delete(providerId, appId);
     },
-    onSuccess: async () => {
+    onSuccess: async (_data, _providerId, context) => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
 
       if (appId === "opencode") {
@@ -239,12 +247,38 @@ export const useDeleteProviderMutation = (appId: AppId) => {
         );
       }
 
+      const deleted = context?.deleted;
       toast.success(
         t("notifications.deleteSuccess", {
           defaultValue: "供应商已删除",
         }),
         {
           closeButton: true,
+          duration: deleted ? 8000 : undefined,
+          action: deleted
+            ? {
+                label: t("common.undo", { defaultValue: "撤销" }),
+                onClick: () => {
+                  void (async () => {
+                    try {
+                      // 原样恢复：id、名称、排序与 settingsConfig 均保持不变
+                      await providersApi.add(deleted, appId, false);
+                      await queryClient.invalidateQueries({
+                        queryKey: ["providers", appId],
+                      });
+                      await providersApi.updateTrayMenu().catch(() => {});
+                    } catch (error) {
+                      notifyError(
+                        t("notifications.undoFailed", {
+                          defaultValue: "撤销失败",
+                        }),
+                        error,
+                      );
+                    }
+                  })();
+                },
+              }
+            : undefined,
         },
       );
     },

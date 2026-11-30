@@ -47,7 +47,8 @@
     "discard": "Discard",
     "loadFailed": "Failed to load",
     "retry": "Retry",
-    "noData": "No data"
+    "noData": "No data",
+    "undo": "Undo"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -280,7 +281,8 @@
     "windowControlFailed": "Window control failed: {{error}}",
     "officialBlockedByProxy": "Cannot switch to official provider while local routing is active. Using routing with official APIs may cause account bans.",
     "proxyOfficialWarning": "Current provider {{name}} is official. Consider switching to a third-party provider before using local routing.",
-    "proxyReasonClaudeDesktop": "Uses Claude Desktop local routing mode"
+    "proxyReasonClaudeDesktop": "Uses Claude Desktop local routing mode",
+    "undoFailed": "Undo failed"
   },
   "confirm": {
     "deleteProvider": "Delete Provider",

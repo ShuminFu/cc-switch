@@ -80,7 +80,9 @@ Paired with USE-17.
 - **Steps:** rethrow the error (or return a boolean), and clear the fields only on success.
 - **AC:** after a failure the inputs keep their values and an inline error is shown.
 
-### UX-12 · Undo for destructive deletes
+### UX-12 · Undo for destructive deletes · 🟡 Providers done
+> `useDeleteProviderMutation` captures the full provider from the query cache in `onMutate`. The success toast has an 8-second "Undo" action that re-adds that same object through `providersApi.add`, keeping id, name, sortIndex and settingsConfig. Tested in `tests/hooks/useDeleteProviderUndo.test.tsx`. Still open: undo for MCP, prompt and universal-provider deletes.
+
 **Type** feature · **P2** · **M** · `App.tsx:~688`, `UnifiedMcpPanel.tsx:~121`, `usePromptActions.ts:~53`, `UniversalProviderPanel`
 - **Steps:** capture the entity before deleting it, then show a toast with an "Undo" action (8 s) that re-adds it through the existing APIs.
 - **AC:** undoing a provider delete restores the same id, name, sort index and settingsConfig.

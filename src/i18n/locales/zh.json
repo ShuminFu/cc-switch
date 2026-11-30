@@ -47,7 +47,8 @@
     "discard": "放弃修改",
     "loadFailed": "加载失败",
     "retry": "重试",
-    "noData": "暂无数据"
+    "noData": "暂无数据",
+    "undo": "撤销"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",
@@ -280,7 +281,8 @@
     "windowControlFailed": "窗口控制失败：{{error}}",
     "officialBlockedByProxy": "本地路由模式下不能切换到官方供应商，使用路由访问官方 API 可能导致账号被封禁",
     "proxyOfficialWarning": "当前供应商 {{name}} 是官方供应商，建议切换到第三方供应商后再使用本地路由",
-    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式"
+    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式",
+    "undoFailed": "撤销失败"
   },
   "confirm": {
     "deleteProvider": "删除供应商",
