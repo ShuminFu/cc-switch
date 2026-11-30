@@ -1,7 +1,11 @@
+/// 取 SSE 字段值：`field: value` 或 `field:value`（PRX-20 step 3）。
+///
+/// 逐段 `strip_prefix`，不再为每一行 `format!` 两个临时字符串——
+/// 长流里每个 chunk 的每一行都会走到这里。
 #[inline]
 pub(crate) fn strip_sse_field<'a>(line: &'a str, field: &str) -> Option<&'a str> {
-    line.strip_prefix(&format!("{field}: "))
-        .or_else(|| line.strip_prefix(&format!("{field}:")))
+    let rest = line.strip_prefix(field)?.strip_prefix(':')?;
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
 #[inline]
@@ -406,5 +410,24 @@ mod tests {
         buffer.push_str("\n\n");
         assert!(take_sse_block_resume(&mut buffer, &mut scanned).is_some());
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod strip_field_tests {
+    use super::strip_sse_field;
+
+    #[test]
+    fn strip_sse_field_handles_both_spacings() {
+        assert_eq!(
+            strip_sse_field("data: {\"a\":1}", "data"),
+            Some("{\"a\":1}")
+        );
+        assert_eq!(strip_sse_field("data:{}", "data"), Some("{}"));
+        assert_eq!(strip_sse_field("event: ping", "event"), Some("ping"));
+        // 只去掉一个空格（与旧实现一致）
+        assert_eq!(strip_sse_field("data:  x", "data"), Some(" x"));
+        assert_eq!(strip_sse_field("dataset: x", "data"), None);
+        assert_eq!(strip_sse_field(": comment", "data"), None);
     }
 }
