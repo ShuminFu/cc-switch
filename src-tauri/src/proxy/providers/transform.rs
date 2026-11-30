@@ -174,6 +174,7 @@ fn clean_schema_inner(mut schema: Value, is_root: bool) -> Value {
 }
 
 /// OpenAI 响应 → Anthropic 响应
+#[allow(dead_code)] // conversion API; the proxy path goes through codec::protocol
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     chat::decode_response(&body).map(|response| response.to_anthropic())
 }

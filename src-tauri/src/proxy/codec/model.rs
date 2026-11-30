@@ -13,8 +13,7 @@
 //! `extras` verbatim and the typed field reads as absent, which matches how
 //! the bridges always read such fields (`get(..).and_then(Value::as_str)`).
 
-#![allow(dead_code)] // wired into the codecs by the following CCS-201 steps
-
+use super::protocol::Protocol;
 use super::tools::ToolChoice;
 use serde_json::{Map, Number, Value};
 
@@ -39,11 +38,6 @@ impl Extras {
     /// Whether the source object had `key` (modelled or not).
     pub(crate) fn had(&self, key: &str) -> bool {
         self.order.iter().any(|k| k == key)
-    }
-
-    /// Whether the source value was not a JSON object.
-    pub(crate) fn is_opaque(&self) -> bool {
-        self.opaque.is_some()
     }
 
     /// Encodes the typed `known` fields (canonical order, `None` = absent)
@@ -635,6 +629,34 @@ impl Reasoning {
     }
 }
 
+/// A client or upstream document a direct Responses ⇄ Chat path consumes
+/// as is: Codex-only data the Anthropic vocabulary cannot represent (tool
+/// namespaces, custom / tool_search tools, reasoning config; Chat
+/// reasoning_content, refusal and legacy function_call).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SourceDocument {
+    pub protocol: Protocol,
+    pub body: Value,
+}
+
+impl SourceDocument {
+    /// A canonical request that is only this source document.
+    pub(crate) fn request(protocol: Protocol, body: Value) -> CanonicalRequest {
+        CanonicalRequest {
+            source: Some(Self { protocol, body }),
+            ..CanonicalRequest::default()
+        }
+    }
+
+    /// A canonical response that is only this source document.
+    pub(crate) fn response(protocol: Protocol, body: Value) -> CanonicalResponse {
+        CanonicalResponse {
+            source: Some(Self { protocol, body }),
+            ..CanonicalResponse::default()
+        }
+    }
+}
+
 /// A canonical (Anthropic Messages) request.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CanonicalRequest {
@@ -647,6 +669,8 @@ pub(crate) struct CanonicalRequest {
     pub reasoning: Reasoning,
     pub stream: Option<bool>,
     pub extras: Extras,
+    /// Typed extras of a direct path: the source document (not encoded).
+    pub source: Option<SourceDocument>,
 }
 
 impl CanonicalRequest {
@@ -701,6 +725,7 @@ impl CanonicalRequest {
             },
             stream: r.bool("stream"),
             extras: r.finish(),
+            source: None,
         }
     }
 
@@ -846,6 +871,8 @@ pub(crate) struct CanonicalResponse {
     pub stop_sequence: Option<Option<String>>,
     pub usage: Option<Usage>,
     pub extras: Extras,
+    /// Typed extras of a direct path: the source document (not encoded).
+    pub source: Option<SourceDocument>,
 }
 
 impl CanonicalResponse {
@@ -867,6 +894,7 @@ impl CanonicalResponse {
             stop_sequence: Some(None),
             usage: Some(usage),
             extras: Extras::default(),
+            source: None,
         }
     }
 
@@ -886,6 +914,7 @@ impl CanonicalResponse {
             stop_sequence: r.nullable_string("stop_sequence"),
             usage: r.object("usage", Usage::from_anthropic),
             extras: r.finish(),
+            source: None,
         }
     }
 

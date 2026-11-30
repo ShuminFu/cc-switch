@@ -5,8 +5,10 @@
 //! drifted (cache-token accounting in particular). This module is the single
 //! source for:
 //! * cache read/write token extraction from any usage object,
-//! * stop/finish-reason mapping between protocols, and
-//! * the Anthropic message envelope every `* → Anthropic` bridge returns.
+//! * stop/finish-reason mapping between protocols,
+//! * the typed canonical request/response model ([`model`]), and
+//! * the per-protocol encoders/decoders of that model ([`chat`],
+//!   [`responses`], [`gemini`]) composed by [`protocol`].
 
 use serde_json::Value;
 

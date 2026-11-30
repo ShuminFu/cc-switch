@@ -1,31 +1,31 @@
 //! `ProtocolCodec`: every bridge is `client_codec ∘ upstream_codec` (CCS-201).
 //!
 //! Each wire protocol (Anthropic Messages, OpenAI Responses, OpenAI Chat,
-//! Gemini) implements one codec that decodes its documents into the canonical
-//! model and encodes the canonical model back out. The canonical vocabulary is
-//! Anthropic Messages (the same choice as [`super::StopReason`] and
-//! [`super::CanonicalUsage`]): a canonical request/response body is an
-//! Anthropic-shaped document and the canonical stream is Anthropic SSE.
+//! Gemini) implements one codec that decodes its documents into the typed
+//! canonical model ([`CanonicalRequest`] / [`CanonicalResponse`], Anthropic
+//! vocabulary) and encodes the model back out. The canonical stream is
+//! Anthropic SSE.
 //!
-//! Decoding is lazy. A non-Anthropic document keeps its original form as
-//! `extras` passthrough and is lifted into the canonical form only when an
-//! encoder asks for it, so an encoder with a direct path for a source whose
-//! quirks the pivot would lose (Responses ⇄ Chat: Codex tool namespaces,
-//! custom tools, reasoning fields) consumes the original instead. That keeps
-//! every bridge byte-identical to the dedicated converters it is built from.
+//! Decoding is target-aware (`TargetCaps::target`, set by the bridges): the
+//! Responses ⇄ Chat directions keep the source document as typed
+//! [`SourceDocument`] extras instead of lifting it through the lossy (and
+//! fallible) Anthropic pivot, because Codex tool namespaces, custom /
+//! tool_search tools, reasoning config and Chat-only response fields have no
+//! canonical form. Every other direction encodes from the typed model.
 
+pub(crate) use super::model::{CanonicalRequest, CanonicalResponse, SourceDocument};
 use super::stream::{
     chat_completion_from_collected, responses_object_from_collected, ChatStreamDecoder,
     ResponsesStreamDecoder, StreamCollector,
 };
 use super::tools::CodexToolContext;
+use super::{chat, gemini, responses};
 use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::error::ProxyError;
 use crate::proxy::providers::gemini_shadow::GeminiShadowStore;
 use crate::proxy::providers::{
     streaming, streaming_codex_anthropic, streaming_codex_chat, streaming_gemini,
-    streaming_responses, transform, transform_codex_anthropic, transform_codex_chat,
-    transform_gemini, transform_responses,
+    streaming_responses, transform_codex_anthropic, transform_codex_chat, transform_gemini,
 };
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
@@ -57,6 +57,8 @@ pub(crate) fn byte_stream<E: std::error::Error + Send + 'static>(
 /// context some decoders need, such as Codex tool names or Gemini shadows).
 #[derive(Default, Clone)]
 pub(crate) struct TargetCaps<'a> {
+    /// The protocol being encoded to (set by the `bridge_*` functions).
+    pub target: Option<Protocol>,
     /// Chat: keep `reasoning_content` for providers that require it.
     pub preserve_reasoning_content: bool,
     /// Chat (from Responses): provider-declared reasoning capabilities.
@@ -82,39 +84,24 @@ impl TargetCaps<'_> {
     fn tool_context(&self) -> CodexToolContext {
         self.tool_context.cloned().unwrap_or_default()
     }
+
+    fn targets(&self, protocol: Protocol) -> bool {
+        self.target == Some(protocol)
+    }
+
+    fn with_target(&self, target: &dyn ProtocolCodec) -> Self {
+        Self {
+            target: Some(target.protocol()),
+            ..self.clone()
+        }
+    }
 }
 
-/// A canonical request. `extras` holds the source document until it is
-/// lifted into the canonical (Anthropic Messages) form.
-pub(crate) struct CanonicalRequest {
-    pub source: Protocol,
-    pub extras: Value,
-}
-
-/// A canonical non-stream response, lazy like [`CanonicalRequest`].
-pub(crate) struct CanonicalResponse {
-    pub source: Protocol,
-    pub extras: Value,
-}
-
-/// A canonical stream (Anthropic SSE once lifted), lazy like [`CanonicalRequest`].
+/// A canonical stream: the upstream SSE, lifted to Anthropic SSE when an
+/// encoder consumes it (or consumed directly by the Chat → Responses stream).
 pub(crate) struct CanonicalStream {
     pub source: Protocol,
     pub extras: ByteStream,
-}
-
-impl CanonicalRequest {
-    /// The canonical (Anthropic Messages) request body.
-    pub(crate) fn into_canonical(self, caps: &TargetCaps) -> Result<Value, ProxyError> {
-        codec(self.source).lift_request(self.extras, caps)
-    }
-}
-
-impl CanonicalResponse {
-    /// The canonical (Anthropic Messages) response body.
-    pub(crate) fn into_canonical(self, caps: &TargetCaps) -> Result<Value, ProxyError> {
-        codec(self.source).lift_response(self.extras, caps)
-    }
 }
 
 impl CanonicalStream {
@@ -130,25 +117,25 @@ fn unsupported<T>(what: &str, protocol: Protocol) -> Result<T, ProxyError> {
     )))
 }
 
-/// One wire protocol. `decode_*` produce canonical documents, `encode_*`
-/// consume them; `lift_*` turn this protocol's own documents into the
-/// canonical form (what a lazy canonical value calls when it is consumed).
+/// One wire protocol: `decode_*` produce the canonical model, `encode_*`
+/// consume it; `lift_stream` turns this protocol's SSE into Anthropic SSE.
 pub(crate) trait ProtocolCodec: Sync {
     fn protocol(&self) -> Protocol;
 
-    fn decode_request(&self, body: Value) -> Result<CanonicalRequest, ProxyError> {
-        Ok(CanonicalRequest {
-            source: self.protocol(),
-            extras: body,
-        })
+    fn decode_request(
+        &self,
+        body: Value,
+        _caps: &TargetCaps,
+    ) -> Result<CanonicalRequest, ProxyError> {
+        drop(body);
+        unsupported("decode a request", self.protocol())
     }
 
-    fn decode_response(&self, body: Value) -> Result<CanonicalResponse, ProxyError> {
-        Ok(CanonicalResponse {
-            source: self.protocol(),
-            extras: body,
-        })
-    }
+    fn decode_response(
+        &self,
+        body: Value,
+        caps: &TargetCaps,
+    ) -> Result<CanonicalResponse, ProxyError>;
 
     fn decode_stream(&self, stream: ByteStream) -> CanonicalStream {
         CanonicalStream {
@@ -167,13 +154,6 @@ pub(crate) trait ProtocolCodec: Sync {
         s: CanonicalStream,
         caps: &TargetCaps,
     ) -> Result<ByteStream, ProxyError>;
-
-    fn lift_request(&self, body: Value, _caps: &TargetCaps) -> Result<Value, ProxyError> {
-        drop(body);
-        unsupported("decode a request", self.protocol())
-    }
-
-    fn lift_response(&self, body: Value, caps: &TargetCaps) -> Result<Value, ProxyError>;
 
     fn lift_stream(&self, stream: ByteStream, caps: &TargetCaps) -> Result<ByteStream, ProxyError>;
 
@@ -199,7 +179,8 @@ pub(crate) fn bridge_request(
     body: Value,
     caps: &TargetCaps,
 ) -> Result<Value, ProxyError> {
-    upstream.encode_request(client.decode_request(body)?, caps)
+    let caps = caps.with_target(upstream);
+    upstream.encode_request(client.decode_request(body, &caps)?, &caps)
 }
 
 /// Upstream response → client response: `client.encode ∘ upstream.decode`.
@@ -209,7 +190,8 @@ pub(crate) fn bridge_response(
     body: Value,
     caps: &TargetCaps,
 ) -> Result<Value, ProxyError> {
-    client.encode_response(upstream.decode_response(body)?, caps)
+    let caps = caps.with_target(client);
+    client.encode_response(upstream.decode_response(body, &caps)?, &caps)
 }
 
 /// Upstream SSE → client SSE: `client.encode ∘ upstream.decode`.
@@ -233,16 +215,32 @@ impl ProtocolCodec for AnthropicCodec {
         Protocol::Anthropic
     }
 
-    fn encode_request(&self, r: CanonicalRequest, caps: &TargetCaps) -> Result<Value, ProxyError> {
-        r.into_canonical(caps)
+    fn decode_request(
+        &self,
+        body: Value,
+        _caps: &TargetCaps,
+    ) -> Result<CanonicalRequest, ProxyError> {
+        Ok(CanonicalRequest::from_anthropic(body))
+    }
+
+    fn decode_response(
+        &self,
+        body: Value,
+        _caps: &TargetCaps,
+    ) -> Result<CanonicalResponse, ProxyError> {
+        Ok(CanonicalResponse::from_anthropic(body))
+    }
+
+    fn encode_request(&self, r: CanonicalRequest, _caps: &TargetCaps) -> Result<Value, ProxyError> {
+        Ok(r.to_anthropic())
     }
 
     fn encode_response(
         &self,
         r: CanonicalResponse,
-        caps: &TargetCaps,
+        _caps: &TargetCaps,
     ) -> Result<Value, ProxyError> {
-        r.into_canonical(caps)
+        Ok(r.to_anthropic())
     }
 
     fn encode_stream(
@@ -251,14 +249,6 @@ impl ProtocolCodec for AnthropicCodec {
         caps: &TargetCaps,
     ) -> Result<ByteStream, ProxyError> {
         s.into_canonical(caps)
-    }
-
-    fn lift_request(&self, body: Value, _caps: &TargetCaps) -> Result<Value, ProxyError> {
-        Ok(body)
-    }
-
-    fn lift_response(&self, body: Value, _caps: &TargetCaps) -> Result<Value, ProxyError> {
-        Ok(body)
     }
 
     fn lift_stream(
@@ -285,17 +275,41 @@ impl ProtocolCodec for ResponsesCodec {
         Protocol::Responses
     }
 
+    /// For a Chat upstream the request stays the source document (see the
+    /// module docs); otherwise it is lifted to the canonical model.
+    fn decode_request(
+        &self,
+        body: Value,
+        caps: &TargetCaps,
+    ) -> Result<CanonicalRequest, ProxyError> {
+        if caps.targets(Protocol::Chat) {
+            return Ok(SourceDocument::request(Protocol::Responses, body));
+        }
+        let anthropic = transform_codex_anthropic::responses_request_to_anthropic(
+            body,
+            caps.default_max_tokens,
+        )?;
+        Ok(CanonicalRequest::from_anthropic(anthropic))
+    }
+
+    fn decode_response(
+        &self,
+        body: Value,
+        _caps: &TargetCaps,
+    ) -> Result<CanonicalResponse, ProxyError> {
+        responses::decode_response(&body)
+    }
+
     fn encode_request(&self, r: CanonicalRequest, caps: &TargetCaps) -> Result<Value, ProxyError> {
-        transform_responses::anthropic_to_responses(
-            r.into_canonical(caps)?,
+        Ok(responses::encode_request(
+            &r,
             caps.prompt_cache_key,
             caps.codex_oauth,
             caps.codex_fast_mode,
-        )
+        ))
     }
 
-    /// Chat completions take the direct path: the Anthropic pivot would lose
-    /// Chat-only fields (reasoning_content, refusal, legacy function_call).
+    /// Chat completions take the direct path from their source document.
     fn encode_response(
         &self,
         r: CanonicalResponse,
@@ -303,14 +317,13 @@ impl ProtocolCodec for ResponsesCodec {
     ) -> Result<Value, ProxyError> {
         let tool_context = caps.tool_context();
         match r.source {
-            Protocol::Chat => transform_codex_chat::chat_completion_to_response_with_context(
-                r.extras,
-                &tool_context,
-            ),
-            _ => transform_codex_anthropic::anthropic_response_to_responses_with_context(
-                r.into_canonical(caps)?,
-                &tool_context,
-            ),
+            Some(SourceDocument {
+                protocol: Protocol::Chat,
+                body,
+            }) => {
+                transform_codex_chat::chat_completion_to_response_with_context(body, &tool_context)
+            }
+            _ => responses::encode_response(&r, &tool_context),
         }
     }
 
@@ -334,14 +347,6 @@ impl ProtocolCodec for ResponsesCodec {
                 ),
             ),
         })
-    }
-
-    fn lift_request(&self, body: Value, caps: &TargetCaps) -> Result<Value, ProxyError> {
-        transform_codex_anthropic::responses_request_to_anthropic(body, caps.default_max_tokens)
-    }
-
-    fn lift_response(&self, body: Value, _caps: &TargetCaps) -> Result<Value, ProxyError> {
-        transform_responses::responses_to_anthropic(body)
     }
 
     fn lift_stream(
@@ -371,20 +376,30 @@ impl ProtocolCodec for ChatCodec {
         Protocol::Chat
     }
 
-    /// Responses requests take the direct path: Codex tool namespaces,
-    /// custom/tool_search tools and reasoning config have no canonical form.
+    /// For a Responses client the completion stays the source document (Chat-only
+    /// fields such as reasoning_content, refusal and legacy function_call).
+    fn decode_response(
+        &self,
+        body: Value,
+        caps: &TargetCaps,
+    ) -> Result<CanonicalResponse, ProxyError> {
+        if caps.targets(Protocol::Responses) {
+            return Ok(SourceDocument::response(Protocol::Chat, body));
+        }
+        chat::decode_response(&body)
+    }
+
+    /// Responses requests take the direct path from their source document.
     fn encode_request(&self, r: CanonicalRequest, caps: &TargetCaps) -> Result<Value, ProxyError> {
         match r.source {
-            Protocol::Responses => {
-                transform_codex_chat::responses_to_chat_completions_with_reasoning(
-                    r.extras,
-                    caps.chat_reasoning,
-                )
-            }
-            _ => transform::anthropic_to_openai_with_reasoning_content(
-                r.into_canonical(caps)?,
-                caps.preserve_reasoning_content,
+            Some(SourceDocument {
+                protocol: Protocol::Responses,
+                body,
+            }) => transform_codex_chat::responses_to_chat_completions_with_reasoning(
+                body,
+                caps.chat_reasoning,
             ),
+            _ => Ok(chat::encode_request(&r, caps.preserve_reasoning_content)),
         }
     }
 
@@ -404,10 +419,6 @@ impl ProtocolCodec for ChatCodec {
     ) -> Result<ByteStream, ProxyError> {
         drop(s);
         unsupported("encode a stream", Protocol::Chat)
-    }
-
-    fn lift_response(&self, body: Value, _caps: &TargetCaps) -> Result<Value, ProxyError> {
-        transform::openai_to_anthropic(body)
     }
 
     fn lift_stream(
@@ -435,13 +446,17 @@ impl ProtocolCodec for GeminiCodec {
         Protocol::Gemini
     }
 
+    fn decode_response(
+        &self,
+        body: Value,
+        caps: &TargetCaps,
+    ) -> Result<CanonicalResponse, ProxyError> {
+        let shadow = (caps.gemini_shadow, caps.provider_id, caps.session_id);
+        gemini::decode_response(&body, shadow, caps.tool_schema_hints)
+    }
+
     fn encode_request(&self, r: CanonicalRequest, caps: &TargetCaps) -> Result<Value, ProxyError> {
-        transform_gemini::anthropic_to_gemini_with_shadow(
-            r.into_canonical(caps)?,
-            caps.gemini_shadow,
-            caps.provider_id,
-            caps.session_id,
-        )
+        gemini::encode_request(&r, caps.gemini_shadow, caps.provider_id, caps.session_id)
     }
 
     fn encode_response(
@@ -460,16 +475,6 @@ impl ProtocolCodec for GeminiCodec {
     ) -> Result<ByteStream, ProxyError> {
         drop(s);
         unsupported("encode a stream", Protocol::Gemini)
-    }
-
-    fn lift_response(&self, body: Value, caps: &TargetCaps) -> Result<Value, ProxyError> {
-        transform_gemini::gemini_to_anthropic_with_shadow_and_hints(
-            body,
-            caps.gemini_shadow,
-            caps.provider_id,
-            caps.session_id,
-            caps.tool_schema_hints,
-        )
     }
 
     fn lift_stream(&self, stream: ByteStream, caps: &TargetCaps) -> Result<ByteStream, ProxyError> {
