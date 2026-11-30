@@ -63,16 +63,13 @@ jobs:
       - name: i18n key parity
         run: pnpm i18n:check
 
-      - name: Unit tests
-        run: pnpm test:unit
-
-      # QA-06: coverage on every PR; thresholds in vitest.config.ts are enforced.
-      - name: Coverage
-        if: github.event_name == 'pull_request'
+      # Unit tests run once, with coverage (QA-06 thresholds in
+      # vitest.config.ts are enforced on every push and PR).
+      - name: Unit tests with coverage
         run: pnpm test:coverage
 
       - name: Coverage summary
-        if: github.event_name == 'pull_request' && always()
+        if: always()
         shell: bash
         run: |
           if [ -f coverage/coverage-summary.json ]; then
@@ -83,6 +80,32 @@ jobs:
               console.log(["### Frontend coverage", "", "| metric | % | covered |", "|---|---|---|", ...rows].join("\n"));
             ' >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # NX-07: main stores its coverage summary as the baseline ...
+      - name: Store coverage baseline (main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-baseline
+          path: coverage/coverage-summary.json
+          retention-days: 90
+
+      # ... and a PR fails if it drops more than 0.5 points below it.
+      - name: Download coverage baseline (main)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: ci.yml
+          branch: main
+          event: push
+          name: coverage-baseline
+          path: coverage-baseline
+          if_no_artifact_found: warn
+
+      - name: Coverage vs main baseline
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-coverage-baseline.mjs coverage-baseline/coverage-summary.json
 
       - name: Upload coverage report
         if: github.event_name == 'pull_request' && always()

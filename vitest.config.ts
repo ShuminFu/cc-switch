@@ -13,6 +13,8 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./tests/setupGlobals.ts", "./tests/setupTests.ts"],
     globals: true,
+    // Heavy form tests can exceed the 5 s default under coverage on CI.
+    testTimeout: 15000,
     // Agent/git worktrees live under .claude/ and must not be collected.
     exclude: [...configDefaults.exclude, "**/.claude/**"],
     coverage: {
@@ -27,14 +29,15 @@ export default defineConfig({
         "src/i18n/locales/**",
         "src/main.tsx",
       ],
-      // QA-06: thresholds sit slightly below the measured baseline
-      // (lines/statements 56.7%, branches 72.3%, functions 49.9%) so a
-      // regression fails CI. Ratchet them up as coverage improves.
+      // NX-07: thresholds sit just below the measured numbers
+      // (lines/statements 70.6%, branches 77.2%, functions 70.0%). CI also
+      // fails a PR that drops more than 0.5 points below main's baseline
+      // (scripts/check-coverage-baseline.mjs). Ratchet up as coverage grows.
       thresholds: {
-        lines: 56,
-        statements: 56,
-        functions: 49,
-        branches: 71,
+        lines: 70,
+        statements: 70,
+        functions: 65,
+        branches: 75,
       },
     },
   },
