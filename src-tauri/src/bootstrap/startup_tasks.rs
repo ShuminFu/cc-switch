@@ -386,52 +386,17 @@ pub(crate) fn run_startup_imports(app_state: &AppState) {
     if app_state.db.is_mcp_table_empty().unwrap_or(false) {
         log::info!("MCP table empty, importing from live configurations...");
 
-        match crate::services::mcp::McpService::import_from_claude(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from Claude");
+        let mcp_apps = crate::app_config::AppType::all()
+            .filter(|app| crate::services::app_registry::get(app).mcp().is_some());
+        for app in mcp_apps {
+            let name = app.display_name();
+            match crate::services::mcp::McpService::import_from_app(app_state, &app) {
+                Ok(count) if count > 0 => {
+                    log::info!("✓ Imported {count} MCP server(s) from {name}");
+                }
+                Ok(_) => log::debug!("○ No {name} MCP servers found to import"),
+                Err(e) => log::warn!("✗ Failed to import {name} MCP: {e}"),
             }
-            Ok(_) => log::debug!("○ No Claude MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import Claude MCP: {e}"),
-        }
-
-        match crate::services::mcp::McpService::import_from_codex(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from Codex");
-            }
-            Ok(_) => log::debug!("○ No Codex MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import Codex MCP: {e}"),
-        }
-
-        match crate::services::mcp::McpService::import_from_gemini(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from Gemini");
-            }
-            Ok(_) => log::debug!("○ No Gemini MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import Gemini MCP: {e}"),
-        }
-
-        match crate::services::mcp::McpService::import_from_grokbuild(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from Grok Build");
-            }
-            Ok(_) => log::debug!("○ No Grok Build MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import Grok Build MCP: {e}"),
-        }
-
-        match crate::services::mcp::McpService::import_from_opencode(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from OpenCode");
-            }
-            Ok(_) => log::debug!("○ No OpenCode MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import OpenCode MCP: {e}"),
-        }
-
-        match crate::services::mcp::McpService::import_from_hermes(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from Hermes");
-            }
-            Ok(_) => log::debug!("○ No Hermes MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import Hermes MCP: {e}"),
         }
     }
 
@@ -439,15 +404,12 @@ pub(crate) fn run_startup_imports(app_state: &AppState) {
     if app_state.db.is_prompts_table_empty().unwrap_or(false) {
         log::info!("Prompts table empty, importing from live configurations...");
 
-        for app in [
-            crate::app_config::AppType::Claude,
-            crate::app_config::AppType::Codex,
-            crate::app_config::AppType::Gemini,
-            crate::app_config::AppType::GrokBuild,
-            crate::app_config::AppType::OpenCode,
-            crate::app_config::AppType::OpenClaw,
-            crate::app_config::AppType::Hermes,
-        ] {
+        let prompt_apps = crate::app_config::AppType::all().filter(|app| {
+            crate::services::app_registry::get(app)
+                .capabilities()
+                .prompts
+        });
+        for app in prompt_apps {
             match crate::services::prompt::PromptService::import_from_file_on_first_launch(
                 app_state,
                 app.clone(),
@@ -462,11 +424,18 @@ pub(crate) fn run_startup_imports(app_state: &AppState) {
     }
 }
 
-pub(crate) const PROXY_STARTUP_APP_TYPES: [&str; 4] = ["claude", "codex", "gemini", "grokbuild"];
+/// Apps whose proxy takeover state is restored at startup: every app the
+/// proxy can take over, in registry order.
+pub(crate) fn proxy_startup_app_types() -> impl Iterator<Item = &'static str> {
+    crate::app_config::AppType::ALL
+        .iter()
+        .filter(|app| crate::services::app_registry::get(app).takeover().is_some())
+        .map(|app| app.entry().id)
+}
 
 pub(crate) async fn enabled_proxy_apps_on_startup(db: &database::Database) -> Vec<&'static str> {
     let mut apps = Vec::new();
-    for app_type in PROXY_STARTUP_APP_TYPES {
+    for app_type in proxy_startup_app_types() {
         if db
             .get_proxy_config_for_app(app_type)
             .await
@@ -575,11 +544,9 @@ pub(crate) fn initialize_common_config_snippets(state: &store::AppState) {
         .unwrap_or(true);
 
     if should_run_legacy_migration {
-        for app_type in [
-            crate::app_config::AppType::Claude,
-            crate::app_config::AppType::Codex,
-            crate::app_config::AppType::Gemini,
-        ] {
+        for app_type in
+            crate::app_config::AppType::all().filter(|a| a.entry().legacy_common_config_usage)
+        {
             if let Err(e) = crate::services::provider::ProviderService::migrate_legacy_common_config_usage_if_needed(
                 state,
                 app_type.clone(),

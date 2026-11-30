@@ -6,52 +6,68 @@
 //! - Skills 使用统一的 id 主键，支持四应用启用标志
 //! - 实际文件存储在 ~/.cc-switch/skills/，同步到各应用目录
 
-use crate::app_config::{InstalledSkill, SkillApps};
+use crate::app_config::{enabled_column, InstalledSkill, SkillApps};
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::skill::SkillRepo;
 use indexmap::IndexMap;
 use rusqlite::params;
+use rusqlite::types::Value as SqlValue;
+
+/// `SELECT` list of an installed skill: the fixed columns around one
+/// `enabled_<app>` column per skills-capable app (registry order).
+fn installed_skill_columns(flag_apps: &[crate::app_config::AppType]) -> String {
+    let flags: Vec<String> = flag_apps.iter().map(enabled_column).collect();
+    format!(
+        "id, name, description, directory, repo_owner, repo_name, repo_branch,
+                        readme_url, {}, installed_at, content_hash, updated_at",
+        flags.join(", ")
+    )
+}
+
+/// Map a row selected with [`installed_skill_columns`].
+fn installed_skill_from_row(
+    row: &rusqlite::Row<'_>,
+    flag_apps: &[crate::app_config::AppType],
+) -> rusqlite::Result<InstalledSkill> {
+    let mut apps = SkillApps::default();
+    for (offset, app) in flag_apps.iter().enumerate() {
+        apps.set_enabled_for(app, row.get(8 + offset)?);
+    }
+    let tail = 8 + flag_apps.len();
+    Ok(InstalledSkill {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        description: row.get(2)?,
+        directory: row.get(3)?,
+        repo_owner: row.get(4)?,
+        repo_name: row.get(5)?,
+        repo_branch: row.get(6)?,
+        readme_url: row.get(7)?,
+        apps,
+        installed_at: row.get(tail)?,
+        content_hash: row.get(tail + 1)?,
+        updated_at: row.get::<_, i64>(tail + 2).unwrap_or(0),
+    })
+}
 
 impl Database {
     // ========== InstalledSkill CRUD ==========
 
     /// 获取所有已安装的 Skills
     pub fn get_all_installed_skills(&self) -> Result<IndexMap<String, InstalledSkill>, AppError> {
+        let flag_apps = SkillApps::db_apps();
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
-            .prepare(
-                "SELECT id, name, description, directory, repo_owner, repo_name, repo_branch,
-                        readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild,
-                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at
+            .prepare(&format!(
+                "SELECT {}
                  FROM skills ORDER BY name ASC",
-            )
+                installed_skill_columns(&flag_apps)
+            ))
             .map_err(|e| AppError::Database(e.to_string()))?;
 
         let skill_iter = stmt
-            .query_map([], |row| {
-                Ok(InstalledSkill {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    description: row.get(2)?,
-                    directory: row.get(3)?,
-                    repo_owner: row.get(4)?,
-                    repo_name: row.get(5)?,
-                    repo_branch: row.get(6)?,
-                    readme_url: row.get(7)?,
-                    apps: SkillApps {
-                        claude: row.get(8)?,
-                        codex: row.get(9)?,
-                        gemini: row.get(10)?,
-                        grokbuild: row.get(11)?,
-                        opencode: row.get(12)?,
-                        hermes: row.get(13)?,
-                    },
-                    installed_at: row.get(14)?,
-                    content_hash: row.get(15)?,
-                    updated_at: row.get::<_, i64>(16).unwrap_or(0),
-                })
-            })
+            .query_map([], |row| installed_skill_from_row(row, &flag_apps))
             .map_err(|e| AppError::Database(e.to_string()))?;
 
         let mut skills = IndexMap::new();
@@ -64,39 +80,17 @@ impl Database {
 
     /// 获取单个已安装的 Skill
     pub fn get_installed_skill(&self, id: &str) -> Result<Option<InstalledSkill>, AppError> {
+        let flag_apps = SkillApps::db_apps();
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
-            .prepare(
-                "SELECT id, name, description, directory, repo_owner, repo_name, repo_branch,
-                        readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild,
-                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at
+            .prepare(&format!(
+                "SELECT {}
                  FROM skills WHERE id = ?1",
-            )
+                installed_skill_columns(&flag_apps)
+            ))
             .map_err(|e| AppError::Database(e.to_string()))?;
 
-        let result = stmt.query_row([id], |row| {
-            Ok(InstalledSkill {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                description: row.get(2)?,
-                directory: row.get(3)?,
-                repo_owner: row.get(4)?,
-                repo_name: row.get(5)?,
-                repo_branch: row.get(6)?,
-                readme_url: row.get(7)?,
-                apps: SkillApps {
-                    claude: row.get(8)?,
-                    codex: row.get(9)?,
-                    gemini: row.get(10)?,
-                    grokbuild: row.get(11)?,
-                    opencode: row.get(12)?,
-                    hermes: row.get(13)?,
-                },
-                installed_at: row.get(14)?,
-                content_hash: row.get(15)?,
-                updated_at: row.get::<_, i64>(16).unwrap_or(0),
-            })
-        });
+        let result = stmt.query_row([id], |row| installed_skill_from_row(row, &flag_apps));
 
         match result {
             Ok(skill) => Ok(Some(skill)),
@@ -107,32 +101,37 @@ impl Database {
 
     /// 保存 Skill（添加或更新）
     pub fn save_skill(&self, skill: &InstalledSkill) -> Result<(), AppError> {
+        let flag_apps = SkillApps::db_apps();
+        let mut values: Vec<SqlValue> = vec![
+            skill.id.clone().into(),
+            skill.name.clone().into(),
+            skill.description.clone().into(),
+            skill.directory.clone().into(),
+            skill.repo_owner.clone().into(),
+            skill.repo_name.clone().into(),
+            skill.repo_branch.clone().into(),
+            skill.readme_url.clone().into(),
+        ];
+        values.extend(
+            flag_apps
+                .iter()
+                .map(|app| SqlValue::from(skill.apps.is_enabled_for(app))),
+        );
+        values.push(skill.installed_at.into());
+        values.push(skill.content_hash.clone().into());
+        values.push(skill.updated_at.into());
+        let placeholders: Vec<String> = (1..=values.len()).map(|i| format!("?{i}")).collect();
+
         let conn = lock_conn!(self.conn);
         conn.execute(
-            "INSERT OR REPLACE INTO skills
-             (id, name, description, directory, repo_owner, repo_name, repo_branch,
-              readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode, enabled_hermes,
-              installed_at, content_hash, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-            params![
-                skill.id,
-                skill.name,
-                skill.description,
-                skill.directory,
-                skill.repo_owner,
-                skill.repo_name,
-                skill.repo_branch,
-                skill.readme_url,
-                skill.apps.claude,
-                skill.apps.codex,
-                skill.apps.gemini,
-                skill.apps.grokbuild,
-                skill.apps.opencode,
-                skill.apps.hermes,
-                skill.installed_at,
-                skill.content_hash,
-                skill.updated_at,
-            ],
+            &format!(
+                "INSERT OR REPLACE INTO skills
+             ({})
+             VALUES ({})",
+                installed_skill_columns(&flag_apps),
+                placeholders.join(", ")
+            ),
+            rusqlite::params_from_iter(values),
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(())
@@ -157,11 +156,27 @@ impl Database {
 
     /// 更新 Skill 的应用启用状态
     pub fn update_skill_apps(&self, id: &str, apps: &SkillApps) -> Result<bool, AppError> {
+        let flag_apps = SkillApps::db_apps();
+        let assignments: Vec<String> = flag_apps
+            .iter()
+            .enumerate()
+            .map(|(i, app)| format!("{} = ?{}", enabled_column(app), i + 1))
+            .collect();
+        let mut values: Vec<SqlValue> = flag_apps
+            .iter()
+            .map(|app| SqlValue::from(apps.is_enabled_for(app)))
+            .collect();
+        values.push(id.to_string().into());
+
         let conn = lock_conn!(self.conn);
         let affected = conn
             .execute(
-                "UPDATE skills SET enabled_claude = ?1, enabled_codex = ?2, enabled_gemini = ?3, enabled_grokbuild = ?4, enabled_opencode = ?5, enabled_hermes = ?6 WHERE id = ?7",
-                params![apps.claude, apps.codex, apps.gemini, apps.grokbuild, apps.opencode, apps.hermes, id],
+                &format!(
+                    "UPDATE skills SET {} WHERE id = ?{}",
+                    assignments.join(", "),
+                    values.len()
+                ),
+                rusqlite::params_from_iter(values),
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(affected > 0)

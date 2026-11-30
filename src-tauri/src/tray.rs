@@ -161,36 +161,11 @@ pub struct TrayAppSection {
 pub const AUTO_SUFFIX: &str = "auto";
 pub const TRAY_ID: &str = "cc-switch";
 
-pub const TRAY_SECTIONS: [TrayAppSection; 4] = [
-    TrayAppSection {
-        app_type: AppType::Claude,
-        prefix: "claude_",
-        empty_id: "claude_empty",
-        header_label: "Claude",
-        log_name: "Claude",
-    },
-    TrayAppSection {
-        app_type: AppType::Codex,
-        prefix: "codex_",
-        empty_id: "codex_empty",
-        header_label: "Codex",
-        log_name: "Codex",
-    },
-    TrayAppSection {
-        app_type: AppType::Gemini,
-        prefix: "gemini_",
-        empty_id: "gemini_empty",
-        header_label: "Gemini",
-        log_name: "Gemini",
-    },
-    TrayAppSection {
-        app_type: AppType::GrokBuild,
-        prefix: "grokbuild_",
-        empty_id: "grokbuild_empty",
-        header_label: "Grok Build",
-        log_name: "Grok Build",
-    },
-];
+/// Tray sections of the apps whose registry entry declares one, in registry
+/// order (REF-01: each app's section lives in `apps/<module>.rs`).
+pub fn tray_sections() -> impl Iterator<Item = &'static TrayAppSection> {
+    AppType::ALL.iter().filter_map(|app| app.entry().tray)
+}
 
 /// 配色阈值（与前端 `utilizationColor` 语义一致）。
 const UTIL_WARN_PCT: f64 = 70.0;
@@ -475,7 +450,7 @@ pub(crate) async fn apply_profile_from_tray(
 
 /// 处理供应商托盘事件
 pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool {
-    for section in TRAY_SECTIONS.iter() {
+    for section in tray_sections() {
         if let Some(suffix) = event_id.strip_prefix(section.prefix) {
             // 处理 Auto 点击
             if suffix == AUTO_SUFFIX {
@@ -704,7 +679,7 @@ pub fn create_tray_menu(
     let is_proxy_running = app_state.proxy_service.is_running_now();
 
     // 每个应用类型折叠为子菜单，避免供应商过多时菜单过长
-    for section in TRAY_SECTIONS.iter() {
+    for section in tray_sections() {
         if !visible_apps.is_visible(&section.app_type) {
             continue;
         }
@@ -943,7 +918,7 @@ fn update_tray_usage_labels(app: &tauri::AppHandle) {
         Err(poisoned) => poisoned.into_inner(),
     };
 
-    for section in TRAY_SECTIONS.iter() {
+    for section in tray_sections() {
         let Some(submenu) = handles.get(&section.app_type) else {
             continue;
         };
@@ -1089,7 +1064,7 @@ pub fn schedule_tray_refresh(app: &tauri::AppHandle) {
 /// 雪崩请求；互斥锁被毒化时以上次状态为准继续推进，不会永久阻塞。
 ///
 /// 刷新面与 `format_usage_suffix` 的展示面严格对齐 —— 每次悬停最多发
-/// `TRAY_SECTIONS.len()` 次外部请求；只有显式启用的用量查询（含官方订阅、
+/// `tray_sections().count()` 次外部请求；只有显式启用的用量查询（含官方订阅、
 /// coding_plan / balance / Copilot / 自定义脚本）才会发请求。
 pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
     use crate::commands::CopilotAuthState;
@@ -1120,7 +1095,7 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
 
     let mut script_futures = Vec::new();
 
-    for section in TRAY_SECTIONS.iter() {
+    for section in tray_sections() {
         if !visible_apps.is_visible(&section.app_type) {
             continue;
         }
@@ -1182,7 +1157,7 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_script_summary, format_subscription_summary, TRAY_ID, TRAY_SECTIONS};
+    use super::{format_script_summary, format_subscription_summary, tray_sections, TRAY_ID};
     use crate::app_config::AppType;
     use crate::provider::{UsageData, UsageResult};
     use crate::services::subscription::{
@@ -1252,8 +1227,7 @@ mod tests {
 
     #[test]
     fn tray_sections_include_grokbuild_provider_switching() {
-        let section = TRAY_SECTIONS
-            .iter()
+        let section = tray_sections()
             .find(|section| section.app_type == AppType::GrokBuild)
             .expect("Grok Build tray section should exist");
 

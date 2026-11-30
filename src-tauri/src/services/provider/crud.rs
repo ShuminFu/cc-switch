@@ -6,13 +6,21 @@
 use super::*;
 
 impl ProviderService {
+    /// App-specific normalization of a provider's settings (Claude model keys).
     pub(super) fn normalize_provider_if_claude(app_type: &AppType, provider: &mut Provider) {
-        if matches!(app_type, AppType::Claude) {
-            let mut v = provider.settings_config.clone();
-            if normalize_claude_models_in_value(&mut v) {
-                provider.settings_config = v;
-            }
-        }
+        crate::services::app_registry::get(app_type)
+            .live()
+            .normalize_settings(provider);
+    }
+
+    /// The exclusive OMO-style variant `category` activates for `app_type`.
+    fn omo_variant(
+        app_type: &AppType,
+        category: Option<&str>,
+    ) -> Option<&'static crate::services::omo::OmoVariant> {
+        crate::services::app_registry::get(app_type)
+            .live()
+            .omo_variant(category)
     }
 
     /// Check whether a provider exists in live config, tolerating parse errors
@@ -159,9 +167,7 @@ impl ProviderService {
         // Additive mode apps (OpenCode, OpenClaw): optionally write to live config.
         if app_type.is_additive_mode() {
             // OMO / OMO Slim providers use exclusive mode and write to dedicated config file.
-            if matches!(app_type, AppType::OpenCode)
-                && matches!(provider.category.as_deref(), Some("omo") | Some("omo-slim"))
-            {
+            if Self::omo_variant(&app_type, provider.category.as_deref()).is_some() {
                 // Do not auto-enable newly added OMO / OMO Slim providers.
                 // Users must explicitly switch/apply an OMO provider to activate it.
                 return Ok(true);
@@ -224,12 +230,7 @@ impl ProviderService {
             // (set_omo_provider_current) that is NOT captured by provider_exists_in_live_config,
             // which only checks opencode.json. A rename would orphan that current-state marker
             // and silently break subsequent OMO file syncs. Block it unconditionally.
-            if matches!(app_type, AppType::OpenCode)
-                && matches!(
-                    existing_provider.category.as_deref(),
-                    Some("omo") | Some("omo-slim")
-                )
-            {
+            if Self::omo_variant(&app_type, existing_provider.category.as_deref()).is_some() {
                 return Err(AppError::Message(
                     "Provider key cannot be changed for OMO/OMO Slim providers".to_string(),
                 ));
@@ -279,15 +280,7 @@ impl ProviderService {
         // Additive mode apps (OpenCode, OpenClaw): only sync to live when the provider
         // already exists in live config. Editing a DB-only provider must not auto-add it.
         if app_type.is_additive_mode() {
-            let omo_variant = if matches!(app_type, AppType::OpenCode) {
-                match provider.category.as_deref() {
-                    Some("omo") => Some(&crate::services::omo::STANDARD),
-                    Some("omo-slim") => Some(&crate::services::omo::SLIM),
-                    _ => None,
-                }
-            } else {
-                None
-            };
+            let omo_variant = Self::omo_variant(&app_type, provider.category.as_deref());
             if let Some(variant) = omo_variant {
                 let is_current = state.db.is_omo_provider_current(
                     app_type.as_str(),
@@ -363,7 +356,8 @@ impl ProviderService {
             let should_sync_via_proxy = has_live_backup || live_taken_over;
 
             if should_sync_via_proxy {
-                if matches!(app_type, AppType::ClaudeDesktop) {
+                let app = crate::services::app_registry::get(&app_type);
+                if app.live().bypasses_takeover_backup() {
                     write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
                 } else {
                     state
@@ -376,26 +370,23 @@ impl ProviderService {
                 }
 
                 if state.proxy_service.is_running().await {
-                    if matches!(app_type, AppType::Claude) {
-                        state
-                            .proxy_service
-                            .sync_claude_live_from_provider_while_proxy_active(&provider)
+                    // Claude refreshes its proxy-safe live labels on every save;
+                    // Codex projects model mappings into a generated
+                    // model_catalog_json file, so takeover-owned Live is refreshed
+                    // immediately and adding/removing mappings cannot leave the
+                    // previous catalog pointer and capabilities active.
+                    if let Some(takeover) = app
+                        .takeover()
+                        .filter(|t| t.resyncs_live_on_save(live_taken_over))
+                    {
+                        let svc = &state.proxy_service;
+                        let urls = svc
+                            .takeover_urls()
                             .await
-                            .map_err(|e| {
-                                AppError::Message(crate::tr!("provider.syncClaudeLiveFailed", e))
-                            })?;
-                    } else if live_taken_over && matches!(app_type, AppType::Codex) {
-                        // Codex model mappings are projected into a generated
-                        // model_catalog_json file. Refresh takeover-owned Live
-                        // immediately so adding/removing mappings cannot leave
-                        // the previous catalog pointer and capabilities active.
-                        state
-                            .proxy_service
-                            .sync_codex_live_from_provider_while_proxy_active(&provider)
-                            .await
-                            .map_err(|e| {
-                                AppError::Message(crate::tr!("provider.syncCodexLiveFailed", e))
-                            })?;
+                            .map_err(|e| AppError::Message(takeover.live_sync_failed(e)))?;
+                        takeover
+                            .sync_live_from_provider(svc, &urls, &provider)
+                            .map_err(|e| AppError::Message(takeover.live_sync_failed(e)))?;
                     }
                 }
             } else {
@@ -426,25 +417,17 @@ impl ProviderService {
             // Single DB read shared across all additive-mode sub-paths below.
             let existing = state.db.get_provider_by_id(id, app_type.as_str())?;
 
-            if matches!(app_type, AppType::OpenCode) {
-                let provider_category = existing.as_ref().and_then(|p| p.category.clone());
-                let omo_variant = match provider_category.as_deref() {
-                    Some("omo") => Some(&crate::services::omo::STANDARD),
-                    Some("omo-slim") => Some(&crate::services::omo::SLIM),
-                    _ => None,
-                };
-                if let Some(variant) = omo_variant {
-                    let was_current = state.db.is_omo_provider_current(
-                        app_type.as_str(),
-                        id,
-                        variant.category,
-                    )?;
-                    state.db.delete_provider(app_type.as_str(), id)?;
-                    if was_current {
-                        crate::services::OmoService::delete_config_file(variant)?;
-                    }
-                    return Ok(());
+            let provider_category = existing.as_ref().and_then(|p| p.category.clone());
+            if let Some(variant) = Self::omo_variant(&app_type, provider_category.as_deref()) {
+                let was_current =
+                    state
+                        .db
+                        .is_omo_provider_current(app_type.as_str(), id, variant.category)?;
+                state.db.delete_provider(app_type.as_str(), id)?;
+                if was_current {
+                    crate::services::OmoService::delete_config_file(variant)?;
                 }
+                return Ok(());
             }
 
             // Non-OMO path for both OpenCode and OpenClaw:

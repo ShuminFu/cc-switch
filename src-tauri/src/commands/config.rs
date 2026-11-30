@@ -17,6 +17,15 @@ fn invalid_toml_format_error(error: toml_edit::TomlError) -> String {
     crate::tr!("config.invalidToml", error)
 }
 
+/// Whether `app_type` (an exact app id) carries legacy common-config usage
+/// that must be migrated when its snippet changes (registry fact).
+fn uses_legacy_common_config(app_type: &str) -> bool {
+    AppType::ALL
+        .iter()
+        .find(|app| app.as_str() == app_type)
+        .is_some_and(|app| app.entry().legacy_common_config_usage)
+}
+
 fn validate_common_config_snippet(app_type: &str, snippet: &str) -> Result<(), String> {
     if snippet.trim().is_empty() {
         return Ok(());
@@ -207,7 +216,7 @@ pub async fn set_common_config_snippet(
 
     let value = if is_cleared { None } else { Some(snippet) };
 
-    if matches!(app_type.as_str(), "claude" | "codex" | "gemini") {
+    if uses_legacy_common_config(&app_type) {
         if let Some(legacy_snippet) = old_snippet
             .as_deref()
             .filter(|value| !value.trim().is_empty())
@@ -231,7 +240,7 @@ pub async fn set_common_config_snippet(
         .set_config_snippet_cleared(&app_type, is_cleared)
         .map_err(|e| e.to_string())?;
 
-    if matches!(app_type.as_str(), "claude" | "codex" | "gemini") {
+    if uses_legacy_common_config(&app_type) {
         let app = AppType::from_str(&app_type).map_err(|e| e.to_string())?;
         crate::services::provider::ProviderService::sync_current_provider_for_app(
             state.inner(),

@@ -62,6 +62,15 @@ pub const SLIM: OmoVariant = OmoVariant {
     import_label: "Imported Slim",
 };
 
+/// The other OMO variant (OMO ↔ OMO Slim are mutually exclusive).
+pub fn counterpart(variant: &OmoVariant) -> &'static OmoVariant {
+    if variant.category == STANDARD.category {
+        &SLIM
+    } else {
+        &STANDARD
+    }
+}
+
 // ── Service ────────────────────────────────────────────────────
 
 pub struct OmoService;

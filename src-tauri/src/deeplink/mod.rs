@@ -11,7 +11,7 @@
 mod mcp;
 mod parser;
 mod prompt;
-mod provider;
+pub(crate) mod provider;
 pub(crate) mod remote_config;
 mod skill;
 mod utils;

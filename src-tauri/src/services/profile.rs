@@ -97,21 +97,19 @@ pub struct PerApp<T> {
 
 impl<T> PerApp<T> {
     pub fn get(&self, app: &AppType) -> Option<&T> {
-        match app {
-            AppType::Claude => Some(&self.claude),
-            AppType::ClaudeDesktop => Some(&self.claude_desktop),
-            AppType::Codex => Some(&self.codex),
-            _ => None,
-        }
+        Some(match ProfileScope::for_app(app)? {
+            ProfileScope::Claude => &self.claude,
+            ProfileScope::ClaudeDesktop => &self.claude_desktop,
+            ProfileScope::Codex => &self.codex,
+        })
     }
 
     pub fn get_mut(&mut self, app: &AppType) -> Option<&mut T> {
-        match app {
-            AppType::Claude => Some(&mut self.claude),
-            AppType::ClaudeDesktop => Some(&mut self.claude_desktop),
-            AppType::Codex => Some(&mut self.codex),
-            _ => None,
-        }
+        Some(match ProfileScope::for_app(app)? {
+            ProfileScope::Claude => &mut self.claude,
+            ProfileScope::ClaudeDesktop => &mut self.claude_desktop,
+            ProfileScope::Codex => &mut self.codex,
+        })
     }
 }
 

@@ -110,7 +110,7 @@ impl ProviderService {
         result: &mut SwitchResult,
     ) {
         // 作用域限定 Claude + Codex（见函数文档）。
-        if !matches!(app_type, AppType::Claude | AppType::Codex) {
+        if !app_type.entry().syncs_common_config_from_live {
             return;
         }
 

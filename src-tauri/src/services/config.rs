@@ -85,10 +85,11 @@ impl ConfigService {
 
     /// 同步当前供应商到对应的 live 配置。
     pub fn sync_current_providers_to_live(config: &mut MultiAppConfig) -> Result<(), AppError> {
-        Self::sync_current_provider_for_app(config, &AppType::Claude)?;
-        Self::sync_current_provider_for_app(config, &AppType::Codex)?;
-        Self::sync_current_provider_for_app(config, &AppType::Gemini)?;
-        Self::sync_current_provider_for_app(config, &AppType::GrokBuild)?;
+        // Apps without a legacy live sync (`AppLive::sync_legacy_current`
+        // default) are no-ops.
+        for app in AppType::all() {
+            Self::sync_current_provider_for_app(config, &app)?;
+        }
         Ok(())
     }
 

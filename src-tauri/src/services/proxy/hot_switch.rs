@@ -129,16 +129,18 @@ impl ProxyService {
         } else {
             None
         };
+        // Apps that write the provider straight into a live config the proxy
+        // backed up but does not currently own (Codex) snapshot it first so a
+        // failed switch can be rolled back.
+        let direct_write = crate::services::app_registry::get(&app_type_enum)
+            .takeover()
+            .filter(|_| has_backup && !live_taken_over);
         let previous_live_before_direct_write =
-            if has_backup && !live_taken_over && matches!(app_type_enum, AppType::Codex) {
-                Some(
-                    self.read_codex_live().map_err(|error| {
-                        crate::tr!("takeover.codexReadOriginalLiveFailed", error)
-                    })?,
-                )
-            } else {
-                None
+            match direct_write.and_then(|takeover| takeover.read_live_before_direct_write(self)) {
+                Some(read) => Some(read?),
+                None => None,
             };
+        let direct_write = direct_write.filter(|_| previous_live_before_direct_write.is_some());
 
         let prepare_result: Result<(), String> = async {
             if should_sync_backup {
@@ -153,28 +155,8 @@ impl ProxyService {
                 .await?;
             }
 
-            if has_backup && !live_taken_over && matches!(app_type_enum, AppType::Codex) {
-                let effective_settings = build_effective_settings_with_common_config(
-                    self.db.as_ref(),
-                    &AppType::Codex,
-                    &provider,
-                )
-                .map_err(|e| crate::tr!("takeover.buildCodexEffectiveFailed", e))?;
-                let auth = effective_settings
-                    .get("auth")
-                    .ok_or_else(|| crate::tr!("takeover.codexProviderMissingAuth"))?;
-                let config_str = effective_settings.get("config").and_then(|v| v.as_str());
-                let profile =
-                    crate::proxy::providers::resolve_codex_catalog_tool_profile(&provider);
-
-                crate::codex_config::write_codex_provider_live_with_catalog(
-                    &effective_settings,
-                    provider.category.as_deref(),
-                    auth,
-                    config_str,
-                    profile,
-                )
-                .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))?;
+            if let Some(takeover) = direct_write {
+                takeover.write_live_directly(self, &provider)?;
             }
 
             Ok(())
@@ -416,7 +398,11 @@ impl ProxyService {
         }
 
         if let Some(previous_live) = previous_live_before_direct_write {
-            if let Err(error) = self.write_codex_live_verbatim(previous_live) {
+            let restored = match crate::services::app_registry::get(app_type).takeover() {
+                Some(takeover) => takeover.restore_live_verbatim(self, previous_live),
+                None => Ok(()),
+            };
+            if let Err(error) = restored {
                 log::error!(
                     "{} 热切换失败后恢复直接写入前的 Live 配置失败: {error}",
                     app_type.as_str()

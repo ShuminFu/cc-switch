@@ -4,7 +4,7 @@
 //! Grok Build) implements [`TakeoverLive`]. Code that used to `match` on
 //! `AppType` to pick `read_claude_live` / `write_codex_live` /
 //! `is_gemini_live_taken_over` / … now asks the registry instead, so adding a
-//! takeover-capable app means one impl plus one registry line.
+//! takeover-capable app means one impl named by its `apps/<app>.rs` entry.
 
 use super::*;
 
@@ -63,6 +63,31 @@ pub(crate) trait TakeoverLive: Sync {
     /// live file is left alone.
     fn resyncs_live_on_hot_switch(&self, _live_taken_over: bool) -> bool {
         false
+    }
+    /// Whether saving the current provider while the proxy runs and owns the
+    /// live config rebuilds the live config via
+    /// [`Self::sync_live_from_provider`]. Default: no.
+    fn resyncs_live_on_save(&self, _live_taken_over: bool) -> bool {
+        false
+    }
+    /// Error message for a failed [`Self::resyncs_live_on_save`] rebuild.
+    fn live_sync_failed(&self, error: String) -> String {
+        format!("{}: {error}", self.label())
+    }
+    /// With a takeover backup but a live config that is *not* taken over, a
+    /// hot switch also writes the provider straight into the live config.
+    /// Returns the live config to restore if the switch is rolled back, or
+    /// `None` when the app does not do this (default).
+    fn read_live_before_direct_write(&self, _svc: &ProxyService) -> Option<Result<Value, String>> {
+        None
+    }
+    /// The direct live write announced by [`Self::read_live_before_direct_write`].
+    fn write_live_directly(&self, _svc: &ProxyService, _provider: &Provider) -> Result<(), String> {
+        Ok(())
+    }
+    /// Roll a [`Self::write_live_directly`] back to the live config read before it.
+    fn restore_live_verbatim(&self, _svc: &ProxyService, _previous: &Value) -> Result<(), String> {
+        Ok(())
     }
     /// Rebuild the live config from `provider` while the proxy owns it.
     fn sync_live_from_provider(

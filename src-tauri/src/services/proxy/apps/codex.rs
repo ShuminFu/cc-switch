@@ -2,7 +2,7 @@
 //! proxy, model catalog projection, placeholder cleanup and detection.
 //!
 //! Everything specific to this app's proxy takeover lives here (REF-01 /
-//! REF-02); the registry entry in `services/app_registry.rs` points at
+//! REF-02); the app's registry entry (`apps/<app>.rs`) points at
 //! [`CodexLive`].
 
 use crate::services::proxy::app_live::{TakeoverLive, TakeoverMode, TakeoverUrls};
@@ -235,7 +235,7 @@ impl ProxyService {
         // backup config), so the catalog tool profile can't be recovered here.
         // Default to ProxyChat: a restored native-direct backup keeps its inline
         // modelCatalog but would not get apply_patch re-stripped until the next
-        // provider switch rewrites it via write_live_snapshot. Acceptable known
+        // provider switch rewrites it via write_live_with_common_config. Acceptable known
         // limitation (restore-of-deleted-provider-backup only).
         let prepared_cfg = config_str
             .map(|cfg| {
@@ -520,6 +520,43 @@ impl TakeoverLive for CodexLive {
         provider: &Provider,
     ) -> Result<(), String> {
         svc.sync_codex_live_from_provider_with_urls(urls, provider)
+    }
+    /// Model mappings are projected into a generated model_catalog_json file:
+    /// refresh takeover-owned Live on save so adding/removing mappings cannot
+    /// leave the previous catalog pointer and capabilities active.
+    fn resyncs_live_on_save(&self, live_taken_over: bool) -> bool {
+        live_taken_over
+    }
+    fn live_sync_failed(&self, error: String) -> String {
+        crate::tr!("provider.syncCodexLiveFailed", e = error)
+    }
+    fn read_live_before_direct_write(&self, svc: &ProxyService) -> Option<Result<Value, String>> {
+        Some(
+            svc.read_codex_live()
+                .map_err(|error| crate::tr!("takeover.codexReadOriginalLiveFailed", error)),
+        )
+    }
+    fn write_live_directly(&self, svc: &ProxyService, provider: &Provider) -> Result<(), String> {
+        let effective_settings =
+            build_effective_settings_with_common_config(svc.db.as_ref(), &AppType::Codex, provider)
+                .map_err(|e| crate::tr!("takeover.buildCodexEffectiveFailed", e))?;
+        let auth = effective_settings
+            .get("auth")
+            .ok_or_else(|| crate::tr!("takeover.codexProviderMissingAuth"))?;
+        let config_str = effective_settings.get("config").and_then(|v| v.as_str());
+        let profile = crate::proxy::providers::resolve_codex_catalog_tool_profile(provider);
+
+        crate::codex_config::write_codex_provider_live_with_catalog(
+            &effective_settings,
+            provider.category.as_deref(),
+            auth,
+            config_str,
+            profile,
+        )
+        .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))
+    }
+    fn restore_live_verbatim(&self, svc: &ProxyService, previous: &Value) -> Result<(), String> {
+        svc.write_codex_live_verbatim(previous)
     }
     fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
         let provider_id = crate::settings::get_effective_current_provider(&svc.db, &AppType::Codex)

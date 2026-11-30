@@ -48,7 +48,7 @@ use usage::validate_usage_script;
 /// Codex keeps ownership of its ChatGPT login and the proxy only forwards the
 /// authenticated request. Other official providers retain the existing block.
 pub fn official_provider_supports_proxy_takeover(app_type: &AppType, provider: &Provider) -> bool {
-    matches!(app_type, AppType::Codex)
+    app_type.entry().proxy.official_auth_passthrough
         && crate::proxy::providers::is_codex_official_provider(provider)
 }
 

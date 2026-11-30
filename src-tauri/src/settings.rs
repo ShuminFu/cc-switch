@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 
 use crate::app_config::AppType;
+use crate::apps::PerApp;
 use crate::error::AppError;
 use crate::services::skill::{SkillStorageLocation, SyncMethod};
 
@@ -17,68 +18,89 @@ pub struct CustomEndpoint {
     pub last_used: Option<i64>,
 }
 
-fn default_true() -> bool {
-    true
+crate::apps::per_app_struct! {
+    /// 主页面显示的应用配置（键为 app id；缺省值来自各应用的 registry 条目）
+    #[derive(Debug, Clone)]
+    pub struct VisibleApps(bool);
 }
 
-/// 主页面显示的应用配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VisibleApps {
-    #[serde(default = "default_true")]
-    pub claude: bool,
-    #[serde(
-        rename = "claude-desktop",
-        alias = "claudeDesktop",
-        alias = "claude_desktop",
-        default = "default_true"
-    )]
-    pub claude_desktop: bool,
-    #[serde(default = "default_true")]
-    pub codex: bool,
-    #[serde(default = "default_true")]
-    pub gemini: bool,
-    #[serde(default = "default_true")]
-    pub grokbuild: bool,
-    #[serde(default = "default_true")]
-    pub opencode: bool,
-    #[serde(default = "default_true")]
-    pub openclaw: bool,
-    #[serde(default)]
-    pub hermes: bool,
+macro_rules! visible_apps_all_false {
+    ([] $($variant:ident => $module:ident,)*) => {
+        VisibleApps { $($module: false,)* }
+    };
 }
 
 impl Default for VisibleApps {
     fn default() -> Self {
-        Self {
-            claude: true,
-            claude_desktop: true,
-            codex: true,
-            gemini: true,
-            grokbuild: true,
-            opencode: true,
-            openclaw: true,
-            hermes: false, // 默认不显示，需用户手动启用
+        let mut apps = crate::apps::for_each_app!(visible_apps_all_false);
+        for app in AppType::all() {
+            *apps.slot_mut(&app) = app.entry().visible_by_default;
         }
+        apps
+    }
+}
+
+impl Serialize for VisibleApps {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::apps::serialize_per_app(
+            serializer,
+            self,
+            |_| true,
+            |a| a.as_str().to_string(),
+            |_| false,
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for VisibleApps {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::apps::deserialize_slots(deserializer, Self::default(), &AppType::from_serde_name)
     }
 }
 
 impl VisibleApps {
     /// Check if the specified app is visible
     pub fn is_visible(&self, app: &AppType) -> bool {
-        match app {
-            AppType::Claude => self.claude,
-            AppType::ClaudeDesktop => self.claude_desktop,
-            AppType::Codex => self.codex,
-            AppType::Gemini => self.gemini,
-            AppType::GrokBuild => self.grokbuild,
-            AppType::OpenCode => self.opencode,
-            AppType::OpenClaw => self.openclaw,
-            AppType::Hermes => self.hermes,
-        }
+        *self.slot(app)
     }
 }
 
+crate::apps::per_app_struct! {
+    /// 各应用当前供应商 ID（设备级，本地存储，优先于数据库 is_current）。
+    ///
+    /// Flattened into [`AppSettings`] as `currentProvider<App>` keys
+    /// (`currentProviderClaude`, `currentProviderClaudeDesktop`, ...).
+    #[derive(Debug, Clone, Default)]
+    pub struct CurrentProviders(Option<String>);
+}
+
+/// `currentProvider` + the app's field name in PascalCase.
+fn current_provider_key(app: &AppType) -> String {
+    format!(
+        "currentProvider{}",
+        crate::apps::pascal_case(app.field_name())
+    )
+}
+
+impl Serialize for CurrentProviders {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::apps::serialize_per_app(
+            serializer,
+            self,
+            |_| true,
+            current_provider_key,
+            Option::is_none,
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for CurrentProviders {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::apps::deserialize_slots(deserializer, Self::default(), &|key| {
+            AppType::all().find(|a| current_provider_key(a) == key)
+        })
+    }
+}
 /// WebDAV 同步状态（持久化同步进度信息）
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -431,30 +453,10 @@ pub struct AppSettings {
     pub hermes_config_dir: Option<String>,
 
     // ===== 当前供应商 ID（设备级）=====
-    /// 当前 Claude 供应商 ID（本地存储，优先于数据库 is_current）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_claude: Option<String>,
-    /// 当前 Claude Desktop 供应商 ID（本地存储，优先于数据库 is_current）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_claude_desktop: Option<String>,
-    /// 当前 Codex 供应商 ID（本地存储，优先于数据库 is_current）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_codex: Option<String>,
-    /// 当前 Gemini 供应商 ID（本地存储，优先于数据库 is_current）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_gemini: Option<String>,
-    /// 当前 Grok Build 供应商 ID（本地存储，优先于数据库 is_current）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_grokbuild: Option<String>,
-    /// 当前 OpenCode 供应商 ID（本地存储，对 OpenCode 可能无意义，但保持结构一致）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_opencode: Option<String>,
-    /// 当前 OpenClaw 供应商 ID（本地存储，对 OpenClaw 可能无意义，但保持结构一致）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_openclaw: Option<String>,
-    /// 当前 Hermes 供应商 ID（本地存储，保持结构一致）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_hermes: Option<String>,
+    /// 各应用当前供应商 ID（本地存储，优先于数据库 is_current），
+    /// serialized as `currentProvider<App>` keys.
+    #[serde(flatten)]
+    pub current_providers: CurrentProviders,
 
     // ===== Skill 同步设置 =====
     /// Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
@@ -552,14 +554,7 @@ impl Default for AppSettings {
             opencode_config_dir: None,
             openclaw_config_dir: None,
             hermes_config_dir: None,
-            current_provider_claude: None,
-            current_provider_claude_desktop: None,
-            current_provider_codex: None,
-            current_provider_gemini: None,
-            current_provider_grokbuild: None,
-            current_provider_opencode: None,
-            current_provider_openclaw: None,
-            current_provider_hermes: None,
+            current_providers: CurrentProviders::default(),
             skill_sync_method: SyncMethod::default(),
             skill_storage_location: SkillStorageLocation::default(),
             webdav_sync: None,
@@ -1036,16 +1031,7 @@ pub fn unify_codex_session_history() -> bool {
 /// 如果本地没有设置，调用者应该 fallback 到数据库的 `is_current` 字段。
 pub fn get_current_provider(app_type: &AppType) -> Option<String> {
     let settings = settings_store().read().ok()?;
-    match app_type {
-        AppType::Claude => settings.current_provider_claude.clone(),
-        AppType::ClaudeDesktop => settings.current_provider_claude_desktop.clone(),
-        AppType::Codex => settings.current_provider_codex.clone(),
-        AppType::Gemini => settings.current_provider_gemini.clone(),
-        AppType::GrokBuild => settings.current_provider_grokbuild.clone(),
-        AppType::OpenCode => settings.current_provider_opencode.clone(),
-        AppType::OpenClaw => settings.current_provider_openclaw.clone(),
-        AppType::Hermes => settings.current_provider_hermes.clone(),
-    }
+    settings.current_providers.slot(app_type).clone()
 }
 
 /// 设置指定应用类型的当前供应商 ID（保存到本地 settings）
@@ -1054,16 +1040,7 @@ pub fn get_current_provider(app_type: &AppType) -> Option<String> {
 /// 传入 `None` 会清除当前供应商设置。
 pub fn set_current_provider(app_type: &AppType, id: Option<&str>) -> Result<(), AppError> {
     let id_owned = id.map(|s| s.to_string());
-    mutate_settings(|settings| match app_type {
-        AppType::Claude => settings.current_provider_claude = id_owned.clone(),
-        AppType::ClaudeDesktop => settings.current_provider_claude_desktop = id_owned.clone(),
-        AppType::Codex => settings.current_provider_codex = id_owned.clone(),
-        AppType::Gemini => settings.current_provider_gemini = id_owned.clone(),
-        AppType::GrokBuild => settings.current_provider_grokbuild = id_owned.clone(),
-        AppType::OpenCode => settings.current_provider_opencode = id_owned.clone(),
-        AppType::OpenClaw => settings.current_provider_openclaw = id_owned.clone(),
-        AppType::Hermes => settings.current_provider_hermes = id_owned.clone(),
-    })
+    mutate_settings(|settings| *settings.current_providers.slot_mut(app_type) = id_owned.clone())
 }
 
 /// 获取有效的当前供应商 ID（验证存在性）
