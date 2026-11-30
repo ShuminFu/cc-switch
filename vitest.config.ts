@@ -10,6 +10,9 @@ export default defineConfig({
     },
   },
   test: {
+    // Heavy form tests (CodeMirror) exceed the 5 s default on shared CI
+    // runners under coverage instrumentation.
+    testTimeout: 20000,
     environment: "jsdom",
     setupFiles: ["./tests/setupGlobals.ts", "./tests/setupTests.ts"],
     globals: true,
