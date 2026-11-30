@@ -373,3 +373,115 @@ async fn successful_request_writes_usage_row() {
     assert_eq!(row, Some((3, 4, 200)));
     server.stop().await.unwrap();
 }
+
+/// Start an upstream with a single custom `/v1/messages` handler.
+async fn start_custom_upstream<H, T>(handler: H) -> u16
+where
+    H: axum::handler::Handler<T, ()> + Clone + Send + Sync + 'static,
+    T: 'static,
+{
+    let app = Router::new().route("/v1/messages", post(handler));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    port
+}
+
+#[tokio::test]
+async fn streams_sse_responses_through_unchanged() {
+    let upstream_port = start_custom_upstream(|| async {
+        let body = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_s\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"streamed\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        (
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            body,
+        )
+    })
+    .await;
+    let (server, port) = start_proxy(upstream_port).await;
+
+    let mut body = request_body();
+    body["stream"] = json!(true);
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/event-stream")));
+    let text = resp.text().await.unwrap();
+    assert!(text.contains("\"text\":\"streamed\""), "body: {text}");
+    assert!(text.contains("message_stop"));
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn rate_limit_headers_reach_the_client() {
+    let upstream_port = start_custom_upstream(|| async {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("retry-after", "7"), ("x-request-id", "req_e2e")],
+            Json(json!({"type":"error","error":{"type":"rate_limit_error","message":"slow down"}})),
+        )
+    })
+    .await;
+    let (server, port) = start_proxy(upstream_port).await;
+
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .json(&request_body())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 429);
+    // PRX-04: allowlisted upstream headers are forwarded to the client
+    assert_eq!(
+        resp.headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()),
+        Some("7")
+    );
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn health_endpoint_reports_ok() {
+    let upstream_port = start_upstream(Upstream::default()).await;
+    let (server, port) = start_proxy(upstream_port).await;
+    let resp = client()
+        .get(format!("http://127.0.0.1:{port}/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn unknown_routes_return_not_found() {
+    let upstream_port = start_upstream(Upstream::default()).await;
+    let (server, port) = start_proxy(upstream_port).await;
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/definitely-not-a-route"))
+        .json(&request_body())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+    server.stop().await.unwrap();
+}
