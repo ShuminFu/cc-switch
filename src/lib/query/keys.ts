@@ -69,6 +69,11 @@ export const queryKeys = {
     ["sessionSearch", query, providerFilter, scanAt] as const,
   sessionManagerSettings: ["sessionManagerSettings"] as const,
 
+  /** Running app version (local, never changes during a session). */
+  appVersion: ["appVersion"] as const,
+  /** Installed / latest version of one CLI tool (CCS-613). */
+  toolVersion: (name: string) => ["toolVersion", name] as const,
+
   omo: {
     currentProviderId: ["omo", "current-provider-id"] as const,
     providerCount: ["omo", "provider-count"] as const,
