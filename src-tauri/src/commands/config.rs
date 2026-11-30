@@ -335,6 +335,7 @@ pub async fn set_common_config_snippet(
             state.inner(),
             app,
         )
+        .await
         .map_err(|e| e.to_string())?;
     }
 

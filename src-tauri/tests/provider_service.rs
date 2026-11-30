@@ -178,8 +178,12 @@ command = "say"
 
     let state = create_test_state_with_config(&initial_config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Codex, "new-provider")
-        .expect("switch provider should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "new-provider",
+    ))
+    .expect("switch provider should succeed");
 
     let auth_value: serde_json::Value =
         read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth.json");
@@ -308,8 +312,12 @@ requires_openai_auth = true
 
     let state = create_test_state_with_config(&initial_config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Codex, "new-provider")
-        .expect("switch provider should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "new-provider",
+    ))
+    .expect("switch provider should succeed");
 
     let config_text =
         std::fs::read_to_string(cc_switch_lib::get_codex_config_path()).expect("read config.toml");
@@ -445,8 +453,12 @@ requires_openai_auth = true
 
     let state = create_test_state_with_config(&initial_config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Codex, "bridge-provider")
-        .expect("switch to bridge provider should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "bridge-provider",
+    ))
+    .expect("switch to bridge provider should succeed");
 
     let auth_value: serde_json::Value =
         read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth.json");
@@ -489,8 +501,12 @@ requires_openai_auth = true
         Some(true)
     );
 
-    ProviderService::switch(&state, AppType::Codex, "plain-provider")
-        .expect("switch away should backfill bridge provider");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "plain-provider",
+    ))
+    .expect("switch away should backfill bridge provider");
 
     let providers = state
         .db
@@ -608,6 +624,7 @@ wire_api = "responses"
         .expect("use ephemeral proxy port");
 
     ProviderService::switch(&state, AppType::Codex, "deepseek-provider")
+        .await
         .expect("switch from official subscription to DeepSeek");
 
     let auth_after_switch: serde_json::Value =
@@ -778,8 +795,12 @@ requires_openai_auth = true
 
     let state = create_test_state_with_config(&initial_config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Codex, "third-party")
-        .expect("switch to third-party provider should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "third-party",
+    ))
+    .expect("switch to third-party provider should succeed");
 
     let auth_value: serde_json::Value =
         read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth.json");
@@ -852,8 +873,12 @@ requires_openai_auth = true
 
     let state = create_test_state_with_config(&initial_config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Codex, "official-provider")
-        .expect("switch to official provider should succeed without API key");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "official-provider",
+    ))
+    .expect("switch to official provider should succeed without API key");
 
     let auth_value: serde_json::Value =
         read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth.json");
@@ -949,8 +974,12 @@ fn reapply_codex_official_live_resyncs_mcp_servers() {
 
     let state = create_test_state_with_config(&initial_config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Codex, "official-provider")
-        .expect("switch to official provider");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "official-provider",
+    ))
+    .expect("switch to official provider");
     let live = std::fs::read_to_string(cc_switch_lib::get_codex_config_path())
         .expect("read config.toml after switch");
     assert!(
@@ -961,7 +990,8 @@ fn reapply_codex_official_live_resyncs_mcp_servers() {
     // 统一会话开关变更触发的 reapply 会整体重写 live config.toml（有意设计），
     // 写完必须重新投影 DB 里启用的 MCP，否则用户的 MCP 会静默失效。
     let reapplied =
-        cc_switch_lib::reapply_current_codex_official_live(&state).expect("reapply official live");
+        tauri::async_runtime::block_on(cc_switch_lib::reapply_current_codex_official_live(&state))
+            .expect("reapply official live");
     assert!(
         reapplied,
         "current provider is official, reapply should run"
@@ -1050,8 +1080,12 @@ fn reapply_codex_official_live_projects_mcp_despite_broken_claude_json() {
 
     // 先切换建立"当前=官方"的前置状态，再破坏 claude 文件，
     // 让损坏只作用于被测的 reapply 路径。
-    ProviderService::switch(&state, AppType::Codex, "official-provider")
-        .expect("switch to official provider");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "official-provider",
+    ))
+    .expect("switch to official provider");
 
     // 破坏 ~/.claude.json：坏 JSON 能通过 should_sync_claude_mcp 门控
     // （文件存在即过），但 read_mcp_servers_map 解析必然报错。
@@ -1059,8 +1093,9 @@ fn reapply_codex_official_live_projects_mcp_despite_broken_claude_json() {
     let claude_json = cc_switch_lib::get_claude_mcp_path();
     std::fs::write(&claude_json, "{ not valid json").expect("seed broken claude json");
 
-    let reapplied = cc_switch_lib::reapply_current_codex_official_live(&state)
-        .expect("MCP projection failure must degrade to a warning, not fail the toggle");
+    let reapplied =
+        tauri::async_runtime::block_on(cc_switch_lib::reapply_current_codex_official_live(&state))
+            .expect("MCP projection failure must degrade to a warning, not fail the toggle");
     assert!(
         reapplied,
         "current provider is official, reapply should run"
@@ -1147,7 +1182,7 @@ fn switch_codex_projects_mcp_despite_broken_claude_json() {
     let claude_json = cc_switch_lib::get_claude_mcp_path();
     std::fs::write(&claude_json, "{ not valid json").expect("seed broken claude json");
 
-    ProviderService::switch(&state, AppType::Codex, "p")
+    tauri::async_runtime::block_on(ProviderService::switch(&state, AppType::Codex, "p"))
         .expect("broken ~/.claude.json must not fail an unrelated codex switch");
 
     let live = std::fs::read_to_string(cc_switch_lib::get_codex_config_path())
@@ -1293,8 +1328,12 @@ fn provider_service_switch_codex_official_accounts_write_auth_json() {
 
     let state = create_test_state_with_config(&initial_config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Codex, "official-b")
-        .expect("switch to official account B should write auth.json");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "official-b",
+    ))
+    .expect("switch to official account B should write auth.json");
     let auth_b: serde_json::Value =
         read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth B");
     assert_eq!(
@@ -1305,8 +1344,12 @@ fn provider_service_switch_codex_official_accounts_write_auth_json() {
         "switching official accounts must replace auth.json with the selected account"
     );
 
-    ProviderService::switch(&state, AppType::Codex, "official-a")
-        .expect("switch back to official account A should use backfilled live auth");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "official-a",
+    ))
+    .expect("switch back to official account A should use backfilled live auth");
     let auth_a: serde_json::Value =
         read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth A");
     assert_eq!(
@@ -1404,10 +1447,18 @@ requires_openai_auth = true
 
     let state = create_test_state_with_config(&initial_config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Codex, "provider-b")
-        .expect("switch to provider b should succeed");
-    ProviderService::switch(&state, AppType::Codex, "provider-c")
-        .expect("switch to provider c should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "provider-b",
+    ))
+    .expect("switch to provider b should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "provider-c",
+    ))
+    .expect("switch to provider c should succeed");
 
     let providers = state
         .db
@@ -1511,8 +1562,11 @@ fn sync_current_provider_for_app_keeps_live_takeover_and_updates_restore_backup(
     futures::executor::block_on(state.db.update_proxy_config_for_app(proxy_config))
         .expect("enable takeover");
 
-    ProviderService::sync_current_provider_for_app(&state, AppType::Claude)
-        .expect("sync current provider should succeed");
+    tauri::async_runtime::block_on(ProviderService::sync_current_provider_for_app(
+        &state,
+        AppType::Claude,
+    ))
+    .expect("sync current provider should succeed");
 
     let live_after: serde_json::Value =
         read_json_file(&settings_path).expect("read live settings after sync");
@@ -1640,8 +1694,12 @@ wire_api = "responses"
         "fixture keeps the proxy server stopped"
     );
 
-    ProviderService::switch(&state, AppType::Codex, "new-provider")
-        .expect("switch should update takeover backup instead of writing normal live config");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Codex,
+        "new-provider",
+    ))
+    .expect("switch should update takeover backup instead of writing normal live config");
 
     let auth_after: serde_json::Value =
         read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth.json");
@@ -1805,8 +1863,12 @@ fn switch_packycode_gemini_updates_security_selected_type() {
 
     let state = create_test_state_with_config(&config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Gemini, "packy-gemini")
-        .expect("switching to PackyCode Gemini should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Gemini,
+        "packy-gemini",
+    ))
+    .expect("switching to PackyCode Gemini should succeed");
 
     // Gemini security settings are written to ~/.gemini/settings.json, not ~/.cc-switch/settings.json
     let settings_path = home.join(".gemini").join("settings.json");
@@ -1860,8 +1922,12 @@ fn packycode_partner_meta_triggers_security_flag_even_without_keywords() {
 
     let state = create_test_state_with_config(&config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Gemini, "packy-meta")
-        .expect("switching to partner meta provider should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Gemini,
+        "packy-meta",
+    ))
+    .expect("switching to partner meta provider should succeed");
 
     // Gemini security settings are written to ~/.gemini/settings.json, not ~/.cc-switch/settings.json
     let settings_path = home.join(".gemini").join("settings.json");
@@ -1916,8 +1982,12 @@ fn switch_google_official_gemini_preserves_env_vars() {
 
     let state = create_test_state_with_config(&config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Gemini, "google-official")
-        .expect("switching to Google official Gemini should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Gemini,
+        "google-official",
+    ))
+    .expect("switching to Google official Gemini should succeed");
 
     // Verify env vars are preserved in ~/.gemini/.env
     let env_path = home.join(".gemini").join(".env");
@@ -2003,8 +2073,12 @@ fn provider_service_switch_claude_updates_live_and_state() {
 
     let state = create_test_state_with_config(&config).expect("create test state");
 
-    ProviderService::switch(&state, AppType::Claude, "new-provider")
-        .expect("switch provider should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(
+        &state,
+        AppType::Claude,
+        "new-provider",
+    ))
+    .expect("switch provider should succeed");
 
     let live_after: serde_json::Value =
         read_json_file(&settings_path).expect("read claude live settings");
@@ -2104,7 +2178,8 @@ fn switch_claude_syncs_new_shared_keys_from_live_into_common_config() {
         )
         .expect("seed common config snippet");
 
-    ProviderService::switch(&state, AppType::Claude, "b").expect("switch should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(&state, AppType::Claude, "b"))
+        .expect("switch should succeed");
 
     // 片段应捕获到新增键，并保留已有共享键，且绝不含密钥
     let snippet = state
@@ -2227,7 +2302,8 @@ fn switch_claude_syncs_deletions_from_live_into_common_config() {
         )
         .expect("seed common config snippet");
 
-    ProviderService::switch(&state, AppType::Claude, "b").expect("switch should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(&state, AppType::Claude, "b"))
+        .expect("switch should succeed");
 
     let snippet = state
         .db
@@ -2339,7 +2415,8 @@ command = "ghost-cmd"
         )
         .expect("seed codex common config snippet");
 
-    ProviderService::switch(&state, AppType::Codex, "b").expect("switch should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(&state, AppType::Codex, "b"))
+        .expect("switch should succeed");
 
     // 片段：捕获新增共享键、保留既有共享键；专属字段/密钥/注入产物一律不进
     let snippet = state
@@ -2489,7 +2566,8 @@ wire_api = "responses"
         )
         .expect("seed codex common config snippet");
 
-    ProviderService::switch(&state, AppType::Codex, "b").expect("switch should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(&state, AppType::Codex, "b"))
+        .expect("switch should succeed");
 
     let snippet = state
         .db
@@ -2574,7 +2652,8 @@ fn switch_claude_does_not_sync_common_config_for_opted_out_provider() {
         )
         .expect("seed common config snippet");
 
-    ProviderService::switch(&state, AppType::Claude, "b").expect("switch should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(&state, AppType::Claude, "b"))
+        .expect("switch should succeed");
 
     let snippet = state
         .db
@@ -2651,7 +2730,8 @@ fn switch_claude_respects_explicitly_cleared_common_config() {
         .set_config_snippet_cleared(AppType::Claude.as_str(), true)
         .expect("mark snippet cleared");
 
-    ProviderService::switch(&state, AppType::Claude, "b").expect("switch should succeed");
+    tauri::async_runtime::block_on(ProviderService::switch(&state, AppType::Claude, "b"))
+        .expect("switch should succeed");
 
     assert!(
         state
@@ -2671,8 +2751,9 @@ fn provider_service_switch_missing_provider_returns_error() {
 
     let state = create_test_state().expect("create test state");
 
-    let err = ProviderService::switch(&state, AppType::Claude, "missing")
-        .expect_err("switching missing provider should fail");
+    let err =
+        tauri::async_runtime::block_on(ProviderService::switch(&state, AppType::Claude, "missing"))
+            .expect_err("switching missing provider should fail");
     match err {
         AppError::Message(msg) => {
             assert!(
@@ -2710,8 +2791,9 @@ fn provider_service_switch_codex_missing_auth_returns_error() {
 
     let state = create_test_state_with_config(&config).expect("create test state");
 
-    let err = ProviderService::switch(&state, AppType::Codex, "invalid")
-        .expect_err("switching should fail without auth");
+    let err =
+        tauri::async_runtime::block_on(ProviderService::switch(&state, AppType::Codex, "invalid"))
+            .expect_err("switching should fail without auth");
     match err {
         AppError::Config(msg) => assert!(
             msg.contains("auth"),

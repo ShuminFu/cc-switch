@@ -1,5 +1,3 @@
-// Legacy synchronous call sites (QA-03): new code must not add block_on.
-#![allow(clippy::disallowed_methods)]
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
@@ -915,9 +913,7 @@ fn normalize_mimo_anthropic_thinking_history(body: &mut Value) {
 }
 
 pub fn proxy_gateway_base_url_from_db(db: &Database) -> Result<String, AppError> {
-    // get_proxy_config is async-tagged but its body is fully synchronous (rusqlite
-    // under a Mutex), so block_on cannot deadlock the calling thread.
-    let config = futures::executor::block_on(db.get_proxy_config())?;
+    let config = db.get_proxy_config_sync()?;
     if config.listen_port == 0 {
         return Err(AppError::Config(
             "Claude Desktop 代理地址需要真实监听端口；请先启动本地代理或使用固定端口".to_string(),
@@ -1318,6 +1314,7 @@ fn unsupported_platform_error() -> AppError {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // tests may block on futures
 mod tests {
     use super::*;
     use crate::database::Database;

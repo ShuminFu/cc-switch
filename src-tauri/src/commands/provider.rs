@@ -47,7 +47,7 @@ pub fn add_provider(
 }
 
 #[tauri::command]
-pub fn update_provider(
+pub async fn update_provider(
     state: State<'_, AppState>,
     app: String,
     provider: Provider,
@@ -55,6 +55,7 @@ pub fn update_provider(
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     ProviderService::update(state.inner(), app_type, originalId.as_deref(), provider)
+        .await
         .map_err(|e| e.to_string())
 }
 
@@ -82,39 +83,35 @@ pub fn remove_provider_from_live_config(
         .map_err(|e| e.to_string())
 }
 
-fn switch_provider_internal(
+async fn switch_provider_internal(
     state: &AppState,
     app_type: AppType,
     id: &str,
 ) -> Result<SwitchResult, AppError> {
-    ProviderService::switch(state, app_type, id)
+    ProviderService::switch(state, app_type, id).await
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
-pub fn switch_provider_test_hook(
+pub async fn switch_provider_test_hook(
     state: &AppState,
     app_type: AppType,
     id: &str,
 ) -> Result<SwitchResult, AppError> {
-    switch_provider_internal(state, app_type, id)
+    switch_provider_internal(state, app_type, id).await
 }
 
-/// FIX-05：切换流程内部会 block_on 等待每应用切换锁与热切换；同步命令运行在 UI 主线程，
-/// 等锁时会冻结窗口。改为 async 命令并在阻塞线程池中执行同步流程。
+/// FIX-05：切换流程等待每应用切换锁与热切换。整个流程是 async 的，等锁期间不占用
+/// UI 主线程，也不阻塞任何线程。
 #[tauri::command]
 pub async fn switch_provider(
-    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
     app: String,
     id: String,
 ) -> Result<SwitchResult, String> {
-    use tauri::Manager;
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || {
-        let state = app_handle.state::<AppState>();
-        switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("切换供应商任务异常: {e}"))?
+    switch_provider_internal(state.inner(), app_type, &id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {

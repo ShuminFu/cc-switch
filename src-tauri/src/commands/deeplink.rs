@@ -38,7 +38,6 @@ pub async fn merge_deeplink_config(
 /// Import resource from a deep link request (unified handler)
 #[tauri::command]
 pub async fn import_from_deeplink_unified(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,
 ) -> Result<serde_json::Value, String> {
@@ -46,15 +45,10 @@ pub async fn import_from_deeplink_unified(
 
     match request.resource.as_str() {
         "provider" => {
-            // FIX-05：导入并启用供应商可能走 ProviderService::switch（内部 block_on 等待切换锁），
-            // 不能直接在 tokio worker 上执行，放到阻塞线程池。
-            let provider_id = tokio::task::spawn_blocking(move || {
-                use tauri::Manager;
-                let state = app.state::<AppState>();
-                import_provider_from_deeplink(&state, request).map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|e| format!("导入任务异常: {e}"))??;
+            // FIX-05：导入并启用供应商可能走 ProviderService::switch，异步等待切换锁。
+            let provider_id = import_provider_from_deeplink(&state, request)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
                 "type": "provider",
                 "id": provider_id

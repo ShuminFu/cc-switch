@@ -1,8 +1,6 @@
 //! Provider service module
 //!
 //! Handles provider CRUD operations, switching, and configuration management.
-// Legacy synchronous call sites (QA-03): new code must not add block_on.
-#![allow(clippy::disallowed_methods)]
 
 mod common_config;
 mod endpoints;
@@ -58,7 +56,7 @@ pub fn official_provider_supports_proxy_takeover(app_type: &AppType, provider: &
 /// live 配置，使开关即时生效（无需等下一次切换）。
 /// 当前供应商非官方（或不存在）时为 no-op：注入只作用于官方配置，
 /// 第三方 live 配置不受开关影响。
-pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, AppError> {
+pub async fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, AppError> {
     let current_id = ProviderService::current(state, AppType::Codex)?;
     if current_id.is_empty() {
         return Ok(false);
@@ -74,21 +72,22 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
     // 代理接管期间 live 归代理所有（开启代理时官方供应商只警告不拦截，
     // 二者可以共存）。与切换/保存路径一致：以 backup/占位符为所有权信号，
     // 只更新备份，注入后的配置由接管释放时的恢复路径落盘。
-    let has_live_backup =
-        futures::executor::block_on(state.db.get_live_backup(AppType::Codex.as_str()))
-            .ok()
-            .flatten()
-            .is_some();
+    let has_live_backup = state
+        .db
+        .get_live_backup(AppType::Codex.as_str())
+        .await
+        .ok()
+        .flatten()
+        .is_some();
     let live_taken_over = state
         .proxy_service
         .detect_takeover_in_live_config_for_app(&AppType::Codex);
     if has_live_backup || live_taken_over {
-        futures::executor::block_on(
-            state
-                .proxy_service
-                .update_live_backup_from_provider(AppType::Codex.as_str(), provider),
-        )
-        .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+        state
+            .proxy_service
+            .update_live_backup_from_provider(AppType::Codex.as_str(), provider)
+            .await
+            .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
         return Ok(true);
     }
 
@@ -300,7 +299,7 @@ impl ProviderService {
     }
 
     /// Update a provider
-    pub fn update(
+    pub async fn update(
         state: &AppState,
         app_type: AppType,
         original_id: Option<&str>,
@@ -460,11 +459,13 @@ impl ProviderService {
             // 如果 Claude 代理接管处于激活状态，并且代理服务正在运行：
             // - 不直接走普通 Live 写入逻辑
             // - 改为更新 Live 备份，并在 Claude 下同步代理安全的 Live 配置
-            let has_live_backup =
-                futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                    .ok()
-                    .flatten()
-                    .is_some();
+            let has_live_backup = state
+                .db
+                .get_live_backup(app_type.as_str())
+                .await
+                .ok()
+                .flatten()
+                .is_some();
             let live_taken_over = state
                 .proxy_service
                 .detect_takeover_in_live_config_for_app(&app_type);
@@ -477,35 +478,34 @@ impl ProviderService {
                 if matches!(app_type, AppType::ClaudeDesktop) {
                     write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
                 } else {
-                    futures::executor::block_on(
-                        state
-                            .proxy_service
-                            .update_live_backup_from_provider(app_type.as_str(), &provider),
-                    )
-                    .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+                    state
+                        .proxy_service
+                        .update_live_backup_from_provider(app_type.as_str(), &provider)
+                        .await
+                        .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
                 }
 
-                if futures::executor::block_on(state.proxy_service.is_running()) {
+                if state.proxy_service.is_running().await {
                     if matches!(app_type, AppType::Claude) {
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_claude_live_from_provider_while_proxy_active(&provider),
-                        )
-                        .map_err(|e| {
-                            AppError::Message(format!("同步 Claude Live 配置失败: {e}"))
-                        })?;
+                        state
+                            .proxy_service
+                            .sync_claude_live_from_provider_while_proxy_active(&provider)
+                            .await
+                            .map_err(|e| {
+                                AppError::Message(format!("同步 Claude Live 配置失败: {e}"))
+                            })?;
                     } else if live_taken_over && matches!(app_type, AppType::Codex) {
                         // Codex model mappings are projected into a generated
                         // model_catalog_json file. Refresh takeover-owned Live
                         // immediately so adding/removing mappings cannot leave
                         // the previous catalog pointer and capabilities active.
-                        futures::executor::block_on(
-                            state
-                                .proxy_service
-                                .sync_codex_live_from_provider_while_proxy_active(&provider),
-                        )
-                        .map_err(|e| AppError::Message(format!("同步 Codex Live 配置失败: {e}")))?;
+                        state
+                            .proxy_service
+                            .sync_codex_live_from_provider_while_proxy_active(&provider)
+                            .await
+                            .map_err(|e| {
+                                AppError::Message(format!("同步 Codex Live 配置失败: {e}"))
+                            })?;
                     }
                 }
             } else {

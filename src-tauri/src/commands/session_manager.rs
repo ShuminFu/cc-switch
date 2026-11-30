@@ -115,16 +115,11 @@ async fn apply_directory_profile(
         rule.path,
         rule.profile_id
     );
-    let worker = app_handle.clone();
-    let profile_id = rule.profile_id.clone();
-    let (_warnings, should_stop_proxy) = tokio::task::spawn_blocking(move || {
-        let state = worker.state::<crate::store::AppState>();
-        crate::services::profile::ProfileService::apply(&state, &profile_id, scope)
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
     let state = app_handle.state::<crate::store::AppState>();
+    let (_warnings, should_stop_proxy) =
+        crate::services::profile::ProfileService::apply(&state, &rule.profile_id, scope)
+            .await
+            .map_err(|e| e.to_string())?;
     if should_stop_proxy {
         if let Err(e) = state.proxy_service.stop().await {
             log::warn!("[Profile] 停止代理失败: {e}");

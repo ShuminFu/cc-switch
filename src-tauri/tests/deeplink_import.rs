@@ -18,8 +18,9 @@ fn deeplink_import_claude_provider_persists_to_db() {
     let db = Arc::new(Database::memory().expect("create memory db"));
     let state = AppState::new(db.clone());
 
-    let provider_id = import_provider_from_deeplink(&state, request.clone())
-        .expect("import provider from deeplink");
+    let provider_id =
+        tauri::async_runtime::block_on(import_provider_from_deeplink(&state, request.clone()))
+            .expect("import provider from deeplink");
 
     // Verify DB state
     let providers = db.get_all_providers("claude").expect("get providers");
@@ -54,8 +55,9 @@ fn deeplink_import_codex_provider_builds_auth_and_config() {
     let db = Arc::new(Database::memory().expect("create memory db"));
     let state = AppState::new(db.clone());
 
-    let provider_id = import_provider_from_deeplink(&state, request.clone())
-        .expect("import provider from deeplink");
+    let provider_id =
+        tauri::async_runtime::block_on(import_provider_from_deeplink(&state, request.clone()))
+            .expect("import provider from deeplink");
 
     let providers = db.get_all_providers("codex").expect("get providers");
     let provider = providers

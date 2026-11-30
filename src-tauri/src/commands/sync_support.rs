@@ -7,9 +7,9 @@ use crate::services::provider::ProviderService;
 use crate::settings;
 use crate::store::AppState;
 
-pub(crate) fn run_post_import_sync(db: Arc<Database>) -> Result<(), AppError> {
+pub(crate) async fn run_post_import_sync(db: Arc<Database>) -> Result<(), AppError> {
     let app_state = AppState::new(db);
-    ProviderService::sync_current_to_live(&app_state)?;
+    ProviderService::sync_current_to_live(&app_state).await?;
     settings::reload_settings()?;
     Ok(())
 }

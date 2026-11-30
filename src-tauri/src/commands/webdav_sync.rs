@@ -139,7 +139,7 @@ pub async fn webdav_sync_download(
 
     // Post-download sync is best-effort: snapshot restore has already succeeded.
     let warning = post_sync_warning_from_result(
-        tauri::async_runtime::spawn_blocking(move || run_post_import_sync(db_for_sync))
+        tauri::async_runtime::spawn(run_post_import_sync(db_for_sync))
             .await
             .map_err(|e| e.to_string()),
     );

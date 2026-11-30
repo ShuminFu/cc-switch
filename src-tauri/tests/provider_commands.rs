@@ -77,8 +77,12 @@ fn grokbuild_import_and_switch_write_live_config() {
         )
         .expect("save second Grok Build provider");
 
-    switch_provider_test_hook(&state, AppType::GrokBuild, "relay")
-        .expect("switch Grok Build provider");
+    tauri::async_runtime::block_on(switch_provider_test_hook(
+        &state,
+        AppType::GrokBuild,
+        "relay",
+    ))
+    .expect("switch Grok Build provider");
 
     assert_eq!(
         std::fs::read_to_string(&live_path).expect("read switched Grok Build config"),
@@ -388,8 +392,12 @@ command = "say"
 
     let app_state = create_test_state_with_config(&config).expect("create test state");
 
-    switch_provider_test_hook(&app_state, AppType::Codex, "new-provider")
-        .expect("switch provider should succeed");
+    tauri::async_runtime::block_on(switch_provider_test_hook(
+        &app_state,
+        AppType::Codex,
+        "new-provider",
+    ))
+    .expect("switch provider should succeed");
 
     let auth_value: serde_json::Value =
         read_json_file(&get_codex_auth_path()).expect("read auth.json");
@@ -474,8 +482,12 @@ fn switch_provider_missing_provider_returns_error() {
 
     let app_state = create_test_state_with_config(&config).expect("create test state");
 
-    let err = switch_provider_test_hook(&app_state, AppType::Claude, "missing-provider")
-        .expect_err("switching to a missing provider should fail");
+    let err = tauri::async_runtime::block_on(switch_provider_test_hook(
+        &app_state,
+        AppType::Claude,
+        "missing-provider",
+    ))
+    .expect_err("switching to a missing provider should fail");
 
     let err_str = err.to_string();
     assert!(
@@ -543,8 +555,12 @@ fn switch_provider_updates_claude_live_and_state() {
 
     let app_state = create_test_state_with_config(&config).expect("create test state");
 
-    switch_provider_test_hook(&app_state, AppType::Claude, "new-provider")
-        .expect("switch provider should succeed");
+    tauri::async_runtime::block_on(switch_provider_test_hook(
+        &app_state,
+        AppType::Claude,
+        "new-provider",
+    ))
+    .expect("switch provider should succeed");
 
     let live_after: serde_json::Value =
         read_json_file(&settings_path).expect("read claude live settings");
@@ -642,8 +658,12 @@ fn switch_provider_codex_missing_auth_returns_error_and_keeps_state() {
 
     let app_state = create_test_state_with_config(&config).expect("create test state");
 
-    let err = switch_provider_test_hook(&app_state, AppType::Codex, "invalid")
-        .expect_err("switching should fail when auth missing");
+    let err = tauri::async_runtime::block_on(switch_provider_test_hook(
+        &app_state,
+        AppType::Codex,
+        "invalid",
+    ))
+    .expect_err("switching should fail when auth missing");
     match err {
         AppError::Config(msg) => assert!(
             msg.contains("auth"),

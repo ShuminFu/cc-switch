@@ -327,7 +327,7 @@ impl ProfileService {
     /// 返回 `(warnings, should_stop_proxy)`：当当前分组内所有接管都被关闭、且
     /// 其它应用也没有接管时，建议调用者停止代理服务，以便 Claude Desktop 的
     /// "本地路由"总开关同步显示为关闭。
-    pub fn apply(
+    pub async fn apply(
         state: &AppState,
         profile_id: &str,
         scope: ProfileScope,
@@ -381,7 +381,7 @@ impl ProfileService {
                 } else {
                     let current = crate::settings::get_effective_current_provider(&state.db, app)?;
                     if current.as_deref() != Some(target_pid.as_str()) {
-                        match ProviderService::switch(state, app.clone(), target_pid) {
+                        match ProviderService::switch(state, app.clone(), target_pid).await {
                             Ok(result) => warnings.extend(result.warnings),
                             Err(e) => warnings.push(format!(
                                 "[{app_str}] switch provider '{target_pid}' failed: {e}"

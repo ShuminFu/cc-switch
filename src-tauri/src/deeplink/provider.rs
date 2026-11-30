@@ -20,7 +20,7 @@ use std::str::FromStr;
 /// 3. Converts it to a Provider structure
 /// 4. Delegates to ProviderService for actual import
 /// 5. Optionally sets as current provider if enabled=true
-pub fn import_provider_from_deeplink(
+pub async fn import_provider_from_deeplink(
     state: &AppState,
     request: DeepLinkImportRequest,
 ) -> Result<String, AppError> {
@@ -129,7 +129,7 @@ pub fn import_provider_from_deeplink(
 
     // If enabled=true, set as current provider
     if merged_request.enabled.unwrap_or(false) {
-        ProviderService::switch(state, app_type.clone(), &provider_id)?;
+        ProviderService::switch(state, app_type.clone(), &provider_id).await?;
         log::info!("Provider '{provider_id}' set as current for {app_type:?}");
     }
 
