@@ -115,8 +115,8 @@ Line references are against `613fef7`.
 - **Steps:** move the script keys to their own root `["usageScript", …]` and invalidate only the stats keys.
 - **AC:** 10 proxied requests trigger 0 usage-script invocations (spy test).
 
-### USE-16 · Tray hover refresh ignores how fresh the cache is · 🟡 Steps 1–2 done
-> `UsageCache` now records when each script result (per app and provider) and each subscription result (per app) was written. Hovering the tray skips any provider whose cached result is newer than `max(autoQueryInterval, 60 s)`, so opening it repeatedly inside 60 s sends no requests. Still open: showing the data's age in the tray.
+### USE-16 · Tray hover refresh ignores how fresh the cache is · ✅ Done
+> `UsageCache` now records when each script result (per app and provider) and each subscription result (per app) was written. Hovering the tray skips any provider whose cached result is newer than `max(autoQueryInterval, 60 s)`, so opening it repeatedly inside 60 s sends no requests. Tray labels now append a compact age (`(15m)`, `(3h)`) once usage data is more than 10 minutes old.
 
 **Type** fix · **P2** · **S** · `tray.rs:~1001`; `services/usage_cache.rs:~14–35`
 - **Steps:**

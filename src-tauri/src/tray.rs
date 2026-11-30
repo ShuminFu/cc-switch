@@ -324,7 +324,42 @@ fn provider_uses_official_subscription(provider: &crate::provider::Provider) -> 
         .unwrap_or(false)
 }
 
+/// 用量数据超过该时长未刷新时，在托盘标签后标出数据年龄（USE-16）
+const TRAY_USAGE_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// 紧凑的数据年龄：`12m` / `3h` / `2d`（托盘文字不走 i18n）
+fn format_usage_age(age: std::time::Duration) -> Option<String> {
+    if age < TRAY_USAGE_STALE_AFTER {
+        return None;
+    }
+    let minutes = age.as_secs() / 60;
+    Some(if minutes < 60 {
+        format!("{minutes}m")
+    } else if minutes < 48 * 60 {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{}d", minutes / (24 * 60))
+    })
+}
+
 fn format_usage_suffix(
+    app_state: &AppState,
+    app_type: &AppType,
+    provider: &crate::provider::Provider,
+    provider_id: &str,
+) -> Option<String> {
+    let suffix = format_usage_suffix_inner(app_state, app_type, provider, provider_id)?;
+    match app_state
+        .usage_cache
+        .age(app_type, provider_id)
+        .and_then(format_usage_age)
+    {
+        Some(age) => Some(format!("{suffix} ({age})")),
+        None => Some(suffix),
+    }
+}
+
+fn format_usage_suffix_inner(
     app_state: &AppState,
     app_type: &AppType,
     provider: &crate::provider::Provider,
@@ -1611,5 +1646,28 @@ mod tests {
     fn script_summary_empty_data_returns_none() {
         let r = usage_result(true, vec![]);
         assert!(format_script_summary(&r).is_none());
+    }
+}
+
+#[cfg(test)]
+mod usage_age_tests {
+    use super::format_usage_age;
+    use std::time::Duration;
+
+    #[test]
+    fn usage_age_is_hidden_while_fresh_and_compact_when_stale() {
+        assert_eq!(format_usage_age(Duration::from_secs(60)), None);
+        assert_eq!(
+            format_usage_age(Duration::from_secs(15 * 60)).as_deref(),
+            Some("15m")
+        );
+        assert_eq!(
+            format_usage_age(Duration::from_secs(3 * 3600)).as_deref(),
+            Some("3h")
+        );
+        assert_eq!(
+            format_usage_age(Duration::from_secs(3 * 86400)).as_deref(),
+            Some("3d")
+        );
     }
 }
