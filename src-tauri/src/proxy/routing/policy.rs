@@ -7,6 +7,7 @@
 //! update hook.
 
 use super::budget::{BudgetAction, BudgetLimits};
+use super::strategy::Strategy;
 use crate::database::Database;
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,12 @@ pub struct AppPolicy {
     /// Per-provider budgets and actions, by provider id.
     #[serde(default)]
     pub provider_budgets: BTreeMap<String, ProviderBudget>,
+    /// How candidates are ordered (CCS-703).
+    #[serde(default)]
+    pub strategy: Strategy,
+    /// Weights for `weighted_round_robin`, by provider id (default 1).
+    #[serde(default)]
+    pub weights: BTreeMap<String, u32>,
 }
 
 fn warn_action() -> BudgetAction {

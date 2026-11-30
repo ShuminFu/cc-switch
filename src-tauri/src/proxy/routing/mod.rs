@@ -5,6 +5,7 @@
 //! - [`cooldown`]: rate-limit cooldowns and exhausted quotas (CCS-704/714).
 //! - [`budget`] / [`policy`]: spend budgets enforced by the router and the
 //!   stored routing policy (CCS-701).
+//! - [`strategy`]: load-balancing strategies (CCS-703).
 //! - [`decision`]: why a request was routed where it went, and the journal
 //!   of recent decisions (roadmap risk #4).
 
@@ -13,5 +14,6 @@ pub mod cooldown;
 pub mod decision;
 pub mod policy;
 pub mod snapshot;
+pub mod strategy;
 
 pub use snapshot::{RoutingSnapshot, SnapshotStore};

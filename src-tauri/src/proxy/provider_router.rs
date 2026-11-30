@@ -12,6 +12,7 @@ use crate::proxy::routing::budget::{
 };
 use crate::proxy::routing::cooldown::{self, CooldownKind, CooldownRegistry, CooldownView};
 use crate::proxy::routing::decision::{NoteAction, RoutingDecision};
+use crate::proxy::routing::strategy::{self, LatencyTracker, RoundRobin, Strategy};
 use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
 use crate::proxy::usage::writer::{DbWriter, HealthWrite, OnWritten};
 use std::collections::HashMap;
@@ -52,6 +53,10 @@ pub struct ProviderRouter {
     spend: Arc<SpendCounters>,
     /// Counters seeded from the request log (once per router).
     spend_seeded: tokio::sync::OnceCell<()>,
+    /// Weighted round robin state (CCS-703).
+    round_robin: RoundRobin,
+    /// TTFT EWMA per provider for `least_latency` (CCS-703).
+    latency: Arc<LatencyTracker>,
 }
 
 /// Limits and action of one provider's budget: the routing policy's entry,
@@ -96,6 +101,8 @@ fn describe_usage(usage: &BudgetUsage) -> String {
 pub struct RouteRequest {
     /// Model the client asked for.
     pub model: String,
+    /// Client-provided session id (sticky sessions); empty when the proxy
+    /// generated one.
     pub session_id: String,
 }
 
@@ -150,6 +157,8 @@ impl ProviderRouter {
             cooldowns: CooldownRegistry::default(),
             spend: Arc::new(SpendCounters::default()),
             spend_seeded: tokio::sync::OnceCell::new(),
+            round_robin: RoundRobin::default(),
+            latency: Arc::new(LatencyTracker::default()),
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             written_health: std::sync::Mutex::new(HashMap::new()),
@@ -171,7 +180,17 @@ impl ProviderRouter {
     /// counters and emits budget alerts at 80 % / 100 % (CCS-701).
     pub(crate) fn on_usage_written(&self, snapshot: Arc<RoutingSnapshot>) -> Option<OnWritten> {
         let spend = self.spend.clone();
+        let latency = self.latency.clone();
         Some(Box::new(move |log| {
+            // CCS-703: TTFT (or total latency of non-streaming answers) of
+            // successful requests feeds `least_latency`.
+            if (200..300).contains(&log.status_code) {
+                latency.record(
+                    &log.app_type,
+                    &log.provider_id,
+                    log.first_token_ms.unwrap_or(log.latency_ms),
+                );
+            }
             let Some(cost) = log
                 .cost
                 .as_ref()
@@ -344,7 +363,18 @@ impl ProviderRouter {
             candidates = base;
         }
 
-        // 3. Cooldowns (CCS-704): rate-limited providers are skipped until
+        // 3. Load-balancing strategy (CCS-703); failover walks this order.
+        let candidates = self.order_by_strategy(
+            app_type,
+            &snapshot,
+            snapshot.policy.app(app_type).strategy,
+            "app",
+            candidates,
+            request,
+            &mut decision,
+        );
+
+        // 3b. Cooldowns (CCS-704): rate-limited providers are skipped until
         //    their reset, exhausted quotas are tried last (CCS-714).
         let mut ready = Vec::with_capacity(candidates.len());
         let mut demoted = Vec::new();
@@ -403,6 +433,92 @@ impl ProviderRouter {
             providers: ready,
             decision,
         })
+    }
+
+    /// Orders `candidates` by `strategy` (stable for ties) and records it.
+    #[allow(clippy::too_many_arguments)]
+    fn order_by_strategy(
+        &self,
+        app_type: &str,
+        snapshot: &RoutingSnapshot,
+        strategy: Strategy,
+        scope: &str,
+        candidates: Vec<Provider>,
+        request: &RouteRequest,
+        decision: &mut RoutingDecision,
+    ) -> Vec<Provider> {
+        if candidates.len() <= 1 || strategy == Strategy::Priority {
+            return candidates;
+        }
+        let ids: Vec<&str> = candidates.iter().map(|p| p.id.as_str()).collect();
+        let (order, detail): (Vec<usize>, String) = match strategy {
+            Strategy::Priority => unreachable!(),
+            Strategy::WeightedRoundRobin => {
+                let weights = &snapshot.policy.app(app_type).weights;
+                let first = self
+                    .round_robin
+                    .pick(&format!("{app_type}:{scope}"), &ids, |id| {
+                        weights.get(id).copied().unwrap_or(1)
+                    });
+                (
+                    strategy::first_then_rest(ids.len(), first),
+                    format!("weight {}", weights.get(ids[first]).copied().unwrap_or(1)),
+                )
+            }
+            Strategy::LeastLatency => {
+                let values: Vec<Option<f64>> = ids
+                    .iter()
+                    .map(|id| self.latency.get(app_type, id))
+                    .collect();
+                let order = strategy::ascending_order(&values, true);
+                let detail = match values[order[0]] {
+                    Some(ms) => format!("TTFT EWMA {ms:.0}ms"),
+                    None => "no latency sample yet".to_string(),
+                };
+                (order, detail)
+            }
+            Strategy::LeastCost => {
+                let routing = snapshot.app(app_type);
+                let values: Vec<Option<f64>> = candidates
+                    .iter()
+                    .map(|p| {
+                        let model = crate::proxy::model_mapper::ModelMapping::from_provider(p)
+                            .map_model(&request.model);
+                        let (multiplier, _) = routing.pricing_for(&p.id);
+                        let multiplier =
+                            rust_decimal::prelude::ToPrimitive::to_f64(&multiplier).unwrap_or(1.0);
+                        snapshot
+                            .prices
+                            .blended(&model)
+                            .map(|price| price * multiplier)
+                    })
+                    .collect();
+                let order = strategy::ascending_order(&values, false);
+                let detail = match values[order[0]] {
+                    Some(price) => format!("${price:.2}/M tokens"),
+                    None => "no price known".to_string(),
+                };
+                (order, detail)
+            }
+            Strategy::StickySession => {
+                if request.session_id.is_empty() {
+                    decision.strategy =
+                        Some("sticky_session (no client session id: priority order)".into());
+                    return candidates;
+                }
+                (
+                    strategy::sticky_order(&request.session_id, &ids),
+                    "session hash".to_string(),
+                )
+            }
+        };
+        let first_name = provider_label(&candidates[order[0]]);
+        decision.strategy = Some(format!(
+            "{} picked {first_name} ({detail})",
+            strategy.as_str()
+        ));
+        let mut slots: Vec<Option<Provider>> = candidates.into_iter().map(Some).collect();
+        order.into_iter().filter_map(|i| slots[i].take()).collect()
     }
 
     /// Global, app and provider budgets: a blocking global/app budget rejects
@@ -1435,5 +1551,188 @@ mod tests {
             }
             other => panic!("expected app budget block, got {other:?}"),
         }
+    }
+
+    fn set_strategy(db: &Database, strategy: Strategy, weights: &[(&str, u32)]) {
+        use crate::proxy::routing::policy::RoutingPolicy;
+        let mut policy = RoutingPolicy::load(db);
+        let app = policy.apps.entry("claude".into()).or_default();
+        app.strategy = strategy;
+        app.weights = weights.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        policy.save(db).unwrap();
+    }
+
+    async fn first_pick(router: &ProviderRouter, session: &str) -> String {
+        router
+            .select(
+                "claude",
+                &RouteRequest {
+                    model: "model-a".into(),
+                    session_id: session.into(),
+                },
+            )
+            .await
+            .unwrap()
+            .providers[0]
+            .id
+            .clone()
+    }
+
+    /// CCS-703: weighted round robin follows the smooth WRR sequence;
+    /// failover order behind the pick stays priority order.
+    #[tokio::test]
+    #[serial]
+    async fn strategy_weighted_round_robin_is_deterministic() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b", "c"]).await;
+        set_strategy(
+            &db,
+            Strategy::WeightedRoundRobin,
+            &[("a", 2), ("b", 1), ("c", 0)],
+        );
+        let mut picks = Vec::new();
+        for _ in 0..4 {
+            picks.push(first_pick(&router, "").await);
+        }
+        // weights 2/1/1 (0 counts as 1): a b c a
+        assert_eq!(picks, ["a", "b", "c", "a"]);
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        // The cycle restarts with A; B and C follow in priority order.
+        assert_eq!(ids(&selection), ["a", "b", "c"]);
+        assert!(selection
+            .decision
+            .explain(Some("A"))
+            .contains("strategy weighted_round_robin picked A (weight 2)"));
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "a", "c"], "failover behind the pick");
+    }
+
+    /// CCS-703: least latency orders by TTFT EWMA; unmeasured first.
+    #[tokio::test]
+    #[serial]
+    async fn strategy_least_latency_orders_by_ewma() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b", "c"]).await;
+        set_strategy(&db, Strategy::LeastLatency, &[]);
+        router.latency.record("claude", "a", 300);
+        router.latency.record("claude", "b", 100);
+        router.latency.record("claude", "c", 200);
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "c", "a"]);
+        assert!(selection
+            .decision
+            .strategy
+            .as_deref()
+            .unwrap()
+            .contains("TTFT EWMA 100ms"));
+        // Usage written for a provider moves its EWMA.
+        for _ in 0..10 {
+            let snapshot = router.snapshot().await.unwrap();
+            let callback = router.on_usage_written(snapshot).unwrap();
+            callback(&crate::proxy::usage::logger::RequestLog {
+                request_id: "x".into(),
+                provider_id: "a".into(),
+                app_type: "claude".into(),
+                model: "model-a".into(),
+                request_model: "model-a".into(),
+                pricing_model: "model-a".into(),
+                usage: Default::default(),
+                cost: None,
+                latency_ms: 900,
+                first_token_ms: Some(10),
+                status_code: 200,
+                error_message: None,
+                session_id: None,
+                provider_type: None,
+                is_streaming: true,
+                cost_multiplier: "1".into(),
+            });
+        }
+        assert_eq!(first_pick(&router, "").await, "a");
+    }
+
+    /// CCS-703: least cost uses the pricing snapshot for each provider's
+    /// mapped model × its cost multiplier; unknown prices go last.
+    #[tokio::test]
+    #[serial]
+    async fn strategy_least_cost_uses_mapped_model_prices() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        {
+            let conn = db.conn.lock().unwrap();
+            for (id, input, output) in [("model-x", "10", "30"), ("model-y", "1", "2")] {
+                conn.execute(
+                    "INSERT OR REPLACE INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+                     VALUES (?1, ?1, ?2, ?3)",
+                    rusqlite::params![id, input, output],
+                )
+                .unwrap();
+            }
+        }
+        for (i, (id, model)) in [("a", "model-x"), ("b", "model-y"), ("c", "model-unknown")]
+            .into_iter()
+            .enumerate()
+        {
+            let mut p = Provider::with_id(
+                id.into(),
+                id.to_uppercase(),
+                json!({"env": {"ANTHROPIC_MODEL": model}}),
+                None,
+            );
+            p.sort_index = Some(i);
+            db.save_provider("claude", &p).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        set_strategy(&db, Strategy::LeastCost, &[]);
+        let router = ProviderRouter::new(db.clone());
+        let selection = router
+            .select(
+                "claude",
+                &RouteRequest {
+                    model: "model-a".into(),
+                    session_id: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "a", "c"]);
+        assert!(selection
+            .decision
+            .strategy
+            .as_deref()
+            .unwrap()
+            .contains("$3.00/M tokens"));
+    }
+
+    /// CCS-703 AC: sticky sessions keep a session on one provider.
+    #[tokio::test]
+    #[serial]
+    async fn strategy_sticky_session_keeps_session_on_one_provider() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b", "c"]).await;
+        set_strategy(&db, Strategy::StickySession, &[]);
+        let first = first_pick(&router, "session-42").await;
+        for _ in 0..20 {
+            assert_eq!(first_pick(&router, "session-42").await, first);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..40 {
+            seen.insert(first_pick(&router, &format!("session-{i}")).await);
+        }
+        assert!(seen.len() > 1, "sessions spread over providers: {seen:?}");
+        // Without a client session id the order is plain priority.
+        assert_eq!(first_pick(&router, "").await, "a");
     }
 }

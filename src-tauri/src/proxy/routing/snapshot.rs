@@ -94,11 +94,81 @@ pub struct RoutingSnapshot {
     pub copilot_optimizer: CopilotOptimizerConfig,
     /// Budgets, strategies, rules, retry policy (CCS-701…706).
     pub policy: super::policy::RoutingPolicy,
+    /// Model prices for `least_cost` (CCS-703).
+    pub prices: ModelPrices,
+}
+
+/// The `model_pricing` table in memory: (input, output) USD per million
+/// tokens, looked up with the same candidates as usage pricing.
+#[derive(Debug, Default, Clone)]
+pub struct ModelPrices {
+    rows: HashMap<String, (f64, f64)>,
+}
+
+impl ModelPrices {
+    fn load(db: &Database) -> Result<Self, AppError> {
+        let conn = crate::database::lock_conn!(db.conn);
+        let mut stmt = conn
+            .prepare("SELECT model_id, input_cost_per_million, output_cost_per_million FROM model_pricing")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .filter_map(Result::ok)
+            .filter_map(|(id, input, output)| {
+                Some((
+                    id.to_ascii_lowercase(),
+                    (input.trim().parse().ok()?, output.trim().parse().ok()?),
+                ))
+            })
+            .collect();
+        Ok(Self { rows })
+    }
+
+    #[cfg(test)]
+    pub fn from_rows(rows: &[(&str, f64, f64)]) -> Self {
+        Self {
+            rows: rows
+                .iter()
+                .map(|(id, i, o)| (id.to_ascii_lowercase(), (*i, *o)))
+                .collect(),
+        }
+    }
+
+    /// Input + output price per million tokens of `model` (exact candidate,
+    /// else the shortest dated variant `<candidate>-…`).
+    pub fn blended(&self, model: &str) -> Option<f64> {
+        let candidates = crate::model_id::pricing_candidates(model);
+        for candidate in &candidates {
+            if let Some((i, o)) = self.rows.get(&candidate.to_ascii_lowercase()) {
+                return Some(i + o);
+            }
+        }
+        for candidate in &candidates {
+            let prefix = format!("{}-", candidate.to_ascii_lowercase());
+            if let Some((_, (i, o))) = self
+                .rows
+                .iter()
+                .filter(|(id, _)| id.starts_with(&prefix))
+                .min_by_key(|(id, _)| id.len())
+            {
+                return Some(i + o);
+            }
+        }
+        None
+    }
 }
 
 impl RoutingSnapshot {
     fn empty() -> Self {
         Self {
+            prices: Default::default(),
             policy: Default::default(),
             generation: None,
             apps: HashMap::new(),
@@ -158,6 +228,7 @@ impl RoutingSnapshot {
             optimizer: db.get_optimizer_config().unwrap_or_default(),
             copilot_optimizer: db.get_copilot_optimizer_config().unwrap_or_default(),
             policy: super::policy::RoutingPolicy::load(db),
+            prices: ModelPrices::load(db)?,
         })
     }
 }

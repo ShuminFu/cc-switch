@@ -3431,6 +3431,25 @@
       },
       "alertWarning": "{{scope}} が{{period}}の予算の 80% を使用しました（${{spent}} / ${{limit}}）",
       "alertExhausted": "{{scope}} が{{period}}の予算を使い切りました（${{spent}} / ${{limit}}）"
+    },
+    "strategy": {
+      "title": "負荷分散",
+      "description": "フェイルオーバーキュー（またはルーティングルール）のプロバイダーの並べ方。フェイルオーバーは選んだ順序で行われます。",
+      "weight": "重み",
+      "option": {
+        "priority": "優先順位（キュー順）",
+        "weighted_round_robin": "重み付きラウンドロビン",
+        "least_latency": "最小レイテンシ",
+        "least_cost": "最小コスト",
+        "sticky_session": "スティッキーセッション"
+      },
+      "help": {
+        "priority": "常にキューの最初のプロバイダーから始めます。",
+        "weighted_round_robin": "重み（既定 1）に応じてリクエストを分散し、残りはキュー順に続きます。",
+        "least_latency": "直近の最初のトークンまでの時間が最短のプロバイダーから始め、未計測のプロバイダーを先に試します。",
+        "least_cost": "（マッピング後の）モデルがコスト倍率込みで最も安いプロバイダーから始めます。",
+        "sticky_session": "クライアントの各セッションを同じプロバイダーに固定します。"
+      }
     }
   }
 }

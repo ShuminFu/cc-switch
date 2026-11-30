@@ -132,7 +132,11 @@ impl RequestContext {
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
         let route_request = crate::proxy::provider_router::RouteRequest {
             model: request_model.clone(),
-            session_id: session_id.clone(),
+            session_id: if session_result.client_provided {
+                session_id.clone()
+            } else {
+                String::new()
+            },
         };
         let selection = state
             .provider_router

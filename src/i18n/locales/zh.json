@@ -3431,6 +3431,25 @@
       },
       "alertWarning": "{{scope}} 已用掉{{period}}预算的 80%（${{spent}} / ${{limit}}）",
       "alertExhausted": "{{scope}} 的{{period}}预算已用尽（${{spent}} / ${{limit}}）"
+    },
+    "strategy": {
+      "title": "负载均衡",
+      "description": "故障转移队列（或路由规则）中供应商的排列方式。故障转移仍按所选顺序进行。",
+      "weight": "权重",
+      "option": {
+        "priority": "优先级（队列顺序）",
+        "weighted_round_robin": "加权轮询",
+        "least_latency": "最低延迟",
+        "least_cost": "最低成本",
+        "sticky_session": "会话粘滞"
+      },
+      "help": {
+        "priority": "总是从队列中的第一个供应商开始。",
+        "weighted_round_robin": "按权重分配请求（默认 1）；其余供应商按队列顺序排列。",
+        "least_latency": "从最近首字时间最短的供应商开始；尚未测量的供应商优先尝试。",
+        "least_cost": "从（映射后）模型最便宜的供应商开始，计入其成本倍率。",
+        "sticky_session": "让每个客户端会话固定在同一供应商。"
+      }
     }
   }
 }

@@ -60,11 +60,22 @@ export interface ProviderBudget extends BudgetLimits {
   action: BudgetAction;
 }
 
+/** Load-balancing strategy (CCS-703). */
+export type Strategy =
+  | "priority"
+  | "weighted_round_robin"
+  | "least_latency"
+  | "least_cost"
+  | "sticky_session";
+
 export interface AppPolicy {
   budget: BudgetLimits;
   /** `block` rejects requests once the app budget is used up; else alerts only. */
   budgetAction: BudgetAction;
   providerBudgets: Record<string, ProviderBudget>;
+  strategy?: Strategy;
+  /** Weights for weighted round robin, by provider id (default 1). */
+  weights?: Record<string, number>;
 }
 
 /** Stored routing policy (settings key `routing_policy`). */

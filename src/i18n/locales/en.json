@@ -3431,6 +3431,25 @@
       },
       "alertWarning": "{{scope}} has used 80 % of its {{period}} budget (${{spent}} of ${{limit}})",
       "alertExhausted": "{{scope}} has used up its {{period}} budget (${{spent}} of ${{limit}})"
+    },
+    "strategy": {
+      "title": "Load balancing",
+      "description": "How the providers of the failover queue (or of a routing rule) are ordered. Failover still walks the chosen order.",
+      "weight": "Weight",
+      "option": {
+        "priority": "Priority (queue order)",
+        "weighted_round_robin": "Weighted round robin",
+        "least_latency": "Least latency",
+        "least_cost": "Least cost",
+        "sticky_session": "Sticky session"
+      },
+      "help": {
+        "priority": "Always start with the first provider of the queue.",
+        "weighted_round_robin": "Spread requests by weight (default 1); the others follow in queue order.",
+        "least_latency": "Start with the provider with the lowest recent time to first token; unmeasured providers are tried first.",
+        "least_cost": "Start with the provider whose (mapped) model is cheapest, including its cost multiplier.",
+        "sticky_session": "Keep each client session on the same provider."
+      }
     }
   }
 }

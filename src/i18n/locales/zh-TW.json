@@ -3431,6 +3431,25 @@
       },
       "alertWarning": "{{scope}} 已用掉{{period}}預算的 80%（${{spent}} / ${{limit}}）",
       "alertExhausted": "{{scope}} 的{{period}}預算已用盡（${{spent}} / ${{limit}}）"
+    },
+    "strategy": {
+      "title": "負載平衡",
+      "description": "容錯移轉佇列（或路由規則）中供應商的排列方式。容錯移轉仍依所選順序進行。",
+      "weight": "權重",
+      "option": {
+        "priority": "優先順序（佇列順序）",
+        "weighted_round_robin": "加權輪詢",
+        "least_latency": "最低延遲",
+        "least_cost": "最低成本",
+        "sticky_session": "工作階段黏滯"
+      },
+      "help": {
+        "priority": "總是從佇列中的第一個供應商開始。",
+        "weighted_round_robin": "依權重分配請求（預設 1）；其餘供應商依佇列順序排列。",
+        "least_latency": "從最近首字時間最短的供應商開始；尚未量測的供應商優先嘗試。",
+        "least_cost": "從（對應後）模型最便宜的供應商開始，計入其成本倍率。",
+        "sticky_session": "讓每個用戶端工作階段固定在同一供應商。"
+      }
     }
   }
 }

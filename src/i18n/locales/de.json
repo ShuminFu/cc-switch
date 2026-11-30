@@ -3431,6 +3431,25 @@
       },
       "alertWarning": "{{scope}} hat 80 % des Budgets für {{period}} verbraucht (${{spent}} von ${{limit}})",
       "alertExhausted": "{{scope}} hat das Budget für {{period}} aufgebraucht (${{spent}} von ${{limit}})"
+    },
+    "strategy": {
+      "title": "Lastverteilung",
+      "description": "Wie die Anbieter der Failover-Warteschlange (oder einer Routing-Regel) geordnet werden. Failover folgt weiterhin der gewählten Reihenfolge.",
+      "weight": "Gewicht",
+      "option": {
+        "priority": "Priorität (Warteschlangenreihenfolge)",
+        "weighted_round_robin": "Gewichtetes Round-Robin",
+        "least_latency": "Geringste Latenz",
+        "least_cost": "Geringste Kosten",
+        "sticky_session": "Sitzungsbindung"
+      },
+      "help": {
+        "priority": "Immer mit dem ersten Anbieter der Warteschlange beginnen.",
+        "weighted_round_robin": "Anfragen nach Gewicht verteilen (Standard 1); die übrigen folgen in Warteschlangenreihenfolge.",
+        "least_latency": "Mit dem Anbieter mit der kürzesten jüngsten Zeit bis zum ersten Token beginnen; nicht gemessene Anbieter zuerst versuchen.",
+        "least_cost": "Mit dem Anbieter beginnen, dessen (zugeordnetes) Modell inklusive Kostenmultiplikator am günstigsten ist.",
+        "sticky_session": "Jede Client-Sitzung beim selben Anbieter halten."
+      }
     }
   }
 }
