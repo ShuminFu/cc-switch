@@ -51,6 +51,13 @@ async function openAThenB(
   await screen.findByDisplayValue(a?.name ?? "");
   rerender(b, "provider-b");
   await screen.findByDisplayValue(b?.name ?? "");
+  if (appId === "codex") {
+    // REF-17: Codex fields are read from config.toml by the backend
+    // asynchronously; save is only valid once B's base URL has been read.
+    await screen.findByDisplayValue("https://b/v1", undefined, {
+      timeout: 3000,
+    });
+  }
   // Let async auth / config queries settle.
   await new Promise((r) => setTimeout(r, 50));
   return submitAndGetPayload(onSubmit);
