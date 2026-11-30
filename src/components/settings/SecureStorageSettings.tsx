@@ -49,9 +49,12 @@ export function SecureStorageSettings() {
           data-testid="secure-storage-unavailable"
         >
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-          {t("settings.secureStorage.unavailable", {
-            reason: status.reason ?? "",
-          })}
+          {/* PL-09: portable mode keeps secrets beside the executable. */}
+          {status.reason === "portable"
+            ? t("settings.secureStorage.portable")
+            : t("settings.secureStorage.unavailable", {
+                reason: status.reason ?? "",
+              })}
         </p>
       )}
     </section>

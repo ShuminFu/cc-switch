@@ -87,6 +87,13 @@ client CLI ──► server.rs (hyper accept loop, access control, header-case r
 * **Devices / passphrase rotation** (TS-05): `devices.json` next to the manifest; rotation re-encrypts every artifact and stamps `passphraseRotatedAt` so other devices get `sync.passphrase_rotated`.
 * **Team bundles** (`services/team_bundle.rs`, TS-03), **git export** (`services/git_export.rs`, TS-04), **scheduled encrypted backups** (`services/scheduled_backup.rs`, TS-06) and **key rotation** (`services/key_rotation.rs`, TS-07).
 
+## Automation, local models and portable mode (N4)
+
+* **Local API** (`local_api/`, PL-02): newline-delimited JSON-RPC 2.0 over a Unix socket (`<data>/run/api.sock`, `0600` in a `0700` dir) or a named pipe with a current-user-only DACL. Every connection starts with `auth`; the token is kept through `secrets.rs` (keychain reference in `local-api.json`, the discovery file). `local_api::methods::dispatch` holds the methods (reads + `providers.switch` / `profiles.activate`); mutations call the services and emit through `EventSink` (implemented for `AppHandle`), i.e. the same `provider-switched` / `profile-applied` events and tray refresh as the UI.
+* **CLI** (`cli/`, `src/bin/cc-switch-cli.rs`, PL-01): a second binary in the crate. It connects over the local API, or — when the app is closed — opens the database and calls the same `dispatch` with `NoEvents`. `cc-switch-cli hook <shell>` prints the FEAT-09 project hook with the deeplink replaced by `profile activate --yes` (`profile_link::hook_script_cli`). Launcher scripts in `integrations/` (PL-04) wrap it.
+* **Local models** (`services/local_models.rs`, PL-07): probes Ollama / LM Studio / llama.cpp default ports on demand (200 ms budget, parallel), builds `openai_chat` providers with `costMultiplier = 0`.
+* **Portable mode** (`portable.rs`, PL-09): `portable.ini` next to the executable moves `get_app_config_dir()` / `cc_switch_data_dir()` to `<exe dir>/data`, disables the keychain (`SecretStatus.reason = "portable"`), redirects WebView2 data and skips the window-state plugin.
+
 ## Threading
 
 * Synchronous commands run on the Tauri main thread — avoid blocking IO there. Heavy provider commands are `async` and move work onto the blocking pool (`commands/provider.rs::run_blocking`).

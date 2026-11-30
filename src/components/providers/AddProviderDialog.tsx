@@ -16,6 +16,7 @@ import {
 import { getProviderFormStrategy } from "@/components/providers/forms/apps/registry";
 import { UniversalProviderFormModal } from "@/components/universal/UniversalProviderFormModal";
 import { UniversalProviderPanel } from "@/components/universal";
+import { LocalModelsPanel } from "@/components/providers/LocalModelsPanel";
 import { codexProviderPresets } from "@/config/codexProviderPresets";
 import { claudeDesktopProviderPresets } from "@/config/claudeDesktopProviderPresets";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
@@ -262,6 +263,10 @@ export function AddProviderDialog({
           </TabsList>
 
           <TabsContent value="app-specific" className="mt-0">
+            <LocalModelsPanel
+              appId={appId}
+              onCreated={() => onOpenChange(false)}
+            />
             <ProviderForm
               appId={appId}
               submitLabel={t("common.add")}

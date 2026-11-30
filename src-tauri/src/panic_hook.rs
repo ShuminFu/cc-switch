@@ -20,6 +20,9 @@ pub fn init_app_config_dir(dir: PathBuf) {
 
 /// 获取默认应用配置目录（不会 panic）
 fn default_app_config_dir() -> PathBuf {
+    if let Some(dir) = crate::portable::data_dir() {
+        return dir;
+    }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".cc-switch")

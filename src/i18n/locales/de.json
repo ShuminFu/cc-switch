@@ -902,7 +902,8 @@
     "secureStorage": {
       "title": "Geheimnisse im System-Schlüsselbund speichern",
       "description": "API-Schlüssel, WebDAV/S3-Zugangsdaten und die Synchronisierungs-Passphrase werden im Schlüsselbund des Betriebssystems statt in der CC-Switch-Datenbank und settings.json gespeichert. CLI-Konfigurationsdateien enthalten weiterhin die Schlüssel, die die CLIs benötigen. Deaktivieren Sie dies vor einem Downgrade auf eine ältere Version.",
-      "unavailable": "Kein System-Schlüsselbund verfügbar, daher werden Geheimnisse im Klartext gespeichert ({{reason}})."
+      "unavailable": "Kein System-Schlüsselbund verfügbar, daher werden Geheimnisse im Klartext gespeichert ({{reason}}).",
+      "portable": "Portabler Modus: Der System-Schlüsselbund wird nicht verwendet, Geheimnisse bleiben im Datenordner neben CC Switch. Bewahren Sie das Laufwerk sicher auf."
     },
     "trustedDeeplinkKeys": {
       "title": "Vertrauenswürdige Deep-Link-Schlüssel",
@@ -3771,5 +3772,17 @@
     "exported": "{{rows}} Zeilen aus {{tables}} Tabellen exportiert ({{skipped}} unlesbare Teile übersprungen).",
     "freshDone": "Eine neue Datenbank wurde erstellt. Neustart…",
     "failed": "Wiederherstellung fehlgeschlagen: {{error}}"
+  },
+  "localModels": {
+    "title": "Lokale Modelle",
+    "refresh": "Erneut suchen",
+    "detecting": "Suche nach Ollama, LM Studio und llama.cpp…",
+    "none": "Kein lokaler Modellserver gefunden (Ollama :11434, LM Studio :1234, llama.cpp :8080).",
+    "noModels": "Keine Modelle geladen",
+    "model": "Modell auf {{server}}",
+    "add": "Hinzufügen",
+    "added": "{{name}} hinzugefügt",
+    "addFailed": "Das lokale Modell konnte nicht hinzugefügt werden",
+    "claudeProxyHint": "Claude Code erreicht lokale Modelle über den CC-Switch-Proxy (Formatumwandlung). Aktivieren Sie nach dem Wechsel den Proxy für Claude."
   }
 }

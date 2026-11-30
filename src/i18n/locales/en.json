@@ -902,7 +902,8 @@
     "secureStorage": {
       "title": "Store secrets in the system keychain",
       "description": "API keys, WebDAV/S3 credentials and the sync passphrase are kept in the OS keychain instead of the CC Switch database and settings.json. CLI config files still contain the keys the CLIs need. Turn this off before downgrading to an older version.",
-      "unavailable": "No system keychain is available, so secrets are stored in plaintext ({{reason}})."
+      "unavailable": "No system keychain is available, so secrets are stored in plaintext ({{reason}}).",
+      "portable": "Portable mode: the system keychain is not used, so secrets stay in the data folder next to CC Switch. Keep the drive safe."
     },
     "trustedDeeplinkKeys": {
       "title": "Trusted deep link keys",
@@ -3771,5 +3772,17 @@
     "exported": "Exported {{rows}} rows from {{tables}} tables ({{skipped}} unreadable parts skipped).",
     "freshDone": "A new database was created. Restarting…",
     "failed": "Recovery failed: {{error}}"
+  },
+  "localModels": {
+    "title": "Local models",
+    "refresh": "Detect again",
+    "detecting": "Looking for Ollama, LM Studio and llama.cpp…",
+    "none": "No local model server found (Ollama :11434, LM Studio :1234, llama.cpp :8080).",
+    "noModels": "No models loaded",
+    "model": "Model on {{server}}",
+    "add": "Add",
+    "added": "Added {{name}}",
+    "addFailed": "Could not add the local model",
+    "claudeProxyHint": "Claude Code reaches local models through the CC Switch proxy (format conversion). Turn on the proxy for Claude after switching."
   }
 }

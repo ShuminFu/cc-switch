@@ -32,6 +32,8 @@ import type { KeyUsage } from "./KeyUsage";
 import type { LiveChangePreview } from "./LiveChangePreview";
 import type { LiveDrift } from "./LiveDrift";
 import type { LiveRequestLog } from "./LiveRequestLog";
+import type { LocalRuntime } from "./LocalRuntime";
+import type { LocalServer } from "./LocalServer";
 import type { MetricsSettings } from "./MetricsSettings";
 import type { ProjectStats } from "./ProjectStats";
 import type { Provider } from "./Provider";
@@ -153,6 +155,9 @@ export const commands = {
   restoreScheduledBackup: (fileName: string) => invoke<string>("restore_scheduled_backup", { fileName }),
   listApiKeyUsages: () => invoke<KeyUsage[]>("list_api_key_usages"),
   rotateApiKey: (keyHash: string, newKey: string, dryRun: boolean) => invoke<KeyRotationResult>("rotate_api_key", { keyHash, newKey, dryRun }),
+  discoverLocalModels: () => invoke<LocalServer[]>("discover_local_models"),
+  probeLocalModelServer: (runtime: LocalRuntime, baseUrl: string) => invoke<LocalServer | null>("probe_local_model_server", { runtime, baseUrl }),
+  addLocalModelProvider: (app: string, runtime: LocalRuntime, baseUrl: string, model: string) => invoke<Provider>("add_local_model_provider", { app, runtime, baseUrl, model }),
   getLiveConfigDrift: () => invoke<LiveDrift[]>("get_live_config_drift"),
   resolveLiveConfigDrift: (app: string, action: string) => invoke<void>("resolve_live_config_drift", { app, action }),
   getCrashReportPreview: () => invoke<CrashReportPreview>("get_crash_report_preview"),

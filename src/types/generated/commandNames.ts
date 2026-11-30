@@ -4,6 +4,7 @@
 export const COMMAND_NAMES = [
   "accept_sync_passphrase",
   "add_custom_endpoint",
+  "add_local_model_provider",
   "add_provider",
   "add_skill_repo",
   "add_to_failover_queue",
@@ -67,6 +68,7 @@ export const COMMAND_NAMES = [
   "disable_current_omo",
   "disable_current_omo_slim",
   "discover_available_skills",
+  "discover_local_models",
   "empty_trash",
   "enable_prompt",
   "ensure_claude_desktop_official_provider",
@@ -251,6 +253,7 @@ export const COMMAND_NAMES = [
   "pick_directory",
   "preview_provider_switch",
   "preview_team_bundle",
+  "probe_local_model_server",
   "probe_tool_installations",
   "read_claude_mcp_config",
   "read_claude_plugin_config",

@@ -902,7 +902,8 @@
     "secureStorage": {
       "title": "シークレットをシステムのキーチェーンに保存",
       "description": "API キー、WebDAV/S3 の認証情報、同期パスフレーズを CC Switch のデータベースや settings.json ではなく OS のキーチェーンに保存します。CLI の設定ファイルには CLI が必要とするキーが引き続き含まれます。旧バージョンへダウングレードする前にオフにしてください。",
-      "unavailable": "システムのキーチェーンが利用できないため、シークレットは平文で保存されます（{{reason}}）。"
+      "unavailable": "システムのキーチェーンが利用できないため、シークレットは平文で保存されます（{{reason}}）。",
+      "portable": "ポータブルモード：システムのキーチェーンは使用されず、シークレットは CC Switch の横にあるデータフォルダーに保存されます。ドライブの管理に注意してください。"
     },
     "trustedDeeplinkKeys": {
       "title": "信頼済みのディープリンク鍵",
@@ -3771,5 +3772,17 @@
     "exported": "{{tables}} 個のテーブルから {{rows}} 行をエクスポートしました（読み取れない {{skipped}} 箇所をスキップ）。",
     "freshDone": "新しいデータベースを作成しました。再起動しています…",
     "failed": "復旧に失敗しました: {{error}}"
+  },
+  "localModels": {
+    "title": "ローカルモデル",
+    "refresh": "再検出",
+    "detecting": "Ollama、LM Studio、llama.cpp を検索しています…",
+    "none": "ローカルモデルサーバーが見つかりません（Ollama :11434、LM Studio :1234、llama.cpp :8080）。",
+    "noModels": "読み込まれたモデルはありません",
+    "model": "{{server}} のモデル",
+    "add": "追加",
+    "added": "{{name}} を追加しました",
+    "addFailed": "ローカルモデルを追加できませんでした",
+    "claudeProxyHint": "Claude Code は CC Switch のプロキシ（フォーマット変換）経由でローカルモデルに接続します。切り替え後、Claude のプロキシを有効にしてください。"
   }
 }

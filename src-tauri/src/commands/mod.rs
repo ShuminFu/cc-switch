@@ -39,6 +39,7 @@ mod team_sync;
 mod trash;
 
 mod lightweight;
+mod local_models;
 mod s3_sync;
 mod usage;
 mod usage_controls;
@@ -63,6 +64,7 @@ pub use failover::*;
 pub use global_proxy::*;
 pub use hermes::*;
 pub use import_export::*;
+pub use local_models::*;
 pub use mcp::*;
 pub use misc::*;
 pub use model_fetch::*;

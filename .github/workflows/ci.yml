@@ -238,6 +238,8 @@ jobs:
           test -z "$(git status --porcelain src/types/generated)"
 
   # DX-02: Windows / macOS legs only when Rust code changed (always on main).
+  # PL-11: native ARM64 legs (Linux and Windows) run the Rust tests; clippy
+  # stays on the x86_64 / macOS legs (same code, no ARM-specific lints).
   rust-cross:
     name: Rust checks (${{ matrix.os }})
     needs: changes
@@ -246,22 +248,53 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: windows-latest
+            clippy: true
+          - os: macos-latest
+            clippy: true
+          - os: ubuntu-24.04-arm
+            clippy: false
+          - os: windows-11-arm
+            clippy: false
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      # The runner's rustup may default to the emulated x64 host; test the
+      # native aarch64 toolchain instead.
+      - name: Use the native ARM64 toolchain (Windows ARM64)
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        shell: pwsh
+        run: rustup set default-host aarch64-pc-windows-msvc
 
       - name: Setup Rust (rust-toolchain.toml)
         shell: bash
         run: |
           rustup show active-toolchain || rustup toolchain install
-          rustc --version
+          rustc -vV
+
+      # rquickjs uses bindgen on Windows ARM64 (Cargo.toml), which needs libclang.
+      - name: Setup LLVM (Windows ARM64)
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $llvmBin = 'C:\Program Files\LLVM\bin'
+          if (-not (Test-Path $llvmBin)) { throw "LLVM not found at $llvmBin" }
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CLANG_PATH=$(Join-Path $llvmBin 'clang.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: bash scripts/bootstrap.sh --deps-only
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          shared-key: ${{ runner.os }}
+          shared-key: ${{ runner.os }}-${{ runner.arch }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Create frontend dist placeholder
@@ -269,7 +302,28 @@ jobs:
         run: mkdir -p dist
 
       - name: Clippy
+        if: matrix.clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --tests -- -D warnings
+
+      # PL-09: the portable-mode test must leave the real user profile
+      # untouched (no ~/.cc-switch, no per-user Tauri / WebView2 folders).
+      - name: Portable mode leaves no files in %USERPROFILE%
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $watched = @(
+            (Join-Path $env:USERPROFILE '.cc-switch'),
+            (Join-Path $env:APPDATA 'com.ccswitch.desktop'),
+            (Join-Path $env:LOCALAPPDATA 'com.ccswitch.desktop')
+          )
+          $before = Get-ChildItem -Force -Name $env:USERPROFILE | Sort-Object
+          cargo test --manifest-path src-tauri/Cargo.toml --lib portable::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $after = Get-ChildItem -Force -Name $env:USERPROFILE | Sort-Object
+          $added = Compare-Object $before $after | Where-Object SideIndicator -eq '=>'
+          if ($added) { Write-Error "portable test created: $($added.InputObject -join ', ')"; exit 1 }
+          foreach ($p in $watched) { if (Test-Path $p) { Write-Error "portable test created $p"; exit 1 } }
 
       - name: Run tests
         run: cargo test --manifest-path src-tauri/Cargo.toml

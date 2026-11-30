@@ -26,6 +26,7 @@ import * as env from "@/lib/api/env";
 import { failoverApi } from "@/lib/api/failover";
 import * as globalProxy from "@/lib/api/globalProxy";
 import { hermesApi } from "@/lib/api/hermes";
+import { localModelsApi } from "@/lib/api/localModels";
 import { mcpApi } from "@/lib/api/mcp";
 import * as modelFetch from "@/lib/api/model-fetch";
 import { omoApi, omoSlimApi } from "@/lib/api/omo";
@@ -60,6 +61,7 @@ const modules: Record<string, Record<string, unknown>> = {
   failoverApi,
   globalProxy,
   hermesApi,
+  localModelsApi,
   mcpApi,
   modelFetch,
   omoApi,

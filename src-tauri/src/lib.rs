@@ -25,14 +25,17 @@ mod test_alloc;
 #[cfg(test)]
 #[global_allocator]
 static TEST_ALLOC: test_alloc::TrackingAlloc = test_alloc::TrackingAlloc;
+pub mod cli;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;
+mod local_api;
 mod mcp;
 mod model_capabilities;
 mod openclaw_config;
 mod opencode_config;
 mod panic_hook;
+mod portable;
 mod process_util;
 mod prompt;
 mod prompt_files;
@@ -259,6 +262,7 @@ fn macos_tray_icon() -> Option<Image<'static>> {
 pub fn run() {
     // 设置 panic hook，在应用崩溃时记录日志到 <app_config_dir>/crash.log（默认 ~/.cc-switch/crash.log）
     panic_hook::setup_panic_hook();
+    portable::apply_process_env();
     // FEAT-06: pick the keychain (or plaintext fallback) before anything
     // loads settings.json or the database, which resolve references on read.
     crate::secrets::init_from_settings_file();
@@ -345,12 +349,19 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_store::Builder::new().build())
-        .plugin(
+        .plugin(tauri_plugin_store::Builder::new().build());
+    // PL-09: the window-state plugin writes into the per-user config dir;
+    // portable mode does without it so nothing lands in the user profile.
+    let builder = if portable::is_portable() {
+        builder
+    } else {
+        builder.plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(window_state_flags())
                 .build(),
         )
+    };
+    let builder = builder
         .setup(startup::setup)
         .invoke_handler(tauri::generate_handler![
             commands::get_app_capabilities,
@@ -403,6 +414,10 @@ pub fn run() {
             commands::check_app_update_available,
             commands::check_for_updates,
             commands::is_portable_mode,
+            // PL-07: local model runtimes
+            commands::discover_local_models,
+            commands::probe_local_model_server,
+            commands::add_local_model_provider,
             commands::copy_text_to_clipboard,
             commands::get_claude_plugin_status,
             commands::read_claude_plugin_config,
@@ -947,6 +962,7 @@ pub fn run() {
 /// 确保 Claude Code/Codex/Gemini 的配置不会处于损坏状态。
 /// 使用 stop_with_restore_keep_state 保留 settings 表中的代理状态，下次启动时自动恢复。
 pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
+    local_api::cleanup();
     if let Some(state) = app_handle.try_state::<store::AppState>() {
         let proxy_service = &state.proxy_service;
 
@@ -1381,6 +1397,9 @@ fn window_state_flags() -> StateFlags {
 /// 当前应用的退出路径会拦截 `ExitRequested` 并最终直接 `std::process::exit(0)`，
 /// 这里需要在真正结束进程前手动落盘，避免 window-state 插件的默认退出钩子被绕过。
 pub fn save_window_state_before_exit(app_handle: &tauri::AppHandle) {
+    if portable::is_portable() {
+        return;
+    }
     if let Err(err) = app_handle.save_window_state(window_state_flags()) {
         log::error!("退出前保存窗口状态失败: {err}");
     } else {

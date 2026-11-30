@@ -902,7 +902,8 @@
     "secureStorage": {
       "title": "将密钥保存到系统钥匙串",
       "description": "API 密钥、WebDAV/S3 凭据和同步口令将保存在系统钥匙串中，而不是 CC Switch 数据库和 settings.json。CLI 配置文件中仍会包含 CLI 所需的密钥。降级到旧版本前请先关闭此选项。",
-      "unavailable": "系统钥匙串不可用，密钥将以明文保存（{{reason}}）。"
+      "unavailable": "系统钥匙串不可用，密钥将以明文保存（{{reason}}）。",
+      "portable": "便携模式：不使用系统钥匙串，密钥保存在 CC Switch 旁边的数据文件夹中。请妥善保管该存储设备。"
     },
     "trustedDeeplinkKeys": {
       "title": "受信任的深链接密钥",
@@ -3771,5 +3772,17 @@
     "exported": "已从 {{tables}} 个表导出 {{rows}} 行（跳过 {{skipped}} 处无法读取的部分）。",
     "freshDone": "已创建新的数据库，正在重启…",
     "failed": "恢复失败：{{error}}"
+  },
+  "localModels": {
+    "title": "本地模型",
+    "refresh": "重新检测",
+    "detecting": "正在查找 Ollama、LM Studio 和 llama.cpp…",
+    "none": "未发现本地模型服务（Ollama :11434、LM Studio :1234、llama.cpp :8080）。",
+    "noModels": "未加载任何模型",
+    "model": "{{server}} 上的模型",
+    "add": "添加",
+    "added": "已添加 {{name}}",
+    "addFailed": "无法添加本地模型",
+    "claudeProxyHint": "Claude Code 通过 CC Switch 代理（格式转换）访问本地模型。切换后请为 Claude 开启代理。"
   }
 }

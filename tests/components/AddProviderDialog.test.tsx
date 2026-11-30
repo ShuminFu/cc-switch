@@ -24,6 +24,11 @@ vi.mock("@/components/ui/dialog", () => ({
   ),
 }));
 
+// PL-07: covered by LocalModelsPanel.test.tsx (needs a QueryClient).
+vi.mock("@/components/providers/LocalModelsPanel", () => ({
+  LocalModelsPanel: () => null,
+}));
+
 let mockFormValues: ProviderFormValues;
 
 vi.mock("@/components/providers/forms/ProviderForm", () => ({

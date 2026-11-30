@@ -122,6 +122,13 @@ CC Switch ユーザーマニュアル
 | [6.5-updates.md](./6-security-sync/6.5-updates.md) | 安定版/ベータ版のアップデートチャネルとローカライズされたリリースノート |
 | [6.6-catalog.md](./6-security-sync/6.6-catalog.md) | 署名付きリモートプリセット・価格カタログと無効化の方法 |
 
+### 7. 自動化
+
+| ファイル | 説明 |
+|------|------|
+| [7.1-cli.md](../en/7-automation/7.1-cli.md) | `cc-switch-cli`、補完、ダイアログなしのプロジェクトフック、ローカル API（英語） |
+| [7.2-launchers.md](./7-automation/7.2-launchers.md) | Raycast・Alfred・PowerToys コマンドのインストール手順 |
+
 ## クイックリンク
 
 - **初めての方**：[1.1 ソフトウェア紹介](./1-getting-started/1.1-introduction.md) からお読みください

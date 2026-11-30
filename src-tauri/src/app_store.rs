@@ -21,6 +21,12 @@ fn update_cached_override(value: Option<PathBuf>) {
     }
 }
 
+/// PL-01: the CLI has no Tauri store; it takes the app's data dir from the
+/// local API discovery file instead.
+pub fn set_app_config_dir_override(value: Option<PathBuf>) {
+    update_cached_override(value);
+}
+
 /// 获取缓存中的 app_config_dir 覆盖路径
 pub fn get_app_config_dir_override() -> Option<PathBuf> {
     override_cache().read().ok()?.clone()
@@ -65,6 +71,10 @@ fn read_override_from_store(app: &tauri::AppHandle) -> Option<PathBuf> {
 
 /// 从 Store 刷新 app_config_dir 覆盖值并更新缓存
 pub fn refresh_app_config_dir_override(app: &tauri::AppHandle) -> Option<PathBuf> {
+    // PL-09: portable mode never reads the per-user Tauri store.
+    if crate::portable::is_portable() {
+        return None;
+    }
     let value = read_override_from_store(app);
     update_cached_override(value.clone());
     value
@@ -75,6 +85,11 @@ pub fn set_app_config_dir_to_store(
     app: &tauri::AppHandle,
     path: Option<&str>,
 ) -> Result<(), AppError> {
+    if crate::portable::is_portable() {
+        return Err(AppError::InvalidInput(
+            "The data folder cannot be moved in portable mode".into(),
+        ));
+    }
     let store = app
         .store_builder("app_paths.json")
         .build()

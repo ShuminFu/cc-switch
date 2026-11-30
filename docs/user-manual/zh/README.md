@@ -122,6 +122,13 @@
 | [6.5-updates.md](./6-security-sync/6.5-updates.md) | 稳定版/测试版更新渠道与本地化更新日志 |
 | [6.6-catalog.md](./6-security-sync/6.6-catalog.md) | 带签名的远程预设与价格目录及关闭方法 |
 
+### 7. 自动化
+
+| 文件 | 说明 |
+|------|------|
+| [7.1-cli.md](../en/7-automation/7.1-cli.md) | `cc-switch-cli` 命令行、补全、无对话框的项目钩子、本地 API（英文） |
+| [7.2-launchers.md](./7-automation/7.2-launchers.md) | Raycast、Alfred 与 PowerToys 命令的安装步骤 |
+
 ## 快速链接
 
 - **新用户**：从 [1.1 软件介绍](./1-getting-started/1.1-introduction.md) 开始

@@ -630,6 +630,41 @@ jobs:
           done
           rm -rf "$GNUPGHOME"
 
+      # PL-01: the companion CLI ships as a standalone binary per platform
+      # (macOS: universal; not notarized, see the user manual).
+      - name: Build companion CLI (cc-switch-cli)
+        shell: bash
+        env:
+          CLI_ARCH: ${{ matrix.arch || runner.arch }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          MANIFEST=src-tauri/Cargo.toml
+          mkdir -p release-assets
+          case "$RUNNER_OS" in
+            macOS)
+              cargo build --release --bin cc-switch-cli --manifest-path "$MANIFEST" --target aarch64-apple-darwin
+              cargo build --release --bin cc-switch-cli --manifest-path "$MANIFEST" --target x86_64-apple-darwin
+              lipo -create -output "release-assets/cc-switch-cli-$VERSION-macOS" \
+                src-tauri/target/aarch64-apple-darwin/release/cc-switch-cli \
+                src-tauri/target/x86_64-apple-darwin/release/cc-switch-cli
+              ;;
+            Windows)
+              if [ "$CLI_ARCH" = "arm64" ]; then
+                cargo build --release --bin cc-switch-cli --manifest-path "$MANIFEST" --target aarch64-pc-windows-msvc
+                cp src-tauri/target/aarch64-pc-windows-msvc/release/cc-switch-cli.exe "release-assets/cc-switch-cli-$VERSION-Windows-arm64.exe"
+              else
+                cargo build --release --bin cc-switch-cli --manifest-path "$MANIFEST"
+                cp src-tauri/target/release/cc-switch-cli.exe "release-assets/cc-switch-cli-$VERSION-Windows.exe"
+              fi
+              ;;
+            Linux)
+              cargo build --release --bin cc-switch-cli --manifest-path "$MANIFEST"
+              ARCH_SUFFIX=$([ "$CLI_ARCH" = "arm64" ] && echo arm64 || echo x86_64)
+              cp src-tauri/target/release/cc-switch-cli "release-assets/cc-switch-cli-$VERSION-Linux-$ARCH_SUFFIX"
+              ;;
+          esac
+
       - name: List prepared assets
         shell: bash
         run: |

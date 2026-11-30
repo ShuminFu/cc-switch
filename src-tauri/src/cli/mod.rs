@@ -1,0 +1,487 @@
+//! `cc-switch-cli`, the companion command line (PL-01).
+//!
+//! Talks to the running app over the local API (PL-02) so the window and
+//! tray update immediately; when the app is closed it opens the database
+//! directly and runs the very same method implementations
+//! ([`crate::local_api::methods`]), so writes always go through the services
+//! the GUI uses.
+
+mod completions;
+mod format;
+#[cfg(test)]
+mod tests;
+
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use crate::local_api::client::{Client, ClientError};
+use crate::local_api::{self, ApiContext, NoEvents};
+use crate::services::profile_link::{hook_script_cli, HookShell};
+
+pub const BIN: &str = "cc-switch-cli";
+
+/// Exit codes.
+pub mod exit {
+    pub const OK: i32 = 0;
+    pub const FAILED: i32 = 1;
+    pub const USAGE: i32 = 2;
+    /// `--remote` was given but the app is not reachable.
+    pub const UNREACHABLE: i32 = 3;
+}
+
+const USAGE: &str = "\
+cc-switch-cli — control CC Switch from the terminal
+
+USAGE:
+    cc-switch-cli [OPTIONS] <COMMAND>
+
+COMMANDS:
+    status                         Show whether the app is running and where data lives
+    list [APP]                     List providers (all apps, or one app)
+    switch <APP> <PROVIDER>        Switch APP to PROVIDER (id or name)
+    profile list                   List projects
+    profile activate <PROJECT>     Activate a project (id or name)
+    proxy status                   Show the local proxy status
+    usage today [APP]              Show today's usage
+    hook <SHELL>                   Print the project hook for bash|zsh|fish|pwsh
+    completions <SHELL>            Print shell completions for bash|zsh|fish|pwsh
+
+OPTIONS:
+    --scope <SCOPE>    Project scope: claude (default), codex, claude-desktop
+    -y, --yes          Do not ask for confirmation (required when not on a terminal)
+    -q, --quiet        Print only errors
+    --json             Print machine-readable JSON
+    --direct           Work on the database even if the app is running
+    --remote           Fail instead of opening the database when the app is closed
+    -h, --help         Show this help
+    -V, --version      Show the version
+
+APPS: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes
+";
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Options {
+    pub json: bool,
+    pub yes: bool,
+    pub quiet: bool,
+    pub direct: bool,
+    pub remote: bool,
+    pub scope: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Help,
+    Version,
+    Status,
+    List {
+        app: Option<String>,
+    },
+    Switch {
+        app: String,
+        provider: String,
+    },
+    ProfileList,
+    ProfileActivate {
+        profile: String,
+    },
+    ProxyStatus,
+    UsageToday {
+        app: Option<String>,
+    },
+    Hook {
+        shell: String,
+    },
+    Completions {
+        shell: String,
+    },
+    /// Hidden: names for shell completion (`providers <app>` / `profiles`).
+    Complete {
+        what: String,
+        app: Option<String>,
+    },
+}
+
+impl Command {
+    fn is_mutation(&self) -> bool {
+        matches!(self, Self::Switch { .. } | Self::ProfileActivate { .. })
+    }
+}
+
+/// Parse arguments (without the program name).
+pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
+    let mut opts = Options::default();
+    let mut pos: Vec<String> = Vec::new();
+    let mut it = args.iter();
+    let mut help = false;
+    let mut version = false;
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--json" => opts.json = true,
+            "-y" | "--yes" => opts.yes = true,
+            "-q" | "--quiet" => opts.quiet = true,
+            "--direct" => opts.direct = true,
+            "--remote" => opts.remote = true,
+            "-h" | "--help" => help = true,
+            "-V" | "--version" => version = true,
+            "--scope" => {
+                opts.scope = Some(it.next().ok_or("--scope needs a value")?.clone());
+            }
+            s if s.starts_with("--scope=") => opts.scope = Some(s["--scope=".len()..].to_string()),
+            "--" => pos.extend(it.by_ref().cloned()),
+            s if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option: {s}")),
+            _ => pos.push(arg.clone()),
+        }
+    }
+    if opts.direct && opts.remote {
+        return Err("--direct and --remote cannot be combined".into());
+    }
+    if version {
+        return Ok((Command::Version, opts));
+    }
+    if help {
+        return Ok((Command::Help, opts));
+    }
+    let p: Vec<&str> = pos.iter().map(String::as_str).collect();
+    let cmd = match p.as_slice() {
+        [] | ["help"] => Command::Help,
+        ["version"] => Command::Version,
+        ["status"] => Command::Status,
+        ["list"] => Command::List { app: None },
+        ["list", app] => Command::List {
+            app: Some(app.to_string()),
+        },
+        ["switch", app, provider] => Command::Switch {
+            app: app.to_string(),
+            provider: provider.to_string(),
+        },
+        ["switch", ..] => return Err("usage: switch <APP> <PROVIDER>".into()),
+        ["profile", "list"] | ["profiles"] => Command::ProfileList,
+        ["profile", "activate", profile] => Command::ProfileActivate {
+            profile: profile.to_string(),
+        },
+        ["profile", ..] => return Err("usage: profile list | profile activate <PROJECT>".into()),
+        ["proxy", "status"] | ["proxy"] => Command::ProxyStatus,
+        ["usage", "today"] | ["usage"] => Command::UsageToday { app: None },
+        ["usage", "today", app] => Command::UsageToday {
+            app: Some(app.to_string()),
+        },
+        ["hook", shell] => Command::Hook {
+            shell: shell.to_string(),
+        },
+        ["completions", shell] => Command::Completions {
+            shell: shell.to_string(),
+        },
+        ["__complete", "providers", app] => Command::Complete {
+            what: "providers".into(),
+            app: Some(app.to_string()),
+        },
+        ["__complete", "profiles"] => Command::Complete {
+            what: "profiles".into(),
+            app: None,
+        },
+        [other, ..] => return Err(format!("unknown command: {other} (see --help)")),
+    };
+    Ok((cmd, opts))
+}
+
+/// Entry point of the `cc-switch-cli` binary.
+pub fn main() -> ! {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = run(&args, &mut std::io::stdout(), &mut std::io::stderr());
+    std::process::exit(code)
+}
+
+/// Run the CLI with `args`; returns the exit code.
+pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let (cmd, opts) = match parse(args) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return exit::USAGE;
+        }
+    };
+    match &cmd {
+        Command::Help => {
+            let _ = write!(out, "{USAGE}");
+            return exit::OK;
+        }
+        Command::Version => {
+            let _ = writeln!(out, "{BIN} {}", env!("CARGO_PKG_VERSION"));
+            return exit::OK;
+        }
+        Command::Hook { shell } => {
+            return match HookShell::parse(shell) {
+                Ok(shell) => {
+                    let _ = write!(out, "{}", hook_script_cli(shell, &self_path()));
+                    exit::OK
+                }
+                Err(e) => {
+                    let _ = writeln!(err, "error: {e}");
+                    exit::USAGE
+                }
+            };
+        }
+        Command::Completions { shell } => {
+            return match completions::script(shell) {
+                Some(script) => {
+                    let _ = write!(out, "{script}");
+                    exit::OK
+                }
+                None => {
+                    let _ = writeln!(err, "error: unsupported shell: {shell}");
+                    exit::USAGE
+                }
+            };
+        }
+        _ => {}
+    }
+    if cmd.is_mutation() && !opts.yes && !confirm(&cmd, &opts, err) {
+        return exit::USAGE;
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return exit::FAILED;
+        }
+    };
+    runtime.block_on(execute(cmd, opts, out, err))
+}
+
+/// The CLI's own path, embedded in the generated hook.
+fn self_path() -> String {
+    std::env::current_exe()
+        .ok()
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| BIN.to_string())
+}
+
+/// Ask on the terminal; refuse when not interactive.
+fn confirm(cmd: &Command, opts: &Options, err: &mut dyn Write) -> bool {
+    let question = match cmd {
+        Command::Switch { app, provider } => format!("Switch {app} to '{provider}'?"),
+        Command::ProfileActivate { profile } => format!(
+            "Activate project '{profile}' ({})?",
+            opts.scope.as_deref().unwrap_or("claude")
+        ),
+        _ => return true,
+    };
+    if !std::io::stdin().is_terminal() {
+        let _ = writeln!(err, "error: not a terminal; pass --yes to confirm");
+        return false;
+    }
+    let _ = write!(err, "{question} [y/N] ");
+    let _ = err.flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut answer);
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+enum Backend {
+    Remote(Box<Client>),
+    Direct(ApiContext),
+}
+
+impl Backend {
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        match self {
+            Self::Remote(client) => client.call(method, params).await.map_err(|e| e.to_string()),
+            Self::Direct(ctx) => {
+                local_api::dispatch(ctx, method, params)
+                    .await
+                    .map_err(|e| match e {
+                        local_api::methods::MethodError::NotFound => {
+                            format!("unknown method {method}")
+                        }
+                        local_api::methods::MethodError::App(e) => e.to_string(),
+                    })
+            }
+        }
+    }
+
+    fn is_remote(&self) -> bool {
+        matches!(self, Self::Remote(_))
+    }
+}
+
+/// Secrets resolve through the keychain like in the app. Test homes never
+/// touch the real keychain.
+fn init_secrets() {
+    if std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
+        crate::secrets::install(Err("test home".into()), false);
+    } else {
+        crate::secrets::init_from_settings_file_without_probe();
+    }
+}
+
+async fn connect(opts: &Options) -> Result<Backend, (i32, String)> {
+    let discovery = local_api::read_discovery_at(&local_api::discovery_path());
+    if !opts.direct {
+        if let Some(d) = &discovery {
+            match Client::connect(d).await {
+                Ok(client) => return Ok(Backend::Remote(Box::new(client))),
+                Err(ClientError::Unauthorized(m)) => {
+                    return Err((exit::FAILED, format!("local API rejected the token: {m}")))
+                }
+                Err(_) => {}
+            }
+        }
+        if opts.remote {
+            return Err((exit::UNREACHABLE, "CC Switch is not running".into()));
+        }
+    }
+    // The app may keep its database in a custom folder (Settings → data dir).
+    if let Some(dir) = discovery.map(|d| PathBuf::from(d.data_dir)) {
+        if dir.join("cc-switch.db").is_file() && !crate::portable::is_portable() {
+            crate::app_store::set_app_config_dir_override(Some(dir));
+        }
+    }
+    let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+    if !db_path.is_file() {
+        return Err((
+            exit::FAILED,
+            format!(
+                "no CC Switch database at {} (start CC Switch once first)",
+                db_path.display()
+            ),
+        ));
+    }
+    let db = crate::database::Database::init().map_err(|e| (exit::FAILED, e.to_string()))?;
+    let state = crate::store::AppState::new(Arc::new(db));
+    Ok(Backend::Direct(ApiContext {
+        state,
+        events: Arc::new(NoEvents),
+    }))
+}
+
+async fn execute(cmd: Command, opts: Options, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    init_secrets();
+    let mut backend = match connect(&opts).await {
+        Ok(b) => b,
+        Err((code, msg)) => {
+            let _ = writeln!(err, "error: {msg}");
+            return code;
+        }
+    };
+    if !backend.is_remote() && !opts.quiet && cmd.is_mutation() {
+        let _ = writeln!(
+            err,
+            "note: CC Switch is not running; changing the database directly"
+        );
+    }
+    let result = run_command(&mut backend, &cmd, &opts).await;
+    match result {
+        Ok(value) if matches!(cmd, Command::Complete { .. }) => {
+            for name in value.as_array().into_iter().flatten() {
+                let _ = writeln!(out, "{}", name.as_str().unwrap_or_default());
+            }
+            exit::OK
+        }
+        Ok(value) => {
+            if opts.json {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    serde_json::to_string_pretty(&value).unwrap_or_default()
+                );
+            } else if !opts.quiet {
+                let _ = write!(out, "{}", format::human(&cmd, &value, backend.is_remote()));
+            }
+            exit::OK
+        }
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            exit::FAILED
+        }
+    }
+}
+
+async fn run_command(
+    backend: &mut Backend,
+    cmd: &Command,
+    opts: &Options,
+) -> Result<Value, String> {
+    match cmd {
+        Command::Status => {
+            let mut info = backend.call("app.info", json!({})).await?;
+            if let Some(obj) = info.as_object_mut() {
+                obj.insert("running".into(), json!(backend.is_remote()));
+            }
+            Ok(info)
+        }
+        Command::List { app: Some(app) } => {
+            let v = backend
+                .call("providers.list", json!({ "app": app }))
+                .await?;
+            Ok(json!([v]))
+        }
+        Command::List { app: None } => {
+            let apps = backend.call("apps.list", json!({})).await?;
+            let mut all = Vec::new();
+            for app in apps.as_array().into_iter().flatten() {
+                let id = app.get("id").and_then(Value::as_str).unwrap_or_default();
+                let v = backend.call("providers.list", json!({ "app": id })).await?;
+                if v.get("providers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|p| !p.is_empty())
+                {
+                    all.push(v);
+                }
+            }
+            Ok(Value::Array(all))
+        }
+        Command::Switch { app, provider } => {
+            backend
+                .call(
+                    "providers.switch",
+                    json!({ "app": app, "provider": provider }),
+                )
+                .await
+        }
+        Command::ProfileList => backend.call("profiles.list", json!({})).await,
+        Command::ProfileActivate { profile } => {
+            backend
+                .call(
+                    "profiles.activate",
+                    json!({ "profile": profile, "scope": opts.scope }),
+                )
+                .await
+        }
+        Command::ProxyStatus => backend.call("proxy.status", json!({})).await,
+        Command::UsageToday { app } => backend.call("usage.today", json!({ "app": app })).await,
+        Command::Complete { what, app } => {
+            let (value, key) = if what == "profiles" {
+                (backend.call("profiles.list", json!({})).await?, "profiles")
+            } else {
+                let app = app.clone().unwrap_or_default();
+                (
+                    backend
+                        .call("providers.list", json!({ "app": app }))
+                        .await?,
+                    "providers",
+                )
+            };
+            Ok(Value::Array(
+                value
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.get("name").cloned())
+                    .collect(),
+            ))
+        }
+        Command::Help | Command::Version | Command::Hook { .. } | Command::Completions { .. } => {
+            Ok(Value::Null)
+        }
+    }
+}

@@ -1,8 +1,10 @@
 //! 项目 Profile 管理命令
 
+use crate::app_config::AppType;
 use crate::error::AppError;
+use crate::local_api::EventSink;
 use serde::Serialize;
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 
 use crate::database::Profile;
 use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService};
@@ -61,36 +63,43 @@ pub struct ProfilesResponse {
 /// 只对项目所属分组内的应用发 provider-switched。UI 与托盘两个入口必须
 /// 共用此函数，保证事件 payload 形状一致（前端 App.tsx 的
 /// provider-switched 监听依赖该形状）。
+///
+/// PL-02: the local API emits through the same function (`EventSink` is
+/// implemented for `AppHandle`).
 pub fn emit_profile_apply_events(
-    app: &tauri::AppHandle,
+    events: &dyn EventSink,
     state: &AppState,
     profile_id: &str,
     scope: ProfileScope,
 ) {
     for app_type in scope.apps().iter() {
-        let app_str = app_type.as_str();
-        let (proxy_enabled, auto_failover_enabled) = state.db.get_proxy_flags_sync(app_str);
-        let provider_id = crate::settings::get_effective_current_provider(&state.db, app_type)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let event_data = serde_json::json!({
+        emit_provider_switched(events, state, app_type);
+    }
+    events.emit(
+        "profile-applied",
+        serde_json::json!({ "profileId": profile_id, "scope": scope.as_str() }),
+    );
+    events.refresh_tray();
+}
+
+/// `provider-switched` with the payload shape the UI listens for
+/// (`appType`, `proxyEnabled`, `autoFailoverEnabled`, `providerId`).
+pub fn emit_provider_switched(events: &dyn EventSink, state: &AppState, app_type: &AppType) {
+    let app_str = app_type.as_str();
+    let (proxy_enabled, auto_failover_enabled) = state.db.get_proxy_flags_sync(app_str);
+    let provider_id = crate::settings::get_effective_current_provider(&state.db, app_type)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    events.emit(
+        "provider-switched",
+        serde_json::json!({
             "appType": app_str,
             "proxyEnabled": proxy_enabled,
             "autoFailoverEnabled": auto_failover_enabled,
             "providerId": provider_id,
-        });
-        if let Err(e) = app.emit("provider-switched", event_data) {
-            log::error!("发射 provider-switched 事件失败: {e}");
-        }
-    }
-    if let Err(e) = app.emit(
-        "profile-applied",
-        serde_json::json!({ "profileId": profile_id, "scope": scope.as_str() }),
-    ) {
-        log::error!("发射 profile-applied 事件失败: {e}");
-    }
-    crate::tray::refresh_tray_menu(app);
+        }),
+    );
 }
 
 #[tauri::command]

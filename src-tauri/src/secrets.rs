@@ -647,15 +647,35 @@ pub fn protected(value: &Value, scope: &str) -> Value {
 /// Read the `secureStorage` preference straight from settings.json (the
 /// settings store itself resolves references, so it must load after this).
 pub fn init_from_settings_file() {
-    let path = crate::config::get_home_dir()
-        .join(".cc-switch")
-        .join("settings.json");
+    init_from_settings(true);
+}
+
+/// PL-01: the CLI runs often and only reads entries the app wrote, so it
+/// skips the write/read/delete probe (a failing read falls back as usual).
+pub fn init_from_settings_file_without_probe() {
+    init_from_settings(false);
+}
+
+fn init_from_settings(probe_keychain: bool) {
+    let path = crate::config::cc_switch_data_dir().join("settings.json");
     let enabled = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .and_then(|v| v.get("secureStorage").and_then(Value::as_bool))
         .unwrap_or(true);
-    init_os_keychain(enabled);
+    // PL-09: a portable install must not leave keychain entries on the host.
+    if crate::portable::is_portable() {
+        install(
+            Err(crate::portable::KEYCHAIN_DISABLED_REASON.to_string()),
+            enabled,
+        );
+        return;
+    }
+    if probe_keychain {
+        init_os_keychain(enabled);
+    } else {
+        install(Ok(Box::new(KeyringBackend)), enabled);
+    }
 }
 
 /// Whether `value` contains any reference.
