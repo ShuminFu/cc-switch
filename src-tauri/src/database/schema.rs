@@ -397,15 +397,9 @@ impl Database {
                         log::info!(
                             "迁移数据库从 v1 到 v2（添加使用统计表和完整字段，重构 skills 表）"
                         );
-                        Self::ensure_snapshot_tables(
-                            conn,
-                            &[
-                                "model_pricing",
-                                "provider_health",
-                                "proxy_config",
-                                "proxy_request_logs",
-                            ],
-                        )?;
+                        // model_pricing / proxy_request_logs are created by the
+                        // step itself; these two only ever came from create_tables.
+                        Self::ensure_snapshot_tables(conn, &["provider_health", "proxy_config"])?;
                         Self::migrate_v1_to_v2(conn)?;
                         Self::set_user_version(conn, 2)?;
                     }
@@ -431,7 +425,6 @@ impl Database {
                     }
                     5 => {
                         log::info!("迁移数据库从 v5 到 v6（使用量聚合表 + Copilot 模板类型统一）");
-                        Self::ensure_snapshot_tables(conn, &["usage_daily_rollups"])?;
                         Self::migrate_v5_to_v6(conn)?;
                         Self::set_user_version(conn, 6)?;
                     }
@@ -442,7 +435,6 @@ impl Database {
                     }
                     7 => {
                         log::info!("迁移数据库从 v7 到 v8（会话日志使用追踪 + 修正模型定价）");
-                        Self::ensure_snapshot_tables(conn, &["session_log_sync"])?;
                         Self::migrate_v7_to_v8(conn)?;
                         Self::set_user_version(conn, 8)?;
                     }
@@ -463,7 +455,6 @@ impl Database {
                     }
                     11 => {
                         log::info!("迁移数据库从 v11 到 v12（添加项目 Profiles 表）");
-                        Self::ensure_snapshot_tables(conn, &["profiles"])?;
                         Self::migrate_v11_to_v12(conn)?;
                         Self::set_user_version(conn, 12)?;
                     }
@@ -1709,6 +1700,12 @@ impl Database {
     /// this step creates them once.
     fn migrate_v15_to_v16(conn: &Connection) -> Result<(), AppError> {
         Self::create_request_logs_usage_indexes_if_supported(conn)?;
+        // Indexes the snapshot defines on existing tables (the tables exist,
+        // so only missing indexes are created).
+        Self::ensure_snapshot_tables(
+            conn,
+            &["providers", "proxy_request_logs", "stream_check_logs"],
+        )?;
         // A development build between two commits of 2026-07-13 (never
         // released) used schema v14 for 1-hour cache-TTL accounting, which was
         // reverted the same day; v14 was later reused for Grok Build. Drop that
