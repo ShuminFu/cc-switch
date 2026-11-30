@@ -12,7 +12,9 @@ export type ActivityKind =
   | "webhook_failed"
   | "usage_digest"
   | "usage_anomaly"
-  | "hook_failed";
+  | "hook_failed"
+  | "sync_remote_applied"
+  | "key_rotated";
 
 export interface ActivityEvent {
   id: number;

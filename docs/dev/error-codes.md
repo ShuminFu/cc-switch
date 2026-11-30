@@ -24,6 +24,22 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `PROVIDER_LIMIT_EXCEEDED` | spend limit reached | `providers` |
 | *i18n key* (e.g. `usage_script.timeout`) | `AppError::Localized` | `zh`, `en` |
 
+### Sync, teams and backups (N3)
+
+| Code | Meaning |
+|---|---|
+| `sync.not_configured` | no enabled WebDAV/S3 sync |
+| `sync.passphrase_rotated` | another device changed the sync passphrase (TS-05); the UI asks for the new one (`accept_sync_passphrase`) |
+| `sync.passphrase_wrong` / `sync.passphrase_required` | wrong or missing sync passphrase |
+| `sync.passphrase_too_short` | new passphrase under 8 characters |
+| `sync.remote_busy` | the remote kept changing during a merge; retry |
+| `team.signature_invalid` | team bundle signature does not verify with the subscription's key |
+| `team.bundle_contains_secret` | a team bundle carried an API key and was rejected |
+| `team.bundle_invalid` / `team.public_key_invalid` / `team.subscription_not_found` / `team.bundle_changed` | bundle / subscription problems |
+| `git_export.git_failed` / `git_export.path_required` | git CLI failed / no repository folder |
+| `backup.passphrase_required` / `backup.passphrase_wrong` / `backup.passphrase_too_short` / `backup.archive_invalid` / `backup.folder_required` | scheduled backup errors (TS-06) |
+| `key_rotation.key_not_found` / `key_rotation.same_key` / `key_rotation.new_key_required` | key rotation errors (TS-07) |
+
 Commands still returning `Result<_, String>` reject with a plain string (`code` undefined). New commands should return `AppError`.
 
 Proxy HTTP errors use a separate envelope (`{"error": {"type", "message"}}`) with types `invalid_request_error` (400), `authentication_error` (401), `billing_error` (402, spend limit), `proxy_error`.

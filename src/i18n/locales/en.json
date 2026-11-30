@@ -3316,7 +3316,9 @@
       "webhook_failed": "Usage webhook to {{host}} failed ({{event}}): {{error}}",
       "usage_digest": "Usage digest {{period}}: ${{totalCostUsd}}, {{requestCount}} requests, top model {{topModel}}, {{anomalies}} anomalies",
       "usage_anomaly": "{{app}}: unusual {{metric}} in the last hour",
-      "hook_failed": "{{app}}: request hook of {{provider}} failed: {{error}}"
+      "hook_failed": "{{app}}: request hook of {{provider}} failed: {{error}}",
+      "sync_remote_applied": "{{service}}: applied {{changes}} changes from other devices",
+      "key_rotated": "API key rotated in {{providers}} providers"
     },
     "notifyTitle": "Also show a system notification for",
     "kindLabels": {
@@ -3331,7 +3333,9 @@
       "webhook_failed": "Webhook failures",
       "usage_digest": "Usage digest",
       "usage_anomaly": "Usage anomalies",
-      "hook_failed": "Request hook failures"
+      "hook_failed": "Request hook failures",
+      "sync_remote_applied": "Changes from other devices",
+      "key_rotated": "API key rotations"
     },
     "openInspector": "Open in inspector"
   },
@@ -3559,6 +3563,167 @@
       "ok": "Hook ran successfully in {{ms}} ms",
       "failed": "Hook failed: {{error}}",
       "invalidSample": "The sample request is not valid JSON"
+    }
+  },
+  "teamSync": {
+    "syncNow": "Sync now",
+    "unsynced": "{{count}} local changes not synced yet",
+    "syncFailed": "Sync failed: {{error}}",
+    "backgroundConflicts": "Another device changed the same items. Choose which version to keep.",
+    "resolve": "Resolve",
+    "outcome": {
+      "unchanged": "Already up to date",
+      "uploaded": "Uploaded {{kept}} local changes",
+      "remoteApplied": "Applied {{applied}} changes from other devices",
+      "merged": "Merged: {{applied}} changes from other devices, {{kept}} local changes uploaded",
+      "conflicts": "Some items were changed on both devices",
+      "localChangesPending": "Local changes are waiting to be synced"
+    },
+    "merge": {
+      "title": "Merge changes item by item",
+      "descriptionOn": "Providers, MCP servers, skills, prompts and profiles are merged one by one, so edits made on different devices are kept. When the same item changed on both devices you choose which version wins.",
+      "descriptionOff": "Legacy mode: upload and download replace the whole configuration. Concurrent edits on two devices can be lost. This option will be removed in a future release."
+    },
+    "background": {
+      "title": "Check for changes from other devices in the background",
+      "interval": "Check interval in minutes",
+      "minutes": "minutes",
+      "description": "Only a small manifest is fetched; data is downloaded when it changed and applied automatically if this device has no unsynced changes. Requires auto sync."
+    },
+    "kinds": {
+      "provider": "Provider",
+      "mcp": "MCP server",
+      "skill": "Skill",
+      "prompt": "Prompt",
+      "profile": "Profile",
+      "skill_repo": "Skill repository",
+      "setting": "Setting"
+    },
+    "conflicts": {
+      "title": "Resolve sync conflicts",
+      "description": "{{count}} items were changed on this device and on another device since the last sync. Choose which version to keep for each item.",
+      "allLocal": "Keep all from this device",
+      "allRemote": "Use all from the other device",
+      "remoteFrom": "other version from {{device}}, {{time}}",
+      "keepLocal": "Keep mine",
+      "keepDeleted": "Keep deleted",
+      "useRemote": "Use theirs",
+      "useDeleted": "Delete it",
+      "field": "Field",
+      "thisDevice": "This device",
+      "otherDevice": "Other device",
+      "apply": "Apply and sync"
+    },
+    "passphrase": {
+      "label": "Sync passphrase",
+      "repeat": "Repeat the passphrase",
+      "mismatch": "The passphrases do not match.",
+      "accepted": "New sync passphrase saved",
+      "rotated": "Sync passphrase changed and the remote data re-encrypted",
+      "promptTitle": "Enter the new sync passphrase",
+      "promptDescription": "The sync passphrase was changed on another device. Enter the new passphrase to keep syncing.",
+      "rotateTitle": "Change the sync passphrase",
+      "rotateDescription": "The remote data is re-encrypted with the new passphrase. Other devices are asked for it on their next sync; a device that does not know it can no longer read the data.",
+      "rotateConfirm": "Change and re-encrypt"
+    },
+    "devices": {
+      "title": "Devices",
+      "show": "Show devices",
+      "rotate": "Change passphrase / revoke access",
+      "description": "Devices that synced with this remote. To revoke a device's access, change the sync passphrase and enter the new one only on the devices you trust.",
+      "thisDevice": "(this device)",
+      "lastSeen": "last sync {{time}} · v{{version}} · {{platform}}",
+      "needsPassphrase": "needs the new passphrase"
+    },
+    "team": {
+      "title": "Team workspaces",
+      "subtitle": "Subscribe to signed bundles of providers, MCP servers, skills and prompts",
+      "description": "A team bundle is a signed JSON file hosted on any URL or Git repository. It never contains API keys: you enter your own key when a provider is added. Updates are shown as a diff before anything changes.",
+      "subscriptions": "Team subscriptions",
+      "none": "No team subscriptions yet.",
+      "version": "Applied bundle version {{version}}",
+      "notApplied": "Not applied yet",
+      "check": "Check for updates",
+      "unsubscribe": "Unsubscribe",
+      "add": "Subscribe to a team bundle",
+      "name": "Name",
+      "url": "Bundle URL",
+      "publicKey": "Team public key (minisign)",
+      "signatureHint": "The bundle must be signed (minisign or tauri signer); the signature is downloaded from the URL with \".sig\" appended.",
+      "subscribe": "Subscribe",
+      "subscribed": "Subscribed. Use \"Check for updates\" to review the bundle.",
+      "checkFailed": "Could not check the team bundle: {{error}}",
+      "applied": "Applied {{count}} items from the team bundle",
+      "appliedWithErrors": "Applied {{count}} items; some failed: {{errors}}",
+      "exportTitle": "Create a bundle (team admins)",
+      "exportDescription": "Exports your providers (without API keys), MCP servers, prompts and profiles as a bundle. Sign the file before publishing it.",
+      "teamName": "Team name",
+      "bundleVersion": "Bundle version",
+      "export": "Export bundle",
+      "exported": "Bundle written to {{path}}",
+      "previewTitle": "{{team}} bundle v{{version}}",
+      "previewFrom": "Changes since version {{version}}. Review them before applying.",
+      "previewFirst": "Items in this bundle. Review them before applying.",
+      "upToDate": "Everything is up to date.",
+      "change": {
+        "added": "new",
+        "changed": "changed",
+        "removed": "removed from bundle",
+        "unchanged": "unchanged",
+        "exists": "already exists locally"
+      },
+      "localModified": "edited locally",
+      "keepLocal": "Keep my version",
+      "secretFor": "Your key for {{field}}",
+      "unchangedCount": "{{count}} items are unchanged.",
+      "apply": "Apply selected"
+    },
+    "git": {
+      "title": "Git repository",
+      "subtitle": "Keep a readable, secret-free copy of the configuration in Git",
+      "description": "Writes one JSON file per provider, MCP server, skill, prompt and profile to a folder and commits it. API keys are never written (keychain references or empty values). You can import the folder on another machine.",
+      "auto": "Export automatically after every change",
+      "folder": "Repository folder",
+      "browse": "Choose folder",
+      "gitFound": "git was found: changes are committed.",
+      "gitMissing": "git was not found: the folder is updated without commits.",
+      "exportNow": "Export now",
+      "import": "Import from folder",
+      "committed": "Exported and committed ({{written}} files written, {{removed}} removed)",
+      "exported": "Exported ({{written}} files written, {{removed}} removed)",
+      "imported": "Imported {{imported}} items ({{unchanged}} unchanged)",
+      "lastExport": "Last export: {{time}}"
+    },
+    "backup": {
+      "title": "Encrypted scheduled backups",
+      "description": "Backs up the database and skills, encrypted with a passphrase, to a folder such as iCloud Drive, Dropbox or a NAS. Only the newest backups are kept.",
+      "folder": "Backup folder",
+      "interval": "Every (hours)",
+      "retain": "Keep",
+      "passphrase": "Backup passphrase (at least 8 characters)",
+      "passphraseSet": "Passphrase set (type to change it)",
+      "now": "Back up now",
+      "done": "Backup created: {{file}}",
+      "restored": "Backup restored",
+      "last": "Last backup: {{time}}",
+      "list": "Backups in the folder",
+      "restore": "Restore",
+      "restoreTitle": "Restore this backup?",
+      "restoreMessage": "Your current configuration is replaced by {{file}}. A safety copy of the current database is taken first."
+    },
+    "keys": {
+      "title": "Rotate an API key",
+      "open": "Rotate key…",
+      "description": "Replace a key in every provider that uses it, rewrite the live configs and remove the old key from the keychain.",
+      "pick": "Choose the key to replace. Keys are shown masked.",
+      "none": "No provider has an API key.",
+      "usedBy": "used by {{count}} providers",
+      "affected": "{{count}} providers will be updated:",
+      "current": "active",
+      "newKey": "New API key",
+      "rotate": "Replace key",
+      "done": "Key replaced in {{count}} providers",
+      "partial": "Key replaced in {{count}} providers; some failed: {{errors}}"
     }
   }
 }

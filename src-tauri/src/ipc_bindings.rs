@@ -16,11 +16,17 @@ mod generate {
     use crate::proxy::types::{
         GlobalProxyConfig, ProxyConfig, ProxyServerInfo, ProxyStatus, ProxyTakeoverStatus,
     };
+    use crate::services::git_export::{GitExportResult, GitExportSettings, GitImportResult};
     use crate::services::importers::{DetectedCli, ImportApplyResult, ImportCandidate};
+    use crate::services::key_rotation::{KeyRotationResult, KeyUsage};
     use crate::services::live_watch::LiveDrift;
     use crate::services::provider::{BulkDeleteResult, BulkFailure, LiveChangePreview};
     use crate::services::provider_status::ProviderRuntimeStatus;
     use crate::services::resource_tags::ResourceTags;
+    use crate::services::scheduled_backup::{ScheduledBackupEntry, ScheduledBackupSettings};
+    use crate::services::sync_local::SyncPreferences;
+    use crate::services::sync_merge::{ConflictSide, SyncDevice, SyncOutcome};
+    use crate::services::team_bundle::{BundleApplyResult, BundlePreview, TeamSubscription};
     use crate::services::usage_controls::{
         anomaly::AnomalySettings,
         budget::{Budget, BudgetStatus},
@@ -577,6 +583,204 @@ mod generate {
                 args: vec![],
                 ret: format!("{}[]", ty::<DetectedCli>()),
                 imports: vec![ty::<DetectedCli>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_sync_preferences",
+                args: vec![],
+                ret: ty::<SyncPreferences>(),
+                imports: vec![ty::<SyncPreferences>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_sync_preferences",
+                args: vec![("prefs", ty::<SyncPreferences>())],
+                ret: ty::<SyncPreferences>(),
+                imports: vec![ty::<SyncPreferences>()],
+                generic: false,
+            },
+            Cmd {
+                name: "sync_now",
+                args: vec![(
+                    "resolutions?",
+                    format!("Record<string, {}>", ty::<ConflictSide>()),
+                )],
+                ret: ty::<SyncOutcome>(),
+                imports: vec![ty::<SyncOutcome>(), ty::<ConflictSide>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_unsynced_change_count",
+                args: vec![],
+                ret: "number".to_string(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "list_sync_devices",
+                args: vec![],
+                ret: format!("{}[]", ty::<SyncDevice>()),
+                imports: vec![ty::<SyncDevice>()],
+                generic: false,
+            },
+            Cmd {
+                name: "rotate_sync_passphrase",
+                args: vec![("newPassphrase", ty::<String>())],
+                ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "accept_sync_passphrase",
+                args: vec![("passphrase", ty::<String>())],
+                ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "list_team_subscriptions",
+                args: vec![],
+                ret: format!("{}[]", ty::<TeamSubscription>()),
+                imports: vec![ty::<TeamSubscription>()],
+                generic: false,
+            },
+            Cmd {
+                name: "subscribe_team_bundle",
+                args: vec![
+                    ("name", ty::<String>()),
+                    ("url", ty::<String>()),
+                    ("publicKey", ty::<String>()),
+                ],
+                ret: ty::<TeamSubscription>(),
+                imports: vec![ty::<TeamSubscription>()],
+                generic: false,
+            },
+            Cmd {
+                name: "unsubscribe_team_bundle",
+                args: vec![("id", ty::<String>())],
+                ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "preview_team_bundle",
+                args: vec![("id", ty::<String>())],
+                ret: ty::<BundlePreview>(),
+                imports: vec![ty::<BundlePreview>()],
+                generic: false,
+            },
+            Cmd {
+                name: "apply_team_bundle",
+                args: vec![
+                    ("id", ty::<String>()),
+                    ("bundleVersion", "number".to_string()),
+                    ("selected", "string[]".to_string()),
+                    (
+                        "secrets?",
+                        "Record<string, Record<string, string>>".to_string(),
+                    ),
+                    ("overrides?", "string[]".to_string()),
+                ],
+                ret: ty::<BundleApplyResult>(),
+                imports: vec![ty::<BundleApplyResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "export_team_bundle",
+                args: vec![
+                    ("team", ty::<String>()),
+                    ("bundleVersion", "number".to_string()),
+                    ("path", ty::<String>()),
+                ],
+                ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "get_git_export_settings",
+                args: vec![],
+                ret: ty::<GitExportSettings>(),
+                imports: vec![ty::<GitExportSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_git_export_settings",
+                args: vec![("enabled", ty::<bool>()), ("repoPath", ty::<String>())],
+                ret: ty::<GitExportSettings>(),
+                imports: vec![ty::<GitExportSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "run_git_export",
+                args: vec![],
+                ret: ty::<GitExportResult>(),
+                imports: vec![ty::<GitExportResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "import_git_config",
+                args: vec![("path?", ty::<String>())],
+                ret: ty::<GitImportResult>(),
+                imports: vec![ty::<GitImportResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_scheduled_backup_settings",
+                args: vec![],
+                ret: ty::<ScheduledBackupSettings>(),
+                imports: vec![ty::<ScheduledBackupSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_scheduled_backup_settings",
+                args: vec![
+                    ("enabled", ty::<bool>()),
+                    ("folder", ty::<String>()),
+                    ("intervalHours", "number".to_string()),
+                    ("retain", "number".to_string()),
+                    ("passphrase?", ty::<String>()),
+                ],
+                ret: ty::<ScheduledBackupSettings>(),
+                imports: vec![ty::<ScheduledBackupSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "run_scheduled_backup",
+                args: vec![],
+                ret: ty::<ScheduledBackupEntry>(),
+                imports: vec![ty::<ScheduledBackupEntry>()],
+                generic: false,
+            },
+            Cmd {
+                name: "list_scheduled_backups",
+                args: vec![],
+                ret: format!("{}[]", ty::<ScheduledBackupEntry>()),
+                imports: vec![ty::<ScheduledBackupEntry>()],
+                generic: false,
+            },
+            Cmd {
+                name: "restore_scheduled_backup",
+                args: vec![("fileName", ty::<String>())],
+                ret: ty::<String>(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "list_api_key_usages",
+                args: vec![],
+                ret: format!("{}[]", ty::<KeyUsage>()),
+                imports: vec![ty::<KeyUsage>()],
+                generic: false,
+            },
+            Cmd {
+                name: "rotate_api_key",
+                args: vec![
+                    ("keyHash", ty::<String>()),
+                    ("newKey", ty::<String>()),
+                    ("dryRun", ty::<bool>()),
+                ],
+                ret: ty::<KeyRotationResult>(),
+                imports: vec![ty::<KeyRotationResult>()],
                 generic: false,
             },
             Cmd {

@@ -428,6 +428,8 @@ impl Database {
         Self::create_session_index_table(conn)?;
         // PX-02..PX-10: routing rules, captured bodies, replay/shadow logs, hooks.
         Self::create_proxy_tools_tables(conn)?;
+        // TS-01: per-record sync change log.
+        Self::create_sync_changelog_table(conn)?;
 
         Ok(())
     }

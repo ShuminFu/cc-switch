@@ -78,6 +78,13 @@ client CLI ──► server.rs (hyper accept loop, access control, header-case r
 * **HTTP/2: evaluated, not adopted.** (1) HTTP/2 lowercases header names on the wire, which defeats the header-case fidelity the raw path exists for (PRX-05), and the Anthropic-format upstreams are exactly the ones that need it. (2) The reqwest path would need the `http2` feature and ALPN; relays in front of OpenAI-compatible APIs are inconsistent about h2 with long-lived SSE, so a regression is likely for little gain. (3) The first-request cost was the handshake, which pooling plus pre-warming already removes; CLI workloads stay well within HTTP/1.1 keep-alive pools (8 idle connections per host). Revisit if a provider requires h2 or connection counts become a problem.
 * **Network exposure**: binding to a non-loopback address requires remote clients to send the per-install access token (`proxy/access.rs`).
 
+## Sync, teams and backups (N3)
+
+* **Merge sync** (`services/sync_merge.rs`, TS-01): records (`services/sync_records.rs`) are compared three-way — local hash, remote hash (from the remote `db.sql`), and the base hash at the last sync in `sync_changelog`. One-sided changes merge automatically; true conflicts are returned to the UI (`SyncConflictDialog`) and resolved per record. The merged database is uploaded as a normal snapshot (plus `changelog.json`), so older clients still read it. Transports implement `SyncTransport` (`services/sync_transport.rs`: WebDAV, S3, memory for tests). The legacy whole-snapshot mode stays behind `syncMode = "snapshot"` for one release.
+* **Background sync** (`services/sync_poll.rs`, TS-02): polls the manifest hash, pulls only when it changed and nothing local is unsynced; exponential backoff on errors.
+* **Devices / passphrase rotation** (TS-05): `devices.json` next to the manifest; rotation re-encrypts every artifact and stamps `passphraseRotatedAt` so other devices get `sync.passphrase_rotated`.
+* **Team bundles** (`services/team_bundle.rs`, TS-03), **git export** (`services/git_export.rs`, TS-04), **scheduled encrypted backups** (`services/scheduled_backup.rs`, TS-06) and **key rotation** (`services/key_rotation.rs`, TS-07).
+
 ## Threading
 
 * Synchronous commands run on the Tauri main thread — avoid blocking IO there. Heavy provider commands are `async` and move work onto the blocking pool (`commands/provider.rs::run_blocking`).

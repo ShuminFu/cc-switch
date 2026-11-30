@@ -29,6 +29,12 @@ pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
 pub(crate) const REMOTE_SKILLS_ZIP: &str = "skills.zip";
 pub(crate) const REMOTE_MANIFEST: &str = "manifest.json";
+/// TS-01: per-record change metadata (`key -> {hash, updatedAt, deviceId}`).
+/// Optional: older clients neither write nor read it.
+pub(crate) const REMOTE_CHANGELOG: &str = "changelog.json";
+/// TS-05: devices that synced (outside the manifest, so touching it does
+/// not look like a remote change).
+pub(crate) const REMOTE_DEVICES: &str = "devices.json";
 pub(crate) const MAX_DEVICE_NAME_LEN: usize = 64;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_SYNC_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
@@ -70,6 +76,12 @@ pub(crate) struct SyncManifest {
     pub created_at: String,
     pub artifacts: BTreeMap<String, ArtifactMeta>,
     pub snapshot_id: String,
+    /// TS-05: when the sync passphrase was last rotated (opaque id) and by
+    /// which device; lets other devices ask for the new passphrase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase_rotated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase_rotated_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +93,8 @@ pub(crate) struct ArtifactMeta {
 pub(crate) struct LocalSnapshot {
     pub db_sql: Vec<u8>,
     pub skills_zip: Vec<u8>,
+    /// Further (already encrypted) artifacts, e.g. `changelog.json`.
+    pub extra: Vec<(String, Vec<u8>)>,
     pub manifest_bytes: Vec<u8>,
     pub manifest_hash: String,
 }
@@ -105,6 +119,25 @@ impl RemoteLayout {
 pub(crate) fn build_local_snapshot(
     db: &crate::database::Database,
 ) -> Result<LocalSnapshot, AppError> {
+    let local = super::sync_local::load();
+    build_local_snapshot_with(
+        db,
+        crate::settings::get_sync_passphrase().as_deref(),
+        &local.device_id,
+        local.known_passphrase_rotation.as_deref(),
+    )
+}
+
+/// `rotation` is `"<rotatedAt>|<device name>"` (TS-05).
+pub(crate) fn build_local_snapshot_with(
+    db: &crate::database::Database,
+    passphrase: Option<&str>,
+    device_id: &str,
+    rotation: Option<&str>,
+) -> Result<LocalSnapshot, AppError> {
+    // TS-01: per-record change metadata travels with the snapshot.
+    let changelog = build_changelog_json(db, device_id)?;
+
     // Export database to SQL string
     let sql_string = db.export_sql_string_for_sync()?;
     let db_sql = sql_string.into_bytes();
@@ -138,8 +171,19 @@ pub(crate) fn build_local_snapshot(
             size: skills_zip.len() as u64,
         },
     );
+    artifacts.insert(
+        REMOTE_CHANGELOG.to_string(),
+        ArtifactMeta {
+            sha256: sha256_hex(&changelog),
+            size: changelog.len() as u64,
+        },
+    );
 
     let snapshot_id = compute_snapshot_id(&artifacts);
+    let (rotated_at, rotated_by) = match rotation.and_then(|r| r.split_once('|')) {
+        Some((at, by)) => (Some(at.to_string()), Some(by.to_string())),
+        None => (None, None),
+    };
     let manifest = SyncManifest {
         format: PROTOCOL_FORMAT.to_string(),
         version: PROTOCOL_VERSION,
@@ -148,6 +192,8 @@ pub(crate) fn build_local_snapshot(
         created_at: Utc::now().to_rfc3339(),
         artifacts,
         snapshot_id,
+        passphrase_rotated_at: rotated_at,
+        passphrase_rotated_by: rotated_by,
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -155,18 +201,60 @@ pub(crate) fn build_local_snapshot(
 
     // FEAT-07: manifest hashes/sizes describe the plaintext (so snapshot ids
     // stay stable); the uploaded artifacts are encrypted when a passphrase is set.
-    let (db_sql, skills_zip) = encrypt_artifacts(
-        db_sql,
-        skills_zip,
-        crate::settings::get_sync_passphrase().as_deref(),
-    )?;
+    let (db_sql, skills_zip) = encrypt_artifacts(db_sql, skills_zip, passphrase)?;
+    let changelog = match passphrase {
+        Some(p) => super::sync_crypto::encrypt(&changelog, p)?,
+        None => changelog,
+    };
 
     Ok(LocalSnapshot {
         db_sql,
         skills_zip,
+        extra: vec![(REMOTE_CHANGELOG.to_string(), changelog)],
         manifest_bytes,
         manifest_hash,
     })
+}
+
+/// Remote per-record metadata (TS-01): `{key: {hash, updatedAt, deviceId}}`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteChange {
+    pub hash: String,
+    pub updated_at: i64,
+    pub device_id: String,
+}
+
+fn build_changelog_json(
+    db: &crate::database::Database,
+    device_id: &str,
+) -> Result<Vec<u8>, AppError> {
+    let records = super::sync_records::local_records(db)?;
+    let log = {
+        let conn = crate::database::lock_conn!(db.conn);
+        super::sync_records::refresh_changelog(
+            &conn,
+            &records,
+            device_id,
+            Utc::now().timestamp_millis(),
+        )?
+    };
+    let map: BTreeMap<&String, RemoteChange> = log
+        .iter()
+        .filter_map(|(k, e)| {
+            e.content_hash.as_ref().map(|h| {
+                (
+                    k,
+                    RemoteChange {
+                        hash: h.clone(),
+                        updated_at: e.updated_at,
+                        device_id: e.device_id.clone(),
+                    },
+                )
+            })
+        })
+        .collect();
+    serde_json::to_vec(&map).map_err(|e| AppError::JsonSerialize { source: e })
 }
 
 pub(crate) fn encrypt_artifacts(
@@ -541,6 +629,8 @@ mod tests {
             created_at: "2026-02-12T00:00:00Z".to_string(),
             artifacts,
             snapshot_id: "snap-1".to_string(),
+            passphrase_rotated_at: None,
+            passphrase_rotated_by: None,
         }
     }
 

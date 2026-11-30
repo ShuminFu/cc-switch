@@ -52,3 +52,7 @@ The legacy `enabled_<app>` columns on `mcp_servers`/`skills` are still written f
 ## Prices
 
 Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strings). `builtin_pricing_json_is_valid` checks ids are unique and prices are non-negative numbers.
+
+## Sync change log (TS-01, v22)
+
+`sync_changelog(record_key, kind, content_hash, base_hash, updated_at, device_id)` has one row per synced record (`provider:claude/<id>`, `mcp:<id>`, `skill:<id>`, `prompt:<app>/<id>`, `profile:<id>`, `skill_repo:<owner>/<name>`, `setting:<key>`). `content_hash` is the hash of the record's current canonical JSON (`NULL` = deleted locally), `base_hash` the hash at the last successful sync; `updated_at`/`device_id` say when and where it last changed. The log is refreshed by scanning (`services/sync_records.rs::refresh_changelog`), so no DAO needs to write it. It is a local-only table (`SYNC_SKIP_TABLES` / `SYNC_PRESERVE_TABLES`). Device id and other device-local sync settings live in `~/.cc-switch/sync-local.json` (`services/sync_local.rs`).

@@ -161,6 +161,114 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     Ok(())
 }
 
+/// TS-01: replace only the skill directories in `take` with their copies
+/// from `raw` (a skills.zip) and delete the directories in `remove`; every
+/// other local skill is left alone.
+pub(crate) fn apply_skill_dirs(
+    raw: &[u8],
+    take: &[String],
+    remove: &[String],
+) -> Result<(), AppError> {
+    let ssot = SkillService::get_ssot_dir().map_err(|e| {
+        localized(
+            "webdav.sync.skills_ssot_dir_failed",
+            format!("获取 Skills SSOT 目录失败: {e}"),
+            format!("Failed to resolve Skills SSOT directory: {e}"),
+        )
+    })?;
+    let safe = |d: &str| {
+        let p = Path::new(d);
+        p.components().count() == 1
+            && matches!(p.components().next(), Some(std::path::Component::Normal(_)))
+    };
+    for dir in remove.iter().filter(|d| safe(d)) {
+        let target = ssot.join(dir);
+        if target.exists() {
+            fs::remove_dir_all(&target).map_err(|e| AppError::io(&target, e))?;
+        }
+    }
+    if take.is_empty() || raw.is_empty() {
+        return Ok(());
+    }
+    let tmp = tempdir().map_err(|e| {
+        io_context_localized(
+            "webdav.sync.skills_extract_tmpdir_failed",
+            "创建 skills 解压临时目录失败",
+            "Failed to create temporary directory for skills extraction",
+            e,
+        )
+    })?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(raw)).map_err(|e| {
+        localized(
+            "webdav.sync.skills_zip_parse_failed",
+            format!("解析 skills.zip 失败: {e}"),
+            format!("Failed to parse skills.zip: {e}"),
+        )
+    })?;
+    if archive.len() > MAX_EXTRACT_ENTRIES {
+        return Err(localized(
+            "webdav.sync.skills_zip_too_many_entries",
+            format!("skills.zip 条目数过多（{}）", archive.len()),
+            format!("skills.zip has too many entries ({})", archive.len()),
+        ));
+    }
+    let wanted: HashSet<&str> = take
+        .iter()
+        .filter(|d| safe(d))
+        .map(String::as_str)
+        .collect();
+    let mut total_bytes: u64 = 0;
+    for idx in 0..archive.len() {
+        let mut entry = archive.by_index(idx).map_err(|e| {
+            localized(
+                "webdav.sync.skills_zip_entry_read_failed",
+                format!("读取 ZIP 项失败: {e}"),
+                format!("Failed to read ZIP entry: {e}"),
+            )
+        })?;
+        let Some(name) = entry.enclosed_name() else {
+            continue;
+        };
+        let top = name
+            .components()
+            .next()
+            .and_then(|c| c.as_os_str().to_str())
+            .unwrap_or_default()
+            .to_string();
+        if !wanted.contains(top.as_str()) {
+            continue;
+        }
+        let out_path = tmp.path().join(&name);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path).map_err(|e| AppError::io(&out_path, e))?;
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+        }
+        let mut out = fs::File::create(&out_path).map_err(|e| AppError::io(&out_path, e))?;
+        copy_entry_with_total_limit(
+            &mut entry,
+            &mut out,
+            &mut total_bytes,
+            MAX_SYNC_ARTIFACT_BYTES,
+            &out_path,
+        )?;
+    }
+    for dir in wanted {
+        let src = tmp.path().join(dir);
+        if !src.exists() {
+            continue;
+        }
+        let target = ssot.join(dir);
+        if target.exists() {
+            fs::remove_dir_all(&target).map_err(|e| AppError::io(&target, e))?;
+        }
+        copy_dir_recursive(&src, &target)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn backup_current_skills() -> Result<SkillsBackup, AppError> {
     let ssot = SkillService::get_ssot_dir().map_err(|e| {
         localized(

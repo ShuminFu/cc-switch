@@ -3316,7 +3316,9 @@
       "webhook_failed": "傳送到 {{host}} 的用量 Webhook 失敗（{{event}}）：{{error}}",
       "usage_digest": "用量摘要 {{period}}：${{totalCostUsd}}，{{requestCount}} 次請求，最常用模型 {{topModel}}，{{anomalies}} 次異常",
       "usage_anomaly": "{{app}}：過去一小時 {{metric}} 異常",
-      "hook_failed": "{{app}}：{{provider}} 的請求掛鉤失敗：{{error}}"
+      "hook_failed": "{{app}}：{{provider}} 的請求掛鉤失敗：{{error}}",
+      "sync_remote_applied": "{{service}}：已套用來自其他裝置的 {{changes}} 項變更",
+      "key_rotated": "已在 {{providers}} 個供應商中輪替 API 金鑰"
     },
     "notifyTitle": "同時發送系統通知",
     "kindLabels": {
@@ -3331,7 +3333,9 @@
       "webhook_failed": "Webhook 失敗",
       "usage_digest": "用量摘要",
       "usage_anomaly": "用量異常",
-      "hook_failed": "請求掛鉤失敗"
+      "hook_failed": "請求掛鉤失敗",
+      "sync_remote_applied": "來自其他裝置的變更",
+      "key_rotated": "API 金鑰輪替"
     },
     "openInspector": "在請求日誌中查看"
   },
@@ -3559,6 +3563,167 @@
       "ok": "掛鉤執行成功，耗時 {{ms}} 毫秒",
       "failed": "掛鉤失敗：{{error}}",
       "invalidSample": "範例請求不是有效的 JSON"
+    }
+  },
+  "teamSync": {
+    "syncNow": "立即同步",
+    "unsynced": "{{count}} 項本機變更尚未同步",
+    "syncFailed": "同步失敗：{{error}}",
+    "backgroundConflicts": "其他裝置修改了相同的項目，請選擇要保留的版本。",
+    "resolve": "處理",
+    "outcome": {
+      "unchanged": "已是最新",
+      "uploaded": "已上傳 {{kept}} 項本機變更",
+      "remoteApplied": "已套用來自其他裝置的 {{applied}} 項變更",
+      "merged": "已合併：套用 {{applied}} 項其他裝置的變更，上傳 {{kept}} 項本機變更",
+      "conflicts": "部分項目在兩台裝置上都被修改",
+      "localChangesPending": "本機變更等待同步"
+    },
+    "merge": {
+      "title": "逐項合併變更",
+      "descriptionOn": "供應商、MCP 伺服器、Skills、提示詞和專案逐項合併，不同裝置上的修改都會保留。同一項目在兩台裝置上都被修改時，由你選擇保留哪個版本。",
+      "descriptionOff": "舊模式：上傳和下載會取代整個設定，兩台裝置同時修改時可能遺失變更。此選項將在後續版本中移除。"
+    },
+    "background": {
+      "title": "在背景檢查其他裝置的變更",
+      "interval": "檢查間隔（分鐘）",
+      "minutes": "分鐘",
+      "description": "僅取得很小的清單檔；資料有變化時才下載，若本機沒有未同步的變更則自動套用。需要開啟自動同步。"
+    },
+    "kinds": {
+      "provider": "供應商",
+      "mcp": "MCP 伺服器",
+      "skill": "Skill",
+      "prompt": "提示詞",
+      "profile": "專案",
+      "skill_repo": "Skill 儲存庫",
+      "setting": "設定"
+    },
+    "conflicts": {
+      "title": "處理同步衝突",
+      "description": "自上次同步以來，有 {{count}} 個項目在本機和其他裝置上都被修改。請為每個項目選擇要保留的版本。",
+      "allLocal": "全部保留本機版本",
+      "allRemote": "全部使用其他裝置版本",
+      "remoteFrom": "另一版本來自 {{device}}，{{time}}",
+      "keepLocal": "保留我的",
+      "keepDeleted": "保持刪除",
+      "useRemote": "使用對方的",
+      "useDeleted": "刪除",
+      "field": "欄位",
+      "thisDevice": "本機",
+      "otherDevice": "其他裝置",
+      "apply": "套用並同步"
+    },
+    "passphrase": {
+      "label": "同步密語",
+      "repeat": "再次輸入密語",
+      "mismatch": "兩次輸入的密語不一致。",
+      "accepted": "新的同步密語已儲存",
+      "rotated": "同步密語已更換，遠端資料已重新加密",
+      "promptTitle": "輸入新的同步密語",
+      "promptDescription": "同步密語已在其他裝置上更換。請輸入新密語以繼續同步。",
+      "rotateTitle": "更換同步密語",
+      "rotateDescription": "遠端資料將使用新密語重新加密。其他裝置在下次同步時會被要求輸入新密語；不知道新密語的裝置將無法再讀取資料。",
+      "rotateConfirm": "更換並重新加密"
+    },
+    "devices": {
+      "title": "裝置",
+      "show": "顯示裝置",
+      "rotate": "更換密語 / 撤銷存取",
+      "description": "與此遠端同步過的裝置。要撤銷某台裝置的存取權限，請更換同步密語，並只在信任的裝置上輸入新密語。",
+      "thisDevice": "（本機）",
+      "lastSeen": "最後同步 {{time}} · v{{version}} · {{platform}}",
+      "needsPassphrase": "需要輸入新密語"
+    },
+    "team": {
+      "title": "團隊空間",
+      "subtitle": "訂閱已簽章的供應商、MCP 伺服器、Skills 和提示詞設定包",
+      "description": "團隊設定包是託管在任意 URL 或 Git 儲存庫上的簽章 JSON 檔案，從不包含 API 金鑰：新增供應商時需要輸入你自己的金鑰。更新會先以差異形式顯示，確認後才會修改。",
+      "subscriptions": "團隊訂閱",
+      "none": "還沒有團隊訂閱。",
+      "version": "已套用設定包版本 {{version}}",
+      "notApplied": "尚未套用",
+      "check": "檢查更新",
+      "unsubscribe": "取消訂閱",
+      "add": "訂閱團隊設定包",
+      "name": "名稱",
+      "url": "設定包位址",
+      "publicKey": "團隊公鑰（minisign）",
+      "signatureHint": "設定包必須簽章（minisign 或 tauri signer）；簽章檔為位址後加 \".sig\"。",
+      "subscribe": "訂閱",
+      "subscribed": "已訂閱，點選「檢查更新」查看設定包內容。",
+      "checkFailed": "無法檢查團隊設定包：{{error}}",
+      "applied": "已套用團隊設定包中的 {{count}} 個項目",
+      "appliedWithErrors": "已套用 {{count}} 個項目，部分失敗：{{errors}}",
+      "exportTitle": "建立設定包（團隊管理員）",
+      "exportDescription": "將你的供應商（不含 API 金鑰）、MCP 伺服器、提示詞和專案匯出為設定包。發布前請先對檔案簽章。",
+      "teamName": "團隊名稱",
+      "bundleVersion": "設定包版本",
+      "export": "匯出設定包",
+      "exported": "設定包已寫入 {{path}}",
+      "previewTitle": "{{team}} 設定包 v{{version}}",
+      "previewFrom": "自版本 {{version}} 以來的變化，請確認後再套用。",
+      "previewFirst": "此設定包中的項目，請確認後再套用。",
+      "upToDate": "全部已是最新。",
+      "change": {
+        "added": "新增",
+        "changed": "已修改",
+        "removed": "已從設定包移除",
+        "unchanged": "未變化",
+        "exists": "本機已存在"
+      },
+      "localModified": "本機已修改",
+      "keepLocal": "保留我的版本",
+      "secretFor": "你的 {{field}} 金鑰",
+      "unchangedCount": "{{count}} 個項目未變化。",
+      "apply": "套用所選項目"
+    },
+    "git": {
+      "title": "Git 儲存庫",
+      "subtitle": "在 Git 中保存一份可讀、不含金鑰的設定副本",
+      "description": "為每個供應商、MCP 伺服器、Skill、提示詞和專案寫入一個 JSON 檔案並提交。API 金鑰從不寫入（只寫鑰匙圈參照或空值）。可在另一台電腦上匯入該目錄。",
+      "auto": "每次變更後自動匯出",
+      "folder": "儲存庫目錄",
+      "browse": "選擇目錄",
+      "gitFound": "已找到 git：變更會自動提交。",
+      "gitMissing": "找不到 git：只更新目錄，不提交。",
+      "exportNow": "立即匯出",
+      "import": "從目錄匯入",
+      "committed": "已匯出並提交（寫入 {{written}} 個檔案，刪除 {{removed}} 個）",
+      "exported": "已匯出（寫入 {{written}} 個檔案，刪除 {{removed}} 個）",
+      "imported": "已匯入 {{imported}} 個項目（{{unchanged}} 個未變化）",
+      "lastExport": "上次匯出：{{time}}"
+    },
+    "backup": {
+      "title": "加密排程備份",
+      "description": "將資料庫和 Skills 以密語加密後備份到 iCloud Drive、Dropbox 或 NAS 等目錄，只保留最新的幾份備份。",
+      "folder": "備份目錄",
+      "interval": "間隔（小時）",
+      "retain": "保留份數",
+      "passphrase": "備份密語（至少 8 個字元）",
+      "passphraseSet": "已設定密語（輸入以更改）",
+      "now": "立即備份",
+      "done": "已建立備份：{{file}}",
+      "restored": "備份已還原",
+      "last": "上次備份：{{time}}",
+      "list": "目錄中的備份",
+      "restore": "還原",
+      "restoreTitle": "還原此備份？",
+      "restoreMessage": "目前的設定將被 {{file}} 取代。還原前會先保存目前資料庫的安全副本。"
+    },
+    "keys": {
+      "title": "輪替 API 金鑰",
+      "open": "輪替金鑰…",
+      "description": "在所有使用某個金鑰的供應商中取代它，重寫即時設定，並從鑰匙圈中刪除舊金鑰。",
+      "pick": "選擇要取代的金鑰（以遮罩顯示）。",
+      "none": "沒有供應商設定了 API 金鑰。",
+      "usedBy": "{{count}} 個供應商正在使用",
+      "affected": "將更新以下 {{count}} 個供應商：",
+      "current": "目前使用",
+      "newKey": "新的 API 金鑰",
+      "rotate": "取代金鑰",
+      "done": "已在 {{count}} 個供應商中取代金鑰",
+      "partial": "已在 {{count}} 個供應商中取代金鑰，部分失敗：{{errors}}"
     }
   }
 }

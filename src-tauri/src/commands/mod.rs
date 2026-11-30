@@ -33,6 +33,7 @@ pub mod skill;
 mod stream_check;
 mod subscription;
 mod sync_support;
+mod team_sync;
 mod trash;
 
 mod lightweight;
@@ -75,6 +76,7 @@ pub use settings::*;
 pub use skill::*;
 pub use stream_check::*;
 pub use subscription::*;
+pub use team_sync::*;
 pub use trash::*;
 
 pub use lightweight::*;

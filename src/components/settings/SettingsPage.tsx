@@ -17,6 +17,8 @@ import {
   HardDriveDownload,
   FlaskConical,
   Trash2,
+  Users,
+  GitBranch,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -57,6 +59,11 @@ import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
 import { TrashSection } from "@/components/settings/TrashSection";
 import { SecureStorageSettings } from "@/components/settings/SecureStorageSettings";
 import { SyncEncryptionSettings } from "@/components/settings/SyncEncryptionSettings";
+import { SyncMergePanel } from "@/components/settings/sync/SyncMergePanel";
+import { TeamBundlesSection } from "@/components/settings/team/TeamBundlesSection";
+import { GitExportSection } from "@/components/settings/team/GitExportSection";
+import { ScheduledBackupSection } from "@/components/settings/team/ScheduledBackupSection";
+import { KeyRotationSection } from "@/components/settings/team/KeyRotationSection";
 import { useInstalledSkills } from "@/hooks/useSkills";
 import { useSettings } from "@/hooks/useSettings";
 import { useImportExport } from "@/hooks/useImportExport";
@@ -393,6 +400,7 @@ export function SettingsPage({
                             onClear={clearSelection}
                           />
                           <SecureStorageSettings />
+                          <KeyRotationSection />
                         </AccordionContent>
                       </AccordionItem>
 
@@ -426,6 +434,7 @@ export function SettingsPage({
                               handleAutoSave(updates)
                             }
                           />
+                          <ScheduledBackupSection />
                         </AccordionContent>
                       </AccordionItem>
 
@@ -481,6 +490,51 @@ export function SettingsPage({
                               handleAutoSave({ syncPassphrase })
                             }
                           />
+                          <SyncMergePanel />
+                        </AccordionContent>
+                      </AccordionItem>
+
+                      <AccordionItem
+                        value="teams"
+                        className="rounded-xl glass-card overflow-hidden"
+                      >
+                        <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+                          <div className="flex items-center gap-3">
+                            <Users className="h-5 w-5 text-violet-500" />
+                            <div className="text-left">
+                              <h3 className="text-base font-semibold">
+                                {t("teamSync.team.title")}
+                              </h3>
+                              <p className="text-sm text-muted-foreground font-normal">
+                                {t("teamSync.team.subtitle")}
+                              </p>
+                            </div>
+                          </div>
+                        </AccordionTrigger>
+                        <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+                          <TeamBundlesSection />
+                        </AccordionContent>
+                      </AccordionItem>
+
+                      <AccordionItem
+                        value="configRepo"
+                        className="rounded-xl glass-card overflow-hidden"
+                      >
+                        <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+                          <div className="flex items-center gap-3">
+                            <GitBranch className="h-5 w-5 text-orange-500" />
+                            <div className="text-left">
+                              <h3 className="text-base font-semibold">
+                                {t("teamSync.git.title")}
+                              </h3>
+                              <p className="text-sm text-muted-foreground font-normal">
+                                {t("teamSync.git.subtitle")}
+                              </p>
+                            </div>
+                          </div>
+                        </AccordionTrigger>
+                        <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+                          <GitExportSection />
                         </AccordionContent>
                       </AccordionItem>
 

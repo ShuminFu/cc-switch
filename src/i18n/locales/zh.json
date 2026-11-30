@@ -3316,7 +3316,9 @@
       "webhook_failed": "发送到 {{host}} 的用量 Webhook 失败（{{event}}）：{{error}}",
       "usage_digest": "用量摘要 {{period}}：${{totalCostUsd}}，{{requestCount}} 次请求，最常用模型 {{topModel}}，{{anomalies}} 次异常",
       "usage_anomaly": "{{app}}：过去一小时 {{metric}} 异常",
-      "hook_failed": "{{app}}：{{provider}} 的请求钩子失败：{{error}}"
+      "hook_failed": "{{app}}：{{provider}} 的请求钩子失败：{{error}}",
+      "sync_remote_applied": "{{service}}：已应用来自其他设备的 {{changes}} 项更改",
+      "key_rotated": "已在 {{providers}} 个供应商中轮换 API 密钥"
     },
     "notifyTitle": "同时发送系统通知",
     "kindLabels": {
@@ -3331,7 +3333,9 @@
       "webhook_failed": "Webhook 失败",
       "usage_digest": "用量摘要",
       "usage_anomaly": "用量异常",
-      "hook_failed": "请求钩子失败"
+      "hook_failed": "请求钩子失败",
+      "sync_remote_applied": "来自其他设备的更改",
+      "key_rotated": "API 密钥轮换"
     },
     "openInspector": "在请求日志中查看"
   },
@@ -3559,6 +3563,167 @@
       "ok": "钩子运行成功，用时 {{ms}} 毫秒",
       "failed": "钩子失败：{{error}}",
       "invalidSample": "示例请求不是有效的 JSON"
+    }
+  },
+  "teamSync": {
+    "syncNow": "立即同步",
+    "unsynced": "{{count}} 项本地更改尚未同步",
+    "syncFailed": "同步失败：{{error}}",
+    "backgroundConflicts": "其他设备修改了相同的项目，请选择要保留的版本。",
+    "resolve": "处理",
+    "outcome": {
+      "unchanged": "已是最新",
+      "uploaded": "已上传 {{kept}} 项本地更改",
+      "remoteApplied": "已应用来自其他设备的 {{applied}} 项更改",
+      "merged": "已合并：应用 {{applied}} 项其他设备的更改，上传 {{kept}} 项本地更改",
+      "conflicts": "部分项目在两台设备上都被修改",
+      "localChangesPending": "本地更改等待同步"
+    },
+    "merge": {
+      "title": "按项目合并更改",
+      "descriptionOn": "供应商、MCP 服务器、Skills、提示词和项目逐项合并，不同设备上的修改都会保留。同一项目在两台设备上都被修改时，由你选择保留哪个版本。",
+      "descriptionOff": "旧模式：上传和下载会替换整个配置，两台设备同时修改时可能丢失更改。此选项将在后续版本中移除。"
+    },
+    "background": {
+      "title": "在后台检查其他设备的更改",
+      "interval": "检查间隔（分钟）",
+      "minutes": "分钟",
+      "description": "仅获取很小的清单文件；数据有变化时才下载，若本机没有未同步的更改则自动应用。需要开启自动同步。"
+    },
+    "kinds": {
+      "provider": "供应商",
+      "mcp": "MCP 服务器",
+      "skill": "Skill",
+      "prompt": "提示词",
+      "profile": "项目",
+      "skill_repo": "Skill 仓库",
+      "setting": "设置"
+    },
+    "conflicts": {
+      "title": "处理同步冲突",
+      "description": "自上次同步以来，有 {{count}} 个项目在本机和其他设备上都被修改。请为每个项目选择要保留的版本。",
+      "allLocal": "全部保留本机版本",
+      "allRemote": "全部使用其他设备版本",
+      "remoteFrom": "另一版本来自 {{device}}，{{time}}",
+      "keepLocal": "保留我的",
+      "keepDeleted": "保持删除",
+      "useRemote": "使用对方的",
+      "useDeleted": "删除",
+      "field": "字段",
+      "thisDevice": "本机",
+      "otherDevice": "其他设备",
+      "apply": "应用并同步"
+    },
+    "passphrase": {
+      "label": "同步口令",
+      "repeat": "再次输入口令",
+      "mismatch": "两次输入的口令不一致。",
+      "accepted": "新的同步口令已保存",
+      "rotated": "同步口令已更换，远端数据已重新加密",
+      "promptTitle": "输入新的同步口令",
+      "promptDescription": "同步口令已在其他设备上更换。请输入新口令以继续同步。",
+      "rotateTitle": "更换同步口令",
+      "rotateDescription": "远端数据将使用新口令重新加密。其他设备在下次同步时会被要求输入新口令；不知道新口令的设备将无法再读取数据。",
+      "rotateConfirm": "更换并重新加密"
+    },
+    "devices": {
+      "title": "设备",
+      "show": "显示设备",
+      "rotate": "更换口令 / 撤销访问",
+      "description": "与此远端同步过的设备。要撤销某台设备的访问权限，请更换同步口令，并只在信任的设备上输入新口令。",
+      "thisDevice": "（本机）",
+      "lastSeen": "最后同步 {{time}} · v{{version}} · {{platform}}",
+      "needsPassphrase": "需要输入新口令"
+    },
+    "team": {
+      "title": "团队空间",
+      "subtitle": "订阅已签名的供应商、MCP 服务器、Skills 和提示词配置包",
+      "description": "团队配置包是托管在任意 URL 或 Git 仓库上的签名 JSON 文件，从不包含 API 密钥：添加供应商时需要输入你自己的密钥。更新会先以差异形式展示，确认后才会修改。",
+      "subscriptions": "团队订阅",
+      "none": "还没有团队订阅。",
+      "version": "已应用配置包版本 {{version}}",
+      "notApplied": "尚未应用",
+      "check": "检查更新",
+      "unsubscribe": "取消订阅",
+      "add": "订阅团队配置包",
+      "name": "名称",
+      "url": "配置包地址",
+      "publicKey": "团队公钥（minisign）",
+      "signatureHint": "配置包必须签名（minisign 或 tauri signer）；签名文件为地址后加 \".sig\"。",
+      "subscribe": "订阅",
+      "subscribed": "已订阅，点击“检查更新”查看配置包内容。",
+      "checkFailed": "无法检查团队配置包：{{error}}",
+      "applied": "已应用团队配置包中的 {{count}} 个项目",
+      "appliedWithErrors": "已应用 {{count}} 个项目，部分失败：{{errors}}",
+      "exportTitle": "创建配置包（团队管理员）",
+      "exportDescription": "将你的供应商（不含 API 密钥）、MCP 服务器、提示词和项目导出为配置包。发布前请先对文件签名。",
+      "teamName": "团队名称",
+      "bundleVersion": "配置包版本",
+      "export": "导出配置包",
+      "exported": "配置包已写入 {{path}}",
+      "previewTitle": "{{team}} 配置包 v{{version}}",
+      "previewFrom": "自版本 {{version}} 以来的变化，请确认后再应用。",
+      "previewFirst": "此配置包中的项目，请确认后再应用。",
+      "upToDate": "全部已是最新。",
+      "change": {
+        "added": "新增",
+        "changed": "已修改",
+        "removed": "已从配置包移除",
+        "unchanged": "未变化",
+        "exists": "本地已存在"
+      },
+      "localModified": "本地已修改",
+      "keepLocal": "保留我的版本",
+      "secretFor": "你的 {{field}} 密钥",
+      "unchangedCount": "{{count}} 个项目未变化。",
+      "apply": "应用所选项"
+    },
+    "git": {
+      "title": "Git 仓库",
+      "subtitle": "在 Git 中保存一份可读、不含密钥的配置副本",
+      "description": "为每个供应商、MCP 服务器、Skill、提示词和项目写入一个 JSON 文件并提交。API 密钥从不写入（只写钥匙串引用或空值）。可在另一台电脑上导入该目录。",
+      "auto": "每次更改后自动导出",
+      "folder": "仓库目录",
+      "browse": "选择目录",
+      "gitFound": "已找到 git：更改会自动提交。",
+      "gitMissing": "未找到 git：只更新目录，不提交。",
+      "exportNow": "立即导出",
+      "import": "从目录导入",
+      "committed": "已导出并提交（写入 {{written}} 个文件，删除 {{removed}} 个）",
+      "exported": "已导出（写入 {{written}} 个文件，删除 {{removed}} 个）",
+      "imported": "已导入 {{imported}} 个项目（{{unchanged}} 个未变化）",
+      "lastExport": "上次导出：{{time}}"
+    },
+    "backup": {
+      "title": "加密定时备份",
+      "description": "将数据库和 Skills 用口令加密后备份到 iCloud Drive、Dropbox 或 NAS 等目录，只保留最新的几份备份。",
+      "folder": "备份目录",
+      "interval": "间隔（小时）",
+      "retain": "保留份数",
+      "passphrase": "备份口令（至少 8 个字符）",
+      "passphraseSet": "已设置口令（输入以更改）",
+      "now": "立即备份",
+      "done": "已创建备份：{{file}}",
+      "restored": "备份已恢复",
+      "last": "上次备份：{{time}}",
+      "list": "目录中的备份",
+      "restore": "恢复",
+      "restoreTitle": "恢复此备份？",
+      "restoreMessage": "当前配置将被 {{file}} 替换。恢复前会先保存当前数据库的安全副本。"
+    },
+    "keys": {
+      "title": "轮换 API 密钥",
+      "open": "轮换密钥…",
+      "description": "在所有使用某个密钥的供应商中替换它，重写实时配置，并从钥匙串中删除旧密钥。",
+      "pick": "选择要替换的密钥（以掩码显示）。",
+      "none": "没有供应商配置了 API 密钥。",
+      "usedBy": "{{count}} 个供应商在使用",
+      "affected": "将更新以下 {{count}} 个供应商：",
+      "current": "当前使用",
+      "newKey": "新的 API 密钥",
+      "rotate": "替换密钥",
+      "done": "已在 {{count}} 个供应商中替换密钥",
+      "partial": "已在 {{count}} 个供应商中替换密钥，部分失败：{{errors}}"
     }
   }
 }

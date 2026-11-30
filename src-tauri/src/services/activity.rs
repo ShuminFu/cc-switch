@@ -28,11 +28,15 @@ pub enum ActivityKind {
     UsageAnomaly,
     /// PX-10: a provider request/response hook failed.
     HookFailed,
+    /// TS-02: changes from another device were applied.
+    SyncRemoteApplied,
+    /// TS-07: an API key was replaced across providers.
+    KeyRotated,
 }
 
 impl ActivityKind {
     #[cfg(test)]
-    pub const ALL: [ActivityKind; 12] = [
+    pub const ALL: [ActivityKind; 14] = [
         ActivityKind::FailoverSwitched,
         ActivityKind::BreakerOpened,
         ActivityKind::LimitReached,
@@ -45,6 +49,8 @@ impl ActivityKind {
         ActivityKind::UsageDigest,
         ActivityKind::UsageAnomaly,
         ActivityKind::HookFailed,
+        ActivityKind::SyncRemoteApplied,
+        ActivityKind::KeyRotated,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -61,6 +67,8 @@ impl ActivityKind {
             ActivityKind::UsageDigest => "usage_digest",
             ActivityKind::UsageAnomaly => "usage_anomaly",
             ActivityKind::HookFailed => "hook_failed",
+            ActivityKind::SyncRemoteApplied => "sync_remote_applied",
+            ActivityKind::KeyRotated => "key_rotated",
         }
     }
 }
@@ -232,6 +240,36 @@ pub fn os_notification_text(
                 }
                 (_, _, _, false) => format!("Yesterday's spend: ${cost}, top model {model}"),
                 (_, _, _, true) => format!("Last week's spend: ${cost}, top model {model}"),
+            }
+        }
+        ActivityKind::SyncRemoteApplied => {
+            let n = payload
+                .get("changes")
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            if zh {
+                format!("{service}：已应用来自其他设备的 {n} 项更改")
+            } else if ja {
+                format!("{service}: 他のデバイスからの変更 {n} 件を適用しました")
+            } else if de {
+                format!("{service}: {n} Änderungen von anderen Geräten übernommen")
+            } else {
+                format!("{service}: applied {n} changes from other devices")
+            }
+        }
+        ActivityKind::KeyRotated => {
+            let n = payload
+                .get("providers")
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            if zh {
+                format!("已在 {n} 个供应商中轮换 API 密钥")
+            } else if ja {
+                format!("{n} 件のプロバイダーで API キーをローテーションしました")
+            } else if de {
+                format!("API-Schlüssel in {n} Anbietern rotiert")
+            } else {
+                format!("API key rotated in {n} providers")
             }
         }
         ActivityKind::UsageAnomaly => {

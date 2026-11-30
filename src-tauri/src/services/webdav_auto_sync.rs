@@ -104,12 +104,17 @@ fn emit_auto_sync_status_updated(app: &AppHandle, status: &str, error: Option<&s
 }
 
 async fn run_auto_sync_upload(
-    db: &crate::database::Database,
+    db: &Arc<crate::database::Database>,
     app: &AppHandle,
 ) -> Result<(), AppError> {
     let mut settings = settings::get_webdav_sync_settings();
     if !should_run_auto_sync(settings.as_ref()) {
         return Ok(());
+    }
+    // TS-01: in merge mode a local change is merged, never blindly uploaded
+    // over another device's changes.
+    if crate::services::sync_local::sync_mode() == crate::services::sync_local::SyncMode::Merge {
+        return crate::services::sync_poll::auto_merge(db, app).await;
     }
 
     let mut sync_settings = match settings.take() {

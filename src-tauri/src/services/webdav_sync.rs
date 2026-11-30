@@ -78,6 +78,10 @@ pub async fn upload(
 
     let skills_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_SKILLS_ZIP)?;
     put_bytes(&skills_url, &auth, snapshot.skills_zip, "application/zip").await?;
+    for (name, bytes) in snapshot.extra {
+        let url = remote_file_url(settings, RemoteLayout::Current, &name)?;
+        put_bytes(&url, &auth, bytes, "application/octet-stream").await?;
+    }
 
     let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
     put_bytes(
@@ -103,6 +107,11 @@ pub async fn upload(
         etag,
         persist_sync_success,
     );
+    super::sync_merge::after_snapshot_transfer(
+        db,
+        &super::sync_transport::WebDavTransport::new(settings.clone()),
+    )
+    .await;
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
@@ -153,6 +162,11 @@ pub async fn download(
         snapshot.manifest_etag,
         persist_sync_success,
     );
+    super::sync_merge::after_snapshot_transfer(
+        db,
+        &super::sync_transport::WebDavTransport::new(settings.clone()),
+    )
+    .await;
     Ok(serde_json::json!({
         "status": "downloaded",
         "sourceLayout": snapshot.layout.as_str(),
@@ -274,7 +288,10 @@ async fn download_and_verify(
 
 // ─── Remote path helpers ─────────────────────────────────────
 
-fn remote_dir_segments(settings: &WebDavSyncSettings, layout: RemoteLayout) -> Vec<String> {
+pub(crate) fn remote_dir_segments(
+    settings: &WebDavSyncSettings,
+    layout: RemoteLayout,
+) -> Vec<String> {
     let mut segs = Vec::new();
     segs.extend(path_segments(&settings.remote_root).map(str::to_string));
     segs.push(format!("v{PROTOCOL_VERSION}"));
@@ -285,7 +302,7 @@ fn remote_dir_segments(settings: &WebDavSyncSettings, layout: RemoteLayout) -> V
     segs
 }
 
-fn remote_file_url(
+pub(crate) fn remote_file_url(
     settings: &WebDavSyncSettings,
     layout: RemoteLayout,
     file_name: &str,
@@ -300,7 +317,7 @@ fn remote_dir_display(settings: &WebDavSyncSettings, layout: RemoteLayout) -> St
     format!("/{}", segs.join("/"))
 }
 
-fn auth_for(settings: &WebDavSyncSettings) -> WebDavAuth {
+pub(crate) fn auth_for(settings: &WebDavSyncSettings) -> WebDavAuth {
     auth_from_credentials(&settings.username, &settings.password)
 }
 
