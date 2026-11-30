@@ -9,7 +9,12 @@
 //! cc-switch-cli profiles [--json]
 //! cc-switch-cli profile apply <profile-id-or-name> <scope>
 //! cc-switch-cli usage [--days N] [--app <app>] [--json]
+//! cc-switch-cli proxy status [--json]
+//! cc-switch-cli proxy serve
 //! ```
+//!
+//! `proxy serve` 是无界面代理守护进程：在前台运行本地代理直到 Ctrl-C，
+//! 不改写任何应用的 live 配置（接管仍在桌面端开启）。
 //!
 //! 代理接管期间切换供应商需要正在运行的本地路由，CLI 会拒绝并提示在桌面端操作。
 
@@ -34,6 +39,8 @@ USAGE:
     cc-switch-cli profiles [--json]
     cc-switch-cli profile apply <profile-id-or-name> <scope>
     cc-switch-cli usage [--days N] [--app <app>] [--json]
+    cc-switch-cli proxy status [--json]
+    cc-switch-cli proxy serve        (run the local proxy headless until Ctrl-C)
 
 PROFILE SCOPES:
     claude, claude-desktop, codex, gemini, grokbuild
@@ -51,6 +58,8 @@ enum Command {
     Profiles,
     ProfileApply { profile: String, scope: String },
     Usage { days: i64, app: Option<String> },
+    ProxyStatus,
+    ProxyServe,
     Help,
 }
 
@@ -116,6 +125,11 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             }
             _ => return Err("usage: profile apply <profile> <scope>".to_string()),
         },
+        Some("proxy") => match rest.next().as_deref() {
+            Some("status") => Command::ProxyStatus,
+            Some("serve") => Command::ProxyServe,
+            _ => return Err("usage: proxy status | proxy serve".to_string()),
+        },
         Some("usage") => Command::Usage {
             days,
             app: app_flag,
@@ -164,6 +178,8 @@ async fn execute(parsed: Parsed) -> Result<(), AppError> {
     let json_out = parsed.json;
     match parsed.command {
         Command::Help => Ok(()),
+        Command::ProxyStatus => proxy_status(&state.db, json_out),
+        Command::ProxyServe => proxy_serve(state.db.clone()).await,
         Command::List { app } => {
             let apps: Vec<AppType> = match app {
                 Some(a) => vec![parse_app(&a)?],
@@ -371,6 +387,108 @@ async fn execute(parsed: Parsed) -> Result<(), AppError> {
     }
 }
 
+/// 本地代理是否在监听：对 `/health` 发起一次带超时的 HTTP 请求
+fn probe_proxy_health(address: &str, port: u16) -> bool {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    let host = match address {
+        "0.0.0.0" | "" => "127.0.0.1",
+        "::" => "::1",
+        other => other,
+    };
+    let Some(target) = (host, port)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.next())
+    else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&target, Duration::from_millis(800)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    if stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    matches!(stream.read(&mut buf), Ok(n) if n > 0 && buf[..n].starts_with(b"HTTP/1.1 200"))
+}
+
+/// `proxy status`：监听地址、是否在运行、各应用的接管开关
+fn proxy_status(db: &Database, json_out: bool) -> Result<(), AppError> {
+    let config = db.get_proxy_config()?;
+    let running = probe_proxy_health(&config.listen_address, config.listen_port);
+    let mut takeover = serde_json::Map::new();
+    for app in AppType::all().filter(|app| app.capabilities().proxy_takeover) {
+        let enabled = db
+            .get_proxy_config_for_app(app.as_str())
+            .map(|c| c.enabled)
+            .unwrap_or(false);
+        takeover.insert(app.as_str().to_string(), json!(enabled));
+    }
+    if json_out {
+        println!(
+            "{}",
+            json!({
+                "address": config.listen_address,
+                "port": config.listen_port,
+                "running": running,
+                "takeover": takeover,
+            })
+        );
+        return Ok(());
+    }
+    println!(
+        "proxy {}:{} — {}",
+        config.listen_address,
+        config.listen_port,
+        if running { "running" } else { "not running" }
+    );
+    for (app, enabled) in &takeover {
+        println!(
+            "  {app:<12} takeover {}",
+            if enabled.as_bool() == Some(true) {
+                "on"
+            } else {
+                "off"
+            }
+        );
+    }
+    Ok(())
+}
+
+/// `proxy serve`：无界面运行本地代理，直到 Ctrl-C
+async fn proxy_serve(db: Arc<Database>) -> Result<(), AppError> {
+    let config = db.get_proxy_config()?;
+    if probe_proxy_health(&config.listen_address, config.listen_port) {
+        return Err(AppError::InvalidInput(format!(
+            "a proxy is already listening on {}:{} (is the desktop app running?)",
+            config.listen_address, config.listen_port
+        )));
+    }
+    let server = crate::proxy::server::ProxyServer::new(config, db, None);
+    let info = server
+        .start()
+        .await
+        .map_err(|e| AppError::Message(format!("failed to start proxy: {e}")))?;
+    println!(
+        "cc-switch proxy listening on {}:{} — press Ctrl-C to stop",
+        info.address, info.port
+    );
+    let _ = tokio::signal::ctrl_c().await;
+    server
+        .stop()
+        .await
+        .map_err(|e| AppError::Message(format!("failed to stop proxy: {e}")))?;
+    println!("proxy stopped");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,5 +547,47 @@ mod tests {
         assert!(parse_args(&args(&["usage", "--days", "0"])).is_err());
         assert!(parse_args(&args(&["frobnicate"])).is_err());
         assert!(parse_args(&args(&["list", "--nope"])).is_err());
+    }
+
+    #[test]
+    fn parses_proxy_commands() {
+        let p = parse_args(&args(&["proxy", "status", "--json"])).unwrap();
+        assert_eq!(p.command, Command::ProxyStatus);
+        assert!(p.json);
+        assert_eq!(
+            parse_args(&args(&["proxy", "serve"])).unwrap().command,
+            Command::ProxyServe
+        );
+        assert!(parse_args(&args(&["proxy"])).is_err());
+        assert!(parse_args(&args(&["proxy", "restart"])).is_err());
+    }
+
+    /// FEAT-13：健康探测能区分"有代理在监听"与"端口空闲"
+    #[tokio::test]
+    async fn health_probe_detects_a_running_proxy() {
+        let db = Arc::new(Database::memory().unwrap());
+        let server = crate::proxy::server::ProxyServer::new(
+            crate::proxy::types::ProxyConfig {
+                listen_port: 0,
+                ..Default::default()
+            },
+            db,
+            None,
+        );
+        let info = server.start().await.expect("proxy starts");
+        let port = info.port;
+        let running = tokio::task::spawn_blocking(move || probe_proxy_health("127.0.0.1", port))
+            .await
+            .unwrap();
+        assert!(running, "running proxy answers /health");
+        server.stop().await.unwrap();
+
+        // 停止后同一端口不再应答
+        let stopped = tokio::task::spawn_blocking(move || probe_proxy_health("127.0.0.1", port))
+            .await
+            .unwrap();
+        assert!(!stopped, "stopped proxy is reported as not running");
+        // 0.0.0.0 映射到回环地址
+        assert!(!probe_proxy_health("0.0.0.0", port));
     }
 }
