@@ -249,21 +249,6 @@ jobs:
             done
           done
 
-      - name: Apple Events diagnostics
-        run: |
-          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select client, indirect_object_identifier, auth_value from access where service='kTCCServiceAppleEvents'" || true
-          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "select client, indirect_object_identifier, auth_value from access where service='kTCCServiceAppleEvents'" || true
-          ps -o pid,ppid,comm -p $$ -p $PPID || true
-          open -a Terminal; sleep 15
-          (osascript -e 'with timeout of 40 seconds' -e 'tell application "Terminal" to get name' -e 'end timeout' 2>&1 || true)
-
-      - name: Launch Terminal.app (and other installed terminals) for real
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-        run: |
-          mkdir -p dist
-          cargo test --manifest-path src-tauri/Cargo.toml --lib real_macos_terminals -- --ignored --nocapture
-
       # tauri-driver has no macOS WebDriver backend, so the UI smoke suite
       # cannot drive WKWebView. Instead, build the bundled app and check it
       # starts, creates its database in a throw-away HOME and stays up.
@@ -291,3 +276,20 @@ jobs:
           kill -0 $pid 2>/dev/null || { cat app.log; echo "app exited"; exit 1; }
           kill $pid
           echo "app started, showed its main window and stayed up"
+
+      - name: Launch Terminal.app (and other installed terminals) for real
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          mkdir -p dist
+          cargo test --manifest-path src-tauri/Cargo.toml --lib real_macos_terminals -- --ignored --nocapture
+
+      - name: Apple Events diagnostics
+        if: always()
+        run: |
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select client, indirect_object_identifier, auth_value from access where service='kTCCServiceAppleEvents'" || true
+          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "select client, indirect_object_identifier, auth_value from access where service='kTCCServiceAppleEvents'" || true
+          ps -o pid,ppid,comm -p $$ -p $PPID || true
+          open -a Terminal; sleep 15
+          (osascript -e 'with timeout of 40 seconds' -e 'tell application "Terminal" to get name' -e 'end timeout' 2>&1 || true)
