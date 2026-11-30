@@ -443,6 +443,8 @@ export interface BackupEntry {
   filename: string;
   sizeBytes: number;
   createdAt: string;
+  /** Renamed ("keep this") backups are excluded from automatic cleanup. */
+  pinned?: boolean;
 }
 
 export const backupsApi = {

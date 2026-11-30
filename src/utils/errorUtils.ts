@@ -106,6 +106,8 @@ export const ERROR_CODE_I18N_KEYS: Readonly<Record<string, string>> = {
     "settings.syncEncryption.errors.manifestAuthFailed",
   // Cross-version sync (backend: services/sync_engine.rs, CCS-521)
   "sync.remote_schema_newer": "settings.syncConflict.remoteSchemaNewer",
+  // Database backups (backend: database/backup.rs, CCS-523)
+  "backup.name_invalid": "settings.backupManager.invalidName",
 };
 
 /**

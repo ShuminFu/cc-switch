@@ -22,6 +22,85 @@ pub struct BackupEntry {
     pub filename: String,
     pub size_bytes: u64,
     pub created_at: String, // ISO 8601
+    /// Pinned backups (renamed by the user) are never removed by retention.
+    pub pinned: bool,
+}
+
+/// Sidecar marker `<backup>.db.pinned` (CCS-523).
+fn pin_marker(backup_path: &Path) -> PathBuf {
+    let mut name = backup_path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(".pinned");
+    backup_path.with_file_name(name)
+}
+
+pub(crate) fn is_backup_pinned(backup_path: &Path) -> bool {
+    pin_marker(backup_path).exists()
+}
+
+fn invalid_backup_name_error(name: &str, reason_zh: &str, reason_en: &str) -> AppError {
+    AppError::localized(
+        "backup.name_invalid",
+        format!("备份名称「{name}」无效：{reason_zh}"),
+        format!("Invalid backup name \"{name}\": {reason_en}"),
+    )
+}
+
+/// Backup names must be valid file names on every platform (backups can be
+/// copied between machines): no `<>:"/\|?*` or control characters, no
+/// trailing dot/space, no Windows device names (`CON`, `COM1`, …).
+pub(crate) fn validate_backup_name(name: &str) -> Result<(), AppError> {
+    const FORBIDDEN: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+    if let Some(c) = name
+        .chars()
+        .find(|c| FORBIDDEN.contains(c) || c.is_control())
+    {
+        let shown = if c.is_control() {
+            format!("U+{:04X}", c as u32)
+        } else {
+            c.to_string()
+        };
+        return Err(invalid_backup_name_error(
+            name,
+            &format!("不能包含字符 {shown}（不允许 < > : \" / \\ | ? * 及控制字符）"),
+            &format!(
+                "it must not contain {shown} (< > : \" / \\ | ? * and control characters are not allowed)"
+            ),
+        ));
+    }
+    if name.contains("..") {
+        return Err(invalid_backup_name_error(
+            name,
+            "不能包含 ..",
+            "it must not contain \"..\"",
+        ));
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err(invalid_backup_name_error(
+            name,
+            "不能以点或空格结尾",
+            "it must not end with a dot or a space",
+        ));
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered_device = (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.len() == 4
+        && matches!(stem.as_bytes()[3], b'1'..=b'9');
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered_device {
+        return Err(invalid_backup_name_error(
+            name,
+            "这是 Windows 保留的设备名",
+            "it is a reserved Windows device name",
+        ));
+    }
+    Ok(())
 }
 
 impl Database {
@@ -432,6 +511,8 @@ impl Database {
                         .map(|ext| ext == "db")
                         .unwrap_or(false)
                 })
+                // Pinned backups do not count and are never removed (CCS-523).
+                .filter(|entry| !is_backup_pinned(&entry.path()))
                 .collect::<Vec<_>>(),
             Err(_) => return Ok(()),
         };
@@ -625,6 +706,7 @@ impl Database {
                     filename,
                     size_bytes,
                     created_at,
+                    pinned: is_backup_pinned(&e.path()),
                 })
             })
             .collect();
@@ -745,16 +827,8 @@ impl Database {
             ));
         }
 
-        // Prevent path traversal in new name
-        if name_part.contains("..")
-            || name_part.contains('/')
-            || name_part.contains('\\')
-            || name_part.contains('\0')
-        {
-            return Err(AppError::InvalidInput(
-                "Invalid characters in new name".to_string(),
-            ));
-        }
+        // Path traversal and names that are invalid on Windows (CCS-523)
+        validate_backup_name(name_part)?;
 
         let new_filename = format!("{name_part}.db");
 
@@ -775,6 +849,11 @@ impl Database {
         }
 
         fs::rename(&old_path, &new_path).map_err(|e| AppError::io(&old_path, e))?;
+        // A user-named backup is one to keep: pin it so retention skips it.
+        let _ = fs::remove_file(pin_marker(&old_path));
+        if let Err(e) = fs::write(pin_marker(&new_path), b"") {
+            log::warn!("Failed to pin backup {new_filename}: {e}");
+        }
         log::info!("Renamed backup: {old_filename} -> {new_filename}");
         Ok(new_filename)
     }
@@ -800,6 +879,7 @@ impl Database {
         }
 
         fs::remove_file(&backup_path).map_err(|e| AppError::io(&backup_path, e))?;
+        let _ = fs::remove_file(pin_marker(&backup_path));
         log::info!("Deleted backup: {filename}");
         Ok(())
     }
@@ -807,7 +887,7 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::Database;
+    use super::{validate_backup_name, Database};
     use crate::error::AppError;
     use crate::settings::{update_settings, AppSettings};
     use serial_test::serial;
@@ -897,6 +977,94 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn pinned_backup_survives_retention() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        update_settings(AppSettings {
+            backup_retain_count: Some(2),
+            ..AppSettings::default()
+        })
+        .unwrap();
+        let dir = crate::config::get_app_config_dir().join("backups");
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for (i, name) in ["a", "b", "c", "d"].iter().enumerate() {
+            let path = dir.join(format!("db_backup_{name}.db"));
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_modified(base + std::time::Duration::from_secs(i as u64 * 60))
+                .unwrap();
+        }
+        // The oldest one is renamed ("keep this"), which pins it.
+        let kept = Database::rename_backup("db_backup_a.db", "before-migration").unwrap();
+        assert_eq!(kept, "before-migration.db");
+
+        Database::cleanup_db_backups(&dir).unwrap();
+
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".db"))
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec!["before-migration.db", "db_backup_c.db", "db_backup_d.db"]
+        );
+        let listed = Database::list_backups().unwrap();
+        let pinned: Vec<_> = listed.iter().filter(|b| b.pinned).collect();
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].filename, "before-migration.db");
+
+        // Deleting a pinned backup removes its marker too.
+        Database::delete_backup("before-migration.db").unwrap();
+        assert!(!dir.join("before-migration.db.pinned").exists());
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    #[test]
+    #[serial]
+    fn invalid_backup_names_are_rejected_with_a_message() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let dir = crate::config::get_app_config_dir().join("backups");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("db_backup_x.db"), b"").unwrap();
+        for bad in [
+            "a:b",
+            "a*b",
+            "what?",
+            "a<b",
+            "a>b",
+            "a|b",
+            "a\"b",
+            "a/b",
+            "a\\b",
+            "tab\tname",
+            "CON",
+            "con",
+            "Nul.txt",
+            "COM1",
+            "lpt9",
+            "ends.",
+            "..",
+        ] {
+            let err = Database::rename_backup("db_backup_x.db", bad).unwrap_err();
+            assert_eq!(err.code(), Some("backup.name_invalid"), "{bad}: {err}");
+            assert!(err.to_string().contains("Invalid backup name"), "{err}");
+        }
+        // Names are trimmed before validation; the validator itself
+        // rejects a trailing space.
+        assert!(validate_backup_name("ends ").is_err());
+        for ok in ["COM10", "console", "my backup (1)", "备份-2026"] {
+            assert!(validate_backup_name(ok).is_ok(), "{ok}");
+        }
+        assert!(dir.join("db_backup_x.db").exists());
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 
     #[test]

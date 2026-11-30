@@ -483,7 +483,9 @@
       "deleteSuccess": "バックアップを削除しました",
       "deleteFailed": "削除に失敗しました",
       "deleteConfirmTitle": "バックアップの削除を確認",
-      "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。"
+      "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。",
+      "invalidName": "バックアップ名が無効です。< > : \" / \\ | ? * や制御文字、末尾のドットや空白、CON・NUL・COM1・LPT1 などの予約名は使用できません。",
+      "pinnedHint": "保持中：名前を変更したバックアップは自動クリーンアップで削除されません"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
