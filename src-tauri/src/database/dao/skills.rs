@@ -262,3 +262,75 @@ impl Database {
         Ok(count)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skill(id: &str) -> InstalledSkill {
+        InstalledSkill {
+            id: id.to_string(),
+            name: id.to_uppercase(),
+            description: None,
+            directory: id.replace(':', "_"),
+            repo_owner: Some("acme".into()),
+            repo_name: Some("skills".into()),
+            repo_branch: Some("main".into()),
+            readme_url: None,
+            apps: SkillApps {
+                claude: true,
+                ..Default::default()
+            },
+            installed_at: 1,
+            content_hash: None,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn skill_crud_round_trip() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.save_skill(&skill("acme/skills:a"))?;
+        assert!(db.get_installed_skill("acme/skills:a")?.is_some());
+        assert_eq!(db.get_all_installed_skills()?.len(), 1);
+
+        let apps = SkillApps {
+            codex: true,
+            ..Default::default()
+        };
+        assert!(db.update_skill_apps("acme/skills:a", &apps)?);
+        let loaded = db.get_installed_skill("acme/skills:a")?.unwrap();
+        assert!(loaded.apps.codex && !loaded.apps.claude);
+
+        assert!(db.update_skill_hash("acme/skills:a", "abc", 42)?);
+        let loaded = db.get_installed_skill("acme/skills:a")?.unwrap();
+        assert_eq!(loaded.content_hash.as_deref(), Some("abc"));
+        assert_eq!(loaded.updated_at, 42);
+
+        // 不存在的 id：更新返回 false，删除返回 false
+        assert!(!db.update_skill_apps("missing", &apps)?);
+        assert!(db.delete_skill("acme/skills:a")?);
+        assert!(!db.delete_skill("acme/skills:a")?);
+        Ok(())
+    }
+
+    #[test]
+    fn default_repos_are_seeded_once() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        // Database::memory 可能已在建表时初始化；清空后重新验证"只执行一次"语义
+        for repo in db.get_skill_repos()? {
+            db.delete_skill_repo(&repo.owner, &repo.name)?;
+        }
+        db.set_setting("default_skill_repos_initialized", "false")?;
+        let first = db.init_default_skill_repos()?;
+        assert!(first > 0);
+        assert_eq!(db.get_skill_repos()?.len(), first);
+        // 用户删空后不会被重新填充
+        for repo in db.get_skill_repos()? {
+            db.delete_skill_repo(&repo.owner, &repo.name)?;
+        }
+        assert_eq!(db.init_default_skill_repos()?, 0);
+        assert!(db.get_skill_repos()?.is_empty());
+        Ok(())
+    }
+}
