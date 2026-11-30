@@ -15,6 +15,27 @@ impl Database {
 
     /// 获取设置值
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, AppError> {
+        use std::sync::atomic::Ordering;
+        let generation = self.settings_generation.load(Ordering::Acquire);
+        if let Ok(cache) = self.settings_cache.lock() {
+            if cache.0 == generation {
+                if let Some(value) = cache.1.get(key) {
+                    return Ok(value.clone());
+                }
+            }
+        }
+        let value = self.get_setting_uncached(key)?;
+        if let Ok(mut cache) = self.settings_cache.lock() {
+            if cache.0 != generation {
+                cache.1.clear();
+                cache.0 = generation;
+            }
+            cache.1.insert(key.to_string(), value.clone());
+        }
+        Ok(value)
+    }
+
+    fn get_setting_uncached(&self, key: &str) -> Result<Option<String>, AppError> {
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
             .prepare("SELECT value FROM settings WHERE key = ?1")
@@ -330,6 +351,31 @@ impl Database {
 mod tests {
     use crate::database::Database;
     use crate::error::AppError;
+
+    #[test]
+    fn settings_cache_sees_writes_and_rollbacks() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.set_setting("k", "v1")?;
+        assert_eq!(db.get_setting("k")?.as_deref(), Some("v1"));
+        // 直接 SQL 写入同样让缓存失效（更新回调）
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute("UPDATE settings SET value = 'v2' WHERE key = 'k'", [])?;
+        }
+        assert_eq!(db.get_setting("k")?.as_deref(), Some("v2"));
+        // 事务内读到的值在回滚后不能残留在缓存里
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute_batch("BEGIN; UPDATE settings SET value = 'tx' WHERE key = 'k';")?;
+        }
+        assert_eq!(db.get_setting("k")?.as_deref(), Some("tx"));
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute_batch("ROLLBACK;")?;
+        }
+        assert_eq!(db.get_setting("k")?.as_deref(), Some("v2"));
+        Ok(())
+    }
 
     #[test]
     fn settings_round_trip_and_bool_flags() -> Result<(), AppError> {

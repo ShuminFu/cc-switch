@@ -80,6 +80,11 @@ pub(crate) use lock_conn;
 /// rusqlite::Connection 本身不是 Sync 的，因此需要这层包装。
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
+    /// settings 表读缓存（REF-04）：代理每个请求都要读几项配置，缓存后不再
+    /// 每次 SELECT + JSON 解析。`settings_generation` 由更新回调在 settings 表
+    /// 任意写入时递增，Backup API 整库写回时由调用方手动递增。
+    settings_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    settings_cache: Mutex<(u64, std::collections::HashMap<String, Option<String>>)>,
 }
 
 /// 文件数据库的连接参数（REF-04 第一步）。
@@ -120,16 +125,30 @@ fn apply_connection_pragmas(conn: &Connection, db_path: &std::path::Path) {
     let _ = db_path;
 }
 
-fn register_db_change_hook(conn: &mut Connection) {
+fn register_db_change_hook(
+    conn: &mut Connection,
+    settings_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) {
+    let update_generation = settings_generation.clone();
     let result = conn.update_hook(Some(
-        |action: Action, _database: &str, table: &str, _row_id: i64| match action {
+        move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
+                if table == "settings" {
+                    update_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
                 crate::services::webdav_auto_sync::notify_db_changed(table);
                 crate::services::s3_auto_sync::notify_db_changed(table);
             }
             _ => {}
         },
     ));
+    // 回滚会撤销事务内已经被缓存的 settings 写入：同样让缓存失效（REF-04）
+    let rollback_generation = settings_generation.clone();
+    if let Err(e) = conn.rollback_hook(Some(move || {
+        rollback_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    })) {
+        log::warn!("注册回滚回调失败: {e}");
+    }
     if let Err(e) = result {
         // 只影响自动同步的变更通知，不影响数据库本身可用
         log::warn!("注册数据库变更回调失败，自动同步将不会被触发: {e}");
@@ -137,6 +156,12 @@ fn register_db_change_hook(conn: &mut Connection) {
 }
 
 impl Database {
+    /// 整库被 Backup API 写回后调用：这类写入不经过更新回调（REF-04）
+    pub(crate) fn invalidate_settings_cache(&self) {
+        self.settings_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
     /// 初始化数据库连接并创建表
     ///
     /// 数据库文件位于 `~/.cc-switch/cc-switch.db`
@@ -161,10 +186,13 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         apply_connection_pragmas(&conn, &db_path);
-        register_db_change_hook(&mut conn);
+        let settings_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        register_db_change_hook(&mut conn, settings_generation.clone());
 
         let db = Self {
             conn: Mutex::new(conn),
+            settings_generation,
+            settings_cache: Mutex::new((0, Default::default())),
         };
         db.create_tables()?;
 
@@ -233,10 +261,13 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        register_db_change_hook(&mut conn);
+        let settings_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        register_db_change_hook(&mut conn, settings_generation.clone());
 
         let db = Self {
             conn: Mutex::new(conn),
+            settings_generation,
+            settings_cache: Mutex::new((0, Default::default())),
         };
         db.create_tables()?;
         db.ensure_model_pricing_seeded()?;

@@ -528,9 +528,9 @@ Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`,
 **Acceptance criteria**
 - 0 raw `invoke` outside `lib/api` (enforced by INFRA-01). Focusing the window triggers no more than 5 IPC calls (measured with a dev-only counter).
 
-### REF-04 · 🟡 Step 1 done · SQLite hardening and moving the DB off the proxy hot path
+### REF-04 · 🟡 Steps 1 + config cache done · SQLite hardening and moving the DB off the proxy hot path
 
-> On open, the file DB now gets `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000` and `foreign_keys=ON`, with 0600 permissions on the db, -wal and -shm files (test: `file_database_uses_wal_busy_timeout_and_private_permissions`). This is safe because every backup and restore goes through the SQLite Backup API. Still open: a reader pool or DB thread, the ArcSwap config snapshot, and batched usage inserts.
+> On open, the file DB now gets `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000` and `foreign_keys=ON`, with 0600 permissions on the db, -wal and -shm files (test: `file_database_uses_wal_busy_timeout_and_private_permissions`). This is safe because every backup and restore goes through the SQLite Backup API. Settings reads (rectifier / optimizer / routing configs read on every proxied request) now go through a read cache invalidated by a generation counter: the SQLite update hook bumps it on any `settings` write, the rollback hook on rollbacks, and Backup-API restores bump it explicitly (test `settings_cache_sees_writes_and_rollbacks`). Still open: a reader pool or DB thread, caching `proxy_config` / provider lists, and batched usage inserts.
 **Type** refactor/perf · **Priority** P1 · **Size** M · **Area** `database/mod.rs:~49, 108`, `proxy/handler_context.rs:~106`, `proxy/provider_router.rs:~53–91`
 
 **Problem.** One `std::sync::Mutex<Connection>`, with no WAL and no `busy_timeout`. Every proxied request runs about 3–5 synchronous queries on tokio workers (config reads, plus `get_all_providers` with JSON parsing), all serialised behind the same mutex as UI queries and usage logging. Under streaming load the UI stalls and latency rises.
