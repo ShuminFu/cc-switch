@@ -75,7 +75,12 @@ An optional local HTTP proxy that the CLIs are pointed at ("routing",
    table): spend budgets (`budget.rs`), rate-limit cooldowns and quota
    demotion (`cooldown.rs`, `quota.rs`), load-balancing strategies
    (`strategy.rs`), model routing rules and aliases (`rules.rs`) and the
-   retry policy (`retry_policy.rs`). Every request's decision is explained
+   retry policy (`retry_policy.rs`). Providers whose outbound model lacks a
+   capability the request needs (images, tools, context size) are skipped
+   (`capability.rs`); capabilities come from `model_capabilities.rs`
+   (provider catalog → model-list metadata → shipped
+   `resources/model_capabilities.json` → pricing data, unknown never
+   skips). Every request's decision is explained
    in one line (`decision.rs`) — log, request inspector and routing journal.
 4. `forwarder/` — attempts, retries and failover across providers, header
    handling (`headers.rs`), response streaming (`response.rs`). A request

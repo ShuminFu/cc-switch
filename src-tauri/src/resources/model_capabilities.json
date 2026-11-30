@@ -1,0 +1,40 @@
+{
+  "$comment": "Shipped model capability table (CCS-713). Keys are matched exactly against the normalized model tail (namespace, `models/` prefix and `[1m]` marker removed): a new suffix is not inherited, so unknown variants keep the fail-open behaviour. Every field is optional and a missing field means unknown. Provider declarations (modelCatalog) and model-list metadata take precedence; pricing entries may add fields this table leaves unknown.",
+  "models": {
+    "ark-code-latest": { "imageInput": false },
+    "deepseek-chat": {
+      "imageInput": false,
+      "contextWindow": 128000,
+      "tools": true
+    },
+    "deepseek-reasoner": {
+      "imageInput": false,
+      "contextWindow": 128000,
+      "reasoning": true
+    },
+    "deepseek-v4-flash": { "imageInput": false },
+    "deepseek-v4-pro": { "imageInput": false },
+    "glm-5.1": { "imageInput": false },
+    "glm-5.2": { "imageInput": false },
+    "kat-coder": { "imageInput": false },
+    "kat-coder-pro": { "imageInput": false },
+    "kat-coder-pro v1": { "imageInput": false },
+    "kat-coder-pro v2": { "imageInput": false },
+    "kat-coder-pro-v1": { "imageInput": false },
+    "kat-coder-pro-v2": { "imageInput": false },
+    "ling-2.5-1t": { "imageInput": false },
+    "longcat-2.0": { "imageInput": false },
+    "longcat-flash-chat": { "imageInput": false },
+    "minimax-m2.7": { "imageInput": false },
+    "minimax-m2.7-highspeed": { "imageInput": false },
+    "mimo-v2.5-pro": { "imageInput": false },
+    "qwen3-coder-480b": { "imageInput": false },
+    "qwen3-coder-480b-a35b-instruct": { "imageInput": false },
+    "qwen3-coder-flash": { "imageInput": false },
+    "qwen3-coder-next": { "imageInput": false },
+    "qwen3-coder-plus": { "imageInput": false },
+    "step-3.5-flash": { "imageInput": false },
+    "step-3.5-flash-2603": { "imageInput": false },
+    "us.deepseek.r1-v1": { "imageInput": false }
+  }
+}

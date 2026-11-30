@@ -10,10 +10,13 @@
 //! - [`quota`]: exhausted subscription / coding-plan quotas (CCS-714).
 //! - [`retry_policy`]: same-provider retries, backoff, never-retry
 //!   statuses (CCS-706).
+//! - [`capability`]: skip providers whose model lacks a capability the
+//!   request needs (CCS-713).
 //! - [`decision`]: why a request was routed where it went, and the journal
 //!   of recent decisions (roadmap risk #4).
 
 pub mod budget;
+pub mod capability;
 pub mod cooldown;
 pub mod decision;
 pub mod policy;
