@@ -2,6 +2,7 @@ import type { AppId } from "@/lib/api";
 import type { VisibleApps } from "@/types";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { cn } from "@/lib/utils";
+import { APP_DISPLAY_ORDER, LAST_APP_STORAGE_KEY } from "@/app/appState";
 import { Monitor, Terminal } from "lucide-react";
 
 const APP_BADGE_ICON: Partial<
@@ -18,18 +19,6 @@ interface AppSwitcherProps {
   compact?: boolean;
 }
 
-const ALL_APPS: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
-const STORAGE_KEY = "cc-switch-last-app";
-
 export function AppSwitcher({
   activeApp,
   onSwitch,
@@ -38,7 +27,7 @@ export function AppSwitcher({
 }: AppSwitcherProps) {
   const handleSwitch = (app: AppId) => {
     if (app === activeApp) return;
-    localStorage.setItem(STORAGE_KEY, app);
+    localStorage.setItem(LAST_APP_STORAGE_KEY, app);
     onSwitch(app);
   };
   const iconSize = 20;
@@ -64,7 +53,7 @@ export function AppSwitcher({
   };
 
   // Filter apps based on visibility settings (default all visible)
-  const appsToShow = ALL_APPS.filter((app) => {
+  const appsToShow = APP_DISPLAY_ORDER.filter((app) => {
     if (!visibleApps) return true;
     return visibleApps[app];
   });

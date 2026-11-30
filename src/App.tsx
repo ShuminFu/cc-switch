@@ -58,6 +58,14 @@ import { ViewToolbarActions } from "@/app/ViewToolbarActions";
 import { AppNavButtons } from "@/app/AppNavButtons";
 import { ViewRouter } from "@/app/ViewRouter";
 import {
+  DEFAULT_VISIBLE_APPS,
+  fallbackVisibleApp,
+  persistView,
+  readInitialApp,
+  readInitialView,
+  supportsSessions,
+} from "@/app/appState";
+import {
   useProviderListActions,
   type ProviderConfirmAction,
 } from "@/app/useProviderListActions";
@@ -68,81 +76,13 @@ const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
 const HEADER_HEIGHT = 64; // px
 
-const STORAGE_KEY = "cc-switch-last-app";
-const VALID_APPS: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
-
-const getInitialApp = (): AppId => {
-  const saved = localStorage.getItem(STORAGE_KEY) as AppId | null;
-  if (saved && VALID_APPS.includes(saved)) {
-    return saved;
-  }
-  return "claude";
-};
-
-const VIEW_STORAGE_KEY = "cc-switch-last-view";
-const VALID_VIEWS: View[] = [
-  "providers",
-  "settings",
-  "prompts",
-  "skills",
-  "skillsDiscovery",
-  "mcp",
-  "agents",
-  "universal",
-  "sessions",
-  "workspace",
-  "openclawEnv",
-  "openclawTools",
-  "openclawAgents",
-  "hermesMemory",
-];
-
-const getInitialView = (): View => {
-  const saved = localStorage.getItem(VIEW_STORAGE_KEY) as View | null;
-  if (saved && VALID_VIEWS.includes(saved)) {
-    return saved;
-  }
-  return "providers";
-};
-
-const DEFAULT_VISIBLE_APPS: VisibleApps = {
-  claude: true,
-  "claude-desktop": true,
-  codex: true,
-  gemini: true,
-  grokbuild: true,
-  opencode: true,
-  openclaw: true,
-  hermes: true,
-};
-
-const APP_DISPLAY_ORDER: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
-
 function App() {
   const { t } = useTranslation();
 
-  const [activeApp, setActiveApp] = useState<AppId>(getInitialApp);
+  const [activeApp, setActiveApp] = useState<AppId>(readInitialApp);
   const sharedFeatureApp: AppId =
     activeApp === "claude-desktop" ? "claude" : activeApp;
-  const [currentView, setCurrentView] = useState<View>(getInitialView);
+  const [currentView, setCurrentView] = useState<View>(readInitialView);
   const [skillsDiscoverySource, setSkillsDiscoverySource] =
     useState<SkillsPageSource>("repos");
   const [settingsDefaultTab, setSettingsDefaultTab] =
@@ -151,7 +91,7 @@ function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   useEffect(() => {
-    localStorage.setItem(VIEW_STORAGE_KEY, currentView);
+    persistView(currentView);
   }, [currentView]);
 
   // 上次运行崩溃：提示一次，并提供打开日志目录的入口（PLAT-07 / PLAT-F4）
@@ -167,27 +107,13 @@ function App() {
     settingsData?.visibleApps ?? DEFAULT_VISIBLE_APPS;
 
   useEffect(() => {
-    if (!visibleApps[activeApp]) {
-      const firstVisible = APP_DISPLAY_ORDER.find((app) => visibleApps[app]);
-      // 全部隐藏时保持当前应用，不要回退到一个同样被隐藏的应用
-      if (firstVisible && firstVisible !== activeApp) {
-        setActiveApp(firstVisible);
-      }
-    }
+    const fallback = fallbackVisibleApp(visibleApps, activeApp);
+    if (fallback) setActiveApp(fallback);
   }, [visibleApps, activeApp]);
 
   // Fallback from sessions view when switching to an app without session support
   useEffect(() => {
-    if (
-      currentView === "sessions" &&
-      sharedFeatureApp !== "claude" &&
-      sharedFeatureApp !== "codex" &&
-      sharedFeatureApp !== "grokbuild" &&
-      sharedFeatureApp !== "opencode" &&
-      sharedFeatureApp !== "openclaw" &&
-      sharedFeatureApp !== "gemini" &&
-      sharedFeatureApp !== "hermes"
-    ) {
+    if (currentView === "sessions" && !supportsSessions(sharedFeatureApp)) {
       setCurrentView("providers");
     }
   }, [sharedFeatureApp, currentView]);
@@ -239,14 +165,7 @@ function App() {
   const { data: openclawHealthWarnings = [] } =
     useOpenClawHealth(isOpenClawView);
   const hasSkillsSupport = sharedFeatureApp !== "openclaw";
-  const hasSessionSupport =
-    sharedFeatureApp === "claude" ||
-    sharedFeatureApp === "codex" ||
-    sharedFeatureApp === "grokbuild" ||
-    sharedFeatureApp === "opencode" ||
-    sharedFeatureApp === "openclaw" ||
-    sharedFeatureApp === "gemini" ||
-    sharedFeatureApp === "hermes";
+  const hasSessionSupport = supportsSessions(sharedFeatureApp);
 
   const {
     addProvider,
