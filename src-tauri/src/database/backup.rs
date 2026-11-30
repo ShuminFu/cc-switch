@@ -1047,8 +1047,16 @@ mod import_authorizer_tests {
                 include_str!("../../tests/fixtures/sync/export-3.13.0.sql"),
             ),
             (
+                "3.15.0",
+                include_str!("../../tests/fixtures/sync/export-3.15.0.sql"),
+            ),
+            (
                 "3.16.5",
                 include_str!("../../tests/fixtures/sync/export-3.16.5.sql"),
+            ),
+            (
+                "3.17.0",
+                include_str!("../../tests/fixtures/sync/export-3.17.0.sql"),
             ),
             (
                 "3.16.5-v14",
@@ -1059,6 +1067,10 @@ mod import_authorizer_tests {
             target
                 .import_sql_string(dump)
                 .unwrap_or_else(|e| panic!("{version} export rejected: {e}"));
+            // The sync path (WebDAV/S3) goes through the same authorizer.
+            fresh_db()
+                .import_sql_string_for_sync(dump)
+                .unwrap_or_else(|e| panic!("{version} sync import rejected: {e}"));
             let provider = target
                 .get_provider_by_id("legacy", "claude")
                 .unwrap()
