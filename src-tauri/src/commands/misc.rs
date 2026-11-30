@@ -203,11 +203,11 @@ pub async fn probe_tool_installations(
 #[tauri::command]
 pub async fn open_provider_terminal(
     state: State<'_, crate::store::AppState>,
-    app: String,
+    app: AppType,
     #[allow(non_snake_case)] providerId: String,
     cwd: Option<String>,
 ) -> Result<bool, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+    let app_type = app;
     let launch_cwd = resolve_launch_cwd(cwd)?;
 
     // 获取提供商配置

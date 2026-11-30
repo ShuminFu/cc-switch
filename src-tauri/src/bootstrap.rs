@@ -497,52 +497,21 @@ pub(crate) fn run_startup_imports(app_state: &AppState) -> StepResult {
     if app_state.db.is_mcp_table_empty().unwrap_or(false) {
         log::info!("MCP table empty, importing from live configurations...");
 
-        match crate::services::mcp::McpService::import_from_claude(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from Claude");
+        // Same order as before: Claude, Codex, Gemini, Grok Build, OpenCode, Hermes.
+        for app in crate::app_config::AppType::all() {
+            if crate::services::provider::adapters::adapter_for(&app)
+                .mcp()
+                .is_none()
+            {
+                continue;
             }
-            Ok(_) => log::debug!("○ No Claude MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import Claude MCP: {e}"),
-        }
-
-        match crate::services::mcp::McpService::import_from_codex(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from Codex");
+            match crate::services::mcp::McpService::import_from_app(app_state, &app) {
+                Ok(count) if count > 0 => {
+                    log::info!("✓ Imported {count} MCP server(s) from {}", app.as_str());
+                }
+                Ok(_) => log::debug!("○ No {} MCP servers found to import", app.as_str()),
+                Err(e) => log::warn!("✗ Failed to import {} MCP: {e}", app.as_str()),
             }
-            Ok(_) => log::debug!("○ No Codex MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import Codex MCP: {e}"),
-        }
-
-        match crate::services::mcp::McpService::import_from_gemini(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from Gemini");
-            }
-            Ok(_) => log::debug!("○ No Gemini MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import Gemini MCP: {e}"),
-        }
-
-        match crate::services::mcp::McpService::import_from_grokbuild(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from Grok Build");
-            }
-            Ok(_) => log::debug!("○ No Grok Build MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import Grok Build MCP: {e}"),
-        }
-
-        match crate::services::mcp::McpService::import_from_opencode(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from OpenCode");
-            }
-            Ok(_) => log::debug!("○ No OpenCode MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import OpenCode MCP: {e}"),
-        }
-
-        match crate::services::mcp::McpService::import_from_hermes(app_state) {
-            Ok(count) if count > 0 => {
-                log::info!("✓ Imported {count} MCP server(s) from Hermes");
-            }
-            Ok(_) => log::debug!("○ No Hermes MCP servers found to import"),
-            Err(e) => log::warn!("✗ Failed to import Hermes MCP: {e}"),
         }
     }
 
@@ -881,6 +850,10 @@ pub(crate) fn spawn_proxy_recovery(app: &mut tauri::App) -> StepResult {
 
 /// Platform-specific webview fixes.
 pub(crate) fn apply_platform_fixes(app: &mut tauri::App) -> StepResult {
+    // Only Linux needs the app handle; keep other targets warning-free so
+    // the Windows / macOS CI clippy step (-D warnings) reaches the tests.
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
     // Linux: 禁用 WebKitGTK 硬件加速，防止 EGL 初始化失败导致白屏
     #[cfg(target_os = "linux")]
     {

@@ -493,7 +493,8 @@
       "deleteConfirmTitle": "Löschen bestätigen",
       "deleteConfirmMessage": "Diese Sicherung wird endgültig gelöscht. Dies kann nicht rückgängig gemacht werden.",
       "invalidName": "Ungültiger Sicherungsname. Vermeiden Sie die Zeichen < > : \" / \\ | ? *, Steuerzeichen, einen abschließenden Punkt oder ein Leerzeichen sowie reservierte Namen wie CON, NUL, COM1 oder LPT1.",
-      "pinnedHint": "Behalten: umbenannte Sicherungen werden von der automatischen Bereinigung nie entfernt"
+      "pinnedHint": "Behalten: umbenannte Sicherungen werden von der automatischen Bereinigung nie entfernt",
+      "retainHint": "Gilt für jede Sicherung, die cc-switch aufbewahrt: Datenbanksicherungen, vor einem Anbieterwechsel gespeicherte Konfigurationsdateien, Hermes- und OpenClaw-Konfigurationen sowie Bereinigungen von Umgebungsvariablen. Angeheftete Sicherungen werden nie entfernt."
     },
     "webdavSync": {
       "title": "WebDAV-Cloud-Synchronisierung",
@@ -1524,7 +1525,19 @@
     "commonConfigInvalidValues": "Werte im gemeinsamen Konfigurationsausschnitt müssen Zeichenketten sein",
     "noCommonConfigToApply": "Der gemeinsame Konfigurationsausschnitt ist leer oder enthält keine anwendbaren Einträge",
     "configMergeFailed": "Zusammenführen der Konfiguration fehlgeschlagen: {{error}}",
-    "configReplaceFailed": "Ersetzen der Konfiguration fehlgeschlagen: {{error}}"
+    "configReplaceFailed": "Ersetzen der Konfiguration fehlgeschlagen: {{error}}",
+    "settingsRepair": {
+      "title": "Gemini settings.json kann nicht gelesen werden",
+      "description": "Der Wechsel wurde gestoppt, damit die MCP-Server und andere Einstellungen in dieser Datei nicht überschrieben werden. Korrigieren Sie die Datei in einem Editor oder setzen Sie sie zurück.",
+      "position": "Zeile {{line}}, Spalte {{column}}",
+      "nowValid": "Die Datei lässt sich jetzt lesen. Versuchen Sie den Wechsel erneut.",
+      "resetHint": "Beim Zurücksetzen wird die aktuelle Datei zuerst daneben kopiert (settings.json.invalid-<Zeit>.bak) und dann durch ein leeres Objekt ersetzt.",
+      "openLocation": "Dateispeicherort öffnen",
+      "reset": "Sichern und zurücksetzen",
+      "resetDone": "Gemini settings.json wurde zurückgesetzt. Wechseln Sie erneut, um den Anbieter anzuwenden.",
+      "resetDoneWithBackup": "Gemini settings.json wurde zurückgesetzt. Die alte Datei wurde unter {{path}} gespeichert. Wechseln Sie erneut, um den Anbieter anzuwenden.",
+      "resetFailed": "Zurücksetzen fehlgeschlagen, die Datei wurde nicht verändert: {{error}}"
+    }
   },
   "opencode": {
     "npmPackage": "API-Format",
@@ -2553,6 +2566,18 @@
       "successSingle": "Skill {{name}} installiert",
       "successMultiple": "{{count}} Skills erfolgreich installiert",
       "noSkillsFound": "Keine Skills in der ZIP-Datei gefunden (SKILL.md erforderlich)"
+    },
+    "localChangesDiff": {
+      "showDiff": "Unterschiede anzeigen",
+      "keep": "Meine Version behalten",
+      "noDifferences": "Keine Dateiunterschiede: nur der gespeicherte Fingerabdruck hat sich geändert.",
+      "binary": "Binärdatei, wird nicht angezeigt.",
+      "tooLarge": "Datei zu groß zum Vergleichen.",
+      "change": {
+        "localOnly": "Nur in Ihrer Kopie (wird durch das Update entfernt)",
+        "remoteOnly": "Neu im Update",
+        "modified": "Geändert"
+      }
     }
   },
   "deeplink": {

@@ -2,14 +2,11 @@
 //!
 //! Handles reading and writing live configuration files for Claude, Codex, and Gemini.
 
-use std::collections::HashMap;
-
 use serde_json::{json, Value};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 use crate::app_config::AppType;
-use crate::codex_config::{get_codex_auth_path, get_codex_config_path};
-use crate::config::{delete_file, get_claude_settings_path, read_json_file, write_json_file};
+use crate::config::{get_claude_settings_path, read_json_file};
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
@@ -726,6 +723,49 @@ pub(crate) fn write_live_with_common_config(
     write_live_with_common_config_and_user_keys(db, app_type, provider, None, &mut warnings)
 }
 
+/// User-owned entries of the current live file that `previous` (the provider
+/// whose effective settings cc-switch last wrote; `None` when unknown) did
+/// not declare itself (CCS-410). Shared by every path that rewrites an
+/// exclusive live file: switch, editing the current provider and the startup
+/// / post-import live sync. `None` for apps without user-key preservation, an
+/// unreadable live file, or nothing to carry.
+pub(crate) fn live_user_key_additions(
+    db: &Database,
+    app_type: &AppType,
+    previous: Option<&Provider>,
+) -> Option<Value> {
+    if !super::ownership::preserves_user_keys(app_type) {
+        return None;
+    }
+    let live = read_live_settings(app_type.clone()).ok()?;
+    let previous_effective =
+        previous.and_then(|p| build_effective_settings_with_common_config(db, app_type, p).ok());
+    super::ownership::user_key_additions(app_type, &live, previous_effective.as_ref())
+}
+
+/// Rewrites the live file for `provider` while keeping the user-owned keys the
+/// live file gained on top of what `previous` declared (CCS-410).
+pub(crate) fn write_live_preserving_user_keys(
+    db: &Database,
+    app_type: &AppType,
+    provider: &Provider,
+    previous: Option<&Provider>,
+) -> Result<(), AppError> {
+    let additions = live_user_key_additions(db, app_type, previous);
+    let mut warnings = Vec::new();
+    write_live_with_common_config_and_user_keys(
+        db,
+        app_type,
+        provider,
+        additions.as_ref(),
+        &mut warnings,
+    )?;
+    for warning in warnings {
+        log::warn!("Live write for {}: {warning}", app_type.as_str());
+    }
+    Ok(())
+}
+
 /// Like [`write_live_with_common_config`], additionally carrying over the
 /// user-owned keys computed by [`super::ownership::user_key_additions`]
 /// (CCS-410; keys the provider declares itself win), and reporting a failed
@@ -1018,79 +1058,6 @@ pub(crate) fn normalize_provider_common_config_for_storage(
     Ok(())
 }
 
-/// Live configuration snapshot for backup/restore
-#[derive(Clone)]
-#[allow(dead_code)]
-pub(crate) enum LiveSnapshot {
-    Claude {
-        settings: Option<Value>,
-    },
-    Codex {
-        auth: Option<Value>,
-        config: Option<String>,
-    },
-    Gemini {
-        env: Option<HashMap<String, String>>,
-        config: Option<Value>,
-    },
-}
-
-impl LiveSnapshot {
-    #[allow(dead_code)]
-    pub(crate) fn restore(&self) -> Result<(), AppError> {
-        match self {
-            LiveSnapshot::Claude { settings } => {
-                let path = get_claude_settings_path();
-                if let Some(value) = settings {
-                    write_json_file(&path, value)?;
-                } else if path.exists() {
-                    delete_file(&path)?;
-                }
-            }
-            LiveSnapshot::Codex { auth, config } => {
-                let auth_path = get_codex_auth_path();
-                let config_path = get_codex_config_path();
-                if let Some(value) = auth {
-                    write_json_file(&auth_path, value)?;
-                } else if auth_path.exists() {
-                    delete_file(&auth_path)?;
-                }
-
-                if let Some(text) = config {
-                    crate::config::write_text_file(&config_path, text)?;
-                } else if config_path.exists() {
-                    delete_file(&config_path)?;
-                }
-            }
-            LiveSnapshot::Gemini { env, .. } => {
-                use crate::gemini_config::{
-                    get_gemini_env_path, get_gemini_settings_path, write_gemini_env_atomic,
-                };
-                let path = get_gemini_env_path();
-                if let Some(env_map) = env {
-                    write_gemini_env_atomic(env_map)?;
-                } else if path.exists() {
-                    delete_file(&path)?;
-                }
-
-                let settings_path = get_gemini_settings_path();
-                match self {
-                    LiveSnapshot::Gemini {
-                        config: Some(cfg), ..
-                    } => {
-                        write_json_file(&settings_path, cfg)?;
-                    }
-                    LiveSnapshot::Gemini { config: None, .. } if settings_path.exists() => {
-                        delete_file(&settings_path)?;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 /// Write live configuration snapshot for a provider
 pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Result<(), AppError> {
     super::adapters::write_live_with_backup(app_type, provider)
@@ -1144,7 +1111,8 @@ pub(crate) fn sync_current_provider_for_app_to_live(
 
         let providers = state.db.get_all_providers(app_type.as_str())?;
         if let Some(provider) = providers.get(&current_id) {
-            write_live_with_common_config(state.db.as_ref(), app_type, provider)?;
+            // CCS-410: a re-sync must not drop keys the client app added.
+            write_live_preserving_user_keys(state.db.as_ref(), app_type, provider, Some(provider))?;
         }
     }
 
@@ -1195,7 +1163,8 @@ fn sync_current_provider_for_app_respecting_takeover(
         return Ok(());
     }
 
-    write_live_with_common_config(state.db.as_ref(), app_type, provider)
+    // CCS-410: startup / post-import sync keeps user-owned live keys.
+    write_live_preserving_user_keys(state.db.as_ref(), app_type, provider, Some(provider))
 }
 
 /// Sync current provider to live configuration

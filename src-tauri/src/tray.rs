@@ -507,69 +507,18 @@ pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> boo
     false
 }
 
-/// 处理 Auto 点击：启用 proxy 和 auto_failover
+/// 处理 Auto 点击：启用 proxy 和 auto_failover（逻辑在 FailoverService，
+/// 托盘只负责刷新菜单与通知前端，CCS-612）
 fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), AppError> {
     if let Some(app_state) = app.try_state::<AppState>() {
         let app_type_str = app_type.as_str();
-
-        // 强一致语义：Auto 模式开启后立即切到队列 P1（P1→P2→...）
-        // 若队列为空，则尝试把“当前供应商”自动加入队列作为 P1，避免用户陷入无法开启的死锁。
-        let mut queue = app_state.db.get_failover_queue(app_type_str)?;
-        if queue.is_empty() {
-            let current_id =
-                crate::settings::get_effective_current_provider(&app_state.db, app_type)?;
-            let Some(current_id) = current_id else {
-                return Err(AppError::Message(
-                    "故障转移队列为空，且未设置当前供应商，无法启用 Auto 模式".to_string(),
-                ));
-            };
-            app_state
-                .db
-                .add_to_failover_queue(app_type_str, &current_id)?;
-            queue = app_state.db.get_failover_queue(app_type_str)?;
-        }
-
-        let p1_provider_id = queue
-            .first()
-            .map(|item| item.provider_id.clone())
-            .ok_or_else(|| AppError::Message("故障转移队列为空，无法启用 Auto 模式".to_string()))?;
-
-        // 真正启用 failover：启动代理服务 + 执行接管 + 开启 auto_failover
-        let proxy_service = &app_state.proxy_service;
-
-        // 1) 确保代理服务运行（会自动设置 proxy_enabled = true）
-        let is_running = futures::executor::block_on(proxy_service.is_running());
-        if !is_running {
-            log::info!("[Tray] Auto 模式：启动代理服务");
-            if let Err(e) = futures::executor::block_on(proxy_service.start()) {
-                log::error!("[Tray] 启动代理服务失败: {e}");
-                return Err(AppError::Message(format!("启动代理服务失败: {e}")));
-            }
-        }
-
-        // 2) 执行 Live 配置接管（确保该 app 被代理接管）
-        log::info!("[Tray] Auto 模式：对 {app_type_str} 执行接管");
-        if let Err(e) =
-            futures::executor::block_on(proxy_service.set_takeover_for_app(app_type_str, true))
-        {
-            log::error!("[Tray] 执行接管失败: {e}");
-            return Err(AppError::Message(format!("执行接管失败: {e}")));
-        }
-
-        // 3) 设置 auto_failover_enabled = true
-        app_state
-            .db
-            .set_proxy_flags_sync(app_type_str, true, true)?;
-
-        // 3.1) 立即切到队列 P1（热切换：不写 Live，仅更新 DB/settings/备份）
-        if let Err(e) = futures::executor::block_on(
-            proxy_service.switch_proxy_target(app_type_str, &p1_provider_id),
-        ) {
-            log::error!("[Tray] Auto 模式切换到队列 P1 失败: {e}");
-            return Err(AppError::Message(format!(
-                "Auto 模式切换到队列 P1 失败: {e}"
-            )));
-        }
+        let p1_provider_id = futures::executor::block_on(
+            crate::services::failover::FailoverService::enable_auto_mode(
+                app_state.inner(),
+                app_type,
+            ),
+        )
+        .inspect_err(|e| log::error!("[Tray] 启用 Auto 模式失败: {e}"))?;
 
         // 4) 更新托盘菜单
         if let Ok(new_menu) = create_tray_menu(app, app_state.inner()) {
@@ -612,28 +561,12 @@ pub(crate) fn switch_provider_from_tray(
     app_type: &AppType,
     provider_id: &str,
 ) -> Result<TraySwitchOutcome, AppError> {
-    let app_type_str = app_type.as_str();
-    let (proxy_enabled, auto_failover_enabled) = state.db.get_proxy_flags_sync(app_type_str);
-    state
-        .db
-        .set_proxy_flags_sync(app_type_str, proxy_enabled, false)?;
-
-    match crate::services::ProviderService::switch(state, app_type.clone(), provider_id) {
-        Ok(result) => Ok(TraySwitchOutcome {
-            proxy_enabled,
-            warnings: result.warnings,
-        }),
-        Err(err) => {
-            if let Err(restore_err) =
-                state
-                    .db
-                    .set_proxy_flags_sync(app_type_str, proxy_enabled, auto_failover_enabled)
-            {
-                log::error!("托盘切换失败后恢复 {app_type_str} 的故障转移状态失败: {restore_err}");
-            }
-            Err(err)
-        }
-    }
+    let outcome =
+        crate::services::failover::FailoverService::manual_switch(state, app_type, provider_id)?;
+    Ok(TraySwitchOutcome {
+        proxy_enabled: outcome.proxy_enabled,
+        warnings: outcome.warnings,
+    })
 }
 
 /// 处理供应商点击：关闭 auto_failover + 切换供应商
@@ -1166,14 +1099,14 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
             let state = app.state::<AppState>();
             let copilot_state = app.state::<CopilotAuthState>();
             let provider_id = current_id.clone();
-            let app_str = app_type_str.to_string();
+            let app_typed = section.app_type.clone();
             script_futures.push(async move {
                 if let Err(e) = crate::commands::queryProviderUsage(
                     app_clone,
                     state,
                     copilot_state,
                     provider_id.clone(),
-                    app_str,
+                    app_typed,
                 )
                 .await
                 {

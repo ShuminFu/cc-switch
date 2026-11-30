@@ -189,12 +189,9 @@ pub fn convert_from_opencode_format(spec: &Value) -> Result<Value, AppError> {
 // Public API: Sync Functions
 // ============================================================================
 
-/// Sync a single MCP server to OpenCode live config
-pub fn sync_single_server_to_opencode(
-    _config: &MultiAppConfig,
-    id: &str,
-    server_spec: &Value,
-) -> Result<(), AppError> {
+/// Adds or replaces one server in OpenCode's live MCP config (no-op when the
+/// app is not installed).
+pub(crate) fn upsert_server(id: &str, server_spec: &Value) -> Result<(), AppError> {
     if !should_sync_opencode_mcp() {
         return Ok(());
     }

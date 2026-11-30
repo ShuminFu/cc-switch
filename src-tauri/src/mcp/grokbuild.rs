@@ -138,28 +138,40 @@ pub fn sync_single_server_to_grokbuild(
     id: &str,
     server_spec: &Value,
 ) -> Result<(), AppError> {
+    upsert_server(id, server_spec)
+}
+
+/// Adds or replaces one server in Grok Build's live MCP config (no-op when the
+/// app is not installed).
+pub(crate) fn upsert_server(id: &str, server_spec: &Value) -> Result<(), AppError> {
     if !should_sync_grokbuild_mcp() {
         return Ok(());
     }
     use toml_edit::Item;
 
     let path = crate::grok_config::get_grok_config_path();
-    let text = read_config_text()?;
-    let mut doc = if text.trim().is_empty() {
-        toml_edit::DocumentMut::new()
-    } else {
-        text.parse::<toml_edit::DocumentMut>().map_err(|e| {
-            AppError::coded(
-                "mcp.config_parse_failed",
-                format!("解析 Grok Build config.toml 失败: {e}"),
-            )
-        })?
-    };
-    if !doc.contains_key("mcp_servers") {
-        doc["mcp_servers"] = toml_edit::table();
-    }
-    doc["mcp_servers"][id] = Item::Table(json_server_to_grokbuild_toml_table(server_spec)?);
-    crate::config::write_text_file(&path, &doc.to_string())
+    let table = json_server_to_grokbuild_toml_table(server_spec)?;
+    // Through shared_file: Grok Build rewrites its config too (CCS-611).
+    crate::shared_file::update_text_file(&path, |current| {
+        let text = current.unwrap_or_default();
+        let mut doc = if text.trim().is_empty() {
+            toml_edit::DocumentMut::new()
+        } else {
+            text.parse::<toml_edit::DocumentMut>().map_err(|e| {
+                AppError::coded(
+                    "mcp.config_parse_failed",
+                    format!("解析 Grok Build config.toml 失败: {e}"),
+                )
+            })?
+        };
+        if !doc.contains_key("mcp_servers") {
+            doc["mcp_servers"] = toml_edit::table();
+        }
+        doc["mcp_servers"][id] = Item::Table(table.clone());
+        let new_text = doc.to_string();
+        Ok((current != Some(new_text.as_str())).then_some(new_text))
+    })
+    .map(|_| ())
 }
 
 pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
@@ -170,21 +182,27 @@ pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
     if !path.exists() {
         return Ok(());
     }
-    let text = read_config_text()?;
-    let mut doc = match text.parse::<toml_edit::DocumentMut>() {
-        Ok(doc) => doc,
-        Err(error) => {
-            log::warn!("解析 Grok Build config.toml 失败: {error}，跳过删除操作");
-            return Ok(());
+    crate::shared_file::update_text_file(&path, |current| {
+        let Some(text) = current else {
+            return Ok(None);
+        };
+        let mut doc = match text.parse::<toml_edit::DocumentMut>() {
+            Ok(doc) => doc,
+            Err(error) => {
+                log::warn!("解析 Grok Build config.toml 失败: {error}，跳过删除操作");
+                return Ok(None);
+            }
+        };
+        if let Some(servers) = doc
+            .get_mut("mcp_servers")
+            .and_then(toml_edit::Item::as_table_mut)
+        {
+            servers.remove(id);
         }
-    };
-    if let Some(servers) = doc
-        .get_mut("mcp_servers")
-        .and_then(toml_edit::Item::as_table_mut)
-    {
-        servers.remove(id);
-    }
-    crate::config::write_text_file(&path, &doc.to_string())
+        let new_text = doc.to_string();
+        Ok((text != new_text).then_some(new_text))
+    })
+    .map(|_| ())
 }
 
 #[cfg(test)]

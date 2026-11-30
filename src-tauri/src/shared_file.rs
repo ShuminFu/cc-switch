@@ -58,16 +58,90 @@ pub fn modified_within(path: &Path, window: Duration) -> bool {
 /// returns the new content, or `None` when nothing needs to change. It may be
 /// invoked several times if the file changes concurrently, so it must be a pure
 /// function of its input. Returns whether the file was written.
-pub fn update_text_file<F>(path: &Path, mut mutate: F) -> Result<bool, AppError>
+pub fn update_text_file<F>(path: &Path, mutate: F) -> Result<bool, AppError>
 where
     F: FnMut(Option<&str>) -> Result<Option<String>, AppError>,
 {
-    update_text_file_with_hook(path, &mut mutate, &mut || {})
+    update_text_file_with_backup(path, mutate, |_| Ok(()))
+}
+
+/// Like [`update_text_file`], calling `before_write` with the content about to
+/// be replaced (`None`: the file is missing) right before the atomic replace,
+/// after the changed-on-disk check, under the shared-file lock. Used to back
+/// up the exact bytes that get overwritten; an error aborts the write.
+pub fn update_text_file_with_backup<F, B>(
+    path: &Path,
+    mut mutate: F,
+    mut before_write: B,
+) -> Result<bool, AppError>
+where
+    F: FnMut(Option<&str>) -> Result<Option<String>, AppError>,
+    B: FnMut(Option<&str>) -> Result<(), AppError>,
+{
+    update_text_file_inner(
+        path,
+        &mut mutate,
+        &mut || {
+            #[cfg(test)]
+            test_hooks::run(path);
+        },
+        &mut before_write,
+    )
+}
+
+/// Test-only injection of a concurrent writer (CCS-611): per-file tests in
+/// other modules use it to prove their writes go through the re-read-and-merge
+/// path. The hook runs on the current thread between computing the new
+/// content and the pre-write fingerprint check, until the guard is dropped.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Hook = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        static BEFORE_COMMIT: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) struct HookGuard;
+
+    impl Drop for HookGuard {
+        fn drop(&mut self) {
+            BEFORE_COMMIT.with(|hook| hook.borrow_mut().take());
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn set_before_commit(hook: impl FnMut(&Path) + 'static) -> HookGuard {
+        BEFORE_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        HookGuard
+    }
+
+    pub(super) fn run(path: &Path) {
+        BEFORE_COMMIT.with(|slot| {
+            if let Some(hook) = slot.borrow_mut().as_mut() {
+                hook(path);
+            }
+        });
+    }
+
+    /// A hook that rewrites `path` once with `content`, as a CLI would.
+    pub(crate) fn rewrite_once(content: String) -> impl FnMut(&Path) {
+        let mut done = false;
+        move |path: &Path| {
+            if !done {
+                done = true;
+                std::fs::write(path, &content).expect("simulate concurrent writer");
+            }
+        }
+    }
 }
 
 /// Same as [`update_text_file`], with a hook invoked between computing the
 /// new content and the pre-write fingerprint check (used by tests to simulate a
 /// concurrent writer).
+#[cfg(test)]
 fn update_text_file_with_hook<F, H>(
     path: &Path,
     mutate: &mut F,
@@ -76,6 +150,20 @@ fn update_text_file_with_hook<F, H>(
 where
     F: FnMut(Option<&str>) -> Result<Option<String>, AppError>,
     H: FnMut(),
+{
+    update_text_file_inner(path, mutate, before_commit, &mut |_| Ok(()))
+}
+
+fn update_text_file_inner<F, H, B>(
+    path: &Path,
+    mutate: &mut F,
+    before_commit: &mut H,
+    before_write: &mut B,
+) -> Result<bool, AppError>
+where
+    F: FnMut(Option<&str>) -> Result<Option<String>, AppError>,
+    H: FnMut(),
+    B: FnMut(Option<&str>) -> Result<(), AppError>,
 {
     let _guard = SHARED_FILE_WRITE_LOCK
         .lock()
@@ -104,6 +192,7 @@ where
             continue;
         }
 
+        before_write(current.as_deref())?;
         atomic_write(path, next.as_bytes())?;
         return Ok(true);
     }
@@ -148,6 +237,10 @@ where
         serde_json::to_string_pretty(&root).map_err(|e| AppError::JsonSerialize { source: e })?;
     Ok(Some(json))
 }
+
+#[cfg(test)]
+#[path = "shared_file_concurrency_tests.rs"]
+mod concurrency_tests;
 
 #[cfg(test)]
 mod tests {

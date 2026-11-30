@@ -493,7 +493,8 @@
       "deleteConfirmTitle": "确认删除备份",
       "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。",
       "invalidName": "备份名称无效。请勿使用字符 < > : \" / \\ | ? *、控制字符，不要以点或空格结尾，也不要使用 CON、NUL、COM1、LPT1 等保留名称。",
-      "pinnedHint": "已保留：重命名过的备份不会被自动清理删除"
+      "pinnedHint": "已保留：重命名过的备份不会被自动清理删除",
+      "retainHint": "适用于 cc-switch 保留的所有备份：数据库备份、切换供应商前保存的配置文件、Hermes 与 OpenClaw 配置，以及环境变量清理备份。已固定的备份不会被删除。"
     },
     "webdavSync": {
       "title": "WebDAV 云同步",
@@ -1524,7 +1525,19 @@
     "commonConfigInvalidValues": "通用配置片段的值必须是字符串",
     "noCommonConfigToApply": "通用配置片段为空或没有可写入的内容",
     "configMergeFailed": "配置合并失败: {{error}}",
-    "configReplaceFailed": "配置替换失败: {{error}}"
+    "configReplaceFailed": "配置替换失败: {{error}}",
+    "settingsRepair": {
+      "title": "无法读取 Gemini settings.json",
+      "description": "为避免覆盖该文件中的 MCP 服务器等设置，已中止切换。请在编辑器中修复该文件，或将其重置。",
+      "position": "第 {{line}} 行，第 {{column}} 列",
+      "nowValid": "该文件现已可以解析，请重新切换。",
+      "resetHint": "重置会先把当前文件复制到同目录（settings.json.invalid-<时间>.bak），再将其替换为空对象。",
+      "openLocation": "打开文件位置",
+      "reset": "备份并重置",
+      "resetDone": "已重置 Gemini settings.json，请重新切换以应用供应商。",
+      "resetDoneWithBackup": "已重置 Gemini settings.json，原文件已保存到 {{path}}。请重新切换以应用供应商。",
+      "resetFailed": "重置失败，文件未被修改：{{error}}"
+    }
   },
   "opencode": {
     "npmPackage": "接口格式",
@@ -2553,6 +2566,18 @@
       "successSingle": "技能 {{name}} 已安装",
       "successMultiple": "成功安装 {{count}} 个技能",
       "noSkillsFound": "ZIP 文件中未找到技能（需包含 SKILL.md 文件）"
+    },
+    "localChangesDiff": {
+      "showDiff": "查看差异",
+      "keep": "保留本地版本",
+      "noDifferences": "文件内容没有差异，仅记录的指纹发生了变化。",
+      "binary": "二进制文件，不显示。",
+      "tooLarge": "文件过大，无法比较。",
+      "change": {
+        "localOnly": "仅存在于本地副本（更新会删除）",
+        "remoteOnly": "更新中新增",
+        "modified": "已修改"
+      }
     }
   },
   "deeplink": {
