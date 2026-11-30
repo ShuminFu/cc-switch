@@ -137,10 +137,9 @@ async fn endpoint_fallback_is_queried_at_most_once_per_ttl() {
 
     // Once the TTL has passed the endpoint is queried again.
     manager
-        .endpoint_fallback_until
-        .write()
+        .state("12345")
         .await
-        .insert("12345".to_string(), std::time::Instant::now());
+        .set_endpoint_fallback_until(std::time::Instant::now());
     manager.get_api_endpoint("12345").await;
     assert_eq!(mock.hits("/copilot_internal/user"), 2);
 }
@@ -153,18 +152,11 @@ async fn model_catalog_has_a_ttl_and_manual_refresh() {
     let mock = spawn_mock_github().await;
     let temp_dir = tempdir().unwrap();
     let manager = manager_with_account(temp_dir.path()).await;
-    manager.copilot_tokens.write().await.insert(
-        "12345".to_string(),
-        CopilotToken {
-            token: "tid=test".to_string(),
-            expires_at: chrono::Utc::now().timestamp() + 3600,
-        },
-    );
-    manager
-        .api_endpoints
-        .write()
-        .await
-        .insert("12345".to_string(), mock.base.clone());
+    manager.state("12345").await.set_token(CopilotToken {
+        token: "tid=test".to_string(),
+        expires_at: chrono::Utc::now().timestamp() + 3600,
+    });
+    manager.state("12345").await.set_endpoint(mock.base.clone());
 
     let models = manager.fetch_models_for_account("12345").await.unwrap();
     assert_eq!(models.len(), 1);
@@ -176,11 +168,7 @@ async fn model_catalog_has_a_ttl_and_manual_refresh() {
 
     // Expired cache entry → fetched again.
     if let Some(old) = std::time::Instant::now().checked_sub(MODELS_CACHE_TTL) {
-        manager
-            .models_fetched_at
-            .write()
-            .await
-            .insert("12345".to_string(), old);
+        manager.state("12345").await.set_models_fetched_at(old);
         manager.fetch_models_for_account("12345").await.unwrap();
         assert_eq!(mock.hits("/models"), 3);
     }
@@ -391,9 +379,7 @@ async fn test_get_model_vendor_from_cache() {
         );
     }
     {
-        let mut models = manager.copilot_models.write().await;
-        models.insert(
-            "12345".to_string(),
+        manager.state("12345").await.set_models(
             vec![
                 CopilotModel {
                     id: "gpt-5.4".to_string(),
@@ -408,6 +394,7 @@ async fn test_get_model_vendor_from_cache() {
                     model_picker_enabled: true,
                 },
             ],
+            None,
         );
     }
 
@@ -426,13 +413,12 @@ async fn test_get_api_endpoint_returns_cached_value() {
     let temp_dir = tempdir().unwrap();
     let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
 
-    // 手动设置 api_endpoints 缓存
+    // 手动设置 API 端点缓存
     {
-        let mut api_endpoints = manager.api_endpoints.write().await;
-        api_endpoints.insert(
-            "12345".to_string(),
-            "https://copilot-api.enterprise.example.com".to_string(),
-        );
+        manager
+            .state("12345")
+            .await
+            .set_endpoint("https://copilot-api.enterprise.example.com".to_string());
     }
 
     let endpoint = manager.get_api_endpoint("12345").await;
@@ -477,11 +463,10 @@ async fn test_get_default_api_endpoint_uses_default_account() {
     }
     // 设置 API endpoint 缓存
     {
-        let mut api_endpoints = manager.api_endpoints.write().await;
-        api_endpoints.insert(
-            "12345".to_string(),
-            "https://copilot-api.corp.example.com".to_string(),
-        );
+        manager
+            .state("12345")
+            .await
+            .set_endpoint("https://copilot-api.corp.example.com".to_string());
     }
 
     let endpoint = manager.get_default_api_endpoint().await;
@@ -512,16 +497,15 @@ async fn test_remove_account_clears_api_endpoint_cache() {
     }
     // 设置 API endpoint 缓存
     {
-        let mut api_endpoints = manager.api_endpoints.write().await;
-        api_endpoints.insert(
-            "12345".to_string(),
-            "https://copilot-api.enterprise.example.com".to_string(),
-        );
+        manager
+            .state("12345")
+            .await
+            .set_endpoint("https://copilot-api.enterprise.example.com".to_string());
     }
 
     // 确认缓存存在
     {
-        let api_endpoints = manager.api_endpoints.read().await;
+        let api_endpoints = manager.cached_endpoints().await;
         assert!(api_endpoints.contains_key("12345"));
     }
 
@@ -530,7 +514,7 @@ async fn test_remove_account_clears_api_endpoint_cache() {
 
     // 确认缓存已清理
     {
-        let api_endpoints = manager.api_endpoints.read().await;
+        let api_endpoints = manager.cached_endpoints().await;
         assert!(!api_endpoints.contains_key("12345"));
     }
 }
@@ -542,20 +526,19 @@ async fn test_clear_auth_clears_all_api_endpoint_cache() {
 
     // 添加多个账号的 API endpoint 缓存
     {
-        let mut api_endpoints = manager.api_endpoints.write().await;
-        api_endpoints.insert(
-            "12345".to_string(),
-            "https://copilot-api.enterprise1.example.com".to_string(),
-        );
-        api_endpoints.insert(
-            "67890".to_string(),
-            "https://copilot-api.enterprise2.example.com".to_string(),
-        );
+        manager
+            .state("12345")
+            .await
+            .set_endpoint("https://copilot-api.enterprise1.example.com".to_string());
+        manager
+            .state("67890")
+            .await
+            .set_endpoint("https://copilot-api.enterprise2.example.com".to_string());
     }
 
     // 确认缓存存在
     {
-        let api_endpoints = manager.api_endpoints.read().await;
+        let api_endpoints = manager.cached_endpoints().await;
         assert_eq!(api_endpoints.len(), 2);
     }
 
@@ -564,7 +547,7 @@ async fn test_clear_auth_clears_all_api_endpoint_cache() {
 
     // 确认缓存已清空
     {
-        let api_endpoints = manager.api_endpoints.read().await;
+        let api_endpoints = manager.cached_endpoints().await;
         assert!(api_endpoints.is_empty());
     }
 }
@@ -598,11 +581,10 @@ async fn test_clear_auth_cleans_memory_even_when_file_removal_fails() {
         *default_account_id = Some("12345".to_string());
     }
     {
-        let mut api_endpoints = manager.api_endpoints.write().await;
-        api_endpoints.insert(
-            "12345".to_string(),
-            "https://copilot-api.enterprise.example.com".to_string(),
-        );
+        manager
+            .state("12345")
+            .await
+            .set_endpoint("https://copilot-api.enterprise.example.com".to_string());
     }
 
     let result = manager.clear_auth().await;
@@ -618,7 +600,7 @@ async fn test_clear_auth_cleans_memory_even_when_file_removal_fails() {
     assert!(default_account_id.is_none());
     drop(default_account_id);
 
-    let api_endpoints = manager.api_endpoints.read().await;
+    let api_endpoints = manager.cached_endpoints().await;
     assert!(api_endpoints.is_empty());
 }
 
@@ -630,8 +612,10 @@ async fn test_get_api_endpoint_cache_hit_skips_fetch() {
 
     let enterprise_endpoint = "https://copilot-api.enterprise.example.com".to_string();
     {
-        let mut api_endpoints = manager.api_endpoints.write().await;
-        api_endpoints.insert("12345".to_string(), enterprise_endpoint.clone());
+        manager
+            .state("12345")
+            .await
+            .set_endpoint(enterprise_endpoint.clone());
     }
 
     // 即使没有账号数据，缓存命中也应直接返回
