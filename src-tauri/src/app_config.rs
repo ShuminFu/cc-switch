@@ -359,7 +359,7 @@ pub struct PromptRoot {
     pub hermes: PromptConfig,
 }
 
-use crate::config::{copy_file, get_app_config_dir, get_app_config_path, write_json_file};
+use crate::config::{copy_file, get_app_config_dir, get_app_config_path};
 use crate::error::AppError;
 use crate::prompt_files::prompt_file_path;
 use crate::provider::ProviderManager;
@@ -669,7 +669,8 @@ impl MultiAppConfig {
             }
         }
 
-        write_json_file(&config_path, self)?;
+        // config.json 由 CC Switch 自己维护：保持排序输出（LIVE-09）
+        crate::config::write_json_file_sorted(&config_path, self)?;
         Ok(())
     }
 

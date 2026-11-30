@@ -61,7 +61,9 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   3. Call it from every writer before replacing a file.
 - **AC:** each switch creates at most one backup per changed file, rotation keeps the newest N, and identical rewrites create none. This also unblocks FEAT "Live config backups view" (see the features file).
 
-### LIVE-09 · `write_json_file` re-sorts the keys of user-owned files
+### LIVE-09 · `write_json_file` re-sorts the keys of user-owned files · ✅ Done
+> `write_json_file`, used for all live files, now keeps key order thanks to serde_json's `preserve_order`. The new `write_json_file_sorted` is used only for CC Switch's own `config.json`. Unit test `live_json_writes_keep_key_order`: `{\"z\":1,\"a\":2}` still has `z` before `a` after an `env` edit.
+
 **Type** fix/ux · **P2** · **S**
 - **Evidence:** `config.rs:~274–286` calls `sort_json_keys`, although serde_json already runs with `preserve_order` (`Cargo.toml:26`).
 - **Problem:** every switch reorders `~/.claude/settings.json`, `auth.json`, `opencode.json` and the Gemini `settings.json`. `$schema` moves away from the top and dotfile diffs get noisy.

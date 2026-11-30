@@ -402,16 +402,30 @@ pub fn snapshot_live_file_before_write(path: &Path, next: &[u8]) {
 }
 
 /// 写入 JSON 配置文件（键按字母排序，确保确定性输出）
+/// 写入 JSON 文件，保持键的原有顺序（LIVE-09）。
+///
+/// 用于各 CLI 的 live 配置：serde_json 启用了 `preserve_order`，读出再写回时
+/// 用户文件里的键序（如置顶的 `$schema`）保持不变，dotfile diff 不再整片抖动。
+/// CC Switch 自己拥有的文件如需稳定排序，使用 [`write_json_file_sorted`]。
 pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
+    write_json_file_impl(path, data, false)
+}
+
+/// 写入 JSON 文件并按键排序（仅用于 CC Switch 自有文件，输出稳定便于比对）。
+pub fn write_json_file_sorted<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
+    write_json_file_impl(path, data, true)
+}
+
+fn write_json_file_impl<T: Serialize>(path: &Path, data: &T, sort: bool) -> Result<(), AppError> {
     // 确保目录存在
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
 
     let value = serde_json::to_value(data).map_err(|e| AppError::JsonSerialize { source: e })?;
-    let sorted_value = sort_json_keys(&value);
-    let json = serde_json::to_string_pretty(&sorted_value)
-        .map_err(|e| AppError::JsonSerialize { source: e })?;
+    let value = if sort { sort_json_keys(&value) } else { value };
+    let json =
+        serde_json::to_string_pretty(&value).map_err(|e| AppError::JsonSerialize { source: e })?;
 
     // 这些辅助函数主要写入 CLI 的 live 配置（常含 API Key），新建文件默认 0600
     snapshot_live_file_before_write(path, json.as_bytes());
@@ -943,6 +957,24 @@ mod rollback_tests {
             !settings.exists(),
             "file created during the failed write is removed"
         );
+    }
+
+    #[test]
+    fn live_json_writes_keep_key_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let value: serde_json::Value = serde_json::from_str(r#"{"z":1,"a":2}"#).unwrap();
+        let mut value = value;
+        value["env"] = serde_json::json!({"K": "v"});
+        write_json_file(&path, &value).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let z = text.find("\"z\"").unwrap();
+        let a = text.find("\"a\"").unwrap();
+        assert!(z < a, "z must stay before a: {text}");
+
+        write_json_file_sorted(&path, &value).unwrap();
+        let sorted = fs::read_to_string(&path).unwrap();
+        assert!(sorted.find("\"a\"").unwrap() < sorted.find("\"z\"").unwrap());
     }
 
     #[test]
