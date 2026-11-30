@@ -68,3 +68,22 @@ export async function invoke<T>(
     throw error;
   }
 }
+
+/**
+ * 解开 tauri-specta 生成的结果对象（REF-02）：成功返回数据，
+ * 失败按与 `invoke` 相同的规则抛出（结构化错误为 `CommandError`）。
+ */
+export async function unwrap<T>(
+  result: Promise<
+    { status: "ok"; data: T } | { status: "error"; error: unknown }
+  >,
+): Promise<T> {
+  const r = await result;
+  if (r.status === "ok") return r.data;
+  if (isErrorPayload(r.error)) {
+    throw new CommandError(
+      r.error as ConstructorParameters<typeof CommandError>[0],
+    );
+  }
+  throw r.error;
+}

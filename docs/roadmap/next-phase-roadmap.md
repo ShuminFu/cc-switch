@@ -499,7 +499,8 @@ Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`,
 **Acceptance criteria**
 - 0 commands return `Result<_, String>`. A lint (grep in CI) prevents new ones. The top 20 error codes are translated in all locales.
 
-### REF-02 · Generate TS bindings with tauri-specta
+### REF-02 · 🟡 Pipeline + profiles module done · Generate TS bindings with tauri-specta
+> Pinned `tauri-specta 2.0.0-rc.21` / `specta 2.0.0-rc.22` / `specta-typescript 0.0.9`. rc.29 expects a `__tauri_command_name_*` helper that `tauri-macros 2.5.5` does not emit. The runtime handler is still `generate_handler!`; specta is used only for export, so modules can migrate one at a time. `src/bindings.rs` exports each migrated module to `src/lib/api/bindings/<module>.ts`, and its test fails when the committed file is stale; that test is the CI drift check. `AppError` maps to a generated `CommandErrorPayload`, so command errors are typed. First module migrated: the 9 profile commands and their DTOs (`ProfilesResponse`, `ProfileDto`, `ProfilePayload`, `PerApp<T>`, `BundleImportResult`, …). `src/lib/api/profiles.ts` now calls the generated `commands.*` through `unwrap()`, which throws `CommandError` like `invoke`, and its hand-written type mirrors were replaced by aliases of the generated types, so renaming a Rust field breaks `pnpm typecheck`. The generated files are excluded from prettier and ESLint because they are compared byte-for-byte. Still open: the remaining command modules.
 **Type** refactor · **Priority** P1 · **Size** L
 
 **Problem.** There are 268 `#[tauri::command]` functions and about 263 string-literal `invoke("…")` names. Rust structs (for example `Provider`, `provider.rs:11`) are mirrored by hand in `src/types.ts`, including serde renames. Nothing catches drift at compile time.

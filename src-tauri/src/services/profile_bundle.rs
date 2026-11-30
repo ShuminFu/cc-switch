@@ -56,7 +56,7 @@ pub struct BundlePrompt {
 }
 
 /// Skill 只记录来源，不打包文件内容
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BundleSkill {
     pub id: String,
@@ -70,7 +70,7 @@ pub struct BundleSkill {
     pub repo_branch: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MissingSecrets {
     pub app: String,
@@ -79,7 +79,7 @@ pub struct MissingSecrets {
     pub fields: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BundleImportResult {
     pub profile_id: String,

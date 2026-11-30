@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 
 /**
  * Profile 操作的应用分组（与后端 services/profile.rs 的 ProfileScope 严格对应）
@@ -24,105 +24,52 @@ export interface PerApp<T> {
   grokbuild: T;
 }
 
-/**
- * 项目 Profile 的配置快照（与后端 ProfilePayload 严格对应）
- *
- * 所有槽位 null = 该侧从未拍过快照（应用时不动），与"拍到的就是空集"
- * （空数组，应用时清空启用）严格区分。
- */
-export interface ProfilePayload {
-  providers: PerApp<string | null>;
-  mcp: PerApp<string[] | null>;
-  skills: PerApp<string[] | null>;
-  prompts: PerApp<string | null>;
-  /** prompt 槽位是否拍过快照：true 且 prompts 为 null 表示"拍到时没有激活的 prompt"（PROF-02） */
-  promptsCaptured?: PerApp<boolean>;
-}
+import {
+  commands,
+  type BundleImportResult,
+  type CurrentProfileIds as GeneratedCurrentProfileIds,
+  type ProfileDto,
+  type ProfilePayload as GeneratedProfilePayload,
+  type ProfileStatusDto,
+  type ProfilesResponse as GeneratedProfilesResponse,
+} from "./bindings/profiles";
 
-export interface Profile {
-  id: string;
-  name: string;
-  payload: ProfilePayload;
-  /** 载荷无法解析（PROF-03） */
-  corrupt?: boolean;
-  createdAt?: number;
-  updatedAt?: number;
-}
+// 以下类型由 Rust 生成（REF-02，`src/lib/api/bindings/profiles.ts`），
+// 字段改名会直接让 typecheck 失败，不再手写镜像。
 
-/** 每个分组当前激活的项目 id（未使用项目时为 null）
- *
- * 注意：JSON key 是 camelCase（claudeDesktop），与 ProfileScope 的 kebab-case
- * 字符串不同——后者用于命令参数，前者用于响应字段。
- */
-export interface CurrentProfileIds {
-  claude: string | null;
-  claudeDesktop: string | null;
-  codex: string | null;
-  gemini: string | null;
-  grokbuild: string | null;
-}
-
-export interface ProfilesResponse {
-  profiles: Profile[];
-  currentIds: CurrentProfileIds;
-}
-
+/** 项目 Profile 的配置快照（所有槽位 null = 该侧从未拍过快照） */
+export type ProfilePayload = GeneratedProfilePayload;
+export type Profile = ProfileDto;
+/** 每个分组当前激活的项目 id（JSON key 为 camelCase，与 ProfileScope 不同） */
+export type CurrentProfileIds = GeneratedCurrentProfileIds;
+export type ProfilesResponse = GeneratedProfilesResponse;
 /** 当前分组激活项目与实际状态的偏离（PROF-03） */
-export interface ProfileStatus {
-  profileId: string;
-  /** 自应用后被改动的槽位，如 `claude.mcp` */
-  changed: string[];
-  corrupt: boolean;
-}
-
+export type ProfileStatus = ProfileStatusDto;
 /** 项目分享包导入结果（FEAT-07） */
-export interface ProfileBundleImportResult {
-  profileId: string;
-  profileName: string;
-  providersAdded: number;
-  mcpAdded: number;
-  promptsAdded: number;
-  missingSecrets: {
-    app: string;
-    providerId: string;
-    providerName: string;
-    fields: string[];
-  }[];
-  skillsToInstall: {
-    id: string;
-    name: string;
-    directory: string;
-    repoOwner?: string | null;
-    repoName?: string | null;
-  }[];
-}
+export type ProfileBundleImportResult = BundleImportResult;
 
 export const profilesApi = {
   /** 导出去密钥的项目分享包（FEAT-07） */
   async exportBundle(id: string, filePath: string): Promise<string> {
-    return await invoke("export_profile_bundle", { id, filePath });
+    return await unwrap(commands.exportProfileBundle(id, filePath));
   },
 
   async importBundle(filePath: string): Promise<ProfileBundleImportResult> {
-    return await invoke("import_profile_bundle", { filePath });
+    return await unwrap(commands.importProfileBundle(filePath));
   },
 
   async status(scope: ProfileScope): Promise<ProfileStatus | null> {
-    return await invoke("get_profile_status", { scope });
+    return await unwrap(commands.getProfileStatus(scope));
   },
 
-  /**
-   * 获取所有项目及各分组当前激活项目 id
-   */
+  /** 获取所有项目及各分组当前激活项目 id */
   async list(): Promise<ProfilesResponse> {
-    return await invoke("list_profiles");
+    return await unwrap(commands.listProfiles());
   },
 
-  /**
-   * 创建新项目（只拍发起页所属分组的当前状态，其余分组槽位留空）
-   */
+  /** 创建新项目（只拍发起页所属分组的当前状态，其余分组槽位留空） */
   async create(name: string, scope: ProfileScope): Promise<Profile> {
-    return await invoke("create_profile", { name, scope });
+    return await unwrap(commands.createProfile(name, scope));
   },
 
   /**
@@ -133,33 +80,28 @@ export const profilesApi = {
     id: string,
     options: { name?: string; resnapshot?: boolean; scope?: ProfileScope },
   ): Promise<Profile> {
-    return await invoke("update_profile", {
-      id,
-      name: options.name,
-      resnapshot: options.resnapshot,
-      scope: options.scope,
-    });
+    return await unwrap(
+      commands.updateProfile(
+        id,
+        options.name ?? null,
+        options.resnapshot ?? null,
+        options.scope ?? null,
+      ),
+    );
   },
 
-  /**
-   * 删除项目
-   */
+  /** 删除项目 */
   async delete(id: string): Promise<void> {
-    return await invoke("delete_profile", { id });
+    await unwrap(commands.deleteProfile(id));
   },
 
-  /**
-   * 应用项目快照（只作用于发起页所属分组内的应用），返回 warnings
-   * （best-effort，部分失败不中断）
-   */
+  /** 应用项目快照（只作用于发起页所属分组内的应用），返回 warnings */
   async apply(id: string, scope: ProfileScope): Promise<string[]> {
-    return await invoke("apply_profile", { id, scope });
+    return await unwrap(commands.applyProfile(id, scope));
   },
 
-  /**
-   * 不使用项目：仅清除某分组的激活标记，不改动任何配置
-   */
+  /** 不使用项目：仅清除某分组的激活标记，不改动任何配置 */
   async clearCurrent(scope: ProfileScope): Promise<void> {
-    return await invoke("clear_current_profile", { scope });
+    await unwrap(commands.clearCurrentProfile(scope));
   },
 };

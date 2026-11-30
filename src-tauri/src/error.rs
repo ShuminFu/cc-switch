@@ -147,6 +147,34 @@ impl AppError {
     }
 }
 
+/// `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
+#[derive(serde::Serialize, specta::Type)]
+#[allow(dead_code)]
+#[serde(rename = "CommandErrorPayload")]
+struct CommandErrorShape {
+    code: String,
+    message: String,
+    key: Option<String>,
+    en: Option<String>,
+    status: Option<u16>,
+}
+
+impl specta::Type for AppError {
+    fn inline(
+        type_map: &mut specta::TypeCollection,
+        generics: specta::Generics,
+    ) -> specta::datatype::DataType {
+        <CommandErrorShape as specta::Type>::inline(type_map, generics)
+    }
+
+    fn reference(
+        type_map: &mut specta::TypeCollection,
+        generics: &[specta::datatype::DataType],
+    ) -> specta::datatype::reference::Reference {
+        <CommandErrorShape as specta::Type>::reference(type_map, generics)
+    }
+}
+
 /// 命令错误序列化为 `{ code, message, key?, en?, status? }`（REF-01）。
 /// `message` 与旧版的字符串表示完全相同；前端的 invoke 包装把它还原成
 /// `CommandError`，`String(err)` / `err.message` 的行为保持不变。

@@ -20,7 +20,9 @@ fn no_command_returns_a_string_error() {
             while let Some(i) = rest.find("#[tauri::command") {
                 rest = &rest[i + 1..];
                 let Some(fn_at) = rest.find("fn ") else { break };
-                let Some(brace) = rest[fn_at..].find('{') else { break };
+                let Some(brace) = rest[fn_at..].find('{') else {
+                    break;
+                };
                 let sig = rest[fn_at..fn_at + brace].trim_end();
                 let compact: String = sig.split_whitespace().collect::<Vec<_>>().join(" ");
                 if compact.ends_with(", String>") {

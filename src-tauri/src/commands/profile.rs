@@ -9,7 +9,7 @@ use crate::database::Profile;
 use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService};
 use crate::store::AppState;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileDto {
     pub id: String,
@@ -49,7 +49,7 @@ impl From<Profile> for ProfileDto {
 }
 
 /// 每个分组当前激活的项目 id（未使用项目时为 null）
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentProfileIds {
     pub claude: Option<String>,
@@ -59,7 +59,7 @@ pub struct CurrentProfileIds {
     pub grokbuild: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfilesResponse {
     pub profiles: Vec<ProfileDto>,
@@ -104,6 +104,7 @@ pub fn emit_profile_apply_events(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn list_profiles(state: State<'_, AppState>) -> Result<ProfilesResponse, AppError> {
     let profiles = ProfileService::list(&state).map_err(|e| e.to_string())?;
     let current_ids = CurrentProfileIds {
@@ -135,7 +136,7 @@ pub fn list_profiles(state: State<'_, AppState>) -> Result<ProfilesResponse, App
 }
 
 /// 当前分组激活项目的偏离状态（PROF-03）
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileStatusDto {
     pub profile_id: String,
@@ -145,6 +146,7 @@ pub struct ProfileStatusDto {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn get_profile_status(
     state: State<'_, AppState>,
     scope: String,
@@ -161,6 +163,7 @@ pub fn get_profile_status(
 
 /// 导出项目分享包（FEAT-07）：去掉密钥后写入 `filePath`（0600）
 #[tauri::command]
+#[specta::specta]
 pub fn export_profile_bundle(
     state: State<'_, AppState>,
     id: String,
@@ -176,6 +179,7 @@ pub fn export_profile_bundle(
 
 /// 导入项目分享包（FEAT-07）：只新增本机缺少的条目，返回需补填密钥的供应商
 #[tauri::command]
+#[specta::specta]
 pub fn import_profile_bundle(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -191,6 +195,7 @@ pub fn import_profile_bundle(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn create_profile(
     state: State<'_, AppState>,
     name: String,
@@ -204,6 +209,7 @@ pub fn create_profile(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn update_profile(
     state: State<'_, AppState>,
     id: String,
@@ -222,11 +228,13 @@ pub fn update_profile(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn delete_profile(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
     (ProfileService::delete(&state, &id).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn clear_current_profile(state: State<'_, AppState>, scope: String) -> Result<(), AppError> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
     (state
@@ -241,6 +249,7 @@ pub fn clear_current_profile(state: State<'_, AppState>, scope: String) -> Resul
 /// 注意：必须保持同步命令（跑在 Tauri 线程池）——`ProviderService::switch`
 /// 内部使用 block_on 获取切换锁，放进 async 命令会在运行时线程上 panic。
 #[tauri::command]
+#[specta::specta]
 pub fn apply_profile(
     app: tauri::AppHandle,
     state: State<'_, AppState>,

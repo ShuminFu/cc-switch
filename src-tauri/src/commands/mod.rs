@@ -18,7 +18,7 @@ mod model_fetch;
 mod omo;
 mod openclaw;
 mod plugin;
-mod profile;
+pub(crate) mod profile;
 mod prompt;
 mod provider;
 mod proxy;
