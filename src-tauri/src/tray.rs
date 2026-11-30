@@ -155,13 +155,22 @@ pub struct TrayAppSection {
 pub const AUTO_SUFFIX: &str = "auto";
 pub const TRAY_ID: &str = "cc-switch";
 
-pub const TRAY_SECTIONS: [TrayAppSection; 4] = [
+/// 托盘切换分组（PLAT-03 加入 Claude Desktop）。OpenCode / OpenClaw / Hermes 是叠加式
+/// 应用（可同时启用多个供应商，没有单一"当前供应商"），不适合单选式托盘菜单，暂不加入。
+pub const TRAY_SECTIONS: [TrayAppSection; 5] = [
     TrayAppSection {
         app_type: AppType::Claude,
         prefix: "claude_",
         empty_id: "claude_empty",
         header_label: "Claude",
         log_name: "Claude",
+    },
+    TrayAppSection {
+        app_type: AppType::ClaudeDesktop,
+        prefix: "claude-desktop_",
+        empty_id: "claude-desktop_empty",
+        header_label: "Claude Desktop",
+        log_name: "Claude Desktop",
     },
     TrayAppSection {
         app_type: AppType::Codex,
@@ -1165,6 +1174,25 @@ mod tests {
         TIER_GEMINI_FLASH_LITE, TIER_GEMINI_PRO, TIER_MONTHLY, TIER_SEVEN_DAY, TIER_SEVEN_DAY_OPUS,
         TIER_SEVEN_DAY_SONNET, TIER_THIRTY_DAY, TIER_WEEKLY_LIMIT,
     };
+
+    #[test]
+    fn tray_section_prefixes_never_shadow_each_other() {
+        for a in TRAY_SECTIONS.iter() {
+            for b in TRAY_SECTIONS.iter() {
+                if a.prefix != b.prefix {
+                    assert!(
+                        !b.prefix.starts_with(a.prefix),
+                        "{} shadows {}",
+                        a.prefix,
+                        b.prefix
+                    );
+                }
+            }
+        }
+        assert!(TRAY_SECTIONS
+            .iter()
+            .any(|s| s.app_type == AppType::ClaudeDesktop));
+    }
 
     #[test]
     fn tray_id_is_unique_to_app() {
