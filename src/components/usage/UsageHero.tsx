@@ -88,9 +88,11 @@ function aggregateSummaries(items: UsageSummary[]): UsageSummary {
   let cacheCreation = 0;
   let cacheRead = 0;
   let unpriced = 0;
+  let aborted = 0;
 
   for (const s of items) {
     unpriced += s.unpricedRequestCount ?? 0;
+    aborted += s.abortedRequestCount ?? 0;
     totalRequests += s.totalRequests;
     successCount += Math.round((s.totalRequests * s.successRate) / 100);
     totalCostNum += parseFiniteNumber(s.totalCost) ?? 0;
@@ -112,6 +114,7 @@ function aggregateSummaries(items: UsageSummary[]): UsageSummary {
     realTotalTokens: input + output + cacheCreation + cacheRead,
     cacheHitRate: cacheableInput > 0 ? cacheRead / cacheableInput : 0,
     unpricedRequestCount: unpriced,
+    abortedRequestCount: aborted,
   };
 }
 
@@ -297,6 +300,16 @@ export function UsageHero({
                     <Activity className="h-3.5 w-3.5 text-blue-500" />
                     {requests.toLocaleString()}
                   </span>
+                  {(summary?.abortedRequestCount ?? 0) > 0 && (
+                    <span
+                      className="text-[10px] text-muted-foreground"
+                      title={t("usage.abortedHint")}
+                    >
+                      {t("usage.abortedCount", {
+                        count: summary?.abortedRequestCount ?? 0,
+                      })}
+                    </span>
+                  )}
                 </div>
                 <div className="w-px h-8 bg-border/60" />
                 <div className="flex flex-col">

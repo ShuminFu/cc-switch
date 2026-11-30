@@ -1697,7 +1697,9 @@
     "repricePrompt_other": "按新价格，{{count}} 条历史请求的成本将从 {{from}} 变为 {{to}}",
     "repriceApply": "重算历史",
     "repriceDone_one": "已重算 {{count}} 条请求",
-    "repriceDone_other": "已重算 {{count}} 条请求"
+    "repriceDone_other": "已重算 {{count}} 条请求",
+    "abortedCount": "{{count}} 次中断",
+    "abortedHint": "客户端在响应完成前取消的请求（记录为状态 499），上游仍可能计费。"
   },
   "usageScript": {
     "title": "配置用量查询",

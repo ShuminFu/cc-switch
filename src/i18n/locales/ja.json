@@ -1697,7 +1697,9 @@
     "repricePrompt_other": "新しい価格では、過去 {{count}} 件のリクエストのコストが {{from}} から {{to}} になります",
     "repriceApply": "履歴を再計算",
     "repriceDone_one": "{{count}} 件を再計算しました",
-    "repriceDone_other": "{{count}} 件を再計算しました"
+    "repriceDone_other": "{{count}} 件を再計算しました",
+    "abortedCount": "中断 {{count}} 件",
+    "abortedHint": "応答の完了前にクライアントが取り消したリクエスト（ステータス 499 として記録）。上流では課金される場合があります。"
   },
   "usageScript": {
     "title": "利用状況を設定",

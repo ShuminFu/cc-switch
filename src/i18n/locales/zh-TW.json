@@ -1697,7 +1697,9 @@
     "repricePrompt_other": "依新價格，{{count}} 筆歷史請求的成本將從 {{from}} 變為 {{to}}",
     "repriceApply": "重算歷史",
     "repriceDone_one": "已重算 {{count}} 筆請求",
-    "repriceDone_other": "已重算 {{count}} 筆請求"
+    "repriceDone_other": "已重算 {{count}} 筆請求",
+    "abortedCount": "{{count}} 次中斷",
+    "abortedHint": "用戶端在回應完成前取消的請求（記錄為狀態 499），上游仍可能計費。"
   },
   "usageScript": {
     "title": "設定用量查詢",

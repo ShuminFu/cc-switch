@@ -37,6 +37,9 @@ pub struct UsageSummary {
     /// are not counted.
     #[serde(default)]
     pub unpriced_request_count: u64,
+    /// 客户端中途断开（状态 499）的请求数（PRX-21）
+    #[serde(default)]
+    pub aborted_request_count: u64,
 }
 
 /// Per-app-type usage summary used by the dashboard breakdown rail.
@@ -659,7 +662,8 @@ impl Database {
                 COALESCE(d.total_cache_creation_tokens, 0) + COALESCE(r.total_cache_creation_tokens, 0),
                 COALESCE(d.total_cache_read_tokens, 0) + COALESCE(r.total_cache_read_tokens, 0),
                 COALESCE(d.success_count, 0) + COALESCE(r.success_count, 0),
-                COALESCE(d.unpriced_count, 0)
+                COALESCE(d.unpriced_count, 0),
+                COALESCE(d.aborted_count, 0)
             FROM
                 (SELECT
                     COUNT(*) as total_requests,
@@ -669,7 +673,8 @@ impl Database {
                     COALESCE(SUM(l.cache_creation_tokens), 0) as total_cache_creation_tokens,
                     COALESCE(SUM(l.cache_read_tokens), 0) as total_cache_read_tokens,
                     COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 THEN 1 ELSE 0 END), 0) as success_count,
-                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 AND CAST(l.total_cost_usd AS REAL) = 0 AND (l.input_tokens + l.output_tokens + l.cache_read_tokens + l.cache_creation_tokens) > 0 THEN 1 ELSE 0 END), 0) as unpriced_count
+                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 AND CAST(l.total_cost_usd AS REAL) = 0 AND (l.input_tokens + l.output_tokens + l.cache_read_tokens + l.cache_creation_tokens) > 0 THEN 1 ELSE 0 END), 0) as unpriced_count,
+                    COALESCE(SUM(CASE WHEN l.status_code = 499 THEN 1 ELSE 0 END), 0) as aborted_count
                  FROM proxy_request_logs l {detail_join} {where_clause}) d,
                 (SELECT
                     COALESCE(SUM(r.request_count), 0) as total_requests,
@@ -696,6 +701,7 @@ impl Database {
             let total_cache_read_tokens: i64 = row.get(5)?;
             let success_count: i64 = row.get(6)?;
             let unpriced_count: i64 = row.get(7)?;
+            let aborted_count: i64 = row.get(8)?;
 
             let success_rate = if total_requests > 0 {
                 (success_count as f32 / total_requests as f32) * 100.0
@@ -712,6 +718,7 @@ impl Database {
 
             Ok(UsageSummary {
                 unpriced_request_count: unpriced_count.max(0) as u64,
+                aborted_request_count: aborted_count.max(0) as u64,
                 total_requests: total_requests as u64,
                 total_cost: format!("{total_cost:.6}"),
                 total_input_tokens: total_input_tokens as u64,
@@ -809,7 +816,8 @@ impl Database {
                 SUM(cache_create_t) as cache_create_t,
                 SUM(cache_read_t) as cache_read_t,
                 SUM(success_count) as success_count,
-                SUM(unpriced_count) as unpriced_count
+                SUM(unpriced_count) as unpriced_count,
+                SUM(aborted_count) as aborted_count
             FROM (
                 SELECT {detail_app_type} as app_type,
                     COUNT(*) as req_count,
@@ -819,7 +827,8 @@ impl Database {
                     COALESCE(SUM(l.cache_creation_tokens), 0) as cache_create_t,
                     COALESCE(SUM(l.cache_read_tokens), 0) as cache_read_t,
                     COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 THEN 1 ELSE 0 END), 0) as success_count,
-                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 AND CAST(l.total_cost_usd AS REAL) = 0 AND (l.input_tokens + l.output_tokens + l.cache_read_tokens + l.cache_creation_tokens) > 0 THEN 1 ELSE 0 END), 0) as unpriced_count
+                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 AND CAST(l.total_cost_usd AS REAL) = 0 AND (l.input_tokens + l.output_tokens + l.cache_read_tokens + l.cache_creation_tokens) > 0 THEN 1 ELSE 0 END), 0) as unpriced_count,
+                    COALESCE(SUM(CASE WHEN l.status_code = 499 THEN 1 ELSE 0 END), 0) as aborted_count
                 FROM proxy_request_logs l {detail_join} {detail_where}
                 GROUP BY l.app_type
                 UNION ALL
@@ -831,6 +840,7 @@ impl Database {
                     COALESCE(SUM(r.cache_creation_tokens), 0),
                     COALESCE(SUM(r.cache_read_tokens), 0),
                     COALESCE(SUM(r.success_count), 0),
+                    0,
                     0
                 FROM usage_daily_rollups r {rollup_join} {rollup_where}
                 GROUP BY r.app_type
@@ -853,6 +863,7 @@ impl Database {
             let total_cache_read_tokens: i64 = row.get(6)?;
             let success_count: i64 = row.get(7)?;
             let unpriced_count: i64 = row.get(8)?;
+            let aborted_count: i64 = row.get(9)?;
 
             let success_rate = if total_requests > 0 {
                 (success_count as f32 / total_requests as f32) * 100.0
@@ -870,6 +881,7 @@ impl Database {
                 app_type,
                 summary: UsageSummary {
                     unpriced_request_count: unpriced_count.max(0) as u64,
+                    aborted_request_count: aborted_count.max(0) as u64,
                     total_requests: total_requests as u64,
                     total_cost: format!("{total_cost:.6}"),
                     total_input_tokens: total_input_tokens as u64,

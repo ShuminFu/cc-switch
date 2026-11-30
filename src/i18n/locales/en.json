@@ -1697,7 +1697,9 @@
     "repricePrompt_other": "At the new price, {{count}} past requests go from {{from}} to {{to}}",
     "repriceApply": "Recalculate history",
     "repriceDone_one": "Recalculated {{count}} request",
-    "repriceDone_other": "Recalculated {{count}} requests"
+    "repriceDone_other": "Recalculated {{count}} requests",
+    "abortedCount": "{{count}} aborted",
+    "abortedHint": "Requests the client cancelled before the response finished (logged as status 499). The upstream may still bill them."
   },
   "usageScript": {
     "title": "Configure Usage Query",
