@@ -41,13 +41,24 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
 
 /// Create backup file before deletion
 fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
-    // Get backup directory
-    let backup_dir = get_backup_dir()?;
-    fs::create_dir_all(&backup_dir).map_err(|e| format!("创建备份目录失败: {e}"))?;
+    create_backup_in(&get_backup_dir()?, conflicts)
+}
 
-    // Generate backup file name with timestamp
+/// Write the backup into `backup_dir` (0700). The file holds secret values:
+/// it is written atomically as 0600, never chmod-after, and its name carries
+/// a random suffix so two runs in the same second cannot overwrite each
+/// other (CCS-408).
+fn create_backup_in(
+    backup_dir: &std::path::Path,
+    conflicts: &[EnvConflict],
+) -> Result<BackupInfo, String> {
+    crate::database::private_fs::create_private_dir_all(backup_dir)
+        .map_err(|e| format!("创建备份目录失败: {e}"))?;
+
+    // Generate backup file name with timestamp and a unique suffix
     let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
-    let backup_file = backup_dir.join(format!("env-backup-{timestamp}.json"));
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let backup_file = backup_dir.join(format!("env-backup-{timestamp}-{}.json", &suffix[..8]));
 
     // Create backup data
     let backup_info = BackupInfo {
@@ -61,12 +72,8 @@ fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
         .map_err(|e| format!("序列化备份数据失败: {e}"))?;
 
     // The backup contains secret values: keep it private to the user.
-    fs::write(&backup_file, json).map_err(|e| format!("写入备份文件失败: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&backup_file, fs::Permissions::from_mode(0o600));
-    }
+    crate::config::atomic_write_with_mode(&backup_file, json.as_bytes(), 0o600)
+        .map_err(|e| format!("写入备份文件失败: {e}"))?;
 
     Ok(backup_info)
 }
@@ -313,6 +320,26 @@ mod tests {
     fn test_backup_dir_creation() {
         let backup_dir = get_backup_dir();
         assert!(backup_dir.is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_backup_is_private_and_never_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("backups");
+        let a = create_backup_in(&dir, &[]).unwrap();
+        let b = create_backup_in(&dir, &[]).unwrap();
+        assert_ne!(
+            a.backup_path, b.backup_path,
+            "same-second runs must not collide"
+        );
+        for path in [&a.backup_path, &b.backup_path] {
+            let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
     }
 
     #[test]

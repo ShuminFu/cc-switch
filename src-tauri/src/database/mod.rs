@@ -26,6 +26,7 @@
 pub(crate) mod backup;
 mod dao;
 mod migration;
+pub(crate) mod private_fs;
 pub(crate) mod provider_keys;
 mod schema;
 pub(crate) mod sync_bundle;
@@ -129,9 +130,14 @@ impl Database {
         let db_path = get_app_config_dir().join("cc-switch.db");
         let db_exists = db_path.exists();
 
-        // 确保父目录存在
+        // 确保父目录存在（0700），并以 0600 创建数据库文件（CCS-408）：
+        // SQLite 会让 WAL/SHM 文件沿用主库文件的权限。
         if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+            private_fs::create_private_dir_all(parent)?;
+            private_fs::fix_up_permissions(parent);
+        }
+        if !db_exists {
+            private_fs::ensure_private_file(&db_path)?;
         }
 
         let mut conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;

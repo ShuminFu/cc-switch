@@ -390,7 +390,7 @@ impl Database {
             .ok_or_else(|| AppError::Config("无效的数据库路径".to_string()))?
             .join("backups");
 
-        fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+        super::private_fs::create_private_dir_all(&backup_dir)?;
 
         let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
         let mut backup_id = base_id.clone();
@@ -402,6 +402,8 @@ impl Database {
             counter += 1;
         }
 
+        // Backups hold the same secrets as the database: create them 0600.
+        super::private_fs::ensure_private_file(&backup_path)?;
         {
             let conn = lock_conn!(self.conn);
             let mut dest_conn =
