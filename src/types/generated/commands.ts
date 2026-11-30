@@ -53,6 +53,9 @@ import type { RetentionSettings } from "./RetentionSettings";
 import type { RoutingRule } from "./RoutingRule";
 import type { ScheduledBackupEntry } from "./ScheduledBackupEntry";
 import type { ScheduledBackupSettings } from "./ScheduledBackupSettings";
+import type { SessionCost } from "./SessionCost";
+import type { SessionSearchResult } from "./SessionSearchResult";
+import type { SessionSearchStatus } from "./SessionSearchStatus";
 import type { ShadowComparisonRow } from "./ShadowComparisonRow";
 import type { ShadowSettings } from "./ShadowSettings";
 import type { StorageInfo } from "./StorageInfo";
@@ -168,4 +171,8 @@ export const commands = {
   recoverDbFromBackup: () => invoke<string>("recover_db_from_backup"),
   exportReadableDb: (path: string) => invoke<ReadableExport>("export_readable_db", { path }),
   recoverDbStartFresh: () => invoke<string | null>("recover_db_start_fresh"),
+  searchSessions: (query: string, limit?: number) => invoke<SessionSearchResult>("search_sessions", { query, limit }),
+  getSessionSearchStatus: () => invoke<SessionSearchStatus>("get_session_search_status"),
+  getSessionCosts: () => invoke<SessionCost[]>("get_session_costs"),
+  setSessionSearchEnabled: (enabled: boolean) => invoke<SessionSearchStatus>("set_session_search_enabled", { enabled }),
 };

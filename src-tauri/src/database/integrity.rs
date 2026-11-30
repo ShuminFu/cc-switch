@@ -75,9 +75,20 @@ pub fn quick_check_conn(conn: &Connection) -> Vec<String> {
 /// [`quick_check_conn`] on a file, opened read-only.
 pub fn quick_check_file(path: &Path) -> Vec<String> {
     match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        Ok(conn) => quick_check_conn(&conn),
+        // FTS5 tables (UX-11) cannot validate their inverted index on a
+        // read-only handle; the b-tree pages are still checked, so that one
+        // message is not a sign of damage.
+        Ok(conn) => quick_check_conn(&conn)
+            .into_iter()
+            .filter(|m| !is_readonly_fts_notice(m))
+            .collect(),
         Err(e) => vec![e.to_string()],
     }
+}
+
+fn is_readonly_fts_notice(message: &str) -> bool {
+    message.contains("unable to validate the inverted index")
+        && message.contains("readonly database")
 }
 
 /// Whether an open/init error message means the file is damaged.
