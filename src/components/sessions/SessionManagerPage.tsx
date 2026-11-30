@@ -45,8 +45,12 @@ import {
 import { sessionsApi, settingsApi } from "@/lib/api";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { SessionMeta } from "@/types";
@@ -212,6 +216,13 @@ const filterSetToAllowedValues = (
 
 const MASK_STORAGE_KEY = "cc-switch.sessionManager.maskSecrets";
 
+type TimeRange = "all" | "1d" | "7d" | "30d";
+const TIME_RANGE_MS: Record<Exclude<TimeRange, "all">, number> = {
+  "1d": 24 * 60 * 60 * 1000,
+  "7d": 7 * 24 * 60 * 60 * 1000,
+  "30d": 30 * 24 * 60 * 60 * 1000,
+};
+
 export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -237,6 +248,9 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     [annotationMap],
   );
   const [pinnedOnly, setPinnedOnly] = useState(false);
+  // 时间范围 / 仅显示有目录的会话（FEAT-04）
+  const [timeRange, setTimeRange] = useState<TimeRange>("all");
+  const [hasDirectoryOnly, setHasDirectoryOnly] = useState(false);
   // 屏幕脱敏（FEAT-03）：截图/演示时遮盖密钥与邮箱，记住用户选择
   const [maskSecrets, setMaskSecrets] = useState<boolean>(() => {
     try {
@@ -300,7 +314,14 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   });
 
   const filteredSessions = useMemo(() => {
+    const since =
+      timeRange === "all" ? null : Date.now() - TIME_RANGE_MS[timeRange];
     const results = searchSessions(search).filter((session) => {
+      if (since !== null) {
+        const activeAt = session.lastActiveAt ?? session.createdAt ?? 0;
+        if (activeAt < since) return false;
+      }
+      if (hasDirectoryOnly && !session.projectDir) return false;
       if (!pinnedOnly && !tagFilter) return true;
       const annotation = getAnnotation(session);
       if (pinnedOnly && !annotation?.pinned) return false;
@@ -323,7 +344,15 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         return pb - pa || a.index - b.index;
       })
       .map(({ session }) => session);
-  }, [searchSessions, search, pinnedOnly, tagFilter, getAnnotation]);
+  }, [
+    searchSessions,
+    search,
+    pinnedOnly,
+    tagFilter,
+    getAnnotation,
+    timeRange,
+    hasDirectoryOnly,
+  ]);
 
   const updateAnnotation = (
     session: SessionMeta,
@@ -1169,6 +1198,58 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             {t("sessionManager.searchSessions")}
                           </TooltipContent>
                         </Tooltip>
+
+                        <DropdownMenu>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  aria-label={t("sessionManager.filters.label")}
+                                  variant={
+                                    timeRange !== "all" || hasDirectoryOnly
+                                      ? "secondary"
+                                      : "ghost"
+                                  }
+                                  size="icon"
+                                  className="size-7"
+                                >
+                                  <Clock className="size-3.5" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              {t("sessionManager.filters.label")}
+                            </TooltipContent>
+                          </Tooltip>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuRadioGroup
+                              value={timeRange}
+                              onValueChange={(value) =>
+                                setTimeRange(value as TimeRange)
+                              }
+                            >
+                              {(["all", "1d", "7d", "30d"] as const).map(
+                                (range) => (
+                                  <DropdownMenuRadioItem
+                                    key={range}
+                                    value={range}
+                                  >
+                                    {t(`sessionManager.filters.range.${range}`)}
+                                  </DropdownMenuRadioItem>
+                                ),
+                              )}
+                            </DropdownMenuRadioGroup>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuCheckboxItem
+                              checked={hasDirectoryOnly}
+                              onCheckedChange={(checked) =>
+                                setHasDirectoryOnly(Boolean(checked))
+                              }
+                            >
+                              {t("sessionManager.filters.hasDirectory")}
+                            </DropdownMenuCheckboxItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
 
                         <Tooltip>
                           <TooltipTrigger asChild>

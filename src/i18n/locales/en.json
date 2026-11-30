@@ -1030,6 +1030,16 @@
       "toggle": "Mask secrets on screen",
       "on": "Secrets are masked — click to show the original text",
       "off": "Mask API keys, tokens and emails on screen"
+    },
+    "filters": {
+      "label": "Filter by time / directory",
+      "hasDirectory": "Only sessions with a project directory",
+      "range": {
+        "all": "Any time",
+        "1d": "Last 24 hours",
+        "7d": "Last 7 days",
+        "30d": "Last 30 days"
+      }
     }
   },
   "console": {
