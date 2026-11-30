@@ -1,4 +1,6 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as providerCommands } from "./bindings/provider";
+import { commands as usageCommands } from "./bindings/usage";
+import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
 import type {
   UsageSummary,
   UsageSummaryByApp,
@@ -28,7 +30,7 @@ export interface RepriceSummary {
 export const usageApi = {
   // Provider usage script methods
   query: async (providerId: string, appId: AppId): Promise<UsageResult> => {
-    return invoke("queryProviderUsage", { providerId, app: appId });
+    return unwrapAs(providerCommands.queryProviderUsage(providerId, appId));
   },
 
   testScript: async (
@@ -42,17 +44,19 @@ export const usageApi = {
     userId?: string,
     templateType?: TemplateType,
   ): Promise<UsageResult> => {
-    return invoke("testUsageScript", {
-      providerId,
-      app: appId,
-      scriptCode,
-      timeout,
-      apiKey,
-      baseUrl,
-      accessToken,
-      userId,
-      templateType,
-    });
+    return unwrapAs(
+      providerCommands.testUsageScript(
+        providerId,
+        appId,
+        scriptCode,
+        timeout ?? null,
+        apiKey ?? null,
+        baseUrl ?? null,
+        accessToken ?? null,
+        userId ?? null,
+        templateType ?? null,
+      ),
+    );
   },
 
   // Proxy usage statistics methods
@@ -63,13 +67,15 @@ export const usageApi = {
     providerName?: string,
     model?: string,
   ): Promise<UsageSummary> => {
-    return invoke("get_usage_summary", {
-      startDate,
-      endDate,
-      appType,
-      providerName,
-      model,
-    });
+    return unwrap(
+      usageCommands.getUsageSummary(
+        startDate ?? null,
+        endDate ?? null,
+        appType ?? null,
+        providerName ?? null,
+        model ?? null,
+      ),
+    );
   },
 
   getUsageSummaryByApp: async (
@@ -78,12 +84,14 @@ export const usageApi = {
     providerName?: string,
     model?: string,
   ): Promise<UsageSummaryByApp[]> => {
-    return invoke("get_usage_summary_by_app", {
-      startDate,
-      endDate,
-      providerName,
-      model,
-    });
+    return unwrap(
+      usageCommands.getUsageSummaryByApp(
+        startDate ?? null,
+        endDate ?? null,
+        providerName ?? null,
+        model ?? null,
+      ),
+    );
   },
 
   getUsageTrends: async (
@@ -93,13 +101,15 @@ export const usageApi = {
     providerName?: string,
     model?: string,
   ): Promise<DailyStats[]> => {
-    return invoke("get_usage_trends", {
-      startDate,
-      endDate,
-      appType,
-      providerName,
-      model,
-    });
+    return unwrap(
+      usageCommands.getUsageTrends(
+        startDate ?? null,
+        endDate ?? null,
+        appType ?? null,
+        providerName ?? null,
+        model ?? null,
+      ),
+    );
   },
 
   getProviderStats: async (
@@ -109,13 +119,15 @@ export const usageApi = {
     providerName?: string,
     model?: string,
   ): Promise<ProviderStats[]> => {
-    return invoke("get_provider_stats", {
-      startDate,
-      endDate,
-      appType,
-      providerName,
-      model,
-    });
+    return unwrap(
+      usageCommands.getProviderStats(
+        startDate ?? null,
+        endDate ?? null,
+        appType ?? null,
+        providerName ?? null,
+        model ?? null,
+      ),
+    );
   },
 
   getModelStats: async (
@@ -125,13 +137,15 @@ export const usageApi = {
     providerName?: string,
     model?: string,
   ): Promise<ModelStats[]> => {
-    return invoke("get_model_stats", {
-      startDate,
-      endDate,
-      appType,
-      providerName,
-      model,
-    });
+    return unwrap(
+      usageCommands.getModelStats(
+        startDate ?? null,
+        endDate ?? null,
+        appType ?? null,
+        providerName ?? null,
+        model ?? null,
+      ),
+    );
   },
 
   getRequestLogs: async (
@@ -139,19 +153,17 @@ export const usageApi = {
     page: number = 0,
     pageSize: number = 20,
   ): Promise<PaginatedLogs> => {
-    return invoke("get_request_logs", {
-      filters,
-      page,
-      pageSize,
-    });
+    return unwrapAs(
+      usageCommands.getRequestLogs(trustArg(filters), page, pageSize),
+    );
   },
 
   getRequestDetail: async (requestId: string): Promise<RequestLog | null> => {
-    return invoke("get_request_detail", { requestId });
+    return unwrapAs(usageCommands.getRequestDetail(requestId));
   },
 
   getModelPricing: async (): Promise<ModelPricing[]> => {
-    return invoke("get_model_pricing");
+    return unwrap(usageCommands.getModelPricing());
   },
 
   updateModelPricing: async (
@@ -163,15 +175,17 @@ export const usageApi = {
     cacheCreationCost: string,
     tiers?: PricingTiersInput,
   ): Promise<void> => {
-    return invoke("update_model_pricing", {
-      modelId,
-      displayName,
-      inputCost,
-      outputCost,
-      cacheReadCost,
-      cacheCreationCost,
-      tiers,
-    });
+    return unwrap(
+      usageCommands.updateModelPricing(
+        modelId,
+        displayName,
+        inputCost,
+        outputCost,
+        cacheReadCost,
+        cacheCreationCost,
+        trustArg(tiers ?? null),
+      ),
+    );
   },
 
   /** 日汇总的时区信息（USE-22） */
@@ -180,7 +194,7 @@ export const usageApi = {
     rollupOffsetsMinutes: number[];
     mismatched: boolean;
   }> => {
-    return invoke("get_rollup_timezone_info");
+    return unwrap(usageCommands.getRollupTimezoneInfo());
   },
 
   /** 按当前定价重算历史成本（USE-10）；apply=false 只返回预览 */
@@ -190,31 +204,33 @@ export const usageApi = {
     startDate?: number,
     endDate?: number,
   ): Promise<RepriceSummary> => {
-    return invoke("reprice_model_history", {
-      modelId,
-      startDate,
-      endDate,
-      apply,
-    });
+    return unwrap(
+      usageCommands.repriceModelHistory(
+        modelId,
+        startDate ?? null,
+        endDate ?? null,
+        apply,
+      ),
+    );
   },
 
   deleteModelPricing: async (modelId: string): Promise<void> => {
-    return invoke("delete_model_pricing", { modelId });
+    return unwrap(usageCommands.deleteModelPricing(modelId));
   },
 
   checkProviderLimits: async (
     providerId: string,
     appType: string,
   ): Promise<ProviderLimitStatus> => {
-    return invoke("check_provider_limits", { providerId, appType });
+    return unwrapAs(usageCommands.checkProviderLimits(providerId, appType));
   },
 
   // Session usage sync
   syncSessionUsage: async (): Promise<SessionSyncResult> => {
-    return invoke("sync_session_usage");
+    return unwrap(usageCommands.syncSessionUsage());
   },
 
   getDataSourceBreakdown: async (): Promise<DataSourceSummary[]> => {
-    return invoke("get_usage_data_sources");
+    return unwrap(usageCommands.getUsageDataSources());
   },
 };

@@ -15,6 +15,7 @@ use tauri::State;
 
 /// 连通性检查（单个供应商）
 #[tauri::command]
+#[specta::specta]
 pub async fn check_provider_reachability(
     state: State<'_, AppState>,
     copilot_state: State<'_, CopilotAuthState>,
@@ -46,6 +47,7 @@ pub async fn check_provider_reachability(
 
 /// 批量连通性检查
 #[tauri::command]
+#[specta::specta]
 pub async fn check_all_providers_reachability(
     state: State<'_, AppState>,
     copilot_state: State<'_, CopilotAuthState>,
@@ -113,12 +115,14 @@ pub async fn check_all_providers_reachability(
 
 /// 获取连通性检查配置
 #[tauri::command]
+#[specta::specta]
 pub fn get_reachability_config(state: State<'_, AppState>) -> Result<ReachabilityConfig, AppError> {
     state.db.get_reachability_config()
 }
 
 /// 保存连通性检查配置
 #[tauri::command]
+#[specta::specta]
 pub fn save_reachability_config(
     state: State<'_, AppState>,
     config: ReachabilityConfig,

@@ -89,7 +89,7 @@ fn is_wsl_path(_path: &Path) -> bool {
     false
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
     pub user_config_path: String,

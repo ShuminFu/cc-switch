@@ -66,7 +66,7 @@ fn openclaw_write_lock() -> &'static Mutex<()> {
 // ============================================================================
 
 /// OpenClaw 健康检查警告
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenClawHealthWarning {
     pub code: String,
@@ -76,7 +76,7 @@ pub struct OpenClawHealthWarning {
 }
 
 /// OpenClaw 写入结果
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenClawWriteOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -130,7 +130,7 @@ pub struct OpenClawModelCost {
 }
 
 /// OpenClaw 默认模型配置（agents.defaults.model）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct OpenClawDefaultModel {
     pub primary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -140,7 +140,7 @@ pub struct OpenClawDefaultModel {
 }
 
 /// OpenClaw 模型目录条目（agents.defaults.models 中的值）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct OpenClawModelCatalogEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
@@ -149,7 +149,7 @@ pub struct OpenClawModelCatalogEntry {
 }
 
 /// OpenClaw agents.defaults 配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct OpenClawAgentsDefaults {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<OpenClawDefaultModel>,
@@ -170,14 +170,14 @@ pub struct OpenClawAgents {
 }
 
 /// OpenClaw env 配置（openclaw.json 的 env 节点）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct OpenClawEnvConfig {
     #[serde(flatten)]
     pub vars: HashMap<String, Value>,
 }
 
 /// OpenClaw tools 配置（openclaw.json 的 tools 节点）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct OpenClawToolsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,

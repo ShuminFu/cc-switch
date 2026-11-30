@@ -1,4 +1,11 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as configCommands } from "./bindings/config";
+import { commands as importexportCommands } from "./bindings/import_export";
+import { commands as miscCommands } from "./bindings/misc";
+import { commands as pluginCommands } from "./bindings/plugin";
+import { commands as ssyncCommands } from "./bindings/s3_sync";
+import { commands as settingsCommands } from "./bindings/settings";
+import { commands as webdavsyncCommands } from "./bindings/webdav_sync";
+import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
 import type {
   Settings,
   WebDavSyncSettings,
@@ -40,11 +47,11 @@ export interface StorageStats {
 
 export const settingsApi = {
   async get(): Promise<Settings> {
-    return await invoke("get_settings");
+    return await unwrapAs(settingsCommands.getSettings());
   },
 
   async save(settings: Settings): Promise<boolean> {
-    return await invoke("save_settings", { settings });
+    return await unwrap(settingsCommands.saveSettings(trustArg(settings)));
   },
 
   /**
@@ -52,21 +59,21 @@ export const settingsApi = {
    * 其他组件刚保存的修改。同步凭据与统一会话开关不能经此修改。
    */
   async patch(patch: Partial<Settings>): Promise<boolean> {
-    return await invoke("patch_settings", { patch });
+    return await unwrap(settingsCommands.patchSettings(trustArg(patch)));
   },
 
   /** 是否存在统一 Codex 会话历史的迁移备份（关闭弹窗据此显示"恢复备份"勾选） */
   async hasCodexUnifyHistoryBackup(): Promise<boolean> {
-    return await invoke("has_codex_unify_history_backup");
+    return await unwrap(settingsCommands.hasCodexUnifyHistoryBackup());
   },
 
   /** 按迁移备份账本把当时迁入共享桶的官方会话还原回 openai 桶（幂等） */
   async restoreCodexUnifiedHistory(): Promise<CodexUnifyHistoryRestoreResult> {
-    return await invoke("restore_codex_unified_history");
+    return await unwrapAs(settingsCommands.restoreCodexUnifiedHistory());
   },
 
   async restart(): Promise<boolean> {
-    return await invoke("restart_app");
+    return await unwrap(settingsCommands.restartApp());
   },
 
   /** 按当前更新通道检查更新（FEAT-14）；无更新时为 null */
@@ -75,53 +82,53 @@ export const settingsApi = {
     notes?: string | null;
     date?: string | null;
   } | null> {
-    return await invoke("check_for_update");
+    return await unwrap(settingsCommands.checkForUpdate());
   },
 
   async installUpdateAndRestart(): Promise<boolean> {
-    return await invoke("install_update_and_restart");
+    return await unwrap(settingsCommands.installUpdateAndRestart());
   },
 
   async checkUpdates(): Promise<void> {
-    await invoke("check_for_updates");
+    await unwrap(miscCommands.checkForUpdates());
   },
 
   async isPortable(): Promise<boolean> {
-    return await invoke("is_portable_mode");
+    return await unwrap(miscCommands.isPortableMode());
   },
 
   async getConfigDir(appId: AppId): Promise<string> {
-    return await invoke("get_config_dir", { app: appId });
+    return await unwrap(configCommands.getConfigDir(appId));
   },
 
   async openConfigFolder(appId: AppId): Promise<void> {
-    await invoke("open_config_folder", { app: appId });
+    await unwrap(configCommands.openConfigFolder(appId));
   },
 
   async pickDirectory(defaultPath?: string): Promise<string | null> {
-    return await invoke("pick_directory", { defaultPath });
+    return await unwrap(configCommands.pickDirectory(defaultPath ?? null));
   },
 
   async selectConfigDirectory(defaultPath?: string): Promise<string | null> {
-    return await invoke("pick_directory", { defaultPath });
+    return await unwrap(configCommands.pickDirectory(defaultPath ?? null));
   },
 
   async getClaudeCodeConfigPath(): Promise<string> {
-    return await invoke("get_claude_code_config_path");
+    return await unwrap(configCommands.getClaudeCodeConfigPath());
   },
 
   async getAppConfigPath(): Promise<string> {
-    return await invoke("get_app_config_path");
+    return await unwrap(configCommands.getAppConfigPath());
   },
 
   /** 数据库升级页：检查是否有可安装的新版本（返回版本号或 null） */
   async checkAppUpdateAvailable(): Promise<string | null> {
-    return await invoke("check_app_update_available");
+    return await unwrap(settingsCommands.checkAppUpdateAvailable());
   },
 
   /** 启动时 config.json → SQLite 迁移是否刚完成 */
   async getMigrationResult(): Promise<boolean> {
-    return await invoke("get_migration_result");
+    return await unwrap(miscCommands.getMigrationResult());
   },
 
   /** 启动时 Skills 存储迁移结果 */
@@ -129,64 +136,64 @@ export const settingsApi = {
     count: number;
     error?: string;
   } | null> {
-    return await invoke("get_skills_migration_result");
+    return await unwrapAs(miscCommands.getSkillsMigrationResult());
   },
 
   /** 设置原生窗口主题（标题栏等） */
   async setWindowTheme(theme: string): Promise<void> {
-    await invoke("set_window_theme", { theme });
+    await unwrap(miscCommands.setWindowTheme(theme));
   },
 
   /** 通过后端写入系统剪贴板 */
   async copyTextToClipboard(text: string): Promise<void> {
-    await invoke("copy_text_to_clipboard", { text });
+    await unwrap(miscCommands.copyTextToClipboard(text));
   },
 
   /** 数据库与备份占用（DB-05） */
   async getStorageStats(): Promise<StorageStats> {
-    return await invoke("get_storage_stats");
+    return await unwrap(importexportCommands.getStorageStats());
   },
 
   /** VACUUM 数据库并截断 WAL，返回压缩后的占用（DB-05） */
   async compactDatabase(): Promise<StorageStats> {
-    return await invoke("compact_database");
+    return await unwrap(importexportCommands.compactDatabase());
   },
 
   /** 上次运行崩溃时返回摘要并清除标记（只提示一次，PLAT-07） */
   async takeLastCrash(): Promise<string | null> {
-    return await invoke("take_last_crash");
+    return await unwrap(miscCommands.takeLastCrash());
   },
 
   async openAppConfigFolder(): Promise<void> {
-    await invoke("open_app_config_folder");
+    await unwrap(configCommands.openAppConfigFolder());
   },
 
   async getAppConfigDirOverride(): Promise<string | null> {
-    return await invoke("get_app_config_dir_override");
+    return await unwrap(settingsCommands.getAppConfigDirOverride());
   },
 
   /** 把当前数据（数据库 + Skills）复制到新的配置目录（SET-02） */
   async copyAppDataToDir(path: string): Promise<string[]> {
-    return await invoke("copy_app_data_to_dir", { path });
+    return await unwrap(settingsCommands.copyAppDataToDir(path));
   },
 
   async setAppConfigDirOverride(path: string | null): Promise<boolean> {
-    return await invoke("set_app_config_dir_override", { path });
+    return await unwrap(settingsCommands.setAppConfigDirOverride(path ?? null));
   },
 
   async applyClaudePluginConfig(options: {
     official: boolean;
   }): Promise<boolean> {
     const { official } = options;
-    return await invoke("apply_claude_plugin_config", { official });
+    return await unwrap(pluginCommands.applyClaudePluginConfig(official));
   },
 
   async applyClaudeOnboardingSkip(): Promise<boolean> {
-    return await invoke("apply_claude_onboarding_skip");
+    return await unwrap(pluginCommands.applyClaudeOnboardingSkip());
   },
 
   async clearClaudeOnboardingSkip(): Promise<boolean> {
-    return await invoke("clear_claude_onboarding_skip");
+    return await unwrap(pluginCommands.clearClaudeOnboardingSkip());
   },
 
   /** 保存文件对话框；不传 filter 时为 SQL（数据库导出） */
@@ -194,29 +201,33 @@ export const settingsApi = {
     defaultName: string,
     filter?: { name: string; extensions: string[] },
   ): Promise<string | null> {
-    return await invoke("save_file_dialog", {
-      defaultName,
-      filterName: filter?.name ?? null,
-      extensions: filter?.extensions ?? null,
-    });
+    return await unwrap(
+      importexportCommands.saveFileDialog(
+        defaultName,
+        filter?.name ?? null,
+        filter?.extensions ?? null,
+      ),
+    );
   },
 
   async openFileDialog(filter?: {
     name: string;
     extensions: string[];
   }): Promise<string | null> {
-    return await invoke("open_file_dialog", {
-      filterName: filter?.name ?? null,
-      extensions: filter?.extensions ?? null,
-    });
+    return await unwrap(
+      importexportCommands.openFileDialog(
+        filter?.name ?? null,
+        filter?.extensions ?? null,
+      ),
+    );
   },
 
   async exportConfigToFile(filePath: string): Promise<ConfigTransferResult> {
-    return await invoke("export_config_to_file", { filePath });
+    return await unwrapAs(importexportCommands.exportConfigToFile(filePath));
   },
 
   async importConfigFromFile(filePath: string): Promise<ConfigTransferResult> {
-    return await invoke("import_config_from_file", { filePath });
+    return await unwrapAs(importexportCommands.importConfigFromFile(filePath));
   },
 
   // ─── WebDAV sync ──────────────────────────────────────────
@@ -225,34 +236,38 @@ export const settingsApi = {
     settings: WebDavSyncSettings,
     preserveEmptyPassword = true,
   ): Promise<WebDavTestResult> {
-    return await invoke("webdav_test_connection", {
-      settings,
-      preserveEmptyPassword,
-    });
+    return await unwrapAs(
+      webdavsyncCommands.webdavTestConnection(
+        settings,
+        preserveEmptyPassword ?? null,
+      ),
+    );
   },
 
   async webdavSyncUpload(): Promise<WebDavSyncResult> {
-    return await invoke("webdav_sync_upload");
+    return await unwrapAs(webdavsyncCommands.webdavSyncUpload());
   },
 
   async webdavSyncDownload(): Promise<WebDavSyncResult> {
-    return await invoke("webdav_sync_download");
+    return await unwrapAs(webdavsyncCommands.webdavSyncDownload());
   },
 
   async webdavSyncSaveSettings(
     settings: WebDavSyncSettings,
     passwordTouched = false,
   ): Promise<{ success: boolean }> {
-    return await invoke("webdav_sync_save_settings", {
-      settings,
-      passwordTouched,
-    });
+    return await unwrapAs(
+      webdavsyncCommands.webdavSyncSaveSettings(
+        settings,
+        passwordTouched ?? null,
+      ),
+    );
   },
 
   async webdavSyncFetchRemoteInfo(): Promise<
     RemoteSnapshotInfo | { empty: true }
   > {
-    return await invoke("webdav_sync_fetch_remote_info");
+    return await unwrapAs(webdavsyncCommands.webdavSyncFetchRemoteInfo());
   },
 
   // ===== S3 Sync API =====
@@ -261,36 +276,36 @@ export const settingsApi = {
     settings: S3SyncSettings,
     preserveEmptyPassword = true,
   ): Promise<WebDavTestResult> {
-    return await invoke("s3_test_connection", {
-      settings,
-      preserveEmptyPassword,
-    });
+    return await unwrapAs(
+      ssyncCommands.s3TestConnection(settings, preserveEmptyPassword ?? null),
+    );
   },
 
   async s3SyncUpload(): Promise<WebDavSyncResult> {
-    return await invoke("s3_sync_upload");
+    return await unwrapAs(ssyncCommands.s3SyncUpload());
   },
 
   async s3SyncDownload(): Promise<WebDavSyncResult> {
-    return await invoke("s3_sync_download");
+    return await unwrapAs(ssyncCommands.s3SyncDownload());
   },
 
   async s3SyncSaveSettings(
     settings: S3SyncSettings,
     passwordTouched: boolean,
   ): Promise<{ success: boolean }> {
-    return await invoke("s3_sync_save_settings", {
-      settings,
-      passwordTouched,
-    });
+    return await unwrapAs(
+      ssyncCommands.s3SyncSaveSettings(settings, passwordTouched ?? null),
+    );
   },
 
   async s3SyncFetchRemoteInfo(): Promise<RemoteSnapshotInfo | { empty: true }> {
-    return await invoke("s3_sync_fetch_remote_info");
+    return await unwrapAs(ssyncCommands.s3SyncFetchRemoteInfo());
   },
 
   async syncCurrentProvidersLive(): Promise<void> {
-    const result = (await invoke("sync_current_providers_live")) as {
+    const result = (await unwrap(
+      importexportCommands.syncCurrentProvidersLive(),
+    )) as {
       success?: boolean;
       message?: string;
     };
@@ -309,15 +324,15 @@ export const settingsApi = {
     } catch {
       throw new Error("Invalid URL");
     }
-    await invoke("open_external", { url });
+    await unwrap(miscCommands.openExternal(url));
   },
 
   async setAutoLaunch(enabled: boolean): Promise<boolean> {
-    return await invoke("set_auto_launch", { enabled });
+    return await unwrap(settingsCommands.setAutoLaunch(enabled));
   },
 
   async getAutoLaunchStatus(): Promise<boolean> {
-    return await invoke("get_auto_launch_status");
+    return await unwrap(settingsCommands.getAutoLaunchStatus());
   },
 
   async getToolVersions(
@@ -337,7 +352,9 @@ export const settingsApi = {
       wsl_distro: string | null;
     }>
   > {
-    return await invoke("get_tool_versions", { tools, wslShellByTool });
+    return await unwrapAs(
+      miscCommands.getToolVersions(tools ?? null, wslShellByTool ?? null),
+    );
   },
 
   async runToolLifecycleAction(
@@ -348,16 +365,18 @@ export const settingsApi = {
       { wslShell?: string | null; wslShellFlag?: string | null }
     >,
   ): Promise<void> {
-    await invoke("run_tool_lifecycle_action", {
-      tools,
-      action,
-      wslShellByTool,
-    });
+    await unwrap(
+      miscCommands.runToolLifecycleAction(
+        tools,
+        action,
+        wslShellByTool ?? null,
+      ),
+    );
   },
 
   /** 取消正在进行的安装 / 升级（PLAT-10） */
   async cancelToolLifecycleAction(): Promise<void> {
-    await invoke("cancel_tool_lifecycle_action");
+    await unwrap(miscCommands.cancelToolLifecycleAction());
   },
 
   /** 探测各工具安装分布：枚举所有安装、标记冲突、生成锚定升级命令。
@@ -365,31 +384,31 @@ export const settingsApi = {
   async probeToolInstallations(
     tools: string[],
   ): Promise<ToolInstallationReport[]> {
-    return await invoke("probe_tool_installations", { tools });
+    return await unwrap(miscCommands.probeToolInstallations(tools));
   },
 
   async getRectifierConfig(): Promise<RectifierConfig> {
-    return await invoke("get_rectifier_config");
+    return await unwrapAs(settingsCommands.getRectifierConfig());
   },
 
   async setRectifierConfig(config: RectifierConfig): Promise<boolean> {
-    return await invoke("set_rectifier_config", { config });
+    return await unwrap(settingsCommands.setRectifierConfig(config));
   },
 
   async getOptimizerConfig(): Promise<OptimizerConfig> {
-    return await invoke("get_optimizer_config");
+    return await unwrapAs(settingsCommands.getOptimizerConfig());
   },
 
   async setOptimizerConfig(config: OptimizerConfig): Promise<boolean> {
-    return await invoke("set_optimizer_config", { config });
+    return await unwrap(settingsCommands.setOptimizerConfig(config));
   },
 
   async getLogConfig(): Promise<LogConfig> {
-    return await invoke("get_log_config");
+    return await unwrapAs(settingsCommands.getLogConfig());
   },
 
   async setLogConfig(config: LogConfig): Promise<boolean> {
-    return await invoke("set_log_config", { config });
+    return await unwrap(settingsCommands.setLogConfig(config));
   },
 };
 
@@ -440,22 +459,24 @@ export interface BackupEntry {
 
 export const backupsApi = {
   async createDbBackup(): Promise<string> {
-    return await invoke("create_db_backup");
+    return await unwrap(importexportCommands.createDbBackup());
   },
 
   async listDbBackups(): Promise<BackupEntry[]> {
-    return await invoke("list_db_backups");
+    return await unwrap(importexportCommands.listDbBackups());
   },
 
   async restoreDbBackup(filename: string): Promise<string> {
-    return await invoke("restore_db_backup", { filename });
+    return await unwrap(importexportCommands.restoreDbBackup(filename));
   },
 
   async renameDbBackup(oldFilename: string, newName: string): Promise<string> {
-    return await invoke("rename_db_backup", { oldFilename, newName });
+    return await unwrap(
+      importexportCommands.renameDbBackup(oldFilename, newName),
+    );
   },
 
   async deleteDbBackup(filename: string): Promise<void> {
-    await invoke("delete_db_backup", { filename });
+    await unwrap(importexportCommands.deleteDbBackup(filename));
   },
 };

@@ -195,6 +195,7 @@ fn handle_deeplink_url(
 
 /// 更新托盘菜单的Tauri命令
 #[tauri::command]
+#[specta::specta]
 async fn update_tray_menu(
     app: tauri::AppHandle,
     _state: tauri::State<'_, AppState>,

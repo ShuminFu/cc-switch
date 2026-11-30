@@ -5,7 +5,7 @@ use std::str::FromStr;
 use crate::services::skill::SkillStore;
 
 /// MCP 服务器应用状态（标记应用到哪些客户端）
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, specta::Type)]
 pub struct McpApps {
     #[serde(default)]
     pub claude: bool,
@@ -86,7 +86,7 @@ impl McpApps {
 }
 
 /// Skill 应用启用状态（标记 Skill 应用到哪些客户端）
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, specta::Type)]
 pub struct SkillApps {
     #[serde(default)]
     pub claude: bool,
@@ -188,7 +188,7 @@ impl SkillApps {
 }
 
 /// 已安装的 Skill（v3.10.0+ 统一结构）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledSkill {
     /// 唯一标识符（格式："owner/repo:directory" 或 "local:directory"）
@@ -225,7 +225,7 @@ pub struct InstalledSkill {
 }
 
 /// 未管理的 Skill（在应用目录中发现但未被 CC Switch 管理）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UnmanagedSkill {
     /// 目录名
@@ -242,7 +242,7 @@ pub struct UnmanagedSkill {
 }
 
 /// MCP 服务器定义（v3.7.0 统一结构）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct McpServer {
     pub id: String,
     pub name: String,
@@ -365,7 +365,7 @@ use crate::prompt_files::prompt_file_path;
 use crate::provider::ProviderManager;
 
 /// 应用类型
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum AppType {
     Claude,

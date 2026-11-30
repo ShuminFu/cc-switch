@@ -11,7 +11,7 @@ use std::time::Instant;
 use tokio::sync::RwLock;
 
 /// 熔断器状态
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CircuitState {
     /// 关闭状态 - 正常工作
@@ -33,7 +33,7 @@ impl std::fmt::Display for CircuitState {
 }
 
 /// 熔断器配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CircuitBreakerConfig {
     /// 失败阈值 - 连续失败多少次后打开熔断器
@@ -433,7 +433,7 @@ impl CircuitBreaker {
 }
 
 /// 熔断器统计信息
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CircuitBreakerStats {
     pub state: CircuitState,

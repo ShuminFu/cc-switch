@@ -77,6 +77,7 @@ where
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn s3_test_connection(
     settings: S3SyncSettings,
     #[allow(non_snake_case)] preserveEmptyPassword: Option<bool>,
@@ -94,6 +95,7 @@ pub async fn s3_test_connection(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     let mut settings = require_enabled_s3_settings()?;
@@ -106,6 +108,7 @@ pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, AppErro
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
@@ -136,6 +139,7 @@ pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, AppEr
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn s3_sync_save_settings(
     settings: S3SyncSettings,
     #[allow(non_snake_case)] passwordTouched: Option<bool>,
@@ -157,6 +161,7 @@ pub async fn s3_sync_save_settings(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn s3_sync_fetch_remote_info() -> Result<Value, AppError> {
     let settings = require_enabled_s3_settings()?;
     let info = s3_sync_service::fetch_remote_info(&settings)

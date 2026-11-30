@@ -1,4 +1,6 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as codexoauthCommands } from "./bindings/codex_oauth";
+import { commands as modelfetchCommands } from "./bindings/model_fetch";
+import { unwrap } from "@/lib/api/invoke";
 import type { TFunction } from "i18next";
 import { toast } from "sonner";
 
@@ -20,13 +22,15 @@ export async function fetchModelsForConfig(
   modelsUrl?: string,
   customUserAgent?: string,
 ): Promise<FetchedModel[]> {
-  return invoke("fetch_models_for_config", {
-    baseUrl,
-    apiKey,
-    isFullUrl,
-    modelsUrl,
-    customUserAgent,
-  });
+  return unwrap(
+    modelfetchCommands.fetchModelsForConfig(
+      baseUrl,
+      apiKey,
+      isFullUrl ?? null,
+      modelsUrl ?? null,
+      customUserAgent ?? null,
+    ),
+  );
 }
 
 /**
@@ -37,9 +41,9 @@ export async function fetchModelsForConfig(
 export async function fetchCodexOauthModels(
   accountId?: string | null,
 ): Promise<FetchedModel[]> {
-  return invoke("get_codex_oauth_models", {
-    accountId: accountId || null,
-  });
+  return unwrap(
+    codexoauthCommands.getCodexOauthModels((accountId || null) ?? null),
+  );
 }
 
 /**

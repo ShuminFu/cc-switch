@@ -1,4 +1,5 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as reachabilityCommands } from "./bindings/reachability";
+import { unwrap, unwrapAs } from "@/lib/api/invoke";
 import type { AppId } from "./types";
 
 // ===== 连通性检查类型 =====
@@ -34,7 +35,9 @@ export async function checkProviderReachability(
   appType: AppId,
   providerId: string,
 ): Promise<ReachabilityResult> {
-  return invoke("check_provider_reachability", { appType, providerId });
+  return unwrapAs(
+    reachabilityCommands.checkProviderReachability(appType, providerId),
+  );
 }
 
 /**
@@ -44,17 +47,19 @@ export async function checkAllProvidersReachability(
   appType: AppId,
   proxyTargetsOnly: boolean = false,
 ): Promise<Array<[string, ReachabilityResult]>> {
-  return invoke("check_all_providers_reachability", {
-    appType,
-    proxyTargetsOnly,
-  });
+  return unwrapAs(
+    reachabilityCommands.checkAllProvidersReachability(
+      appType,
+      proxyTargetsOnly,
+    ),
+  );
 }
 
 /**
  * 获取连通性检查配置
  */
 export async function getReachabilityConfig(): Promise<ReachabilityConfig> {
-  return invoke("get_reachability_config");
+  return unwrap(reachabilityCommands.getReachabilityConfig());
 }
 
 /**
@@ -63,5 +68,5 @@ export async function getReachabilityConfig(): Promise<ReachabilityConfig> {
 export async function saveReachabilityConfig(
   config: ReachabilityConfig,
 ): Promise<void> {
-  return invoke("save_reachability_config", { config });
+  return unwrap(reachabilityCommands.saveReachabilityConfig(config));
 }

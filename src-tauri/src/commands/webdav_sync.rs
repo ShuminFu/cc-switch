@@ -82,6 +82,7 @@ where
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn webdav_test_connection(
     settings: WebDavSyncSettings,
     #[allow(non_snake_case)] preserveEmptyPassword: Option<bool>,
@@ -102,6 +103,7 @@ pub async fn webdav_test_connection(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     let mut settings = require_enabled_webdav_settings()?;
@@ -114,6 +116,7 @@ pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, App
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
@@ -144,6 +147,7 @@ pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, A
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn webdav_sync_save_settings(
     settings: WebDavSyncSettings,
     #[allow(non_snake_case)] passwordTouched: Option<bool>,
@@ -165,6 +169,7 @@ pub async fn webdav_sync_save_settings(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn webdav_sync_fetch_remote_info() -> Result<Value, AppError> {
     let settings = require_enabled_webdav_settings()?;
     let info = webdav_sync_service::fetch_remote_info(&settings)

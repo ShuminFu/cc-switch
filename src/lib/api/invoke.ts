@@ -77,9 +77,9 @@ export async function unwrap<T>(
   result: Promise<
     { status: "ok"; data: T } | { status: "error"; error: unknown }
   >,
-): Promise<T> {
+): Promise<[T] extends [null] ? void : T> {
   const r = await result;
-  if (r.status === "ok") return r.data;
+  if (r.status === "ok") return r.data as [T] extends [null] ? void : T;
   if (isErrorPayload(r.error)) {
     throw new CommandError(
       r.error as ConstructorParameters<typeof CommandError>[0],
@@ -87,3 +87,21 @@ export async function unwrap<T>(
   }
   throw r.error;
 }
+
+/**
+ * 与 `unwrap` 相同，但返回值使用调用方声明的手写类型（REF-02 迁移期）：
+ * 命令名与参数仍由生成的绑定检查，只有返回类型尚未切到生成类型的地方使用。
+ */
+export async function unwrapAs<T>(
+  result: Promise<
+    { status: "ok"; data: unknown } | { status: "error"; error: unknown }
+  >,
+): Promise<T> {
+  return (await unwrap(result)) as T;
+}
+
+/**
+ * 手写的入参类型与生成类型尚未统一时的显式标记（REF-02 迁移期），
+ * 方便日后逐个替换为生成类型。
+ */
+export const trustArg = <T>(value: unknown): T => value as T;

@@ -1,4 +1,5 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as deeplinkCommands } from "./bindings/deeplink";
+import { unwrapAs } from "@/lib/api/invoke";
 
 export type ResourceType = "provider" | "prompt" | "mcp" | "skill";
 
@@ -76,7 +77,7 @@ export const deeplinkApi = {
    * @returns Parsed deep link request
    */
   parseDeeplink: async (url: string): Promise<DeepLinkImportRequest> => {
-    return invoke("parse_deeplink", { url });
+    return unwrapAs(deeplinkCommands.parseDeeplink(url));
   },
 
   /**
@@ -88,7 +89,7 @@ export const deeplinkApi = {
   mergeDeeplinkConfig: async (
     request: DeepLinkImportRequest,
   ): Promise<DeepLinkImportRequest> => {
-    return invoke("merge_deeplink_config", { request });
+    return unwrapAs(deeplinkCommands.mergeDeeplinkConfig(request));
   },
 
   /**
@@ -99,6 +100,6 @@ export const deeplinkApi = {
   importFromDeeplink: async (
     request: DeepLinkImportRequest,
   ): Promise<ImportResult> => {
-    return invoke("import_from_deeplink_unified", { request });
+    return unwrapAs(deeplinkCommands.importFromDeeplinkUnified(request));
   },
 };

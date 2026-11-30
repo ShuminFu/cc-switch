@@ -1,11 +1,15 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as balanceCommands } from "./bindings/balance";
+import { commands as codexoauthCommands } from "./bindings/codex_oauth";
+import { commands as codingplanCommands } from "./bindings/coding_plan";
+import { commands as subscriptionCommands } from "./bindings/subscription";
+import { unwrap, unwrapAs } from "@/lib/api/invoke";
 import type { SubscriptionQuota } from "@/types/subscription";
 
 export const subscriptionApi = {
   getQuota: (tool: string): Promise<SubscriptionQuota> =>
-    invoke("get_subscription_quota", { tool }),
+    unwrap(subscriptionCommands.getSubscriptionQuota(tool)),
   getCodexOauthQuota: (accountId: string | null): Promise<SubscriptionQuota> =>
-    invoke("get_codex_oauth_quota", { accountId }),
+    unwrap(codexoauthCommands.getCodexOauthQuota(accountId ?? null)),
   getCodingPlanQuota: (
     baseUrl: string,
     apiKey: string,
@@ -17,18 +21,20 @@ export const subscriptionApi = {
     teamOrganizationId?: string,
     teamProjectId?: string,
   ): Promise<SubscriptionQuota> =>
-    invoke("get_coding_plan_quota", {
-      baseUrl,
-      apiKey,
-      accessKeyId,
-      secretAccessKey,
-      codingPlanProvider,
-      teamOrganizationId,
-      teamProjectId,
-    }),
+    unwrap(
+      codingplanCommands.getCodingPlanQuota(
+        baseUrl,
+        apiKey,
+        accessKeyId ?? null,
+        secretAccessKey ?? null,
+        codingPlanProvider ?? null,
+        teamOrganizationId ?? null,
+        teamProjectId ?? null,
+      ),
+    ),
   getBalance: (
     baseUrl: string,
     apiKey: string,
   ): Promise<import("@/types").UsageResult> =>
-    invoke("get_balance", { baseUrl, apiKey }),
+    unwrapAs(balanceCommands.getBalance(baseUrl, apiKey)),
 };

@@ -23,6 +23,7 @@ pub struct CodexOAuthState(pub Arc<RwLock<CodexOAuthManager>>);
 /// - 复用 `services::subscription::query_codex_quota`，因此 wham/usage 端点协议
 ///   与 Codex CLI 路径完全一致
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn get_codex_oauth_quota(
     account_id: Option<String>,
     state: State<'_, CodexOAuthState>,
@@ -67,6 +68,7 @@ pub async fn get_codex_oauth_quota(
 /// `/v1/models`。这里复用托管 OAuth 账号的 access_token，直接读取 Codex 后端
 /// 暴露的模型列表端点。
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn get_codex_oauth_models(
     account_id: Option<String>,
     state: State<'_, CodexOAuthState>,

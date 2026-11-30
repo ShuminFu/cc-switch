@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 /// 数据库存储占用（DB-05）
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageStats {
     pub db_bytes: u64,
@@ -81,7 +81,7 @@ const SYNC_DEVICE_LOCAL_SETTING_PREFIXES: &[&str] = &[
 const SYNC_DEVICE_LOCAL_PROXY_COLUMNS: &[&str] = &["proxy_enabled", "enabled", "listen_port"];
 
 /// A database backup entry for the UI
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupEntry {
     pub filename: String,

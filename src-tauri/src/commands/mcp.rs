@@ -14,18 +14,21 @@ use crate::store::AppState;
 
 /// 获取 Claude MCP 状态
 #[tauri::command]
+#[specta::specta]
 pub async fn get_claude_mcp_status() -> Result<claude_mcp::McpStatus, AppError> {
     (claude_mcp::get_mcp_status().map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 /// 读取 mcp.json 文本内容
 #[tauri::command]
+#[specta::specta]
 pub async fn read_claude_mcp_config() -> Result<Option<String>, AppError> {
     (claude_mcp::read_mcp_json().map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 /// 新增或更新一个 MCP 服务器条目
 #[tauri::command]
+#[specta::specta]
 pub async fn upsert_claude_mcp_server(
     id: String,
     spec: serde_json::Value,
@@ -35,17 +38,20 @@ pub async fn upsert_claude_mcp_server(
 
 /// 删除一个 MCP 服务器条目
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_claude_mcp_server(id: String) -> Result<bool, AppError> {
     (claude_mcp::delete_mcp_server(&id).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 /// 校验命令是否在 PATH 中可用（不执行）
 #[tauri::command]
+#[specta::specta]
 pub async fn validate_mcp_command(cmd: String) -> Result<bool, AppError> {
     (claude_mcp::validate_command_in_path(&cmd).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct McpConfigResponse {
     pub config_path: String,
     pub servers: HashMap<String, serde_json::Value>,
@@ -55,6 +61,7 @@ pub struct McpConfigResponse {
 use std::str::FromStr;
 
 #[tauri::command]
+#[specta::specta]
 #[allow(deprecated)] // 兼容层命令，内部调用已废弃的 Service 方法
 pub async fn get_mcp_config(
     state: State<'_, AppState>,
@@ -74,6 +81,7 @@ pub async fn get_mcp_config(
 /// 在 config.json 中新增或更新一个 MCP 服务器定义
 /// [已废弃] 该命令仍然使用旧的分应用API，会转换为统一结构
 #[tauri::command]
+#[specta::specta]
 pub async fn upsert_mcp_server_in_config(
     state: State<'_, AppState>,
     app: String,
@@ -137,6 +145,7 @@ pub async fn upsert_mcp_server_in_config(
 
 /// 在 config.json 中删除一个 MCP 服务器定义
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_mcp_server_in_config(
     state: State<'_, AppState>,
     _app: String, // 参数保留用于向后兼容，但在统一结构中不再需要
@@ -147,6 +156,7 @@ pub async fn delete_mcp_server_in_config(
 
 /// 设置启用状态并同步到客户端配置
 #[tauri::command]
+#[specta::specta]
 #[allow(deprecated)] // 兼容层命令，内部调用已废弃的 Service 方法
 pub async fn set_mcp_enabled(
     state: State<'_, AppState>,
@@ -167,6 +177,7 @@ use crate::app_config::McpServer;
 
 /// 获取所有 MCP 服务器（统一结构）
 #[tauri::command]
+#[specta::specta]
 pub async fn get_mcp_servers(
     state: State<'_, AppState>,
 ) -> Result<IndexMap<String, McpServer>, AppError> {
@@ -175,6 +186,7 @@ pub async fn get_mcp_servers(
 
 /// 添加或更新 MCP 服务器
 #[tauri::command]
+#[specta::specta]
 pub async fn upsert_mcp_server(
     state: State<'_, AppState>,
     server: McpServer,
@@ -184,12 +196,14 @@ pub async fn upsert_mcp_server(
 
 /// 删除 MCP 服务器
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_mcp_server(state: State<'_, AppState>, id: String) -> Result<bool, AppError> {
     (McpService::delete_server(&state, &id).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 /// 切换 MCP 服务器在指定应用的启用状态
 #[tauri::command]
+#[specta::specta]
 pub async fn toggle_mcp_app(
     state: State<'_, AppState>,
     server_id: String,
@@ -203,12 +217,14 @@ pub async fn toggle_mcp_app(
 
 /// 从所有应用导入 MCP 服务器（复用已有的导入逻辑）
 #[tauri::command]
+#[specta::specta]
 pub async fn import_mcp_from_apps(state: State<'_, AppState>) -> Result<usize, AppError> {
     (McpService::import_from_all_apps(&state).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 /// 最近一次 MCP 导入发现的规格冲突（MCP-11）
 #[tauri::command]
+#[specta::specta]
 pub async fn get_mcp_import_conflicts(
 ) -> Result<Vec<crate::services::mcp::McpImportConflict>, AppError> {
     Ok(crate::services::mcp::last_import_conflicts())

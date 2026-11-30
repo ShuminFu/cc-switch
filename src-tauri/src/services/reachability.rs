@@ -27,7 +27,7 @@ use crate::provider::Provider;
 use crate::proxy::providers::{get_adapter, ClaudeAdapter, ProviderAdapter};
 
 /// 健康状态枚举
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
     Operational,
@@ -36,7 +36,7 @@ pub enum HealthStatus {
 }
 
 /// 连通性检查配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReachabilityConfig {
     /// 单次探测超时（秒）
@@ -61,7 +61,7 @@ impl Default for ReachabilityConfig {
 }
 
 /// 连通性检查结果
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReachabilityResult {
     pub status: HealthStatus,

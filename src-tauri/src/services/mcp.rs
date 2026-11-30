@@ -7,7 +7,7 @@ use crate::mcp;
 use crate::store::AppState;
 
 /// 导入时发现的规格冲突（MCP-11）：同 id 的服务器在 live 与库中定义不同。
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct McpImportConflict {
     pub id: String,

@@ -17,6 +17,7 @@ use crate::store::AppState;
 /// react-query reject 保留上次 data 的语义一致（emit 失败快照会经
 /// `useUsageCacheBridge` 盲写回 query 缓存，抹掉本该保留的旧值）。
 #[tauri::command]
+#[specta::specta]
 pub async fn get_subscription_quota(
     app: tauri::AppHandle,
     state: State<'_, AppState>,

@@ -20,6 +20,7 @@ const HERMES_WEB_OFFLINE_ERROR: &str = "hermes_web_offline";
 /// Hermes uses additive mode — users may already have providers
 /// configured in config.yaml.
 #[tauri::command]
+#[specta::specta]
 pub fn import_hermes_providers_from_live(state: State<'_, AppState>) -> Result<usize, AppError> {
     (crate::services::provider::import_hermes_providers_from_live(state.inner())
         .map_err(|e| e.to_string()))
@@ -28,6 +29,7 @@ pub fn import_hermes_providers_from_live(state: State<'_, AppState>) -> Result<u
 
 /// Get provider names in the Hermes live config.
 #[tauri::command]
+#[specta::specta]
 pub fn get_hermes_live_provider_ids() -> Result<Vec<String>, AppError> {
     (hermes_config::get_providers()
         .map(|providers| providers.keys().cloned().collect())
@@ -37,6 +39,7 @@ pub fn get_hermes_live_provider_ids() -> Result<Vec<String>, AppError> {
 
 /// Get a single Hermes provider fragment from live config.
 #[tauri::command]
+#[specta::specta]
 pub fn get_hermes_live_provider(
     #[allow(non_snake_case)] providerId: String,
 ) -> Result<Option<serde_json::Value>, AppError> {
@@ -50,6 +53,7 @@ pub fn get_hermes_live_provider(
 /// Get Hermes model config (model section of config.yaml). Read-only — writes
 /// happen implicitly through `apply_switch_defaults` when switching providers.
 #[tauri::command]
+#[specta::specta]
 pub fn get_hermes_model_config() -> Result<Option<hermes_config::HermesModelConfig>, AppError> {
     (hermes_config::get_model_config().map_err(|e| e.to_string())).map_err(AppError::from)
 }
@@ -59,21 +63,25 @@ pub fn get_hermes_model_config() -> Result<Option<hermes_config::HermesModelConf
 // ============================================================================
 
 #[tauri::command]
+#[specta::specta]
 pub fn get_hermes_memory(kind: hermes_config::MemoryKind) -> Result<String, AppError> {
     (hermes_config::read_memory(kind).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn set_hermes_memory(kind: hermes_config::MemoryKind, content: String) -> Result<(), AppError> {
     (hermes_config::write_memory(kind, &content).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn get_hermes_memory_limits() -> Result<hermes_config::HermesMemoryLimits, AppError> {
     (hermes_config::read_memory_limits().map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn set_hermes_memory_enabled(
     kind: hermes_config::MemoryKind,
     enabled: bool,
@@ -99,6 +107,7 @@ pub fn set_hermes_memory_enabled(
 /// there is no need (and no way) for CC Switch to inject it — we just open
 /// the URL and let Hermes handle auth.
 #[tauri::command]
+#[specta::specta]
 pub async fn open_hermes_web_ui(app: AppHandle, path: Option<String>) -> Result<(), AppError> {
     let port = std::env::var("HERMES_WEB_PORT")
         .ok()
@@ -139,6 +148,7 @@ pub async fn open_hermes_web_ui(app: AppHandle, path: Option<String>) -> Result<
 /// since Hermes startup can take several seconds and may fail outright if
 /// the `hermes-agent[web]` extras are missing.
 #[tauri::command]
+#[specta::specta]
 pub async fn launch_hermes_dashboard() -> Result<(), AppError> {
     (tokio::task::spawn_blocking(|| {
         crate::commands::misc::launch_terminal_running("hermes dashboard", "hermes_dashboard")

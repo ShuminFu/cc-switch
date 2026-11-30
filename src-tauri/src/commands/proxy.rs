@@ -10,18 +10,21 @@ use std::str::FromStr;
 
 /// 获取（必要时生成）局域网访问令牌：监听非回环地址时，其他机器的客户端需携带该令牌
 #[tauri::command]
+#[specta::specta]
 pub fn get_proxy_access_token(state: tauri::State<'_, AppState>) -> Result<String, AppError> {
     (crate::proxy::access_guard::get_or_create_access_token(&state.db)).map_err(AppError::from)
 }
 
 /// 重新生成局域网访问令牌（旧令牌立即失效）
 #[tauri::command]
+#[specta::specta]
 pub fn rotate_proxy_access_token(state: tauri::State<'_, AppState>) -> Result<String, AppError> {
     (crate::proxy::access_guard::rotate_access_token(&state.db)).map_err(AppError::from)
 }
 
 /// 启动代理服务器（仅启动服务，不接管 Live 配置）
 #[tauri::command]
+#[specta::specta]
 pub async fn start_proxy_server(
     state: tauri::State<'_, AppState>,
 ) -> Result<ProxyServerInfo, AppError> {
@@ -30,6 +33,7 @@ pub async fn start_proxy_server(
 
 /// 停止代理服务器（仅停止服务，不恢复/清理 Live 接管状态）
 #[tauri::command]
+#[specta::specta]
 pub async fn stop_proxy_server(state: tauri::State<'_, AppState>) -> Result<(), AppError> {
     let takeover = state.proxy_service.get_takeover_status().await?;
     if takeover.claude
@@ -49,12 +53,14 @@ pub async fn stop_proxy_server(state: tauri::State<'_, AppState>) -> Result<(), 
 
 /// 停止代理服务器（恢复 Live 配置）
 #[tauri::command]
+#[specta::specta]
 pub async fn stop_proxy_with_restore(state: tauri::State<'_, AppState>) -> Result<(), AppError> {
     (state.proxy_service.stop_with_restore().await).map_err(AppError::from)
 }
 
 /// 获取各应用接管状态
 #[tauri::command]
+#[specta::specta]
 pub async fn get_proxy_takeover_status(
     state: tauri::State<'_, AppState>,
 ) -> Result<ProxyTakeoverStatus, AppError> {
@@ -63,6 +69,7 @@ pub async fn get_proxy_takeover_status(
 
 /// 为指定应用开启/关闭接管
 #[tauri::command]
+#[specta::specta]
 pub async fn set_proxy_takeover_for_app(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -77,18 +84,21 @@ pub async fn set_proxy_takeover_for_app(
 
 /// 获取代理服务器状态
 #[tauri::command]
+#[specta::specta]
 pub async fn get_proxy_status(state: tauri::State<'_, AppState>) -> Result<ProxyStatus, AppError> {
     (state.proxy_service.get_status().await).map_err(AppError::from)
 }
 
 /// 获取代理配置
 #[tauri::command]
+#[specta::specta]
 pub async fn get_proxy_config(state: tauri::State<'_, AppState>) -> Result<ProxyConfig, AppError> {
     (state.proxy_service.get_config().await).map_err(AppError::from)
 }
 
 /// 更新代理配置
 #[tauri::command]
+#[specta::specta]
 pub async fn update_proxy_config(
     state: tauri::State<'_, AppState>,
     config: ProxyConfig,
@@ -102,6 +112,7 @@ pub async fn update_proxy_config(
 ///
 /// 返回统一的全局配置字段（代理开关、监听地址、端口、日志开关）
 #[tauri::command]
+#[specta::specta]
 pub async fn get_global_proxy_config(
     state: tauri::State<'_, AppState>,
 ) -> Result<GlobalProxyConfig, AppError> {
@@ -113,6 +124,7 @@ pub async fn get_global_proxy_config(
 ///
 /// 更新统一的全局配置字段，会同时更新三行（claude/codex/gemini）
 #[tauri::command]
+#[specta::specta]
 pub async fn update_global_proxy_config(
     state: tauri::State<'_, AppState>,
     config: GlobalProxyConfig,
@@ -127,6 +139,7 @@ pub async fn update_global_proxy_config(
 ///
 /// 返回应用级配置（enabled、auto_failover、超时、熔断器等）
 #[tauri::command]
+#[specta::specta]
 pub async fn get_proxy_config_for_app(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -141,6 +154,7 @@ pub async fn get_proxy_config_for_app(
 ///
 /// 更新应用级配置（enabled、auto_failover、超时、熔断器等）
 #[tauri::command]
+#[specta::specta]
 pub async fn update_proxy_config_for_app(
     state: tauri::State<'_, AppState>,
     config: AppProxyConfig,
@@ -177,6 +191,7 @@ pub async fn get_default_cost_multiplier_test_hook(
 
 /// 获取默认成本倍率
 #[tauri::command]
+#[specta::specta]
 pub async fn get_default_cost_multiplier(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -207,6 +222,7 @@ pub async fn set_default_cost_multiplier_test_hook(
 
 /// 设置默认成本倍率
 #[tauri::command]
+#[specta::specta]
 pub async fn set_default_cost_multiplier(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -236,6 +252,7 @@ pub async fn get_pricing_model_source_test_hook(
 
 /// 获取计费模式来源
 #[tauri::command]
+#[specta::specta]
 pub async fn get_pricing_model_source(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -266,6 +283,7 @@ pub async fn set_pricing_model_source_test_hook(
 
 /// 设置计费模式来源
 #[tauri::command]
+#[specta::specta]
 pub async fn set_pricing_model_source(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -279,18 +297,21 @@ pub async fn set_pricing_model_source(
 
 /// 检查代理服务器是否正在运行
 #[tauri::command]
+#[specta::specta]
 pub async fn is_proxy_running(state: tauri::State<'_, AppState>) -> Result<bool, AppError> {
     Ok(state.proxy_service.is_running().await)
 }
 
 /// 检查是否处于 Live 接管模式
 #[tauri::command]
+#[specta::specta]
 pub async fn is_live_takeover_active(state: tauri::State<'_, AppState>) -> Result<bool, AppError> {
     (state.proxy_service.is_takeover_active().await).map_err(AppError::from)
 }
 
 /// 代理模式下切换供应商（热切换）
 #[tauri::command]
+#[specta::specta]
 pub async fn switch_proxy_provider(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -325,6 +346,7 @@ pub async fn switch_proxy_provider(
 
 /// 获取供应商健康状态
 #[tauri::command]
+#[specta::specta]
 pub async fn get_provider_health(
     state: tauri::State<'_, AppState>,
     provider_id: String,
@@ -342,6 +364,7 @@ pub async fn get_provider_health(
 /// 1. 检查自动故障转移是否开启
 /// 2. 如果恢复的供应商在队列中优先级更高（queue_order 更小），则自动切换
 #[tauri::command]
+#[specta::specta]
 pub async fn reset_circuit_breaker(
     app_handle: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -425,6 +448,7 @@ pub async fn reset_circuit_breaker(
 
 /// 获取熔断器配置
 #[tauri::command]
+#[specta::specta]
 pub async fn get_circuit_breaker_config(
     state: tauri::State<'_, AppState>,
 ) -> Result<CircuitBreakerConfig, AppError> {
@@ -434,6 +458,7 @@ pub async fn get_circuit_breaker_config(
 
 /// 更新熔断器配置
 #[tauri::command]
+#[specta::specta]
 pub async fn update_circuit_breaker_config(
     state: tauri::State<'_, AppState>,
     config: CircuitBreakerConfig,
@@ -455,6 +480,7 @@ pub async fn update_circuit_breaker_config(
 
 /// 获取熔断器统计信息（仅当代理服务器运行时）
 #[tauri::command]
+#[specta::specta]
 pub async fn get_circuit_breaker_stats(
     state: tauri::State<'_, AppState>,
     provider_id: String,

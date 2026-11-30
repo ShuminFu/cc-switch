@@ -1085,7 +1085,7 @@ pub fn delete_file(path: &Path) -> Result<(), AppError> {
 }
 
 /// 检查 Claude Code 配置状态
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, specta::Type)]
 pub struct ConfigStatus {
     pub exists: bool,
     pub path: String,

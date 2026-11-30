@@ -33,6 +33,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// 打开外部链接
 #[tauri::command]
+#[specta::specta]
 pub async fn open_external(app: AppHandle, url: String) -> Result<bool, AppError> {
     let url = normalize_external_url(&url)?;
 
@@ -71,6 +72,7 @@ pub(crate) fn normalize_external_url(raw: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn copy_text_to_clipboard(text: String) -> Result<bool, AppError> {
     // Use spawn_blocking to avoid blocking the async runtime
     // Clipboard access can block on some platforms and may have thread/loop constraints
@@ -88,6 +90,7 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, AppError> {
 
 /// 检查更新
 #[tauri::command]
+#[specta::specta]
 pub async fn check_for_updates(handle: AppHandle) -> Result<bool, AppError> {
     handle
         .opener()
@@ -102,6 +105,7 @@ pub async fn check_for_updates(handle: AppHandle) -> Result<bool, AppError> {
 
 /// 判断是否为便携版（绿色版）运行
 #[tauri::command]
+#[specta::specta]
 pub async fn is_portable_mode() -> Result<bool, AppError> {
     let exe_path = std::env::current_exe().map_err(|e| format!("获取可执行路径失败: {e}"))?;
     if let Some(dir) = exe_path.parent() {
@@ -114,6 +118,7 @@ pub async fn is_portable_mode() -> Result<bool, AppError> {
 /// 获取应用启动阶段的初始化错误（若有）。
 /// 用于前端在早期主动拉取，避免事件订阅竞态导致的提示缺失。
 #[tauri::command]
+#[specta::specta]
 pub async fn get_init_error() -> Result<Option<InitErrorPayload>, AppError> {
     Ok(crate::init_status::get_init_error())
 }
@@ -121,6 +126,7 @@ pub async fn get_init_error() -> Result<Option<InitErrorPayload>, AppError> {
 /// 获取 JSON→SQLite 迁移结果（若有）。
 /// 只返回一次 true，之后返回 false，用于前端显示一次性 Toast 通知。
 #[tauri::command]
+#[specta::specta]
 pub async fn get_migration_result() -> Result<bool, AppError> {
     Ok(crate::init_status::take_migration_success())
 }
@@ -128,11 +134,12 @@ pub async fn get_migration_result() -> Result<bool, AppError> {
 /// 获取 Skills 自动导入（SSOT）迁移结果（若有）。
 /// 只返回一次 Some({count})，之后返回 None，用于前端显示一次性 Toast 通知。
 #[tauri::command]
+#[specta::specta]
 pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPayload>, AppError> {
     Ok(crate::init_status::take_skills_migration_result())
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 pub struct ToolVersion {
     name: String,
     version: Option<String>,
@@ -151,7 +158,7 @@ const VALID_TOOLS: [&str; 7] = [
     "claude", "codex", "gemini", "grok", "opencode", "openclaw", "hermes",
 ];
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WslShellPreferenceInput {
     #[serde(default)]
@@ -186,6 +193,7 @@ fn tool_env_type_and_wsl_distro(_tool: &str) -> (String, Option<String>) {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_tool_versions(
     tools: Option<Vec<String>>,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
@@ -214,6 +222,7 @@ pub async fn get_tool_versions(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn run_tool_lifecycle_action(
     app: AppHandle,
     tools: Vec<String>,
@@ -257,6 +266,7 @@ pub async fn run_tool_lifecycle_action(
 
 /// 取消正在进行的工具安装 / 升级（PLAT-10）
 #[tauri::command]
+#[specta::specta]
 pub async fn cancel_tool_lifecycle_action() -> Result<(), AppError> {
     lifecycle::request_cancel();
     Ok(())
@@ -724,7 +734,7 @@ fn scan_cli_version(tool: &str) -> ShellProbe {
 /// 一次"探测工具安装分布"的结果：枚举到的所有安装 + 各项衍生判定。同时服务两条
 /// 路径——诊断展示（`is_conflict`）与升级确认（`needs_confirmation`/`command`/`anchored`）。
 /// 字段保持 snake_case（与 `ToolInstallation` 一致），前端按同名读取。
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, specta::Type)]
 pub struct ToolInstallationReport {
     tool: String,
     /// 该工具枚举到的所有安装。
@@ -744,6 +754,7 @@ pub struct ToolInstallationReport {
 /// 诊断按钮、升级前确认、升级后补诊共用此命令，各取所需字段——避免对同一份枚举结果
 /// 散落多套下游判定。
 #[tauri::command]
+#[specta::specta]
 pub async fn probe_tool_installations(
     tools: Vec<String>,
 ) -> Result<Vec<ToolInstallationReport>, AppError> {
@@ -821,6 +832,7 @@ fn wsl_distro_from_path(path: &Path) -> Option<String> {
 /// 无需检查是否为当前激活的提供商，任何提供商都可以打开终端
 #[allow(non_snake_case)]
 #[tauri::command]
+#[specta::specta]
 pub async fn open_provider_terminal(
     state: State<'_, crate::store::AppState>,
     app: String,
@@ -939,6 +951,7 @@ fn resolve_launch_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
 /// 设置窗口主题（Windows/macOS 标题栏颜色）
 /// theme: "dark" | "light" | "system"
 #[tauri::command]
+#[specta::specta]
 pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), AppError> {
     use tauri::Theme;
 
@@ -956,6 +969,7 @@ mod tests;
 
 /// 上次运行是否崩溃：返回崩溃摘要并清除标记，每次崩溃只提示一次（PLAT-07）
 #[tauri::command]
+#[specta::specta]
 pub async fn take_last_crash() -> Result<Option<String>, AppError> {
     Ok(crate::panic_hook::take_last_crash())
 }

@@ -1,4 +1,9 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as appCommands } from "./bindings/app";
+import { commands as providerCommands } from "./bindings/provider";
+import { commands as hermesCommands } from "./bindings/hermes";
+import { commands as miscCommands } from "./bindings/misc";
+import { commands as openclawCommands } from "./bindings/openclaw";
+import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Provider,
@@ -48,11 +53,11 @@ export interface ClaudeDesktopDefaultRoute {
 
 export const providersApi = {
   async getAll(appId: AppId): Promise<Record<string, Provider>> {
-    return await invoke("get_providers", { app: appId });
+    return await unwrapAs(providerCommands.getProviders(appId));
   },
 
   async getCurrent(appId: AppId): Promise<string> {
-    return await invoke("get_current_provider", { app: appId });
+    return await unwrap(providerCommands.getCurrentProvider(appId));
   },
 
   async add(
@@ -60,7 +65,13 @@ export const providersApi = {
     appId: AppId,
     addToLive?: boolean,
   ): Promise<boolean> {
-    return await invoke("add_provider", { provider, app: appId, addToLive });
+    return await unwrap(
+      providerCommands.addProvider(
+        appId,
+        trustArg(provider),
+        addToLive ?? null,
+      ),
+    );
   },
 
   async update(
@@ -68,15 +79,17 @@ export const providersApi = {
     appId: AppId,
     originalId?: string,
   ): Promise<boolean> {
-    return await invoke("update_provider", {
-      provider,
-      app: appId,
-      originalId,
-    });
+    return await unwrap(
+      providerCommands.updateProvider(
+        appId,
+        trustArg(provider),
+        originalId ?? null,
+      ),
+    );
   },
 
   async delete(id: string, appId: AppId): Promise<boolean> {
-    return await invoke("delete_provider", { id, app: appId });
+    return await unwrap(providerCommands.deleteProvider(appId, id));
   },
 
   /**
@@ -84,46 +97,52 @@ export const providersApi = {
    * Does NOT delete from database - provider remains in the list
    */
   async removeFromLiveConfig(id: string, appId: AppId): Promise<boolean> {
-    return await invoke("remove_provider_from_live_config", { id, app: appId });
+    return await unwrap(
+      providerCommands.removeProviderFromLiveConfig(appId, id),
+    );
   },
 
   async switch(id: string, appId: AppId): Promise<SwitchResult> {
-    return await invoke("switch_provider", { id, app: appId });
+    return await unwrap(providerCommands.switchProvider(appId, id));
   },
 
   async importDefault(appId: AppId): Promise<boolean> {
-    return await invoke("import_default_config", { app: appId });
+    return await unwrap(providerCommands.importDefaultConfig(appId));
   },
 
   async importClaudeDesktopFromClaude(): Promise<number> {
-    return await invoke("import_claude_desktop_providers_from_claude");
+    return await unwrap(
+      providerCommands.importClaudeDesktopProvidersFromClaude(),
+    );
   },
 
   async ensureClaudeDesktopOfficialProvider(): Promise<boolean> {
-    return await invoke("ensure_claude_desktop_official_provider");
+    return await unwrap(providerCommands.ensureClaudeDesktopOfficialProvider());
   },
 
   async ensureCodexOfficialProvider(): Promise<boolean> {
-    return await invoke("ensure_codex_official_provider");
+    return await unwrap(providerCommands.ensureCodexOfficialProvider());
   },
 
   async getClaudeDesktopStatus(): Promise<ClaudeDesktopStatus> {
-    return await invoke("get_claude_desktop_status");
+    return await unwrap(providerCommands.getClaudeDesktopStatus());
   },
 
   async getClaudeDesktopDefaultRoutes(): Promise<ClaudeDesktopDefaultRoute[]> {
-    return await invoke("get_claude_desktop_default_routes");
+    return await providerCommands.getClaudeDesktopDefaultRoutes();
   },
 
   async updateTrayMenu(): Promise<boolean> {
-    return await invoke("update_tray_menu");
+    return await unwrap(appCommands.updateTrayMenu());
   },
 
   async updateSortOrder(
     updates: ProviderSortUpdate[],
     appId: AppId,
   ): Promise<boolean> {
-    return await invoke("update_providers_sort_order", { updates, app: appId });
+    return await unwrap(
+      providerCommands.updateProvidersSortOrder(appId, updates),
+    );
   },
 
   async onSwitched(
@@ -146,11 +165,9 @@ export const providersApi = {
     options?: OpenTerminalOptions,
   ): Promise<boolean> {
     const { cwd } = options ?? {};
-    return await invoke("open_provider_terminal", {
-      providerId,
-      app: appId,
-      cwd,
-    });
+    return await unwrap(
+      miscCommands.openProviderTerminal(appId, providerId, cwd ?? null),
+    );
   },
 
   /**
@@ -158,7 +175,7 @@ export const providersApi = {
    * OpenCode 特有功能：由于累加模式，用户可能已在 opencode.json 中配置供应商
    */
   async importOpenCodeFromLive(): Promise<number> {
-    return await invoke("import_opencode_providers_from_live");
+    return await unwrap(providerCommands.importOpencodeProvidersFromLive());
   },
 
   /**
@@ -166,7 +183,7 @@ export const providersApi = {
    * 用于前端判断供应商是否已添加到 opencode.json
    */
   async getOpenCodeLiveProviderIds(): Promise<string[]> {
-    return await invoke("get_opencode_live_provider_ids");
+    return await unwrap(providerCommands.getOpencodeLiveProviderIds());
   },
 
   /**
@@ -174,7 +191,7 @@ export const providersApi = {
    * 用于前端判断供应商是否已添加到 openclaw.json
    */
   async getOpenClawLiveProviderIds(): Promise<string[]> {
-    return await invoke("get_openclaw_live_provider_ids");
+    return await unwrap(openclawCommands.getOpenclawLiveProviderIds());
   },
 
   /**
@@ -182,7 +199,7 @@ export const providersApi = {
    * 用于前端判断供应商是否已添加到 Hermes 配置
    */
   async getHermesLiveProviderIds(): Promise<string[]> {
-    return await invoke("get_hermes_live_provider_ids");
+    return await unwrap(hermesCommands.getHermesLiveProviderIds());
   },
 
   /**
@@ -190,7 +207,7 @@ export const providersApi = {
    * OpenClaw 特有功能：由于累加模式，用户可能已在 openclaw.json 中配置供应商
    */
   async importOpenClawFromLive(): Promise<number> {
-    return await invoke("import_openclaw_providers_from_live");
+    return await unwrap(openclawCommands.importOpenclawProvidersFromLive());
   },
 
   /**
@@ -198,7 +215,7 @@ export const providersApi = {
    * Hermes 特有功能：由于累加模式，用户可能已在 Hermes 配置中配置供应商
    */
   async importHermesFromLive(): Promise<number> {
-    return await invoke("import_hermes_providers_from_live");
+    return await unwrap(hermesCommands.importHermesProvidersFromLive());
   },
 };
 
@@ -211,34 +228,36 @@ export const universalProvidersApi = {
    * 获取所有统一供应商
    */
   async getAll(): Promise<UniversalProvidersMap> {
-    return await invoke("get_universal_providers");
+    return await unwrapAs(providerCommands.getUniversalProviders());
   },
 
   /**
    * 获取单个统一供应商
    */
   async get(id: string): Promise<UniversalProvider | null> {
-    return await invoke("get_universal_provider", { id });
+    return await unwrapAs(providerCommands.getUniversalProvider(id));
   },
 
   /**
    * 添加或更新统一供应商
    */
   async upsert(provider: UniversalProvider): Promise<boolean> {
-    return await invoke("upsert_universal_provider", { provider });
+    return await unwrap(
+      providerCommands.upsertUniversalProvider(trustArg(provider)),
+    );
   },
 
   /**
    * 删除统一供应商
    */
   async delete(id: string): Promise<boolean> {
-    return await invoke("delete_universal_provider", { id });
+    return await unwrap(providerCommands.deleteUniversalProvider(id));
   },
 
   /**
    * 手动同步统一供应商到各应用
    */
   async sync(id: string): Promise<boolean> {
-    return await invoke("sync_universal_provider", { id });
+    return await unwrap(providerCommands.syncUniversalProvider(id));
   },
 };

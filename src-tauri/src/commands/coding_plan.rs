@@ -2,6 +2,7 @@ use crate::error::AppError;
 use crate::services::subscription::SubscriptionQuota;
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_coding_plan_quota(
     base_url: String,
     api_key: String,

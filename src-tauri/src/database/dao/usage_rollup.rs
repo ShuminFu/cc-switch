@@ -246,7 +246,7 @@ impl Database {
 }
 
 /// 日汇总的时区信息（USE-22）
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RollupTimezoneInfo {
     pub current_offset_minutes: i64,

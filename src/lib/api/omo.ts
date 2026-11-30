@@ -1,17 +1,21 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as omoCommands } from "./bindings/omo";
+import { unwrap, unwrapAs } from "@/lib/api/invoke";
 import type { OmoLocalFileData } from "@/types/omo";
 
 export const omoApi = {
-  readLocalFile: (): Promise<OmoLocalFileData> => invoke("read_omo_local_file"),
+  readLocalFile: (): Promise<OmoLocalFileData> =>
+    unwrapAs(omoCommands.readOmoLocalFile()),
   getCurrentOmoProviderId: (): Promise<string> =>
-    invoke("get_current_omo_provider_id"),
-  disableCurrentOmo: (): Promise<void> => invoke("disable_current_omo"),
+    unwrap(omoCommands.getCurrentOmoProviderId()),
+  disableCurrentOmo: (): Promise<void> =>
+    unwrap(omoCommands.disableCurrentOmo()),
 };
 
 export const omoSlimApi = {
   readLocalFile: (): Promise<OmoLocalFileData> =>
-    invoke("read_omo_slim_local_file"),
+    unwrapAs(omoCommands.readOmoSlimLocalFile()),
   getCurrentProviderId: (): Promise<string> =>
-    invoke("get_current_omo_slim_provider_id"),
-  disableCurrent: (): Promise<void> => invoke("disable_current_omo_slim"),
+    unwrap(omoCommands.getCurrentOmoSlimProviderId()),
+  disableCurrent: (): Promise<void> =>
+    unwrap(omoCommands.disableCurrentOmoSlim()),
 };

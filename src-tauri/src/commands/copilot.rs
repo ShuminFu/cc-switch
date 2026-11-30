@@ -20,6 +20,7 @@ pub struct CopilotAuthState(pub Arc<RwLock<CopilotAuthManager>>);
 ///
 /// 返回设备码和用户码，用于 OAuth 认证
 #[tauri::command]
+#[specta::specta]
 pub async fn copilot_start_device_flow(
     github_domain: Option<String>,
     state: State<'_, CopilotAuthState>,
@@ -37,6 +38,7 @@ pub async fn copilot_start_device_flow(
 /// 使用设备码轮询 GitHub，等待用户完成授权
 /// 返回 true 表示授权成功，false 表示等待中
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn copilot_poll_for_auth(
     device_code: String,
     github_domain: Option<String>,
@@ -66,6 +68,7 @@ pub async fn copilot_poll_for_auth(
 ///
 /// 返回新添加的账号信息，如果授权成功
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn copilot_poll_for_account(
     device_code: String,
     github_domain: Option<String>,
@@ -91,6 +94,7 @@ pub async fn copilot_poll_for_account(
 
 /// 列出所有已认证的账号
 #[tauri::command]
+#[specta::specta]
 pub async fn copilot_list_accounts(
     state: State<'_, CopilotAuthState>,
 ) -> Result<Vec<GitHubAccount>, AppError> {
@@ -100,6 +104,7 @@ pub async fn copilot_list_accounts(
 
 /// 移除指定账号
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn copilot_remove_account(
     account_id: String,
     state: State<'_, CopilotAuthState>,
@@ -114,6 +119,7 @@ pub async fn copilot_remove_account(
 
 /// 设置默认账号
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn copilot_set_default_account(
     account_id: String,
     state: State<'_, CopilotAuthState>,
@@ -130,6 +136,7 @@ pub async fn copilot_set_default_account(
 
 /// 获取认证状态（包含所有账号）
 #[tauri::command]
+#[specta::specta]
 pub async fn copilot_get_auth_status(
     state: State<'_, CopilotAuthState>,
 ) -> Result<CopilotAuthStatus, AppError> {
@@ -139,6 +146,7 @@ pub async fn copilot_get_auth_status(
 
 /// 检查是否已认证（有任意账号）
 #[tauri::command]
+#[specta::specta]
 pub async fn copilot_is_authenticated(
     state: State<'_, CopilotAuthState>,
 ) -> Result<bool, AppError> {
@@ -148,6 +156,7 @@ pub async fn copilot_is_authenticated(
 
 /// 注销所有 Copilot 认证
 #[tauri::command]
+#[specta::specta]
 pub async fn copilot_logout(state: State<'_, CopilotAuthState>) -> Result<(), AppError> {
     let auth_manager = state.0.write().await;
     (auth_manager.clear_auth().await.map_err(|e| e.to_string())).map_err(AppError::from)
@@ -159,6 +168,7 @@ pub async fn copilot_logout(state: State<'_, CopilotAuthState>) -> Result<(), Ap
 ///
 /// 内部使用，用于代理请求
 #[tauri::command]
+#[specta::specta]
 pub async fn copilot_get_token(state: State<'_, CopilotAuthState>) -> Result<String, AppError> {
     let auth_manager = state.0.read().await;
     (auth_manager
@@ -170,6 +180,7 @@ pub async fn copilot_get_token(state: State<'_, CopilotAuthState>) -> Result<Str
 
 /// 获取指定账号的有效 Copilot Token
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn copilot_get_token_for_account(
     account_id: String,
     state: State<'_, CopilotAuthState>,
@@ -186,6 +197,7 @@ pub async fn copilot_get_token_for_account(
 
 /// 获取 Copilot 可用模型列表（向后兼容：使用第一个账号）
 #[tauri::command]
+#[specta::specta]
 pub async fn copilot_get_models(
     state: State<'_, CopilotAuthState>,
 ) -> Result<Vec<CopilotModel>, AppError> {
@@ -195,6 +207,7 @@ pub async fn copilot_get_models(
 
 /// 获取指定账号的 Copilot 可用模型列表
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn copilot_get_models_for_account(
     account_id: String,
     state: State<'_, CopilotAuthState>,
@@ -209,6 +222,7 @@ pub async fn copilot_get_models_for_account(
 
 /// 获取 Copilot 使用量信息（向后兼容：使用第一个账号）
 #[tauri::command]
+#[specta::specta]
 pub async fn copilot_get_usage(
     state: State<'_, CopilotAuthState>,
 ) -> Result<CopilotUsageResponse, AppError> {
@@ -218,6 +232,7 @@ pub async fn copilot_get_usage(
 
 /// 获取指定账号的 Copilot 使用量信息
 #[tauri::command(rename_all = "camelCase")]
+#[specta::specta]
 pub async fn copilot_get_usage_for_account(
     account_id: String,
     state: State<'_, CopilotAuthState>,

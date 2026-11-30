@@ -20,6 +20,7 @@ const COPILOT_UNIT_PREMIUM: &str = "requests";
 
 /// 获取所有供应商
 #[tauri::command]
+#[specta::specta]
 pub fn get_providers(
     state: State<'_, AppState>,
     app: String,
@@ -30,6 +31,7 @@ pub fn get_providers(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn get_current_provider(state: State<'_, AppState>, app: String) -> Result<String, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     (ProviderService::current(state.inner(), app_type).map_err(|e| e.to_string()))
@@ -37,6 +39,7 @@ pub fn get_current_provider(state: State<'_, AppState>, app: String) -> Result<S
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn add_provider(
     state: State<'_, AppState>,
     app: String,
@@ -50,6 +53,7 @@ pub fn add_provider(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn update_provider(
     state: State<'_, AppState>,
     app: String,
@@ -63,6 +67,7 @@ pub fn update_provider(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn delete_provider(
     state: State<'_, AppState>,
     app: String,
@@ -76,6 +81,7 @@ pub fn delete_provider(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn remove_provider_from_live_config(
     state: tauri::State<'_, AppState>,
     app: String,
@@ -106,6 +112,7 @@ pub fn switch_provider_test_hook(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn switch_provider(
     state: State<'_, AppState>,
     app: String,
@@ -153,12 +160,14 @@ pub fn import_default_config_test_hook(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn import_default_config(state: State<'_, AppState>, app: String) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     import_default_config_internal(&state, app_type)
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_claude_desktop_status(
     state: State<'_, AppState>,
 ) -> Result<crate::claude_desktop_config::ClaudeDesktopStatus, AppError> {
@@ -169,12 +178,14 @@ pub async fn get_claude_desktop_status(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn get_claude_desktop_default_routes(
 ) -> Vec<crate::claude_desktop_config::ClaudeDesktopDefaultRoute> {
     crate::claude_desktop_config::default_proxy_routes()
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn import_claude_desktop_providers_from_claude(
     state: State<'_, AppState>,
 ) -> Result<usize, AppError> {
@@ -229,6 +240,7 @@ pub fn import_claude_desktop_providers_from_claude(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn ensure_claude_desktop_official_provider(
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
@@ -243,6 +255,7 @@ pub fn ensure_claude_desktop_official_provider(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn ensure_codex_official_provider(state: State<'_, AppState>) -> Result<bool, AppError> {
     (state
         .db
@@ -392,6 +405,7 @@ pub(crate) fn suggested_claude_desktop_routes(
 
 #[allow(non_snake_case)]
 #[tauri::command]
+#[specta::specta]
 pub async fn queryProviderUsage(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -686,6 +700,7 @@ async fn query_provider_usage_inner(
 #[allow(non_snake_case)]
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
+#[specta::specta]
 pub async fn testUsageScript(
     state: State<'_, AppState>,
     #[allow(non_snake_case)] providerId: String,
@@ -717,6 +732,7 @@ pub async fn testUsageScript(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn read_live_provider_settings(app: String) -> Result<serde_json::Value, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     (ProviderService::read_live_settings(app_type).map_err(|e| e.to_string()))
@@ -724,6 +740,7 @@ pub fn read_live_provider_settings(app: String) -> Result<serde_json::Value, App
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn test_api_endpoints(
     urls: Vec<String>,
     #[allow(non_snake_case)] timeoutSecs: Option<u64>,
@@ -735,6 +752,7 @@ pub async fn test_api_endpoints(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn get_custom_endpoints(
     state: State<'_, AppState>,
     app: String,
@@ -747,6 +765,7 @@ pub fn get_custom_endpoints(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn add_custom_endpoint(
     state: State<'_, AppState>,
     app: String,
@@ -760,6 +779,7 @@ pub fn add_custom_endpoint(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn remove_custom_endpoint(
     state: State<'_, AppState>,
     app: String,
@@ -773,6 +793,7 @@ pub fn remove_custom_endpoint(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn update_endpoint_last_used(
     state: State<'_, AppState>,
     app: String,
@@ -786,6 +807,7 @@ pub fn update_endpoint_last_used(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn update_providers_sort_order(
     state: State<'_, AppState>,
     app: String,
@@ -818,6 +840,7 @@ fn emit_universal_provider_synced(app: &AppHandle, action: &str, id: &str) {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn get_universal_providers(
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, UniversalProvider>, AppError> {
@@ -826,6 +849,7 @@ pub fn get_universal_providers(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn get_universal_provider(
     state: State<'_, AppState>,
     id: String,
@@ -835,6 +859,7 @@ pub fn get_universal_provider(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn upsert_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -850,6 +875,7 @@ pub fn upsert_universal_provider(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn delete_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -864,6 +890,7 @@ pub fn delete_universal_provider(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn sync_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -878,6 +905,7 @@ pub fn sync_universal_provider(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn import_opencode_providers_from_live(state: State<'_, AppState>) -> Result<usize, AppError> {
     (crate::services::provider::import_opencode_providers_from_live(state.inner())
         .map_err(|e| e.to_string()))
@@ -885,6 +913,7 @@ pub fn import_opencode_providers_from_live(state: State<'_, AppState>) -> Result
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn get_opencode_live_provider_ids() -> Result<Vec<String>, AppError> {
     (crate::opencode_config::get_providers()
         .map(|providers| providers.keys().cloned().collect())

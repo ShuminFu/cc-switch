@@ -1,4 +1,5 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as promptCommands } from "./bindings/prompt";
+import { unwrap, unwrapAs } from "@/lib/api/invoke";
 import type { AppId } from "./types";
 
 export interface Prompt {
@@ -13,26 +14,26 @@ export interface Prompt {
 
 export const promptsApi = {
   async getPrompts(app: AppId): Promise<Record<string, Prompt>> {
-    return await invoke("get_prompts", { app });
+    return await unwrapAs(promptCommands.getPrompts(app));
   },
 
   async upsertPrompt(app: AppId, id: string, prompt: Prompt): Promise<void> {
-    return await invoke("upsert_prompt", { app, id, prompt });
+    return await unwrap(promptCommands.upsertPrompt(app, id, prompt));
   },
 
   async deletePrompt(app: AppId, id: string): Promise<void> {
-    return await invoke("delete_prompt", { app, id });
+    return await unwrap(promptCommands.deletePrompt(app, id));
   },
 
   async enablePrompt(app: AppId, id: string): Promise<void> {
-    return await invoke("enable_prompt", { app, id });
+    return await unwrap(promptCommands.enablePrompt(app, id));
   },
 
   async importFromFile(app: AppId): Promise<string> {
-    return await invoke("import_prompt_from_file", { app });
+    return await unwrap(promptCommands.importPromptFromFile(app));
   },
 
   async getCurrentFileContent(app: AppId): Promise<string | null> {
-    return await invoke("get_current_prompt_file_content", { app });
+    return await unwrap(promptCommands.getCurrentPromptFileContent(app));
   },
 };

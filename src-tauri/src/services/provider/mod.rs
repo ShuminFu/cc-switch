@@ -110,7 +110,7 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 pub struct ProviderService;
 
 /// Result of a provider switch operation, including any non-fatal warnings
-#[derive(Debug, serde::Serialize, Default)]
+#[derive(Debug, serde::Serialize, Default, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchResult {
     pub warnings: Vec<String>,
@@ -1507,7 +1507,7 @@ pub(crate) fn normalize_claude_models_in_value(settings: &mut Value) -> bool {
     changed
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 pub struct ProviderSortUpdate {
     pub id: String,
     #[serde(rename = "sortIndex")]

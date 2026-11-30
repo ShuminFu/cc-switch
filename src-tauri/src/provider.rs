@@ -7,7 +7,7 @@ use std::collections::HashMap;
 // SSOT 模式：不再写供应商副本文件
 
 /// 供应商结构体
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct Provider {
     pub id: String,
     pub name: String,
@@ -221,7 +221,7 @@ pub struct ProviderManager {
 }
 
 /// 用量查询脚本配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct UsageScript {
     pub enabled: bool,
     pub language: String,
@@ -275,7 +275,7 @@ pub struct UsageScript {
 }
 
 /// 用量数据
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct UsageData {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "planName")]
@@ -299,7 +299,7 @@ pub struct UsageData {
 }
 
 /// 用量查询结果（支持多套餐）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct UsageResult {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -309,7 +309,7 @@ pub struct UsageResult {
 }
 
 /// 认证绑定来源
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthBindingSource {
     /// 从 provider 自身配置读取认证信息（默认）
@@ -320,7 +320,7 @@ pub enum AuthBindingSource {
 }
 
 /// 通用认证绑定
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct AuthBinding {
     /// 认证来源
     #[serde(default)]
@@ -334,7 +334,7 @@ pub struct AuthBinding {
 }
 
 /// Claude Desktop 3P 写入模式。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ClaudeDesktopMode {
     Direct,
@@ -342,7 +342,7 @@ pub enum ClaudeDesktopMode {
 }
 
 /// Claude Desktop 本地路由模式下暴露给 Desktop 的安全模型路由。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeDesktopModelRoute {
     /// 真实上游模型名，只保存在 CC Switch 内部，不写入 Claude Desktop profile。
@@ -356,7 +356,7 @@ pub struct ClaudeDesktopModelRoute {
 }
 
 /// Codex Responses -> Chat Completions 的 reasoning 能力描述。
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
 pub struct CodexChatReasoningConfig {
     #[serde(rename = "supportsThinking", skip_serializing_if = "Option::is_none")]
     pub supports_thinking: Option<bool>,
@@ -376,7 +376,7 @@ pub struct CodexChatReasoningConfig {
 }
 
 /// Local proxy request overrides applied after route/protocol transforms.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct LocalProxyRequestOverrides {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub headers: HashMap<String, String>,
@@ -391,7 +391,7 @@ impl LocalProxyRequestOverrides {
 }
 
 /// 供应商元数据
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct ProviderMeta {
     /// 自定义端点列表（按 URL 去重存储）
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -589,7 +589,7 @@ impl ProviderManager {
 // ============================================================================
 
 /// 统一供应商的应用启用状态
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct UniversalProviderApps {
     #[serde(default)]
     pub claude: bool,
@@ -600,7 +600,7 @@ pub struct UniversalProviderApps {
 }
 
 /// Claude 模型配置
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct ClaudeModelConfig {
     /// 主模型
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -620,7 +620,7 @@ pub struct ClaudeModelConfig {
 }
 
 /// Codex 模型配置
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct CodexModelConfig {
     /// 模型名称
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -632,7 +632,7 @@ pub struct CodexModelConfig {
 }
 
 /// Gemini 模型配置
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct GeminiModelConfig {
     /// 模型名称
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -640,7 +640,7 @@ pub struct GeminiModelConfig {
 }
 
 /// 各应用的模型配置
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct UniversalProviderModels {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude: Option<ClaudeModelConfig>,
@@ -651,7 +651,7 @@ pub struct UniversalProviderModels {
 }
 
 /// 统一供应商（跨应用共享配置）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct UniversalProvider {
     /// 唯一标识
     pub id: String,

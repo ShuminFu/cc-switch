@@ -9,6 +9,7 @@ use tauri::State;
 
 /// 获取使用量汇总
 #[tauri::command]
+#[specta::specta]
 pub async fn get_usage_summary(
     state: State<'_, AppState>,
     start_date: Option<i64>,
@@ -34,6 +35,7 @@ pub async fn get_usage_summary(
 
 /// 获取按 app_type 拆分的使用量汇总
 #[tauri::command]
+#[specta::specta]
 pub async fn get_usage_summary_by_app(
     state: State<'_, AppState>,
     start_date: Option<i64>,
@@ -57,6 +59,7 @@ pub async fn get_usage_summary_by_app(
 
 /// 获取每日趋势
 #[tauri::command]
+#[specta::specta]
 pub async fn get_usage_trends(
     state: State<'_, AppState>,
     start_date: Option<i64>,
@@ -82,6 +85,7 @@ pub async fn get_usage_trends(
 
 /// 获取 Provider 统计
 #[tauri::command]
+#[specta::specta]
 pub async fn get_provider_stats(
     state: State<'_, AppState>,
     start_date: Option<i64>,
@@ -107,6 +111,7 @@ pub async fn get_provider_stats(
 
 /// 获取模型统计
 #[tauri::command]
+#[specta::specta]
 pub async fn get_model_stats(
     state: State<'_, AppState>,
     start_date: Option<i64>,
@@ -132,6 +137,7 @@ pub async fn get_model_stats(
 
 /// 获取请求日志列表
 #[tauri::command]
+#[specta::specta]
 pub async fn get_request_logs(
     state: State<'_, AppState>,
     filters: LogFilters,
@@ -147,6 +153,7 @@ pub async fn get_request_logs(
 
 /// 获取单个请求详情
 #[tauri::command]
+#[specta::specta]
 pub async fn get_request_detail(
     state: State<'_, AppState>,
     request_id: String,
@@ -160,6 +167,7 @@ pub async fn get_request_detail(
 
 /// 获取模型定价列表
 #[tauri::command]
+#[specta::specta]
 pub async fn get_model_pricing(
     state: State<'_, AppState>,
 ) -> Result<Vec<ModelPricingInfo>, AppError> {
@@ -224,6 +232,7 @@ pub async fn get_model_pricing(
 
 /// 更新模型定价
 #[tauri::command]
+#[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub async fn update_model_pricing(
     state: State<'_, AppState>,
@@ -332,6 +341,7 @@ pub async fn update_model_pricing(
 
 /// 按当前定价重算某模型的历史成本（USE-10）：`apply=false` 仅预览
 #[tauri::command]
+#[specta::specta]
 #[allow(non_snake_case)]
 pub async fn reprice_model_history(
     state: State<'_, AppState>,
@@ -350,6 +360,7 @@ pub async fn reprice_model_history(
 
 /// 日汇总的时区信息（USE-22）：时区变化后提示旧日期按当时时区分桶
 #[tauri::command]
+#[specta::specta]
 pub async fn get_rollup_timezone_info(
     state: State<'_, AppState>,
 ) -> Result<crate::database::RollupTimezoneInfo, AppError> {
@@ -361,6 +372,7 @@ pub async fn get_rollup_timezone_info(
 
 /// 检查 Provider 使用限额
 #[tauri::command]
+#[specta::specta]
 pub async fn check_provider_limits(
     state: State<'_, AppState>,
     provider_id: String,
@@ -375,6 +387,7 @@ pub async fn check_provider_limits(
 
 /// 删除模型定价
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_model_pricing(
     state: State<'_, AppState>,
     model_id: String,
@@ -400,6 +413,7 @@ pub async fn delete_model_pricing(
 
 /// 手动触发会话日志同步
 #[tauri::command]
+#[specta::specta]
 pub async fn sync_session_usage(
     state: State<'_, AppState>,
 ) -> Result<crate::services::session_usage::SessionSyncResult, AppError> {
@@ -456,6 +470,7 @@ pub async fn sync_session_usage(
 
 /// 获取数据来源分布
 #[tauri::command]
+#[specta::specta]
 pub async fn get_usage_data_sources(
     state: State<'_, AppState>,
 ) -> Result<Vec<crate::services::session_usage::DataSourceSummary>, AppError> {
@@ -469,7 +484,7 @@ pub async fn get_usage_data_sources(
 }
 
 /// 模型定价信息
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPricingInfo {
     pub model_id: String,
@@ -487,7 +502,7 @@ pub struct ModelPricingInfo {
 }
 
 /// 编辑器提交的分档定价（USE-11）。空字符串表示"使用内置默认"（存为 NULL）。
-#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PricingTiersInput {
     pub long_context_threshold: Option<i64>,

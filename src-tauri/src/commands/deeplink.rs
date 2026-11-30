@@ -8,6 +8,7 @@ use tauri::State;
 
 /// Parse a deep link URL and return the parsed request for frontend confirmation
 #[tauri::command]
+#[specta::specta]
 pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, AppError> {
     log::info!("Parsing deep link URL: {url}");
     (parse_deeplink_url(&url).map_err(|e| e.to_string())).map_err(AppError::from)
@@ -16,6 +17,7 @@ pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, AppError> {
 /// Merge configuration from Base64/URL into a deep link request
 /// This is used by the frontend to show the complete configuration in the confirmation dialog
 #[tauri::command]
+#[specta::specta]
 pub fn merge_deeplink_config(
     request: DeepLinkImportRequest,
 ) -> Result<DeepLinkImportRequest, AppError> {
@@ -26,6 +28,7 @@ pub fn merge_deeplink_config(
 
 /// Import a provider from a deep link request (legacy, kept for compatibility)
 #[tauri::command]
+#[specta::specta]
 pub fn import_from_deeplink(
     state: State<AppState>,
     request: DeepLinkImportRequest,
@@ -45,6 +48,7 @@ pub fn import_from_deeplink(
 
 /// Import resource from a deep link request (unified handler)
 #[tauri::command]
+#[specta::specta]
 pub async fn import_from_deeplink_unified(
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,

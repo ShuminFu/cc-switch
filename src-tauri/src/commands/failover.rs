@@ -11,6 +11,7 @@ use tauri::Emitter;
 
 /// 获取故障转移队列
 #[tauri::command]
+#[specta::specta]
 pub async fn get_failover_queue(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -24,6 +25,7 @@ pub async fn get_failover_queue(
 
 /// 获取可添加到故障转移队列的供应商（不在队列中的）
 #[tauri::command]
+#[specta::specta]
 pub async fn get_available_providers_for_failover(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -37,6 +39,7 @@ pub async fn get_available_providers_for_failover(
 
 /// 添加供应商到故障转移队列
 #[tauri::command]
+#[specta::specta]
 pub async fn add_to_failover_queue(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -51,6 +54,7 @@ pub async fn add_to_failover_queue(
 
 /// 从故障转移队列移除供应商
 #[tauri::command]
+#[specta::specta]
 pub async fn remove_from_failover_queue(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -65,6 +69,7 @@ pub async fn remove_from_failover_queue(
 
 /// 获取指定应用的自动故障转移开关状态（从 proxy_config 表读取）
 #[tauri::command]
+#[specta::specta]
 pub async fn get_auto_failover_enabled(
     state: tauri::State<'_, AppState>,
     app_type: String,
@@ -81,6 +86,7 @@ pub async fn get_auto_failover_enabled(
 ///
 /// 注意：关闭故障转移时不会清除队列，队列内容会保留供下次开启时使用
 #[tauri::command]
+#[specta::specta]
 pub async fn set_auto_failover_enabled(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -186,6 +192,7 @@ pub async fn set_auto_failover_enabled(
 
 /// 读取应用的故障转移路由策略（FEAT-08）：priority | round_robin | lowest_latency
 #[tauri::command]
+#[specta::specta]
 pub async fn get_routing_strategy(
     state: tauri::State<'_, crate::store::AppState>,
     #[allow(non_snake_case)] appType: String,
@@ -204,6 +211,7 @@ pub async fn get_routing_strategy(
 
 /// 设置应用的故障转移路由策略（FEAT-08）
 #[tauri::command]
+#[specta::specta]
 pub async fn set_routing_strategy(
     state: tauri::State<'_, crate::store::AppState>,
     #[allow(non_snake_case)] appType: String,
@@ -222,6 +230,7 @@ pub async fn set_routing_strategy(
 
 /// 当前因上游 429 处于冷却中的供应商（PRX-04 / PRX-F4）：provider id → 剩余秒数
 #[tauri::command]
+#[specta::specta]
 pub async fn get_rate_limit_cooldowns(
     state: tauri::State<'_, crate::store::AppState>,
     #[allow(non_snake_case)] appType: String,
@@ -236,6 +245,7 @@ pub async fn get_rate_limit_cooldowns(
 
 /// 设置供应商在加权路由策略下的权重（FEAT-08）；只改数据库元数据，不写 live 配置
 #[tauri::command]
+#[specta::specta]
 pub async fn set_provider_routing_weight(
     state: tauri::State<'_, crate::store::AppState>,
     #[allow(non_snake_case)] appType: String,

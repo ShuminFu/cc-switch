@@ -18,6 +18,7 @@ use crate::store::AppState;
 
 /// 导出数据库为 SQL 备份
 #[tauri::command]
+#[specta::specta]
 pub async fn export_config_to_file(
     #[allow(non_snake_case)] filePath: String,
     state: State<'_, AppState>,
@@ -40,6 +41,7 @@ pub async fn export_config_to_file(
 
 /// 从 SQL 备份导入数据库
 #[tauri::command]
+#[specta::specta]
 pub async fn import_config_from_file(
     #[allow(non_snake_case)] filePath: String,
     state: State<'_, AppState>,
@@ -62,6 +64,7 @@ pub async fn import_config_from_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     (tauri::async_runtime::spawn_blocking(move || {
@@ -100,8 +103,9 @@ fn dialog_filter(name: Option<String>, extensions: Option<Vec<String>>) -> (Stri
 
 /// 保存文件对话框
 #[tauri::command]
-pub async fn save_file_dialog<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+#[specta::specta]
+pub async fn save_file_dialog(
+    app: tauri::AppHandle,
     #[allow(non_snake_case)] defaultName: String,
     #[allow(non_snake_case)] filterName: Option<String>,
     extensions: Option<Vec<String>>,
@@ -121,8 +125,9 @@ pub async fn save_file_dialog<R: tauri::Runtime>(
 
 /// 打开文件对话框
 #[tauri::command]
-pub async fn open_file_dialog<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+#[specta::specta]
+pub async fn open_file_dialog(
+    app: tauri::AppHandle,
     #[allow(non_snake_case)] filterName: Option<String>,
     extensions: Option<Vec<String>>,
 ) -> Result<Option<String>, AppError> {
@@ -139,9 +144,8 @@ pub async fn open_file_dialog<R: tauri::Runtime>(
 
 /// 打开 ZIP 文件选择对话框
 #[tauri::command]
-pub async fn open_zip_file_dialog<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-) -> Result<Option<String>, AppError> {
+#[specta::specta]
+pub async fn open_zip_file_dialog(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
     let dialog = app.dialog();
     let result = dialog
         .file()
@@ -155,6 +159,7 @@ pub async fn open_zip_file_dialog<R: tauri::Runtime>(
 
 /// Database and backup disk usage (DB-05)
 #[tauri::command]
+#[specta::specta]
 pub async fn get_storage_stats(
     state: State<'_, AppState>,
 ) -> Result<crate::database::backup::StorageStats, AppError> {
@@ -168,6 +173,7 @@ pub async fn get_storage_stats(
 
 /// Checkpoint the WAL and VACUUM the database (DB-05)
 #[tauri::command]
+#[specta::specta]
 pub async fn compact_database(
     state: State<'_, AppState>,
 ) -> Result<crate::database::backup::StorageStats, AppError> {
@@ -181,6 +187,7 @@ pub async fn compact_database(
 
 /// Manually create a database backup
 #[tauri::command]
+#[specta::specta]
 pub async fn create_db_backup(state: State<'_, AppState>) -> Result<String, AppError> {
     let db = state.db.clone();
     (tauri::async_runtime::spawn_blocking(move || match db.backup_database_file()? {
@@ -200,12 +207,14 @@ pub async fn create_db_backup(state: State<'_, AppState>) -> Result<String, AppE
 
 /// List all database backup files
 #[tauri::command]
+#[specta::specta]
 pub fn list_db_backups() -> Result<Vec<BackupEntry>, AppError> {
     (Database::list_backups().map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 /// Restore database from a backup file
 #[tauri::command]
+#[specta::specta]
 pub async fn restore_db_backup(
     state: State<'_, AppState>,
     filename: String,
@@ -228,6 +237,7 @@ pub async fn restore_db_backup(
 
 /// Rename a database backup file
 #[tauri::command]
+#[specta::specta]
 pub fn rename_db_backup(
     #[allow(non_snake_case)] oldFilename: String,
     #[allow(non_snake_case)] newName: String,
@@ -238,6 +248,7 @@ pub fn rename_db_backup(
 
 /// Delete a database backup file
 #[tauri::command]
+#[specta::specta]
 pub fn delete_db_backup(filename: String) -> Result<(), AppError> {
     (Database::delete_backup(&filename).map_err(|e| e.to_string())).map_err(AppError::from)
 }

@@ -5346,9 +5346,15 @@ version = "2.0.0-rc.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab7f01e9310a820edd31c80fde3cae445295adde21a3f9416517d7d65015b971"
 dependencies = [
+ "chrono",
+ "indexmap 2.13.0",
  "paste",
+ "serde_json",
  "specta-macros",
  "thiserror 1.0.69",
+ "toml 0.8.23",
+ "url",
+ "uuid",
 ]
 
 [[package]]

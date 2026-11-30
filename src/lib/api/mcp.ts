@@ -1,4 +1,5 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as mcpCommands } from "./bindings/mcp";
+import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
 import type {
   McpConfigResponse,
   McpServer,
@@ -18,33 +19,33 @@ export interface McpImportConflict {
 
 export const mcpApi = {
   async getStatus(): Promise<McpStatus> {
-    return await invoke("get_claude_mcp_status");
+    return await unwrap(mcpCommands.getClaudeMcpStatus());
   },
 
   async readConfig(): Promise<string | null> {
-    return await invoke("read_claude_mcp_config");
+    return await unwrap(mcpCommands.readClaudeMcpConfig());
   },
 
   async upsertServer(
     id: string,
     spec: McpServerSpec | Record<string, any>,
   ): Promise<boolean> {
-    return await invoke("upsert_claude_mcp_server", { id, spec });
+    return await unwrap(mcpCommands.upsertClaudeMcpServer(id, spec));
   },
 
   async deleteServer(id: string): Promise<boolean> {
-    return await invoke("delete_claude_mcp_server", { id });
+    return await unwrap(mcpCommands.deleteClaudeMcpServer(id));
   },
 
   async validateCommand(cmd: string): Promise<boolean> {
-    return await invoke("validate_mcp_command", { cmd });
+    return await unwrap(mcpCommands.validateMcpCommand(cmd));
   },
 
   /**
    * @deprecated 使用 getAllServers() 代替（v3.7.0+）
    */
   async getConfig(app: AppId = "claude"): Promise<McpConfigResponse> {
-    return await invoke("get_mcp_config", { app });
+    return await unwrapAs(mcpCommands.getMcpConfig(app));
   },
 
   /**
@@ -64,7 +65,14 @@ export const mcpApi = {
         ? { syncOtherSide: options.syncOtherSide }
         : {}),
     };
-    return await invoke("upsert_mcp_server_in_config", payload);
+    return await unwrap(
+      mcpCommands.upsertMcpServerInConfig(
+        payload.app,
+        payload.id,
+        payload.spec,
+        payload.syncOtherSide ?? null,
+      ),
+    );
   },
 
   /**
@@ -82,14 +90,16 @@ export const mcpApi = {
         ? { syncOtherSide: options.syncOtherSide }
         : {}),
     };
-    return await invoke("delete_mcp_server_in_config", payload);
+    return await unwrap(
+      mcpCommands.deleteMcpServerInConfig(payload.app, payload.id),
+    );
   },
 
   /**
    * @deprecated 使用 toggleApp() 代替（v3.7.0+）
    */
   async setEnabled(app: AppId, id: string, enabled: boolean): Promise<boolean> {
-    return await invoke("set_mcp_enabled", { app, id, enabled });
+    return await unwrap(mcpCommands.setMcpEnabled(app, id, enabled));
   },
 
   // ========================================================================
@@ -100,21 +110,21 @@ export const mcpApi = {
    * 获取所有 MCP 服务器（统一结构）
    */
   async getAllServers(): Promise<McpServersMap> {
-    return await invoke("get_mcp_servers");
+    return await unwrapAs(mcpCommands.getMcpServers());
   },
 
   /**
    * 添加或更新 MCP 服务器（统一结构）
    */
   async upsertUnifiedServer(server: McpServer): Promise<void> {
-    return await invoke("upsert_mcp_server", { server });
+    return await unwrap(mcpCommands.upsertMcpServer(trustArg(server)));
   },
 
   /**
    * 删除 MCP 服务器
    */
   async deleteUnifiedServer(id: string): Promise<boolean> {
-    return await invoke("delete_mcp_server", { id });
+    return await unwrap(mcpCommands.deleteMcpServer(id));
   },
 
   /**
@@ -125,18 +135,18 @@ export const mcpApi = {
     app: AppId,
     enabled: boolean,
   ): Promise<void> {
-    return await invoke("toggle_mcp_app", { serverId, app, enabled });
+    return await unwrap(mcpCommands.toggleMcpApp(serverId, app, enabled));
   },
 
   /**
    * 从所有应用导入 MCP 服务器
    */
   async importFromApps(): Promise<number> {
-    return await invoke("import_mcp_from_apps");
+    return await unwrap(mcpCommands.importMcpFromApps());
   },
 
   /** 最近一次导入发现的规格冲突（MCP-11） */
   async importConflicts(): Promise<McpImportConflict[]> {
-    return await invoke("get_mcp_import_conflicts");
+    return await unwrapAs(mcpCommands.getMcpImportConflicts());
   },
 };

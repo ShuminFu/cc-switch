@@ -13,7 +13,7 @@ use crate::config;
 // ── 数据类型 ──────────────────────────────────────────────
 
 /// 凭据状态
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialStatus {
     Valid,
@@ -23,7 +23,7 @@ pub enum CredentialStatus {
 }
 
 /// 单个限速窗口（如 5小时会话、7天周期）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaTier {
     /// 窗口标识：five_hour, seven_day, seven_day_opus, seven_day_sonnet 等
@@ -41,7 +41,7 @@ pub struct QuotaTier {
 }
 
 /// 超额使用信息
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtraUsage {
     pub is_enabled: bool,
@@ -52,7 +52,7 @@ pub struct ExtraUsage {
 }
 
 /// 订阅额度查询结果
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionQuota {
     pub tool: String,

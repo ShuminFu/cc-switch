@@ -1,4 +1,5 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as workspaceCommands } from "./bindings/workspace";
+import { unwrap } from "@/lib/api/invoke";
 
 export interface DailyMemoryFileInfo {
   filename: string;
@@ -19,38 +20,36 @@ export interface DailyMemorySearchResult {
 
 export const workspaceApi = {
   async readFile(filename: string): Promise<string | null> {
-    return invoke<string | null>("read_workspace_file", { filename });
+    return unwrap(workspaceCommands.readWorkspaceFile(filename));
   },
 
   async writeFile(filename: string, content: string): Promise<void> {
-    return invoke<void>("write_workspace_file", { filename, content });
+    return unwrap(workspaceCommands.writeWorkspaceFile(filename, content));
   },
 
   async listDailyMemoryFiles(): Promise<DailyMemoryFileInfo[]> {
-    return invoke<DailyMemoryFileInfo[]>("list_daily_memory_files");
+    return unwrap(workspaceCommands.listDailyMemoryFiles());
   },
 
   async readDailyMemoryFile(filename: string): Promise<string | null> {
-    return invoke<string | null>("read_daily_memory_file", { filename });
+    return unwrap(workspaceCommands.readDailyMemoryFile(filename));
   },
 
   async writeDailyMemoryFile(filename: string, content: string): Promise<void> {
-    return invoke<void>("write_daily_memory_file", { filename, content });
+    return unwrap(workspaceCommands.writeDailyMemoryFile(filename, content));
   },
 
   async deleteDailyMemoryFile(filename: string): Promise<void> {
-    return invoke<void>("delete_daily_memory_file", { filename });
+    return unwrap(workspaceCommands.deleteDailyMemoryFile(filename));
   },
 
   async searchDailyMemoryFiles(
     query: string,
   ): Promise<DailyMemorySearchResult[]> {
-    return invoke<DailyMemorySearchResult[]>("search_daily_memory_files", {
-      query,
-    });
+    return unwrap(workspaceCommands.searchDailyMemoryFiles(query));
   },
 
   async openDirectory(subdir: "workspace" | "memory"): Promise<void> {
-    await invoke("open_workspace_directory", { subdir });
+    await unwrap(workspaceCommands.openWorkspaceDirectory(subdir));
   },
 };

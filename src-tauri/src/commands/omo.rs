@@ -6,11 +6,13 @@ use crate::services::OmoService;
 use crate::store::AppState;
 
 #[tauri::command]
+#[specta::specta]
 pub async fn read_omo_local_file() -> Result<OmoLocalFileData, AppError> {
     (OmoService::read_local_file(&STANDARD).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_current_omo_provider_id(state: State<'_, AppState>) -> Result<String, AppError> {
     let provider = state
         .db
@@ -20,6 +22,7 @@ pub async fn get_current_omo_provider_id(state: State<'_, AppState>) -> Result<S
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn disable_current_omo(state: State<'_, AppState>) -> Result<(), AppError> {
     let providers = state
         .db
@@ -40,11 +43,13 @@ pub async fn disable_current_omo(state: State<'_, AppState>) -> Result<(), AppEr
 // ── OMO Slim commands ───────────────────────────────────────
 
 #[tauri::command]
+#[specta::specta]
 pub async fn read_omo_slim_local_file() -> Result<OmoLocalFileData, AppError> {
     (OmoService::read_local_file(&SLIM).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_current_omo_slim_provider_id(
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
@@ -56,6 +61,7 @@ pub async fn get_current_omo_slim_provider_id(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn disable_current_omo_slim(state: State<'_, AppState>) -> Result<(), AppError> {
     let providers = state
         .db

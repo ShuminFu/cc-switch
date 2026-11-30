@@ -12,6 +12,7 @@ use crate::settings;
 use crate::store::AppState;
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_claude_config_status() -> Result<ConfigStatus, AppError> {
     Ok(config::get_claude_config_status())
 }
@@ -64,6 +65,7 @@ fn validate_common_config_snippet(app_type: &str, snippet: &str) -> Result<(), S
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_config_status(
     state: State<'_, AppState>,
     app: String,
@@ -140,11 +142,13 @@ pub async fn get_config_status(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_claude_code_config_path() -> Result<String, AppError> {
     Ok(get_claude_settings_path().to_string_lossy().to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_config_dir(app: String) -> Result<String, AppError> {
     let dir = match AppType::from_str(&app).map_err(|e| e.to_string())? {
         AppType::Claude => config::get_claude_config_dir(),
@@ -163,6 +167,7 @@ pub async fn get_config_dir(app: String) -> Result<String, AppError> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn open_config_folder(handle: AppHandle, app: String) -> Result<bool, AppError> {
     let config_dir = match AppType::from_str(&app).map_err(|e| e.to_string())? {
         AppType::Claude => config::get_claude_config_dir(),
@@ -190,6 +195,7 @@ pub async fn open_config_folder(handle: AppHandle, app: String) -> Result<bool, 
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn pick_directory(
     app: AppHandle,
     #[allow(non_snake_case)] defaultPath: Option<String>,
@@ -221,12 +227,14 @@ pub async fn pick_directory(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_app_config_path() -> Result<String, AppError> {
     let config_path = config::get_app_config_path();
     Ok(config_path.to_string_lossy().to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn open_app_config_folder(handle: AppHandle) -> Result<bool, AppError> {
     let config_dir = config::get_app_config_dir();
 
@@ -243,6 +251,7 @@ pub async fn open_app_config_folder(handle: AppHandle) -> Result<bool, AppError>
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_claude_common_config_snippet(
     state: tauri::State<'_, crate::store::AppState>,
 ) -> Result<Option<String>, AppError> {
@@ -254,6 +263,7 @@ pub async fn get_claude_common_config_snippet(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn set_claude_common_config_snippet(
     snippet: String,
     state: tauri::State<'_, crate::store::AppState>,
@@ -278,6 +288,7 @@ pub async fn set_claude_common_config_snippet(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_common_config_snippet(
     app_type: String,
     state: tauri::State<'_, crate::store::AppState>,
@@ -293,6 +304,7 @@ pub async fn get_common_config_snippet(
 /// 放后端是为了走 toml_edit（保注释、保键序）；前端 smol-toml 的
 /// 整文档重序列化会破坏用户手写格式。
 #[tauri::command]
+#[specta::specta]
 pub async fn update_toml_common_config_snippet(
     config_toml: String,
     snippet_toml: String,
@@ -308,6 +320,7 @@ pub async fn update_toml_common_config_snippet(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn set_common_config_snippet(
     app_type: String,
     snippet: String,
@@ -407,6 +420,7 @@ mod tests {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn extract_common_config_snippet(
     appType: String,
     settingsConfig: Option<String>,

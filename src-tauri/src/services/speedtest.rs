@@ -16,7 +16,7 @@ const SAMPLES: usize = 3;
 const WARMUP_BODY_LIMIT: usize = 64 * 1024;
 
 /// 端点测速结果
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct EndpointLatency {
     pub url: String,
     pub latency: Option<u128>,

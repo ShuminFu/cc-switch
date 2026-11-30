@@ -44,7 +44,7 @@ fn validate_daily_memory_filename(filename: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyMemoryFileInfo {
     pub filename: String,
@@ -58,6 +58,7 @@ pub struct DailyMemoryFileInfo {
 
 /// List all daily memory files under `workspace/memory/`.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_daily_memory_files() -> Result<Vec<DailyMemoryFileInfo>, AppError> {
     let memory_dir = get_openclaw_dir().join("workspace").join("memory");
 
@@ -117,6 +118,7 @@ pub async fn list_daily_memory_files() -> Result<Vec<DailyMemoryFileInfo>, AppEr
 
 /// Read a daily memory file.
 #[tauri::command]
+#[specta::specta]
 pub async fn read_daily_memory_file(filename: String) -> Result<Option<String>, AppError> {
     validate_daily_memory_filename(&filename)?;
 
@@ -137,6 +139,7 @@ pub async fn read_daily_memory_file(filename: String) -> Result<Option<String>, 
 
 /// Write a daily memory file (atomic write).
 #[tauri::command]
+#[specta::specta]
 pub async fn write_daily_memory_file(filename: String, content: String) -> Result<(), AppError> {
     validate_daily_memory_filename(&filename)?;
 
@@ -177,7 +180,7 @@ fn ceil_char_boundary(s: &str, mut i: usize) -> usize {
 }
 
 /// Search result for daily memory full-text search.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyMemorySearchResult {
     pub filename: String,
@@ -194,6 +197,7 @@ pub struct DailyMemorySearchResult {
 /// Returns results sorted by filename descending (newest first), each with a
 /// snippet showing ~120 characters of context around the first match.
 #[tauri::command]
+#[specta::specta]
 pub async fn search_daily_memory_files(
     query: String,
 ) -> Result<Vec<DailyMemorySearchResult>, AppError> {
@@ -289,6 +293,7 @@ pub async fn search_daily_memory_files(
 
 /// Delete a daily memory file (idempotent).
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_daily_memory_file(filename: String) -> Result<(), AppError> {
     validate_daily_memory_filename(&filename)?;
 
@@ -310,6 +315,7 @@ pub async fn delete_daily_memory_file(filename: String) -> Result<(), AppError> 
 /// Read an OpenClaw workspace file content.
 /// Returns None if the file does not exist.
 #[tauri::command]
+#[specta::specta]
 pub async fn read_workspace_file(filename: String) -> Result<Option<String>, AppError> {
     validate_filename(&filename)?;
 
@@ -328,6 +334,7 @@ pub async fn read_workspace_file(filename: String) -> Result<Option<String>, App
 /// Write content to an OpenClaw workspace file (atomic write).
 /// Creates the workspace directory if it does not exist.
 #[tauri::command]
+#[specta::specta]
 pub async fn write_workspace_file(filename: String, content: String) -> Result<(), AppError> {
     validate_filename(&filename)?;
 
@@ -348,6 +355,7 @@ pub async fn write_workspace_file(filename: String, content: String) -> Result<(
 /// `subdir`: "workspace" opens `~/.openclaw/workspace/`,
 ///           "memory" opens `~/.openclaw/workspace/memory/`.
 #[tauri::command]
+#[specta::specta]
 pub async fn open_workspace_directory(handle: AppHandle, subdir: String) -> Result<bool, AppError> {
     let dir = match subdir.as_str() {
         "memory" => get_openclaw_dir().join("workspace").join("memory"),

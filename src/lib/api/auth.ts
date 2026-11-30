@@ -1,4 +1,5 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as authCommands } from "./bindings/auth";
+import { unwrap, unwrapAs } from "@/lib/api/invoke";
 
 export type ManagedAuthProvider = "github_copilot" | "codex_oauth";
 
@@ -33,10 +34,9 @@ export async function authStartLogin(
   authProvider: ManagedAuthProvider,
   githubDomain?: string,
 ): Promise<ManagedAuthDeviceCodeResponse> {
-  return invoke<ManagedAuthDeviceCodeResponse>("auth_start_login", {
-    authProvider,
-    githubDomain: githubDomain || null,
-  });
+  return unwrapAs(
+    authCommands.authStartLogin(authProvider, (githubDomain || null) ?? null),
+  );
 }
 
 export async function authPollForAccount(
@@ -44,55 +44,45 @@ export async function authPollForAccount(
   deviceCode: string,
   githubDomain?: string,
 ): Promise<ManagedAuthAccount | null> {
-  return invoke<ManagedAuthAccount | null>("auth_poll_for_account", {
-    authProvider,
-    deviceCode,
-    githubDomain: githubDomain || null,
-  });
+  return unwrapAs(
+    authCommands.authPollForAccount(
+      authProvider,
+      deviceCode,
+      (githubDomain || null) ?? null,
+    ),
+  );
 }
 
 export async function authListAccounts(
   authProvider: ManagedAuthProvider,
 ): Promise<ManagedAuthAccount[]> {
-  return invoke<ManagedAuthAccount[]>("auth_list_accounts", {
-    authProvider,
-  });
+  return unwrapAs(authCommands.authListAccounts(authProvider));
 }
 
 export async function authGetStatus(
   authProvider: ManagedAuthProvider,
 ): Promise<ManagedAuthStatus> {
-  return invoke<ManagedAuthStatus>("auth_get_status", {
-    authProvider,
-  });
+  return unwrapAs(authCommands.authGetStatus(authProvider));
 }
 
 export async function authRemoveAccount(
   authProvider: ManagedAuthProvider,
   accountId: string,
 ): Promise<void> {
-  return invoke("auth_remove_account", {
-    authProvider,
-    accountId,
-  });
+  return unwrap(authCommands.authRemoveAccount(authProvider, accountId));
 }
 
 export async function authSetDefaultAccount(
   authProvider: ManagedAuthProvider,
   accountId: string,
 ): Promise<void> {
-  return invoke("auth_set_default_account", {
-    authProvider,
-    accountId,
-  });
+  return unwrap(authCommands.authSetDefaultAccount(authProvider, accountId));
 }
 
 export async function authLogout(
   authProvider: ManagedAuthProvider,
 ): Promise<void> {
-  return invoke("auth_logout", {
-    authProvider,
-  });
+  return unwrap(authCommands.authLogout(authProvider));
 }
 
 export const authApi = {

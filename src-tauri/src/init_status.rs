@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::sync::{OnceLock, RwLock};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct InitErrorPayload {
     pub path: String,
     pub error: String,
@@ -66,7 +66,7 @@ pub fn take_migration_success() -> bool {
 // Skills SSOT 迁移结果状态
 // ============================================================
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct SkillsMigrationPayload {
     pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]

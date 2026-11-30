@@ -1,4 +1,6 @@
-import { invoke } from "@/lib/api/invoke";
+import { commands as importexportCommands } from "./bindings/import_export";
+import { commands as providerCommands } from "./bindings/provider";
+import { unwrap, unwrapAs } from "@/lib/api/invoke";
 import type { CustomEndpoint } from "@/types";
 import type { AppId } from "./types";
 
@@ -14,27 +16,25 @@ export interface EndpointLatencyResult {
 
 export const vscodeApi = {
   async getLiveProviderSettings(appId: AppId) {
-    return await invoke("read_live_provider_settings", { app: appId });
+    return await unwrap(providerCommands.readLiveProviderSettings(appId));
   },
 
   async testApiEndpoints(
     urls: string[],
     options?: { timeoutSecs?: number },
   ): Promise<EndpointLatencyResult[]> {
-    return await invoke("test_api_endpoints", {
-      urls,
-      timeoutSecs: options?.timeoutSecs,
-    });
+    return await unwrapAs(
+      providerCommands.testApiEndpoints(urls, options?.timeoutSecs ?? null),
+    );
   },
 
   async getCustomEndpoints(
     appId: AppId,
     providerId: string,
   ): Promise<CustomEndpoint[]> {
-    return await invoke("get_custom_endpoints", {
-      app: appId,
-      providerId: providerId,
-    });
+    return await unwrapAs(
+      providerCommands.getCustomEndpoints(appId, providerId),
+    );
   },
 
   async addCustomEndpoint(
@@ -42,11 +42,7 @@ export const vscodeApi = {
     providerId: string,
     url: string,
   ): Promise<void> {
-    await invoke("add_custom_endpoint", {
-      app: appId,
-      providerId: providerId,
-      url,
-    });
+    await unwrap(providerCommands.addCustomEndpoint(appId, providerId, url));
   },
 
   async removeCustomEndpoint(
@@ -54,11 +50,7 @@ export const vscodeApi = {
     providerId: string,
     url: string,
   ): Promise<void> {
-    await invoke("remove_custom_endpoint", {
-      app: appId,
-      providerId: providerId,
-      url,
-    });
+    await unwrap(providerCommands.removeCustomEndpoint(appId, providerId, url));
   },
 
   async updateEndpointLastUsed(
@@ -66,32 +58,26 @@ export const vscodeApi = {
     providerId: string,
     url: string,
   ): Promise<void> {
-    await invoke("update_endpoint_last_used", {
-      app: appId,
-      providerId: providerId,
-      url,
-    });
+    await unwrap(
+      providerCommands.updateEndpointLastUsed(appId, providerId, url),
+    );
   },
 
   async exportConfigToFile(filePath: string) {
-    return await invoke("export_config_to_file", {
-      filePath,
-    });
+    return await unwrap(importexportCommands.exportConfigToFile(filePath));
   },
 
   async importConfigFromFile(filePath: string) {
-    return await invoke("import_config_from_file", {
-      filePath,
-    });
+    return await unwrap(importexportCommands.importConfigFromFile(filePath));
   },
 
   async saveFileDialog(defaultName: string): Promise<string | null> {
-    return await invoke("save_file_dialog", {
-      defaultName,
-    });
+    return await unwrap(
+      importexportCommands.saveFileDialog(defaultName, null, null),
+    );
   },
 
   async openFileDialog(): Promise<string | null> {
-    return await invoke("open_file_dialog");
+    return await unwrap(importexportCommands.openFileDialog(null, null));
   },
 };

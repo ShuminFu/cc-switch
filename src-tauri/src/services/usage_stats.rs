@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 /// 使用量汇总
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummary {
     pub total_requests: u64,
@@ -43,7 +43,7 @@ pub struct UsageSummary {
 }
 
 /// Per-app-type usage summary used by the dashboard breakdown rail.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummaryByApp {
     pub app_type: String,
@@ -69,7 +69,7 @@ fn derive_real_total_and_hit_rate(
 }
 
 /// 每日统计
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyStats {
     pub date: String,
@@ -99,7 +99,7 @@ fn merge_daily_stats(a: DailyStats, b: DailyStats) -> DailyStats {
 }
 
 /// Provider 统计
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStats {
     pub provider_id: String,
@@ -112,7 +112,7 @@ pub struct ProviderStats {
 }
 
 /// 模型统计
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelStats {
     pub model: String,
@@ -127,7 +127,7 @@ pub struct ModelStats {
 }
 
 /// 请求日志过滤器
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LogFilters {
     pub app_type: Option<String>,
@@ -139,7 +139,7 @@ pub struct LogFilters {
 }
 
 /// 分页请求日志响应
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PaginatedLogs {
     pub data: Vec<RequestLogDetail>,
@@ -149,7 +149,7 @@ pub struct PaginatedLogs {
 }
 
 /// 请求日志详情
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestLogDetail {
     pub request_id: String,
@@ -323,7 +323,7 @@ fn push_provider_model_filters(
 }
 
 /// 重算历史成本的结果（USE-10）
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RepriceSummary {
     /// 能按当前价计价的行数
@@ -1838,7 +1838,7 @@ impl Database {
 }
 
 /// Provider 限额状态
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderLimitStatus {
     pub provider_id: String,
