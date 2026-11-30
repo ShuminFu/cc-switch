@@ -355,8 +355,8 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               typeof match.latency === "number"
                 ? Math.round(match.latency)
                 : null,
-            jitter: match.jitter,
-            status: match.status,
+            jitter: match.jitter ?? undefined,
+            status: match.status ?? undefined,
             error: match.error ?? null,
           };
         }),

@@ -36,11 +36,9 @@ export interface AppConfig {
 }
 
 // 自定义端点配置
-export interface CustomEndpoint {
-  url: string;
-  addedAt: number;
-  lastUsed?: number;
-}
+/** 由 Rust 生成（REF-02） */
+export type CustomEndpoint =
+  import("./lib/api/bindings/provider").CustomEndpoint;
 
 // 端点候选项（用于端点测速弹窗）
 export interface EndpointCandidate {

@@ -1,18 +1,14 @@
 import { commands as importexportCommands } from "./bindings/import_export";
-import { commands as providerCommands } from "./bindings/provider";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import {
+  commands as providerCommands,
+  type EndpointLatency,
+} from "./bindings/provider";
+import { unwrap } from "@/lib/api/invoke";
 import type { CustomEndpoint } from "@/types";
 import type { AppId } from "./types";
 
-export interface EndpointLatencyResult {
-  url: string;
-  /** 3 次采样的中位数（毫秒） */
-  latency: number | null;
-  /** 采样抖动：最大值 - 最小值（毫秒，PLAT-11） */
-  jitter?: number;
-  status?: number;
-  error?: string;
-}
+/** 端点测速结果（由 Rust 生成，REF-02） */
+export type EndpointLatencyResult = EndpointLatency;
 
 export const vscodeApi = {
   async getLiveProviderSettings(appId: AppId) {
@@ -23,7 +19,7 @@ export const vscodeApi = {
     urls: string[],
     options?: { timeoutSecs?: number },
   ): Promise<EndpointLatencyResult[]> {
-    return await unwrapAs(
+    return await unwrap(
       providerCommands.testApiEndpoints(urls, options?.timeoutSecs ?? null),
     );
   },
@@ -32,9 +28,7 @@ export const vscodeApi = {
     appId: AppId,
     providerId: string,
   ): Promise<CustomEndpoint[]> {
-    return await unwrapAs(
-      providerCommands.getCustomEndpoints(appId, providerId),
-    );
+    return await unwrap(providerCommands.getCustomEndpoints(appId, providerId));
   },
 
   async addCustomEndpoint(
