@@ -941,7 +941,7 @@ FEAT-01 ──► FEAT-02 (secrets travel only encrypted)
 
 Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (with reason)
 
-Status as of the final merge (CI green on ubuntu/macOS/windows; independent per-ticket audits plus a walkthrough of the built app): 70 ✅, 1 🟡 (REF-04 recorded-traffic count). Items that still need a person or another OS: running `docs/qa/fix-05-async-switch.md`, real CLI clients through the token-guarded proxy, a native-speaker pass over zh-TW backend strings, and recording real bridge traffic for REF-04.
+Status as of the final merge (CI green on ubuntu/macOS/windows; independent per-ticket audits plus a walkthrough of the built app): 70 ✅, 1 🟡 (REF-04 recorded-traffic count). Items that still need a person or another OS: the tray / restart-race steps of `docs/qa/fix-05-async-switch.md` on a desktop, Codex/Gemini/Grok/Claude Desktop clients through the token-guarded proxy, and recording real bridge traffic for REF-04.
 
 | ID | Status | Notes |
 |---|---|---|
@@ -955,13 +955,13 @@ Status as of the final merge (CI green on ubuntu/macOS/windows; independent per-
 | FIX-02 | ✅ | Every target goes through `atomic_write*`; `killed_mid_write_leaves_old_file_intact` aborts a child process at each fault point; `home_rc_file_round_trips_value_with_spaces_and_dollar_home` reads the value back through `sh`. |
 | FIX-03 | ✅ | One `atomic_write_with` (create_new temp, fsync, rename, dir fsync); OAuth stores use it. Windows rename semantics covered by CI only. |
 | FIX-04 | ✅ | WAL + busy_timeout + r2d2 read pool; `#![deny(clippy::await_holding_lock)]`. Re-measured `proxy_path_latency_benchmark` (debug): p99 10.55 s → 17.7 ms. |
-| FIX-05 | ✅ | 0 non-test `futures::executor::block_on` (clippy `disallowed-methods`); switch / update / profile apply / deep-link import are async; manual QA script `docs/qa/fix-05-async-switch.md` (not yet run by a person). |
+| FIX-05 | ✅ | 0 non-test `futures::executor::block_on` (clippy `disallowed-methods`); switch / update / profile apply / deep-link import are async; manual QA script `docs/qa/fix-05-async-switch.md`: hot switch under takeover and deep-link import (running, `enabled=false`, cold start) run on Linux; tray and restart-race steps still need a desktop. Running it found that cold-start deep links were ignored on Linux/Windows; fixed (`take_pending_deeplink`). |
 | FIX-06 | ✅ | `concurrent_starts_create_a_single_server` (10 concurrent starts, one bind). |
 | FIX-07 | ✅ | Per-app gate with 2 s debounce; `gated_switch` race test runs 33 tokio tasks on 8 workers (exactly one claude switch, codex unaffected, cooldown holds) plus 16 racing real `try_switch` calls leave nothing in flight. |
 | FIX-08 | ✅ | One commented `let _ =` left in `skill.rs`, no `keep()`; uninstall/update return `warnings`, shown in a localized warning toast; `uninstall_with_read_only_backup_dir_fails_safely`, `UnifiedSkillsPanel.warnings.test.tsx`. |
 | FIX-09 | ✅ | S3 SigV4 returns errors for invalid header values (`sig_v4_returns_error_for_non_ascii_access_key`). |
 | FIX-10 | ✅ | Numbered migrations; `every_released_schema_version_migrates_to_the_fresh_snapshot` (v1/5/10/12/13/14), `every_schema_fixture_preserves_all_rows_through_migration`; found and fixed user-price loss in v1→v2 and v8→v9. |
-| FIX-11 | ✅ | Startup does no synchronous maintenance; delayed 30 s thread, at most once per 24 h (`init_and_startup_do_no_maintenance_synchronously`). 505 MB DB: first start 46.2 s → 4 ms (`database::startup_bench::fix11_cold_start`). The delayed maintenance itself still holds the writer lock ~45 s on that backlog. |
+| FIX-11 | ✅ | Startup does no synchronous maintenance; delayed 30 s thread, at most once per 24 h (`init_and_startup_do_no_maintenance_synchronously`). 505 MB DB: first start 46.2 s → 4 ms (`database::startup_bench::fix11_cold_start`). The delayed maintenance now runs in bounded batches (`database/maintenance.rs`, ≤2000 rows per transaction, results equal to the one-shot path at every batch size): longest lock hold 43.5 s → 0.55 s, concurrent usage inserts no longer time out; total run is slower (171 s worst-case random layout, 51 s chronological). It also fixed incremental vacuum, which used to free one page per run. The WAL file is not truncated after a run. |
 | FIX-12 | ✅ | `tests/integration/settingsSyncEvent.test.tsx` mounts the real event bridge and form, emits real `webdav-/s3-sync-status-updated` events: unsaved edits survive, untouched fields refresh. |
 | FIX-13 | ✅ | `settingsApi.patch` for partial saves; `concurrent_patches_do_not_lose_updates`. |
 | FIX-14 | ✅ | Rename reaches `onSubmit` with `originalId` for Hermes/OpenCode/OpenClaw (`EditProviderDialog.test.tsx`). |
@@ -971,7 +971,7 @@ Status as of the final merge (CI green on ubuntu/macOS/windows; independent per-
 | FIX-18 | ✅ | `provider.duplicateName` in all locales; no hard-coded " copy". |
 | I18N-01 | ✅ | `pnpm check:i18n` + `localeParity.test.ts`; 4 locales at parity. |
 | I18N-02 | ✅ | No static-key / CJK `t()` fallbacks (`scripts/check-i18n-fallbacks.mjs`, `noInlineFallbacks.test.ts`); 4 remaining defaults are dynamic-key passthroughs. |
-| I18N-03 | ✅ | Backend user-facing messages come from `src-tauri/locales/{zh,zh-TW,en,ja}.json` (715 keys) in the UI language: 628 Chinese-only and 225 zh/en-pair sites → 0. `scripts/check-backend-i18n.mjs` (in `check:i18n`) blocks new ones; en/ja rendering tests. zh-TW is machine-converted and not yet reviewed by a native speaker. |
+| I18N-03 | ✅ | Backend user-facing messages come from `src-tauri/locales/{zh,zh-TW,en,ja}.json` (715 keys) in the UI language: 628 Chinese-only and 225 zh/en-pair sites → 0. `scripts/check-backend-i18n.mjs` (in `check:i18n`) blocks new ones; en/ja rendering tests. zh-TW reviewed against a Taiwan terminology glossary (CONTRIBUTING.md; 563 backend / 292 frontend entries fixed) and guarded by `scripts/check-zh-tw.mjs`; a native-speaker pass is still welcome. |
 | A11Y-01 | ✅ | `IconButton` requires a label; `check:a11y` (203 files) in CI. |
 | A11Y-02 | ✅ | Real `DialogDescription`s (23 dialogs checked by `check-dialog-descriptions`); no nested interactive elements (DailyMemoryPanel, EndpointSpeedTest rows now sibling buttons, tested). |
 | QA-01 | ✅ | ESLint 9 type-aware + jsx-a11y + `exhaustive-deps` error; `pnpm lint` enforces `.eslint-baseline.json` (4 warnings). |
@@ -1004,9 +1004,9 @@ Status as of the final merge (CI green on ubuntu/macOS/windows; independent per-
 | PERF-01 | ✅ | Lazy views, editors and locales; initial JS 1,401 KB vs 3,580 KB baseline (−61%), CI budget check + visualizer artifact. |
 | PERF-02 | ✅ | Prettier loaded on demand in separate chunks. |
 | PERF-03 | ✅ | Batched usage-log writer (bounded queue, 250 ms / 100 rows), flushed before backup/export and on exit. |
-| FEAT-01 | ✅ | Vault seals JSON keys and credentials inside TOML `config` strings (Grok `api_key`, Codex `experimental_bearer_token`). Verified in the app with a real Secret Service keyring: the DB dump contains no `sk-` string, live `~/.grok/config.toml` and the edit form get the real key. Single-quoted TOML literals come back double-quoted. |
+| FEAT-01 | ✅ | Vault seals JSON keys and credentials inside TOML `config` strings (Grok `api_key`, Codex `experimental_bearer_token`). Verified in the app with a real Secret Service keyring: the DB dump contains no `sk-` string, live `~/.grok/config.toml` and the edit form get the real key. TOML quote style (basic/literal/multi-line, escapes) round-trips byte-identically. |
 | FEAT-02 | ✅ | Argon2id + XChaCha20-Poly1305 sync encryption for WebDAV/S3; HTTPS required except LAN/loopback. |
-| FEAT-03 | ✅ | Token guard on every route except `/health`; verified against the built app: no token / wrong token → 401, token via `x-api-key`, `Authorization: Bearer` or `x-cc-switch-token` passes the guard. Real CLI clients (Claude Code, Codex, Gemini, Grok, Claude Desktop) not exercised here. |
+| FEAT-03 | ✅ | Token guard on every route except `/health`; verified against the built app: no token / wrong token → 401, token via `x-api-key`, `Authorization: Bearer` or `x-cc-switch-token` passes the guard. Real Claude Code CLI verified end to end against a mock upstream: the takeover token is accepted, the provider key (not the proxy token) goes upstream, a wrong token is rejected before forwarding. Codex/Gemini/Grok/Claude Desktop clients not exercised here. |
 | FEAT-04 | ✅ | Remote config fetch: https, public-IP pinning, no redirects, 10 s / 256 KB caps, content-type check; tested against a local server. |
 | FEAT-05 | ✅ | MCP deep-link confirmation shows command/env (secrets masked), risky-command warning, opt-in merge of existing servers. |
 | FEAT-06 | ✅ | Lightweight-mode toggle + shortcut, Copilot optimizer panel, Hermes/OpenClaw live-fragment edit (tested), unused commands removed. |
