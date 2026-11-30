@@ -6,7 +6,7 @@
 use crate::codex_config::{
     get_codex_config_dir, read_codex_config_text, CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
 };
-use crate::codex_state_db::codex_state_db_paths;
+use crate::codex_state_db::{check_state_db_writable, codex_state_db_paths, StateDbWriteCheck};
 use crate::config::{atomic_write, copy_file, get_app_config_dir};
 use crate::database::{is_official_seed_id, Database};
 use crate::error::AppError;
@@ -104,6 +104,9 @@ pub struct CodexHistoryProviderBucketMigrationOutcome {
     pub migrated_jsonl_files: usize,
     pub migrated_state_rows: usize,
     pub skipped_reason: Option<String>,
+    /// Non-fatal problems (state DBs refused by the schema check, unreadable
+    /// session files, …) for the caller to log or show (CCS-415/520).
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -142,15 +145,21 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
 
     let backup_root = migration_backup_root(MIGRATION_NAME);
     let codex_dir = get_codex_config_dir();
-    let jsonl_stats = migrate_codex_jsonl_files_deferring_recent(
+    let mut warnings = Vec::new();
+    let jsonl_stats = migrate_codex_jsonl_files_reporting(
         &codex_dir,
         &source_provider_ids,
         &backup_root,
         RECENTLY_MODIFIED_GRACE,
+        &mut warnings,
     )?;
     let migrated_jsonl_files = jsonl_stats.migrated;
-    let migrated_state_rows =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
+    let migrated_state_rows = migrate_codex_state_dbs(
+        &codex_dir,
+        &source_provider_ids,
+        &backup_root,
+        &mut warnings,
+    )?;
 
     let source_provider_ids_vec: Vec<String> = source_provider_ids.iter().cloned().collect();
     if jsonl_stats.deferred > 0 {
@@ -163,6 +172,7 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
                 "deferred_recently_modified_files:{}",
                 jsonl_stats.deferred
             )),
+            warnings,
         });
     }
     crate::settings::mark_codex_third_party_history_provider_bucket_migrated(
@@ -181,6 +191,7 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
         migrated_jsonl_files,
         migrated_state_rows,
         skipped_reason: None,
+        warnings,
     })
 }
 
@@ -253,15 +264,21 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     let source_provider_ids: BTreeSet<String> =
         std::iter::once(OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID.to_string()).collect();
     let backup_root = migration_backup_root(OFFICIAL_UNIFY_MIGRATION_NAME);
-    let jsonl_stats = migrate_codex_jsonl_files_deferring_recent(
+    let mut warnings = Vec::new();
+    let jsonl_stats = migrate_codex_jsonl_files_reporting(
         &codex_dir,
         &source_provider_ids,
         &backup_root,
         RECENTLY_MODIFIED_GRACE,
+        &mut warnings,
     )?;
     let migrated_jsonl_files = jsonl_stats.migrated;
-    let migrated_state_rows =
-        migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
+    let migrated_state_rows = migrate_codex_state_dbs(
+        &codex_dir,
+        &source_provider_ids,
+        &backup_root,
+        &mut warnings,
+    )?;
     // 备份代际记录来源目录，restore 据此只取当前目录的账本。
     write_backup_generation_meta(&backup_root, &codex_dir_key)?;
 
@@ -275,6 +292,7 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
                 "deferred_recently_modified_files:{}",
                 jsonl_stats.deferred
             )),
+            warnings,
         });
     }
 
@@ -283,6 +301,7 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
         migrated_jsonl_files,
         migrated_state_rows,
         skipped_reason: None,
+        warnings,
     };
 
     // 条件写入在 settings 写锁内原子完成："迁移期间开关被关掉"时不写完成标记，
@@ -347,6 +366,8 @@ pub struct CodexOfficialHistoryRestoreOutcome {
     pub restored_jsonl_files: usize,
     pub restored_state_rows: usize,
     pub skipped_reason: Option<String>,
+    /// Non-fatal problems (skipped files, refused state DBs) (CCS-415/520).
+    pub warnings: Vec<String>,
 }
 
 /// 统一会话开关迁移备份的父目录（其下每次迁移一个时间戳代际目录）。
@@ -399,19 +420,40 @@ pub fn restore_codex_official_history_from_backups(
         });
     }
     let config_text = read_codex_config_text().unwrap_or_default();
-    restore_codex_official_history_inner(
+    restore_codex_official_history_with_grace(
         &get_codex_config_dir(),
         &official_history_unify_backup_parent(),
         &migration_backup_root(OFFICIAL_UNIFY_RESTORE_BACKUP_NAME),
         &config_text,
+        RECENTLY_MODIFIED_GRACE,
     )
 }
 
+#[cfg(test)]
 fn restore_codex_official_history_inner(
     codex_dir: &Path,
     ledger_parent: &Path,
     restore_backup_root: &Path,
     config_text: &str,
+) -> Result<CodexOfficialHistoryRestoreOutcome, AppError> {
+    restore_codex_official_history_with_grace(
+        codex_dir,
+        ledger_parent,
+        restore_backup_root,
+        config_text,
+        Duration::ZERO,
+    )
+}
+
+/// Restore uses the same live-session grace period as the migration
+/// (CCS-415): files Codex touched recently, or still holds open, are left
+/// alone and reported instead of being replaced under the running session.
+fn restore_codex_official_history_with_grace(
+    codex_dir: &Path,
+    ledger_parent: &Path,
+    restore_backup_root: &Path,
+    config_text: &str,
+    recent_grace: Duration,
 ) -> Result<CodexOfficialHistoryRestoreOutcome, AppError> {
     let codex_dir_key = canonical_dir_string(codex_dir);
     let (official_session_ids, official_thread_ids) =
@@ -427,21 +469,41 @@ fn restore_codex_official_history_inner(
     collect_jsonl_files(&codex_dir.join("sessions"), &mut files, 0, 8);
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
     let mut restored_jsonl_files = 0;
+    let mut warnings = Vec::new();
     for file_path in files {
         let outcome = rewrite_codex_session_file_lines(
             &file_path,
             codex_dir,
             restore_backup_root,
-            Duration::ZERO,
+            recent_grace,
             |line| rewrite_codex_session_meta_line_for_restore(line, &official_session_ids),
-        )?;
+        );
         match outcome {
-            RewriteOutcome::Rewritten => restored_jsonl_files += 1,
-            RewriteOutcome::Unchanged => {}
-            RewriteOutcome::Deferred => log::warn!(
-                "Codex session file kept changing during restore, skipped: {}",
-                file_path.display()
-            ),
+            Ok(RewriteOutcome::Rewritten) => restored_jsonl_files += 1,
+            Ok(RewriteOutcome::Unchanged) => {}
+            Ok(RewriteOutcome::Deferred) => {
+                log::warn!(
+                    "Codex session file is in use or kept changing during restore, skipped: {}",
+                    file_path.display()
+                );
+                warnings.push(format!("codex_session_in_use:{}", file_path.display()));
+            }
+            Ok(RewriteOutcome::SkippedInvalidUtf8) => {
+                warnings.push(format!(
+                    "codex_session_invalid_utf8:{}",
+                    file_path.display()
+                ));
+            }
+            Err(err) => {
+                log::warn!(
+                    "Failed to restore Codex session file {}: {err}",
+                    file_path.display()
+                );
+                warnings.push(format!(
+                    "codex_session_failed:{}:{err}",
+                    file_path.display()
+                ));
+            }
         }
     }
 
@@ -452,6 +514,7 @@ fn restore_codex_official_history_inner(
             codex_dir,
             &official_thread_ids,
             restore_backup_root,
+            &mut warnings,
         )?;
     }
 
@@ -460,6 +523,7 @@ fn restore_codex_official_history_inner(
         // 以 reason 告知前端，避免误报"已还原 0 项"为成功。
         return Ok(CodexOfficialHistoryRestoreOutcome {
             skipped_reason: Some("nothing_to_restore".to_string()),
+            warnings,
             ..Default::default()
         });
     }
@@ -468,6 +532,7 @@ fn restore_codex_official_history_inner(
         restored_jsonl_files,
         restored_state_rows,
         skipped_reason: None,
+        warnings,
     })
 }
 
@@ -635,24 +700,59 @@ fn rewrite_codex_session_meta_line_for_restore(
     serde_json::to_string(&value).ok()
 }
 
+/// Opens a Codex state DB read-only for the schema check, counting and backup
+/// (CCS-520): the read-write handle is only taken for the UPDATE itself.
+fn open_state_db_read_only(db_path: &Path) -> Result<Connection, AppError> {
+    let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| AppError::Database(format!("打开 Codex state DB 失败: {e}")))?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| AppError::Database(format!("设置 Codex state DB busy_timeout 失败: {e}")))?;
+    Ok(conn)
+}
+
+fn open_state_db_read_write(db_path: &Path) -> Result<Connection, AppError> {
+    let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| AppError::Database(format!("打开 Codex state DB 失败: {e}")))?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| AppError::Database(format!("设置 Codex state DB busy_timeout 失败: {e}")))?;
+    Ok(conn)
+}
+
+/// Gate for every state DB write (CCS-520). Returns `false` (after recording
+/// a warning when the DB is refused) when the write must be skipped.
+fn state_db_write_allowed(
+    db_path: &Path,
+    conn: &Connection,
+    required_columns: &[&str],
+    warnings: &mut Vec<String>,
+) -> bool {
+    match check_state_db_writable(db_path, conn, required_columns) {
+        StateDbWriteCheck::Writable => true,
+        StateDbWriteCheck::NoThreadsTable => false,
+        StateDbWriteCheck::Refused(message) => {
+            log::warn!("Skipping Codex state DB write: {message}");
+            warnings.push(message);
+            false
+        }
+    }
+}
+
+const RESTORE_STATE_DB_COLUMNS: &[&str] = &["id", "model_provider"];
+const MIGRATE_STATE_DB_COLUMNS: &[&str] = &["model_provider"];
+
 fn restore_codex_state_db_official_threads(
     db_path: &Path,
     codex_dir: &Path,
     official_thread_ids: &BTreeSet<String>,
     backup_root: &Path,
+    warnings: &mut Vec<String>,
 ) -> Result<usize, AppError> {
     if !db_path.exists() || official_thread_ids.is_empty() {
         return Ok(0);
     }
 
-    let mut conn = Connection::open(db_path)
-        .map_err(|e| AppError::Database(format!("打开 Codex state DB 失败: {e}")))?;
-    conn.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| AppError::Database(format!("设置 Codex state DB busy_timeout 失败: {e}")))?;
-
-    if !Database::table_exists(&conn, "threads")?
-        || !Database::has_column(&conn, "threads", "model_provider")?
-    {
+    let conn = open_state_db_read_only(db_path)?;
+    if !state_db_write_allowed(db_path, &conn, RESTORE_STATE_DB_COLUMNS, warnings) {
         return Ok(0);
     }
 
@@ -678,10 +778,16 @@ fn restore_codex_state_db_official_threads(
     }
 
     backup_codex_state_db(db_path, codex_dir, backup_root, &conn)?;
+    drop(conn);
 
+    let mut conn = open_state_db_read_write(db_path)?;
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| AppError::Database(format!("开启 Codex state DB 还原事务失败: {e}")))?;
+    // Re-check under the write lock: Codex may have migrated the DB meanwhile.
+    if !state_db_write_allowed(db_path, &tx, RESTORE_STATE_DB_COLUMNS, warnings) {
+        return Ok(0);
+    }
     let mut changed = 0;
     for chunk in ids.chunks(STATE_DB_ID_CHUNK) {
         let placeholders = placeholders(chunk.len());
@@ -1020,8 +1126,11 @@ struct JsonlMigrationStats {
 enum RewriteOutcome {
     Rewritten,
     Unchanged,
-    /// Skipped because the file is being written concurrently; retry later.
+    /// Skipped because the file is being written concurrently or is held open
+    /// by another process (a live Codex session); retry later.
     Deferred,
+    /// The file is not valid UTF-8; it is left untouched and reported (CCS-415).
+    SkippedInvalidUtf8,
 }
 
 #[cfg(test)]
@@ -1039,11 +1148,31 @@ fn migrate_codex_jsonl_files(
     .map(|stats| stats.migrated)
 }
 
+#[cfg(test)]
 fn migrate_codex_jsonl_files_deferring_recent(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
     recent_grace: Duration,
+) -> Result<JsonlMigrationStats, AppError> {
+    migrate_codex_jsonl_files_reporting(
+        codex_dir,
+        source_provider_ids,
+        backup_root,
+        recent_grace,
+        &mut Vec::new(),
+    )
+}
+
+/// Rewrites every session file; a failure on one file never aborts the batch
+/// (CCS-415). Invalid UTF-8 files are skipped for good; other per-file errors
+/// count as deferred so the migration is retried on the next start.
+fn migrate_codex_jsonl_files_reporting(
+    codex_dir: &Path,
+    source_provider_ids: &BTreeSet<String>,
+    backup_root: &Path,
+    recent_grace: Duration,
+    warnings: &mut Vec<String>,
 ) -> Result<JsonlMigrationStats, AppError> {
     let mut files = Vec::new();
     collect_jsonl_files(&codex_dir.join("sessions"), &mut files, 0, 8);
@@ -1058,10 +1187,25 @@ fn migrate_codex_jsonl_files_deferring_recent(
             backup_root,
             recent_grace,
             |line| rewrite_codex_session_meta_line(line, &source_provider_ids),
-        )? {
-            RewriteOutcome::Rewritten => stats.migrated += 1,
-            RewriteOutcome::Unchanged => {}
-            RewriteOutcome::Deferred => stats.deferred += 1,
+        ) {
+            Ok(RewriteOutcome::Rewritten) => stats.migrated += 1,
+            Ok(RewriteOutcome::Unchanged) => {}
+            Ok(RewriteOutcome::Deferred) => stats.deferred += 1,
+            Ok(RewriteOutcome::SkippedInvalidUtf8) => warnings.push(format!(
+                "codex_session_invalid_utf8:{}",
+                file_path.display()
+            )),
+            Err(err) => {
+                log::warn!(
+                    "Failed to migrate Codex session file {}: {err}",
+                    file_path.display()
+                );
+                warnings.push(format!(
+                    "codex_session_failed:{}:{err}",
+                    file_path.display()
+                ));
+                stats.deferred += 1;
+            }
         }
     }
     Ok(stats)
@@ -1109,11 +1253,15 @@ fn rewrite_codex_session_file_for_provider_bucket(
 /// Rewrite matching lines of a Codex session JSONL file.
 ///
 /// Codex may append to the file at any time, so the rewrite is guarded:
-/// files modified within `recent_grace` are deferred; otherwise the file is
-/// fingerprinted (mtime + size) before reading and re-checked right before the
-/// atomic replace. On a concurrent change the file is re-read and the rewrite
-/// re-applied (up to [`MAX_REWRITE_ATTEMPTS`]); if it never settles the file is
-/// deferred instead of overwriting the appended data.
+/// - files modified within `recent_grace`, or held open by another process
+///   (a live Codex session, best effort), are deferred;
+/// - otherwise the file is fingerprinted (mtime + size) before reading and
+///   re-checked right before the atomic replace. On a concurrent change the
+///   file is re-read and the rewrite re-applied (up to
+///   [`MAX_REWRITE_ATTEMPTS`]); if it never settles the file is deferred;
+/// - bytes appended to the old inode between the last check and the rename are
+///   carried over into the new file, so no line is lost (CCS-415);
+/// - a file that is not valid UTF-8 is skipped and reported, never fatal.
 fn rewrite_codex_session_file_lines(
     path: &Path,
     codex_dir: &Path,
@@ -1121,6 +1269,47 @@ fn rewrite_codex_session_file_lines(
     recent_grace: Duration,
     rewrite_line: impl Fn(&str) -> Option<String>,
 ) -> Result<RewriteOutcome, AppError> {
+    rewrite_codex_session_file_lines_hooked(
+        path,
+        codex_dir,
+        backup_root,
+        recent_grace,
+        rewrite_line,
+        &|| {},
+    )
+}
+
+fn rewrite_lines(content: &str, rewrite_line: &impl Fn(&str) -> Option<String>) -> (String, bool) {
+    let mut rewritten = String::with_capacity(content.len());
+    let mut changed = false;
+    for segment in content.split_inclusive('\n') {
+        let (line, newline) = segment
+            .strip_suffix('\n')
+            .map(|line| (line, "\n"))
+            .unwrap_or((segment, ""));
+        if let Some(next_line) = rewrite_line(line) {
+            rewritten.push_str(&next_line);
+            changed = true;
+        } else {
+            rewritten.push_str(line);
+        }
+        rewritten.push_str(newline);
+    }
+    (rewritten, changed)
+}
+
+/// `before_replace` runs between the final fingerprint check and the rename;
+/// tests use it to simulate a writer racing the replace.
+fn rewrite_codex_session_file_lines_hooked(
+    path: &Path,
+    codex_dir: &Path,
+    backup_root: &Path,
+    recent_grace: Duration,
+    rewrite_line: impl Fn(&str) -> Option<String>,
+    before_replace: &dyn Fn(),
+) -> Result<RewriteOutcome, AppError> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+
     if !recent_grace.is_zero() && crate::shared_file::modified_within(path, recent_grace) {
         log::info!(
             "Deferring Codex session file modified within the last {}s: {}",
@@ -1134,36 +1323,71 @@ fn rewrite_codex_session_file_lines(
         let metadata_before = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
         let modified_before = metadata_before.modified().ok();
         let len_before = metadata_before.len();
-        let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+        let bytes = fs::read(path).map_err(|e| AppError::io(path, e))?;
+        let Ok(content) = String::from_utf8(bytes) else {
+            log::warn!(
+                "Skipping Codex session file that is not valid UTF-8: {}",
+                path.display()
+            );
+            return Ok(RewriteOutcome::SkippedInvalidUtf8);
+        };
 
-        let mut rewritten = String::with_capacity(content.len());
-        let mut changed = false;
-        for segment in content.split_inclusive('\n') {
-            let (line, newline) = segment
-                .strip_suffix('\n')
-                .map(|line| (line, "\n"))
-                .unwrap_or((segment, ""));
-            if let Some(next_line) = rewrite_line(line) {
-                rewritten.push_str(&next_line);
-                changed = true;
-            } else {
-                rewritten.push_str(line);
-            }
-            rewritten.push_str(newline);
-        }
-
+        let (rewritten, changed) = rewrite_lines(&content, &rewrite_line);
         if !changed {
             return Ok(RewriteOutcome::Unchanged);
+        }
+
+        // Probed before this process opens its own handle (the Windows probe
+        // cannot tell its own handles from Codex's).
+        if file_open_by_other_process(path) {
+            log::info!(
+                "Deferring Codex session file held open by another process: {}",
+                path.display()
+            );
+            return Ok(RewriteOutcome::Deferred);
         }
 
         if !codex_session_file_unchanged(path, modified_before, len_before)? {
             continue;
         }
         backup_codex_jsonl_file(path, codex_dir, backup_root)?;
+        // Keep a handle on the original inode so anything appended to it after
+        // the last check can be carried over into the replacement.
+        let mut original = fs::File::open(path).map_err(|e| AppError::io(path, e))?;
         if !codex_session_file_unchanged(path, modified_before, len_before)? {
             continue;
         }
+        before_replace();
         atomic_write(path, rewritten.as_bytes())?;
+
+        let len_now = original
+            .metadata()
+            .map_err(|e| AppError::io(path, e))?
+            .len();
+        if len_now > len_before {
+            let mut tail = Vec::new();
+            original
+                .seek(SeekFrom::Start(len_before))
+                .and_then(|_| original.read_to_end(&mut tail))
+                .map_err(|e| AppError::io(path, e))?;
+            let tail = match String::from_utf8(tail) {
+                Ok(text) => rewrite_lines(&text, &rewrite_line).0.into_bytes(),
+                Err(err) => err.into_bytes(),
+            };
+            let mut target = fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .map_err(|e| AppError::io(path, e))?;
+            target
+                .write_all(&tail)
+                .and_then(|_| target.sync_all())
+                .map_err(|e| AppError::io(path, e))?;
+            log::info!(
+                "Carried {} bytes appended during the rewrite into {}",
+                tail.len(),
+                path.display()
+            );
+        }
         return Ok(RewriteOutcome::Rewritten);
     }
 
@@ -1172,6 +1396,78 @@ fn rewrite_codex_session_file_lines(
         path.display()
     );
     Ok(RewriteOutcome::Deferred)
+}
+
+/// Best-effort check whether another process holds `path` open (CCS-415).
+/// Replacing a file a live Codex session appends to would send its further
+/// writes to an unlinked inode. Any probe failure answers `false`; the mtime
+/// grace period stays the primary guard.
+#[cfg(target_os = "linux")]
+fn file_open_by_other_process(path: &Path) -> bool {
+    let Ok(target) = fs::canonicalize(path) else {
+        return false;
+    };
+    let me = std::process::id();
+    let Ok(procs) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for proc_entry in procs.flatten() {
+        let Some(pid) = proc_entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let Ok(fds) = fs::read_dir(proc_entry.path().join("fd")) else {
+            continue;
+        };
+        if fds
+            .flatten()
+            .any(|fd| fs::read_link(fd.path()).is_ok_and(|link| link == target))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn file_open_by_other_process(path: &Path) -> bool {
+    let Ok(output) = std::process::Command::new("lsof")
+        .arg("-t")
+        .arg("--")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    let me = std::process::id();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .any(|pid| pid != me)
+}
+
+#[cfg(windows)]
+fn file_open_by_other_process(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    // An exclusive open (no sharing) fails with ERROR_SHARING_VIOLATION while
+    // any other handle is open.
+    match fs::OpenOptions::new().read(true).share_mode(0).open(path) {
+        Ok(_) => false,
+        Err(err) => err.raw_os_error() == Some(32),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn file_open_by_other_process(_path: &Path) -> bool {
+    false
 }
 
 fn codex_session_file_unchanged(
@@ -1213,38 +1509,51 @@ fn migrate_codex_state_dbs(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
+    warnings: &mut Vec<String>,
 ) -> Result<usize, AppError> {
     let config_text = read_codex_config_text().unwrap_or_default();
     let mut migrated = 0;
     for db_path in codex_state_db_paths(codex_dir, &config_text) {
-        migrated += migrate_codex_state_db_provider_bucket(
+        migrated += migrate_codex_state_db_provider_bucket_reporting(
             &db_path,
             codex_dir,
             source_provider_ids,
             backup_root,
+            warnings,
         )?;
     }
     Ok(migrated)
 }
 
+#[cfg(test)]
 fn migrate_codex_state_db_provider_bucket(
     db_path: &Path,
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
 ) -> Result<usize, AppError> {
+    migrate_codex_state_db_provider_bucket_reporting(
+        db_path,
+        codex_dir,
+        source_provider_ids,
+        backup_root,
+        &mut Vec::new(),
+    )
+}
+
+fn migrate_codex_state_db_provider_bucket_reporting(
+    db_path: &Path,
+    codex_dir: &Path,
+    source_provider_ids: &BTreeSet<String>,
+    backup_root: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<usize, AppError> {
     if !db_path.exists() || source_provider_ids.is_empty() {
         return Ok(0);
     }
 
-    let mut conn = Connection::open(db_path)
-        .map_err(|e| AppError::Database(format!("打开 Codex state DB 失败: {e}")))?;
-    conn.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| AppError::Database(format!("设置 Codex state DB busy_timeout 失败: {e}")))?;
-
-    if !Database::table_exists(&conn, "threads")?
-        || !Database::has_column(&conn, "threads", "model_provider")?
-    {
+    let conn = open_state_db_read_only(db_path)?;
+    if !state_db_write_allowed(db_path, &conn, MIGRATE_STATE_DB_COLUMNS, warnings) {
         return Ok(0);
     }
 
@@ -1263,15 +1572,20 @@ fn migrate_codex_state_db_provider_bucket(
     }
 
     backup_codex_state_db(db_path, codex_dir, backup_root, &conn)?;
+    drop(conn);
 
     let update_sql =
         format!("UPDATE threads SET model_provider = ? WHERE model_provider IN ({placeholders})");
     let mut values = Vec::with_capacity(source_provider_ids.len() + 1);
     values.push(CC_SWITCH_CODEX_MODEL_PROVIDER_ID.to_string());
     values.extend(source_provider_ids.iter().cloned());
+    let mut conn = open_state_db_read_write(db_path)?;
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| AppError::Database(format!("开启 Codex state DB 迁移事务失败: {e}")))?;
+    if !state_db_write_allowed(db_path, &tx, MIGRATE_STATE_DB_COLUMNS, warnings) {
+        return Ok(0);
+    }
     let changed = tx
         .execute(&update_sql, params_from_iter(values.iter()))
         .map_err(|e| AppError::Database(format!("迁移 Codex state DB provider 失败: {e}")))?;
@@ -2767,5 +3081,286 @@ model_provider = "aihubmix"
 
         let ids = collect_source_model_provider_ids(&db).expect("collect ids");
         assert!(!ids.contains("my-local-relay"));
+    }
+
+    // ---- CCS-415 / CCS-520 ------------------------------------------------
+
+    fn age_file(path: &Path) {
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open for mtime")
+            .set_modified(old)
+            .expect("set mtime");
+    }
+
+    #[test]
+    fn rewrite_keeps_lines_appended_during_replace() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let backup_root = dir.path().join("backup");
+        let session_dir = codex_dir.join("sessions/2026/06/01");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        let path = session_dir.join("rollout.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"rightcode\"}}\n",
+                "{\"type\":\"event\",\"n\":1}\n",
+            ),
+        )
+        .expect("write session");
+        age_file(&path);
+
+        let ids = HashSet::from(["rightcode".to_string()]);
+        let append_path = path.clone();
+        let outcome = rewrite_codex_session_file_lines_hooked(
+            &path,
+            &codex_dir,
+            &backup_root,
+            RECENTLY_MODIFIED_GRACE,
+            |line| rewrite_codex_session_meta_line(line, &ids),
+            &|| {
+                // A live Codex session appends while the replace is in flight.
+                use std::io::Write;
+                let mut f = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&append_path)
+                    .expect("open for append");
+                f.write_all(b"{\"type\":\"event\",\"n\":2}\n")
+                    .expect("append");
+            },
+        )
+        .expect("rewrite");
+
+        assert_eq!(outcome, RewriteOutcome::Rewritten);
+        let lines: Vec<String> = fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(lines.len(), 3, "no line may be lost: {lines:?}");
+        assert!(lines[0].contains("\"model_provider\":\"custom\""));
+        assert_eq!(lines[1], "{\"type\":\"event\",\"n\":1}");
+        assert_eq!(lines[2], "{\"type\":\"event\",\"n\":2}");
+    }
+
+    #[test]
+    fn invalid_utf8_session_file_is_skipped_and_reported() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let backup_root = dir.path().join("backup");
+        let session_dir = codex_dir.join("sessions/2026/06/01");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        let bad = session_dir.join("a-bad.jsonl");
+        let bad_bytes: &[u8] =
+            b"{\"type\":\"session_meta\",\"payload\":{\"model_provider\":\"rightcode\"}}\xff\xfe\n";
+        fs::write(&bad, bad_bytes).expect("write bad");
+        let good = session_dir.join("b-good.jsonl");
+        fs::write(
+            &good,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"rightcode\"}}\n",
+        )
+        .expect("write good");
+
+        let mut warnings = Vec::new();
+        let stats = migrate_codex_jsonl_files_reporting(
+            &codex_dir,
+            &BTreeSet::from(["rightcode".to_string()]),
+            &backup_root,
+            Duration::ZERO,
+            &mut warnings,
+        )
+        .expect("batch must not abort on one bad file");
+
+        assert_eq!(stats.migrated, 1);
+        assert_eq!(stats.deferred, 0);
+        assert_eq!(fs::read(&bad).expect("read bad"), bad_bytes);
+        assert!(fs::read_to_string(&good)
+            .expect("read good")
+            .contains("\"model_provider\":\"custom\""));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("codex_session_invalid_utf8:"));
+        assert!(warnings[0].contains("a-bad.jsonl"));
+    }
+
+    #[test]
+    fn restore_uses_grace_period_and_reports_skipped_files() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let ledger_parent = dir.path().join("ledger");
+        let generation = ledger_parent.join("20260612_010101");
+        let backup_session_dir = generation.join("jsonl/sessions/2026/06/01");
+        fs::create_dir_all(&backup_session_dir).expect("create backup dir");
+        fs::write(
+            backup_session_dir.join("official.jsonl"),
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"openai\"}}\n",
+        )
+        .expect("write backup");
+
+        let session_dir = codex_dir.join("sessions/2026/06/01");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        let live = session_dir.join("official.jsonl");
+        let live_content =
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"custom\"}}\n";
+        fs::write(&live, live_content).expect("write live session");
+
+        // Freshly written = possibly still appended to by Codex: left alone.
+        let outcome = restore_codex_official_history_with_grace(
+            &codex_dir,
+            &ledger_parent,
+            &dir.path().join("restore-backup"),
+            "",
+            RECENTLY_MODIFIED_GRACE,
+        )
+        .expect("restore");
+        assert_eq!(outcome.restored_jsonl_files, 0);
+        assert_eq!(fs::read_to_string(&live).expect("read"), live_content);
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("codex_session_in_use:")),
+            "{:?}",
+            outcome.warnings
+        );
+
+        // Once idle past the grace period it is restored.
+        age_file(&live);
+        let outcome = restore_codex_official_history_with_grace(
+            &codex_dir,
+            &ledger_parent,
+            &dir.path().join("restore-backup"),
+            "",
+            RECENTLY_MODIFIED_GRACE,
+        )
+        .expect("restore");
+        assert_eq!(outcome.restored_jsonl_files, 1);
+        assert!(fs::read_to_string(&live)
+            .expect("read")
+            .contains("\"model_provider\":\"openai\""));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn file_held_open_by_another_process_is_detected() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("rollout.jsonl");
+        fs::write(&path, "x\n").expect("write");
+        assert!(!file_open_by_other_process(&path));
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exec 3>>\"$1\"; read _")
+            .arg("sh")
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn holder");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut seen = false;
+        while std::time::Instant::now() < deadline {
+            if file_open_by_other_process(&path) {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(child.stdin.take());
+        let _ = child.wait();
+        assert!(seen, "a file held open by a child process must be detected");
+    }
+
+    fn seed_state_db(path: &Path, schema: &str) {
+        let conn = Connection::open(path).expect("open state db");
+        conn.execute_batch(schema).expect("seed state db");
+    }
+
+    #[test]
+    fn state_db_with_renamed_column_is_not_written_and_warns() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        fs::create_dir_all(&codex_dir).expect("create codex dir");
+        let db_path = codex_dir.join(CODEX_STATE_DB_FILENAME);
+        seed_state_db(
+            &db_path,
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL);
+             INSERT INTO threads (id, provider_id) VALUES ('t1', 'rightcode');",
+        );
+        let before = fs::read(&db_path).expect("read db");
+        let backup_root = dir.path().join("backup");
+
+        let mut warnings = Vec::new();
+        let changed = migrate_codex_state_db_provider_bucket_reporting(
+            &db_path,
+            &codex_dir,
+            &BTreeSet::from(["rightcode".to_string()]),
+            &backup_root,
+            &mut warnings,
+        )
+        .expect("migrate");
+
+        assert_eq!(changed, 0);
+        assert_eq!(fs::read(&db_path).expect("read db"), before, "no write");
+        assert!(!backup_root.exists(), "nothing backed up for a refused DB");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("codex_state_db_schema_mismatch:"));
+        assert!(warnings[0].contains("model_provider"));
+
+        // Restore also needs `id`: a DB without it is refused as well.
+        let db2_dir = codex_dir.join("other");
+        fs::create_dir_all(&db2_dir).expect("mkdir");
+        let db2 = db2_dir.join(CODEX_STATE_DB_FILENAME);
+        seed_state_db(
+            &db2,
+            "CREATE TABLE threads (thread_id TEXT PRIMARY KEY, model_provider TEXT NOT NULL);
+             INSERT INTO threads VALUES ('t1', 'custom');",
+        );
+        let mut warnings = Vec::new();
+        let restored = restore_codex_state_db_official_threads(
+            &db2,
+            &codex_dir,
+            &BTreeSet::from(["t1".to_string()]),
+            &backup_root,
+            &mut warnings,
+        )
+        .expect("restore");
+        assert_eq!(restored, 0);
+        assert!(warnings[0].contains("missing columns id"), "{warnings:?}");
+    }
+
+    #[test]
+    fn state_db_with_unknown_version_is_skipped_with_warning() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        fs::create_dir_all(&codex_dir).expect("create codex dir");
+        let db_path = codex_dir.join("state_99.sqlite");
+        seed_state_db(
+            &db_path,
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT NOT NULL);
+             INSERT INTO threads (id, model_provider) VALUES ('t1', 'rightcode');",
+        );
+
+        let mut warnings = Vec::new();
+        let changed = migrate_codex_state_db_provider_bucket_reporting(
+            &db_path,
+            &codex_dir,
+            &BTreeSet::from(["rightcode".to_string()]),
+            &dir.path().join("backup"),
+            &mut warnings,
+        )
+        .expect("migrate");
+
+        assert_eq!(changed, 0);
+        assert!(warnings[0].starts_with("codex_state_db_unknown_version:99:"));
+        let conn = Connection::open(&db_path).expect("open");
+        let provider: String = conn
+            .query_row(
+                "SELECT model_provider FROM threads WHERE id = 't1'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("query");
+        assert_eq!(provider, "rightcode");
     }
 }

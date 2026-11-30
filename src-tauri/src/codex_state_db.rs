@@ -61,6 +61,89 @@ pub(crate) fn state_db_in(dir: &Path) -> PathBuf {
         .unwrap_or_else(|| dir.join(CODEX_STATE_DB_FILENAME))
 }
 
+/// `state_<N>.sqlite` versions whose `threads` schema cc-switch has verified
+/// (CCS-520). A newer Codex may change the table; writes to an unknown
+/// version are skipped with a warning instead of guessing. Reads (session
+/// titles) are unaffected.
+pub(crate) const KNOWN_STATE_DB_VERSIONS: &[u32] = &[5];
+
+/// Parses `N` out of a `state_<N>.sqlite` file name.
+pub(crate) fn state_db_version(path: &Path) -> Option<u32> {
+    path.file_name()?
+        .to_str()?
+        .strip_prefix("state_")?
+        .strip_suffix(".sqlite")?
+        .parse::<u32>()
+        .ok()
+}
+
+/// Result of [`check_state_db_writable`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StateDbWriteCheck {
+    /// Version known and `threads` has every required column.
+    Writable,
+    /// No `threads` table (fresh / empty DB): nothing to write, not a problem.
+    NoThreadsTable,
+    /// Must not be written; the message is a warning for the caller's report.
+    Refused(String),
+}
+
+/// Checks that a Codex state DB may be written by cc-switch: its version is
+/// known and `threads` has every column in `required_columns` (CCS-520).
+pub(crate) fn check_state_db_writable(
+    path: &Path,
+    conn: &rusqlite::Connection,
+    required_columns: &[&str],
+) -> StateDbWriteCheck {
+    match state_db_version(path) {
+        Some(version) if KNOWN_STATE_DB_VERSIONS.contains(&version) => {}
+        Some(version) => {
+            return StateDbWriteCheck::Refused(format!(
+                "codex_state_db_unknown_version:{version}:{}",
+                path.display()
+            ));
+        }
+        None => {
+            return StateDbWriteCheck::Refused(format!(
+                "codex_state_db_unrecognized_name:{}",
+                path.display()
+            ));
+        }
+    }
+
+    let columns = match threads_columns(conn) {
+        Ok(columns) => columns,
+        Err(e) => {
+            return StateDbWriteCheck::Refused(format!(
+                "codex_state_db_schema_unreadable:{}:{e}",
+                path.display()
+            ));
+        }
+    };
+    if columns.is_empty() {
+        return StateDbWriteCheck::NoThreadsTable;
+    }
+    let missing: Vec<&str> = required_columns
+        .iter()
+        .copied()
+        .filter(|col| !columns.iter().any(|c| c == col))
+        .collect();
+    if !missing.is_empty() {
+        return StateDbWriteCheck::Refused(format!(
+            "codex_state_db_schema_mismatch:{}:missing columns {}",
+            path.display(),
+            missing.join(",")
+        ));
+    }
+    StateDbWriteCheck::Writable
+}
+
+fn threads_columns(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare("PRAGMA table_info(threads)")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    rows.collect()
+}
+
 fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
     if !paths.contains(&path) {
         paths.push(path);

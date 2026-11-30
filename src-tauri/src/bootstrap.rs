@@ -327,6 +327,9 @@ pub(crate) fn run_startup_imports(app_state: &AppState) -> StepResult {
                     &db_for_codex_history_migration,
                 ) {
                     Ok(outcome) => {
+                        for warning in &outcome.warnings {
+                            log::warn!("Codex history provider bucket migration: {warning}");
+                        }
                         if let Some(reason) = outcome.skipped_reason {
                             log::debug!("○ Codex history provider bucket migration skipped: {reason}");
                         } else {
@@ -365,6 +368,9 @@ pub(crate) fn run_startup_imports(app_state: &AppState) -> StepResult {
             // 中途失败）时在启动期重试；函数内部自门控，开关关闭时直接跳过。
             match crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket() {
                     Ok(outcome) => {
+                        for warning in &outcome.warnings {
+                            log::warn!("Codex official history unify migration: {warning}");
+                        }
                         if let Some(reason) = outcome.skipped_reason {
                             log::debug!("○ Codex official history unify migration skipped: {reason}");
                         } else {
