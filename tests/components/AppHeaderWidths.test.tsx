@@ -50,7 +50,7 @@ const observers = new Set<() => void>();
 class LayoutResizeObserver {
   private readonly cb: () => void;
   constructor(cb: () => void) {
-    this.cb = () => cb();
+    this.cb = () => (cb as (entries: unknown[], o: unknown) => void)([], this);
   }
   observe() {
     observers.add(this.cb);
@@ -72,6 +72,23 @@ beforeEach(() => {
   );
   vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(
     () => TOOLBAR_CONTENT_PX,
+  );
+  // The priority+ toolbar (CCS-731) measures each action and the app
+  // switcher with getBoundingClientRect: give them widths that add up to
+  // TOOLBAR_CONTENT_PX so the same layout model applies.
+  const realRect = Element.prototype.getBoundingClientRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: Element) {
+      const rect = realRect.call(this);
+      if (this.hasAttribute("data-priority-lead")) {
+        const compact = this.querySelector('[data-compact="true"]') !== null;
+        return { ...rect, width: compact ? 120 : 300 } as DOMRect;
+      }
+      if (this.hasAttribute("data-priority-id")) {
+        return { ...rect, width: 40 } as DOMRect;
+      }
+      return rect;
+    },
   );
 });
 
@@ -183,8 +200,34 @@ describe.each([900, 1000, 1280])("AppHeader at %i px (CCS-809)", (width) => {
     setWidth(width);
 
     const order = await tabOrder();
+    // Actions that don't fit are moved into the "…" overflow menu (CCS-731);
+    // they count as reachable when the menu, opened with the keyboard, lists
+    // them.
+    const overflowButton = screen.queryByTestId("header-overflow");
+    const overflowed = new Set<string>();
+    if (overflowButton) {
+      expect(order, "overflow menu is not in the tab order").toContain(
+        overflowButton,
+      );
+      const user = userEvent.setup();
+      overflowButton.focus();
+      await user.keyboard("{Enter}");
+      for (const item of await screen.findAllByRole("menuitem")) {
+        overflowed.add(
+          (item.getAttribute("aria-label") || item.textContent || "").trim(),
+        );
+      }
+      await user.keyboard("{Escape}");
+    }
     for (const name of ACTIONS) {
-      const action = screen.getByRole("button", { name });
+      const action = screen.queryByRole("button", { name });
+      if (!action) {
+        expect(
+          overflowed.has(name),
+          `${name} is neither a button nor in the overflow menu`,
+        ).toBe(true);
+        continue;
+      }
       expect(action, name).not.toBeDisabled();
       expect(isInert(action), `${name} is hidden`).toBe(false);
       expect(order, `${name} is not in the tab order`).toContain(action);
