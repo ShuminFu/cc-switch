@@ -3990,3 +3990,113 @@ async fn failed_hot_switch_grokbuild_keeps_previous_current_and_backup() {
         .expect("backup exists");
     assert_eq!(backup.original_config, original_backup);
 }
+
+/// REF-10 验收：每个支持接管的应用，接管 → 释放后 live 配置与接管前一致，
+/// 且接管期间能被 `AppLiveAdapter::detect_takeover` 识别。后续把各应用的
+/// apply/strip 逻辑迁入适配器时，以此为回归基线。
+#[tokio::test]
+#[serial]
+async fn takeover_round_trip_restores_live_for_every_adapter() {
+    let cases: Vec<(AppType, Value)> = vec![
+        (
+            AppType::Claude,
+            json!({ "env": {
+                "ANTHROPIC_AUTH_TOKEN": "claude-key",
+                "ANTHROPIC_BASE_URL": "https://claude.example.com"
+            }}),
+        ),
+        (
+            AppType::Codex,
+            json!({
+                "auth": { "OPENAI_API_KEY": "codex-key" },
+                "config": "model_provider = \"custom\"\nmodel = \"gpt-5\"\n\n[model_providers.custom]\nname = \"Custom\"\nbase_url = \"https://codex.example.com/v1\"\nwire_api = \"responses\"\n"
+            }),
+        ),
+        (
+            AppType::Gemini,
+            json!({ "env": {
+                "GEMINI_API_KEY": "gemini-key",
+                "GOOGLE_GEMINI_BASE_URL": "https://gemini.example.com"
+            }}),
+        ),
+        (
+            AppType::GrokBuild,
+            grok_provider_config("https://grok.example.com/v1", "grok-key"),
+        ),
+    ];
+    let covered: Vec<AppType> = cases.iter().map(|(app, _)| app.clone()).collect();
+    let registered: Vec<AppType> = super::live_adapter::live_adapters()
+        .map(|a| a.app())
+        .collect();
+    assert_eq!(
+        covered, registered,
+        "every live adapter needs a round-trip case"
+    );
+
+    for (app, settings) in cases {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let adapter = super::live_adapter::live_adapter(&app).expect("adapter");
+        let name = app.as_str();
+
+        let provider = Provider::with_id("p1".into(), "P1".into(), settings.clone(), None);
+        db.save_provider(name, &provider).expect("save provider");
+        db.set_current_provider(name, "p1").expect("set db current");
+        crate::settings::set_current_provider(&app, Some("p1")).expect("set local current");
+        adapter.write_live(&service, &settings).expect("seed live");
+        let before = adapter.read_live(&service).expect("read seeded live");
+        assert!(
+            !adapter.detect_takeover(&before),
+            "{name}: seed must not look taken over"
+        );
+
+        service
+            .set_takeover_for_app(name, true)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: enable takeover: {e}"));
+        let during = adapter.read_live(&service).expect("read taken-over live");
+        assert!(
+            adapter.detect_takeover(&during),
+            "{name}: takeover not detected"
+        );
+        assert!(service.detect_takeover_in_live_config_for_app(&app));
+
+        service
+            .set_takeover_for_app(name, false)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: disable takeover: {e}"));
+        let after = adapter.read_live(&service).expect("read restored live");
+        assert_eq!(
+            after, before,
+            "{name}: live config not restored byte-for-byte"
+        );
+        assert!(!service.detect_takeover_in_live_configs());
+
+        service.stop().await.ok();
+    }
+}
+
+/// 不支持代理接管的应用必须被拒绝，且不留下备份或启用标记（REF-10）
+#[tokio::test]
+#[serial]
+async fn takeover_is_refused_for_apps_without_live_adapter() {
+    for app in AppType::all().filter(|app| !app.capabilities().proxy_takeover) {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        let name = app.as_str();
+
+        assert!(
+            service.set_takeover_for_app(name, true).await.is_err(),
+            "{name}: takeover must be refused"
+        );
+        assert!(db.get_live_backup(name).expect("read backup").is_none());
+        assert!(!service.detect_takeover_in_live_config_for_app(&app));
+        service.stop().await.ok();
+    }
+}
