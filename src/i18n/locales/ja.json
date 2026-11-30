@@ -1009,6 +1009,20 @@
       "placeholder": "設定を検索",
       "empty": "一致する設定はありません",
       "results": "一致する設定"
+    },
+    "backupSchedule": {
+      "remoteUpload": "暗号化したバックアップを同期先にアップロード",
+      "remoteUploadHint": "定期バックアップごとに、同期パスフレーズで暗号化して WebDAV または S3 にもアップロードします。",
+      "lastBackup": "前回のバックアップ",
+      "nextDue": "次回のバックアップ",
+      "lastError": "前回のエラー",
+      "lastRemote": "前回のアップロード",
+      "remoteError": "アップロードエラー",
+      "never": "なし",
+      "runNow": "今すぐバックアップ",
+      "importEncrypted": "暗号化バックアップを読み込む…",
+      "importSuccess": "{{name}} をバックアップ一覧に読み込みました",
+      "remoteFailed": "バックアップは作成されましたが、アップロードに失敗しました"
     }
   },
   "apps": {

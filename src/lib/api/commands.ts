@@ -39,6 +39,7 @@ import type {
   SkillsMigrationResult,
 } from "./migration";
 import type { ManagedOverview } from "./managedSettings";
+import type { BackupScheduleStatus } from "./backupSchedule";
 import type { FetchedModel } from "./model-fetch";
 import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
 import type { Prompt } from "./prompts";
@@ -567,6 +568,18 @@ export interface Commands {
   get_managed_settings_overview: {
     args: { app: string };
     result: ManagedOverview;
+  };
+  get_backup_schedule_status: {
+    args: void;
+    result: BackupScheduleStatus;
+  };
+  run_scheduled_backup_now: {
+    args: void;
+    result: BackupScheduleStatus;
+  };
+  import_encrypted_backup: {
+    args: { filePath?: string };
+    result: string | null;
   };
   get_mcp_config: {
     args: { app: AppId };
@@ -1593,6 +1606,9 @@ export const COMMAND_NAMES = [
   "get_installed_skills",
   "get_log_config",
   "get_managed_settings_overview",
+  "get_backup_schedule_status",
+  "run_scheduled_backup_now",
+  "import_encrypted_backup",
   "get_mcp_config",
   "get_mcp_servers",
   "get_migration_result",

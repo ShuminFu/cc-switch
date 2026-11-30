@@ -1009,6 +1009,20 @@
       "placeholder": "Einstellungen durchsuchen",
       "empty": "Keine passenden Einstellungen",
       "results": "Passende Einstellungen"
+    },
+    "backupSchedule": {
+      "remoteUpload": "Verschlüsselte Backups auf das Sync-Ziel hochladen",
+      "remoteUploadHint": "Jedes geplante Backup wird zusätzlich, mit der Sync-Passphrase verschlüsselt, auf das WebDAV- oder S3-Ziel hochgeladen.",
+      "lastBackup": "Letztes Backup",
+      "nextDue": "Nächstes Backup",
+      "lastError": "Letzter Fehler",
+      "lastRemote": "Letzter Upload",
+      "remoteError": "Upload-Fehler",
+      "never": "Nie",
+      "runNow": "Jetzt sichern",
+      "importEncrypted": "Verschlüsseltes Backup importieren…",
+      "importSuccess": "{{name}} wurde in die Backup-Liste importiert",
+      "remoteFailed": "Backup erstellt, aber der Upload ist fehlgeschlagen"
     }
   },
   "apps": {

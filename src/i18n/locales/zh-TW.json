@@ -1009,6 +1009,20 @@
       "placeholder": "搜尋設定",
       "empty": "沒有符合的設定",
       "results": "符合的設定"
+    },
+    "backupSchedule": {
+      "remoteUpload": "將加密備份上傳到同步遠端",
+      "remoteUploadHint": "每次排程備份也會使用同步口令加密後上傳到 WebDAV 或 S3 遠端。",
+      "lastBackup": "上次備份",
+      "nextDue": "下次備份",
+      "lastError": "上次錯誤",
+      "lastRemote": "上次上傳",
+      "remoteError": "上傳錯誤",
+      "never": "從未",
+      "runNow": "立即備份",
+      "importEncrypted": "匯入加密備份…",
+      "importSuccess": "已將 {{name}} 匯入備份列表",
+      "remoteFailed": "備份已建立，但上傳失敗"
     }
   },
   "apps": {

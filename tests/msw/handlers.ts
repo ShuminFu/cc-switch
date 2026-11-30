@@ -41,6 +41,7 @@ const success = <T>(payload: T) => HttpResponse.json(payload as any);
 
 export const handlers = [
   http.post(`${TAURI_ENDPOINT}/get_migration_result`, () => success(false)),
+  http.post(`${TAURI_ENDPOINT}/get_backup_schedule_status`, () => success({})),
   http.post(`${TAURI_ENDPOINT}/get_managed_settings_overview`, () =>
     success({ sources: [], providerOverrides: {} }),
   ),

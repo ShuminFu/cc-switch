@@ -29,14 +29,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useBackupManager } from "@/hooks/useBackupManager";
+import { BackupScheduleSection } from "./BackupScheduleSection";
 import { extractErrorMessage, translateBackendError } from "@/utils/errorUtils";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
   backupRetainCount?: number;
+  backupRemoteUpload?: boolean;
   onSettingsChange: (updates: {
     backupIntervalHours?: number;
     backupRetainCount?: number;
+    backupRemoteUpload?: boolean;
   }) => void;
 }
 
@@ -72,6 +75,7 @@ function getDisplayName(filename: string): string {
 export function BackupListSection({
   backupIntervalHours,
   backupRetainCount,
+  backupRemoteUpload,
   onSettingsChange,
 }: BackupListSectionProps) {
   const { t } = useTranslation();
@@ -232,6 +236,13 @@ export function BackupListSection({
           </Select>
         </div>
       </div>
+
+      <BackupScheduleSection
+        remoteUpload={backupRemoteUpload ?? false}
+        onRemoteUploadChange={(value) =>
+          onSettingsChange({ backupRemoteUpload: value })
+        }
+      />
 
       {/* Backup list */}
       <div>

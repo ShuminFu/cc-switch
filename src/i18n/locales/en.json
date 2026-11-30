@@ -1009,6 +1009,20 @@
       "placeholder": "Search settings",
       "empty": "No matching settings",
       "results": "Matching settings"
+    },
+    "backupSchedule": {
+      "remoteUpload": "Upload encrypted backups to the sync remote",
+      "remoteUploadHint": "Each scheduled backup is also uploaded to the WebDAV or S3 remote, encrypted with the sync passphrase.",
+      "lastBackup": "Last backup",
+      "nextDue": "Next backup",
+      "lastError": "Last error",
+      "lastRemote": "Last upload",
+      "remoteError": "Upload error",
+      "never": "Never",
+      "runNow": "Back up now",
+      "importEncrypted": "Import encrypted backup…",
+      "importSuccess": "Imported {{name}} into the backup list",
+      "remoteFailed": "Backup created, but the upload failed"
     }
   },
   "apps": {

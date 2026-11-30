@@ -576,6 +576,7 @@ export function SettingsPage({
                           <BackupListSection
                             backupIntervalHours={settings.backupIntervalHours}
                             backupRetainCount={settings.backupRetainCount}
+                            backupRemoteUpload={settings.backupRemoteUpload}
                             onSettingsChange={(updates) =>
                               handleAutoSave(updates)
                             }
