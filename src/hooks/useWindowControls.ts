@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { extractErrorMessage } from "@/utils/errorUtils";
 

@@ -56,19 +56,20 @@ jobs:
       - name: ESLint
         run: pnpm lint
 
+      # NX-08/NX-09: Rust non-test files ≤ 1,500 lines, src/ files ≤ 800.
+      - name: File size limits
+        run: pnpm size:check
+
       - name: i18n key parity
         run: pnpm i18n:check
 
-      - name: Unit tests
-        run: pnpm test:unit
-
-      # QA-06: coverage on every PR; thresholds in vitest.config.ts are enforced.
-      - name: Coverage
-        if: github.event_name == 'pull_request'
+      # Unit tests run once, with coverage (QA-06 thresholds in
+      # vitest.config.ts are enforced on every push and PR).
+      - name: Unit tests with coverage
         run: pnpm test:coverage
 
       - name: Coverage summary
-        if: github.event_name == 'pull_request' && always()
+        if: always()
         shell: bash
         run: |
           if [ -f coverage/coverage-summary.json ]; then
@@ -80,6 +81,32 @@ jobs:
             ' >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # NX-07: main stores its coverage summary as the baseline ...
+      - name: Store coverage baseline (main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-baseline
+          path: coverage/coverage-summary.json
+          retention-days: 90
+
+      # ... and a PR fails if it drops more than 0.5 points below it.
+      - name: Download coverage baseline (main)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: ci.yml
+          branch: main
+          event: push
+          name: coverage-baseline
+          path: coverage-baseline
+          if_no_artifact_found: warn
+
+      - name: Coverage vs main baseline
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-coverage-baseline.mjs coverage-baseline/coverage-summary.json
+
       - name: Upload coverage report
         if: github.event_name == 'pull_request' && always()
         uses: actions/upload-artifact@v7
@@ -89,13 +116,31 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  backend:
-    name: Backend Checks
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+  # DX-02: decide which Rust jobs a PR needs.
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Filter paths
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            rust:
+              - 'src-tauri/**'
+              - 'rust-toolchain.toml'
+              - 'scripts/bootstrap.sh'
+              - '.github/workflows/ci.yml'
+
+  # DX-02: lint and tests run as parallel jobs sharing one rust-cache key.
+  rust-lint:
+    name: Rust lint (fmt, clippy)
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -109,29 +154,16 @@ jobs:
           rustc --version
 
       - name: Install Linux system deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev \
-            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libdbus-1-dev
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
-            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
-          sudo apt-get install -y --no-install-recommends libsoup-3.0-dev \
-            || sudo apt-get install -y --no-install-recommends libsoup2.4-dev
+        run: bash scripts/bootstrap.sh --deps-only
 
-      - name: Cache Cargo registry and build
-        uses: actions/cache@v5
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+          workspaces: src-tauri
+          shared-key: linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Create frontend dist placeholder
-        shell: bash
         run: mkdir -p dist
 
       - name: Check Rust formatting
@@ -148,17 +180,115 @@ jobs:
             exit 1
           fi
 
-      - name: Run tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+  rust-test:
+    name: Rust tests (Linux)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Rust (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Install Linux system deps
+        run: bash scripts/bootstrap.sh --deps-only
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      # NX-11: tests must never need (or silently use) root. The runner user
+      # is unprivileged, so a test writing outside its temp dir into a
+      # root-only path fails instead of polluting the machine.
+      - name: Run tests as a non-root user
+        shell: bash
+        run: |
+          if [ "$(id -u)" -eq 0 ]; then
+            echo "::error::cargo test must run as a non-root user"
+            exit 1
+          fi
+          test ! -e /nonexistent || { echo "::error::/nonexistent exists before the tests"; exit 1; }
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: No stray files outside temp dirs
+        shell: bash
+        run: |
+          for path in /nonexistent "$HOME/.cc-switch" "$HOME/.claude/settings.json" "$HOME/.codex/config.toml"; do
+            if [ -e "$path" ]; then
+              echo "::error::a test created $path"
+              exit 1
+            fi
+          done
 
       # REF-04: TypeScript types generated from Rust DTOs (ts-rs, written by
       # `cargo test`) must be committed and up to date.
       - name: Check generated TypeScript bindings
-        if: runner.os == 'Linux'
         shell: bash
         run: |
           git status --porcelain src/types/generated
           test -z "$(git status --porcelain src/types/generated)"
+
+  # DX-02: Windows / macOS legs only when Rust code changed (always on main).
+  rust-cross:
+    name: Rust checks (${{ matrix.os }})
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Rust (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: ${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Create frontend dist placeholder
+        shell: bash
+        run: mkdir -p dist
+
+      - name: Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --tests -- -D warnings
+
+      - name: Run tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  # Single required check that summarises the Rust jobs (skipped legs pass).
+  backend:
+    name: Backend Checks
+    if: always()
+    needs: [rust-lint, rust-test, rust-cross]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All Rust jobs passed or were skipped
+        shell: bash
+        run: |
+          results='${{ toJSON(needs.*.result) }}'
+          echo "$results"
+          if echo "$results" | grep -Eq '"(failure|cancelled)"'; then
+            exit 1
+          fi
 
   # QA-07: catch packaging/bundling breakage on PRs instead of at release time.
   build:
@@ -184,21 +314,14 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
 
       - name: Install Linux system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev \
-            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
-            libdbus-1-dev
+        run: bash scripts/bootstrap.sh --deps-only
 
-      - name: Cache Cargo
-        uses: actions/cache@v5
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-cargo-build-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-build-
+          workspaces: src-tauri
+          shared-key: linux-build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

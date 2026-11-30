@@ -1,22 +1,14 @@
-import { CSS } from "@dnd-kit/utilities";
 import { DndContext, closestCenter } from "@dnd-kit/core";
 import {
   SortableContext,
-  useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertTriangle, CheckSquare, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
 import { providersApi } from "@/lib/api/providers";
@@ -30,7 +22,7 @@ import {
   useHermesModelConfig,
 } from "@/hooks/useHermes";
 import { useStreamCheck } from "@/hooks/useStreamCheck";
-import { ProviderCard } from "@/components/providers/ProviderCard";
+import { SortableProviderCard } from "@/components/providers/SortableProviderCard";
 import { ProviderEmptyState } from "@/components/providers/ProviderEmptyState";
 import {
   useAutoFailoverEnabled,
@@ -46,14 +38,12 @@ import { useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { ProviderBulkBar } from "@/components/providers/ProviderBulkBar";
 import { useProviderStatuses } from "@/hooks/useProviderStatuses";
 import { useBulkProviderActions } from "@/hooks/useBulkProviderActions";
 import { useAppCapabilities } from "@/hooks/useAppCapabilities";
-import type { ProviderRuntimeStatus } from "@/lib/api";
 
 /** Tags of a provider (UX-06). */
 export const providerTags = (provider: Provider): string[] =>
@@ -665,143 +655,6 @@ export function ProviderList({
       ) : (
         renderProviderList()
       )}
-    </div>
-  );
-}
-
-interface SortableProviderCardProps {
-  provider: Provider;
-  isCurrent: boolean;
-  appId: AppId;
-  isInConfig: boolean;
-  isOmo: boolean;
-  isOmoSlim: boolean;
-  onSwitch: (provider: Provider) => void;
-  onEdit: (provider: Provider) => void;
-  onDelete: (provider: Provider) => void;
-  onRemoveFromConfig?: (provider: Provider) => void;
-  onDisableOmo?: () => void;
-  onDisableOmoSlim?: () => void;
-  onDuplicate: (provider: Provider) => void;
-  onConfigureUsage?: (provider: Provider) => void;
-  onOpenWebsite: (url: string) => void;
-  onOpenTerminal?: (provider: Provider) => void;
-  onTest?: (provider: Provider) => void;
-  isTesting: boolean;
-  isProxyRunning: boolean;
-  isProxyTakeover: boolean;
-  isAutoFailoverEnabled: boolean;
-  failoverPriority?: number;
-  isInFailoverQueue: boolean;
-  onToggleFailover: (enabled: boolean) => void;
-  activeProviderId?: string;
-  // OpenClaw: default model
-  isDefaultModel?: boolean;
-  onSetAsDefault?: () => void;
-  runtimeStatus?: ProviderRuntimeStatus;
-  selection?: { checked: boolean; onToggle: () => void; label: string };
-}
-
-function SortableProviderCard({
-  provider,
-  isCurrent,
-  appId,
-  isInConfig,
-  isOmo,
-  isOmoSlim,
-  onSwitch,
-  onEdit,
-  onDelete,
-  onRemoveFromConfig,
-  onDisableOmo,
-  onDisableOmoSlim,
-  onDuplicate,
-  onConfigureUsage,
-  onOpenWebsite,
-  onOpenTerminal,
-  onTest,
-  isTesting,
-  isProxyRunning,
-  isProxyTakeover,
-  isAutoFailoverEnabled,
-  failoverPriority,
-  isInFailoverQueue,
-  onToggleFailover,
-  activeProviderId,
-  isDefaultModel,
-  onSetAsDefault,
-  runtimeStatus,
-  selection,
-}: SortableProviderCardProps) {
-  const {
-    setNodeRef,
-    attributes,
-    listeners,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id: provider.id });
-
-  const style: CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-  };
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      className={selection ? "flex items-center gap-3" : undefined}
-    >
-      {selection && (
-        <Checkbox
-          checked={selection.checked}
-          onCheckedChange={selection.onToggle}
-          aria-label={selection.label}
-        />
-      )}
-      <div className={selection ? "min-w-0 flex-1" : undefined}>
-        <ProviderCard
-          provider={provider}
-          isCurrent={isCurrent}
-          appId={appId}
-          isInConfig={isInConfig}
-          isOmo={isOmo}
-          isOmoSlim={isOmoSlim}
-          onSwitch={onSwitch}
-          onEdit={onEdit}
-          onDelete={onDelete}
-          onRemoveFromConfig={onRemoveFromConfig}
-          onDisableOmo={onDisableOmo}
-          onDisableOmoSlim={onDisableOmoSlim}
-          onDuplicate={onDuplicate}
-          onConfigureUsage={
-            onConfigureUsage
-              ? (item) => onConfigureUsage(item)
-              : () => undefined
-          }
-          onOpenWebsite={onOpenWebsite}
-          onOpenTerminal={onOpenTerminal}
-          onTest={onTest}
-          isTesting={isTesting}
-          isProxyRunning={isProxyRunning}
-          isProxyTakeover={isProxyTakeover}
-          dragHandleProps={{
-            attributes,
-            listeners,
-            isDragging,
-          }}
-          isAutoFailoverEnabled={isAutoFailoverEnabled}
-          failoverPriority={failoverPriority}
-          isInFailoverQueue={isInFailoverQueue}
-          onToggleFailover={onToggleFailover}
-          activeProviderId={activeProviderId}
-          // OpenClaw: default model
-          isDefaultModel={isDefaultModel}
-          onSetAsDefault={onSetAsDefault}
-          runtimeStatus={runtimeStatus}
-        />
-      </div>
     </div>
   );
 }

@@ -18,6 +18,8 @@ doctest = false
 [features]
 default = []
 test-hooks = []
+# DX-05: exposes `bench_api` for the criterion benches.
+bench = []
 
 [build-dependencies]
 tauri-build = { version = "2.4.0", features = [] }
@@ -115,7 +117,27 @@ opt-level = "s"
 panic = "unwind"
 strip = "symbols"
 
+# DX-05: benches measure code speed, not the shipped binary's size; skip the
+# release profile's slow LTO / single codegen unit / size optimisation.
+[profile.bench]
+lto = false
+codegen-units = 16
+opt-level = 3
+strip = "none"
+
 [dev-dependencies]
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 ts-rs = { version = "10", features = ["serde-json-impl", "indexmap-impl"] }
 serial_test = "3"
 tempfile = "3"
+
+# DX-05: `cargo bench --features bench` (see .github/workflows/bench.yml).
+[[bench]]
+name = "proxy_transforms"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
+name = "session_scan"
+harness = false
+required-features = ["bench"]

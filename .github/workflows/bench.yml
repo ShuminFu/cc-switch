@@ -1,0 +1,88 @@
+name: Benchmarks
+
+# DX-05: criterion benches for the proxy transforms, the SSE parser/stream
+# converter and the session scan. main stores the results as the baseline;
+# a PR that is more than 10% slower on any bench gets a comment.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src-tauri/**"
+      - ".github/workflows/bench.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src-tauri/**"
+      - ".github/workflows/bench.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  bench:
+    name: cargo bench
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Rust (rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Install Linux system deps
+        run: bash scripts/bootstrap.sh --deps-only
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: linux-bench
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      - name: Run benches
+        working-directory: src-tauri
+        shell: bash
+        run: cargo bench --features bench --bench proxy_transforms --bench session_scan -- --output-format bencher | tee ../bench-output.txt
+
+      # Baseline from the latest main run (caches written on main are
+      # readable by PRs).
+      - name: Restore main baseline
+        uses: actions/cache/restore@v5
+        with:
+          path: bench-baseline
+          key: bench-baseline-${{ github.run_id }}
+          restore-keys: bench-baseline-
+
+      - name: Ensure baseline directory
+        run: mkdir -p bench-baseline
+
+      - name: Compare with baseline
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: cc-switch benches
+          tool: cargo
+          output-file-path: bench-output.txt
+          external-data-json-path: bench-baseline/data.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          alert-threshold: "110%"
+          comment-on-alert: ${{ github.event_name == 'pull_request' }}
+          fail-on-alert: false
+          summary-always: true
+          save-data-file: ${{ github.event_name != 'pull_request' }}
+
+      - name: Store main baseline
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@v5
+        with:
+          path: bench-baseline
+          key: bench-baseline-${{ github.run_id }}

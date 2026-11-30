@@ -17,7 +17,7 @@ import { Edit3, Trash2, ExternalLink } from "lucide-react";
 import { settingsApi, trashApi } from "@/lib/api";
 import { useQueryClient } from "@tanstack/react-query";
 import { mcpPresets } from "@/config/mcpPresets";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { useMcpAppIds } from "@/hooks/useAppCapabilities";
 import { AppCountBar } from "@/components/common/AppCountBar";
 import { AppToggleGroup } from "@/components/common/AppToggleGroup";

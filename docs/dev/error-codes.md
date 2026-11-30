@@ -42,6 +42,12 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 
 Commands still returning `Result<_, String>` reject with a plain string (`code` undefined). New commands should return `AppError`.
 
+## In the UI (DX-09)
+
+Error toasts show the code, a **Learn more** link to `docs/user-manual/<lang>/5-faq/5.5-errors.md#err-<code>` and a **Copy details** button (`src/lib/errors/errorCodes.ts`, `src/components/ErrorToastDetails.tsx`). Import `toast` from `@/lib/toast` (eslint enforces it): `toast.error(title, { error })` attaches the code of `error`; without `error`, the wrapper matches the toast text against the structured errors `invoke()` saw in the last 15 s.
+
+Adding a code: add a row above, add it to `DOCUMENTED_ERROR_CODES`, and give it an `<a id="err-<code-in-kebab-case>"></a>` anchor in every language of the manual page. `tests/lib/errorCodes.test.tsx` checks all three. Localized (i18n-key) codes share `#err-localized`.
+
 Proxy HTTP errors use a separate envelope (`{"error": {"type", "message"}}`) with types `invalid_request_error` (400), `authentication_error` (401), `billing_error` (402, spend limit), `proxy_error`.
 
 When every provider is unavailable (breaker open or rate limited, PX-14) the proxy answers `503` with `Retry-After` and a body in the client's protocol, whose message names the providers and the next probe time:

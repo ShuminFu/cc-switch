@@ -23,8 +23,7 @@ impl Database {
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, description, directory, repo_owner, repo_name, repo_branch,
-                        readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild,
-                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at
+                        readme_url, installed_at, content_hash, updated_at
                  FROM skills ORDER BY name ASC",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -40,17 +39,11 @@ impl Database {
                     repo_name: row.get(5)?,
                     repo_branch: row.get(6)?,
                     readme_url: row.get(7)?,
-                    apps: SkillApps {
-                        claude: row.get(8)?,
-                        codex: row.get(9)?,
-                        gemini: row.get(10)?,
-                        grokbuild: row.get(11)?,
-                        opencode: row.get(12)?,
-                        hermes: row.get(13)?,
-                    },
-                    installed_at: row.get(14)?,
-                    content_hash: row.get(15)?,
-                    updated_at: row.get::<_, i64>(16).unwrap_or(0),
+                    // Filled from resource_app_enablement below.
+                    apps: SkillApps::default(),
+                    installed_at: row.get(8)?,
+                    content_hash: row.get(9)?,
+                    updated_at: row.get::<_, i64>(10).unwrap_or(0),
                 })
             })
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -59,7 +52,8 @@ impl Database {
         let mut skills = IndexMap::new();
         for skill_res in skill_iter {
             let mut skill = skill_res.map_err(|e| AppError::Database(e.to_string()))?;
-            // REF-02: the enablement table wins over the legacy columns.
+            // REF-02/NX-04: the enablement table is the only source; a skill
+            // without rows is disabled everywhere.
             if let Some(apps) = enablement.get(&skill.id) {
                 enablement::apply(apps, |app, on| skill.apps.set_enabled_for(app, on));
             }
@@ -74,8 +68,7 @@ impl Database {
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, description, directory, repo_owner, repo_name, repo_branch,
-                        readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild,
-                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at
+                        readme_url, installed_at, content_hash, updated_at
                  FROM skills WHERE id = ?1",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -90,17 +83,11 @@ impl Database {
                 repo_name: row.get(5)?,
                 repo_branch: row.get(6)?,
                 readme_url: row.get(7)?,
-                apps: SkillApps {
-                    claude: row.get(8)?,
-                    codex: row.get(9)?,
-                    gemini: row.get(10)?,
-                    grokbuild: row.get(11)?,
-                    opencode: row.get(12)?,
-                    hermes: row.get(13)?,
-                },
-                installed_at: row.get(14)?,
-                content_hash: row.get(15)?,
-                updated_at: row.get::<_, i64>(16).unwrap_or(0),
+                // Filled from resource_app_enablement below.
+                apps: SkillApps::default(),
+                installed_at: row.get(8)?,
+                content_hash: row.get(9)?,
+                updated_at: row.get::<_, i64>(10).unwrap_or(0),
             })
         });
 
@@ -123,9 +110,8 @@ impl Database {
         conn.execute(
             "INSERT OR REPLACE INTO skills
              (id, name, description, directory, repo_owner, repo_name, repo_branch,
-              readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode, enabled_hermes,
-              installed_at, content_hash, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+              readme_url, installed_at, content_hash, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 skill.id,
                 skill.name,
@@ -135,12 +121,6 @@ impl Database {
                 skill.repo_name,
                 skill.repo_branch,
                 skill.readme_url,
-                skill.apps.claude,
-                skill.apps.codex,
-                skill.apps.gemini,
-                skill.apps.grokbuild,
-                skill.apps.opencode,
-                skill.apps.hermes,
                 skill.installed_at,
                 skill.content_hash,
                 skill.updated_at,
@@ -175,18 +155,19 @@ impl Database {
     /// 更新 Skill 的应用启用状态
     pub fn update_skill_apps(&self, id: &str, apps: &SkillApps) -> Result<bool, AppError> {
         let conn = lock_conn!(self.conn);
-        let affected = conn
-            .execute(
-                "UPDATE skills SET enabled_claude = ?1, enabled_codex = ?2, enabled_gemini = ?3, enabled_grokbuild = ?4, enabled_opencode = ?5, enabled_hermes = ?6 WHERE id = ?7",
-                params![apps.claude, apps.codex, apps.gemini, apps.grokbuild, apps.opencode, apps.hermes, id],
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM skills WHERE id = ?1)",
+                params![id],
+                |row| row.get(0),
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
-        if affected > 0 {
+        if exists {
             enablement::store(&conn, enablement::RESOURCE_SKILL, id, |app| {
                 apps.is_enabled_for(app)
             })?;
         }
-        Ok(affected > 0)
+        Ok(exists)
     }
 
     /// 更新 Skill 的内容哈希和更新时间

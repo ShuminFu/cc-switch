@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import type { Provider } from "@/types";
 import { uxApi, type AppId, type LiveChangePreview } from "@/lib/api";
 import { isReviewEnabled, setReviewEnabled } from "@/lib/reviewPrefs";

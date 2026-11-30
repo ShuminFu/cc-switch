@@ -8,7 +8,7 @@ import { placeholder } from "@codemirror/view";
 import { linter, Diagnostic } from "@codemirror/lint";
 import { useTranslation } from "react-i18next";
 import { Wand2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { formatJSON } from "@/utils/formatters";
 
 interface JsonEditorProps {
@@ -208,7 +208,11 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
       view.destroy();
       viewRef.current = null;
     };
-  }, [darkMode, rows, height, language, jsonLinter]); // 依赖项中不包含 onChange 和 placeholder，避免不必要的重建
+    // Deliberate: the CodeMirror view is rebuilt only when its look changes.
+    // `value` seeds the initial doc (later changes are synced by the effect
+    // below) and onChange/placeholder must not tear down the editor.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [darkMode, rows, height, language, jsonLinter]);
 
   // 当 value 从外部改变时更新编辑器内容
   useEffect(() => {

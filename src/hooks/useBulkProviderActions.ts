@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { providersApi, uxApi, type AppId } from "@/lib/api";
 import { extractErrorMessage } from "@/utils/errorUtils";
 

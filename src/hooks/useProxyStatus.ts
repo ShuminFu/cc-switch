@@ -5,7 +5,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@/lib/tauri";
 import { PROXY_STATE_SAFETY_POLL_MS } from "@/hooks/useProxyEventBridge";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { useTranslation } from "react-i18next";
 import type {
   ProxyStatus,

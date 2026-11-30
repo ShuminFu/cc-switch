@@ -13,7 +13,7 @@ import {
   HelpCircle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { useReadOmoLocalFile, useReadOmoSlimLocalFile } from "@/lib/query/omo";
 import {
   OMO_BUILTIN_AGENTS,
@@ -126,7 +126,7 @@ export function OmoFormFields({
 
   useEffect(() => {
     setCustomAgents(collectCustomModels(agents, builtinAgentKeys));
-  }, [agents]);
+  }, [agents, builtinAgentKeys]);
 
   useEffect(() => {
     setCustomCategories(collectCustomModels(categories, BUILTIN_CATEGORY_KEYS));
@@ -364,7 +364,10 @@ export function OmoFormFields({
       );
     }
   }, [
+    isSlim,
+    builtinAgentKeys,
     readLocalFile,
+    readSlimLocalFile,
     onAgentsChange,
     onCategoriesChange,
     onOtherFieldsStrChange,

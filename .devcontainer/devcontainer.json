@@ -1,0 +1,32 @@
+// DX-01: development container with everything the gate needs.
+// System packages come from scripts/bootstrap.sh (same list as CI), the Rust
+// toolchain from rust-toolchain.toml. Run the gate with `pnpm gate`.
+{
+  "name": "CC Switch",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "20" },
+    "ghcr.io/devcontainers/features/rust:1": { "profile": "minimal" }
+  },
+  "containerEnv": {
+    "CARGO_TARGET_DIR": "/workspaces/.cargo-target"
+  },
+  "onCreateCommand": "bash scripts/bootstrap.sh --deps-only",
+  "postCreateCommand": "bash scripts/bootstrap.sh",
+  "remoteUser": "vscode",
+  "forwardPorts": [3000, 1420],
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "tauri-apps.tauri-vscode",
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode",
+        "vitest.explorer"
+      ],
+      "settings": {
+        "rust-analyzer.cargo.targetDir": true
+      }
+    }
+  }
+}

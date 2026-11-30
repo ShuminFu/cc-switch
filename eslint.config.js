@@ -1,6 +1,7 @@
 // ESLint flat config (QA-01).
 // Correctness rules and `no-explicit-any` (FE-12) are errors; style/a11y
-// findings are warnings so they can be burned down incrementally (FE-08).
+// findings are warnings, but `pnpm lint` runs with `--max-warnings 0` (NX-06)
+// so any new warning fails CI too.
 import js from "@eslint/js";
 import globals from "globals";
 import tseslint from "typescript-eslint";
@@ -32,11 +33,18 @@ export default tseslint.config(
     rules: {
       "react-hooks/rules-of-hooks": "error",
       "react-hooks/exhaustive-deps": "warn",
+      // Every jsx-a11y recommended rule is on (including the ones the preset
+      // leaves off), with the preset's own options. Warnings are fatal in CI
+      // (`--max-warnings 0`, NX-06). Options matter: e.g. <input>/<textarea>
+      // labels are checked by label-has-associated-control (which understands
+      // wrapping <label>s) rather than control-has-associated-label.
       ...Object.fromEntries(
-        Object.keys(jsxA11y.configs.recommended.rules).map((rule) => [
-          rule,
-          "warn",
-        ]),
+        Object.entries(jsxA11y.configs.recommended.rules).map(
+          ([rule, value]) => [
+            rule,
+            Array.isArray(value) ? ["warn", ...value.slice(1)] : "warn",
+          ],
+        ),
       ),
       // Control characters are stripped on purpose in a few sanitizers.
       "no-control-regex": "off",
@@ -64,13 +72,19 @@ export default tseslint.config(
               importNames: ["invoke"],
               message: 'Import { invoke } from "@/lib/tauri" instead.',
             },
+            {
+              // DX-09: error toasts show the backend error code.
+              name: "sonner",
+              importNames: ["toast"],
+              message: 'Import { toast } from "@/lib/toast" instead.',
+            },
           ],
         },
       ],
     },
   },
   {
-    files: ["src/lib/tauri.ts", "tests/**/*.{ts,tsx}"],
+    files: ["src/lib/tauri.ts", "src/lib/toast.tsx", "tests/**/*.{ts,tsx}"],
     rules: { "no-restricted-imports": "off" },
   },
   {

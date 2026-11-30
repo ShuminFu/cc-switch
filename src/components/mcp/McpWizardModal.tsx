@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -219,6 +219,9 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
     );
     setWizardUrl("");
     setWizardHeaders("");
+    // Deliberate one-shot: seed the wizard from initialServer when it opens,
+    // without clobbering the user's edits when the parent re-renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
   const preview = generatePreview();

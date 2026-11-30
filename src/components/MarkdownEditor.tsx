@@ -130,7 +130,11 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       view.destroy();
       viewRef.current = null;
     };
-  }, [darkMode, readOnly, minHeight, maxHeight, placeholderText]); // 添加 placeholderText 依赖以支持国际化切换
+    // Deliberate: rebuild the CodeMirror view only when its look changes.
+    // `value` seeds the initial doc (synced by the effect below) and a new
+    // onChange identity must not tear down the editor.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [darkMode, readOnly, minHeight, maxHeight, placeholderText]);
 
   // 当 value 从外部改变时更新编辑器内容
   useEffect(() => {

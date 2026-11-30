@@ -1,4 +1,4 @@
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 // Pure helpers for the OMO / OMO Slim agent & category model editor.
 
 import type { TFunction } from "i18next";

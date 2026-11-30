@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 import { invoke } from "@/lib/tauri";
 import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
 import { useTauriEvent } from "@/hooks/useTauriEvent";

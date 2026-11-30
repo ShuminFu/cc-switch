@@ -24,6 +24,8 @@ There are many ways to contribute:
 - Rust (the exact version is pinned in `rust-toolchain.toml`; rustup installs it automatically)
 - [Tauri 2.0 prerequisites](https://v2.tauri.app/start/prerequisites/)
 
+`scripts/bootstrap.sh` installs all of the above on Linux (apt/dnf/pacman) and macOS and fetches the dependencies; `scripts/bootstrap.sh --gate` also runs the full CI gate. Or open the repository in the dev container (`.devcontainer/`), which runs the script for you; `pnpm gate` runs the same checks as CI.
+
 ### Quick Start
 
 ```bash
@@ -42,7 +44,7 @@ pnpm dev
 | `pnpm build` | Production build |
 | `pnpm typecheck` | TypeScript type checking |
 | `pnpm test:unit` | Run unit tests |
-| `pnpm lint` | ESLint (errors fail CI; warnings are being burned down) |
+| `pnpm lint` | ESLint (warnings fail too: `--max-warnings 0`) |
 | `pnpm format` | Format code (Prettier) |
 | `pnpm format:check` | Check code formatting |
 | `pnpm i18n:check` | Check that all locales have the same keys |
@@ -155,6 +157,8 @@ CC Switch supports English, Simplified Chinese, Traditional Chinese and Japanese
 - Node.js 20+ 和 pnpm 10+
 - Rust（具体版本固定在 `rust-toolchain.toml`，rustup 会自动安装）
 - [Tauri 2.0 开发环境](https://v2.tauri.app/start/prerequisites/)
+
+`scripts/bootstrap.sh` 可在 Linux（apt/dnf/pacman）和 macOS 上一键安装以上依赖并拉取项目依赖；`scripts/bootstrap.sh --gate` 还会运行完整的 CI 检查。也可以直接用开发容器（`.devcontainer/`）打开仓库，它会自动运行该脚本；`pnpm gate` 运行与 CI 相同的检查。
 
 ### 快速开始
 

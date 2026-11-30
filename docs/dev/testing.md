@@ -6,6 +6,22 @@
 | `pnpm typecheck` / `pnpm format:check` / `pnpm i18n:check` | static checks |
 | `cd src-tauri && cargo test` | Rust unit tests (`#[cfg(test)]` modules and `*/tests.rs`) + integration tests in `src-tauri/tests/` |
 | `cargo clippy --tests -- -D warnings` | lints (CI runs clippy on Linux, macOS and Windows) |
+| `pnpm test:coverage` | Vitest with coverage; thresholds in `vitest.config.ts`, CI also compares with main's baseline (NX-07) |
+| `pnpm gate` | everything CI checks, frontend then Rust |
+| `cd src-tauri && cargo bench --features bench --bench proxy_transforms --bench session_scan` | criterion benches (`benches/`): proxy transforms, SSE parsing/streaming, session scan (DX-05) |
+
+## CI layout (DX-02)
+
+* `frontend`: typecheck, lint (`--max-warnings 0`), format, i18n, file sizes, unit tests with coverage.
+* `rust-lint` and `rust-test` run in parallel on Linux and share a `Swatinem/rust-cache` key; the cache is only written on main.
+* `rust-test` runs `cargo test` as the unprivileged runner user and fails if a test left `/nonexistent` or files in the real `$HOME` behind (NX-11).
+* `rust-cross` (Windows, macOS) runs only when `src-tauri/` changed (always on main). `Backend Checks` is the single required status for all Rust jobs.
+* `bench.yml` runs the criterion benches on main (stored as the baseline) and on PRs touching `src-tauri/`; a bench more than 10% slower than main gets a PR comment.
+
+## Frontend test helpers
+
+* `tests/utils/mockCommand.ts`: answer a Tauri command for one test (`mockCommand("get_x", value | (args) => value | Error)`); other commands answer `null` (generated fallbacks).
+* `tests/lib/apiCommandContract.test.ts` checks that every wrapper in `src/lib/api` invokes a command registered in `lib.rs`.
 
 Accessibility: component tests call `expectNoSeriousA11yViolations()` (`tests/utils/axe.ts`, axe-core); see [accessibility.md](accessibility.md).
 
@@ -39,5 +55,5 @@ To add a protocol-bridge regression, capture the upstream SSE transcript (scrub 
 
 ## Notes
 
-* Tests that touch HOME use `CC_SWITCH_TEST_HOME`; never point them at a real profile.
+* Tests that touch HOME use `CC_SWITCH_TEST_HOME`; never point them at a real profile. CI runs the Rust tests as a non-root user, so writing to root-only paths fails the test.
 * Do not assert on UI text in a specific language unless the test sets the language explicitly.

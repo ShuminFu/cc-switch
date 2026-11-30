@@ -66,6 +66,22 @@ pub use mcp::{
     sync_single_server_to_gemini, sync_single_server_to_grokbuild,
 };
 pub use prompt::Prompt;
+
+/// DX-05: hot paths exposed to the criterion benches in `benches/` only
+/// (`cargo bench --features bench`). Not part of the app's API.
+#[cfg(feature = "bench")]
+#[doc(hidden)]
+pub mod bench_api {
+    pub use crate::proxy::providers::streaming::create_anthropic_sse_stream;
+    pub use crate::proxy::providers::transform::{
+        anthropic_to_openai_with_reasoning_content, openai_to_anthropic,
+    };
+    pub use crate::proxy::providers::transform_codex_anthropic::anthropic_sse_to_message_value;
+    pub use crate::proxy::providers::transform_responses::{
+        anthropic_to_responses, responses_to_anthropic,
+    };
+    pub use crate::session_manager::scan_sessions;
+}
 pub use provider::{Provider, ProviderMeta};
 pub use services::trash;
 pub use services::{

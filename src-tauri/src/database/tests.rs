@@ -230,7 +230,7 @@ fn schema_migration_adds_missing_columns_for_providers() {
         ("providers", "meta"),
         ("providers", "is_current"),
         ("provider_endpoints", "added_at"),
-        ("mcp_servers", "enabled_gemini"),
+        ("mcp_servers", "tags"),
         ("prompts", "updated_at"),
         ("skills", "installed_at"),
         ("skill_repos", "enabled"),
@@ -645,9 +645,14 @@ fn migration_from_v3_8_schema_v1_to_current_schema_v3() {
     assert_eq!(cost_multiplier, "1.0");
 
     // v2 -> v3：skills 表重建为统一结构，并设置 pending 标记（后续由启动时扫描文件系统重建数据）
+    // v22 (NX-04) then drops the legacy enabled_<app> columns again.
     assert!(
-        Database::has_column(&conn, "skills", "enabled_claude").expect("check skills v3 column"),
+        Database::has_column(&conn, "skills", "id").expect("check skills v3 column"),
         "skills table should be migrated to v3 structure"
+    );
+    assert!(
+        !Database::has_column(&conn, "skills", "enabled_claude").expect("check legacy column"),
+        "legacy enabled_<app> columns are dropped in v22"
     );
     let skills_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM skills", [], |r| r.get(0))
@@ -980,20 +985,28 @@ async fn proxy_config_cache_sees_updates() {
     );
 }
 
-/// REF-02: v12 → current keeps per-app enablement, now in
-/// `resource_app_enablement`.
+/// REF-02 / NX-04: v12 → current keeps per-app enablement, now only in
+/// `resource_app_enablement` (the legacy columns are gone after v22).
 #[test]
 fn migration_chain_from_v12_moves_enablement_into_table() {
     let conn = Connection::open_in_memory().expect("open");
     Database::create_tables_on_conn(&conn).expect("create tables");
-    // Shape a v12 database: no tables added after v12, no grokbuild columns.
+    // Shape a v12 database: no tables added after v12, legacy enablement
+    // columns for the apps of that time (no grokbuild yet).
     conn.execute_batch(
         "DROP TABLE resource_app_enablement;
-         DROP TABLE activity_events;
-         ALTER TABLE mcp_servers DROP COLUMN enabled_grokbuild;
-         ALTER TABLE skills DROP COLUMN enabled_grokbuild;",
+         DROP TABLE activity_events;",
     )
     .expect("shape v12");
+    for table in ["mcp_servers", "skills"] {
+        for app in ["claude", "codex", "gemini", "opencode", "hermes"] {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN enabled_{app} BOOLEAN NOT NULL DEFAULT 0"),
+                [],
+            )
+            .expect("add legacy column");
+        }
+    }
     Database::set_user_version(&conn, 12).expect("set version");
     conn.execute(
         "INSERT INTO mcp_servers (id, name, server_config, enabled_claude, enabled_codex)
@@ -1028,6 +1041,19 @@ fn migration_chain_from_v12_moves_enablement_into_table() {
     };
     assert_eq!(enabled("mcp", "fetch"), vec!["claude".to_string()]);
     assert_eq!(enabled("skill", "s1"), vec!["gemini".to_string()]);
+    for table in ["mcp_servers", "skills"] {
+        assert!(
+            !Database::has_column(&conn, table, "enabled_claude").unwrap(),
+            "{table}: legacy columns must be dropped by v22"
+        );
+    }
+    // Other data survives the table rebuild.
+    let name: String = conn
+        .query_row("SELECT name FROM mcp_servers WHERE id = 'fetch'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(name, "fetch");
 
     // Idempotent: running the migration again adds nothing.
     let before: i64 = conn
@@ -1070,12 +1096,8 @@ fn enablement_table_is_authoritative_and_schema_free() {
 
     {
         let conn = db.conn.lock().unwrap();
-        // Stale legacy column must not win.
-        conn.execute(
-            "UPDATE mcp_servers SET enabled_claude = 1 WHERE id = 'srv'",
-            [],
-        )
-        .unwrap();
+        // NX-04: there is no legacy column left that could disagree.
+        assert!(!Database::has_column(&conn, "mcp_servers", "enabled_claude").unwrap());
         // A row for an app this build does not know is ignored, not an error.
         conn.execute(
             "INSERT INTO resource_app_enablement VALUES ('mcp', 'srv', 'future-app', 1)",
@@ -1091,7 +1113,7 @@ fn enablement_table_is_authoritative_and_schema_free() {
     let read = db.get_all_mcp_servers().expect("read");
     let apps = &read["srv"].apps;
     assert!(apps.codex && apps.hermes);
-    assert!(!apps.claude, "legacy column must not override the table");
+    assert!(!apps.claude);
 
     db.delete_mcp_server("srv").expect("delete");
     let conn = db.conn.lock().unwrap();
@@ -1103,4 +1125,44 @@ fn enablement_table_is_authoritative_and_schema_free() {
         )
         .unwrap();
     assert_eq!(left, 0);
+}
+
+/// NX-04: a resource without enablement rows is disabled for every app (no
+/// fallback to columns anymore).
+#[test]
+fn resource_without_enablement_rows_is_disabled_everywhere() {
+    let db = Database::memory().expect("db");
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO mcp_servers (id, name, server_config) VALUES ('bare', 'bare', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO skills (id, name, directory) VALUES ('bare', 'bare', 'bare')",
+            [],
+        )
+        .unwrap();
+    }
+    let servers = db.get_all_mcp_servers().expect("servers");
+    assert_eq!(servers["bare"].apps, Default::default());
+    let skill = db
+        .get_installed_skill("bare")
+        .expect("skill")
+        .expect("exists");
+    assert_eq!(skill.apps, Default::default());
+
+    // update_skill_apps still reports whether the skill exists.
+    let apps = crate::app_config::SkillApps {
+        codex: true,
+        ..Default::default()
+    };
+    assert!(db.update_skill_apps("bare", &apps).expect("update"));
+    assert!(!db.update_skill_apps("missing", &apps).expect("update"));
+    assert!(
+        db.get_all_installed_skills().expect("skills")["bare"]
+            .apps
+            .codex
+    );
 }
