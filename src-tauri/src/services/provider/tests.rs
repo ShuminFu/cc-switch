@@ -1830,3 +1830,126 @@ fn update_current_omo_variant_rolls_back_file_when_plugin_sync_fails() {
         );
     });
 }
+
+// ---- CCS-524: every app's switch is serialized and reads inside the lock ----
+
+fn switch_waits_for_app_lock(app_type: AppType, provider: Provider) {
+    with_test_home(|state, _| {
+        // Hold the per-app switch lock, as a concurrent switch or takeover would.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("test runtime");
+        let guard = runtime.block_on(state.proxy_service.lock_switch_for_app(app_type.as_str()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let app = app_type.clone();
+            let id = provider.id.clone();
+            scope.spawn(move || {
+                let result = ProviderService::switch(state, app, &id);
+                tx.send(result.map(|_| ()).map_err(|e| e.to_string()))
+                    .expect("send result");
+            });
+
+            assert!(
+                rx.recv_timeout(std::time::Duration::from_millis(300))
+                    .is_err(),
+                "{app_type:?} switch must wait for the per-app switch lock"
+            );
+            // Seeded while the switch is blocked: only visible if providers
+            // are read after the lock is acquired.
+            state
+                .db
+                .save_provider(app_type.as_str(), &provider)
+                .expect("seed provider");
+            drop(guard);
+
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("switch finishes once the lock is released");
+            if let Err(err) = &result {
+                assert!(
+                    !err.contains("不存在"),
+                    "{app_type:?}: providers were read before the lock: {err}"
+                );
+            }
+            if !matches!(app_type, AppType::ClaudeDesktop) {
+                result.expect("switch succeeds");
+            }
+        });
+    });
+}
+
+#[test]
+#[serial]
+fn opencode_switch_is_serialized_and_reads_inside_lock() {
+    switch_waits_for_app_lock(
+        AppType::OpenCode,
+        Provider::with_id(
+            "oc-a".to_string(),
+            "OpenCode A".to_string(),
+            json!({
+                "npm": "@ai-sdk/openai-compatible",
+                "options": {"baseURL": "https://a.example/v1", "apiKey": "sk-a"},
+                "models": {"m": {"name": "m"}}
+            }),
+            None,
+        ),
+    );
+}
+
+#[test]
+#[serial]
+fn openclaw_switch_is_serialized_and_reads_inside_lock() {
+    switch_waits_for_app_lock(
+        AppType::OpenClaw,
+        Provider::with_id(
+            "claw-a".to_string(),
+            "OpenClaw A".to_string(),
+            json!({
+                "baseUrl": "https://a.example/v1",
+                "apiKey": "sk-a",
+                "api": "openai-completions",
+                "models": [{"id": "m", "name": "m"}]
+            }),
+            None,
+        ),
+    );
+}
+
+#[test]
+#[serial]
+fn hermes_switch_is_serialized_and_reads_inside_lock() {
+    switch_waits_for_app_lock(
+        AppType::Hermes,
+        Provider::with_id(
+            "hermes-a".to_string(),
+            "Hermes A".to_string(),
+            json!({
+                "name": "hermes-a",
+                "base_url": "https://a.example/v1",
+                "api_key": "sk-a",
+                "models": [{"id": "m"}]
+            }),
+            None,
+        ),
+    );
+}
+
+#[test]
+#[serial]
+fn claude_desktop_switch_is_serialized_and_reads_inside_lock() {
+    switch_waits_for_app_lock(
+        AppType::ClaudeDesktop,
+        Provider::with_id(
+            "desk-a".to_string(),
+            "Desktop A".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://a.example",
+                    "ANTHROPIC_AUTH_TOKEN": "sk-a"
+                }
+            }),
+            None,
+        ),
+    );
+}
