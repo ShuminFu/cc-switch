@@ -1,50 +1,54 @@
 //! 请求处理器
 //!
-//! 处理各种API端点的HTTP请求
+//! 每个代理路由由一个 [`RouteSpec`] 描述（应用、日志标签、客户端协议、请求体解码、
+//! 上游端点与错误形态），共用一条流水线 [`run_pipeline`]：
+//! 读取（限长）→ 解码 → `RequestContext::new` → `forward_with_retry` →
+//! 失败记录 → 交给路由自己的响应处理（透传或协议桥接，CCS-601）。
 //!
-//! 重构后的结构：
-//! - 通用逻辑提取到 `handler_context` 和 `response_processor` 模块
-//! - 各 handler 只保留独特的业务逻辑
-//! - Claude 的格式转换逻辑保留在此文件（用于 OpenRouter 旧接口回退）
+//! - `claude`：Claude 客户端 ⇄ OpenAI Chat / Responses / Gemini 上游的响应桥接
+//! - `codex`：Codex（Responses）客户端 ⇄ Chat / Anthropic 上游的响应桥接与错误体
+//! - `sniff`：上游响应体的现场诊断（#2234）
 
-use super::codec::protocol::{
-    bridge_response, bridge_stream, byte_stream, AnthropicCodec, ChatCodec, GeminiCodec,
-    ProtocolCodec, ResponsesCodec, TargetCaps,
-};
-use super::kinds::{ApiFormat, ProviderKind};
+mod claude;
+mod codex;
+mod sniff;
+
 use super::{
     content_encoding::{decompress_body, get_content_encoding, is_supported_content_encoding},
     error_mapper::{get_error_message, map_proxy_error_to_status},
     forwarder::ActiveConnectionGuard,
     handler_config::{
-        CLAUDE_PARSER_CONFIG, CODEX_BRIDGE_PARSER_CONFIG, CODEX_PARSER_CONFIG,
-        GEMINI_PARSER_CONFIG, OPENAI_PARSER_CONFIG,
+        CLAUDE_PARSER_CONFIG, CODEX_PARSER_CONFIG, GEMINI_PARSER_CONFIG, OPENAI_PARSER_CONFIG,
     },
     handler_context::RequestContext,
+    hyper_client::ProxyResponse,
     ingress::{client_error_response, parse_json_body, read_limited_body, ClientProtocol},
+    kinds::ApiFormat,
     providers::{
-        claude_api_format, codex_chat_history::record_responses_sse_stream, get_adapter,
-        streaming_codex_anthropic::responses_sse_events_from_anthropic_message,
-        transform_codex_chat, transform_gemini, transform_responses,
+        claude_api_format, get_adapter,
+        transform_codex_chat::{self, CodexToolContext},
+        transform_gemini::{self, AnthropicToolSchemaHints},
     },
-    response_processor::{
-        create_logged_passthrough_stream, process_response, read_decoded_body,
-        strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
-        transformed_sse_headers,
-    },
+    response_processor::process_response,
     server::ProxyState,
     types::*,
-    usage::{
-        collector::stream_usage_collector,
-        parser::TokenUsage,
-        recorder::{self, spawn_response_record},
-    },
     ProxyError,
 };
 use crate::app_config::AppType;
-use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
+use axum::{extract::State, http::StatusCode, Json};
 use bytes::Bytes;
 use serde_json::{json, Value};
+
+#[cfg(test)]
+use super::codec::protocol::{ChatCodec, ProtocolCodec, ResponsesCodec};
+#[cfg(test)]
+use claude::should_use_claude_transform_streaming;
+#[cfg(test)]
+use codex::codex_proxy_error_json;
+#[cfg(test)]
+use sniff::{body_looks_like_sse, body_snippet, upstream_body_parse_error};
+
+type HandlerResult = Result<axum::response::Response, ProxyError>;
 
 // ============================================================================
 // 健康检查和状态查询（简单端点）
@@ -92,35 +96,264 @@ pub async fn handle_models() -> Result<Json<Value>, ProxyError> {
 }
 
 // ============================================================================
-// Claude API 处理器（包含格式转换逻辑）
+// 路由描述与公共流水线（CCS-601）
+// ============================================================================
+
+/// How a route turns its request body into JSON.
+#[derive(Clone, Copy)]
+enum BodyDecode {
+    /// Plain JSON.
+    Json,
+    /// JSON, possibly zstd/gzip/… compressed by Codex clients.
+    CodexJson,
+    /// JSON, or no body at all (`Value::Null`) for read-only GET endpoints.
+    OptionalJson,
+}
+
+/// How a route derives the upstream endpoint.
+#[derive(Clone, Copy)]
+enum EndpointRule {
+    /// The request path and query, minus an optional local route prefix.
+    FromUri { strip_prefix: Option<&'static str> },
+    /// A fixed upstream path plus the client's query string.
+    Fixed(&'static str),
+}
+
+/// How forwarding errors reach the client.
+#[derive(Clone, Copy)]
+enum ErrorStyle {
+    /// `ProxyError`'s own response.
+    Proxy,
+    /// An enriched Responses-style error body (Codex clients).
+    Codex,
+}
+
+/// Everything that distinguishes one proxy route from another before the
+/// response is processed.
+struct RouteSpec {
+    app_type: AppType,
+    tag: &'static str,
+    app_type_str: &'static str,
+    client: ClientProtocol,
+    decode: BodyDecode,
+    endpoint: EndpointRule,
+    errors: ErrorStyle,
+    /// Gemini carries the model in the URI path.
+    model_from_uri: bool,
+}
+
+const CLAUDE_ROUTE: RouteSpec = RouteSpec {
+    app_type: AppType::Claude,
+    tag: "Claude",
+    app_type_str: "claude",
+    client: ClientProtocol::Anthropic,
+    decode: BodyDecode::Json,
+    endpoint: EndpointRule::FromUri { strip_prefix: None },
+    errors: ErrorStyle::Proxy,
+    model_from_uri: false,
+};
+
+const CLAUDE_DESKTOP_ROUTE: RouteSpec = RouteSpec {
+    app_type: AppType::ClaudeDesktop,
+    tag: "Claude Desktop",
+    app_type_str: "claude-desktop",
+    endpoint: EndpointRule::FromUri {
+        strip_prefix: Some("/claude-desktop"),
+    },
+    ..CLAUDE_ROUTE
+};
+
+const CODEX_CHAT_ROUTE: RouteSpec = RouteSpec {
+    app_type: AppType::Codex,
+    tag: "Codex",
+    app_type_str: "codex",
+    client: ClientProtocol::OpenAi,
+    decode: BodyDecode::CodexJson,
+    endpoint: EndpointRule::Fixed("/chat/completions"),
+    errors: ErrorStyle::Codex,
+    model_from_uri: false,
+};
+
+const CODEX_RESPONSES_ROUTE: RouteSpec = RouteSpec {
+    endpoint: EndpointRule::Fixed("/responses"),
+    ..CODEX_CHAT_ROUTE
+};
+
+const CODEX_COMPACT_ROUTE: RouteSpec = RouteSpec {
+    endpoint: EndpointRule::Fixed("/responses/compact"),
+    ..CODEX_CHAT_ROUTE
+};
+
+const GROK_RESPONSES_ROUTE: RouteSpec = RouteSpec {
+    app_type: AppType::GrokBuild,
+    tag: "Grok Build",
+    app_type_str: "grokbuild",
+    ..CODEX_RESPONSES_ROUTE
+};
+
+const GROK_COMPACT_ROUTE: RouteSpec = RouteSpec {
+    endpoint: EndpointRule::Fixed("/responses/compact"),
+    ..GROK_RESPONSES_ROUTE
+};
+
+const GEMINI_ROUTE: RouteSpec = RouteSpec {
+    app_type: AppType::Gemini,
+    tag: "Gemini",
+    app_type_str: "gemini",
+    client: ClientProtocol::Gemini,
+    decode: BodyDecode::OptionalJson,
+    endpoint: EndpointRule::FromUri { strip_prefix: None },
+    errors: ErrorStyle::Proxy,
+    model_from_uri: true,
+};
+
+/// A request that reached an upstream, ready for the route's response step.
+struct Forwarded<T> {
+    ctx: RequestContext,
+    response: ProxyResponse,
+    connection_guard: Option<ActiveConnectionGuard>,
+    claude_api_format: Option<ApiFormat>,
+    endpoint: String,
+    is_stream: bool,
+    /// What the route extracted from the request body before it was sent.
+    extra: T,
+}
+
+/// Outcome of the shared pipeline.
+enum Pipeline<T> {
+    Forwarded(Box<Forwarded<T>>),
+    /// The pipeline already produced the client response (client error or a
+    /// Codex-shaped forwarding error).
+    Done(axum::response::Response),
+}
+
+/// Runs the steps every route shares: bounded body read → decode →
+/// `RequestContext` → forward with failover → error logging. `extract` sees
+/// the decoded body before it is moved into the forwarder.
+async fn run_pipeline<T>(
+    state: &ProxyState,
+    request: axum::extract::Request,
+    spec: &RouteSpec,
+    extract: impl FnOnce(&Value) -> T,
+) -> Result<Pipeline<T>, ProxyError> {
+    let (parts, req_body) = request.into_parts();
+    let method = parts.method.clone();
+    let uri = parts.uri;
+    let mut headers = parts.headers;
+    let extensions = parts.extensions;
+    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
+        Ok(bytes) => bytes,
+        Err(e) => return Ok(Pipeline::Done(client_error_response(spec.client, e))),
+    };
+    let decoded = match spec.decode {
+        BodyDecode::Json => parse_json_body(&body_bytes),
+        BodyDecode::CodexJson => decode_codex_request_body(&mut headers, body_bytes)
+            .and_then(|bytes| parse_json_body(&bytes)),
+        // GET 类只读端点（/v1beta/models 等）没有请求体，不能强制 parse 为 JSON
+        BodyDecode::OptionalJson if body_bytes.is_empty() => Ok(Value::Null),
+        BodyDecode::OptionalJson => parse_json_body(&body_bytes),
+    };
+    let body = match decoded {
+        Ok(body) => body,
+        Err(e) => return Ok(Pipeline::Done(client_error_response(spec.client, e))),
+    };
+
+    let mut ctx = RequestContext::new(
+        state,
+        &body,
+        &headers,
+        spec.app_type.clone(),
+        spec.tag,
+        spec.app_type_str,
+    )
+    .await?;
+    if spec.model_from_uri {
+        ctx = ctx.with_model_from_uri(&uri);
+    }
+
+    let endpoint = match spec.endpoint {
+        EndpointRule::FromUri { strip_prefix } => {
+            let raw = uri
+                .path_and_query()
+                .map(|path_and_query| path_and_query.as_str())
+                .unwrap_or(uri.path());
+            strip_prefix
+                .and_then(|prefix| raw.strip_prefix(prefix))
+                .unwrap_or(raw)
+                .to_string()
+        }
+        EndpointRule::Fixed(path) => endpoint_with_query(&uri, path),
+    };
+
+    let is_stream = body
+        .get("stream")
+        .and_then(|s| s.as_bool())
+        .unwrap_or(false);
+    let extra = extract(&body);
+
+    let forwarder = ctx.create_forwarder(state);
+    let mut result = match forwarder
+        .forward_with_retry(
+            &spec.app_type,
+            method,
+            &endpoint,
+            body,
+            headers,
+            extensions,
+            ctx.get_providers(),
+        )
+        .await
+    {
+        Ok(result) => result,
+        Err(mut err) => {
+            if let Some(provider) = err.provider.take() {
+                ctx.provider = provider;
+            }
+            log_forward_error(state, &ctx, is_stream, &err.error);
+            return match spec.errors {
+                ErrorStyle::Proxy => Err(err.error),
+                ErrorStyle::Codex => Ok(Pipeline::Done(codex::build_codex_proxy_error_response(
+                    &ctx, &endpoint, &err.error,
+                )?)),
+            };
+        }
+    };
+
+    let connection_guard = result.connection_guard.take();
+    ctx.outbound_model = result.outbound_model.take();
+    ctx.provider = result.provider;
+    Ok(Pipeline::Forwarded(Box::new(Forwarded {
+        ctx,
+        response: result.response,
+        connection_guard,
+        claude_api_format: result.claude_api_format,
+        endpoint,
+        is_stream,
+        extra,
+    })))
+}
+
+// ============================================================================
+// Claude API 处理器
 // ============================================================================
 
 /// 处理 /v1/messages 请求（Claude API）
 ///
-/// Claude 处理器包含独特的格式转换逻辑：
-/// - 过去用于 OpenRouter 的 OpenAI Chat Completions 兼容接口（Anthropic ↔ OpenAI 转换）
-/// - 现在 OpenRouter 已推出 Claude Code 兼容接口，默认不再启用该转换（逻辑保留以备回退）
+/// 需要格式转换的供应商（OpenAI Chat / Responses / Gemini 上游）走 `claude` 模块的
+/// 响应桥接，其余透传。
 pub async fn handle_messages(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
-    handle_messages_for_app(state, request, AppType::Claude, "Claude", "claude", None).await
+) -> HandlerResult {
+    run_messages(&state, request, &CLAUDE_ROUTE).await
 }
 
 pub async fn handle_claude_desktop_messages(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
+) -> HandlerResult {
     validate_claude_desktop_gateway_auth(&state, request.headers())?;
-    handle_messages_for_app(
-        state,
-        request,
-        AppType::ClaudeDesktop,
-        "Claude Desktop",
-        "claude-desktop",
-        Some("/claude-desktop"),
-    )
-    .await
+    run_messages(&state, request, &CLAUDE_DESKTOP_ROUTE).await
 }
 
 pub async fn handle_claude_desktop_models(
@@ -139,101 +372,46 @@ pub async fn handle_claude_desktop_models(
     Ok(Json(response))
 }
 
-async fn handle_messages_for_app(
-    state: ProxyState,
+/// Tool schema hints of an Anthropic request (used by the Gemini bridge).
+fn tool_schema_hints(body: &Value) -> Option<AnthropicToolSchemaHints> {
+    let hints = transform_gemini::extract_anthropic_tool_schema_hints(body);
+    (!hints.is_empty()).then_some(hints)
+}
+
+async fn run_messages(
+    state: &ProxyState,
     request: axum::extract::Request,
-    app_type: AppType,
-    tag: &'static str,
-    app_type_str: &'static str,
-    strip_prefix: Option<&'static str>,
-) -> Result<axum::response::Response, ProxyError> {
-    let (parts, body) = request.into_parts();
-    let method = parts.method.clone();
-    let uri = parts.uri;
-    let headers = parts.headers;
-    let extensions = parts.extensions;
-    let body_bytes = match read_limited_body(body, state.max_request_body_bytes).await {
-        Ok(bytes) => bytes,
-        Err(e) => return Ok(client_error_response(ClientProtocol::Anthropic, e)),
+    spec: &RouteSpec,
+) -> HandlerResult {
+    let f = match run_pipeline(state, request, spec, tool_schema_hints).await? {
+        Pipeline::Forwarded(f) => *f,
+        Pipeline::Done(response) => return Ok(response),
     };
-    let body: Value = match parse_json_body(&body_bytes) {
-        Ok(body) => body,
-        Err(e) => return Ok(client_error_response(ClientProtocol::Anthropic, e)),
-    };
-
-    let mut ctx =
-        RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
-
-    let raw_endpoint = uri
-        .path_and_query()
-        .map(|path_and_query| path_and_query.as_str())
-        .unwrap_or(uri.path());
-    let endpoint = strip_prefix
-        .and_then(|prefix| raw_endpoint.strip_prefix(prefix))
-        .unwrap_or(raw_endpoint);
-
-    let is_stream = body
-        .get("stream")
-        .and_then(|s| s.as_bool())
-        .unwrap_or(false);
-
-    // 转发请求
-    let forwarder = ctx.create_forwarder(&state);
-    let mut result = match forwarder
-        .forward_with_retry(
-            &app_type,
-            method,
-            endpoint,
-            body.clone(),
-            headers,
-            extensions,
-            ctx.get_providers(),
-        )
-        .await
-    {
-        Ok(result) => result,
-        Err(mut err) => {
-            if let Some(provider) = err.provider.take() {
-                ctx.provider = provider;
-            }
-            log_forward_error(&state, &ctx, is_stream, &err.error);
-            return Err(err.error);
-        }
-    };
-
-    let connection_guard = result.connection_guard.take();
-    ctx.outbound_model = result.outbound_model.take();
-    ctx.provider = result.provider;
-    let api_format = result
+    let api_format = f
         .claude_api_format
-        .unwrap_or_else(|| claude_api_format(&ctx.provider));
-    let response = result.response;
+        .unwrap_or_else(|| claude_api_format(&f.ctx.provider));
 
     // 检查是否需要格式转换（OpenRouter 等中转服务）
-    let adapter = get_adapter(&app_type);
-    let needs_transform = adapter.needs_transform(&ctx.provider);
-
-    // Claude 特有：格式转换处理
-    if needs_transform {
-        return handle_claude_transform(
-            response,
-            &ctx,
-            &state,
-            &body,
-            is_stream,
+    if get_adapter(&spec.app_type).needs_transform(&f.ctx.provider) {
+        return claude::handle_claude_transform(
+            f.response,
+            &f.ctx,
+            state,
+            f.extra,
+            f.is_stream,
             api_format,
-            connection_guard,
+            f.connection_guard,
         )
         .await;
     }
 
     // 通用响应处理（透传模式）
     process_response(
-        response,
-        &ctx,
-        &state,
+        f.response,
+        &f.ctx,
+        state,
         &CLAUDE_PARSER_CONFIG,
-        connection_guard,
+        f.connection_guard,
     )
     .await
 }
@@ -265,211 +443,104 @@ fn validate_claude_desktop_gateway_auth(
     Ok(())
 }
 
-/// Claude 格式转换处理（独有逻辑）
-///
-/// 支持 OpenAI Chat Completions 和 Responses API 两种格式的转换
-async fn handle_claude_transform(
-    response: super::hyper_client::ProxyResponse,
-    ctx: &RequestContext,
+// ============================================================================
+// Codex API 处理器
+// ============================================================================
+
+/// 处理 /v1/chat/completions 请求（OpenAI Chat Completions API - Codex CLI）
+pub async fn handle_chat_completions(
+    State(state): State<ProxyState>,
+    request: axum::extract::Request,
+) -> HandlerResult {
+    let f = match run_pipeline(&state, request, &CODEX_CHAT_ROUTE, |_| ()).await? {
+        Pipeline::Forwarded(f) => *f,
+        Pipeline::Done(response) => return Ok(response),
+    };
+    process_response(
+        f.response,
+        &f.ctx,
+        &state,
+        &OPENAI_PARSER_CONFIG,
+        f.connection_guard,
+    )
+    .await
+}
+
+/// 处理 /v1/responses 请求（OpenAI Responses API - Codex CLI 透传）
+pub async fn handle_responses(
+    State(state): State<ProxyState>,
+    request: axum::extract::Request,
+) -> HandlerResult {
+    run_responses(&state, request, &CODEX_RESPONSES_ROUTE).await
+}
+
+pub async fn handle_grokbuild_responses(
+    State(state): State<ProxyState>,
+    request: axum::extract::Request,
+) -> HandlerResult {
+    run_responses(&state, request, &GROK_RESPONSES_ROUTE).await
+}
+
+/// 处理 /v1/responses/compact 请求（OpenAI Responses Compact API - Codex CLI 透传）
+pub async fn handle_responses_compact(
+    State(state): State<ProxyState>,
+    request: axum::extract::Request,
+) -> HandlerResult {
+    run_responses(&state, request, &CODEX_COMPACT_ROUTE).await
+}
+
+pub async fn handle_grokbuild_responses_compact(
+    State(state): State<ProxyState>,
+    request: axum::extract::Request,
+) -> HandlerResult {
+    run_responses(&state, request, &GROK_COMPACT_ROUTE).await
+}
+
+/// Responses routes: passthrough, or bridged to an Anthropic / Chat upstream.
+async fn run_responses(
     state: &ProxyState,
-    original_body: &Value,
-    is_stream: bool,
-    api_format: ApiFormat,
-    connection_guard: Option<ActiveConnectionGuard>,
-) -> Result<axum::response::Response, ProxyError> {
-    let status = response.status();
-    let is_codex_oauth = ProviderKind::is_codex_oauth(&ctx.provider);
-    // Codex OAuth 会把 openai_responses 响应强制升级为 SSE，即使客户端发的是 stream:false。
-    // should_use_claude_transform_streaming 默认会把这个组合路由到流式转换器——虽然能避免
-    // JSON parse 报 422，但会让非流客户端收到 text/event-stream，违反 Anthropic 非流语义。
-    // 这里为这个特定组合打开 override：把上游 SSE 聚合成 Anthropic JSON 回给客户端，其它
-    // 场景（任意上游 is_sse、非 Codex OAuth 等）仍沿用原有流式兜底。
-    let aggregate_codex_oauth_responses_sse =
-        !is_stream && is_codex_oauth && api_format == ApiFormat::OpenaiResponses;
-    let use_streaming = if aggregate_codex_oauth_responses_sse {
-        false
-    } else {
-        should_use_claude_transform_streaming(
-            is_stream,
-            response.is_sse(),
-            api_format,
-            is_codex_oauth,
+    request: axum::extract::Request,
+    spec: &RouteSpec,
+) -> HandlerResult {
+    let extract_tools: fn(&Value) -> CodexToolContext =
+        transform_codex_chat::build_codex_tool_context_from_request;
+    let f = match run_pipeline(state, request, spec, extract_tools).await? {
+        Pipeline::Forwarded(f) => *f,
+        Pipeline::Done(response) => return Ok(response),
+    };
+
+    if super::providers::should_convert_codex_responses_to_anthropic(&f.ctx.provider, &f.endpoint) {
+        return codex::handle_codex_anthropic_to_responses_transform(
+            f.response,
+            &f.ctx,
+            state,
+            f.is_stream,
+            f.connection_guard,
+            f.extra,
         )
-    };
-    let tool_schema_hints = transform_gemini::extract_anthropic_tool_schema_hints(original_body);
-    let tool_schema_hints = (!tool_schema_hints.is_empty()).then_some(tool_schema_hints);
-
-    if use_streaming {
-        let upstream_headers = response.headers().clone();
-        // 根据 api_format 选择流式转换器
-        let stream = response.bytes_stream();
-        let caps = TargetCaps {
-            gemini_shadow_stream: Some(state.gemini_shadow.clone()),
-            provider_id: Some(&ctx.provider.id),
-            session_id: Some(&ctx.session_id),
-            tool_schema_hints: tool_schema_hints.as_ref(),
-            ..Default::default()
-        };
-        let sse_stream = bridge_stream(
-            claude_upstream_codec(api_format),
-            &AnthropicCodec,
-            byte_stream(stream),
-            &caps,
-        )?;
-
-        // 创建使用量收集器；关闭 usage logging 时不要再解析转换后的 SSE。
-        let usage_collector =
-            stream_usage_collector(ctx, state, status.as_u16(), &CLAUDE_PARSER_CONFIG);
-
-        // 获取流式超时配置
-        let timeout_config = ctx.streaming_timeout_config();
-
-        let logged_stream = create_logged_passthrough_stream(
-            sse_stream,
-            "Claude/OpenRouter",
-            usage_collector,
-            timeout_config,
-            connection_guard,
-        );
-
-        // CCS-507: keep upstream status and request-id / rate-limit headers.
-        let headers = transformed_sse_headers(&upstream_headers, ClientProtocol::Anthropic);
-        let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((status, headers, body).into_response());
+        .await;
     }
 
-    // 非流式响应转换 (OpenAI/Responses → Anthropic)
-    // CCS-503: total non-streaming timeout from the request's TimeoutPolicy,
-    // independent of failover.
-    let body_timeout = ctx.timeouts.total_non_stream;
-    let (mut response_headers, _status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+    if super::providers::should_convert_codex_responses_to_chat(&f.ctx.provider, &f.endpoint) {
+        return codex::handle_codex_chat_to_responses_transform(
+            f.response,
+            &f.ctx,
+            state,
+            f.is_stream,
+            f.connection_guard,
+            f.extra,
+        )
+        .await;
+    }
 
-    let body_str = String::from_utf8_lossy(&body_bytes);
-
-    let upstream_response: Value = if aggregate_codex_oauth_responses_sse {
-        ResponsesCodec.collect_sse(&body_str)?
-    } else {
-        match serde_json::from_slice(&body_bytes) {
-            Ok(value) => value,
-            // 兜底嗅探（#2234）：部分网关对 stream:false 强制返回 SSE 体，却把
-            // Content-Type 标成 application/json 等，is_sse() 的 header 检查失效。
-            // 此时按 SSE 聚合成单个 JSON 再走既有非流转换器，客户端仍收到
-            // Anthropic JSON，非流语义不变。gemini_native 暂无聚合器，落诊断错误。
-            Err(_) if body_looks_like_sse(&body_str) && api_format != ApiFormat::GeminiNative => {
-                log::warn!(
-                    "[Claude] 上游对非流请求返回未标记的 SSE 体（api_format={api_format}），按 SSE 聚合兜底"
-                );
-                let aggregated = claude_upstream_codec(api_format).collect_sse(&body_str);
-                // 聚合也失败时：保留全量 body 服务端日志，并给客户端错误附带同款
-                // 现场诊断（content-type/body 摘要），否则命中嗅探臂的用户只拿到
-                // 裸聚合错误、丢失非嗅探臂已有的诊断增强（C7）
-                aggregated.map_err(|e| {
-                    log::error!(
-                        "[Claude] SSE 聚合兜底失败: {e}, body: {}",
-                        super::redact::truncate_body(&body_str)
-                    );
-                    aggregate_fallback_error(e, &response_headers, &body_str)
-                })?
-            }
-            Err(e) => {
-                log::error!(
-                    "[Claude] 解析上游响应失败: {e}, body: {}",
-                    super::redact::truncate_body(&body_str)
-                );
-                return Err(upstream_body_parse_error(
-                    "Failed to parse upstream response",
-                    &e,
-                    &response_headers,
-                    &body_str,
-                ));
-            }
-        }
-    };
-
-    // Preserve raw Responses usage so a post-upstream conversion failure still
-    // records the tokens already consumed by the successful upstream request.
-    let raw_usage_response = (api_format == ApiFormat::OpenaiResponses).then(|| {
-        json!({
-            "id": upstream_response.get("id").cloned().unwrap_or(Value::Null),
-            "model": upstream_response.get("model").cloned().unwrap_or(Value::Null),
-            "usage": transform_responses::build_anthropic_usage_from_responses(
-                upstream_response.get("usage")
-            )
-        })
-    });
-
-    // 根据 api_format 选择非流式转换器
-    let caps = TargetCaps {
-        gemini_shadow: Some(state.gemini_shadow.as_ref()),
-        provider_id: Some(&ctx.provider.id),
-        session_id: Some(&ctx.session_id),
-        tool_schema_hints: tool_schema_hints.as_ref(),
-        ..Default::default()
-    };
-    let transform_result = bridge_response(
-        claude_upstream_codec(api_format),
-        &AnthropicCodec,
-        upstream_response,
-        &caps,
-    );
-    let anthropic_response = match transform_result {
-        Ok(response) => response,
-        Err(error) => {
-            log::error!("[Claude] 转换响应失败: {error}");
-            if let Some(response) = raw_usage_response.as_ref() {
-                // The upstream request already succeeded and consumed tokens. Persist
-                // usage before returning the terminal transform error to the client.
-                recorder::record(
-                    state,
-                    recorder::response_record(
-                        ctx,
-                        Some(response),
-                        TokenUsage::from_claude_response,
-                        status.as_u16(),
-                    ),
-                )
-                .await;
-            }
-            return Err(error);
-        }
-    };
-
-    // 记录使用量（缺 usage 时记为 usage_missing 行，与透传路径同一策略，CCS-505）
-    spawn_response_record(
+    process_response(
+        f.response,
+        &f.ctx,
         state,
-        ctx,
-        Some(&anthropic_response),
-        TokenUsage::from_claude_response,
-        status.as_u16(),
-    );
-
-    // 构建响应
-    let mut builder = axum::response::Response::builder().status(status);
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-
-    let response_body = serde_json::to_vec(&anthropic_response).map_err(|e| {
-        log::error!("[Claude] 序列化响应失败: {e}");
-        ProxyError::TransformError(format!("Failed to serialize response: {e}"))
-    })?;
-
-    let body = axum::body::Body::from(response_body);
-    builder.body(body).map_err(|e| {
-        log::error!("[Claude] 构建响应失败: {e}");
-        ProxyError::Internal(format!("Failed to build response: {e}"))
-    })
+        &CODEX_PARSER_CONFIG,
+        f.connection_guard,
+    )
+    .await
 }
 
 fn endpoint_with_query(uri: &axum::http::Uri, endpoint: &str) -> String {
@@ -523,954 +594,26 @@ fn decode_codex_request_body(
 }
 
 // ============================================================================
-// Codex API 处理器
-// ============================================================================
-
-/// 处理 /v1/chat/completions 请求（OpenAI Chat Completions API - Codex CLI）
-pub async fn handle_chat_completions(
-    State(state): State<ProxyState>,
-    request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
-    let (parts, req_body) = request.into_parts();
-    let method = parts.method.clone();
-    let uri = parts.uri;
-    let mut headers = parts.headers;
-    let extensions = parts.extensions;
-    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
-        Ok(bytes) => bytes,
-        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
-    };
-    let body: Value = match decode_codex_request_body(&mut headers, body_bytes)
-        .and_then(|bytes| parse_json_body(&bytes))
-    {
-        Ok(body) => body,
-        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
-    };
-
-    let mut ctx =
-        RequestContext::new(&state, &body, &headers, AppType::Codex, "Codex", "codex").await?;
-    let endpoint = endpoint_with_query(&uri, "/chat/completions");
-
-    let is_stream = body
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    let forwarder = ctx.create_forwarder(&state);
-    let mut result = match forwarder
-        .forward_with_retry(
-            &AppType::Codex,
-            method,
-            &endpoint,
-            body,
-            headers,
-            extensions,
-            ctx.get_providers(),
-        )
-        .await
-    {
-        Ok(result) => result,
-        Err(mut err) => {
-            if let Some(provider) = err.provider.take() {
-                ctx.provider = provider;
-            }
-            log_forward_error(&state, &ctx, is_stream, &err.error);
-            return build_codex_proxy_error_response(&ctx, &endpoint, &err.error);
-        }
-    };
-
-    let connection_guard = result.connection_guard.take();
-    ctx.outbound_model = result.outbound_model.take();
-    ctx.provider = result.provider;
-    let response = result.response;
-
-    process_response(
-        response,
-        &ctx,
-        &state,
-        &OPENAI_PARSER_CONFIG,
-        connection_guard,
-    )
-    .await
-}
-
-/// 处理 /v1/responses 请求（OpenAI Responses API - Codex CLI 透传）
-pub async fn handle_responses(
-    State(state): State<ProxyState>,
-    request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_for_app(state, request, AppType::Codex, "Codex", "codex").await
-}
-
-pub async fn handle_grokbuild_responses(
-    State(state): State<ProxyState>,
-    request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_for_app(
-        state,
-        request,
-        AppType::GrokBuild,
-        "Grok Build",
-        "grokbuild",
-    )
-    .await
-}
-
-async fn handle_responses_for_app(
-    state: ProxyState,
-    request: axum::extract::Request,
-    app_type: AppType,
-    tag: &'static str,
-    app_type_str: &'static str,
-) -> Result<axum::response::Response, ProxyError> {
-    let (parts, req_body) = request.into_parts();
-    let method = parts.method.clone();
-    let uri = parts.uri;
-    let mut headers = parts.headers;
-    let extensions = parts.extensions;
-    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
-        Ok(bytes) => bytes,
-        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
-    };
-    let body: Value = match decode_codex_request_body(&mut headers, body_bytes)
-        .and_then(|bytes| parse_json_body(&bytes))
-    {
-        Ok(body) => body,
-        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
-    };
-
-    let mut ctx =
-        RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
-    let endpoint = endpoint_with_query(&uri, "/responses");
-
-    let is_stream = body
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let codex_tool_context = transform_codex_chat::build_codex_tool_context_from_request(&body);
-
-    let forwarder = ctx.create_forwarder(&state);
-    let mut result = match forwarder
-        .forward_with_retry(
-            &app_type,
-            method,
-            &endpoint,
-            body,
-            headers,
-            extensions,
-            ctx.get_providers(),
-        )
-        .await
-    {
-        Ok(result) => result,
-        Err(mut err) => {
-            if let Some(provider) = err.provider.take() {
-                ctx.provider = provider;
-            }
-            log_forward_error(&state, &ctx, is_stream, &err.error);
-            return build_codex_proxy_error_response(&ctx, &endpoint, &err.error);
-        }
-    };
-
-    let connection_guard = result.connection_guard.take();
-    ctx.outbound_model = result.outbound_model.take();
-    ctx.provider = result.provider;
-    let response = result.response;
-
-    if super::providers::should_convert_codex_responses_to_anthropic(&ctx.provider, &endpoint) {
-        return handle_codex_anthropic_to_responses_transform(
-            response,
-            &ctx,
-            &state,
-            is_stream,
-            connection_guard,
-            codex_tool_context,
-        )
-        .await;
-    }
-
-    if super::providers::should_convert_codex_responses_to_chat(&ctx.provider, &endpoint) {
-        return handle_codex_chat_to_responses_transform(
-            response,
-            &ctx,
-            &state,
-            is_stream,
-            connection_guard,
-            codex_tool_context,
-        )
-        .await;
-    }
-
-    process_response(
-        response,
-        &ctx,
-        &state,
-        &CODEX_PARSER_CONFIG,
-        connection_guard,
-    )
-    .await
-}
-
-/// 处理 /v1/responses/compact 请求（OpenAI Responses Compact API - Codex CLI 透传）
-pub async fn handle_responses_compact(
-    State(state): State<ProxyState>,
-    request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_compact_for_app(state, request, AppType::Codex, "Codex", "codex").await
-}
-
-pub async fn handle_grokbuild_responses_compact(
-    State(state): State<ProxyState>,
-    request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_compact_for_app(
-        state,
-        request,
-        AppType::GrokBuild,
-        "Grok Build",
-        "grokbuild",
-    )
-    .await
-}
-
-async fn handle_responses_compact_for_app(
-    state: ProxyState,
-    request: axum::extract::Request,
-    app_type: AppType,
-    tag: &'static str,
-    app_type_str: &'static str,
-) -> Result<axum::response::Response, ProxyError> {
-    let (parts, req_body) = request.into_parts();
-    let method = parts.method.clone();
-    let uri = parts.uri;
-    let mut headers = parts.headers;
-    let extensions = parts.extensions;
-    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
-        Ok(bytes) => bytes,
-        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
-    };
-    let body: Value = match decode_codex_request_body(&mut headers, body_bytes)
-        .and_then(|bytes| parse_json_body(&bytes))
-    {
-        Ok(body) => body,
-        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
-    };
-
-    let mut ctx =
-        RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
-    let endpoint = endpoint_with_query(&uri, "/responses/compact");
-
-    let is_stream = body
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let codex_tool_context = transform_codex_chat::build_codex_tool_context_from_request(&body);
-
-    let forwarder = ctx.create_forwarder(&state);
-    let mut result = match forwarder
-        .forward_with_retry(
-            &app_type,
-            method,
-            &endpoint,
-            body,
-            headers,
-            extensions,
-            ctx.get_providers(),
-        )
-        .await
-    {
-        Ok(result) => result,
-        Err(mut err) => {
-            if let Some(provider) = err.provider.take() {
-                ctx.provider = provider;
-            }
-            log_forward_error(&state, &ctx, is_stream, &err.error);
-            return build_codex_proxy_error_response(&ctx, &endpoint, &err.error);
-        }
-    };
-
-    let connection_guard = result.connection_guard.take();
-    ctx.outbound_model = result.outbound_model.take();
-    ctx.provider = result.provider;
-    let response = result.response;
-
-    if super::providers::should_convert_codex_responses_to_anthropic(&ctx.provider, &endpoint) {
-        return handle_codex_anthropic_to_responses_transform(
-            response,
-            &ctx,
-            &state,
-            is_stream,
-            connection_guard,
-            codex_tool_context,
-        )
-        .await;
-    }
-
-    if super::providers::should_convert_codex_responses_to_chat(&ctx.provider, &endpoint) {
-        return handle_codex_chat_to_responses_transform(
-            response,
-            &ctx,
-            &state,
-            is_stream,
-            connection_guard,
-            codex_tool_context,
-        )
-        .await;
-    }
-
-    process_response(
-        response,
-        &ctx,
-        &state,
-        &CODEX_PARSER_CONFIG,
-        connection_guard,
-    )
-    .await
-}
-
-async fn handle_codex_chat_to_responses_transform(
-    response: super::hyper_client::ProxyResponse,
-    ctx: &RequestContext,
-    state: &ProxyState,
-    is_stream: bool,
-    connection_guard: Option<ActiveConnectionGuard>,
-    tool_context: transform_codex_chat::CodexToolContext,
-) -> Result<axum::response::Response, ProxyError> {
-    let status = response.status();
-
-    if !status.is_success() {
-        // 上游 Chat 错误体形状与 Responses 不一致（如 MiniMax 的 base_resp、自定义 detail 字段）；
-        // 直接透传会让 Codex 客户端无法识别错误码。这里统一转换为 Responses 风格
-        // `{"error": {message, type, code, param}}`，保留原始 HTTP 状态码。
-        return handle_codex_chat_error_response(response, ctx, status).await;
-    }
-
-    if is_stream || response.is_sse() {
-        let upstream_headers = response.headers().clone();
-        let stream = response.bytes_stream();
-        let caps = TargetCaps {
-            tool_context: Some(&tool_context),
-            ..Default::default()
-        };
-        let sse_stream = bridge_stream(&ChatCodec, &ResponsesCodec, byte_stream(stream), &caps)?;
-        let sse_stream = record_responses_sse_stream(sse_stream, state.codex_chat_history.clone());
-
-        let usage_collector =
-            stream_usage_collector(ctx, state, status.as_u16(), &CODEX_BRIDGE_PARSER_CONFIG);
-
-        let logged_stream = create_logged_passthrough_stream(
-            sse_stream,
-            ctx.tag,
-            usage_collector,
-            ctx.streaming_timeout_config(),
-            connection_guard,
-        );
-
-        // CCS-507: keep upstream status and request-id / rate-limit headers.
-        let headers = transformed_sse_headers(&upstream_headers, ClientProtocol::OpenAi);
-        let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((status, headers, body).into_response());
-    }
-
-    let _connection_guard = connection_guard;
-    // CCS-503: total non-streaming timeout from the request's TimeoutPolicy,
-    // independent of failover.
-    let body_timeout = ctx.timeouts.total_non_stream;
-    let (mut response_headers, status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
-    let body_str = String::from_utf8_lossy(&body_bytes);
-    let chat_response: Value = match serde_json::from_slice(&body_bytes) {
-        Ok(value) => value,
-        // 与 Claude 侧 handle_claude_transform 对称的兜底嗅探（#2234）：
-        // 上游对 stream:false 返回未标记 Content-Type 的 SSE 体时按 SSE 聚合。
-        Err(_) if body_looks_like_sse(&body_str) => {
-            log::warn!("[Codex] 上游对非流请求返回未标记的 SSE 体，按 Chat SSE 聚合兜底");
-            // 聚合也失败时：保留全量 body 服务端日志，并给客户端错误附带现场诊断（C7）
-            ChatCodec.collect_sse(&body_str).map_err(|e| {
-                log::error!(
-                    "[Codex] SSE 聚合兜底失败: {e}, body: {}",
-                    super::redact::truncate_body(&body_str)
-                );
-                aggregate_fallback_error(e, &response_headers, &body_str)
-            })?
-        }
-        Err(e) => {
-            log::error!(
-                "[Codex] 解析 Chat 上游响应失败: {e}, body: {}",
-                super::redact::truncate_body(&body_str)
-            );
-            return Err(upstream_body_parse_error(
-                "Failed to parse upstream chat response",
-                &e,
-                &response_headers,
-                &body_str,
-            ));
-        }
-    };
-    let caps = TargetCaps {
-        tool_context: Some(&tool_context),
-        ..Default::default()
-    };
-    let responses_response = bridge_response(&ChatCodec, &ResponsesCodec, chat_response, &caps)
-        .map_err(|e| {
-            log::error!("[Codex] Chat → Responses 响应转换失败: {e}");
-            e
-        })?;
-    state
-        .codex_chat_history
-        .record_response(&responses_response)
-        .await;
-
-    // 上游非流式 Chat 省略 usage 时，chat_usage_to_responses_usage 会合成全 0 usage
-    // (transform_codex_chat.rs:1581)，from_codex_response 对 input/output 字段存在(哪怕=0)
-    // 即返回 Some。用 has_billable_tokens 闸门跳过全 0，避免空行虚增请求数——与流式分支
-    // 及 Claude transform handler 的 skip 行为对齐。
-    spawn_response_record(
-        state,
-        ctx,
-        Some(&responses_response),
-        TokenUsage::from_codex_response_auto,
-        status.as_u16(),
-    );
-
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-
-    let response_body = serde_json::to_vec(&responses_response).map_err(|e| {
-        log::error!("[Codex] 序列化 Responses 响应失败: {e}");
-        ProxyError::TransformError(format!("Failed to serialize responses response: {e}"))
-    })?;
-
-    builder
-        .body(axum::body::Body::from(response_body))
-        .map_err(|e| {
-            log::error!("[Codex] 构建 Responses 响应失败: {e}");
-            ProxyError::Internal(format!("Failed to build response: {e}"))
-        })
-}
-
-/// Response-transform handler for the Codex (Responses) ↔ Anthropic Messages gateway.
-///
-/// Parallel to `handle_codex_chat_to_responses_transform`: the upstream speaks
-/// Anthropic Messages, and this converts the response back into the Responses form
-/// Codex expects (both streaming and non-streaming). Error bodies reuse
-/// `handle_codex_chat_error_response` (whose extraction logic also works for
-/// Anthropic's `{"error":{type,message}}`). It does not involve codex_chat_history
-/// (tool ids round-trip natively through Anthropic).
-async fn handle_codex_anthropic_to_responses_transform(
-    response: super::hyper_client::ProxyResponse,
-    ctx: &RequestContext,
-    state: &ProxyState,
-    is_stream: bool,
-    connection_guard: Option<ActiveConnectionGuard>,
-    codex_tool_context: transform_codex_chat::CodexToolContext,
-) -> Result<axum::response::Response, ProxyError> {
-    let status = response.status();
-
-    if !status.is_success() {
-        return handle_codex_chat_error_response(response, ctx, status).await;
-    }
-
-    // Preserve live streaming when the gateway marks SSE correctly or omits an
-    // explicit JSON media type. Explicit JSON is buffered below so 2xx error
-    // envelopes and gateways that ignore stream:true can be converted faithfully.
-    if response.is_sse() || (is_stream && !response.is_json()) {
-        let upstream_headers = response.headers().clone();
-        let stream = response.bytes_stream();
-        let caps = TargetCaps {
-            tool_context: Some(&codex_tool_context),
-            ..Default::default()
-        };
-        let sse_stream =
-            bridge_stream(&AnthropicCodec, &ResponsesCodec, byte_stream(stream), &caps)?;
-        return build_codex_anthropic_sse_response(
-            sse_stream,
-            ctx,
-            state,
-            status,
-            &upstream_headers,
-            connection_guard,
-        );
-    }
-
-    // CCS-503: total non-streaming timeout from the request's TimeoutPolicy,
-    // independent of failover.
-    let body_timeout = ctx.timeouts.total_non_stream;
-    let (mut response_headers, status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
-    let body_str = String::from_utf8_lossy(&body_bytes);
-    let anthropic_response: Value = match serde_json::from_slice(&body_bytes) {
-        Ok(value) => value,
-        // Fallback sniffing symmetric to the chat / claude side (#2234): when the
-        // upstream returns an Anthropic SSE body with an unmarked Content-Type,
-        // aggregate it back into a message before continuing the conversion.
-        Err(_) if body_looks_like_sse(&body_str) => {
-            log::warn!("[Codex] Upstream returned an unmarked Anthropic SSE body, falling back to aggregation");
-            AnthropicCodec.collect_sse(&body_str).map_err(|e| {
-                log::error!("[Codex] Failed to aggregate Anthropic SSE body: {e}");
-                e
-            })?
-        }
-        Err(e) => {
-            log::error!(
-                "[Codex] Failed to parse Anthropic upstream response: {e}, body: {}",
-                super::redact::truncate_body(&body_str)
-            );
-            return Err(upstream_body_parse_error(
-                "Failed to parse upstream anthropic response",
-                &e,
-                &response_headers,
-                &body_str,
-            ));
-        }
-    };
-
-    if is_stream {
-        let events =
-            responses_sse_events_from_anthropic_message(&anthropic_response, codex_tool_context);
-        let sse_stream = futures::stream::iter(events.into_iter().map(Ok::<Bytes, std::io::Error>));
-        return build_codex_anthropic_sse_response(
-            sse_stream,
-            ctx,
-            state,
-            status,
-            &response_headers,
-            connection_guard,
-        );
-    }
-
-    let _connection_guard = connection_guard;
-    let caps = TargetCaps {
-        tool_context: Some(&codex_tool_context),
-        ..Default::default()
-    };
-    let responses_response =
-        bridge_response(&AnthropicCodec, &ResponsesCodec, anthropic_response, &caps).map_err(
-            |e| {
-                log::error!("[Codex] Failed to convert Anthropic response to Responses: {e}");
-                e
-            },
-        )?;
-
-    spawn_response_record(
-        state,
-        ctx,
-        Some(&responses_response),
-        TokenUsage::from_codex_response_auto,
-        status.as_u16(),
-    );
-
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-
-    let response_body = serde_json::to_vec(&responses_response).map_err(|e| {
-        log::error!("[Codex] Failed to serialize Responses response: {e}");
-        ProxyError::TransformError(format!("Failed to serialize responses response: {e}"))
-    })?;
-
-    builder
-        .body(axum::body::Body::from(response_body))
-        .map_err(|e| {
-            log::error!("[Codex] Failed to build Responses response: {e}");
-            ProxyError::Internal(format!("Failed to build response: {e}"))
-        })
-}
-
-fn build_codex_anthropic_sse_response(
-    sse_stream: impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
-    ctx: &RequestContext,
-    state: &ProxyState,
-    status: StatusCode,
-    upstream_headers: &axum::http::HeaderMap,
-    connection_guard: Option<ActiveConnectionGuard>,
-) -> Result<axum::response::Response, ProxyError> {
-    let usage_collector =
-        stream_usage_collector(ctx, state, status.as_u16(), &CODEX_BRIDGE_PARSER_CONFIG);
-
-    let logged_stream = create_logged_passthrough_stream(
-        sse_stream,
-        ctx.tag,
-        usage_collector,
-        ctx.streaming_timeout_config(),
-        connection_guard,
-    );
-
-    // CCS-507: keep upstream status and request-id / rate-limit headers.
-    let headers = transformed_sse_headers(upstream_headers, ClientProtocol::OpenAi);
-    let body = axum::body::Body::from_stream(logged_stream);
-    Ok((status, headers, body).into_response())
-}
-
-/// 把上游 Chat Completions 的错误响应转换为 Responses API 错误形状。
-///
-/// 与正常响应分支配套：正常响应已经被改写成 Responses 形式，错误响应若仍保留
-/// Chat 错误体（如 MiniMax 的 `{"base_resp": {"status_code": 2013}}`），Codex
-/// 客户端的错误处理就无法对齐字段。这里读取上游 body、规整成
-/// `{"error": {message, type, code, param}}` 并保留原始 HTTP 状态码。
-async fn handle_codex_chat_error_response(
-    response: super::hyper_client::ProxyResponse,
-    ctx: &RequestContext,
-    status: axum::http::StatusCode,
-) -> Result<axum::response::Response, ProxyError> {
-    // CCS-502: bounded, timed read of the upstream error body.
-    let mut response_headers = response.headers().clone();
-    let body_text = response
-        .read_error_body(
-            super::hyper_client::MAX_ERROR_BODY_BYTES,
-            ctx.timeouts.first_byte,
-        )
-        .await;
-    let body_bytes = body_text.as_bytes();
-
-    // 非 JSON 上游错误体（Cloudflare HTML、纯文本 "Unauthorized" 等）若丢成 None，
-    // 客户端就看不到原始诊断信息；包成 Value::String 走转换函数的字符串分支。
-    let parsed_value: Value = match serde_json::from_slice::<Value>(body_bytes) {
-        Ok(value) => value,
-        Err(_) => {
-            const MAX_RAW_ERROR_BYTES: usize = 1024;
-            let lossy = String::from_utf8_lossy(body_bytes);
-            let truncated = if lossy.len() > MAX_RAW_ERROR_BYTES {
-                let mut end = MAX_RAW_ERROR_BYTES;
-                while end > 0 && !lossy.is_char_boundary(end) {
-                    end -= 1;
-                }
-                format!("{}…(truncated)", &lossy[..end])
-            } else {
-                lossy.into_owned()
-            };
-            log::warn!("[Codex] Chat 错误响应不是合法 JSON，按文本透传: {truncated}");
-            Value::String(truncated)
-        }
-    };
-
-    let responses_error = transform_codex_chat::chat_error_to_response_error(Some(&parsed_value));
-
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
-    // Builder::header 是 append 语义；不先 remove 会和上游 Content-Type 双发。
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
-
-    let mut builder = axum::response::Response::builder().status(status);
-    for (key, value) in response_headers.iter() {
-        builder = builder.header(key, value);
-    }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
-
-    let body = serde_json::to_vec(&responses_error).map_err(|e| {
-        log::error!("[Codex] 序列化 Responses 错误体失败: {e}");
-        ProxyError::TransformError(format!("Failed to serialize responses error: {e}"))
-    })?;
-
-    builder.body(axum::body::Body::from(body)).map_err(|e| {
-        log::error!("[Codex] 构建 Responses 错误响应失败: {e}");
-        ProxyError::Internal(format!("Failed to build response: {e}"))
-    })
-}
-
-/// 把转发层（非上游响应）的失败构造成富化的 Codex 错误响应。
-///
-/// 与 `handle_codex_chat_error_response`（处理上游真实错误响应、复制上游头）不同，
-/// 这里没有上游响应可参照，只产出一个 `application/json` 错误体。状态码走
-/// `map_proxy_error_to_status`，该函数已与 `ProxyError::into_response` 对齐。
-///
-/// 注意：`endpoint` 经 `endpoint_with_query` 可能携带 query（如 `?beta=true`）并被
-/// 原样写入错误体。当前 Codex 端点不在 query 里放凭证，故安全；若将来复用到
-/// query 携带密钥的端点（如 Gemini 的 `?key=`），需先脱敏再回显。
-fn build_codex_proxy_error_response(
-    ctx: &RequestContext,
-    endpoint: &str,
-    error: &ProxyError,
-) -> Result<axum::response::Response, ProxyError> {
-    let status = axum::http::StatusCode::from_u16(map_proxy_error_to_status(error))
-        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-    let body = codex_proxy_error_json(&ctx.provider.name, &ctx.request_model, endpoint, error);
-    let body = serde_json::to_vec(&body).map_err(|e| {
-        log::error!("[Codex] 序列化代理错误体失败: {e}");
-        ProxyError::Internal(format!("Failed to serialize proxy error: {e}"))
-    })?;
-
-    axum::response::Response::builder()
-        .status(status)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            axum::http::HeaderValue::from_static("application/json"),
-        )
-        .body(axum::body::Body::from(body))
-        .map_err(|e| {
-            log::error!("[Codex] 构建代理错误响应失败: {e}");
-            ProxyError::Internal(format!("Failed to build proxy error response: {e}"))
-        })
-}
-
-fn codex_proxy_error_json(
-    provider_name: &str,
-    request_model: &str,
-    endpoint: &str,
-    error: &ProxyError,
-) -> Value {
-    let (mut body, upstream_status) = match error {
-        ProxyError::UpstreamError { status, body } => {
-            let parsed_body = body
-                .as_deref()
-                .map(|body| serde_json::from_str::<Value>(body).unwrap_or_else(|_| json!(body)));
-            (
-                transform_codex_chat::chat_error_to_response_error(parsed_body.as_ref()),
-                Some(*status),
-            )
-        }
-        _ => (
-            json!({
-                "error": {
-                    "message": get_error_message(error),
-                    "type": "proxy_error",
-                    "code": codex_proxy_error_code(error),
-                    "param": Value::Null,
-                }
-            }),
-            None,
-        ),
-    };
-
-    let Some(error_obj) = body
-        .get_mut("error")
-        .and_then(|value| value.as_object_mut())
-    else {
-        return body;
-    };
-
-    let message = if upstream_status == Some(413) {
-        // 413 来自上游渠道商的网关（典型是 nginx 的 client_max_body_size），不是 CC
-        // Switch 本地代理的限制（本地 DefaultBodyLimit 已放到 200MB）。上游响应体往往是
-        // 一整段 nginx HTML，对用户毫无价值，这里替换成明确指向上游 + 可操作的指引，
-        // 避免「以为是 CC Switch 封装了 nginx / 是本地代理的锅」这种反复出现的误解。
-        format!(
-            concat!(
-                "Upstream provider rejected the request with HTTP 413 (Payload Too Large). ",
-                "The request body exceeds the upstream gateway's size limit; this is the ",
-                "provider's server-side limit, not a CC Switch limit. ",
-                "Provider: {provider}; model: {model}; endpoint: {endpoint}. ",
-                "To recover, shrink the request: run /compact, remove large pasted logs or ",
-                "inline images, or ask the provider to raise its request body limit ",
-                "(e.g. nginx client_max_body_size)."
-            ),
-            provider = provider_name,
-            model = request_model,
-            endpoint = endpoint,
-        )
-    } else {
-        let cause = error_obj
-            .get("message")
-            .and_then(|value| value.as_str())
-            .map(ToString::to_string)
-            .filter(|message| !message.trim().is_empty())
-            .unwrap_or_else(|| get_error_message(error));
-        let status_fragment = upstream_status
-            .map(|status| format!("; upstream_status: HTTP {status}"))
-            .unwrap_or_default();
-        format!(
-            "CC Switch local proxy failed while handling Codex endpoint {endpoint}. Provider: {provider_name}; model: {request_model}{status_fragment}; cause: {cause}"
-        )
-    };
-
-    error_obj.insert(
-        "message".to_string(),
-        Value::String(compact_error_message(&message, 1800)),
-    );
-
-    if error_obj
-        .get("type")
-        .and_then(|value| value.as_str())
-        .map(|value| value.trim().is_empty())
-        .unwrap_or(true)
-    {
-        error_obj.insert("type".to_string(), Value::String("proxy_error".to_string()));
-    }
-
-    if error_obj.get("code").map(Value::is_null).unwrap_or(true) {
-        error_obj.insert(
-            "code".to_string(),
-            Value::String(codex_proxy_error_code(error).to_string()),
-        );
-    }
-
-    if !error_obj.contains_key("param") {
-        error_obj.insert("param".to_string(), Value::Null);
-    }
-
-    error_obj.insert(
-        "provider".to_string(),
-        Value::String(provider_name.to_string()),
-    );
-    error_obj.insert(
-        "model".to_string(),
-        Value::String(request_model.to_string()),
-    );
-    // 仅用于 Codex 本地路由；不要复用到 query 可能携带凭证的端点。
-    error_obj.insert("endpoint".to_string(), Value::String(endpoint.to_string()));
-    if let Some(status) = upstream_status {
-        error_obj.insert(
-            "upstream_status".to_string(),
-            Value::Number(serde_json::Number::from(status)),
-        );
-    }
-
-    body
-}
-
-fn codex_proxy_error_code(error: &ProxyError) -> &'static str {
-    match error {
-        ProxyError::ForwardFailed(_) => "cc_switch_forward_failed",
-        ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => "cc_switch_timeout",
-        ProxyError::NoAvailableProvider => "cc_switch_no_available_provider",
-        ProxyError::AllProvidersCircuitOpen => "cc_switch_all_providers_circuit_open",
-        ProxyError::NoProvidersConfigured => "cc_switch_no_providers_configured",
-        ProxyError::MaxRetriesExceeded => "cc_switch_max_retries_exceeded",
-        ProxyError::ProviderUnhealthy(_) => "cc_switch_provider_unhealthy",
-        ProxyError::ConfigError(_) => "cc_switch_config_error",
-        ProxyError::TransformError(_) => "cc_switch_transform_error",
-        ProxyError::InvalidRequest(_) | ProxyError::BadRequest(_) => "cc_switch_invalid_request",
-        ProxyError::PayloadTooLarge(_) => "cc_switch_request_too_large",
-        ProxyError::AuthError(_) => "cc_switch_auth_error",
-        ProxyError::UpstreamError { .. } => "cc_switch_upstream_error",
-        ProxyError::DatabaseError(_) => "cc_switch_database_error",
-        ProxyError::Internal(_) => "cc_switch_internal_error",
-        ProxyError::AlreadyRunning
-        | ProxyError::NotRunning
-        | ProxyError::BindFailed(_)
-        | ProxyError::StopTimeout
-        | ProxyError::StopFailed(_) => "cc_switch_proxy_error",
-    }
-}
-
-fn compact_error_message(message: &str, max_chars: usize) -> String {
-    let normalized = message.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.chars().count() <= max_chars {
-        return normalized;
-    }
-
-    let truncated = normalized
-        .chars()
-        .take(max_chars)
-        .collect::<String>()
-        .trim_end()
-        .to_string();
-    format!("{truncated}…(truncated)")
-}
-
-// ============================================================================
 // Gemini API 处理器
 // ============================================================================
 
-/// 处理 Gemini API 请求（透传，包括查询参数）
+/// 处理 Gemini API 请求（透传，包括查询参数；模型名称在 URI 中）
 pub async fn handle_gemini(
     State(state): State<ProxyState>,
-    uri: axum::http::Uri,
     request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
-    let (parts, req_body) = request.into_parts();
-    let method = parts.method.clone();
-    let headers = parts.headers;
-    let extensions = parts.extensions;
-    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
-        Ok(bytes) => bytes,
-        Err(e) => return Ok(client_error_response(ClientProtocol::Gemini, e)),
+) -> HandlerResult {
+    let f = match run_pipeline(&state, request, &GEMINI_ROUTE, |_| ()).await? {
+        Pipeline::Forwarded(f) => *f,
+        Pipeline::Done(response) => return Ok(response),
     };
-    // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
-    // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
-    let body: Value = if body_bytes.is_empty() {
-        Value::Null
-    } else {
-        match parse_json_body(&body_bytes) {
-            Ok(body) => body,
-            Err(e) => return Ok(client_error_response(ClientProtocol::Gemini, e)),
-        }
-    };
-
-    // Gemini 的模型名称在 URI 中
-    let mut ctx = RequestContext::new(&state, &body, &headers, AppType::Gemini, "Gemini", "gemini")
-        .await?
-        .with_model_from_uri(&uri);
-
-    // 提取完整的路径和查询参数
-    let endpoint = uri
-        .path_and_query()
-        .map(|pq| pq.as_str())
-        .unwrap_or(uri.path());
-
-    let is_stream = body
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    let forwarder = ctx.create_forwarder(&state);
-    let mut result = match forwarder
-        .forward_with_retry(
-            &AppType::Gemini,
-            method,
-            endpoint,
-            body,
-            headers,
-            extensions,
-            ctx.get_providers(),
-        )
-        .await
-    {
-        Ok(result) => result,
-        Err(mut err) => {
-            if let Some(provider) = err.provider.take() {
-                ctx.provider = provider;
-            }
-            log_forward_error(&state, &ctx, is_stream, &err.error);
-            return Err(err.error);
-        }
-    };
-
-    let connection_guard = result.connection_guard.take();
-    ctx.outbound_model = result.outbound_model.take();
-    ctx.provider = result.provider;
-    let response = result.response;
-
     process_response(
-        response,
-        &ctx,
+        f.response,
+        &f.ctx,
         &state,
         &GEMINI_PARSER_CONFIG,
-        connection_guard,
+        f.connection_guard,
     )
     .await
-}
-
-/// Upstream codec of the Claude transform path for a provider `api_format`.
-fn claude_upstream_codec(api_format: ApiFormat) -> &'static dyn ProtocolCodec {
-    match api_format {
-        ApiFormat::OpenaiResponses => &ResponsesCodec,
-        ApiFormat::GeminiNative => &GeminiCodec,
-        ApiFormat::OpenaiChat | ApiFormat::Anthropic => &ChatCodec,
-    }
 }
 
 /// Chat SSE aggregation (#2234 fallback), as the handlers run it.
@@ -1485,95 +628,8 @@ pub(super) fn responses_sse_to_response_value(body: &str) -> Result<Value, Proxy
     ResponsesCodec.collect_sse(body)
 }
 
-fn should_use_claude_transform_streaming(
-    requested_streaming: bool,
-    upstream_is_sse: bool,
-    api_format: impl Into<ApiFormat>,
-    is_codex_oauth: bool,
-) -> bool {
-    requested_streaming
-        || upstream_is_sse
-        || (is_codex_oauth && api_format.into() == ApiFormat::OpenaiResponses)
-}
-
-/// 判断响应体是否"看起来像" SSE 文本（#2234 兜底嗅探）。
-///
-/// 仅在 JSON 解析已失败后调用：合法 JSON 不可能以这些前缀开头，误判面为零。
-/// 覆盖 SSE 规范的全部四种字段行；包含 ":" 是因为 OpenRouter 等会在流前发
-/// `: PROCESSING` 注释行。
-fn body_looks_like_sse(body: &str) -> bool {
-    let trimmed = body.trim_start_matches('\u{feff}').trim_start();
-    ["data:", "event:", "id:", "retry:", ":"]
-        .iter()
-        .any(|prefix| trimmed.starts_with(prefix))
-}
-
-/// 构造带现场诊断的上游解析错误：附 content-type / content-encoding 与 body
-/// 前缀摘要，让客户端收到的报错自带根因判别（"data:"=错标 SSE、"<"=HTML
-/// 拦截页、� 乱码=未解压二进制），不再依赖向用户索要服务端日志。
-fn upstream_body_parse_error(
-    prefix: &str,
-    err: &serde_json::Error,
-    headers: &axum::http::HeaderMap,
-    body: &str,
-) -> ProxyError {
-    ProxyError::TransformError(format!(
-        "{prefix}: {err} {}",
-        body_diagnostics_suffix(headers, body)
-    ))
-}
-
-/// SSE 聚合兜底失败时，给聚合器内部错误附加同款现场诊断（content-type/
-/// content-encoding/body 摘要），使命中 #2234 嗅探臂的客户端也拿到根因线索，
-/// 而非仅 "No chat completion choices in upstream SSE" 这类无 header/body 的裸消息。
-fn aggregate_fallback_error(
-    err: ProxyError,
-    headers: &axum::http::HeaderMap,
-    body: &str,
-) -> ProxyError {
-    let base = match &err {
-        ProxyError::TransformError(m) => m.clone(),
-        other => other.to_string(),
-    };
-    ProxyError::TransformError(format!("{base} {}", body_diagnostics_suffix(headers, body)))
-}
-
-/// 现场诊断后缀：content-type、content-encoding 与 body 前 120 字符摘要。
-fn body_diagnostics_suffix(headers: &axum::http::HeaderMap, body: &str) -> String {
-    let header_str = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("<none>")
-    };
-    format!(
-        "(content-type: {}; content-encoding: {}; body[..120]: '{}')",
-        header_str("content-type"),
-        header_str("content-encoding"),
-        body_snippet(body, 120),
-    )
-}
-
-/// 取 body 前 `max_chars` 个字符的单行摘要：\r 丢弃、\n 折叠为字面 \n、
-/// 其余控制字符替换为 �，超长加省略号。
-fn body_snippet(body: &str, max_chars: usize) -> String {
-    let mut snippet = String::new();
-    for c in body.chars().take(max_chars) {
-        match c {
-            '\n' => snippet.push_str("\\n"),
-            '\r' => {}
-            c if c.is_control() => snippet.push('\u{FFFD}'),
-            c => snippet.push(c),
-        }
-    }
-    if body.chars().nth(max_chars).is_some() {
-        snippet.push('…');
-    }
-    snippet
-}
-
 // ============================================================================
-// 使用量记录（保留用于 Claude 转换逻辑）
+// 失败请求记录
 // ============================================================================
 
 fn log_forward_error(
