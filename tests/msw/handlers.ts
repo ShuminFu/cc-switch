@@ -40,6 +40,16 @@ const withJson = async <T>(request: Request): Promise<T> => {
 const success = <T>(payload: T) => HttpResponse.json(payload as any);
 
 export const handlers = [
+  // REF-17: the real parser is `toml_edit` in the backend; tests only need wire_api.
+  http.post(`${TAURI_ENDPOINT}/codex_toml_inspect`, async ({ request }) => {
+    const { configText = "" } = (await request.json()) as {
+      configText?: string;
+    };
+    const wireApi = /^\s*wire_api\s*=\s*["']([^"']*)["']/m.exec(
+      configText,
+    )?.[1];
+    return success({ wireApi, goalMode: false, remoteCompaction: false });
+  }),
   http.post(`${TAURI_ENDPOINT}/get_migration_result`, () => success(false)),
   http.post(`${TAURI_ENDPOINT}/get_skills_migration_result`, () =>
     success(null),

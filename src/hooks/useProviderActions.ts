@@ -2,7 +2,13 @@ import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
-import { providersApi, settingsApi, openclawApi, type AppId } from "@/lib/api";
+import {
+  codexTomlApi,
+  providersApi,
+  settingsApi,
+  openclawApi,
+  type AppId,
+} from "@/lib/api";
 import type {
   Provider,
   UsageScript,
@@ -21,7 +27,6 @@ import { usageKeys } from "@/lib/query/usage";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { openclawKeys } from "@/hooks/useOpenClaw";
 import {
-  extractCodexWireApi,
   isCodexAnthropicWireApi,
   isCodexChatWireApi,
 } from "@/utils/providerConfigUtils";
@@ -155,16 +160,22 @@ export function useProviderActions(
         activeApp === "claude" &&
         provider.meta?.providerType === "github_copilot";
       const codexConfigText = provider.settingsConfig?.config;
+      const isCodexLike = activeApp === "codex" || activeApp === "grokbuild";
+      // REF-17: wire_api is read by the backend TOML parser (toml_edit).
+      const codexWireApi =
+        isCodexLike && typeof codexConfigText === "string"
+          ? ((
+              await codexTomlApi.inspect(codexConfigText).catch(() => undefined)
+            )?.wireApi ?? undefined)
+          : undefined;
       const isCodexChatFormat =
-        (activeApp === "codex" || activeApp === "grokbuild") &&
+        isCodexLike &&
         (provider.meta?.apiFormat === "openai_chat" ||
-          (typeof codexConfigText === "string" &&
-            isCodexChatWireApi(extractCodexWireApi(codexConfigText))));
+          isCodexChatWireApi(codexWireApi));
       const isCodexAnthropicFormat =
-        (activeApp === "codex" || activeApp === "grokbuild") &&
+        isCodexLike &&
         (provider.meta?.apiFormat === "anthropic" ||
-          (typeof codexConfigText === "string" &&
-            isCodexAnthropicWireApi(extractCodexWireApi(codexConfigText))));
+          isCodexAnthropicWireApi(codexWireApi));
 
       // Determine why this provider requires the proxy
       let proxyRequiredReason: string | null = null;

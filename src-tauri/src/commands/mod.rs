@@ -3,6 +3,7 @@
 mod auth;
 mod balance;
 mod codex_oauth;
+mod codex_toml;
 mod coding_plan;
 mod config;
 mod copilot;
@@ -38,6 +39,7 @@ mod workspace;
 pub use auth::*;
 pub use balance::*;
 pub use codex_oauth::*;
+pub use codex_toml::*;
 pub use coding_plan::*;
 pub use config::*;
 pub use copilot::*;
@@ -112,6 +114,7 @@ pub(crate) fn all_domain_handlers() -> Vec<DomainHandlers> {
         mcp::handlers(),
         subscription::handlers(),
         codex_oauth::handlers(),
+        codex_toml::handlers(),
         coding_plan::handlers(),
         balance::handlers(),
         prompt::handlers(),
@@ -170,7 +173,7 @@ mod handler_tests {
                 assert!(seen.insert(*name), "command {name} registered twice");
             }
         }
-        assert_eq!(seen.len(), 301);
+        assert_eq!(seen.len(), 303);
         for name in [
             "switch_provider",
             "get_settings",

@@ -18,6 +18,7 @@ use std::process::Command;
 
 mod catalog;
 mod cli_discovery;
+mod form_fields;
 mod live_write;
 mod paths;
 mod routing;
@@ -26,6 +27,7 @@ mod toml_edit;
 pub use self::toml_edit::*;
 pub use catalog::*;
 use cli_discovery::*;
+pub use form_fields::*;
 pub use live_write::*;
 pub use paths::*;
 pub use routing::*;
