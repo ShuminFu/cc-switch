@@ -184,7 +184,8 @@ describe("App integration with MSW", { timeout: 20000 }, () => {
     );
 
     fireEvent.click(screen.getByText("usage"));
-    expect(screen.getByTestId("usage-modal")).toBeInTheDocument();
+    // UsageScriptModal is lazy-loaded: wait for its chunk.
+    expect(await screen.findByTestId("usage-modal")).toBeInTheDocument();
     fireEvent.click(screen.getByText("save-script"));
     fireEvent.click(screen.getByText("close-usage"));
 
