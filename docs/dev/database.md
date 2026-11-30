@@ -34,7 +34,7 @@
 
 Which apps an MCP server or skill is enabled for lives in `resource_app_enablement(resource_type, resource_id, app, enabled)`, with `resource_type` `mcp` or `skill`. Supporting a new app needs **no migration**. The DAO writes a row for every `AppType`, and readers ignore app ids they don't know.
 
-The table is the only source of truth. The legacy `enabled_<app>` columns on `mcp_servers`/`skills` were dropped in **v21** (NX-04): the migration first copies the columns of any resource that has no rows yet (pre-v17 data, old backups restored through SQL import / `restore_from_backup`, which re-run migrations), then rebuilds both tables without them (`schema::MCP_SERVERS_COLUMNS` / `SKILLS_COLUMNS`). A resource without rows is disabled for every app.
+The table is the only source of truth. The legacy `enabled_<app>` columns on `mcp_servers`/`skills` were dropped in **v22** (NX-04): the migration first copies the columns of any resource that has no rows yet (pre-v17 data, old backups restored through SQL import / `restore_from_backup`, which re-run migrations), then rebuilds both tables without them (`schema::MCP_SERVERS_COLUMNS` / `SKILLS_COLUMNS`). A resource without rows is disabled for every app.
 
 ## Usage dimensions (CO-04, v19)
 

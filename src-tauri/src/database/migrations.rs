@@ -126,14 +126,14 @@ impl Database {
                         Self::migrate_v18_to_v19(conn)?;
                         Self::set_user_version(conn, 19)?;
                     }
-                    // v20 is reserved for a migration landing in parallel; the
-                    // v21 step is idempotent and does not depend on it.
-                    19 | 20 => {
+                    // v20 and v21 belong to migrations landing in parallel; the
+                    // v22 step is idempotent and does not depend on them.
+                    19..=21 => {
                         log::info!(
-                            "Migrating database v{version} -> v21 (drop legacy enabled_<app> columns, NX-04)"
+                            "Migrating database v{version} -> v22 (drop legacy enabled_<app> columns, NX-04)"
                         );
-                        Self::migrate_v20_to_v21(conn)?;
-                        Self::set_user_version(conn, 21)?;
+                        Self::migrate_v21_to_v22(conn)?;
+                        Self::set_user_version(conn, 22)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -602,7 +602,7 @@ impl Database {
     /// 1. 旧数据库只存储安装记录，真正的 skill 文件在文件系统
     /// 2. 直接重建新表结构，后续由 SkillService 在首次启动时扫描文件系统重建数据
     pub(crate) fn migrate_v2_to_v3(conn: &Connection) -> Result<(), AppError> {
-        // 检查是否已经是新结构：v3 起 skills 以 id 为主键（v21 起不再有
+        // 检查是否已经是新结构：v3 起 skills 以 id 为主键（v22 起不再有
         // enabled_<app> 列，因此不能只看 enabled_claude）
         if Self::has_column(conn, "skills", "enabled_claude")?
             || Self::has_column(conn, "skills", "id")?
@@ -1256,7 +1256,7 @@ impl Database {
         .map_err(|e| AppError::Database(format!("create session_index: {e}")))
     }
 
-    /// v20 -> v21 (NX-04, REF-02 phase 2): drop the legacy `enabled_<app>`
+    /// v21 -> v22 (NX-04, REF-02 phase 2): drop the legacy `enabled_<app>`
     /// columns of `mcp_servers` and `skills`. `resource_app_enablement` is
     /// the only source of truth from now on.
     ///
@@ -1265,7 +1265,7 @@ impl Database {
     /// columns, so nothing is lost. Then each table is rebuilt without the
     /// columns (SQLite table-rebuild pattern; runs inside the migration
     /// SAVEPOINT). Idempotent: a table without legacy columns is left alone.
-    pub(crate) fn migrate_v20_to_v21(conn: &Connection) -> Result<(), AppError> {
+    pub(crate) fn migrate_v21_to_v22(conn: &Connection) -> Result<(), AppError> {
         use super::schema::{MCP_SERVERS_COLUMNS, SKILLS_COLUMNS};
 
         Self::create_enablement_table(conn)?;
@@ -1335,7 +1335,7 @@ impl Database {
             ))
             .map_err(db_err)?;
             log::info!(
-                "v21: dropped {} legacy enablement column(s) from {table}",
+                "v22: dropped {} legacy enablement column(s) from {table}",
                 legacy.len()
             );
         }

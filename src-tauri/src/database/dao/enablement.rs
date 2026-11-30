@@ -2,7 +2,7 @@
 //!
 //! `resource_app_enablement` holds one row per (resource, app), so supporting
 //! a new app needs no schema migration. It is the only source of truth: the
-//! legacy `enabled_<app>` columns were dropped in schema v21 (NX-04), and a
+//! legacy `enabled_<app>` columns were dropped in schema v22 (NX-04), and a
 //! resource without rows is disabled for every app.
 
 use std::collections::HashMap;

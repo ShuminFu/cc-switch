@@ -645,14 +645,14 @@ fn migration_from_v3_8_schema_v1_to_current_schema_v3() {
     assert_eq!(cost_multiplier, "1.0");
 
     // v2 -> v3：skills 表重建为统一结构，并设置 pending 标记（后续由启动时扫描文件系统重建数据）
-    // v21 (NX-04) then drops the legacy enabled_<app> columns again.
+    // v22 (NX-04) then drops the legacy enabled_<app> columns again.
     assert!(
         Database::has_column(&conn, "skills", "id").expect("check skills v3 column"),
         "skills table should be migrated to v3 structure"
     );
     assert!(
         !Database::has_column(&conn, "skills", "enabled_claude").expect("check legacy column"),
-        "legacy enabled_<app> columns are dropped in v21"
+        "legacy enabled_<app> columns are dropped in v22"
     );
     let skills_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM skills", [], |r| r.get(0))
@@ -986,7 +986,7 @@ async fn proxy_config_cache_sees_updates() {
 }
 
 /// REF-02 / NX-04: v12 → current keeps per-app enablement, now only in
-/// `resource_app_enablement` (the legacy columns are gone after v21).
+/// `resource_app_enablement` (the legacy columns are gone after v22).
 #[test]
 fn migration_chain_from_v12_moves_enablement_into_table() {
     let conn = Connection::open_in_memory().expect("open");
@@ -1044,7 +1044,7 @@ fn migration_chain_from_v12_moves_enablement_into_table() {
     for table in ["mcp_servers", "skills"] {
         assert!(
             !Database::has_column(&conn, table, "enabled_claude").unwrap(),
-            "{table}: legacy columns must be dropped by v21"
+            "{table}: legacy columns must be dropped by v22"
         );
     }
     // Other data survives the table rebuild.

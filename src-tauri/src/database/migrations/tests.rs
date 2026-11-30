@@ -88,7 +88,7 @@ fn migrate_v14_to_v15_adds_grokbuild_skill_and_mcp_flags() -> Result<(), AppErro
         "INSERT INTO skills (id, enabled_codex) VALUES ('skill-1', 1)",
         [],
     )?;
-    // Step-level test: the full chain drops these columns again in v21.
+    // Step-level test: the full chain drops these columns again in v22.
     Database::migrate_v14_to_v15(&conn)?;
     assert!(Database::has_column(
         &conn,
@@ -188,11 +188,11 @@ fn migrate_v18_to_v19_adds_project_dimension_and_keeps_rollups() -> Result<(), A
     Ok(())
 }
 
-/// NX-04: v21 drops the legacy `enabled_<app>` columns. Rows that already
+/// NX-04: v22 drops the legacy `enabled_<app>` columns. Rows that already
 /// have enablement rows keep them (the table wins over stale columns);
 /// rows without any get them from their columns; other data survives.
 #[test]
-fn migrate_v20_to_v21_drops_legacy_columns_and_keeps_enablement() -> Result<(), AppError> {
+fn migrate_v21_to_v22_drops_legacy_columns_and_keeps_enablement() -> Result<(), AppError> {
     let conn = Connection::open_in_memory()?;
     conn.execute_batch(
             "CREATE TABLE mcp_servers (
@@ -226,7 +226,7 @@ fn migrate_v20_to_v21_drops_legacy_columns_and_keeps_enablement() -> Result<(), 
              INSERT INTO resource_app_enablement VALUES ('mcp', 'with-rows', 'codex', 1);",
     )?;
 
-    Database::migrate_v20_to_v21(&conn)?;
+    Database::migrate_v21_to_v22(&conn)?;
 
     for table in ["mcp_servers", "skills"] {
         let legacy: Vec<String> = Database::table_columns(&conn, table)?
@@ -274,7 +274,7 @@ fn migrate_v20_to_v21_drops_legacy_columns_and_keeps_enablement() -> Result<(), 
         .unwrap()
     };
     let before = rows(&conn);
-    Database::migrate_v20_to_v21(&conn)?;
+    Database::migrate_v21_to_v22(&conn)?;
     assert_eq!(rows(&conn), before);
     let servers: i64 = conn.query_row("SELECT COUNT(*) FROM mcp_servers", [], |r| r.get(0))?;
     assert_eq!(servers, 2);

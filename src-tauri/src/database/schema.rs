@@ -29,13 +29,13 @@ pub(crate) const USAGE_DAILY_ROLLUPS_DDL: &str = "CREATE TABLE IF NOT EXISTS usa
     PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model, project_id)
 )";
 
-/// `mcp_servers` columns (v21+: per-app enablement lives in
+/// `mcp_servers` columns (v22+: per-app enablement lives in
 /// `resource_app_enablement`, the legacy `enabled_<app>` columns are gone).
 pub(crate) const MCP_SERVERS_COLUMNS: &str = "
     id TEXT PRIMARY KEY, name TEXT NOT NULL, server_config TEXT NOT NULL,
     description TEXT, homepage TEXT, docs TEXT, tags TEXT NOT NULL DEFAULT '[]'";
 
-/// `skills` columns (v3.10.0+ unified layout, v21+ without `enabled_<app>`).
+/// `skills` columns (v3.10.0+ unified layout, v22+ without `enabled_<app>`).
 pub(crate) const SKILLS_COLUMNS: &str = "
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
