@@ -267,32 +267,47 @@ impl ProxyService {
     /// 代理服务本身保持运行；当最后一个应用也关闭接管后，下次用户手动关闭
     /// 代理或程序退出时会自然停止。
     pub fn disable_takeover_for_app_sync(&self, app_type: &AppType) -> Result<(), String> {
+        // FIX-05: drive the async body via `block_on_runtime` (no futures executor).
+        super::block_on_runtime(self.disable_takeover_for_app(app_type))
+    }
+
+    /// Async body of [`Self::disable_takeover_for_app_sync`].
+    pub async fn disable_takeover_for_app(&self, app_type: &AppType) -> Result<(), String> {
         let app_type_str = app_type.as_str();
 
         // 1) 恢复原始 Live 配置（备份 → SSOT → 清理占位符 三层兜底）
-        futures::executor::block_on(self.restore_live_config_for_app_with_fallback_inner(app_type))
+        self.restore_live_config_for_app_with_fallback_inner(app_type)
+            .await
             .map_err(|e| format!("恢复 {app_type_str} Live 配置失败: {e}"))?;
 
         // 2) 删除该 app 的备份
-        futures::executor::block_on(self.db.delete_live_backup(app_type_str))
+        self.db
+            .delete_live_backup(app_type_str)
+            .await
             .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
 
         // 3) 设置 proxy_config.enabled = false
-        let mut config =
-            futures::executor::block_on(self.db.get_proxy_config_for_app(app_type_str))
-                .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
+        let mut config = self
+            .db
+            .get_proxy_config_for_app(app_type_str)
+            .await
+            .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
         if config.enabled {
             config.enabled = false;
-            futures::executor::block_on(self.db.update_proxy_config_for_app(config))
+            self.db
+                .update_proxy_config_for_app(config)
+                .await
                 .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
         }
 
         // 4) 清除该应用的健康状态
-        futures::executor::block_on(self.db.clear_provider_health_for_app(app_type_str))
+        self.db
+            .clear_provider_health_for_app(app_type_str)
+            .await
             .map_err(|e| format!("清除 {app_type_str} 健康状态失败: {e}"))?;
 
         // 5) 清旧标志
-        let _ = futures::executor::block_on(self.db.set_live_takeover_active(false));
+        let _ = self.db.set_live_takeover_active(false).await;
 
         Ok(())
     }

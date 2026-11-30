@@ -2,8 +2,6 @@
 //!
 //! Converts Gemini `streamGenerateContent?alt=sse` chunks into Anthropic-style
 //! SSE events for Claude-compatible clients.
-// Legacy synchronous call sites (QA-03): new code must not add block_on.
-#![allow(clippy::disallowed_methods)]
 
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
 use super::transform_gemini::{
@@ -576,6 +574,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // tests drive streams with block_on
 mod tests {
     use super::*;
     use crate::proxy::providers::gemini_shadow::GeminiShadowStore;

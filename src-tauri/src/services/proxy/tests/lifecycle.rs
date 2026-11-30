@@ -220,3 +220,77 @@ async fn start_with_takeover_ephemeral_port_writes_actual_live_url() {
         .await
         .expect("stop proxy and restore live config");
 }
+
+/// FIX-05: `block_on_runtime` works from every kind of calling thread the
+/// sync entry points are reached from.
+#[test]
+fn block_on_runtime_without_a_runtime() {
+    assert_eq!(crate::services::proxy::block_on_runtime(async { 1 + 1 }), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn block_on_runtime_inside_a_current_thread_runtime() {
+    let value = crate::services::proxy::block_on_runtime(async {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        7
+    });
+    assert_eq!(value, 7);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn block_on_runtime_on_a_worker_and_a_blocking_thread() {
+    let on_worker = crate::services::proxy::block_on_runtime(async {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        3
+    });
+    assert_eq!(on_worker, 3);
+    let on_blocking = tokio::task::spawn_blocking(|| {
+        crate::services::proxy::block_on_runtime(async {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            4
+        })
+    })
+    .await
+    .expect("join");
+    assert_eq!(on_blocking, 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn disable_takeover_for_app_sync_runs_from_a_blocking_thread() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    let original = json!({"env": {"GEMINI_API_KEY": "real-key"}});
+    db.save_live_backup("gemini", &original.to_string())
+        .await
+        .expect("seed backup");
+    service
+        .write_gemini_live(&json!({"env": {"GEMINI_API_KEY": LEGACY_TOKEN}}))
+        .expect("seed taken-over live");
+    let mut config = db.get_proxy_config_for_app("gemini").await.expect("config");
+    config.enabled = true;
+    db.update_proxy_config_for_app(config)
+        .await
+        .expect("enable");
+
+    let worker = service.clone();
+    tokio::task::spawn_blocking(move || worker.disable_takeover_for_app_sync(&AppType::Gemini))
+        .await
+        .expect("join")
+        .expect("disable takeover");
+
+    assert_eq!(service.read_gemini_live().expect("live"), original);
+    assert!(db
+        .get_live_backup("gemini")
+        .await
+        .expect("backup")
+        .is_none());
+    assert!(
+        !db.get_proxy_config_for_app("gemini")
+            .await
+            .expect("config")
+            .enabled
+    );
+}

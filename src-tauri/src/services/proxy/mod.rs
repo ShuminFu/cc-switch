@@ -1,8 +1,6 @@
 //! 代理服务业务逻辑层
 //!
 //! 提供代理服务器的启动、停止和配置管理
-// Legacy synchronous call sites (QA-03): new code must not add block_on.
-#![allow(clippy::disallowed_methods)]
 
 use crate::app_config::AppType;
 use crate::config::{get_claude_settings_path, read_json_file, write_json_file};
@@ -103,7 +101,7 @@ impl ProxyService {
 
     /// 设置 AppHandle（在应用初始化时调用）
     pub fn set_app_handle(&self, handle: tauri::AppHandle) {
-        futures::executor::block_on(async {
+        block_on_runtime(async {
             *self.app_handle.write().await = Some(handle);
         });
     }
@@ -113,6 +111,39 @@ impl ProxyService {
         app_type: &str,
     ) -> tokio::sync::OwnedMutexGuard<()> {
         self.switch_locks.lock_for_app(app_type).await
+    }
+}
+
+/// FIX-05: drive `fut` to completion from synchronous code.
+///
+/// Replaces the futures-crate executor `block_on`, which parks the calling thread
+/// without a Tokio context (Tokio-only primitives inside panic) and, on a
+/// runtime worker, stalls every task scheduled on it.
+///
+/// - No runtime on this thread (Tauri main thread, plain `#[test]`): run on
+///   Tauri's shared runtime.
+/// - Multi-thread runtime (a worker or a `spawn_blocking` thread): hand the
+///   worker's other tasks off with `block_in_place`, then block on the
+///   current handle.
+/// - Current-thread runtime: this thread drives the runtime, so blocking it
+///   here would deadlock; run the future on Tauri's runtime from a scoped
+///   helper thread instead.
+pub(crate) fn block_on_runtime<F>(fut: F) -> F::Output
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    match tokio::runtime::Handle::try_current() {
+        Err(_) => tauri::async_runtime::block_on(fut),
+        Ok(handle) => match handle.runtime_flavor() {
+            tokio::runtime::RuntimeFlavor::CurrentThread => std::thread::scope(|scope| {
+                scope
+                    .spawn(|| tauri::async_runtime::block_on(fut))
+                    .join()
+                    .expect("block_on_runtime helper thread panicked")
+            }),
+            _ => tokio::task::block_in_place(|| handle.block_on(fut)),
+        },
     }
 }
 
