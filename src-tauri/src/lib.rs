@@ -19,6 +19,7 @@ mod gemini_mcp;
 mod grok_config;
 pub mod hermes_config;
 mod init_status;
+mod ipc_bindings;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;

@@ -1,55 +1,12 @@
-export interface ProxyConfig {
-  listen_address: string;
-  listen_port: number;
-  max_retries: number;
-  enable_logging: boolean;
-  live_takeover_active?: boolean;
-  // 超时配置
-  streaming_first_byte_timeout: number;
-  streaming_idle_timeout: number;
-  non_streaming_timeout: number;
-}
+export type { ProxyConfig } from "./generated/ProxyConfig";
 
-export interface ProxyStatus {
-  running: boolean;
-  address: string;
-  port: number;
-  active_connections: number;
-  total_requests: number;
-  success_requests: number;
-  failed_requests: number;
-  success_rate: number;
-  uptime_seconds: number;
-  current_provider: string | null;
-  current_provider_id: string | null;
-  last_request_at: string | null;
-  last_error: string | null;
-  failover_count: number;
-  active_targets?: ActiveTarget[];
-}
+export type { ProxyStatus } from "./generated/ProxyStatus";
 
-export interface ActiveTarget {
-  app_type: string;
-  provider_name: string;
-  provider_id: string;
-}
+export type { ActiveTarget } from "./generated/ActiveTarget";
 
-export interface ProxyServerInfo {
-  address: string;
-  port: number;
-  started_at: string;
-}
+export type { ProxyServerInfo } from "./generated/ProxyServerInfo";
 
-export interface ProxyTakeoverStatus {
-  claude: boolean;
-  "claude-desktop"?: boolean;
-  codex: boolean;
-  gemini: boolean;
-  grokbuild: boolean;
-  opencode: boolean;
-  openclaw: boolean;
-  hermes: boolean;
-}
+export type { ProxyTakeoverStatus } from "./generated/ProxyTakeoverStatus";
 
 export interface ProviderHealth {
   provider_id: string;
@@ -112,11 +69,6 @@ export interface FailoverQueueItem {
 }
 
 // 全局代理配置（统一字段，三行镜像）
-export interface GlobalProxyConfig {
-  proxyEnabled: boolean;
-  listenAddress: string;
-  listenPort: number;
-  enableLogging: boolean;
-}
+export type { GlobalProxyConfig } from "./generated/GlobalProxyConfig";
 
 export type { AppProxyConfig } from "./generated/AppProxyConfig";

@@ -31,6 +31,7 @@ const config: ProxyConfig = {
   listen_port: 15721,
   max_retries: 3,
   enable_logging: true,
+  live_takeover_active: false,
   streaming_first_byte_timeout: 30,
   streaming_idle_timeout: 60,
   non_streaming_timeout: 120,

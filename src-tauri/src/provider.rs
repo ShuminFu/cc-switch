@@ -8,34 +8,49 @@ use std::collections::HashMap;
 
 /// 供应商结构体
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct Provider {
     pub id: String,
     pub name: String,
     #[serde(rename = "settingsConfig")]
+    #[cfg_attr(test, ts(type = "unknown"))]
     pub settings_config: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "websiteUrl")]
+    #[cfg_attr(test, ts(optional))]
     pub website_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "createdAt")]
+    #[cfg_attr(test, ts(optional))]
+    #[cfg_attr(test, ts(type = "number"))]
     pub created_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "sortIndex")]
+    #[cfg_attr(test, ts(optional))]
     pub sort_index: Option<usize>,
     /// 备注信息
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub notes: Option<String>,
     /// 供应商元数据（不写入 live 配置，仅存于 ~/.cc-switch/config.json）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub meta: Option<ProviderMeta>,
     /// 图标名称（如 "openai", "anthropic"）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub icon: Option<String>,
     /// 图标颜色（Hex 格式，如 "#00A67E"）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "iconColor")]
+    #[cfg_attr(test, ts(optional))]
     pub icon_color: Option<String>,
     /// 是否加入故障转移队列
     #[serde(default)]
@@ -222,55 +237,74 @@ pub struct ProviderManager {
 
 /// 用量查询脚本配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct UsageScript {
     pub enabled: bool,
     pub language: String,
     pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    #[cfg_attr(test, ts(type = "number"))]
     pub timeout: Option<u64>,
     /// 用量查询专用的 API Key（通用模板使用）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "apiKey")]
+    #[cfg_attr(test, ts(optional))]
     pub api_key: Option<String>,
     /// 用量查询专用的 Base URL（通用和 NewAPI 模板使用）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "baseUrl")]
+    #[cfg_attr(test, ts(optional))]
     pub base_url: Option<String>,
     /// 访问令牌（用于需要登录的接口，NewAPI 模板使用）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "accessToken")]
+    #[cfg_attr(test, ts(optional))]
     pub access_token: Option<String>,
     /// 用户ID（用于需要用户标识的接口，NewAPI 模板使用）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "userId")]
+    #[cfg_attr(test, ts(optional))]
     pub user_id: Option<String>,
     /// 模板类型（用于后端判断验证规则）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "templateType")]
+    #[cfg_attr(test, ts(optional))]
     pub template_type: Option<String>,
     /// 自动查询间隔（单位：分钟，0 表示禁用自动查询）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "autoQueryInterval")]
+    #[cfg_attr(test, ts(optional))]
+    #[cfg_attr(test, ts(type = "number"))]
     pub auto_query_interval: Option<u64>,
     /// Coding Plan 供应商标识（如 "kimi", "zhipu", "minimax"）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "codingPlanProvider")]
+    #[cfg_attr(test, ts(optional))]
     pub coding_plan_provider: Option<String>,
     /// 火山方舟控制面 OpenAPI 的 AccessKey ID（用量查询签名用，与推理 Key 是两套凭据）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "accessKeyId")]
+    #[cfg_attr(test, ts(optional))]
     pub access_key_id: Option<String>,
     /// 火山方舟控制面 OpenAPI 的 SecretAccessKey（同上）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "secretAccessKey")]
+    #[cfg_attr(test, ts(optional))]
     pub secret_access_key: Option<String>,
     /// 智谱团队套餐（Team Plan）的组织 ID（用量查询请求头 bigmodel-organization）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "teamOrganizationId")]
+    #[cfg_attr(test, ts(optional))]
     pub team_organization_id: Option<String>,
     /// 智谱团队套餐（Team Plan）的项目 ID（用量查询请求头 bigmodel-project）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "teamProjectId")]
+    #[cfg_attr(test, ts(optional))]
     pub team_project_id: Option<String>,
 }
 
@@ -311,6 +345,11 @@ pub struct UsageResult {
 /// 认证绑定来源
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub enum AuthBindingSource {
     /// 从 provider 自身配置读取认证信息（默认）
     #[default]
@@ -321,21 +360,35 @@ pub enum AuthBindingSource {
 
 /// 通用认证绑定
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct AuthBinding {
     /// 认证来源
     #[serde(default)]
     pub source: AuthBindingSource,
     /// 托管认证供应商标识（如 github_copilot）
     #[serde(rename = "authProvider", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "authProvider"))]
+    #[cfg_attr(test, ts(optional))]
     pub auth_provider: Option<String>,
     /// 托管账号 ID；为空表示跟随该认证供应商的默认账号
     #[serde(rename = "accountId", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "accountId"))]
+    #[cfg_attr(test, ts(optional))]
     pub account_id: Option<String>,
 }
 
 /// Claude Desktop 3P 写入模式。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub enum ClaudeDesktopMode {
     Direct,
     Proxy,
@@ -344,43 +397,76 @@ pub enum ClaudeDesktopMode {
 /// Claude Desktop 本地路由模式下暴露给 Desktop 的安全模型路由。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct ClaudeDesktopModelRoute {
     /// 真实上游模型名，只保存在 CC Switch 内部，不写入 Claude Desktop profile。
     pub model: String,
     /// Claude Desktop 模型菜单显示名；写入 profile 的 `labelOverride`。
     #[serde(rename = "labelOverride", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "labelOverride"))]
+    #[cfg_attr(test, ts(optional))]
     pub label_override: Option<String>,
     /// Claude Desktop 3P 识别的 1M 上下文能力标记。
     #[serde(rename = "supports1m", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "supports1m"))]
+    #[cfg_attr(test, ts(optional))]
     pub supports_1m: Option<bool>,
 }
 
 /// Codex Responses -> Chat Completions 的 reasoning 能力描述。
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct CodexChatReasoningConfig {
     #[serde(rename = "supportsThinking", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "supportsThinking"))]
+    #[cfg_attr(test, ts(optional))]
     pub supports_thinking: Option<bool>,
     #[serde(rename = "supportsEffort", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "supportsEffort"))]
+    #[cfg_attr(test, ts(optional))]
     pub supports_effort: Option<bool>,
     #[serde(rename = "thinkingParam", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "thinkingParam"))]
+    #[cfg_attr(test, ts(optional))]
     pub thinking_param: Option<String>,
     #[serde(rename = "effortParam", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "effortParam"))]
+    #[cfg_attr(test, ts(optional))]
     pub effort_param: Option<String>,
     #[serde(rename = "effortValueMode", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "effortValueMode"))]
+    #[cfg_attr(test, ts(optional))]
     pub effort_value_mode: Option<String>,
     /// 声明性字段：标注上游 reasoning 的回传位置（reasoning_content / reasoning /
     /// reasoning_details / think_tags）。当前响应侧 `extract_reasoning_field_text`
     /// 靠穷举字段提取、并不读取本字段；保留作文档说明与未来按格式分发（如 think_tags）的预留。
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "outputFormat"))]
+    #[cfg_attr(test, ts(optional))]
     pub output_format: Option<String>,
 }
 
 /// Local proxy request overrides applied after route/protocol transforms.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct LocalProxyRequestOverrides {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub headers: HashMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    #[cfg_attr(test, ts(type = "unknown"))]
     pub body: Option<serde_json::Value>,
 }
 
@@ -392,6 +478,11 @@ impl LocalProxyRequestOverrides {
 
 /// 供应商元数据
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct ProviderMeta {
     /// 自定义端点列表（按 URL 去重存储）
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -401,9 +492,13 @@ pub struct ProviderMeta {
         rename = "commonConfigEnabled",
         skip_serializing_if = "Option::is_none"
     )]
+    #[cfg_attr(test, ts(rename = "commonConfigEnabled"))]
+    #[cfg_attr(test, ts(optional))]
     pub common_config_enabled: Option<bool>,
     /// Claude Desktop 3P 写入模式：direct（直连）或 proxy（预留）
     #[serde(rename = "claudeDesktopMode", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "claudeDesktopMode"))]
+    #[cfg_attr(test, ts(optional))]
     pub claude_desktop_mode: Option<ClaudeDesktopMode>,
     /// Claude Desktop proxy 模式的模型路由映射：Claude-safe route -> upstream model。
     #[serde(
@@ -411,66 +506,98 @@ pub struct ProviderMeta {
         rename = "claudeDesktopModelRoutes",
         skip_serializing_if = "HashMap::is_empty"
     )]
+    #[cfg_attr(test, ts(rename = "claudeDesktopModelRoutes"))]
     pub claude_desktop_model_routes: HashMap<String, ClaudeDesktopModelRoute>,
     /// 用量查询脚本配置
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub usage_script: Option<UsageScript>,
     /// 请求地址管理：测速后自动选择最佳端点
     #[serde(rename = "endpointAutoSelect", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "endpointAutoSelect"))]
+    #[cfg_attr(test, ts(optional))]
     pub endpoint_auto_select: Option<bool>,
     /// 合作伙伴标记（前端使用 isPartner，保持字段名一致）
     #[serde(rename = "isPartner", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "isPartner"))]
+    #[cfg_attr(test, ts(optional))]
     pub is_partner: Option<bool>,
     /// 合作伙伴促销 key，用于识别 PackyCode 等特殊供应商
     #[serde(
         rename = "partnerPromotionKey",
         skip_serializing_if = "Option::is_none"
     )]
+    #[cfg_attr(test, ts(rename = "partnerPromotionKey"))]
+    #[cfg_attr(test, ts(optional))]
     pub partner_promotion_key: Option<String>,
     /// 成本倍数（用于计算实际成本）
     #[serde(rename = "costMultiplier", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "costMultiplier"))]
+    #[cfg_attr(test, ts(optional))]
     pub cost_multiplier: Option<String>,
     /// 计费模式来源（response/request）
     #[serde(rename = "pricingModelSource", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "pricingModelSource"))]
+    #[cfg_attr(test, ts(optional))]
     pub pricing_model_source: Option<String>,
     /// 每日消费限额（USD）
     #[serde(rename = "limitDailyUsd", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "limitDailyUsd"))]
+    #[cfg_attr(test, ts(optional))]
     pub limit_daily_usd: Option<String>,
     /// 每月消费限额（USD）
     #[serde(rename = "limitMonthlyUsd", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "limitMonthlyUsd"))]
+    #[cfg_attr(test, ts(optional))]
     pub limit_monthly_usd: Option<String>,
     /// Claude API 格式（仅 Claude 供应商使用）
     /// - "anthropic": 原生 Anthropic Messages API，直接透传
     /// - "openai_chat": OpenAI Chat Completions 格式，需要转换
     /// - "openai_responses": OpenAI Responses API 格式，需要转换
     #[serde(rename = "apiFormat", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "apiFormat"))]
+    #[cfg_attr(test, ts(optional))]
     pub api_format: Option<String>,
     /// 通用认证绑定（provider_config / managed_account）
     ///
     /// 新代码应只写入该字段；githubAccountId 仅保留兼容读取。
     #[serde(rename = "authBinding", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "authBinding"))]
+    #[cfg_attr(test, ts(optional))]
     pub auth_binding: Option<AuthBinding>,
     /// Claude 认证字段名（"ANTHROPIC_AUTH_TOKEN" 或 "ANTHROPIC_API_KEY"）
     #[serde(rename = "apiKeyField", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "apiKeyField"))]
+    #[cfg_attr(test, ts(optional))]
     pub api_key_field: Option<String>,
     /// 是否将 base_url 视为完整 API 端点（不拼接 endpoint 路径）
     #[serde(rename = "isFullUrl", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "isFullUrl"))]
+    #[cfg_attr(test, ts(optional))]
     pub is_full_url: Option<bool>,
     /// Prompt cache key for OpenAI Responses-compatible endpoints.
     /// When set, injected into converted Responses requests to improve cache hit rate.
     /// If not set, Claude -> Responses conversions use a client-provided session/thread
     /// identity when available; generated session IDs are not sent upstream.
     #[serde(rename = "promptCacheKey", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "promptCacheKey"))]
+    #[cfg_attr(test, ts(optional))]
     pub prompt_cache_key: Option<String>,
     /// Session-based prompt-cache routing for Codex Responses -> Chat conversions.
     /// "auto" enables known-compatible upstreams; "enabled" / "disabled" are overrides.
     #[serde(rename = "promptCacheRouting", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "promptCacheRouting"))]
+    #[cfg_attr(test, ts(optional))]
     pub prompt_cache_routing: Option<String>,
     /// Codex OAuth FAST mode: inject `service_tier = "priority"` for ChatGPT Codex requests.
     #[serde(rename = "codexFastMode", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "codexFastMode"))]
+    #[cfg_attr(test, ts(optional))]
     pub codex_fast_mode: Option<bool>,
     /// Codex Responses -> Chat Completions reasoning capability metadata.
     #[serde(rename = "codexChatReasoning", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "codexChatReasoning"))]
+    #[cfg_attr(test, ts(optional))]
     pub codex_chat_reasoning: Option<CodexChatReasoningConfig>,
     /// Codex → Anthropic path: whether to emulate the Claude Code client
     /// (User-Agent / anthropic-beta / x-app + injecting the Claude Code system
@@ -479,6 +606,8 @@ pub struct ProviderMeta {
         rename = "impersonateClaudeCode",
         skip_serializing_if = "Option::is_none"
     )]
+    #[cfg_attr(test, ts(rename = "impersonateClaudeCode"))]
+    #[cfg_attr(test, ts(optional))]
     pub impersonate_claude_code: Option<bool>,
     /// Codex → Anthropic path: override the Anthropic `max_tokens` (output ceiling).
     ///
@@ -491,27 +620,40 @@ pub struct ProviderMeta {
     /// purpose: a global large default would hard-400 on low-output-ceiling
     /// models/gateways (and that error is non-retryable).
     #[serde(rename = "maxOutputTokens", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "maxOutputTokens"))]
+    #[cfg_attr(test, ts(optional))]
+    #[cfg_attr(test, ts(type = "number"))]
     pub max_output_tokens: Option<u64>,
     /// Custom User-Agent for local proxy routing.
     #[serde(rename = "customUserAgent", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "customUserAgent"))]
+    #[cfg_attr(test, ts(optional))]
     pub custom_user_agent: Option<String>,
     /// Local proxy request overrides applied to the transformed upstream request.
     #[serde(
         rename = "localProxyRequestOverrides",
         skip_serializing_if = "Option::is_none"
     )]
+    #[cfg_attr(test, ts(rename = "localProxyRequestOverrides"))]
+    #[cfg_attr(test, ts(optional))]
     pub local_proxy_request_overrides: Option<LocalProxyRequestOverrides>,
     /// 累加模式应用中，该 provider 是否已写入 live config。
     /// `None` 表示旧数据/未知状态，`Some(false)` 表示明确仅存在于数据库中。
     #[serde(rename = "liveConfigManaged", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "liveConfigManaged"))]
+    #[cfg_attr(test, ts(optional))]
     pub live_config_managed: Option<bool>,
     /// 供应商类型标识（用于特殊供应商检测）
     /// - "github_copilot": GitHub Copilot 供应商
     #[serde(rename = "providerType", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "providerType"))]
+    #[cfg_attr(test, ts(optional))]
     pub provider_type: Option<String>,
     /// GitHub Copilot 关联账号 ID（仅 github_copilot 供应商使用）
     /// 用于多账号支持，关联到特定的 GitHub 账号
     #[serde(rename = "githubAccountId", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "githubAccountId"))]
+    #[cfg_attr(test, ts(optional))]
     pub github_account_id: Option<String>,
 }
 

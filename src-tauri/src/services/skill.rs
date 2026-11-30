@@ -25,6 +25,11 @@ use crate::error::format_skill_error;
 /// Skill 同步方式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub enum SyncMethod {
     /// 自动选择：优先 symlink，失败时回退到 copy
     #[default]
@@ -38,6 +43,11 @@ pub enum SyncMethod {
 /// Skill 存储位置（SSOT 目录选择）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub enum SkillStorageLocation {
     /// CC Switch 管理目录 (~/.cc-switch/skills/)
     #[default]

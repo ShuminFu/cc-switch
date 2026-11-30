@@ -2,6 +2,11 @@ use serde::{Deserialize, Serialize};
 
 /// 代理服务器配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct ProxyConfig {
     /// 监听地址
     pub listen_address: String,
@@ -16,12 +21,15 @@ pub struct ProxyConfig {
     pub live_takeover_active: bool,
     /// 流式首字超时（秒）- 等待首个数据块的最大时间，范围 1-120 秒，默认 60 秒
     #[serde(default = "default_streaming_first_byte_timeout")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub streaming_first_byte_timeout: u64,
     /// 流式静默超时（秒）- 两个数据块之间的最大间隔，范围 60-600 秒，填 0 禁用（防止中途卡住）
     #[serde(default = "default_streaming_idle_timeout")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub streaming_idle_timeout: u64,
     /// 非流式总超时（秒）- 非流式请求的总超时时间，范围 60-1200 秒，默认 600 秒（10 分钟）
     #[serde(default = "default_non_streaming_timeout")]
+    #[cfg_attr(test, ts(type = "number"))]
     pub non_streaming_timeout: u64,
 }
 
@@ -54,6 +62,11 @@ impl Default for ProxyConfig {
 
 /// 代理服务器状态
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct ProxyStatus {
     /// 是否运行中
     pub running: bool,
@@ -64,24 +77,33 @@ pub struct ProxyStatus {
     /// 活跃连接数
     pub active_connections: usize,
     /// 总请求数
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_requests: u64,
     /// 成功请求数
+    #[cfg_attr(test, ts(type = "number"))]
     pub success_requests: u64,
     /// 失败请求数
+    #[cfg_attr(test, ts(type = "number"))]
     pub failed_requests: u64,
     /// 成功率 (0-100)
     pub success_rate: f32,
     /// 运行时间（秒）
+    #[cfg_attr(test, ts(type = "number"))]
     pub uptime_seconds: u64,
     /// 当前使用的Provider名称
+    #[cfg_attr(test, ts(optional))]
     pub current_provider: Option<String>,
     /// 当前Provider的ID
+    #[cfg_attr(test, ts(optional))]
     pub current_provider_id: Option<String>,
     /// 最后一次请求时间
+    #[cfg_attr(test, ts(optional))]
     pub last_request_at: Option<String>,
     /// 最后一次错误信息
+    #[cfg_attr(test, ts(optional))]
     pub last_error: Option<String>,
     /// Provider故障转移次数
+    #[cfg_attr(test, ts(type = "number"))]
     pub failover_count: u64,
     /// 当前活跃的代理目标列表
     #[serde(default)]
@@ -90,6 +112,11 @@ pub struct ProxyStatus {
 
 /// 活跃的代理目标信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct ActiveTarget {
     pub app_type: String, // "Claude" | "Codex" | "Gemini"
     pub provider_name: String,
@@ -98,6 +125,11 @@ pub struct ActiveTarget {
 
 /// 代理服务器信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct ProxyServerInfo {
     pub address: String,
     pub port: u16,
@@ -106,6 +138,11 @@ pub struct ProxyServerInfo {
 
 /// 各应用的接管状态（是否改写该应用的 Live 配置指向本地代理）
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct ProxyTakeoverStatus {
     pub claude: bool,
     pub codex: bool,
@@ -113,6 +150,12 @@ pub struct ProxyTakeoverStatus {
     pub grokbuild: bool,
     pub opencode: bool,
     pub openclaw: bool,
+    /// Apps without proxy takeover are reported explicitly (REF-04 found the
+    /// UI indexing this by every AppId).
+    pub hermes: bool,
+    #[serde(rename = "claude-desktop")]
+    #[cfg_attr(test, ts(rename = "claude-desktop"))]
+    pub claude_desktop: bool,
 }
 
 /// Provider健康状态
@@ -142,6 +185,11 @@ pub struct LiveBackup {
 /// 全局代理配置（统一字段，三行镜像）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 pub struct GlobalProxyConfig {
     /// 代理总开关
     pub proxy_enabled: bool,
@@ -556,9 +604,11 @@ pub struct FailoverPolicy {
     pub per_provider_retries: u32,
     /// Base backoff between same-provider retries (doubles each retry, jittered).
     #[cfg_attr(test, ts(type = "number"))]
+    #[cfg_attr(test, ts(type = "number"))]
     pub retry_backoff_ms: u64,
     pub failback_mode: FailbackMode,
     /// Minimum seconds between automatic live-config switches (AfterDwell).
+    #[cfg_attr(test, ts(type = "number"))]
     #[cfg_attr(test, ts(type = "number"))]
     pub dwell_seconds: u64,
 }

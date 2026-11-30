@@ -42,6 +42,8 @@ impl ProxyService {
             grokbuild: grokbuild_enabled,
             opencode: opencode_enabled,
             openclaw: openclaw_enabled,
+            hermes: false,
+            claude_desktop: false,
         })
     }
 

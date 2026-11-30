@@ -1,4 +1,6 @@
 import { invoke } from "@/lib/tauri";
+// REF-04: generated, typed wrappers (src-tauri/src/ipc_bindings.rs).
+import { commands } from "@/types/generated/commands";
 import type {
   ProxyConfig,
   ProxyStatus,
@@ -13,27 +15,27 @@ export const proxyApi = {
 
   // 启动代理服务器
   async startProxyServer(): Promise<ProxyServerInfo> {
-    return invoke("start_proxy_server");
+    return commands.startProxyServer();
   },
 
   // 停止代理服务器并恢复配置
   async stopProxyWithRestore(): Promise<void> {
-    return invoke("stop_proxy_with_restore");
+    return commands.stopProxyWithRestore();
   },
 
   // 获取代理服务器状态
   async getProxyStatus(): Promise<ProxyStatus> {
-    return invoke("get_proxy_status");
+    return commands.getProxyStatus();
   },
 
   // 检查代理服务器是否正在运行
   async isProxyRunning(): Promise<boolean> {
-    return invoke("is_proxy_running");
+    return commands.isProxyRunning();
   },
 
   // 检查是否处于接管模式
   async isLiveTakeoverActive(): Promise<boolean> {
-    return invoke("is_live_takeover_active");
+    return commands.isLiveTakeoverActive();
   },
 
   // 代理模式下切换供应商
@@ -48,7 +50,7 @@ export const proxyApi = {
 
   // 获取各应用接管状态
   async getProxyTakeoverStatus(): Promise<ProxyTakeoverStatus> {
-    return invoke("get_proxy_takeover_status");
+    return commands.getProxyTakeoverStatus();
   },
 
   // 为指定应用开启/关闭接管
@@ -56,31 +58,31 @@ export const proxyApi = {
     appType: string,
     enabled: boolean,
   ): Promise<void> {
-    return invoke("set_proxy_takeover_for_app", { appType, enabled });
+    return commands.setProxyTakeoverForApp(appType, enabled);
   },
 
   // ========== Legacy 代理配置 API (兼容) ==========
 
   // 获取代理配置（旧版 v2 兼容接口）
   async getProxyConfig(): Promise<ProxyConfig> {
-    return invoke("get_proxy_config");
+    return commands.getProxyConfig();
   },
 
   // 更新代理配置（旧版 v2 兼容接口）
   async updateProxyConfig(config: ProxyConfig): Promise<void> {
-    return invoke("update_proxy_config", { config });
+    return commands.updateProxyConfig(config);
   },
 
   // ========== v3+ 全局/应用级配置 API ==========
 
   // 获取全局代理配置
   async getGlobalProxyConfig(): Promise<GlobalProxyConfig> {
-    return invoke("get_global_proxy_config");
+    return commands.getGlobalProxyConfig();
   },
 
   // 更新全局代理配置
   async updateGlobalProxyConfig(config: GlobalProxyConfig): Promise<void> {
-    return invoke("update_global_proxy_config", { config });
+    return commands.updateGlobalProxyConfig(config);
   },
 
   // 获取指定应用的代理配置
