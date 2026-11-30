@@ -56,6 +56,10 @@ jobs:
       - name: ESLint
         run: pnpm lint
 
+      # NX-08/NX-09: Rust non-test files ≤ 1,500 lines, src/ files ≤ 800.
+      - name: File size limits
+        run: pnpm size:check
+
       - name: i18n key parity
         run: pnpm i18n:check
 
