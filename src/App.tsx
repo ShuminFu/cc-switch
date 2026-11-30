@@ -1,5 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, useRef } from "react";
-import { useTranslation } from "react-i18next";
+import { Suspense, useEffect, useMemo, useState, useRef } from "react";
 import type { Provider, VisibleApps } from "@/types";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
 import type { AppId } from "@/lib/api";
@@ -9,7 +8,6 @@ import { useOpenHermesWebUI } from "@/hooks/useHermes";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useAutoCompact } from "@/hooks/useAutoCompact";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
-import { useLastValidValue } from "@/hooks/useLastValidValue";
 import { useScanUnmanagedSkills } from "@/hooks/useSkills";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { useLastCrashNotice } from "@/hooks/useLastCrashNotice";
@@ -19,9 +17,6 @@ import { useEnvConflicts } from "@/hooks/useEnvConflicts";
 import { useMigrationNotices } from "@/hooks/useMigrationNotices";
 import { useAppEventBridges } from "@/hooks/useAppEventBridges";
 import { isWindows, isLinux } from "@/lib/platform";
-import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
-import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import type {
   SkillsPageHandle,
@@ -38,6 +33,7 @@ import { WindowDragBar } from "@/app/WindowDragBar";
 import { HeaderTitle, type SettingsTab } from "@/app/HeaderTitle";
 import { ViewToolbarActions } from "@/app/ViewToolbarActions";
 import { ViewRouter } from "@/app/ViewRouter";
+import { ProviderDialogs } from "@/app/ProviderDialogs";
 import { ProvidersView } from "@/app/ProvidersView";
 import { AppHeader, HEADER_HEIGHT } from "@/app/AppHeader";
 import {
@@ -58,14 +54,9 @@ import {
   type ProviderConfirmAction,
 } from "@/app/useProviderListActions";
 
-// 次要视图与弹窗按需加载，缩小首屏主包（PERF-01）
-const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
-
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
 
 function App() {
-  const { t } = useTranslation();
-
   const [activeApp, setActiveApp] = useState<AppId>(readInitialApp);
   const sharedFeatureApp: AppId =
     activeApp === "claude-desktop" ? "claude" : activeApp;
@@ -109,9 +100,6 @@ function App() {
   const [usageProvider, setUsageProvider] = useState<Provider | null>(null);
   const [confirmAction, setConfirmAction] =
     useState<ProviderConfirmAction | null>(null);
-
-  const effectiveEditingProvider = useLastValidValue(editingProvider);
-  const effectiveUsageProvider = useLastValidValue(usageProvider);
 
   const toolbarRef = useRef<HTMLDivElement>(null);
   const isToolbarCompact = useAutoCompact(toolbarRef);
@@ -221,17 +209,6 @@ function App() {
   const openHermesWebUI = useOpenHermesWebUI(() =>
     setLaunchDashboardOpen(true),
   );
-
-  const handleEditProvider = async ({
-    provider,
-    originalId,
-  }: {
-    provider: Provider;
-    originalId?: string;
-  }) => {
-    await updateProvider(provider, originalId);
-    setEditingProvider(null);
-  };
 
   const handleOpenSkillsDiscovery = () => {
     setSkillsDiscoverySource("repos");
@@ -364,63 +341,21 @@ function App() {
         </Suspense>
       </main>
 
-      <AddProviderDialog
-        open={isAddOpen}
-        onOpenChange={setIsAddOpen}
-        appId={activeApp}
-        onSubmit={addProvider}
-      />
-
-      <EditProviderDialog
-        open={Boolean(editingProvider)}
-        provider={effectiveEditingProvider}
-        onOpenChange={(open) => {
-          if (!open) {
-            setEditingProvider(null);
-          }
-        }}
-        onSubmit={handleEditProvider}
+      <ProviderDialogs
         appId={activeApp}
         isProxyTakeover={isCurrentAppTakeoverActive}
-      />
-
-      {effectiveUsageProvider && (
-        <Suspense fallback={null}>
-          <UsageScriptModal
-            key={effectiveUsageProvider.id}
-            provider={effectiveUsageProvider}
-            appId={activeApp}
-            isOpen={Boolean(usageProvider)}
-            onClose={() => setUsageProvider(null)}
-            onSave={(script) => {
-              if (usageProvider) {
-                void saveUsageScript(usageProvider, script);
-              }
-            }}
-          />
-        </Suspense>
-      )}
-
-      <ConfirmDialog
-        isOpen={Boolean(confirmAction)}
-        title={
-          confirmAction?.action === "remove"
-            ? t("confirm.removeProvider")
-            : t("confirm.deleteProvider")
-        }
-        message={
-          confirmAction
-            ? confirmAction.action === "remove"
-              ? t("confirm.removeProviderMessage", {
-                  name: confirmAction.provider.name,
-                })
-              : t("confirm.deleteProviderMessage", {
-                  name: confirmAction.provider.name,
-                })
-            : ""
-        }
+        addOpen={isAddOpen}
+        onAddOpenChange={setIsAddOpen}
+        addProvider={addProvider}
+        editingProvider={editingProvider}
+        onEditClose={() => setEditingProvider(null)}
+        updateProvider={updateProvider}
+        usageProvider={usageProvider}
+        onUsageClose={() => setUsageProvider(null)}
+        saveUsageScript={saveUsageScript}
+        confirmAction={confirmAction}
         onConfirm={() => void handleConfirmAction()}
-        onCancel={() => setConfirmAction(null)}
+        onConfirmCancel={() => setConfirmAction(null)}
       />
 
       <HermesLaunchDialog
