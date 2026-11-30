@@ -137,6 +137,10 @@ impl TestHome {
             saved.push((key, std::env::var_os(key)));
             std::env::set_var(key, dir.path());
         }
+        // The settings cache is process-wide: without a reload, a current
+        // provider left by an earlier test (e.g. "b") makes a switch to "b"
+        // look like a no-op, which made the takeover tests flaky.
+        crate::settings::reload_settings().expect("reload settings");
         Self { _dir: dir, saved }
     }
 }
