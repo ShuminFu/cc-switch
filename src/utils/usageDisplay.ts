@@ -42,7 +42,7 @@ function formatUsed(
     return `${labels.used} ${formatNumber(usedPercent)}%`;
   }
 
-  return `${labels.used} ${formatValue(data.used, data.unit)}`;
+  return `${labels.used} ${formatValue(data.used, data.unit ?? undefined)}`;
 }
 
 export function formatUsageDataSummary(
@@ -58,7 +58,7 @@ export function formatUsageDataSummary(
   const parts = [
     formatUsed(data, labels),
     isNumber(data.remaining)
-      ? `${labels.remaining} ${formatValue(data.remaining, data.unit)}`
+      ? `${labels.remaining} ${formatValue(data.remaining, data.unit ?? undefined)}`
       : null,
     data.extra || null,
   ].filter((part): part is string => Boolean(part));

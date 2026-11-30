@@ -91,23 +91,9 @@ export function createUsageScript(
 }
 
 // 单个套餐用量数据
-export interface UsageData {
-  planName?: string; // 套餐名称（可选）
-  extra?: string; // 扩展字段，可自由补充需要展示的文本（可选）
-  isValid?: boolean; // 套餐是否有效（可选）
-  invalidMessage?: string; // 失效原因说明（可选，当 isValid 为 false 时显示）
-  total?: number; // 总额度（可选）
-  used?: number; // 已用额度（可选）
-  remaining?: number; // 剩余额度（可选）
-  unit?: string; // 单位（可选）
-}
-
-// 用量查询结果（支持多套餐）
-export interface UsageResult {
-  success: boolean;
-  data?: UsageData[]; // 改为数组，支持返回多个套餐
-  error?: string;
-}
+// 用量查询结果（支持多套餐）；由 Rust 生成（REF-02）
+export type UsageData = import("./lib/api/bindings/provider").UsageData;
+export type UsageResult = import("./lib/api/bindings/provider").UsageResult;
 
 export type AuthBindingSource = "provider_config" | "managed_account";
 

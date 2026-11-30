@@ -30,7 +30,7 @@ export interface RepriceSummary {
 export const usageApi = {
   // Provider usage script methods
   query: async (providerId: string, appId: AppId): Promise<UsageResult> => {
-    return unwrapAs(providerCommands.queryProviderUsage(providerId, appId));
+    return unwrap(providerCommands.queryProviderUsage(providerId, appId));
   },
 
   testScript: async (
@@ -44,7 +44,7 @@ export const usageApi = {
     userId?: string,
     templateType?: TemplateType,
   ): Promise<UsageResult> => {
-    return unwrapAs(
+    return unwrap(
       providerCommands.testUsageScript(
         providerId,
         appId,

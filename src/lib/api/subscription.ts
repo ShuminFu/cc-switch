@@ -2,7 +2,7 @@ import { commands as balanceCommands } from "./bindings/balance";
 import { commands as codexoauthCommands } from "./bindings/codex_oauth";
 import { commands as codingplanCommands } from "./bindings/coding_plan";
 import { commands as subscriptionCommands } from "./bindings/subscription";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 import type { SubscriptionQuota } from "@/types/subscription";
 
 export const subscriptionApi = {
@@ -36,5 +36,5 @@ export const subscriptionApi = {
     baseUrl: string,
     apiKey: string,
   ): Promise<import("@/types").UsageResult> =>
-    unwrapAs(balanceCommands.getBalance(baseUrl, apiKey)),
+    unwrap(balanceCommands.getBalance(baseUrl, apiKey)),
 };

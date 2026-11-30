@@ -221,7 +221,7 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
         {/* 第二行：用量和剩余 */}
         <div className="flex items-center gap-2">
           {/* 已用 */}
-          {firstUsage.used !== undefined && (
+          {firstUsage.used != null && (
             <div className="flex items-center gap-0.5">
               <span className="text-gray-500 dark:text-gray-400">
                 {t("usage.used")}
@@ -233,7 +233,7 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
           )}
 
           {/* 剩余 */}
-          {firstUsage.remaining !== undefined && (
+          {firstUsage.remaining != null && (
             <div className="flex items-center gap-0.5">
               <span className="text-gray-500 dark:text-gray-400">
                 {t("usage.remaining")}
@@ -374,7 +374,7 @@ const UsagePlanItem: React.FC<{ data: UsageData }> = ({ data }) => {
         style={{ width: "45%" }}
       >
         {/* 总额度 */}
-        {total !== undefined && (
+        {total != null && (
           <>
             <span className="text-gray-500 dark:text-gray-400">
               {t("usage.total")}
@@ -387,7 +387,7 @@ const UsagePlanItem: React.FC<{ data: UsageData }> = ({ data }) => {
         )}
 
         {/* 已用额度 */}
-        {used !== undefined && (
+        {used != null && (
           <>
             <span className="text-gray-500 dark:text-gray-400">
               {t("usage.used")}
@@ -400,7 +400,7 @@ const UsagePlanItem: React.FC<{ data: UsageData }> = ({ data }) => {
         )}
 
         {/* 剩余额度 - 突出显示 */}
-        {remaining !== undefined && (
+        {remaining != null && (
           <>
             <span className="text-gray-500 dark:text-gray-400">
               {t("usage.remaining")}
