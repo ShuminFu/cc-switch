@@ -116,7 +116,11 @@ pub struct ModelStats {
     pub request_count: u64,
     pub total_tokens: u64,
     pub total_cost: String,
+    /// 只按已计价的请求求平均（未计价的 $0 行不拉低均值，USE-18）
     pub avg_cost_per_request: String,
+    /// 有用量但成本为 0 的成功请求数（缺少定价），UI 据此标注"成本偏低"
+    #[serde(default)]
+    pub unpriced_request_count: u64,
 }
 
 /// 请求日志过滤器
@@ -1479,12 +1483,14 @@ impl Database {
                 model,
                 SUM(request_count) as request_count,
                 SUM(total_tokens) as total_tokens,
-                SUM(total_cost) as total_cost
+                SUM(total_cost) as total_cost,
+                SUM(unpriced_count) as unpriced_count
             FROM (
                 SELECT {detail_model} as model,
                     COUNT(*) as request_count,
                     COALESCE(SUM({fresh_input_detail} + l.output_tokens), 0) as total_tokens,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost
+                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost,
+                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 AND CAST(l.total_cost_usd AS REAL) = 0 AND (l.input_tokens + l.output_tokens + l.cache_read_tokens + l.cache_creation_tokens) > 0 THEN 1 ELSE 0 END), 0) as unpriced_count
                 FROM proxy_request_logs l
                 {detail_join}
                 {detail_where}
@@ -1493,7 +1499,8 @@ impl Database {
                 SELECT {rollup_model},
                     COALESCE(SUM(r.request_count), 0),
                     COALESCE(SUM({fresh_input_rollup} + r.output_tokens), 0),
-                    COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0)
+                    COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
+                    0
                 FROM usage_daily_rollups r
                 {rollup_join}
                 {rollup_where}
@@ -1510,8 +1517,10 @@ impl Database {
         let row_mapper = |row: &rusqlite::Row| {
             let request_count: i64 = row.get(1)?;
             let total_cost: f64 = row.get(3)?;
-            let avg_cost = if request_count > 0 {
-                total_cost / request_count as f64
+            let unpriced: i64 = row.get::<_, i64>(4)?.max(0);
+            let priced = request_count - unpriced;
+            let avg_cost = if priced > 0 {
+                total_cost / priced as f64
             } else {
                 0.0
             };
@@ -1522,6 +1531,7 @@ impl Database {
                 total_tokens: row.get::<_, i64>(2)? as u64,
                 total_cost: format!("{total_cost:.6}"),
                 avg_cost_per_request: format!("{avg_cost:.6}"),
+                unpriced_request_count: unpriced as u64,
             })
         };
 

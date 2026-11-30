@@ -99,6 +99,17 @@ export function ModelStatsTable({
                   {stat.totalTokens.toLocaleString()}
                 </TableCell>
                 <TableCell className="text-right">
+                  {(stat.unpricedRequestCount ?? 0) > 0 && (
+                    <span
+                      className="mr-1 text-amber-600 dark:text-amber-400"
+                      title={t("usage.unpricedHint")}
+                      aria-label={t("usage.unpricedCount", {
+                        count: stat.unpricedRequestCount ?? 0,
+                      })}
+                    >
+                      ≥
+                    </span>
+                  )}
                   {fmtUsd(stat.totalCost, 4)}
                 </TableCell>
                 <TableCell className="text-right">

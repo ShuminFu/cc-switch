@@ -112,7 +112,10 @@ export interface ModelStats {
   requestCount: number;
   totalTokens: number;
   totalCost: string;
+  /** 只按已计价请求求平均（USE-18） */
   avgCostPerRequest: string;
+  /** 有用量但缺少定价的成功请求数；>0 时 totalCost 只是下限（USE-18） */
+  unpricedRequestCount?: number;
 }
 
 export interface LogFilters {
