@@ -3073,6 +3073,56 @@ mod tests {
     }
 
     #[test]
+    fn migrate_v15_to_v16_adds_pricing_tier_columns_and_seeds_claude_tiers() -> Result<(), AppError>
+    {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE model_pricing (
+                model_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
+                input_cost_per_million TEXT NOT NULL, output_cost_per_million TEXT NOT NULL,
+                cache_read_cost_per_million TEXT NOT NULL DEFAULT '0',
+                cache_creation_cost_per_million TEXT NOT NULL DEFAULT '0'
+            );
+            INSERT INTO model_pricing VALUES
+                ('claude-sonnet-4-5-20250929', 'Sonnet 4.5', '3', '15', '0.3', '3.75'),
+                ('gpt-5', 'GPT-5', '1.25', '10', '0.125', '0');",
+        )?;
+        Database::set_user_version(&conn, 15)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        for column in [
+            "long_context_threshold",
+            "long_context_input_cost_per_million",
+            "long_context_output_cost_per_million",
+            "cache_creation_1h_cost_per_million",
+        ] {
+            assert!(
+                Database::has_column(&conn, "model_pricing", column)?,
+                "{column}"
+            );
+        }
+
+        Database::seed_model_pricing_tiers(&conn)?;
+        let (threshold, one_hour): (Option<i64>, Option<String>) = conn.query_row(
+            "SELECT long_context_threshold, cache_creation_1h_cost_per_million
+             FROM model_pricing WHERE model_id = 'claude-sonnet-4-5-20250929'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(threshold, Some(200_000));
+        assert_eq!(one_hour.as_deref(), Some("6"));
+        // 非 Claude 模型不受影响
+        let gpt_1h: Option<String> = conn.query_row(
+            "SELECT cache_creation_1h_cost_per_million FROM model_pricing WHERE model_id = 'gpt-5'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(gpt_1h, None);
+        Ok(())
+    }
+
+    #[test]
     fn migrate_v14_to_v15_adds_grokbuild_skill_and_mcp_flags() -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(

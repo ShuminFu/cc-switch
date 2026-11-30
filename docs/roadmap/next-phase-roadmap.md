@@ -463,6 +463,7 @@ A PR labelled `feat` or `fix` must touch `CHANGELOG.md` (`[Unreleased]` section)
 - At least 40 fixtures across the 5 bridge pairs. The runner is part of `cargo test`.
 
 ### INFRA-10 · 🟡 Partly done · DB migration upgrade-path tests
+> Added `migrate_v15_to_v16_adds_pricing_tier_columns_and_seeds_claude_tiers` for the new v16 step.
 
 > `upgraded_v1_schema_matches_fresh_install` migrates a v3.8 schema-v1 DB and checks it against a fresh install: tables, columns, types, NOT NULL, PK, defaults and indexes all match, and `integrity_check` passes. The existing `migration_from_v3_8_schema_v1_to_current_schema_v3` and the v4 and v10→v11 tests cover data survival. Still open: checked-in snapshots for the intermediate versions (v5, v10, v12, v14).
 **Type** test · **Priority** P1 · **Size** S
