@@ -474,32 +474,12 @@ export interface Settings {
   };
 }
 
-export interface SessionMeta {
-  providerId: string;
-  sessionId: string;
-  title?: string;
-  summary?: string;
-  projectDir?: string | null;
-  createdAt?: number;
-  lastActiveAt?: number;
-  sourcePath?: string;
-  resumeCommand?: string;
-}
-
-export interface SessionMessage {
-  role: string;
-  content: string;
-  ts?: number;
-  /** 内容被后端截断时的原始字节数（SESS-04） */
-  truncatedBytes?: number;
-}
-
-/** 一页会话消息（SESS-04）；offset 是本页第一条在整个会话中的序号 */
-export interface SessionMessagesPage {
-  messages: SessionMessage[];
-  offset: number;
-  hasMore: boolean;
-}
+// 会话管理类型由 Rust 生成（REF-02，`src/lib/api/bindings/sessions.ts`）
+export type {
+  SessionMeta,
+  SessionMessage,
+  SessionMessagesPage,
+} from "@/lib/api/bindings/sessions";
 
 // MCP 服务器连接参数（宽松：允许扩展字段）
 export interface McpServerSpec {

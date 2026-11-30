@@ -1,42 +1,32 @@
-import { invoke } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
+import {
+  commands,
+  type DeleteSessionOutcome,
+  type DeleteSessionRequest,
+  type ProviderScanIssue,
+  type SessionAnnotation as GeneratedSessionAnnotation,
+  type SessionDiskUsage,
+} from "@/lib/api/bindings/sessions";
 import type { SessionMessage, SessionMessagesPage, SessionMeta } from "@/types";
 
-export interface DeleteSessionOptions {
-  providerId: string;
-  sessionId: string;
-  sourcePath: string;
-}
-
-export interface DeleteSessionResult extends DeleteSessionOptions {
-  success: boolean;
-  error?: string;
-}
-
+// 类型由 Rust 生成（REF-02）
+export type DeleteSessionOptions = DeleteSessionRequest;
+export type DeleteSessionResult = DeleteSessionOutcome;
 /** 某个会话来源扫描失败（SESS-07） */
-export interface SessionScanIssue {
-  providerId: string;
-  error: string;
-}
-
-export interface SessionAnnotation {
-  providerId: string;
-  sourcePath: string;
-  pinned: boolean;
-  tags: string[];
-  updatedAt: number;
-}
+export type SessionScanIssue = ProviderScanIssue;
+export type SessionAnnotation = GeneratedSessionAnnotation;
 
 export const annotationKey = (providerId: string, sourcePath: string) =>
   `${providerId}::${sourcePath}`;
 
 export const sessionsApi = {
   async list(): Promise<SessionMeta[]> {
-    return await invoke("list_sessions");
+    return await unwrap(commands.listSessions());
   },
 
   /** 最近一次 list() 扫描中失败的来源 */
   async scanIssues(): Promise<SessionScanIssue[]> {
-    return await invoke("get_session_scan_issues");
+    return await unwrap(commands.getSessionScanIssues());
   },
 
   async getMessages(
@@ -44,11 +34,9 @@ export const sessionsApi = {
     sourcePath: string,
     mask = false,
   ): Promise<SessionMessage[]> {
-    return await invoke("get_session_messages", {
-      providerId,
-      sourcePath,
-      mask,
-    });
+    return await unwrap(
+      commands.getSessionMessages(providerId, sourcePath, mask),
+    );
   },
 
   /** 分页读取消息（SESS-04）：超大会话先显示第一页 */
@@ -59,13 +47,15 @@ export const sessionsApi = {
     limit: number,
     mask = false,
   ): Promise<SessionMessagesPage> {
-    return await invoke("get_session_messages_page", {
-      providerId,
-      sourcePath,
-      offset,
-      limit,
-      mask,
-    });
+    return await unwrap(
+      commands.getSessionMessagesPage(
+        providerId,
+        sourcePath,
+        offset,
+        limit,
+        mask,
+      ),
+    );
   },
 
   /** 取被截断消息的完整内容（SESS-04） */
@@ -75,12 +65,9 @@ export const sessionsApi = {
     index: number,
     mask = false,
   ): Promise<string> {
-    return await invoke("get_session_message_full", {
-      providerId,
-      sourcePath,
-      index,
-      mask,
-    });
+    return await unwrap(
+      commands.getSessionMessageFull(providerId, sourcePath, index, mask),
+    );
   },
 
   /** 导出会话（FEAT-03）。给 filePath 时写文件并返回路径，否则返回文本 */
@@ -92,14 +79,16 @@ export const sessionsApi = {
     title?: string;
     filePath?: string | null;
   }): Promise<string> {
-    return await invoke("export_session", {
-      providerId: options.providerId,
-      sourcePath: options.sourcePath,
-      format: options.format,
-      mask: options.mask ?? true,
-      title: options.title ?? null,
-      filePath: options.filePath ?? null,
-    });
+    return await unwrap(
+      commands.exportSession(
+        options.providerId,
+        options.sourcePath,
+        options.format,
+        options.mask ?? true,
+        options.title ?? null,
+        options.filePath ?? null,
+      ),
+    );
   },
 
   /** 把多个会话导出到一个文件（FEAT-03），返回导出数量 */
@@ -114,24 +103,24 @@ export const sessionsApi = {
     filePath: string;
     mask?: boolean;
   }): Promise<number> {
-    return await invoke("export_sessions", {
-      items: options.items,
-      format: options.format,
-      mask: options.mask ?? true,
-      filePath: options.filePath,
-    });
+    return await unwrap(
+      commands.exportSessions(
+        options.items.map((item) => ({ ...item, title: item.title ?? null })),
+        options.format,
+        options.mask ?? true,
+        options.filePath,
+      ),
+    );
   },
 
   /** 各来源会话的磁盘占用（FEAT-04） */
-  async diskUsage(): Promise<
-    { providerId: string; sessions: number; bytes: number }[]
-  > {
-    return await invoke("get_session_disk_usage");
+  async diskUsage(): Promise<SessionDiskUsage[]> {
+    return await unwrap(commands.getSessionDiskUsage());
   },
 
   /** 会话置顶 / 标签（FEAT-04，仅存于 CC Switch 数据库） */
   async listAnnotations(): Promise<SessionAnnotation[]> {
-    return await invoke("list_session_annotations");
+    return await unwrap(commands.listSessionAnnotations());
   },
 
   async setAnnotation(input: {
@@ -140,22 +129,27 @@ export const sessionsApi = {
     pinned: boolean;
     tags: string[];
   }): Promise<SessionAnnotation | null> {
-    return await invoke("set_session_annotation", input);
+    return await unwrap(
+      commands.setSessionAnnotation(
+        input.providerId,
+        input.sourcePath,
+        input.pinned,
+        input.tags,
+      ),
+    );
   },
 
   async delete(options: DeleteSessionOptions): Promise<boolean> {
     const { providerId, sessionId, sourcePath } = options;
-    return await invoke("delete_session", {
-      providerId,
-      sessionId,
-      sourcePath,
-    });
+    return await unwrap(
+      commands.deleteSession(providerId, sessionId, sourcePath),
+    );
   },
 
   async deleteMany(
     items: DeleteSessionOptions[],
   ): Promise<DeleteSessionResult[]> {
-    return await invoke("delete_sessions", { items });
+    return await unwrap(commands.deleteSessions(items));
   },
 
   async launchTerminal(options: {
@@ -164,10 +158,12 @@ export const sessionsApi = {
     customConfig?: string | null;
   }): Promise<boolean> {
     const { command, cwd, customConfig } = options;
-    return await invoke("launch_session_terminal", {
-      command,
-      cwd,
-      customConfig,
-    });
+    return await unwrap(
+      commands.launchSessionTerminal(
+        command,
+        cwd ?? null,
+        customConfig ?? null,
+      ),
+    );
   },
 };

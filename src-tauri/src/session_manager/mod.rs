@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use providers::{claude, codex, gemini, grokbuild, hermes, openclaw, opencode};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMeta {
     pub provider_id: String,
@@ -29,7 +29,7 @@ pub struct SessionMeta {
     pub resume_command: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMessage {
     pub role: String,
@@ -58,7 +58,7 @@ pub fn truncate_messages(messages: &mut [SessionMessage], max: usize) {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteSessionRequest {
     pub provider_id: String,
@@ -66,7 +66,7 @@ pub struct DeleteSessionRequest {
     pub source_path: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteSessionOutcome {
     pub provider_id: String,
@@ -78,7 +78,7 @@ pub struct DeleteSessionOutcome {
 }
 
 /// 某个会话来源扫描失败（SESS-07）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderScanIssue {
     pub provider_id: String,
@@ -107,7 +107,7 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
 }
 
 /// 每个来源的会话磁盘占用（FEAT-04）
-#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDiskUsage {
     pub provider_id: String,
@@ -215,7 +215,7 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
 }
 
 /// 一页会话消息（SESS-04）；`offset` 是本页第一条在整个会话中的序号。
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMessagesPage {
     pub messages: Vec<SessionMessage>,

@@ -7,6 +7,7 @@ use crate::store::AppState;
 use tauri::State;
 
 #[tauri::command]
+#[specta::specta]
 pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, AppError> {
     let sessions = tauri::async_runtime::spawn_blocking(session_manager::scan_sessions)
         .await
@@ -16,6 +17,7 @@ pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, AppErr
 
 /// 各来源会话的磁盘占用（FEAT-04）
 #[tauri::command]
+#[specta::specta]
 pub async fn get_session_disk_usage() -> Result<Vec<session_manager::SessionDiskUsage>, AppError> {
     (tauri::async_runtime::spawn_blocking(|| {
         session_manager::summarize_disk_usage(&session_manager::scan_sessions())
@@ -26,6 +28,7 @@ pub async fn get_session_disk_usage() -> Result<Vec<session_manager::SessionDisk
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_session_messages(
     providerId: String,
     sourcePath: String,
@@ -55,6 +58,7 @@ pub async fn get_session_messages(
 
 /// 分页读取会话消息（SESS-04）：超大会话先显示第一页，滚动到底部再加载后续页。
 #[tauri::command]
+#[specta::specta]
 pub async fn get_session_messages_page(
     providerId: String,
     sourcePath: String,
@@ -84,6 +88,7 @@ pub async fn get_session_messages_page(
 ///
 /// 传入 `filePath` 时写入该文件（0600）并返回路径；否则返回文本（用于复制到剪贴板）。
 #[tauri::command]
+#[specta::specta]
 pub async fn export_session(
     providerId: String,
     sourcePath: String,
@@ -114,7 +119,7 @@ pub async fn export_session(
 }
 
 /// 批量导出的输入项（FEAT-03）
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportSessionItem {
     pub provider_id: String,
@@ -125,6 +130,7 @@ pub struct ExportSessionItem {
 
 /// 把多个会话导出到一个文件（FEAT-03）：默认脱敏，写入 `filePath`（0600）
 #[tauri::command]
+#[specta::specta]
 pub async fn export_sessions(
     items: Vec<ExportSessionItem>,
     format: String,
@@ -165,6 +171,7 @@ pub async fn export_sessions(
 
 /// 取单条消息的完整内容（SESS-04）
 #[tauri::command]
+#[specta::specta]
 pub async fn get_session_message_full(
     providerId: String,
     sourcePath: String,
@@ -192,6 +199,7 @@ pub async fn get_session_message_full(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn launch_session_terminal(
     command: String,
     cwd: Option<String>,
@@ -226,6 +234,7 @@ pub async fn launch_session_terminal(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_session(
     providerId: String,
     sessionId: String,
@@ -244,6 +253,7 @@ pub async fn delete_session(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_sessions(
     items: Vec<session_manager::DeleteSessionRequest>,
 ) -> Result<Vec<session_manager::DeleteSessionOutcome>, AppError> {
@@ -255,6 +265,7 @@ pub async fn delete_sessions(
 
 /// 最近一次会话扫描中失败的来源（SESS-07）
 #[tauri::command]
+#[specta::specta]
 pub async fn get_session_scan_issues() -> Result<Vec<session_manager::ProviderScanIssue>, AppError>
 {
     Ok(session_manager::last_scan_issues())
@@ -262,6 +273,7 @@ pub async fn get_session_scan_issues() -> Result<Vec<session_manager::ProviderSc
 
 /// 全部会话注解（置顶 / 标签，FEAT-04）
 #[tauri::command]
+#[specta::specta]
 pub async fn list_session_annotations(
     state: State<'_, AppState>,
 ) -> Result<Vec<SessionAnnotation>, AppError> {
@@ -274,6 +286,7 @@ pub async fn list_session_annotations(
 
 /// 设置会话的置顶与标签；两者都为空时清除注解，返回 None
 #[tauri::command]
+#[specta::specta]
 pub async fn set_session_annotation(
     state: State<'_, AppState>,
     providerId: String,

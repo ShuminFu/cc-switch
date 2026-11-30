@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 const MAX_TAG_CHARS: usize = 32;
 const MAX_TAGS: usize = 16;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionAnnotation {
     pub provider_id: String,

@@ -338,7 +338,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     isFetchingNextPage: isFetchingMoreMessages,
   } = useSessionMessagesQuery(
     selectedSession?.providerId,
-    selectedSession?.sourcePath,
+    selectedSession?.sourcePath ?? undefined,
     maskSecrets,
   );
   const deleteSessionMutation = useDeleteSessionMutation();
@@ -1771,7 +1771,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             <span>
                               {formatTimestamp(
                                 selectedSession.lastActiveAt ??
-                                  selectedSession.createdAt,
+                                  selectedSession.createdAt ??
+                                  undefined,
                               )}
                             </span>
                           </div>

@@ -48,4 +48,26 @@ mod tests {
             "profiles.ts",
         );
     }
+
+    #[test]
+    fn session_manager_bindings_are_up_to_date() {
+        check(
+            Builder::<tauri::Wry>::new().commands(collect_commands![
+                crate::commands::session_manager::list_sessions,
+                crate::commands::session_manager::get_session_disk_usage,
+                crate::commands::session_manager::get_session_messages,
+                crate::commands::session_manager::get_session_messages_page,
+                crate::commands::session_manager::export_session,
+                crate::commands::session_manager::export_sessions,
+                crate::commands::session_manager::get_session_message_full,
+                crate::commands::session_manager::launch_session_terminal,
+                crate::commands::session_manager::delete_session,
+                crate::commands::session_manager::delete_sessions,
+                crate::commands::session_manager::get_session_scan_issues,
+                crate::commands::session_manager::list_session_annotations,
+                crate::commands::session_manager::set_session_annotation,
+            ]),
+            "sessions.ts",
+        );
+    }
 }
