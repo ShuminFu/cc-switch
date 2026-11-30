@@ -1,7 +1,8 @@
 //! Per-attempt outcome handling for `forward_with_retry_inner` (REF-03):
-//! success bookkeeping, the same-provider rectifier retry policies (media,
-//! thinking signature, thinking budget) and failover classification.
+//! success bookkeeping, running the same-provider [`Rectifier`] retry
+//! policies (see `rectifiers.rs`) and failover classification.
 
+use super::rectifiers::{Rectifier, Rewrite, RECTIFIERS};
 use super::*;
 
 /// Everything that identifies one attempt against one provider.
@@ -22,12 +23,12 @@ pub(super) struct AttemptCtx<'a> {
 /// rectification, the next one can still run the rectifier flow.
 #[derive(Default)]
 pub(super) struct RectifierFlags {
-    signature: bool,
-    budget: bool,
-    media: bool,
+    pub(super) signature: bool,
+    pub(super) budget: bool,
+    pub(super) media: bool,
     /// The signature rectifier fired but had nothing to rewrite; unless the
     /// budget rectifier handles the error it is returned as a client error.
-    signature_non_retryable_client_error: bool,
+    pub(super) signature_non_retryable_client_error: bool,
 }
 
 /// What a retry policy decided.
@@ -236,53 +237,12 @@ impl RequestForwarder {
         }
     }
 
-    /// Reactive media fallback: the upstream rejected image input → replace
-    /// image blocks with a marker and retry the same provider once.
-    async fn try_media_rectifier(
+    /// Run one [`Rectifier`]: when it applies, rewrite the body and retry the
+    /// same provider once.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_rectifier(
         &self,
-        ctx: &AttemptCtx<'_>,
-        provider_body: &Value,
-        flags: &mut RectifierFlags,
-        error: &ProxyError,
-        last_error: &mut Option<ProxyError>,
-        last_provider: &mut Option<Provider>,
-    ) -> RetryStep {
-        if !self.media_retry_should_trigger(ctx.adapter.name(), flags.media, provider_body, error) {
-            return RetryStep::NotApplied;
-        }
-        let mut media_body = provider_body.clone();
-        let replaced_images =
-            crate::proxy::media_sanitizer::replace_image_blocks_with_marker(&mut media_body);
-        if replaced_images == 0 {
-            return RetryStep::NotApplied;
-        }
-        flags.media = true;
-        let model = media_body
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        log::info!(
-            "[{}] [Media] Upstream rejected image input; retrying provider={} model={} with {replaced_images} image block(s) replaced by {}",
-            ctx.app_type_str,
-            ctx.provider.id,
-            model,
-            crate::proxy::media_sanitizer::UNSUPPORTED_IMAGE_MARKER
-        );
-        self.retry_same_provider(
-            ctx,
-            &media_body,
-            "[Media] Unsupported-image retry succeeded",
-            "[Media] Unsupported-image retry still failed",
-            "media 降级",
-            last_error,
-            last_provider,
-        )
-        .await
-    }
-
-    /// Thinking-signature rectifier (Anthropic providers only).
-    async fn try_signature_rectifier(
-        &self,
+        rectifier: &dyn Rectifier,
         ctx: &AttemptCtx<'_>,
         provider_body: &mut Value,
         flags: &mut RectifierFlags,
@@ -290,98 +250,34 @@ impl RequestForwarder {
         last_error: &mut Option<ProxyError>,
         last_provider: &mut Option<Provider>,
     ) -> RetryStep {
-        let app_type_str = ctx.app_type_str;
-        let error_message = extract_error_message(error);
-        if !should_rectify_thinking_signature(error_message.as_deref(), &self.rectifier_config) {
+        if !rectifier.applies(self, ctx, provider_body, error, flags) {
             return RetryStep::NotApplied;
         }
-        // 已经重试过：直接返回错误（不可重试客户端错误；不记录熔断器）
-        if flags.signature {
-            log::warn!("[{app_type_str}] [RECT-005] 整流器已触发过，不再重试");
-            return RetryStep::RejectClientError;
+        let mut copy;
+        let body: &mut Value = if rectifier.rewrites_in_place() {
+            provider_body
+        } else {
+            copy = provider_body.clone();
+            &mut copy
+        };
+        match rectifier.rewrite(ctx, body, flags) {
+            Rewrite::NotApplied => RetryStep::NotApplied,
+            Rewrite::RejectClientError => RetryStep::RejectClientError,
+            Rewrite::Retry => {
+                // 使用同一供应商重试（不计入熔断器）
+                let (success_log, failure_log) = rectifier.retry_logs();
+                self.retry_same_provider(
+                    ctx,
+                    body,
+                    success_log,
+                    failure_log,
+                    rectifier.label(),
+                    last_error,
+                    last_provider,
+                )
+                .await
+            }
         }
-
-        // 首次触发：整流请求体
-        let rectified = rectify_anthropic_request(provider_body);
-
-        // 整流未生效：继续尝试 budget 整流路径，避免误判后短路
-        if !rectified.applied {
-            log::warn!(
-                "[{app_type_str}] [RECT-006] thinking 签名整流器触发但无可整流内容，继续检查 budget；若 budget 也未命中则按客户端错误返回"
-            );
-            flags.signature_non_retryable_client_error = true;
-            return RetryStep::NotApplied;
-        }
-        log::info!(
-            "[{}] [RECT-001] thinking 签名整流器触发, 移除 {} thinking blocks, {} redacted_thinking blocks, {} signature fields",
-            app_type_str,
-            rectified.removed_thinking_blocks,
-            rectified.removed_redacted_thinking_blocks,
-            rectified.removed_signature_fields
-        );
-        flags.signature = true;
-
-        // 使用同一供应商重试（不计入熔断器）
-        self.retry_same_provider(
-            ctx,
-            provider_body,
-            "[RECT-002] 整流重试成功",
-            "[RECT-003] 整流重试仍失败",
-            "整流",
-            last_error,
-            last_provider,
-        )
-        .await
-    }
-
-    /// Thinking-budget rectifier (Anthropic providers only).
-    async fn try_budget_rectifier(
-        &self,
-        ctx: &AttemptCtx<'_>,
-        provider_body: &mut Value,
-        flags: &mut RectifierFlags,
-        error: &ProxyError,
-        last_error: &mut Option<ProxyError>,
-        last_provider: &mut Option<Provider>,
-    ) -> RetryStep {
-        let app_type_str = ctx.app_type_str;
-        let error_message = extract_error_message(error);
-        if !should_rectify_thinking_budget(error_message.as_deref(), &self.rectifier_config) {
-            return RetryStep::NotApplied;
-        }
-        // 已经重试过：直接返回错误（不可重试客户端错误）
-        if flags.budget {
-            log::warn!("[{app_type_str}] [RECT-013] budget 整流器已触发过，不再重试");
-            return RetryStep::RejectClientError;
-        }
-
-        let budget_rectified = rectify_thinking_budget(provider_body);
-        if !budget_rectified.applied {
-            log::warn!(
-                "[{app_type_str}] [RECT-014] budget 整流器触发但无可整流内容，不做无意义重试"
-            );
-            return RetryStep::RejectClientError;
-        }
-
-        log::info!(
-            "[{}] [RECT-010] thinking budget 整流器触发, before={:?}, after={:?}",
-            app_type_str,
-            budget_rectified.before,
-            budget_rectified.after
-        );
-        flags.budget = true;
-
-        // 使用同一供应商重试（不计入熔断器）
-        self.retry_same_provider(
-            ctx,
-            provider_body,
-            "[RECT-011] budget 整流重试成功",
-            "[RECT-012] budget 整流重试仍失败",
-            "budget 整流",
-            last_error,
-            last_provider,
-        )
-        .await
     }
 
     /// Turn a policy's [`RetryStep`] into "keep going with `error`" (`Ok`) or
@@ -426,40 +322,15 @@ impl RequestForwarder {
             ProviderType::Claude | ProviderType::ClaudeAuth
         );
         let mut flags = RectifierFlags::default();
+        let mut error = error;
 
-        let step = self
-            .try_media_rectifier(
-                ctx,
-                provider_body,
-                &mut flags,
-                &error,
-                last_error,
-                last_provider,
-            )
-            .await;
-        let mut error = match self.settle_step(ctx, step, error).await {
-            Ok(error) => error,
-            Err(exit) => return exit,
-        };
-
-        if is_anthropic_provider {
+        for rectifier in RECTIFIERS {
+            if rectifier.anthropic_only() && !is_anthropic_provider {
+                continue;
+            }
             let step = self
-                .try_signature_rectifier(
-                    ctx,
-                    provider_body,
-                    &mut flags,
-                    &error,
-                    last_error,
-                    last_provider,
-                )
-                .await;
-            error = match self.settle_step(ctx, step, error).await {
-                Ok(error) => error,
-                Err(exit) => return exit,
-            };
-
-            let step = self
-                .try_budget_rectifier(
+                .run_rectifier(
+                    rectifier,
                     ctx,
                     provider_body,
                     &mut flags,

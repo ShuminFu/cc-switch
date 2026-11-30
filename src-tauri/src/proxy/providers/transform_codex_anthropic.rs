@@ -112,23 +112,21 @@ pub(crate) fn responses_reasoning_item_from_anthropic_block(
     }))
 }
 
-/// Anthropic's stop_reason → Responses' (status, incomplete_details.reason)
+/// Anthropic's stop_reason → Responses' (status, incomplete_details.reason),
+/// via the shared IR table.
 pub(crate) fn map_anthropic_stop_reason_to_status(
     stop_reason: Option<&str>,
 ) -> (&'static str, Option<&'static str>) {
-    match stop_reason {
-        Some("max_tokens") => ("incomplete", Some("max_output_tokens")),
-        // Safety refusal: report as incomplete to avoid Codex treating it as a normally-completed empty reply.
-        Some("refusal") => ("incomplete", Some("content_filter")),
-        Some("model_context_window_exceeded") => ("incomplete", Some("max_output_tokens")),
-        // pause_turn is unreachable on this path (Codex requests do not declare Anthropic server-side tools);
-        // if it does occur, log a warning and treat it as completed.
-        Some("pause_turn") => {
-            log::warn!("[Codex] Received unexpected Anthropic stop_reason=pause_turn, treating it as completed");
-            ("completed", None)
-        }
-        _ => ("completed", None),
+    use super::bridge_common::StopReason;
+    let Some(stop_reason) = stop_reason.map(StopReason::from_anthropic) else {
+        return ("completed", None);
+    };
+    // pause_turn is unreachable on this path (Codex requests do not declare Anthropic server-side tools);
+    // if it does occur, log a warning and treat it as completed.
+    if stop_reason == StopReason::PauseTurn {
+        log::warn!("[Codex] Received unexpected Anthropic stop_reason=pause_turn, treating it as completed");
     }
+    stop_reason.responses_status()
 }
 
 /// Builds Responses usage from Anthropic usage.
@@ -657,75 +655,75 @@ fn convert_input_to_messages(
                 }
             }
             // message item or an item carrying a role
-            _ => {
-                let role = item.get("role").and_then(|r| r.as_str()).unwrap_or("user");
-                if matches!(role, "system" | "developer") {
-                    continue;
-                }
-                let anth_role = if role == "assistant" {
-                    "assistant"
-                } else {
-                    "user"
-                };
-                match item.get("content") {
-                    Some(Value::String(text)) if is_meaningful_text(text) => {
-                        push_block(
-                            &mut messages,
-                            anth_role,
-                            json!({ "type": "text", "text": text }),
-                        );
+            _ => push_message_item(&mut messages, item),
+        }
+    }
+
+    Ok(messages)
+}
+
+/// Push a Responses `message` item (or any item carrying a role) as text /
+/// image / document blocks; system and developer messages are skipped.
+fn push_message_item(messages: &mut Vec<Value>, item: &Value) {
+    let role = item.get("role").and_then(|r| r.as_str()).unwrap_or("user");
+    if matches!(role, "system" | "developer") {
+        return;
+    }
+    let anth_role = if role == "assistant" {
+        "assistant"
+    } else {
+        "user"
+    };
+    match item.get("content") {
+        Some(Value::String(text)) if is_meaningful_text(text) => {
+            push_block(messages, anth_role, json!({ "type": "text", "text": text }));
+        }
+        Some(Value::Array(parts)) => {
+            for part in parts {
+                let part_type = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                match part_type {
+                    "input_text" | "output_text" => {
+                        if let Some(text) = part
+                            .get("text")
+                            .and_then(|t| t.as_str())
+                            .filter(|t| is_meaningful_text(t))
+                        {
+                            push_block(
+                                messages,
+                                anth_role,
+                                json!({ "type": "text", "text": text }),
+                            );
+                        }
                     }
-                    Some(Value::Array(parts)) => {
-                        for part in parts {
-                            let part_type = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                            match part_type {
-                                "input_text" | "output_text" => {
-                                    if let Some(text) = part
-                                        .get("text")
-                                        .and_then(|t| t.as_str())
-                                        .filter(|t| is_meaningful_text(t))
-                                    {
-                                        push_block(
-                                            &mut messages,
-                                            anth_role,
-                                            json!({ "type": "text", "text": text }),
-                                        );
-                                    }
-                                }
-                                "refusal" => {
-                                    if let Some(text) = part
-                                        .get("refusal")
-                                        .and_then(|t| t.as_str())
-                                        .filter(|t| is_meaningful_text(t))
-                                    {
-                                        push_block(
-                                            &mut messages,
-                                            anth_role,
-                                            json!({ "type": "text", "text": text }),
-                                        );
-                                    }
-                                }
-                                "input_image" => {
-                                    if let Some(block) = image_block_from_input_image(part) {
-                                        push_block(&mut messages, anth_role, block);
-                                    }
-                                }
-                                "input_file" => {
-                                    if let Some(block) = document_block_from_input_file(part) {
-                                        push_block(&mut messages, anth_role, block);
-                                    }
-                                }
-                                _ => {}
-                            }
+                    "refusal" => {
+                        if let Some(text) = part
+                            .get("refusal")
+                            .and_then(|t| t.as_str())
+                            .filter(|t| is_meaningful_text(t))
+                        {
+                            push_block(
+                                messages,
+                                anth_role,
+                                json!({ "type": "text", "text": text }),
+                            );
+                        }
+                    }
+                    "input_image" => {
+                        if let Some(block) = image_block_from_input_image(part) {
+                            push_block(messages, anth_role, block);
+                        }
+                    }
+                    "input_file" => {
+                        if let Some(block) = document_block_from_input_file(part) {
+                            push_block(messages, anth_role, block);
                         }
                     }
                     _ => {}
                 }
             }
         }
+        _ => {}
     }
-
-    Ok(messages)
 }
 
 struct ToolResultContent {

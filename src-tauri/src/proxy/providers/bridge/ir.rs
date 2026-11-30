@@ -117,3 +117,54 @@ pub(crate) struct Response {
     pub stop_reason: Option<StopReason>,
     pub usage: TokenCounts,
 }
+
+/// The kind of content block a stream opens.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StreamBlock {
+    Text,
+    Thinking,
+    ToolUse { id: String, name: String },
+}
+
+/// One protocol-neutral streaming event (REF-04 stream IR).
+///
+/// Stream decoders (OpenAI Chat SSE, Gemini SSE) turn upstream chunks into
+/// these; a target encoder (`anthropic::encode_stream_event`) frames them.
+/// Usage payloads are already in the target's JSON shape because the
+/// per-protocol cache-token accounting differs.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StreamEvent {
+    MessageStart {
+        id: String,
+        model: String,
+        usage: Value,
+    },
+    BlockStart {
+        index: u32,
+        block: StreamBlock,
+    },
+    TextDelta {
+        index: u32,
+        text: String,
+    },
+    ThinkingDelta {
+        index: u32,
+        thinking: String,
+    },
+    InputJsonDelta {
+        index: u32,
+        partial_json: String,
+    },
+    BlockStop {
+        index: u32,
+    },
+    MessageDelta {
+        stop_reason: Option<StopReason>,
+        usage: Value,
+    },
+    MessageStop,
+    Error {
+        error_type: String,
+        message: String,
+    },
+}

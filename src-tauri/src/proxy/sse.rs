@@ -85,6 +85,84 @@ pub(crate) fn append_utf8_safe(buffer: &mut String, remainder: &mut Vec<u8>, new
     }
 }
 
+/// One parsed SSE frame (REF-04 `sse::Codec`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SseFrame {
+    /// The last `event:` field, trimmed (`None` when the frame has none).
+    pub event: Option<String>,
+    /// Every `data:` field, in order.
+    pub data_lines: Vec<String>,
+}
+
+impl SseFrame {
+    /// Parse one block (as returned by [`Codec::next_block`]).
+    pub(crate) fn parse(block: &str) -> Self {
+        let mut frame = SseFrame::default();
+        for line in block.lines() {
+            if let Some(event) = strip_sse_field(line, "event") {
+                frame.event = Some(event.trim().to_string());
+            } else if let Some(data) = strip_sse_field(line, "data") {
+                frame.data_lines.push(data.to_string());
+            }
+        }
+        frame
+    }
+
+    /// The `data:` fields joined with `\n` (the SSE spec's data buffer);
+    /// `None` when the frame has no data.
+    pub(crate) fn data(&self) -> Option<String> {
+        (!self.data_lines.is_empty()).then(|| self.data_lines.join("\n"))
+    }
+}
+
+/// Shared SSE codec for the protocol bridges (REF-04): an incremental,
+/// UTF-8-safe frame decoder for upstream bytes plus the encoder for the
+/// events the bridges emit. The three streaming converters used to repeat
+/// this buffering and framing each.
+#[derive(Debug, Default)]
+pub(crate) struct Codec {
+    buffer: String,
+    utf8_remainder: Vec<u8>,
+}
+
+impl Codec {
+    /// Feed upstream bytes (multi-byte characters may be split across calls).
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        append_utf8_safe(&mut self.buffer, &mut self.utf8_remainder, bytes);
+    }
+
+    /// Take the next complete block (text before a blank line), if any.
+    pub(crate) fn next_block(&mut self) -> Option<String> {
+        take_sse_block(&mut self.buffer)
+    }
+
+    /// Text received but not yet framed.
+    pub(crate) fn pending(&self) -> &str {
+        &self.buffer
+    }
+
+    /// Drop the text received but not yet framed.
+    pub(crate) fn clear(&mut self) {
+        self.buffer.clear();
+    }
+
+    /// End of stream: terminate a final event that omitted its trailing blank
+    /// line so [`Self::next_block`] can still return it.
+    pub(crate) fn finish(&mut self) {
+        if !self.buffer.trim().is_empty() {
+            self.buffer.push_str("\n\n");
+        }
+    }
+
+    /// Encode one named event: `event: <name>\ndata: <json>\n\n`.
+    pub(crate) fn encode(event_name: &str, payload: &serde_json::Value) -> bytes::Bytes {
+        bytes::Bytes::from(format!(
+            "event: {event_name}\ndata: {}\n\n",
+            serde_json::to_string(payload).unwrap_or_default()
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{append_utf8_safe, strip_sse_field, take_sse_block};
@@ -340,6 +418,41 @@ mod tests {
         assert_eq!(
             replacement_count, 4,
             "each invalid byte should produce one U+FFFD"
+        );
+    }
+
+    #[test]
+    fn codec_frames_split_utf8_and_unterminated_final_event() {
+        let mut codec = super::Codec::default();
+        let input = "event: a\ndata: {\"t\":\"é\"}\n\ndata: 1\ndata: 2\n\nevent: last\ndata: x";
+        let bytes = input.as_bytes();
+        // Split inside the two-byte "é".
+        let split = input.find('é').unwrap() + 1;
+        codec.push(&bytes[..split]);
+        assert_eq!(codec.next_block(), None);
+        codec.push(&bytes[split..]);
+        let first = super::SseFrame::parse(&codec.next_block().unwrap());
+        assert_eq!(first.event.as_deref(), Some("a"));
+        assert_eq!(first.data().as_deref(), Some("{\"t\":\"é\"}"));
+        let second = super::SseFrame::parse(&codec.next_block().unwrap());
+        assert_eq!(second.event, None);
+        assert_eq!(second.data_lines, ["1", "2"]);
+        assert_eq!(second.data().as_deref(), Some("1\n2"));
+        assert_eq!(codec.next_block(), None);
+        assert_eq!(codec.pending(), "event: last\ndata: x");
+        codec.finish();
+        let last = super::SseFrame::parse(&codec.next_block().unwrap());
+        assert_eq!(last.event.as_deref(), Some("last"));
+        assert_eq!(super::SseFrame::parse("id: 1").data(), None);
+    }
+
+    #[test]
+    fn codec_encodes_named_events() {
+        let bytes =
+            super::Codec::encode("message_stop", &serde_json::json!({"type": "message_stop"}));
+        assert_eq!(
+            &bytes[..],
+            b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
         );
     }
 }

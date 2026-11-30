@@ -355,24 +355,14 @@ fn map_tool_choice_to_responses(tool_choice: &Value) -> Value {
     }
 }
 
+/// Responses `status` → Anthropic `stop_reason` (via the shared IR table).
 pub(crate) fn map_responses_stop_reason(
     status: Option<&str>,
     has_tool_use: bool,
     incomplete_reason: Option<&str>,
 ) -> Option<&'static str> {
-    status.map(|s| match s {
-        "completed" if has_tool_use => "tool_use",
-        "incomplete"
-            if matches!(
-                incomplete_reason,
-                Some("max_output_tokens") | Some("max_tokens")
-            ) || incomplete_reason.is_none() =>
-        {
-            "max_tokens"
-        }
-        "incomplete" => "end_turn",
-        _ => "end_turn",
-    })
+    super::bridge_common::StopReason::from_responses_status(status, has_tool_use, incomplete_reason)
+        .map(super::bridge_common::StopReason::as_anthropic)
 }
 
 fn responses_error_message(body: &Value, fallback: &str) -> String {

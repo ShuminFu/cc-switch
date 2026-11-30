@@ -218,37 +218,10 @@ pub(crate) fn normalize_openai_system_messages(messages: &mut Vec<Value>) {
 }
 
 /// 清理工具参数的 JSON schema，并为根 schema 补齐 OpenAI 要求的 object 类型。
+///
+/// REF-04: one cleaner for every target, see `bridge::schema`.
 pub fn clean_schema(schema: Value) -> Value {
-    clean_schema_inner(schema, true)
-}
-
-fn clean_schema_inner(mut schema: Value, is_root: bool) -> Value {
-    if let Some(obj) = schema.as_object_mut() {
-        let missing_type = is_root && !obj.contains_key("type");
-        if missing_type {
-            obj.insert("type".to_string(), json!("object"));
-        }
-        if missing_type && !obj.contains_key("properties") {
-            obj.insert("properties".to_string(), json!({}));
-        }
-
-        // 移除 "format": "uri"
-        if obj.get("format").and_then(|v| v.as_str()) == Some("uri") {
-            obj.remove("format");
-        }
-
-        // 递归清理嵌套 schema
-        if let Some(properties) = obj.get_mut("properties").and_then(|v| v.as_object_mut()) {
-            for (_, value) in properties.iter_mut() {
-                *value = clean_schema_inner(value.clone(), false);
-            }
-        }
-
-        if let Some(items) = obj.get_mut("items") {
-            *items = clean_schema_inner(items.clone(), false);
-        }
-    }
-    schema
+    super::bridge::schema::clean(schema, &super::bridge::schema::OPENAI)
 }
 
 /// OpenAI 响应 → Anthropic 响应

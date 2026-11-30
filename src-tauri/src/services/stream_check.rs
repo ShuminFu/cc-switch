@@ -172,22 +172,7 @@ impl StreamCheckService {
             ));
         }
 
-        match app_type {
-            // 累加模式应用的 settings_config 结构与 Claude/Codex/Gemini 不同，
-            // 不走 adapter，直接按各自约定提取 base_url。
-            AppType::OpenCode => {
-                let npm = Self::extract_opencode_npm(provider);
-                Self::resolve_opencode_base_url(provider, npm.as_deref())
-            }
-            AppType::OpenClaw => Self::extract_openclaw_base_url(provider),
-            AppType::Hermes => Self::extract_hermes_base_url(provider),
-            AppType::ClaudeDesktop => ClaudeAdapter::new()
-                .extract_base_url(provider)
-                .map_err(|e| AppError::Message(format!("Failed to extract base_url: {e}"))),
-            _ => get_adapter(app_type)
-                .extract_base_url(provider)
-                .map_err(|e| AppError::Message(format!("Failed to extract base_url: {e}"))),
-        }
+        crate::services::app_registry::get(app_type).reachability_base_url(provider)
     }
 
     /// 轻量可达性探测：GET `base_url`，收到任意 HTTP 响应即可达。
@@ -288,9 +273,33 @@ impl StreamCheckService {
     }
 
     // ===== 各应用 base_url 提取（settings_config 结构互不相同）=====
+    // REF-01: the app registry names one of these per app.
+
+    /// Apps whose provider adapter knows the base URL (Claude, Codex, Gemini, Grok).
+    pub(crate) fn adapter_base_url(
+        app_type: &AppType,
+        provider: &Provider,
+    ) -> Result<String, AppError> {
+        get_adapter(app_type)
+            .extract_base_url(provider)
+            .map_err(|e| AppError::Message(format!("Failed to extract base_url: {e}")))
+    }
+
+    /// Claude Desktop providers use the Claude settings shape.
+    pub(crate) fn claude_desktop_base_url(provider: &Provider) -> Result<String, AppError> {
+        ClaudeAdapter::new()
+            .extract_base_url(provider)
+            .map_err(|e| AppError::Message(format!("Failed to extract base_url: {e}")))
+    }
+
+    /// OpenCode: explicit `options.baseURL`, else the SDK package's default.
+    pub(crate) fn opencode_base_url(provider: &Provider) -> Result<String, AppError> {
+        let npm = Self::extract_opencode_npm(provider);
+        Self::resolve_opencode_base_url(provider, npm.as_deref())
+    }
 
     /// OpenClaw: `{ baseUrl, apiKey, api, ... }`（camelCase）
-    fn extract_openclaw_base_url(provider: &Provider) -> Result<String, AppError> {
+    pub(crate) fn openclaw_base_url(provider: &Provider) -> Result<String, AppError> {
         provider
             .settings_config
             .get("baseUrl")
@@ -307,7 +316,7 @@ impl StreamCheckService {
     }
 
     /// Hermes: `{ base_url, api_key, api_mode }`（snake_case）
-    fn extract_hermes_base_url(provider: &Provider) -> Result<String, AppError> {
+    pub(crate) fn hermes_base_url(provider: &Provider) -> Result<String, AppError> {
         provider
             .settings_config
             .get("base_url")
@@ -492,11 +501,11 @@ mod tests {
     #[test]
     fn test_extract_openclaw_base_url_missing_errors() {
         let p = make_provider(serde_json::json!({ "apiKey": "k", "api": "openai-completions" }));
-        assert!(StreamCheckService::extract_openclaw_base_url(&p).is_err());
+        assert!(StreamCheckService::openclaw_base_url(&p).is_err());
 
         let p2 = make_provider(serde_json::json!({ "baseUrl": "https://api.deepseek.com/v1" }));
         assert_eq!(
-            StreamCheckService::extract_openclaw_base_url(&p2).unwrap(),
+            StreamCheckService::openclaw_base_url(&p2).unwrap(),
             "https://api.deepseek.com/v1"
         );
     }

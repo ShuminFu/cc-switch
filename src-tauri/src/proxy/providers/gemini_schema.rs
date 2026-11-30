@@ -16,79 +16,14 @@ pub enum GeminiFunctionParameters {
 }
 
 pub fn build_gemini_function_parameters(input_schema: Value) -> GeminiFunctionParameters {
-    let schema = ensure_object_schema(normalize_json_schema(input_schema));
+    // REF-04: one cleaner for every target (strips `$schema` / `$id`, makes
+    // the root an object), see `bridge::schema`.
+    let schema = super::bridge::schema::clean(input_schema, &super::bridge::schema::GEMINI);
 
     if requires_parameters_json_schema(&schema) {
         GeminiFunctionParameters::JsonSchema(schema)
     } else {
         GeminiFunctionParameters::Schema(to_gemini_schema(schema))
-    }
-}
-
-/// Vertex AI rejects FunctionDeclarations whose `parameters` schema lacks an
-/// explicit `type: "object"`, returning:
-///
-/// > functionDeclaration parameters schema should be of type OBJECT.
-///
-/// Anthropic tools sometimes arrive with empty or type-less `input_schema`
-/// (e.g. no-argument tools like Claude Code's `TodoRead`). Normalize those to
-/// `{type: "object", properties: {}}` so the Gemini upstream accepts them.
-///
-/// References: google-gemini/generative-ai-python#423, BerriAI/litellm#5055.
-fn ensure_object_schema(schema: Value) -> Value {
-    match schema {
-        Value::Object(mut obj) => {
-            obj.entry("type".to_string())
-                .or_insert_with(|| json!("object"));
-            if obj.get("type").and_then(|v| v.as_str()) == Some("object") {
-                obj.entry("properties".to_string())
-                    .or_insert_with(|| json!({}));
-            }
-            Value::Object(obj)
-        }
-        other => other,
-    }
-}
-
-fn normalize_json_schema(schema: Value) -> Value {
-    match schema {
-        Value::Object(mut obj) => {
-            obj.remove("$schema");
-            obj.remove("$id");
-
-            if let Some(properties) = obj
-                .get_mut("properties")
-                .and_then(|value| value.as_object_mut())
-            {
-                for value in properties.values_mut() {
-                    *value = normalize_json_schema(value.clone());
-                }
-            }
-
-            if let Some(items) = obj.get_mut("items") {
-                *items = normalize_json_schema(items.clone());
-            }
-
-            for key in ["anyOf", "oneOf", "allOf", "prefixItems"] {
-                if let Some(values) = obj.get_mut(key).and_then(|value| value.as_array_mut()) {
-                    for value in values.iter_mut() {
-                        *value = normalize_json_schema(value.clone());
-                    }
-                }
-            }
-
-            for key in ["not", "if", "then", "else", "additionalProperties"] {
-                if let Some(value) = obj.get_mut(key) {
-                    *value = normalize_json_schema(value.clone());
-                }
-            }
-
-            Value::Object(obj)
-        }
-        Value::Array(values) => {
-            Value::Array(values.into_iter().map(normalize_json_schema).collect())
-        }
-        other => other,
     }
 }
 

@@ -75,12 +75,13 @@ impl ProfileScope {
 
     /// 应用页 → 所属分组（Profile 不支持的应用返回 None）
     pub fn for_app(app: &AppType) -> Option<Self> {
-        match app {
-            AppType::Claude => Some(ProfileScope::Claude),
-            AppType::ClaudeDesktop => Some(ProfileScope::ClaudeDesktop),
-            AppType::Codex => Some(ProfileScope::Codex),
-            _ => None,
-        }
+        [
+            ProfileScope::Claude,
+            ProfileScope::ClaudeDesktop,
+            ProfileScope::Codex,
+        ]
+        .into_iter()
+        .find(|scope| scope.apps().contains(app))
     }
 }
 

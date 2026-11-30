@@ -111,24 +111,35 @@ By submitting a PR, you agree to the following:
 ## Adding a New App
 
 Everything CC Switch does with an app's live configuration goes through one
-registry: `src-tauri/src/services/app_registry.rs` (`AppLiveConfig`). To add
-an app:
+registry: `src-tauri/src/services/app_registry.rs` (`AppLiveConfig`). Services
+(proxy takeover and backup, MCP sync, skills, reachability checks, config
+paths) look the app up there instead of matching on `AppType`. To add an app:
 
 1. Add the `AppType` variant (`src-tauri/src/app_config.rs`) and a config
    module next to the existing ones (e.g. `src-tauri/src/foo_config.rs`) with
    its path helpers and read / write functions.
-2. Implement the parts it supports, next to the existing implementations:
+2. Implement the parts it supports:
    - `AppLive` (`services/provider/live/registry.rs`): validate, write and read
      the live snapshot, common-config handling.
-   - `TakeoverLive` (`services/proxy/app_live.rs`) if the local proxy can take
-     the app over.
+   - Proxy takeover, if the local proxy can take the app over: one module
+     `services/proxy/apps/foo.rs` (declared in `services/proxy/apps/mod.rs`)
+     with a `TakeoverLive` impl — live read / write, takeover field rewriting,
+     placeholder cleanup and detection, token sync, and optionally the
+     hot-switch hooks. Backup, bulk takeover, restore, status and token sync
+     at proxy start iterate the registry, so nothing else in
+     `services/proxy/` changes.
    - `AdditiveLive` (`services/provider/live.rs`) if several providers coexist
      in its live config.
 3. Add one entry to `REGISTRY` in `app_registry.rs` naming those
-   implementations, its MCP / skills / prompts support and its paths.
-4. Run `cargo test app_registry`: it checks that every `AppType` has exactly
-   one consistent entry and prints the updated `src/config/appCapabilities.json`
-   for the frontend if the capability table changed.
+   implementations, its MCP projection (`crate::mcp::sync_single_server_to_foo`
+   / `remove_server_from_foo`, or `None`), skills directory, prompts support,
+   config paths and reachability base URL.
+4. Run `cargo test app_registry services::proxy::tests::takeover`: the first
+   checks that every `AppType` has exactly one consistent entry, that no
+   service matches on every `AppType` outside the registry, and prints the
+   updated `src/config/appCapabilities.json` for the frontend if the
+   capability table changed; the second checks that backup and takeover cover
+   exactly the registry's takeover-capable apps.
 
 ## Internationalization (i18n)
 
@@ -261,15 +272,15 @@ chore(deps): update dependencies
 ## 新增应用
 
 CC Switch 对各应用 live 配置的所有操作都经过同一个注册表：
-`src-tauri/src/services/app_registry.rs`（`AppLiveConfig`）。新增应用时：
+`src-tauri/src/services/app_registry.rs`（`AppLiveConfig`）。各服务（代理接管与备份、MCP 同步、Skills、连通性检测、配置路径）都在注册表中查找应用，而不是对 `AppType` 做 `match`。新增应用时：
 
 1. 添加 `AppType` 变体（`src-tauri/src/app_config.rs`），并在现有模块旁新增该应用的配置模块（如 `src-tauri/src/foo_config.rs`），提供路径与读写函数。
-2. 在现有实现旁实现它支持的部分：
+2. 实现它支持的部分：
    - `AppLive`（`services/provider/live/registry.rs`）：校验、写入与读取 live 快照，通用配置处理。
-   - `TakeoverLive`（`services/proxy/app_live.rs`）：本地代理可接管该应用时实现。
+   - 代理接管（本地代理可接管该应用时）：新增一个模块 `services/proxy/apps/foo.rs`（在 `services/proxy/apps/mod.rs` 中声明），实现 `TakeoverLive`——live 读写、接管字段改写、占位符清理与检测、Token 同步，以及可选的热切换钩子。备份、批量接管、恢复、状态和启动时的 Token 同步都遍历注册表，`services/proxy/` 其余部分无需改动。
    - `AdditiveLive`（`services/provider/live.rs`）：多个供应商共存于 live 配置时实现。
-3. 在 `app_registry.rs` 的 `REGISTRY` 中添加一条记录，写明上述实现、MCP / Skills / Prompts 支持情况和路径。
-4. 运行 `cargo test app_registry`：它会检查每个 `AppType` 都有且仅有一条一致的记录；如能力表有变化，会输出前端 `src/config/appCapabilities.json` 应更新成的内容。
+3. 在 `app_registry.rs` 的 `REGISTRY` 中添加一条记录，写明上述实现、MCP 投影（`crate::mcp::sync_single_server_to_foo` / `remove_server_from_foo`，或 `None`）、Skills 目录、Prompts 支持、配置路径和连通性检测的 base URL。
+4. 运行 `cargo test app_registry services::proxy::tests::takeover`：前者检查每个 `AppType` 都有且仅有一条一致的记录、注册表之外没有服务对所有 `AppType` 做 `match`，并在能力表变化时输出前端 `src/config/appCapabilities.json` 应更新成的内容；后者检查备份与接管恰好覆盖注册表中支持接管的应用。
 
 ## 国际化（i18n）
 

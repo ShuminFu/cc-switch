@@ -2,36 +2,33 @@
 //!
 //! Converts Gemini `streamGenerateContent?alt=sse` chunks into Anthropic-style
 //! SSE events for Claude-compatible clients.
-// Legacy synchronous call sites (QA-03): new code must not add block_on.
-#![allow(clippy::disallowed_methods)]
 
+use super::bridge::anthropic::encode_stream_event;
+use super::bridge::ir::{StreamBlock, StreamEvent};
+use super::bridge_common::StopReason;
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
 use super::transform_gemini::{
     build_anthropic_usage, is_synthesized_tool_call_id, rectify_tool_call_parts,
     synthesize_tool_call_id, AnthropicToolSchemaHints,
 };
-use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
+use crate::proxy::sse::{Codec, SseFrame};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
+/// Gemini finish reason for the streamed message: a blocked prompt is a
+/// refusal; unknown reasons fall back to the tool-use / end-turn default.
+fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> StopReason {
     if blocked {
-        return "refusal";
+        return StopReason::Refusal;
     }
-
-    match reason {
-        Some("MAX_TOKENS") => "max_tokens",
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => "refusal",
-        _ if has_tool_use => "tool_use",
-        _ => "end_turn",
-    }
+    StopReason::from_gemini_finish_reason(reason, has_tool_use).unwrap_or(if has_tool_use {
+        StopReason::ToolUse
+    } else {
+        StopReason::EndTurn
+    })
 }
 
 fn extract_visible_text(parts: &[Value]) -> String {
@@ -229,259 +226,181 @@ fn build_shadow_assistant_parts(
     parts
 }
 
-fn encode_sse(event_name: &str, payload: &Value) -> Bytes {
-    Bytes::from(format!(
-        "event: {event_name}\ndata: {}\n\n",
-        serde_json::to_string(payload).unwrap_or_default()
-    ))
+/// Decoder state for one Gemini SSE stream (REF-03 / REF-04): each Gemini
+/// chunk and the end of the stream become bridge IR [`StreamEvent`]s, which
+/// the generator encodes as Anthropic SSE.
+#[derive(Default)]
+struct GeminiToAnthropicStream {
+    tool_schema_hints: Option<AnthropicToolSchemaHints>,
+    message_id: Option<String>,
+    current_model: Option<String>,
+    has_sent_message_start: bool,
+    accumulated_text: String,
+    text_block_index: Option<u32>,
+    next_content_index: u32,
+    open_indices: HashSet<u32>,
+    tool_call_snapshots: Vec<GeminiToolCallMeta>,
+    text_thought_signature: Option<String>,
+    latest_usage: Option<Value>,
+    latest_finish_reason: Option<String>,
+    blocked_text: Option<String>,
 }
 
-pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'static>(
-    stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
-    shadow_store: Option<Arc<GeminiShadowStore>>,
-    provider_id: Option<String>,
-    session_id: Option<String>,
-    tool_schema_hints: Option<AnthropicToolSchemaHints>,
-) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
-    async_stream::stream! {
-        let mut buffer = String::new();
-        let mut utf8_remainder = Vec::new();
-        let mut message_id: Option<String> = None;
-        let mut current_model: Option<String> = None;
-        let mut has_sent_message_start = false;
-        let mut accumulated_text = String::new();
-        let mut text_block_index: Option<u32> = None;
-        let mut next_content_index: u32 = 0;
-        let mut open_indices: HashSet<u32> = HashSet::new();
-        let mut tool_call_snapshots: Vec<GeminiToolCallMeta> = Vec::new();
-        let mut text_thought_signature: Option<String> = None;
-        let mut latest_usage: Option<Value> = None;
-        let mut latest_finish_reason: Option<String> = None;
-        let mut blocked_text: Option<String> = None;
-        tokio::pin!(stream);
-
-        while let Some(chunk) = stream.next().await {
-            match chunk {
-                Ok(bytes) => {
-                    append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
-
-                    while let Some(block) = take_sse_block(&mut buffer) {
-                        if block.trim().is_empty() {
-                            continue;
-                        }
-
-                        let mut data_lines: Vec<String> = Vec::new();
-                        for line in block.lines() {
-                            if let Some(data) = strip_sse_field(line, "data") {
-                                data_lines.push(data.to_string());
-                            }
-                        }
-
-                        if data_lines.is_empty() {
-                            continue;
-                        }
-
-                        let data = data_lines.join("\n");
-                        if data.trim() == "[DONE]" {
-                            break;
-                        }
-
-                        let chunk_json: Value = match serde_json::from_str(&data) {
-                            Ok(value) => value,
-                            Err(_) => continue,
-                        };
-
-                        if message_id.is_none() {
-                            message_id = chunk_json
-                                .get("responseId")
-                                .and_then(|value| value.as_str())
-                                .map(ToString::to_string);
-                        }
-                        if current_model.is_none() {
-                            current_model = chunk_json
-                                .get("modelVersion")
-                                .and_then(|value| value.as_str())
-                                .map(ToString::to_string);
-                        }
-                        if latest_usage.is_none() {
-                            latest_usage = chunk_json.get("usageMetadata").cloned();
-                        }
-
-                        if !has_sent_message_start {
-                            let event = json!({
-                                "type": "message_start",
-                                "message": {
-                                    "id": message_id.clone().unwrap_or_default(),
-                                    "type": "message",
-                                    "role": "assistant",
-                                    "model": current_model.clone().unwrap_or_default(),
-                                    "usage": build_anthropic_usage(chunk_json.get("usageMetadata"))
-                                }
-                            });
-                            yield Ok(encode_sse("message_start", &event));
-                            has_sent_message_start = true;
-                        }
-
-                        if let Some(reason) = chunk_json
-                            .get("promptFeedback")
-                            .and_then(|value| value.get("blockReason"))
-                            .and_then(|value| value.as_str())
-                        {
-                            blocked_text = Some(format!("Request blocked by Gemini safety filters: {reason}"));
-                        }
-
-                        if let Some(candidate) = chunk_json
-                            .get("candidates")
-                            .and_then(|value| value.as_array())
-                            .and_then(|value| value.first())
-                        {
-                            if let Some(reason) = candidate.get("finishReason").and_then(|value| value.as_str()) {
-                                latest_finish_reason = Some(reason.to_string());
-                            }
-                            if let Some(usage) = chunk_json.get("usageMetadata") {
-                                latest_usage = Some(usage.clone());
-                            }
-                            if let Some(parts) = candidate
-                                .get("content")
-                                .and_then(|value| value.get("parts"))
-                                .and_then(|value| value.as_array())
-                            {
-                                let mut rectified_parts = parts.clone();
-                                rectify_tool_call_parts(&mut rectified_parts, tool_schema_hints.as_ref());
-                                if let Some(signature) = extract_text_thought_signature(parts) {
-                                    text_thought_signature = Some(signature);
-                                }
-                                merge_tool_call_snapshots(
-                                    &mut tool_call_snapshots,
-                                    extract_tool_calls(&rectified_parts, tool_schema_hints.as_ref()),
-                                );
-                                let visible_text = extract_visible_text(&rectified_parts);
-                                if !visible_text.is_empty() {
-                                    let is_cumulative = visible_text.starts_with(&accumulated_text);
-                                    let delta = if is_cumulative {
-                                        visible_text[accumulated_text.len()..].to_string()
-                                    } else {
-                                        visible_text.clone()
-                                    };
-
-                                    if !delta.is_empty() {
-                                        let index = *text_block_index.get_or_insert_with(|| {
-                                            let assigned = next_content_index;
-                                            next_content_index += 1;
-                                            assigned
-                                        });
-
-                                        if !open_indices.contains(&index) {
-                                            let start_event = json!({
-                                                "type": "content_block_start",
-                                                "index": index,
-                                                "content_block": {
-                                                    "type": "text",
-                                                    "text": ""
-                                                }
-                                            });
-                                            yield Ok(encode_sse("content_block_start", &start_event));
-                                            open_indices.insert(index);
-                                        }
-
-                                        let delta_event = json!({
-                                            "type": "content_block_delta",
-                                            "index": index,
-                                            "delta": {
-                                                "type": "text_delta",
-                                                "text": delta
-                                            }
-                                        });
-                                        yield Ok(encode_sse("content_block_delta", &delta_event));
-                                        if is_cumulative {
-                                            accumulated_text = visible_text;
-                                        } else {
-                                            accumulated_text.push_str(&delta);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    yield Err(std::io::Error::other(error.to_string()));
-                    return;
-                }
-            }
+impl GeminiToAnthropicStream {
+    fn message_start(&self, usage: Option<&Value>) -> StreamEvent {
+        StreamEvent::MessageStart {
+            id: self.message_id.clone().unwrap_or_default(),
+            model: self.current_model.clone().unwrap_or_default(),
+            usage: build_anthropic_usage(usage),
         }
+    }
 
-        if !has_sent_message_start {
-            let event = json!({
-                "type": "message_start",
-                "message": {
-                    "id": message_id.clone().unwrap_or_default(),
-                    "type": "message",
-                    "role": "assistant",
-                    "model": current_model.clone().unwrap_or_default(),
-                    "usage": build_anthropic_usage(latest_usage.as_ref())
-                }
+    /// Append `text` to the (single) text block, opening it on first use.
+    fn push_text_delta(&mut self, text: &str, out: &mut Vec<StreamEvent>) {
+        let next_content_index = &mut self.next_content_index;
+        let index = *self.text_block_index.get_or_insert_with(|| {
+            let assigned = *next_content_index;
+            *next_content_index += 1;
+            assigned
+        });
+
+        if !self.open_indices.contains(&index) {
+            out.push(StreamEvent::BlockStart {
+                index,
+                block: StreamBlock::Text,
             });
-            yield Ok(encode_sse("message_start", &event));
+            self.open_indices.insert(index);
         }
 
-        if accumulated_text.is_empty() {
-            if let Some(blocked_text) = blocked_text.clone() {
-                let index = *text_block_index.get_or_insert_with(|| {
-                    let assigned = next_content_index;
-                    next_content_index += 1;
-                    assigned
-                });
+        out.push(StreamEvent::TextDelta {
+            index,
+            text: text.to_string(),
+        });
+    }
 
-                if !open_indices.contains(&index) {
-                    let start_event = json!({
-                        "type": "content_block_start",
-                        "index": index,
-                        "content_block": {
-                            "type": "text",
-                            "text": ""
-                        }
-                    });
-                    yield Ok(encode_sse("content_block_start", &start_event));
-                    open_indices.insert(index);
-                }
+    /// Handle one parsed `GenerateContentResponse` chunk.
+    fn on_chunk(&mut self, chunk_json: &Value, out: &mut Vec<StreamEvent>) {
+        if self.message_id.is_none() {
+            self.message_id = chunk_json
+                .get("responseId")
+                .and_then(|value| value.as_str())
+                .map(ToString::to_string);
+        }
+        if self.current_model.is_none() {
+            self.current_model = chunk_json
+                .get("modelVersion")
+                .and_then(|value| value.as_str())
+                .map(ToString::to_string);
+        }
+        if self.latest_usage.is_none() {
+            self.latest_usage = chunk_json.get("usageMetadata").cloned();
+        }
 
-                let delta_event = json!({
-                    "type": "content_block_delta",
-                    "index": index,
-                    "delta": {
-                        "type": "text_delta",
-                        "text": blocked_text
-                    }
-                });
-                yield Ok(encode_sse("content_block_delta", &delta_event));
+        if !self.has_sent_message_start {
+            out.push(self.message_start(chunk_json.get("usageMetadata")));
+            self.has_sent_message_start = true;
+        }
+
+        if let Some(reason) = chunk_json
+            .get("promptFeedback")
+            .and_then(|value| value.get("blockReason"))
+            .and_then(|value| value.as_str())
+        {
+            self.blocked_text = Some(format!(
+                "Request blocked by Gemini safety filters: {reason}"
+            ));
+        }
+
+        let Some(candidate) = chunk_json
+            .get("candidates")
+            .and_then(|value| value.as_array())
+            .and_then(|value| value.first())
+        else {
+            return;
+        };
+        if let Some(reason) = candidate
+            .get("finishReason")
+            .and_then(|value| value.as_str())
+        {
+            self.latest_finish_reason = Some(reason.to_string());
+        }
+        if let Some(usage) = chunk_json.get("usageMetadata") {
+            self.latest_usage = Some(usage.clone());
+        }
+        if let Some(parts) = candidate
+            .get("content")
+            .and_then(|value| value.get("parts"))
+            .and_then(|value| value.as_array())
+        {
+            self.on_parts(parts, out);
+        }
+    }
+
+    fn on_parts(&mut self, parts: &[Value], out: &mut Vec<StreamEvent>) {
+        let mut rectified_parts = parts.to_vec();
+        rectify_tool_call_parts(&mut rectified_parts, self.tool_schema_hints.as_ref());
+        if let Some(signature) = extract_text_thought_signature(parts) {
+            self.text_thought_signature = Some(signature);
+        }
+        merge_tool_call_snapshots(
+            &mut self.tool_call_snapshots,
+            extract_tool_calls(&rectified_parts, self.tool_schema_hints.as_ref()),
+        );
+        let visible_text = extract_visible_text(&rectified_parts);
+        if visible_text.is_empty() {
+            return;
+        }
+        // Gemini sends cumulative snapshots; some gateways send deltas.
+        let is_cumulative = visible_text.starts_with(&self.accumulated_text);
+        let delta = if is_cumulative {
+            visible_text[self.accumulated_text.len()..].to_string()
+        } else {
+            visible_text.clone()
+        };
+        if delta.is_empty() {
+            return;
+        }
+        self.push_text_delta(&delta, out);
+        if is_cumulative {
+            self.accumulated_text = visible_text;
+        } else {
+            self.accumulated_text.push_str(&delta);
+        }
+    }
+
+    /// End of the upstream stream: close the text block, record the shadow
+    /// turn, emit tool calls and the closing message events.
+    fn finish(
+        mut self,
+        shadow: Option<(&GeminiShadowStore, &str, &str)>,
+        out: &mut Vec<StreamEvent>,
+    ) {
+        if !self.has_sent_message_start {
+            out.push(self.message_start(self.latest_usage.as_ref()));
+        }
+
+        if self.accumulated_text.is_empty() {
+            if let Some(blocked_text) = self.blocked_text.clone() {
+                self.push_text_delta(&blocked_text, out);
             }
         }
 
-        if let Some(index) = text_block_index {
-            if open_indices.remove(&index) {
-                let stop_event = json!({
-                    "type": "content_block_stop",
-                    "index": index
-                });
-                yield Ok(encode_sse("content_block_stop", &stop_event));
+        if let Some(index) = self.text_block_index {
+            if self.open_indices.remove(&index) {
+                out.push(StreamEvent::BlockStop { index });
             }
         }
 
-        if let (Some(store), Some(provider_id), Some(session_id)) = (
-            shadow_store.as_ref(),
-            provider_id.as_deref(),
-            session_id.as_deref(),
-        ) {
-            let tool_calls = tool_call_snapshots.clone();
-            let shadow_text = if accumulated_text.is_empty() {
-                blocked_text.as_deref()
+        if let Some((store, provider_id, session_id)) = shadow {
+            let tool_calls = self.tool_call_snapshots.clone();
+            let shadow_text = if self.accumulated_text.is_empty() {
+                self.blocked_text.as_deref()
             } else {
-                Some(accumulated_text.as_str())
+                Some(self.accumulated_text.as_str())
             };
             let shadow_parts = build_shadow_assistant_parts(
                 shadow_text,
-                text_thought_signature.as_deref(),
+                self.text_thought_signature.as_deref(),
                 &tool_calls,
             );
             if !shadow_parts.is_empty() {
@@ -521,61 +440,105 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         // segment the accumulated text into multiple content blocks at
         // tool-call boundaries, and flush in original order.
         // ------------------------------------------------------------------
-        let tool_calls = tool_call_snapshots;
-        for tool_call in &tool_calls {
-            let index = next_content_index;
-            next_content_index += 1;
+        for tool_call in &self.tool_call_snapshots {
+            let index = self.next_content_index;
+            self.next_content_index += 1;
 
-            let start_event = json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": tool_call.id.clone().unwrap_or_default(),
-                    "name": tool_call.name
-                }
+            out.push(StreamEvent::BlockStart {
+                index,
+                block: StreamBlock::ToolUse {
+                    id: tool_call.id.clone().unwrap_or_default(),
+                    name: tool_call.name.clone(),
+                },
             });
-            yield Ok(encode_sse("content_block_start", &start_event));
 
-            let delta_event = json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": serde_json::to_string(&tool_call.args).unwrap_or_else(|_| "{}".to_string())
-                }
+            out.push(StreamEvent::InputJsonDelta {
+                index,
+                partial_json: serde_json::to_string(&tool_call.args)
+                    .unwrap_or_else(|_| "{}".to_string()),
             });
-            yield Ok(encode_sse("content_block_delta", &delta_event));
 
-            let stop_event = json!({
-                "type": "content_block_stop",
-                "index": index
-            });
-            yield Ok(encode_sse("content_block_stop", &stop_event));
+            out.push(StreamEvent::BlockStop { index });
         }
 
         let stop_reason = map_finish_reason(
-            latest_finish_reason.as_deref(),
-            !tool_calls.is_empty(),
-            blocked_text.is_some(),
+            self.latest_finish_reason.as_deref(),
+            !self.tool_call_snapshots.is_empty(),
+            self.blocked_text.is_some(),
         );
-        let usage = build_anthropic_usage(latest_usage.as_ref());
-        let message_delta = json!({
-            "type": "message_delta",
-            "delta": {
-                "stop_reason": stop_reason,
-                "stop_sequence": Value::Null
-            },
-            "usage": usage
+        out.push(StreamEvent::MessageDelta {
+            stop_reason: Some(stop_reason),
+            usage: build_anthropic_usage(self.latest_usage.as_ref()),
         });
-        yield Ok(encode_sse("message_delta", &message_delta));
+        out.push(StreamEvent::MessageStop);
+    }
+}
 
-        let message_stop = json!({ "type": "message_stop" });
-        yield Ok(encode_sse("message_stop", &message_stop));
+pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'static>(
+    stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+    shadow_store: Option<Arc<GeminiShadowStore>>,
+    provider_id: Option<String>,
+    session_id: Option<String>,
+    tool_schema_hints: Option<AnthropicToolSchemaHints>,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    async_stream::stream! {
+        let mut codec = Codec::default();
+        let mut state = GeminiToAnthropicStream {
+            tool_schema_hints,
+            ..Default::default()
+        };
+        tokio::pin!(stream);
+
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(bytes) => {
+                    codec.push(&bytes);
+
+                    while let Some(block) = codec.next_block() {
+                        if block.trim().is_empty() {
+                            continue;
+                        }
+
+                        let Some(data) = SseFrame::parse(&block).data() else {
+                            continue;
+                        };
+                        if data.trim() == "[DONE]" {
+                            break;
+                        }
+
+                        let chunk_json: Value = match serde_json::from_str(&data) {
+                            Ok(value) => value,
+                            Err(_) => continue,
+                        };
+
+                        let mut out = Vec::new();
+                        state.on_chunk(&chunk_json, &mut out);
+                        for event in &out {
+                            yield Ok(encode_stream_event(event));
+                        }
+                    }
+                }
+                Err(error) => {
+                    yield Err(std::io::Error::other(error.to_string()));
+                    return;
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        let shadow = match (shadow_store.as_deref(), provider_id.as_deref(), session_id.as_deref()) {
+            (Some(store), Some(provider_id), Some(session_id)) => Some((store, provider_id, session_id)),
+            _ => None,
+        };
+        state.finish(shadow, &mut out);
+        for event in &out {
+            yield Ok(encode_stream_event(event));
+        }
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // tests drive streams with block_on
 mod tests {
     use super::*;
     use crate::proxy::providers::gemini_shadow::GeminiShadowStore;
