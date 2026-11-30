@@ -1,9 +1,11 @@
 //! Importers for providers configured outside CC Switch (TS-08, used by the
 //! UX-02 onboarding wizard), plus offline CLI detection.
 //!
-//! Sources: the process environment (`ANTHROPIC_*`, `OPENAI_*`, `GEMINI_*`)
-//! and `.env` files. The CLIs' own live configs are imported by
-//! `provider::import_default_config` at startup.
+//! Sources: the process environment (`ANTHROPIC_*`, `OPENAI_*`, `GEMINI_*`),
+//! `.env` files, and the CLIs' native configs (TS-08): Claude Code's
+//! `settings.json` `env` block, Codex `auth.json` + `config.toml` and Gemini
+//! CLI's `~/.gemini/.env`. Native configs are mapped onto the same variable
+//! names, so the preview and de-duplication rules are shared.
 //!
 //! The scan returns *candidates* without secrets (keys are masked). Applying
 //! re-reads the sources and creates providers through `ProviderService::add`,
@@ -111,6 +113,8 @@ fn drafts_from_vars(vars: &HashMap<String, String>, source: &str) -> Vec<Draft> 
     let mut out = Vec::new();
     let label = if source == "env" {
         "Environment".to_string()
+    } else if let Some(native) = native_label(source) {
+        native.to_string()
     } else {
         Path::new(source)
             .file_name()
@@ -195,6 +199,20 @@ fn drafts_from_vars(vars: &HashMap<String, String>, source: &str) -> Vec<Draft> 
         ));
     }
     out
+}
+
+/// Readable label for a native CLI config path.
+fn native_label(source: &str) -> Option<&'static str> {
+    let p = source.replace('\\', "/");
+    if p.ends_with(".claude/settings.json") {
+        Some("Claude Code settings")
+    } else if p.ends_with(".codex/auth.json") {
+        Some("Codex config")
+    } else if p.ends_with(".gemini/.env") {
+        Some("Gemini CLI config")
+    } else {
+        None
+    }
 }
 
 fn toml_string(s: &str) -> String {
@@ -285,6 +303,79 @@ fn identity_of(app: &AppType, provider: &Provider) -> Option<String> {
     ))
 }
 
+/// Variables from Claude Code's `settings.json` (`env` block).
+fn claude_native_vars(path: &Path) -> Option<HashMap<String, String>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let env = v.get("env")?.as_object()?;
+    Some(
+        env.iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+            .collect(),
+    )
+}
+
+/// Variables from Codex `auth.json` + `config.toml` (base URL of the active
+/// `model_provider`, `model`).
+fn codex_native_vars(auth_path: &Path, config_path: &Path) -> Option<HashMap<String, String>> {
+    let auth: Value = serde_json::from_str(&std::fs::read_to_string(auth_path).ok()?).ok()?;
+    let key = auth.get("OPENAI_API_KEY")?.as_str()?.to_string();
+    let mut vars = HashMap::new();
+    vars.insert("OPENAI_API_KEY".to_string(), key);
+    if let Ok(config) = std::fs::read_to_string(config_path) {
+        if let Some(url) = crate::codex_config::extract_codex_base_url(&config) {
+            vars.insert("OPENAI_BASE_URL".to_string(), url);
+        }
+        if let Some(model) = config
+            .parse::<toml_edit::DocumentMut>()
+            .ok()
+            .and_then(|d| d.get("model").and_then(|m| m.as_str()).map(str::to_string))
+        {
+            vars.insert("OPENAI_MODEL".to_string(), model);
+        }
+    }
+    Some(vars)
+}
+
+fn env_file_vars(path: &Path) -> Option<HashMap<String, String>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(
+        crate::gemini_config::parse_env_file(&text)
+            .into_iter()
+            .map(|(k, v)| (k.trim_start_matches("export ").trim().to_string(), v))
+            .collect(),
+    )
+}
+
+/// TS-08: the CLIs' own configs on this machine.
+pub fn native_sources() -> Vec<(String, HashMap<String, String>)> {
+    native_sources_at(
+        &crate::config::get_claude_settings_path(),
+        &crate::codex_config::get_codex_auth_path(),
+        &crate::codex_config::get_codex_config_path(),
+        &crate::gemini_config::get_gemini_env_path(),
+    )
+}
+
+fn native_sources_at(
+    claude_settings: &Path,
+    codex_auth: &Path,
+    codex_config: &Path,
+    gemini_env: &Path,
+) -> Vec<(String, HashMap<String, String>)> {
+    let mut out = Vec::new();
+    if let Some(vars) = claude_native_vars(claude_settings) {
+        out.push((claude_settings.display().to_string(), vars));
+    }
+    if let Some(vars) = codex_native_vars(codex_auth, codex_config) {
+        out.push((codex_auth.display().to_string(), vars));
+    }
+    if let Some(vars) = env_file_vars(gemini_env) {
+        out.push((gemini_env.display().to_string(), vars));
+    }
+    out
+}
+
 /// Read variables from the environment and the given `.env` files.
 fn collect_sources(
     env: &HashMap<String, String>,
@@ -292,11 +383,7 @@ fn collect_sources(
 ) -> Vec<(String, HashMap<String, String>)> {
     let mut sources = vec![("env".to_string(), env.clone())];
     for path in env_files {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            let vars = crate::gemini_config::parse_env_file(&text)
-                .into_iter()
-                .map(|(k, v)| (k.trim_start_matches("export ").trim().to_string(), v))
-                .collect();
+        if let Some(vars) = env_file_vars(path) {
             sources.push((path.display().to_string(), vars));
         }
     }
@@ -308,10 +395,18 @@ pub fn default_env_files() -> Vec<PathBuf> {
     vec![crate::config::get_home_dir().join(".env")]
 }
 
+#[cfg(test)]
 fn build(
     state: &AppState,
     env: &HashMap<String, String>,
     env_files: &[PathBuf],
+) -> Result<Vec<Draft>, AppError> {
+    build_from(state, collect_sources(env, env_files))
+}
+
+fn build_from(
+    state: &AppState,
+    sources: Vec<(String, HashMap<String, String>)>,
 ) -> Result<Vec<Draft>, AppError> {
     let mut existing: HashMap<String, String> = HashMap::new();
     for app in [AppType::Claude, AppType::Codex, AppType::Gemini] {
@@ -323,7 +418,7 @@ fn build(
     }
     let mut seen = std::collections::HashSet::new();
     let mut drafts = Vec::new();
-    for (source, vars) in collect_sources(env, env_files) {
+    for (source, vars) in sources {
         for mut d in drafts_from_vars(&vars, &source) {
             if !seen.insert(d.candidate.key.clone()) {
                 continue; // same provider from another source
@@ -335,6 +430,7 @@ fn build(
     Ok(drafts)
 }
 
+#[cfg(test)]
 /// Candidates from `env` and `env_files` (no secrets in the result).
 pub fn scan_with(
     state: &AppState,
@@ -347,6 +443,7 @@ pub fn scan_with(
         .collect())
 }
 
+#[cfg(test)]
 /// Create providers for the selected candidate keys. Duplicates of existing
 /// providers are skipped.
 pub fn apply_with(
@@ -355,8 +452,16 @@ pub fn apply_with(
     env_files: &[PathBuf],
     keys: &[String],
 ) -> Result<ImportApplyResult, AppError> {
+    apply_drafts(state, build(state, env, env_files)?, keys)
+}
+
+fn apply_drafts(
+    state: &AppState,
+    drafts: Vec<Draft>,
+    keys: &[String],
+) -> Result<ImportApplyResult, AppError> {
     let mut result = ImportApplyResult::default();
-    for d in build(state, env, env_files)? {
+    for d in drafts {
         if !keys.contains(&d.candidate.key) {
             continue;
         }
@@ -376,10 +481,19 @@ fn process_env() -> HashMap<String, String> {
     std::env::vars().collect()
 }
 
-pub fn scan(state: &AppState, extra_files: &[PathBuf]) -> Result<Vec<ImportCandidate>, AppError> {
+fn all_sources(extra_files: &[PathBuf]) -> Vec<(String, HashMap<String, String>)> {
     let mut files = default_env_files();
     files.extend(extra_files.iter().cloned());
-    scan_with(state, &process_env(), &files)
+    let mut sources = collect_sources(&process_env(), &files);
+    sources.extend(native_sources());
+    sources
+}
+
+pub fn scan(state: &AppState, extra_files: &[PathBuf]) -> Result<Vec<ImportCandidate>, AppError> {
+    Ok(build_from(state, all_sources(extra_files))?
+        .into_iter()
+        .map(|d| d.candidate)
+        .collect())
 }
 
 pub fn apply(
@@ -387,9 +501,7 @@ pub fn apply(
     extra_files: &[PathBuf],
     keys: &[String],
 ) -> Result<ImportApplyResult, AppError> {
-    let mut files = default_env_files();
-    files.extend(extra_files.iter().cloned());
-    apply_with(state, &process_env(), &files, keys)
+    apply_drafts(state, build_from(state, all_sources(extra_files))?, keys)
 }
 
 // ---- CLI detection ------------------------------------------------------------
@@ -576,6 +688,77 @@ mod tests {
         // Re-scanning now marks the imported provider as a duplicate.
         let again = scan_with(&state, &env, &files).unwrap();
         assert!(again.iter().all(|c| c.duplicate_of.is_some()));
+    }
+
+    #[test]
+    #[serial]
+    fn native_cli_configs_become_candidates_with_dedup() {
+        let home = Home::new();
+        crate::secrets::install_memory_for_tests();
+        let root = home.dir.path();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::create_dir_all(root.join(".codex")).unwrap();
+        std::fs::create_dir_all(root.join(".gemini")).unwrap();
+        let claude = root.join(".claude/settings.json");
+        std::fs::write(
+            &claude,
+            r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-native-claude-1","ANTHROPIC_BASE_URL":"https://relay.native"}}"#,
+        )
+        .unwrap();
+        let auth = root.join(".codex/auth.json");
+        std::fs::write(&auth, r#"{"OPENAI_API_KEY":"sk-native-codex-1"}"#).unwrap();
+        let config = root.join(".codex/config.toml");
+        std::fs::write(
+            &config,
+            "model_provider = \"relay\"\nmodel = \"gpt-5\"\n\n[model_providers.relay]\nname = \"relay\"\nbase_url = \"https://codex.relay/v1\"\n",
+        )
+        .unwrap();
+        let gemini = root.join(".gemini/.env");
+        std::fs::write(&gemini, "GEMINI_API_KEY=gem-native-123456\n").unwrap();
+
+        let sources = native_sources_at(&claude, &auth, &config, &gemini);
+        assert_eq!(sources.len(), 3);
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        // The same Claude key also arrives through the environment: one candidate.
+        let mut all = vec![(
+            "env".to_string(),
+            vars(&[
+                ("ANTHROPIC_AUTH_TOKEN", "sk-native-claude-1"),
+                ("ANTHROPIC_BASE_URL", "https://relay.native/"),
+            ]),
+        )];
+        all.extend(sources.clone());
+        let drafts = build_from(&state, all).unwrap();
+        assert_eq!(drafts.len(), 3);
+        let codex = drafts.iter().find(|d| d.candidate.app == "codex").unwrap();
+        assert_eq!(
+            codex.candidate.base_url.as_deref(),
+            Some("https://codex.relay/v1")
+        );
+        assert_eq!(codex.candidate.model.as_deref(), Some("gpt-5"));
+        assert_eq!(codex.candidate.name, "Codex (Codex config)");
+        let preview =
+            serde_json::to_string(&drafts.iter().map(|d| &d.candidate).collect::<Vec<_>>())
+                .unwrap();
+        assert!(!preview.contains("sk-native"), "preview has no secrets");
+
+        // Apply: secrets go to the keychain, then everything is a duplicate.
+        let keys: Vec<String> = drafts.iter().map(|d| d.candidate.key.clone()).collect();
+        let res = apply_drafts(&state, drafts, &keys).unwrap();
+        assert_eq!(res.created.len(), 3);
+        let raw: String = {
+            let conn = state.db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT settings_config FROM providers WHERE app_type = 'claude'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(!raw.contains("sk-native-claude-1"));
+        assert!(raw.contains(crate::secrets::REF_PREFIX));
+        let again = build_from(&state, sources).unwrap();
+        assert!(again.iter().all(|d| d.candidate.duplicate_of.is_some()));
     }
 
     #[test]
