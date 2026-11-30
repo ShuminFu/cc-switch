@@ -154,6 +154,15 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     keywordKeys: ["settings.terminal.description"],
   },
   {
+    id: "miniSwitcherHotkey",
+    tab: "general",
+    labelKey: "settings.miniSwitcher.title",
+    keywordKeys: [
+      "settings.miniSwitcher.description",
+      "settings.miniSwitcher.keywords",
+    ],
+  },
+  {
     id: "notifications",
     tab: "general",
     labelKey: "settings.desktopNotifications.title",

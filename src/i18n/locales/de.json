@@ -1046,6 +1046,21 @@
       "importEncrypted": "Verschlüsseltes Backup importieren…",
       "importSuccess": "{{name}} wurde in die Backup-Liste importiert",
       "remoteFailed": "Backup erstellt, aber der Upload ist fehlgeschlagen"
+    },
+    "miniSwitcher": {
+      "title": "Tastenkürzel für den Schnellwechsler",
+      "description": "Ein globales Tastenkürzel öffnet einen kleinen Wechsler, der immer im Vordergrund bleibt: Anbieter wechseln (angeheftete und zuletzt genutzte zuerst), ein Profil auf alle Apps anwenden oder den lokalen Proxy umschalten.",
+      "keywords": "globales Tastenkürzel Tastatur Tray Schnellwechsel Mini Palette",
+      "record": "Tastenkürzel aufnehmen",
+      "recording": "Tastenkombination drücken…",
+      "none": "Nicht festgelegt",
+      "clear": "Entfernen",
+      "open": "Wechsler öffnen",
+      "errorInvalid": "Diese Tastenkombination wird nicht unterstützt.",
+      "errorModifier": "Das Tastenkürzel braucht Strg/Cmd, Alt oder Super.",
+      "errorApp": "Wird bereits von CC Switch verwendet: {{name}}.",
+      "errorReserved": "Diese Kombination ist vom System reserviert.",
+      "errorInUse": "Eine andere Anwendung verwendet dieses Tastenkürzel bereits."
     }
   },
   "apps": {
@@ -3651,6 +3666,48 @@
       "title": "Kontingente der Anbieter",
       "description": "Zuletzt von jedem Anbieter gelieferte Ratenlimit-Header. Ein Fenster ohne Rest oder ein Coding-Plan bzw. Abo-Tarif bei 100 % stuft den Anbieter bis zur Rücksetzung nach hinten.",
       "empty": "Noch keine Ratenlimit-Header empfangen."
+    }
+  },
+  "healthDashboard": {
+    "title": "Anbieter-Zustand",
+    "subtitle": "Breaker-Zustand und die Proxy-Anfragen der letzten 24 Stunden für jeden Anbieter. Aktualisiert sich, wenn der Proxy Ergebnisse erfasst.",
+    "proxyOff": "Der lokale Proxy läuft nicht: Breaker-Zustand unbekannt; die Statistik umfasst die Proxy-Anfragen der letzten 24 Stunden.",
+    "filterApp": "Nach App filtern",
+    "allApps": "Alle Apps",
+    "testAll": "Alle Endpunkte testen",
+    "loadFailed": "Anbieter-Zustand konnte nicht geladen werden.",
+    "empty": "Keine Anbieter vorhanden.",
+    "colProvider": "Anbieter",
+    "colApp": "App",
+    "colState": "Zustand",
+    "colLatency": "Latenz p50 / p95",
+    "colTtft": "TTFT p50",
+    "colErrorRate": "Fehlerquote",
+    "colTrend": "24 h",
+    "colEndpoint": "Endpunkt",
+    "current": "aktiv",
+    "stateUnknown": "Keine Daten",
+    "reset": "Breaker zurücksetzen",
+    "unreachable": "nicht erreichbar",
+    "footnote": "Latenz und TTFT beziehen sich auf erfolgreiche Anfragen; die Fehlerquote zählt Antworten außer 2xx/3xx. Routing-Cooldowns und Budgets werden noch nicht angezeigt.",
+    "sparklineLabel": "{{total}} Anfragen, {{errors}} fehlgeschlagen in den letzten 24 Stunden",
+    "sparklineBucket": "vor {{hours}} h: {{requests}} Anfragen, {{errors}} fehlgeschlagen",
+    "speedTestFailed": "Geschwindigkeitstest der Endpunkte fehlgeschlagen."
+  },
+  "miniSwitcher": {
+    "title": "Schnellwechsler",
+    "placeholder": "Anbieter wechseln, Profil anwenden…",
+    "applyProfile": "Profil {{name}} auf alle Apps anwenden",
+    "pin": "{{name}} anheften",
+    "unpin": "{{name}} lösen",
+    "section": {
+      "pinned": "angeheftet",
+      "recent": "zuletzt"
+    },
+    "health": {
+      "healthy": "In Ordnung",
+      "degraded": "Eingeschränkt",
+      "down": "Nicht verfügbar"
     }
   }
 }

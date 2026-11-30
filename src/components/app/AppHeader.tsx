@@ -18,6 +18,7 @@ import {
   Cpu,
   LayoutDashboard,
   Command as CommandIcon,
+  Activity,
 } from "lucide-react";
 import type { Settings as AppSettings, VisibleApps } from "@/types";
 import type { AppId } from "@/lib/api";
@@ -377,6 +378,7 @@ export function AppHeader({
                 {currentView === "openclawTools" && t("openclaw.tools.title")}
                 {currentView === "openclawAgents" && t("openclaw.agents.title")}
                 {currentView === "hermesMemory" && t("hermes.memory.title")}
+                {currentView === "health" && t("healthDashboard.title")}
               </h1>
             </div>
           ) : (
@@ -427,6 +429,18 @@ export function AppHeader({
                   setCurrentView("settings");
                 }}
               />
+              {settingsData?.enableLocalProxy && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setCurrentView("health")}
+                  title={t("healthDashboard.title")}
+                  aria-label={t("healthDashboard.title")}
+                  className="hover:bg-black/5 dark:hover:bg-white/5"
+                >
+                  <Activity className="w-4 h-4" />
+                </Button>
+              )}
               {isCurrentAppTakeoverActive && (
                 <Button
                   variant="ghost"

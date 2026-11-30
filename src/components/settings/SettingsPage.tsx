@@ -56,6 +56,7 @@ import { SkillStorageLocationSettings } from "@/components/settings/SkillStorage
 import { SkillSyncMethodSettings } from "@/components/settings/SkillSyncMethodSettings";
 import { TerminalSettings } from "@/components/settings/TerminalSettings";
 import { DesktopNotificationSettings } from "@/components/settings/DesktopNotificationSettings";
+import { MiniSwitcherHotkeySettings } from "@/components/settings/MiniSwitcherHotkeySettings";
 import { DirectorySettings } from "@/components/settings/DirectorySettings";
 import { ImportExportSection } from "@/components/settings/ImportExportSection";
 import { BackupListSection } from "@/components/settings/BackupListSection";
@@ -443,6 +444,12 @@ export function SettingsPage({
                       value={settings.preferredTerminal}
                       onChange={(terminal) =>
                         handleAutoSave({ preferredTerminal: terminal })
+                      }
+                    />
+                    <MiniSwitcherHotkeySettings
+                      value={settings.miniSwitcherHotkey}
+                      onSaved={(miniSwitcherHotkey) =>
+                        updateSettings({ miniSwitcherHotkey })
                       }
                     />
                     <DesktopNotificationSettings

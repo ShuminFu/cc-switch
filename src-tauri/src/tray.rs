@@ -56,6 +56,12 @@ pub struct TrayTexts {
     pub _auto_label: &'static str,
     pub projects_label: &'static str,
     pub no_project_label: &'static str,
+    /// Local proxy on/off item (CCS-729).
+    pub proxy_label: &'static str,
+    /// "Apply to all apps" profile submenu (CCS-729).
+    pub apply_all_label: &'static str,
+    /// Opens the mini switcher window (CCS-729).
+    pub quick_switcher_label: &'static str,
 }
 
 /// 将系统区域标识映射为托盘支持的语言码。
@@ -112,6 +118,9 @@ impl TrayTexts {
                 _auto_label: "Auto (Failover)",
                 projects_label: "Projects",
                 no_project_label: "No project",
+                proxy_label: "Local Proxy",
+                apply_all_label: "Apply to All Apps",
+                quick_switcher_label: "Quick Switcher…",
             },
             "ja" => Self {
                 show_main: "メインウィンドウを開く",
@@ -122,6 +131,9 @@ impl TrayTexts {
                 _auto_label: "自動 (フェイルオーバー)",
                 projects_label: "プロジェクト",
                 no_project_label: "プロジェクトを使用しない",
+                proxy_label: "ローカルプロキシ",
+                apply_all_label: "すべてのアプリに適用",
+                quick_switcher_label: "クイックスイッチャー…",
             },
             "zh-TW" => Self {
                 show_main: "開啟主介面",
@@ -132,6 +144,9 @@ impl TrayTexts {
                 _auto_label: "自動 (故障轉移)",
                 projects_label: "專案",
                 no_project_label: "不使用專案",
+                proxy_label: "本機代理",
+                apply_all_label: "套用到所有應用",
+                quick_switcher_label: "快速切換…",
             },
             _ => Self {
                 show_main: "打开主界面",
@@ -142,6 +157,9 @@ impl TrayTexts {
                 _auto_label: "自动 (故障转移)",
                 projects_label: "项目",
                 no_project_label: "不使用项目",
+                proxy_label: "本地代理",
+                apply_all_label: "应用到所有应用",
+                quick_switcher_label: "快速切换…",
             },
         }
     }
@@ -634,6 +652,177 @@ fn handle_provider_click(
     Ok(())
 }
 
+/// Tray item ids added by the quick-switch upgrades (CCS-729).
+const PROXY_TOGGLE_ID: &str = "proxy_toggle";
+const QUICK_SWITCHER_ID: &str = "open_quick_switcher";
+/// `profile_all_<id>`: apply a profile to every app group. Checked before
+/// `profile_<scope>_<id>`, whose scopes never start with "all".
+const PROFILE_ALL_PREFIX: &str = "profile_all_";
+
+type LiveBreakers = std::collections::HashMap<
+    AppType,
+    std::collections::HashMap<String, crate::proxy::circuit_breaker::CircuitBreakerStats>,
+>;
+
+type HealthRecords =
+    std::collections::HashMap<(String, String), crate::proxy::types::ProviderHealth>;
+
+/// Whether the proxy runs and, if so, the live breakers of the tray apps.
+async fn read_live_breakers(app_state: &AppState) -> (bool, LiveBreakers) {
+    let running = app_state.proxy_service.is_running().await;
+    let mut breakers = LiveBreakers::new();
+    if running {
+        for section in TRAY_SECTIONS.iter() {
+            let stats = app_state
+                .proxy_service
+                .list_circuit_breaker_stats(section.app_type.as_str())
+                .await;
+            breakers.insert(section.app_type.clone(), stats.into_iter().collect());
+        }
+    }
+    (running, breakers)
+}
+
+/// One app's providers in quick-switch order: pinned, recent, the rest
+/// (sort_index order), with health dots while the proxy runs.
+fn quick_switch_entries(
+    app_state: &AppState,
+    app_type: &AppType,
+    providers: &indexmap::IndexMap<String, crate::provider::Provider>,
+    current_id: &str,
+    live_breakers: Option<&LiveBreakers>,
+    health_records: &HealthRecords,
+) -> Vec<crate::services::quick_switch::QuickSwitchEntry> {
+    use crate::services::quick_switch;
+    let sorted = sort_providers(providers);
+    let pinned = quick_switch::pinned(&app_state.db, app_type).unwrap_or_default();
+    let recent = quick_switch::recent(&app_state.db, app_type).unwrap_or_default();
+    let empty = std::collections::HashMap::new();
+    let breakers = live_breakers.map(|all| all.get(app_type).unwrap_or(&empty));
+    let health: std::collections::HashMap<String, crate::proxy::types::ProviderHealth> =
+        health_records
+            .iter()
+            .filter(|((app, _), _)| app == app_type.as_str())
+            .map(|((_, id), record)| (id.clone(), record.clone()))
+            .collect();
+    quick_switch::entries_for_app(
+        app_type, &sorted, current_id, &pinned, &recent, breakers, &health,
+    )
+}
+
+/// Provider lists of the visible tray apps, as the mini switcher shows them.
+pub type QuickSwitchLists = Vec<(
+    AppType,
+    Vec<crate::services::quick_switch::QuickSwitchEntry>,
+)>;
+
+/// The tray's provider lists for the mini switcher window (same order and
+/// health dots as the menu).
+pub async fn quick_switch_lists(app_state: &AppState) -> Result<QuickSwitchLists, AppError> {
+    let visible_apps = crate::settings::get_settings()
+        .visible_apps
+        .unwrap_or_default();
+    let (running, live_breakers) = read_live_breakers(app_state).await;
+    let health_records = crate::services::provider_health::load_health_records(&app_state.db)?;
+    let mut out = Vec::new();
+    for section in TRAY_SECTIONS.iter() {
+        if !visible_apps.is_visible(&section.app_type) {
+            continue;
+        }
+        let providers = app_state.db.get_all_providers(section.app_type.as_str())?;
+        if providers.is_empty() {
+            continue;
+        }
+        let current_id =
+            crate::settings::get_effective_current_provider(&app_state.db, &section.app_type)?
+                .unwrap_or_default();
+        let entries = quick_switch_entries(
+            app_state,
+            &section.app_type,
+            &providers,
+            &current_id,
+            running.then_some(&live_breakers),
+            &health_records,
+        );
+        out.push((section.app_type.clone(), entries));
+    }
+    Ok(out)
+}
+
+/// A switch from the mini switcher window: the same path as a tray click.
+pub fn switch_from_quick_switcher(
+    app: &tauri::AppHandle,
+    app_type: &AppType,
+    provider_id: &str,
+) -> Result<(), AppError> {
+    handle_provider_click(app, app_type, provider_id)
+}
+
+/// "Switch all apps to profile X" from the tray or the mini switcher.
+pub fn apply_profile_to_all_apps(
+    app: &tauri::AppHandle,
+    profile_id: &str,
+) -> Result<Vec<String>, AppError> {
+    let Some(app_state) = app.try_state::<AppState>() else {
+        return Ok(Vec::new());
+    };
+    let (scopes, warnings, should_stop_proxy) =
+        crate::services::profile::ProfileService::apply_to_all(app_state.inner(), profile_id)
+            .inspect_err(|_| refresh_tray_menu(app))?;
+    for warning in &warnings {
+        log::warn!("[Profile] 应用项目 {profile_id} 到所有应用警告: {warning}");
+    }
+    let emit_all = {
+        let app = app.clone();
+        let profile_id = profile_id.to_string();
+        move || {
+            if let Some(state) = app.try_state::<AppState>() {
+                for scope in &scopes {
+                    crate::commands::emit_profile_apply_events(
+                        &app,
+                        state.inner(),
+                        &profile_id,
+                        *scope,
+                    );
+                }
+            }
+        }
+    };
+    if should_stop_proxy {
+        let proxy_service = app_state.proxy_service.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = proxy_service.stop().await {
+                log::warn!("托盘应用项目后停止代理服务失败: {e}");
+            }
+            emit_all();
+        });
+    } else {
+        emit_all();
+    }
+    Ok(warnings)
+}
+
+/// The tray's proxy toggle: start the proxy, or stop it restoring the live
+/// configs (as the main window's toggle).
+fn toggle_proxy_from_tray(app: &tauri::AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let proxy_service = state.proxy_service.clone();
+        let result = if proxy_service.is_running().await {
+            proxy_service.stop_with_restore().await.map(|_| ())
+        } else {
+            proxy_service.start().await.map(|_| ())
+        };
+        if let Err(e) = result {
+            log::error!("[Tray] 切换本地代理失败: {e}");
+        }
+        refresh_tray_menu(&app);
+    });
+}
+
 /// 创建动态托盘菜单
 pub fn create_tray_menu(
     app: &tauri::AppHandle,
@@ -672,8 +861,15 @@ pub fn create_tray_menu(
         .item(&open_website_item)
         .separator();
 
-    // Pre-compute proxy running state (used to disable official providers in tray menu)
-    let is_proxy_running = futures::executor::block_on(app_state.proxy_service.is_running());
+    // Proxy running state (disables official providers under takeover) and
+    // the live breakers for the health dots (CCS-729), read in one go.
+    let (is_proxy_running, live_breakers) =
+        futures::executor::block_on(read_live_breakers(app_state));
+    let health_records = crate::services::provider_health::load_health_records(&app_state.db)
+        .unwrap_or_else(|e| {
+            log::warn!("[Tray] 读取供应商健康记录失败: {e}");
+            Default::default()
+        });
 
     // 每个应用类型折叠为子菜单，避免供应商过多时菜单过长
     for section in TRAY_SECTIONS.iter() {
@@ -720,8 +916,26 @@ pub fn create_tray_menu(
 
             let mut submenu_builder = SubmenuBuilder::with_id(app, &submenu_id, &submenu_label);
 
-            for (id, provider) in sort_providers(&providers) {
-                let is_current = current_id == *id;
+            let entries = quick_switch_entries(
+                app_state,
+                &section.app_type,
+                &providers,
+                &current_id,
+                is_proxy_running.then_some(&live_breakers),
+                &health_records,
+            );
+            let mut previous_section = None;
+            for entry in &entries {
+                let id = &entry.provider_id;
+                let Some(provider) = providers.get(id) else {
+                    continue;
+                };
+                // Pinned, recent and the rest are separated (CCS-729).
+                if previous_section.is_some_and(|s| s != entry.section) {
+                    submenu_builder = submenu_builder.separator();
+                }
+                previous_section = Some(entry.section);
+                let is_current = entry.is_current;
                 let is_official_blocked = is_app_taken_over
                     && provider.category.as_deref() == Some("official")
                     && !crate::services::provider::official_provider_supports_proxy_takeover(
@@ -732,6 +946,10 @@ pub fn create_tray_menu(
                     format!("{} \u{26D4}", &provider.name) // ⛔ emoji
                 } else {
                     provider.name.clone()
+                };
+                let label = match entry.health {
+                    Some(dot) => format!("{} {label}", dot.glyph()),
+                    None => label,
                 };
                 let item = CheckMenuItem::with_id(
                     app,
@@ -831,6 +1049,24 @@ pub fn create_tray_menu(
         if !scope_submenus.is_empty() {
             let mut profiles_builder =
                 SubmenuBuilder::with_id(app, "submenu_profiles", tray_texts.projects_label);
+            // "Switch all apps to profile X" (CCS-729)
+            let mut all_builder =
+                SubmenuBuilder::with_id(app, "submenu_profiles_all", tray_texts.apply_all_label);
+            for profile in &profiles {
+                let item = MenuItem::with_id(
+                    app,
+                    format!("{PROFILE_ALL_PREFIX}{}", profile.id),
+                    &profile.name,
+                    true,
+                    None::<&str>,
+                )
+                .map_err(|e| AppError::Message(format!("创建项目菜单项失败: {e}")))?;
+                all_builder = all_builder.item(&item);
+            }
+            let all_submenu = all_builder
+                .build()
+                .map_err(|e| AppError::Message(format!("构建项目子菜单失败: {e}")))?;
+            profiles_builder = profiles_builder.item(&all_submenu).separator();
             for scope_submenu in &scope_submenus {
                 profiles_builder = profiles_builder.item(scope_submenu);
             }
@@ -840,6 +1076,30 @@ pub fn create_tray_menu(
             menu_builder = menu_builder.item(&profiles_submenu).separator();
         }
     }
+
+    // Local proxy toggle and the mini switcher (CCS-729)
+    if app_settings.enable_local_proxy {
+        let proxy_item = CheckMenuItem::with_id(
+            app,
+            PROXY_TOGGLE_ID,
+            tray_texts.proxy_label,
+            true,
+            is_proxy_running,
+            None::<&str>,
+        )
+        .map_err(|e| AppError::Message(format!("创建代理菜单失败: {e}")))?;
+        menu_builder = menu_builder.item(&proxy_item);
+    }
+    // The hotkey is shown in the label, not passed as a menu accelerator:
+    // the menu's accelerator parser differs from the global-shortcut one and
+    // a refused accelerator would fail the whole menu.
+    let quick_label = match app_settings.mini_switcher_hotkey.as_deref() {
+        Some(hotkey) => format!("{} ({hotkey})", tray_texts.quick_switcher_label),
+        None => tray_texts.quick_switcher_label.to_string(),
+    };
+    let quick_item = MenuItem::with_id(app, QUICK_SWITCHER_ID, &quick_label, true, None::<&str>)
+        .map_err(|e| AppError::Message(format!("创建快速切换菜单失败: {e}")))?;
+    menu_builder = menu_builder.item(&quick_item).separator();
 
     let lightweight_item = CheckMenuItem::with_id(
         app,
@@ -985,7 +1245,19 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
             log::info!("退出应用");
             app.exit(0);
         }
+        PROXY_TOGGLE_ID => toggle_proxy_from_tray(app),
+        QUICK_SWITCHER_ID => crate::mini_switcher::toggle_window(app),
         _ => {
+            if let Some(profile_id) = event_id.strip_prefix(PROFILE_ALL_PREFIX) {
+                let app_handle = app.clone();
+                let profile_id = profile_id.to_string();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(e) = apply_profile_to_all_apps(&app_handle, &profile_id) {
+                        log::error!("应用项目 {profile_id} 到所有应用失败: {e}");
+                    }
+                });
+                return;
+            }
             if handle_profile_tray_event(app, event_id) {
                 return;
             }
@@ -1120,462 +1392,4 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{format_script_summary, format_subscription_summary, TRAY_ID, TRAY_SECTIONS};
-    use crate::app_config::AppType;
-    use crate::provider::{UsageData, UsageResult};
-    use crate::services::subscription::{
-        CredentialStatus, QuotaTier, SubscriptionQuota, TIER_FIVE_HOUR, TIER_GEMINI_FLASH,
-        TIER_GEMINI_FLASH_LITE, TIER_GEMINI_PRO, TIER_MONTHLY, TIER_SEVEN_DAY, TIER_SEVEN_DAY_OPUS,
-        TIER_SEVEN_DAY_SONNET, TIER_THIRTY_DAY, TIER_WEEKLY_LIMIT,
-    };
-
-    #[test]
-    fn tray_texts_fall_back_to_english_for_other_ui_languages() {
-        assert_eq!(
-            super::TrayTexts::from_language("de").show_main,
-            super::TrayTexts::from_language("en").show_main
-        );
-        assert_ne!(
-            super::TrayTexts::from_language("zh").show_main,
-            super::TrayTexts::from_language("en").show_main
-        );
-    }
-
-    #[test]
-    fn tray_id_is_unique_to_app() {
-        assert_eq!(TRAY_ID, "cc-switch");
-        assert_ne!(TRAY_ID, "main");
-    }
-
-    #[test]
-    fn locale_maps_traditional_chinese_variants_to_zh_tw() {
-        use super::map_locale_to_tray_language;
-        for locale in [
-            "zh-TW",
-            "zh-HK",
-            "zh-MO",
-            "zh-Hant",
-            "zh-Hant-TW",
-            "zh-hant-hk",
-        ] {
-            assert_eq!(
-                map_locale_to_tray_language(locale),
-                "zh-TW",
-                "expected {locale} -> zh-TW"
-            );
-        }
-    }
-
-    #[test]
-    fn locale_maps_simplified_chinese_variants_to_zh() {
-        use super::map_locale_to_tray_language;
-        for locale in ["zh", "zh-CN", "zh-SG", "zh-Hans", "zh-Hans-CN"] {
-            assert_eq!(
-                map_locale_to_tray_language(locale),
-                "zh",
-                "expected {locale} -> zh"
-            );
-        }
-    }
-
-    #[test]
-    fn locale_maps_japanese_and_english() {
-        use super::map_locale_to_tray_language;
-        assert_eq!(map_locale_to_tray_language("ja-JP"), "ja");
-        assert_eq!(map_locale_to_tray_language("ja"), "ja");
-        assert_eq!(map_locale_to_tray_language("en-US"), "en");
-        assert_eq!(map_locale_to_tray_language("en"), "en");
-    }
-
-    #[test]
-    fn locale_unknown_falls_back_to_zh() {
-        use super::map_locale_to_tray_language;
-        // 与前端 getInitialLanguage 的默认值保持一致。
-        for locale in ["de-DE", "fr", "ko-KR", ""] {
-            assert_eq!(
-                map_locale_to_tray_language(locale),
-                "zh",
-                "expected {locale} -> zh (default)"
-            );
-        }
-    }
-
-    #[test]
-    fn tray_sections_include_grokbuild_provider_switching() {
-        let section = TRAY_SECTIONS
-            .iter()
-            .find(|section| section.app_type == AppType::GrokBuild)
-            .expect("Grok Build tray section should exist");
-
-        assert_eq!(section.prefix, "grokbuild_");
-        assert_eq!(section.empty_id, "grokbuild_empty");
-        assert_eq!(section.header_label, "Grok Build");
-    }
-
-    fn make_quota(tool: &str, success: bool, tiers: Vec<QuotaTier>) -> SubscriptionQuota {
-        SubscriptionQuota {
-            tool: tool.to_string(),
-            credential_status: CredentialStatus::Valid,
-            credential_message: None,
-            success,
-            tiers,
-            extra_usage: None,
-            error: None,
-            queried_at: Some(0),
-        }
-    }
-
-    fn tier(name: &str, utilization: f64) -> QuotaTier {
-        QuotaTier {
-            name: name.to_string(),
-            utilization,
-            resets_at: None,
-            used_value_usd: None,
-            max_value_usd: None,
-        }
-    }
-
-    #[test]
-    fn claude_summary_uses_h_and_w_labels() {
-        let quota = make_quota(
-            "claude",
-            true,
-            vec![tier("five_hour", 9.0), tier("seven_day", 27.0)],
-        );
-        let s = format_subscription_summary(&quota).expect("should format");
-        assert!(s.contains("h9%"), "expected h9% in {s}");
-        assert!(s.contains("w27%"), "expected w27% in {s}");
-    }
-
-    #[test]
-    fn gemini_summary_uses_p_and_f_labels() {
-        let quota = make_quota(
-            "gemini",
-            true,
-            vec![tier("gemini_pro", 15.0), tier("gemini_flash", 42.0)],
-        );
-        let s = format_subscription_summary(&quota).expect("should format");
-        assert!(s.contains("p15%"), "expected p15% in {s}");
-        assert!(s.contains("f42%"), "expected f42% in {s}");
-    }
-
-    #[test]
-    fn gemini_summary_includes_all_three_tiers() {
-        let quota = make_quota(
-            "gemini",
-            true,
-            vec![
-                tier("gemini_pro", 5.0),
-                tier("gemini_flash", 42.0),
-                tier("gemini_flash_lite", 80.0),
-            ],
-        );
-        let s = format_subscription_summary(&quota).expect("should format");
-        assert!(s.contains("p5%"), "expected p5% in {s}");
-        assert!(s.contains("f42%"), "expected f42% in {s}");
-        assert!(s.contains("l80%"), "expected l80% in {s}");
-    }
-
-    #[test]
-    fn gemini_summary_lite_only_still_renders() {
-        // flash_lite 如果是 API 返回的唯一 tier，仍应显示（避免前端 footer 能看到、
-        // 托盘空白的不对称）。
-        let quota = make_quota("gemini", true, vec![tier("gemini_flash_lite", 80.0)]);
-        let s = format_subscription_summary(&quota).expect("should format");
-        assert!(s.contains("l80%"), "expected l80% in {s}");
-    }
-
-    #[test]
-    fn codex_summary_thirty_day_only_still_renders() {
-        // Codex 免费方案的唯一 tier 是 30 天窗口。前端 footer 已能显示（TIER_I18N_KEYS
-        // 有 "30_day"），托盘也必须能显示——否则就是这条不变量要防的非对称：footer
-        // 能看到、托盘却空白。30_day 归入 "m" 月分组。见 #3651。
-        let quota = make_quota("codex", true, vec![tier(TIER_THIRTY_DAY, 85.0)]);
-        let s = format_subscription_summary(&quota).expect("should format");
-        assert!(s.contains("m85%"), "expected m85% in {s}");
-    }
-
-    #[test]
-    fn gemini_summary_emoji_reflects_highest_tier_including_lite() {
-        // lite 是利用率最高的那条 → emoji 必须是红色，不能被 pro/flash 掩盖。
-        let quota = make_quota(
-            "gemini",
-            true,
-            vec![
-                tier("gemini_pro", 10.0),
-                tier("gemini_flash", 20.0),
-                tier("gemini_flash_lite", 95.0),
-            ],
-        );
-        let s = format_subscription_summary(&quota).unwrap();
-        assert!(
-            s.starts_with("\u{1F534}"),
-            "expected red emoji (lite worst) in {s}"
-        );
-    }
-
-    #[test]
-    fn worst_emoji_reflects_highest_utilization() {
-        // 🔴 = \u{1F534}; 任一 tier ≥ 90% 时预期显示红色。
-        let quota = make_quota(
-            "claude",
-            true,
-            vec![tier("five_hour", 10.0), tier("seven_day", 95.0)],
-        );
-        let s = format_subscription_summary(&quota).unwrap();
-        assert!(s.starts_with("\u{1F534}"), "expected red emoji in {s}");
-    }
-
-    #[test]
-    fn subscription_summary_week_aliases_use_highest_utilization() {
-        let quota = make_quota(
-            "claude",
-            true,
-            vec![
-                tier(TIER_FIVE_HOUR, 10.0),
-                tier(TIER_SEVEN_DAY_OPUS, 20.0),
-                tier(TIER_SEVEN_DAY_SONNET, 95.0),
-            ],
-        );
-        let s = format_subscription_summary(&quota).unwrap();
-        assert!(s.contains("w95%"), "expected w95% in {s}");
-        assert!(s.starts_with("\u{1F534}"), "expected red emoji in {s}");
-    }
-
-    #[test]
-    fn failure_quota_returns_none() {
-        let quota = make_quota("claude", false, vec![tier("five_hour", 50.0)]);
-        assert!(format_subscription_summary(&quota).is_none());
-    }
-
-    #[test]
-    fn unknown_tiers_return_none() {
-        let quota = make_quota("claude", true, vec![tier("one_hour", 80.0)]);
-        assert!(format_subscription_summary(&quota).is_none());
-    }
-
-    #[test]
-    fn gemini_without_any_known_tiers_returns_none() {
-        // 完全没有 pro/flash/flash_lite 三种 tier 的退化响应 → None。
-        let quota = make_quota("gemini", true, vec![tier("some_future_tier", 80.0)]);
-        assert!(format_subscription_summary(&quota).is_none());
-    }
-
-    fn usage_data(plan_name: Option<&str>, utilization: f64) -> UsageData {
-        UsageData {
-            plan_name: plan_name.map(String::from),
-            extra: None,
-            is_valid: Some(true),
-            invalid_message: None,
-            total: Some(100.0),
-            used: Some(utilization),
-            remaining: Some(100.0 - utilization),
-            unit: Some("%".to_string()),
-        }
-    }
-
-    fn usage_result(success: bool, data: Vec<UsageData>) -> UsageResult {
-        UsageResult {
-            success,
-            data: if data.is_empty() { None } else { Some(data) },
-            error: None,
-        }
-    }
-
-    #[test]
-    fn script_summary_token_plan_two_tiers() {
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_FIVE_HOUR), 12.0),
-                usage_data(Some(TIER_WEEKLY_LIMIT), 80.0),
-            ],
-        );
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("h12%"), "expected h12% in {s}");
-        assert!(s.contains("w80%"), "expected w80% in {s}");
-        assert!(s.starts_with("\u{1F7E0}"), "expected orange emoji in {s}");
-    }
-
-    #[test]
-    fn script_summary_token_plan_worst_drives_emoji() {
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_FIVE_HOUR), 20.0),
-                usage_data(Some(TIER_WEEKLY_LIMIT), 95.0),
-            ],
-        );
-        let s = format_script_summary(&r).unwrap();
-        assert!(s.starts_with("\u{1F534}"), "expected red emoji in {s}");
-    }
-
-    #[test]
-    fn script_summary_token_plan_five_hour_only() {
-        let r = usage_result(true, vec![usage_data(Some(TIER_FIVE_HOUR), 8.0)]);
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("h8%"), "expected h8% in {s}");
-        assert!(
-            !s.contains("plan_name"),
-            "plan_name should not leak into label: {s}"
-        );
-    }
-
-    #[test]
-    fn script_summary_token_plan_weekly_only() {
-        let r = usage_result(true, vec![usage_data(Some(TIER_WEEKLY_LIMIT), 50.0)]);
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("w50%"), "expected w50% in {s}");
-    }
-
-    #[test]
-    fn script_summary_token_plan_volcengine_three_tiers_with_monthly() {
-        // 火山方舟 Agent Plan 回 5h/周/月三档，托盘应包含 m（月）窗口，
-        // 不再静默丢弃。
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_FIVE_HOUR), 25.0),
-                usage_data(Some(TIER_WEEKLY_LIMIT), 30.0),
-                usage_data(Some(TIER_MONTHLY), 42.0),
-            ],
-        );
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("h25%"), "expected h25% in {s}");
-        assert!(s.contains("w30%"), "expected w30% in {s}");
-        assert!(s.contains("m42%"), "expected m42% in {s}");
-    }
-
-    #[test]
-    fn script_summary_token_plan_monthly_only_renders_label_not_raw_name() {
-        // 仅月窗口激活时不应回落到原始 "monthly" 机器名，而是走 m 标签。
-        let r = usage_result(true, vec![usage_data(Some(TIER_MONTHLY), 60.0)]);
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("m60%"), "expected m60% in {s}");
-        assert!(
-            !s.contains("monthly"),
-            "raw tier name should not leak into label: {s}"
-        );
-    }
-
-    #[test]
-    fn script_summary_official_subscription_claude_uses_h_and_w_labels() {
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_FIVE_HOUR), 12.0),
-                usage_data(Some(TIER_SEVEN_DAY), 80.0),
-            ],
-        );
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("h12%"), "expected h12% in {s}");
-        assert!(s.contains("w80%"), "expected w80% in {s}");
-        assert!(
-            !s.contains(TIER_SEVEN_DAY),
-            "tier machine name should not leak into label: {s}"
-        );
-    }
-
-    #[test]
-    fn script_summary_week_aliases_use_highest_utilization() {
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_FIVE_HOUR), 10.0),
-                usage_data(Some(TIER_SEVEN_DAY_OPUS), 20.0),
-                usage_data(Some(TIER_SEVEN_DAY_SONNET), 95.0),
-            ],
-        );
-        let s = format_script_summary(&r).unwrap();
-        assert!(s.contains("w95%"), "expected w95% in {s}");
-        assert!(s.starts_with("\u{1F534}"), "expected red emoji in {s}");
-    }
-
-    #[test]
-    fn script_summary_official_subscription_gemini_uses_short_labels() {
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_GEMINI_PRO), 15.0),
-                usage_data(Some(TIER_GEMINI_FLASH), 42.0),
-                usage_data(Some(TIER_GEMINI_FLASH_LITE), 80.0),
-            ],
-        );
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("p15%"), "expected p15% in {s}");
-        assert!(s.contains("f42%"), "expected f42% in {s}");
-        assert!(s.contains("l80%"), "expected l80% in {s}");
-        assert!(
-            !s.contains("gemini_"),
-            "Gemini tier machine names should not leak into label: {s}"
-        );
-    }
-
-    #[test]
-    fn script_summary_single_bucket_fallback_with_plan_name() {
-        let r = usage_result(true, vec![usage_data(Some("Copilot Pro"), 40.0)]);
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("Copilot Pro"), "expected plan name in {s}");
-        assert!(s.contains("40%"), "expected 40% in {s}");
-        assert!(
-            !s.contains("h40%"),
-            "must not relabel non-token-plan data as h: {s}"
-        );
-    }
-
-    #[test]
-    fn script_summary_single_bucket_fallback_without_plan_name() {
-        let r = usage_result(true, vec![usage_data(None, 15.0)]);
-        let s = format_script_summary(&r).expect("should format");
-        assert_eq!(s, "\u{1F7E2} 15%", "expected emoji + pct only, got {s}");
-    }
-
-    #[test]
-    fn script_summary_failure_returns_none() {
-        let r = usage_result(false, vec![usage_data(Some(TIER_FIVE_HOUR), 12.0)]);
-        assert!(format_script_summary(&r).is_none());
-    }
-
-    #[test]
-    fn script_summary_empty_data_returns_none() {
-        let r = usage_result(true, vec![]);
-        assert!(format_script_summary(&r).is_none());
-    }
-
-    // ---- CCS-524 -----------------------------------------------------------
-
-    #[test]
-    #[serial_test::serial]
-    fn failed_tray_switch_restores_failover_flags() {
-        use crate::database::Database;
-        use crate::store::AppState;
-        use std::sync::Arc;
-
-        let home = tempfile::tempdir().expect("tempdir");
-        let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
-        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
-
-        let state = AppState::new(Arc::new(Database::memory().expect("memory db")));
-        let app = AppType::Claude;
-        state
-            .db
-            .set_proxy_flags_sync(app.as_str(), true, true)
-            .expect("seed flags");
-        assert_eq!(state.db.get_proxy_flags_sync(app.as_str()), (true, true));
-
-        let err = super::switch_provider_from_tray(&state, &app, "does-not-exist")
-            .expect_err("switching to a missing provider fails");
-        assert!(err.to_string().contains("does-not-exist"), "{err}");
-        assert_eq!(
-            state.db.get_proxy_flags_sync(app.as_str()),
-            (true, true),
-            "auto-failover must be restored after a failed tray switch"
-        );
-
-        match old_home {
-            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
-            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
-        }
-    }
-}
+mod tests;

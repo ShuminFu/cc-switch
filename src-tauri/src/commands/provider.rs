@@ -90,7 +90,10 @@ fn switch_provider_internal(
     app_type: AppType,
     id: &str,
 ) -> Result<SwitchResult, AppError> {
-    ProviderService::switch(state, app_type, id)
+    let result = ProviderService::switch(state, app_type.clone(), id)?;
+    // Recently used providers lead the tray / mini switcher (CCS-729).
+    crate::services::quick_switch::record_switch(&state.db, &app_type, id);
+    Ok(result)
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]

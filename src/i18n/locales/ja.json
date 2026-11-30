@@ -1046,6 +1046,21 @@
       "importEncrypted": "暗号化バックアップを読み込む…",
       "importSuccess": "{{name}} をバックアップ一覧に読み込みました",
       "remoteFailed": "バックアップは作成されましたが、アップロードに失敗しました"
+    },
+    "miniSwitcher": {
+      "title": "クイックスイッチャーのホットキー",
+      "description": "常に最前面に表示される小さなスイッチャーを開くグローバルホットキー：プロバイダーの切り替え（ピン留めと最近使用を優先）、プロジェクトを全アプリに適用、ローカルプロキシの切り替え。",
+      "keywords": "グローバル ショートカット キーボード トレイ クイック 切り替え ミニ パレット",
+      "record": "ホットキーを記録",
+      "recording": "キーの組み合わせを押してください…",
+      "none": "未設定",
+      "clear": "クリア",
+      "open": "スイッチャーを開く",
+      "errorInvalid": "このキーの組み合わせには対応していません。",
+      "errorModifier": "Ctrl/Cmd、Alt または Super を含めてください。",
+      "errorApp": "CC Switch で使用中です：{{name}}。",
+      "errorReserved": "この組み合わせはシステムで予約されています。",
+      "errorInUse": "このホットキーは別のアプリケーションが使用しています。"
     }
   },
   "apps": {
@@ -3651,6 +3666,48 @@
       "title": "上流のクォータ",
       "description": "各プロバイダーが最後に返したレート制限ヘッダー。残りが 0 のウィンドウや、100% に達したコーディングプラン／サブスクリプションの枠があると、リセットまでそのプロバイダーは最後に回されます。",
       "empty": "レート制限ヘッダーはまだ受信していません。"
+    }
+  },
+  "healthDashboard": {
+    "title": "プロバイダーの健全性",
+    "subtitle": "各プロバイダーのブレーカー状態と直近 24 時間のプロキシリクエスト統計。プロキシが結果を記録すると更新されます。",
+    "proxyOff": "ローカルプロキシが停止しています：ブレーカー状態は不明です。統計は直近 24 時間のプロキシリクエストです。",
+    "filterApp": "アプリで絞り込み",
+    "allApps": "すべてのアプリ",
+    "testAll": "すべてのエンドポイントをテスト",
+    "loadFailed": "プロバイダーの健全性を読み込めませんでした。",
+    "empty": "表示するプロバイダーがありません。",
+    "colProvider": "プロバイダー",
+    "colApp": "アプリ",
+    "colState": "状態",
+    "colLatency": "レイテンシ p50 / p95",
+    "colTtft": "TTFT p50",
+    "colErrorRate": "エラー率",
+    "colTrend": "24 時間",
+    "colEndpoint": "エンドポイント",
+    "current": "使用中",
+    "stateUnknown": "データなし",
+    "reset": "ブレーカーをリセット",
+    "unreachable": "到達不可",
+    "footnote": "レイテンシと TTFT は成功したリクエストのみ、エラー率は 2xx/3xx 以外の応答で計算します。ルーティングのクールダウンと予算はまだ表示されません。",
+    "sparklineLabel": "直近 24 時間で {{total}} 件のリクエスト、{{errors}} 件失敗",
+    "sparklineBucket": "{{hours}} 時間前：{{requests}} 件のリクエスト、{{errors}} 件失敗",
+    "speedTestFailed": "エンドポイントの速度テストに失敗しました。"
+  },
+  "miniSwitcher": {
+    "title": "クイックスイッチャー",
+    "placeholder": "プロバイダーを切り替え、プロジェクトを適用…",
+    "applyProfile": "プロジェクト {{name}} をすべてのアプリに適用",
+    "pin": "{{name}} をピン留め",
+    "unpin": "{{name}} のピン留めを解除",
+    "section": {
+      "pinned": "ピン留め",
+      "recent": "最近"
+    },
+    "health": {
+      "healthy": "正常",
+      "degraded": "低下",
+      "down": "利用不可"
     }
   }
 }

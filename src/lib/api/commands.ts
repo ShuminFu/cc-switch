@@ -17,6 +17,8 @@ import type {
   ManagedAuthProvider,
   ManagedAuthStatus,
 } from "./auth";
+import type { ProviderHealthDashboard } from "./health";
+import type { QuickSwitchApp } from "./quickSwitch";
 import type {
   StreamCheckConfig,
   StreamCheckResult,
@@ -744,6 +746,38 @@ export interface Commands {
   get_all_provider_health: {
     args: { appType: string };
     result: ProviderHealth[];
+  };
+  get_provider_health_dashboard: {
+    args: void;
+    result: ProviderHealthDashboard;
+  };
+  get_quick_switch_entries: {
+    args: void;
+    result: QuickSwitchApp[];
+  };
+  quick_switch_provider: {
+    args: { app: AppId; providerId: string };
+    result: void;
+  };
+  set_provider_pinned: {
+    args: { app: AppId; providerId: string; pinned: boolean };
+    result: string[];
+  };
+  apply_profile_to_all_apps: {
+    args: { profileId: string };
+    result: string[];
+  };
+  set_mini_switcher_hotkey: {
+    args: { hotkey: string | null };
+    result: string | null;
+  };
+  show_mini_switcher: {
+    args: void;
+    result: void;
+  };
+  hide_mini_switcher: {
+    args: void;
+    result: void;
   };
   get_provider_stats: {
     args: {
@@ -1783,6 +1817,14 @@ export const COMMAND_NAMES = [
   "get_prompts",
   "get_provider_health",
   "get_all_provider_health",
+  "get_provider_health_dashboard",
+  "get_quick_switch_entries",
+  "quick_switch_provider",
+  "set_provider_pinned",
+  "apply_profile_to_all_apps",
+  "set_mini_switcher_hotkey",
+  "show_mini_switcher",
+  "hide_mini_switcher",
   "get_provider_stats",
   "get_providers",
   "get_proxy_config",

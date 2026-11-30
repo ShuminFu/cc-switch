@@ -36,6 +36,7 @@ headers (`//!` in Rust, the top comment in TS) hold the details.
 | Deep links | `deeplink/` | `ccswitch://` import of providers, MCP servers, prompts, skills and signed preset packs. |
 | CLI | `cli/` | `cc-switch list\|use\|status\|proxy\|profile\|export` is a mode of the app binary (`main.rs` → `cli::maybe_run`); it talks to the running app over a token-authenticated loopback socket (`cli/ipc.rs`, endpoint file `cli-endpoint.json`, 0600) or falls back to the database (CCS-718). |
 | Preset packs | `packs/` | Signed (minisign) `.ccspack` archives of presets, usage scripts and icons from allowlisted vendor keys; installed from Settings or a `resource=pack` deep link; presets join the preset selector (`src/config/packPresets.ts`) (CCS-735). |
+| Tray & quick switch | `tray.rs`, `services/quick_switch.rs`, `mini_switcher.rs` | Tray menu (pinned / recent providers first with health dots, proxy toggle, apply a profile to all apps) and the always-on-top mini switcher window opened by a configurable, conflict-checked global hotkey (`tauri-plugin-global-shortcut`; CCS-729). |
 | Updates | `update_channel.rs` | Stable / beta updater endpoints (see [RELEASING.md](RELEASING.md)). |
 
 ### App adapters (live config)
@@ -101,7 +102,7 @@ Golden tests (`proxy/golden*`) pin the bridged request/response documents.
 | Event | Emitted by | Frontend |
 | --- | --- | --- |
 | `provider-switched` | provider switch (UI, tray, deep link, failover) | `useAppEventBridge` invalidates provider queries |
-| `proxy-state-changed`, `provider-health-changed` | `ui_events.rs` (CCS-527) | `useProxyEvents` replaces polling |
+| `proxy-state-changed`, `provider-health-changed` | `ui_events.rs` (CCS-527) | `useProxyEvents` replaces polling; also refreshes the provider health dashboard (`get_provider_health_dashboard`, one query for the whole table, CCS-728) |
 | `proxy-flags-changed` | proxy service | proxy status queries |
 | `usage-log-recorded`, `usage-cache-updated` | `usage_events.rs`, usage cache | usage dashboard / footers |
 | `webdav-sync-status-updated`, `s3-sync-status-updated` | auto sync | sync settings |

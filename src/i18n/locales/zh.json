@@ -1046,6 +1046,21 @@
       "importEncrypted": "导入加密备份…",
       "importSuccess": "已将 {{name}} 导入备份列表",
       "remoteFailed": "备份已创建，但上传失败"
+    },
+    "miniSwitcher": {
+      "title": "快速切换快捷键",
+      "description": "全局快捷键，打开一个置顶的小切换窗口：切换供应商（置顶与最近使用优先）、将项目应用到所有应用，或开关本地代理。",
+      "keywords": "全局 快捷键 键盘 托盘 快速切换 迷你 命令面板",
+      "record": "录制快捷键",
+      "recording": "请按下组合键…",
+      "none": "未设置",
+      "clear": "清除",
+      "open": "打开切换窗口",
+      "errorInvalid": "不支持此组合键。",
+      "errorModifier": "快捷键需要包含 Ctrl/Cmd、Alt 或 Super。",
+      "errorApp": "已被 CC Switch 使用：{{name}}。",
+      "errorReserved": "此组合键为系统保留。",
+      "errorInUse": "此快捷键已被其他应用占用。"
     }
   },
   "apps": {
@@ -3651,6 +3666,48 @@
       "title": "上游额度",
       "description": "各供应商最近返回的限流响应头。剩余为 0 的窗口，或已用到 100% 的编程套餐/订阅档位，会让该供应商在重置前排到最后。",
       "empty": "尚未见到限流响应头。"
+    }
+  },
+  "healthDashboard": {
+    "title": "供应商健康",
+    "subtitle": "每个供应商的熔断状态与最近 24 小时的代理请求统计，代理记录结果时自动更新。",
+    "proxyOff": "本地代理未运行：熔断状态未知；统计数据为最近 24 小时的代理请求。",
+    "filterApp": "按应用筛选",
+    "allApps": "全部应用",
+    "testAll": "测试全部端点",
+    "loadFailed": "无法加载供应商健康状态。",
+    "empty": "没有可显示的供应商。",
+    "colProvider": "供应商",
+    "colApp": "应用",
+    "colState": "状态",
+    "colLatency": "延迟 p50 / p95",
+    "colTtft": "首字 p50",
+    "colErrorRate": "错误率",
+    "colTrend": "24 小时",
+    "colEndpoint": "端点",
+    "current": "当前",
+    "stateUnknown": "无数据",
+    "reset": "重置熔断器",
+    "unreachable": "不可达",
+    "footnote": "延迟与首字耗时只统计成功请求；错误率按非 2xx/3xx 响应计算。路由冷却与预算暂未显示。",
+    "sparklineLabel": "最近 24 小时 {{total}} 个请求，{{errors}} 个失败",
+    "sparklineBucket": "{{hours}} 小时前：{{requests}} 个请求，{{errors}} 个失败",
+    "speedTestFailed": "端点测速失败。"
+  },
+  "miniSwitcher": {
+    "title": "快速切换",
+    "placeholder": "切换供应商、应用项目…",
+    "applyProfile": "将项目 {{name}} 应用到所有应用",
+    "pin": "置顶 {{name}}",
+    "unpin": "取消置顶 {{name}}",
+    "section": {
+      "pinned": "置顶",
+      "recent": "最近"
+    },
+    "health": {
+      "healthy": "正常",
+      "degraded": "降级",
+      "down": "不可用"
     }
   }
 }
