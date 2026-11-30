@@ -224,11 +224,15 @@ pub async fn handle_non_streaming(
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     strip_hop_by_hop_response_headers(&mut response_headers);
 
-    log::debug!(
-        "[{}] 上游响应体内容: {}",
-        ctx.tag,
-        String::from_utf8_lossy(&body_bytes)
-    );
+    // SEC-06: bodies can echo credentials and run to megabytes; log a
+    // truncated, redacted preview only (and only build it when enabled).
+    if log::log_enabled!(log::Level::Debug) {
+        log::debug!(
+            "[{}] 上游响应体内容: {}",
+            ctx.tag,
+            crate::log_redact::redact_for_log(&String::from_utf8_lossy(&body_bytes))
+        );
+    }
 
     // 解析并记录使用量。关闭 usage logging 时直接跳过，避免非流式响应整包 JSON parse。
     if usage_logging_enabled(state) {

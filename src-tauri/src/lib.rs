@@ -52,6 +52,11 @@ mod tray;
 mod usage_events;
 mod usage_script;
 
+#[cfg(test)]
+mod sec06_log_tests;
+#[cfg(test)]
+pub(crate) mod test_log_capture;
+
 pub use app_config::{AppType, InstalledSkill, McpApps, McpServer, MultiAppConfig, SkillApps};
 pub use codex_config::{get_codex_auth_path, get_codex_config_path, write_codex_live_atomic};
 pub use commands::open_provider_terminal;
@@ -136,6 +141,35 @@ fn redact_url_for_log(url_str: &str) -> String {
     }
 }
 
+/// 识别并解析 ccswitch:// 深链接，只记录脱敏后的日志（SEC-06）。
+/// 不是 ccswitch:// 链接时返回 `None`。
+fn parse_deeplink_for_handling(
+    url_str: &str,
+    source: &str,
+) -> Option<Result<DeepLinkImportRequest, AppError>> {
+    if !url_str.starts_with("ccswitch://") {
+        return None;
+    }
+
+    let redacted_url = redact_url_for_log(url_str);
+    log::info!("✓ Deep link URL detected from {source}: {redacted_url}");
+
+    let parsed = crate::deeplink::parse_deeplink_url(url_str);
+    match &parsed {
+        Ok(request) => log::info!(
+            "✓ Successfully parsed deep link: resource={}, app={:?}, name={:?}",
+            request.resource,
+            request.app,
+            request.name
+        ),
+        Err(e) => log::error!(
+            "✗ Failed to parse deep link URL: {}",
+            crate::log_redact::redact_secrets(&e.to_string())
+        ),
+    }
+    Some(parsed)
+}
+
 /// 统一处理 ccswitch:// 深链接 URL
 ///
 /// - 解析 URL
@@ -147,22 +181,12 @@ fn handle_deeplink_url(
     focus_main_window: bool,
     source: &str,
 ) -> bool {
-    if !url_str.starts_with("ccswitch://") {
+    let Some(parsed) = parse_deeplink_for_handling(url_str, source) else {
         return false;
-    }
+    };
 
-    let redacted_url = redact_url_for_log(url_str);
-    log::info!("✓ Deep link URL detected from {source}: {redacted_url}");
-
-    match crate::deeplink::parse_deeplink_url(url_str) {
+    match parsed {
         Ok(request) => {
-            log::info!(
-                "✓ Successfully parsed deep link: resource={}, app={:?}, name={:?}",
-                request.resource,
-                request.app,
-                request.name
-            );
-
             if let Err(e) = app.emit("deeplink-import", &request) {
                 log::error!("✗ Failed to emit deeplink-import event: {e}");
             } else {
@@ -183,8 +207,6 @@ fn handle_deeplink_url(
             }
         }
         Err(e) => {
-            log::error!("✗ Failed to parse deep link URL: {e}");
-
             if let Err(emit_err) = app.emit(
                 "deeplink-error",
                 serde_json::json!({

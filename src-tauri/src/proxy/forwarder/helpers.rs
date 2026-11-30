@@ -67,7 +67,13 @@ pub(super) fn build_terminal_failure_log(
     ))
 }
 
+/// One-line error summary for logs. Upstream error bodies can echo the key
+/// that was sent, so the summary is passed through the redactor (SEC-06).
 pub(super) fn summarize_proxy_error(error: &ProxyError) -> String {
+    crate::log_redact::redact_secrets(&summarize_proxy_error_unredacted(error))
+}
+
+fn summarize_proxy_error_unredacted(error: &ProxyError) -> String {
     match error {
         ProxyError::UpstreamError { status, body } => {
             let body_summary = body
