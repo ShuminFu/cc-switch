@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Command allowlist for the webview** (PLAT-14): all 310 backend commands are declared to Tauri's ACL and granted explicitly to the main window, with process-launching, external-link and arbitrary-request commands in a separate high-risk permission set. A test fails CI if a registered command is not granted.
 - **Skill archives can no longer write outside the skills folder** (zip-slip), and downloads are capped in size, entry count and uncompressed size.
 - **Usage scripts run in a sandbox** with a 5 s CPU deadline and memory/stack limits, so a looping script (including one imported via deep link) cannot hang the app.
 - **The local proxy requires an access token for requests from other machines** when it listens on a non-loopback address, and rejects cross-site browser requests. The token is shown in proxy settings.
