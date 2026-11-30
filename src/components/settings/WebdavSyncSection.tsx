@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { initialSyncFlowState, syncFlowReducer } from "./sync/syncFlowReducer";
 import { SyncActions } from "./sync/SyncActions";
+import { WebdavFields } from "./sync/WebdavFields";
+import {
+  S3Fields,
+  type S3TextField,
+  type S3ToggleField,
+} from "./sync/S3Fields";
 import { SyncUploadDialog } from "./sync/SyncUploadDialog";
 import { SyncDownloadDialog } from "./sync/SyncDownloadDialog";
 import { formatDbCompatVersion } from "./sync/format";
-import { Info, AlertTriangle } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -30,7 +34,7 @@ import { settingsApi } from "@/lib/api";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type { S3SyncSettings, WebDavSyncSettings } from "@/types";
-import { S3_PRESETS, WEBDAV_PRESETS, detectPreset } from "@/config/syncPresets";
+import { WEBDAV_PRESETS, detectPreset } from "@/config/syncPresets";
 
 function buildPasswordPreservationKey(values: {
   baseUrl?: string | null;
@@ -135,14 +139,10 @@ export function WebdavSyncSection({
   const s3DialogType = s3Flow.dialog;
   const s3RemoteInfo = s3Flow.remoteInfo;
 
-  const activeS3Preset = S3_PRESETS.find((p) => p.id === s3Preset);
-
   // Preset selector — derived from initial URL, updated on user selection
   const [presetId, setPresetId] = useState(() =>
     detectPreset(config?.baseUrl ?? ""),
   );
-
-  const activePreset = WEBDAV_PRESETS.find((p) => p.id === presetId);
 
   // Confirmation dialog state
   const dialogType = flow.dialog;
@@ -500,6 +500,33 @@ export function WebdavSyncSection({
     [markS3Dirty],
   );
 
+  const updateS3Field = useCallback(
+    (field: S3TextField, value: string) => {
+      const setters: Record<S3TextField, (v: string) => void> = {
+        region: setS3Region,
+        bucket: setS3Bucket,
+        accessKeyId: setS3AccessKeyId,
+        secretAccessKey: setS3SecretAccessKey,
+        endpoint: setS3Endpoint,
+        remoteRoot: setS3RemoteRoot,
+        profile: setS3Profile,
+      };
+      setters[field](value);
+      if (field === "secretAccessKey") setS3SecretTouched(true);
+      markS3Dirty();
+    },
+    [markS3Dirty],
+  );
+
+  const updateS3Toggle = useCallback(
+    (field: S3ToggleField, checked: boolean) => {
+      if (field === "autoSync") setS3AutoSync(checked);
+      else setS3Enabled(checked);
+      markS3Dirty();
+    },
+    [markS3Dirty],
+  );
+
   const buildS3Settings = useCallback((): S3SyncSettings => {
     return {
       enabled: s3Enabled,
@@ -826,135 +853,15 @@ export function WebdavSyncSection({
       {/* ─── WebDAV form ──────────────────────────────────── */}
       {syncType === "webdav" && (
         <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-6">
-          {/* Config fields */}
-          <div className="space-y-3">
-            {/* Service preset selector */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.webdavSync.presets.label")}
-              </label>
-              <Select
-                value={presetId}
-                onValueChange={handlePresetChange}
-                disabled={isLoading}
-              >
-                <SelectTrigger className="text-xs flex-1">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {WEBDAV_PRESETS.map((preset) => (
-                    <SelectItem key={preset.id} value={preset.id}>
-                      {t(preset.label)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            {/* Server URL */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.webdavSync.baseUrl")}
-              </label>
-              <Input
-                value={form.baseUrl}
-                onChange={(e) => updateField("baseUrl", e.target.value)}
-                onBlur={handleBaseUrlBlur}
-                placeholder={t("settings.webdavSync.baseUrlPlaceholder")}
-                className="text-xs flex-1"
-                disabled={isLoading}
-              />
-            </div>
-
-            {/* Username */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.webdavSync.username")}
-              </label>
-              <Input
-                value={form.username}
-                onChange={(e) => updateField("username", e.target.value)}
-                placeholder={t("settings.webdavSync.usernamePlaceholder")}
-                className="text-xs flex-1"
-                disabled={isLoading}
-              />
-            </div>
-
-            {/* Password */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.webdavSync.password")}
-              </label>
-              <Input
-                type="password"
-                value={form.password}
-                onChange={(e) => updateField("password", e.target.value)}
-                placeholder={t("settings.webdavSync.passwordPlaceholder")}
-                className="text-xs flex-1"
-                autoComplete="off"
-                disabled={isLoading}
-              />
-            </div>
-
-            {/* Preset hint */}
-            {activePreset?.hint && (
-              <div className="flex items-start gap-2 pl-44 text-xs text-muted-foreground">
-                <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                <span>{t(activePreset.hint)}</span>
-              </div>
-            )}
-
-            {/* Remote Root */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.webdavSync.remoteRoot")}
-                <span className="block text-[10px] font-normal text-muted-foreground">
-                  {t("settings.webdavSync.remoteRootDefault")}
-                </span>
-              </label>
-              <Input
-                value={form.remoteRoot}
-                onChange={(e) => updateField("remoteRoot", e.target.value)}
-                placeholder="cc-switch-sync"
-                className="text-xs flex-1"
-                disabled={isLoading}
-              />
-            </div>
-
-            {/* Profile */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.webdavSync.profile")}
-                <span className="block text-[10px] font-normal text-muted-foreground">
-                  {t("settings.webdavSync.profileDefault")}
-                </span>
-              </label>
-              <Input
-                value={form.profile}
-                onChange={(e) => updateField("profile", e.target.value)}
-                placeholder="default"
-                className="text-xs flex-1"
-                disabled={isLoading}
-              />
-            </div>
-
-            <div className="flex items-start gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.webdavSync.autoSync")}
-                <span className="block text-[10px] font-normal text-muted-foreground">
-                  {t("settings.webdavSync.autoSyncHint")}
-                </span>
-              </label>
-              <div className="pt-1">
-                <Switch
-                  checked={form.autoSync}
-                  onCheckedChange={handleAutoSyncChange}
-                  aria-label={t("settings.webdavSync.autoSync")}
-                  disabled={isLoading}
-                />
-              </div>
-            </div>
-          </div>
+          <WebdavFields
+            form={form}
+            presetId={presetId}
+            disabled={isLoading}
+            onPresetChange={handlePresetChange}
+            onFieldChange={updateField}
+            onBaseUrlBlur={handleBaseUrlBlur}
+            onAutoSyncChange={handleAutoSyncChange}
+          />
 
           <SyncActions
             i18nPrefix="settings.webdavSync"
@@ -976,211 +883,24 @@ export function WebdavSyncSection({
       {/* ─── S3 form ──────────────────────────────────────── */}
       {syncType === "s3" && (
         <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-6">
-          <div className="space-y-3">
-            {/* S3 preset selector */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.s3Sync.presets.label")}
-              </label>
-              <Select
-                value={s3Preset}
-                onValueChange={handleS3PresetChange}
-                disabled={isS3Loading}
-              >
-                <SelectTrigger className="text-xs flex-1">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {S3_PRESETS.map((preset) => (
-                    <SelectItem key={preset.id} value={preset.id}>
-                      {t(preset.label)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            {/* Preset hint */}
-            {activeS3Preset?.hint && (
-              <div className="flex items-start gap-2 pl-44 text-xs text-muted-foreground">
-                <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                <span>{t(activeS3Preset.hint)}</span>
-              </div>
-            )}
-
-            {/* Region */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.s3Sync.region")}
-              </label>
-              <Input
-                value={s3Region}
-                onChange={(e) => {
-                  setS3Region(e.target.value);
-                  markS3Dirty();
-                }}
-                placeholder={activeS3Preset?.regionPlaceholder ?? "us-east-1"}
-                className="text-xs flex-1"
-                disabled={isS3Loading}
-              />
-            </div>
-
-            {/* Bucket */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.s3Sync.bucket")}
-              </label>
-              <Input
-                value={s3Bucket}
-                onChange={(e) => {
-                  setS3Bucket(e.target.value);
-                  markS3Dirty();
-                }}
-                placeholder={t("settings.s3Sync.bucketPlaceholder")}
-                className="text-xs flex-1"
-                disabled={isS3Loading}
-              />
-            </div>
-
-            {/* Access Key ID */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.s3Sync.accessKeyId")}
-              </label>
-              <Input
-                value={s3AccessKeyId}
-                onChange={(e) => {
-                  setS3AccessKeyId(e.target.value);
-                  markS3Dirty();
-                }}
-                placeholder={t("settings.s3Sync.accessKeyIdPlaceholder")}
-                className="text-xs flex-1"
-                disabled={isS3Loading}
-              />
-            </div>
-
-            {/* Secret Access Key */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.s3Sync.secretAccessKey")}
-              </label>
-              <Input
-                type="password"
-                value={s3SecretAccessKey}
-                onChange={(e) => {
-                  setS3SecretAccessKey(e.target.value);
-                  setS3SecretTouched(true);
-                  markS3Dirty();
-                }}
-                placeholder={t("settings.s3Sync.secretAccessKeyPlaceholder")}
-                className="text-xs flex-1"
-                autoComplete="off"
-                disabled={isS3Loading}
-              />
-            </div>
-
-            {/* Endpoint (optional) */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.s3Sync.endpoint")}
-                <span className="block text-[10px] font-normal text-muted-foreground">
-                  {t("settings.s3Sync.endpointHint")}
-                </span>
-              </label>
-              <Input
-                value={s3Endpoint}
-                onChange={(e) => {
-                  setS3Endpoint(e.target.value);
-                  markS3Dirty();
-                }}
-                placeholder={t("settings.s3Sync.endpointPlaceholder")}
-                className="text-xs flex-1"
-                disabled={isS3Loading}
-              />
-            </div>
-
-            {/* Remote Root */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.s3Sync.remoteRoot")}
-                <span className="block text-[10px] font-normal text-muted-foreground">
-                  {t("settings.s3Sync.remoteRootDefault")}
-                </span>
-              </label>
-              <Input
-                value={s3RemoteRoot}
-                onChange={(e) => {
-                  setS3RemoteRoot(e.target.value);
-                  markS3Dirty();
-                }}
-                placeholder="cc-switch-sync"
-                className="text-xs flex-1"
-                disabled={isS3Loading}
-              />
-            </div>
-
-            {/* Profile */}
-            <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.s3Sync.profile")}
-                <span className="block text-[10px] font-normal text-muted-foreground">
-                  {t("settings.s3Sync.profileDefault")}
-                </span>
-              </label>
-              <Input
-                value={s3Profile}
-                onChange={(e) => {
-                  setS3Profile(e.target.value);
-                  markS3Dirty();
-                }}
-                placeholder="default"
-                className="text-xs flex-1"
-                disabled={isS3Loading}
-              />
-            </div>
-
-            {/* Auto Sync toggle */}
-            <div className="flex items-start gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.s3Sync.autoSync")}
-                <span className="block text-[10px] font-normal text-muted-foreground">
-                  {t("settings.s3Sync.autoSyncHint")}
-                </span>
-              </label>
-              <div className="pt-1">
-                <Switch
-                  checked={s3AutoSync}
-                  onCheckedChange={(checked) => {
-                    setS3AutoSync(checked);
-                    markS3Dirty();
-                  }}
-                  aria-label={t("settings.s3Sync.autoSync")}
-                  disabled={isS3Loading}
-                />
-              </div>
-            </div>
-
-            {/* Enabled toggle */}
-            <div className="flex items-start gap-4">
-              <label className="w-40 text-xs font-medium text-foreground shrink-0">
-                {t("settings.s3Sync.enabled")}
-                <span className="block text-[10px] font-normal text-muted-foreground">
-                  {t("settings.s3Sync.enabledHint")}
-                </span>
-              </label>
-              <div className="pt-1">
-                <Switch
-                  checked={s3Enabled}
-                  onCheckedChange={(checked) => {
-                    setS3Enabled(checked);
-                    markS3Dirty();
-                  }}
-                  aria-label={t("settings.s3Sync.enabled")}
-                  disabled={isS3Loading}
-                />
-              </div>
-            </div>
-          </div>
+          <S3Fields
+            values={{
+              region: s3Region,
+              bucket: s3Bucket,
+              accessKeyId: s3AccessKeyId,
+              secretAccessKey: s3SecretAccessKey,
+              endpoint: s3Endpoint,
+              remoteRoot: s3RemoteRoot,
+              profile: s3Profile,
+              autoSync: s3AutoSync,
+              enabled: s3Enabled,
+            }}
+            presetId={s3Preset}
+            disabled={isS3Loading}
+            onPresetChange={handleS3PresetChange}
+            onFieldChange={updateS3Field}
+            onToggleChange={updateS3Toggle}
+          />
 
           <SyncActions
             i18nPrefix="settings.s3Sync"
