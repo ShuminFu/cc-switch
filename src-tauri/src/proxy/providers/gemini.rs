@@ -18,12 +18,10 @@ pub struct GeminiAdapter;
 /// Refresh fields are parsed (and tested) so a future token-refresh path can
 /// use them; the proxy currently only forwards `access_token`.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
+#[cfg_attr(not(test), allow(dead_code))] // refresh fields: parsed for a future refresh path
 pub struct OAuthCredentials {
     pub access_token: String,
     pub refresh_token: Option<String>,
-    pub client_id: Option<String>,
-    pub client_secret: Option<String>,
 }
 
 impl GeminiAdapter {
@@ -70,8 +68,6 @@ impl GeminiAdapter {
             return Some(OAuthCredentials {
                 access_token: key.to_string(),
                 refresh_token: None,
-                client_id: None,
-                client_secret: None,
             });
         }
 
@@ -87,22 +83,12 @@ impl GeminiAdapter {
                     .get("refresh_token")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
-                let client_id = json
-                    .get("client_id")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                let client_secret = json
-                    .get("client_secret")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
 
                 // 如果有 access_token 或 refresh_token，返回凭证
                 if !access_token.is_empty() || refresh_token.is_some() {
                     return Some(OAuthCredentials {
                         access_token,
                         refresh_token,
-                        client_id,
-                        client_secret,
                     });
                 }
             }

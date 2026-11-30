@@ -8,6 +8,7 @@ mod live;
 mod usage;
 
 use indexmap::IndexMap;
+#[cfg(test)]
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;

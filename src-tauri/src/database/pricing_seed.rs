@@ -439,9 +439,6 @@ pub struct BuiltinModelPrice {
     pub output: String,
     pub cache_read: String,
     pub cache_creation: String,
-    #[allow(dead_code)] // documentation only (section heading in the JSON)
-    #[serde(default)]
-    pub group: Option<String>,
 }
 
 /// Built-in pricing table bundled with the app.

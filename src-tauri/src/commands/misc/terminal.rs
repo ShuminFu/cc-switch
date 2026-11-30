@@ -128,7 +128,6 @@ pub(super) fn launch_terminal_with_env(
 
 /// Write a temporary launcher script / batch file (crash-safe; new files are
 /// private to the current user until the caller widens permissions).
-#[allow(dead_code)] // unused on some target platforms
 pub(super) fn write_launcher_file(
     path: impl AsRef<std::path::Path>,
     contents: impl AsRef<[u8]>,

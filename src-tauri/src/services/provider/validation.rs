@@ -139,7 +139,7 @@ impl ProviderService {
         Ok(())
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn extract_credentials(
         provider: &Provider,
         app_type: &AppType,
