@@ -243,6 +243,13 @@ export const handlers = [
     return success(true);
   }),
 
+  // CCS-528: key-level patch (merge into the current settings)
+  http.post(`${TAURI_ENDPOINT}/patch_settings`, async ({ request }) => {
+    const { patch } = await withJson<{ patch: Partial<Settings> }>(request);
+    setSettings(patch);
+    return success(true);
+  }),
+
   http.post(
     `${TAURI_ENDPOINT}/set_app_config_dir_override`,
     async ({ request }) => {

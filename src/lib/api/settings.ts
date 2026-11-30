@@ -65,6 +65,14 @@ export const settingsApi = {
     return await typedInvoke("save_settings", { settings });
   },
 
+  /**
+   * Key-level patch under the backend settings lock (CCS-528): only the given
+   * keys change, everything else keeps its current backend value.
+   */
+  async patch(patch: Partial<Settings>): Promise<boolean> {
+    return await typedInvoke("patch_settings", { patch });
+  },
+
   /** 是否存在统一 Codex 会话历史的迁移备份（关闭弹窗据此显示"恢复备份"勾选） */
   async hasCodexUnifyHistoryBackup(): Promise<boolean> {
     return await typedInvoke("has_codex_unify_history_backup");

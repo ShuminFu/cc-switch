@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { useDirtyGuard } from "@/hooks/useDirtyGuard";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Form, FormField, FormItem, FormMessage } from "@/components/ui/form";
@@ -10,8 +9,9 @@ import {
   createProviderSchema,
   type ProviderFormData,
 } from "@/lib/schemas/provider";
-import { settingsApi, type AppId } from "@/lib/api";
+import type { AppId } from "@/lib/api";
 import { useDarkMode } from "@/hooks/useDarkMode";
+import { useAcknowledgeFlag } from "@/hooks/useAcknowledgeFlag";
 import type { ProviderCategory, ProviderMeta } from "@/types";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
@@ -45,7 +45,6 @@ import { useProviderCategory, useApiKeyLink } from "./hooks";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useSettingsQuery } from "@/lib/query";
 import { normalizePricingSource } from "./helpers/opencodeFormUtils";
-import { queryKeys } from "@/lib/query/keys";
 
 export interface ProviderFormProps {
   appId: AppId;
@@ -103,19 +102,15 @@ function ProviderFormFull({
   const { t } = useTranslation();
   const providerSchema = useMemo(() => createProviderSchema(t), [t]);
   const isEditMode = Boolean(initialData);
-  const queryClient = useQueryClient();
   const { data: settingsData } = useSettingsQuery();
   const showCommonConfigNotice =
     settingsData != null && settingsData.commonConfigConfirmed !== true;
   const isDarkMode = useDarkMode();
 
+  const acknowledgeCommonConfig = useAcknowledgeFlag("commonConfigConfirmed");
   const handleCommonConfigConfirm = async () => {
     try {
-      if (settingsData) {
-        const { webdavSync: _, ...rest } = settingsData;
-        await settingsApi.save({ ...rest, commonConfigConfirmed: true });
-        await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-      }
+      await acknowledgeCommonConfig();
     } catch (error) {
       console.error("Failed to save commonConfigConfirmed:", error);
     }

@@ -902,6 +902,41 @@ pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Apply a key-level patch (camelCase keys, as the frontend sends them) to
+/// the current settings while holding the settings lock (CCS-528). Keys that
+/// are not in the patch keep their current value, so a writer holding a stale
+/// snapshot can no longer revert changes made meanwhile by the tray, another
+/// view or the backend. `guard` runs on the merged value before it is saved
+/// (used to keep backend-managed fields and secrets intact).
+pub fn patch_settings<G>(
+    patch: &serde_json::Map<String, serde_json::Value>,
+    guard: G,
+) -> Result<AppSettings, AppError>
+where
+    G: FnOnce(AppSettings, &AppSettings) -> AppSettings,
+{
+    let mut lock = settings_store().write().unwrap_or_else(|e| {
+        log::warn!("设置锁已毒化，使用恢复值: {e}");
+        e.into_inner()
+    });
+    let current = lock.clone();
+    let mut value =
+        serde_json::to_value(&current).map_err(|e| AppError::JsonSerialize { source: e })?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| AppError::Config("settings are not a JSON object".to_string()))?;
+    for (key, patch_value) in patch {
+        object.insert(key.clone(), patch_value.clone());
+    }
+    let merged: AppSettings = serde_json::from_value(value)
+        .map_err(|e| AppError::InvalidInput(format!("invalid settings patch: {e}")))?;
+    let mut next = guard(merged, &current);
+    next.normalize_paths();
+    save_settings_file(&next)?;
+    *lock = next.clone();
+    Ok(next)
+}
+
 fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),

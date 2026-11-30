@@ -1158,6 +1158,10 @@ export interface Commands {
     args: { settings: Settings };
     result: boolean;
   };
+  patch_settings: {
+    args: { patch: Partial<Settings> };
+    result: boolean;
+  };
   save_stream_check_config: {
     args: { config: StreamCheckConfig };
     result: void;
@@ -1706,6 +1710,7 @@ export const COMMAND_NAMES = [
   "s3_test_connection",
   "save_file_dialog",
   "save_settings",
+  "patch_settings",
   "save_stream_check_config",
   "scan_local_proxies",
   "scan_openclaw_config_health",

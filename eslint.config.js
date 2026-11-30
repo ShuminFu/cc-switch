@@ -82,6 +82,13 @@ export default tseslint.config(
           message:
             "Use a key from queryKeys (src/lib/query/keys.ts) instead of a raw array literal.",
         },
+        // CCS-528: never write a (possibly stale) cached settings snapshot back
+        {
+          selector:
+            "CallExpression[callee.object.name='settingsApi'][callee.property.name='save'] > ObjectExpression > SpreadElement",
+          message:
+            "Do not spread a settings object into settingsApi.save(); use settingsApi.patch({ key: value }) or useAcknowledgeFlag(key).",
+        },
       ],
       // autoFocus is only used on inputs revealed by an explicit user action
       // (inline rename, search toggles); allow it on component props.

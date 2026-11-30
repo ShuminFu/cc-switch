@@ -10,6 +10,7 @@ import { useSettingsQuery } from "@/lib/query";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useDarkMode } from "@/hooks/useDarkMode";
+import { useAcknowledgeFlag } from "@/hooks/useAcknowledgeFlag";
 import {
   extractProviderCredentials,
   isOfficialProvider,
@@ -361,14 +362,11 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
     }
   };
 
+  const acknowledgeUsage = useAcknowledgeFlag("usageConfirmed");
   const handleUsageConfirm = async () => {
     setShowUsageConfirm(false);
     try {
-      if (settingsData) {
-        const { webdavSync: _, ...rest } = settingsData;
-        await settingsApi.save({ ...rest, usageConfirmed: true });
-        await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-      }
+      await acknowledgeUsage();
     } catch (error) {
       console.error("Failed to save usage confirmed:", error);
     }

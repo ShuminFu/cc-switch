@@ -118,6 +118,33 @@ pub async fn get_settings() -> Result<crate::settings::AppSettings, String> {
     Ok(crate::settings::get_settings_for_frontend())
 }
 
+/// Settings keys `patch_settings` refuses: they have side effects that only
+/// `save_settings` / dedicated commands perform.
+const PATCH_FORBIDDEN_KEYS: &[&str] = &["unifyCodexSessionHistory"];
+
+fn apply_settings_patch(
+    patch: serde_json::Map<String, serde_json::Value>,
+) -> Result<crate::settings::AppSettings, String> {
+    if let Some(key) = patch
+        .keys()
+        .find(|k| PATCH_FORBIDDEN_KEYS.contains(&k.as_str()))
+    {
+        return Err(format!("{key} cannot be changed with patch_settings"));
+    }
+    crate::settings::patch_settings(&patch, merge_settings_for_save).map_err(|e| e.to_string())
+}
+
+/// Key-level settings update (CCS-528): only the keys in `patch` change, under
+/// the settings lock. Used for acknowledge flags and other single-field writes
+/// so a stale frontend snapshot never overwrites newer values.
+#[tauri::command]
+pub async fn patch_settings(
+    patch: serde_json::Map<String, serde_json::Value>,
+) -> Result<bool, String> {
+    apply_settings_patch(patch)?;
+    Ok(true)
+}
+
 /// 保存设置
 #[tauri::command]
 pub async fn save_settings(
@@ -778,4 +805,105 @@ pub async fn set_log_config(
         config.level
     );
     Ok(true)
+}
+
+#[cfg(test)]
+mod patch_settings_tests {
+    use super::apply_settings_patch;
+    use serde_json::json;
+    use serial_test::serial;
+
+    struct TestHome {
+        _dir: tempfile::TempDir,
+        previous: Option<String>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::TempDir::new().expect("temp home");
+            let previous = std::env::var("CC_SWITCH_TEST_HOME").ok();
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            crate::settings::reload_settings().expect("reload settings");
+            Self {
+                _dir: dir,
+                previous,
+            }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+            // Do not reload here: that would pull another test's settings
+            // file (e.g. a directory override) into the global store.
+        }
+    }
+
+    fn patch(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        value.as_object().cloned().expect("object")
+    }
+
+    /// CCS-528 AC: a change made elsewhere (tray / another view / backend)
+    /// after the frontend cached its snapshot, followed by an acknowledge
+    /// dialog, keeps both changes.
+    #[test]
+    #[serial]
+    fn tray_change_and_acknowledge_dialog_both_persist() {
+        let _home = TestHome::new();
+
+        // The frontend cached its settings snapshot before the change.
+        let stale_snapshot = crate::settings::get_settings_for_frontend();
+        assert!(stale_snapshot.show_in_tray);
+
+        // The tray / another writer changes a setting.
+        let mut changed = crate::settings::get_settings();
+        changed.show_in_tray = false;
+        changed.language = Some("ja".to_string());
+        crate::settings::update_settings(changed).expect("tray change");
+
+        // Then the acknowledge dialog writes its flag.
+        apply_settings_patch(patch(json!({ "usageConfirmed": true }))).expect("patch");
+
+        let in_memory = crate::settings::get_settings();
+        assert_eq!(in_memory.usage_confirmed, Some(true));
+        assert!(!in_memory.show_in_tray, "tray change must survive");
+        assert_eq!(in_memory.language.as_deref(), Some("ja"));
+
+        // And both are on disk.
+        crate::settings::reload_settings().expect("reload");
+        let on_disk = crate::settings::get_settings();
+        assert_eq!(on_disk.usage_confirmed, Some(true));
+        assert!(!on_disk.show_in_tray);
+        assert_eq!(on_disk.language.as_deref(), Some("ja"));
+    }
+
+    #[test]
+    #[serial]
+    fn patch_keeps_backend_managed_fields_and_refuses_side_effect_keys() {
+        let _home = TestHome::new();
+        let mut current = crate::settings::get_settings();
+        current.provider_keys_in_keychain = true;
+        crate::settings::update_settings(current).expect("seed");
+
+        // Backend-managed fields cannot be flipped through a patch.
+        apply_settings_patch(patch(json!({
+            "providerKeysInKeychain": false,
+            "firstRunNoticeConfirmed": true
+        })))
+        .expect("patch");
+        let after = crate::settings::get_settings();
+        assert!(after.provider_keys_in_keychain);
+        assert_eq!(after.first_run_notice_confirmed, Some(true));
+
+        let err = apply_settings_patch(patch(json!({ "unifyCodexSessionHistory": true })))
+            .expect_err("side-effect key refused");
+        assert!(err.contains("unifyCodexSessionHistory"));
+
+        let err = apply_settings_patch(patch(json!({ "showInTray": "yes" })))
+            .expect_err("type errors are reported");
+        assert!(err.contains("invalid settings patch"));
+    }
 }
