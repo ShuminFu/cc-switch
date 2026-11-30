@@ -71,3 +71,37 @@ with `gh release upload updater latest.json --clobber`.
 4. Check the `Release` workflow run, including the `Verify the channel
    endpoints serve this release` step and, for stable tags, `Verify stable
    release is served by /releases/latest`.
+
+## Windows code signing (CCS-802)
+
+The Windows MSI installers and portable executables (x64 and ARM64) are
+signed with [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/)
+(formerly Trusted Signing). The release job writes a Tauri config overlay that
+sets `bundle.windows.signCommand` to `scripts/windows-sign.ps1`, so Tauri signs
+the app executable and the MSI while it bundles them. The script downloads
+the pinned `Microsoft.ArtifactSigning.Client` package, checks that its dlib is
+signed by Microsoft, and runs `signtool sign /fd SHA256 /tr
+http://timestamp.acs.microsoft.com /td SHA256 /dlib …`. The `Verify Windows
+code signatures` step then runs `signtool verify /pa` on every MSI and on the
+executable inside every portable zip and fails the release if one is not
+signed.
+
+Configure, in the `release` environment (or at repository level):
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Secret | `AZURE_TENANT_ID` | Entra ID tenant of the service principal |
+| Secret | `AZURE_CLIENT_ID` | App registration (service principal) client id |
+| Secret | `AZURE_CLIENT_SECRET` | Its client secret |
+| Variable | `AZURE_SIGNING_ENDPOINT` | Account endpoint, e.g. `https://eus.codesigning.azure.net` |
+| Variable | `AZURE_SIGNING_ACCOUNT` | Artifact Signing account name |
+| Variable | `AZURE_SIGNING_PROFILE` | Certificate profile name (public trust) |
+
+The service principal needs the **Artifact Signing Certificate Profile
+Signer** role on the certificate profile. Until all six are set, Windows
+builds are produced **unsigned** and both the configuration step and the
+verification step print a warning annotation; nothing else changes.
+
+To check a downloaded artifact by hand: `signtool verify /pa /v
+CC-Switch-vX.Y.Z-Windows.msi` (or right-click → Properties → Digital
+Signatures).

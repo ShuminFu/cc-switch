@@ -265,17 +265,95 @@ jobs:
             sleep "$sleep_seconds"
           done
 
+      - name: Configure Windows code signing
+        # CCS-802: Azure Artifact Signing (Trusted Signing) through Tauri's
+        # bundle.windows.signCommand -> scripts/windows-sign.ps1, so the exe
+        # and the MSI are signed while they are bundled. Skipped with a
+        # warning while the secrets / variables are not configured.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          HAS_TENANT: ${{ secrets.AZURE_TENANT_ID != '' }}
+          HAS_CLIENT: ${{ secrets.AZURE_CLIENT_ID != '' }}
+          HAS_SECRET: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
+          SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $missing = @()
+          if ($env:HAS_TENANT -ne 'true') { $missing += 'secret AZURE_TENANT_ID' }
+          if ($env:HAS_CLIENT -ne 'true') { $missing += 'secret AZURE_CLIENT_ID' }
+          if ($env:HAS_SECRET -ne 'true') { $missing += 'secret AZURE_CLIENT_SECRET' }
+          if (-not $env:SIGNING_ENDPOINT) { $missing += 'variable AZURE_SIGNING_ENDPOINT' }
+          if (-not $env:SIGNING_ACCOUNT) { $missing += 'variable AZURE_SIGNING_ACCOUNT' }
+          if (-not $env:SIGNING_PROFILE) { $missing += 'variable AZURE_SIGNING_PROFILE' }
+          if ($missing.Count -gt 0) {
+            Write-Host "::warning title=Windows artifacts are NOT code-signed::Missing $($missing -join ', '). See RELEASING.md (Windows code signing)."
+            exit 0
+          }
+          $script = Join-Path $env:GITHUB_WORKSPACE 'scripts/windows-sign.ps1'
+          $config = @{
+            bundle = @{
+              windows = @{
+                signCommand = @{
+                  cmd  = 'pwsh'
+                  args = @('-NoProfile', '-NonInteractive', '-File', $script, '%1')
+                }
+              }
+            }
+          } | ConvertTo-Json -Depth 6
+          $configPath = Join-Path $env:RUNNER_TEMP 'tauri.windows-sign.conf.json'
+          Set-Content -LiteralPath $configPath -Value $config -Encoding utf8
+          Get-Content -LiteralPath $configPath
+          "WINDOWS_SIGN_CONFIG=$configPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build Tauri App (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
+          # Read by scripts/windows-sign.ps1 (only when signing is configured).
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $signArgs = @()
+          if ($env:WINDOWS_SIGN_CONFIG) { $signArgs = @('--config', $env:WINDOWS_SIGN_CONFIG) }
           if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') {
-            pnpm tauri build --target aarch64-pc-windows-msvc --bundles msi
+            pnpm tauri build --target aarch64-pc-windows-msvc --bundles msi @signArgs
           } else {
-            pnpm tauri build
+            pnpm tauri build @signArgs
+          }
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
+
+      - name: Sign the portable executable if the bundler left it unsigned
+        if: runner.os == 'Windows' && env.WINDOWS_SIGN_CONFIG != ''
+        shell: pwsh
+        env:
+          WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') {
+            'src-tauri/target/aarch64-pc-windows-msvc/release/cc-switch.exe'
+          } else {
+            'src-tauri/target/release/cc-switch.exe'
+          }
+          if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne 'Valid') {
+            & pwsh -NoProfile -NonInteractive -File scripts/windows-sign.ps1 $exe
+            if ($LASTEXITCODE -ne 0) { throw "signing $exe failed" }
+          } else {
+            Write-Host "$exe is already signed"
           }
 
       - name: Build Tauri App (Linux)
@@ -519,6 +597,37 @@ jobs:
           } else {
             Write-Warning 'Portable exe not found'
           }
+
+      - name: Verify Windows code signatures
+        # CCS-802 AC: `signtool verify /pa` on every Windows artifact.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:WINDOWS_SIGN_CONFIG) {
+            Write-Host '::warning title=Windows signature check skipped::Code signing is not configured, so the MSI and portable exe are unsigned.'
+            exit 0
+          }
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
+            Where-Object { $_.Directory.Parent.Name -match '^\d+(\.\d+){3}$' } |
+            Sort-Object { [version]($_.Directory.Parent.Name) } -Descending |
+            Select-Object -First 1
+          $check = Join-Path $env:RUNNER_TEMP 'signature-check'
+          Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $check | Out-Null
+          $files = @(Get-ChildItem release-assets -Filter *.msi)
+          foreach ($zip in Get-ChildItem release-assets -Filter *-Portable.zip) {
+            $dest = Join-Path $check $zip.BaseName
+            Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest
+            $files += Get-ChildItem $dest -Recurse -Filter *.exe
+          }
+          if ($files.Count -eq 0) { throw 'No Windows artifacts to verify' }
+          foreach ($f in $files) {
+            Write-Host "=== signtool verify /pa $($f.Name)"
+            & $signtool.FullName verify /pa /v $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $($f.Name)" }
+          }
+          Write-Host "Verified $($files.Count) signed Windows artifact(s)"
 
       - name: Prepare Linux Assets
         if: runner.os == 'Linux'
