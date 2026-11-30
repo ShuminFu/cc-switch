@@ -1594,6 +1594,7 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
             //     与所有 Tauri 应用默认重启路径的行为一致，无需额外等待
             ExitRequestAction::DeferToTauriRestart => {
                 log::info!("收到重启请求 (code={code:?})，交由 Tauri 默认重启流程 re-exec");
+                flush_pending_db_writes(app_handle);
                 return;
             }
             // 其它 Some(_)：用户主动调用 app.exit() 退出（如托盘菜单"退出"），
@@ -1613,6 +1614,7 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
             // 不会向 Windows Shell 发送 NIM_DELETE，导致已退出的进程
             // 注册的图标仍残留在系统托盘（鼠标悬停 Shell 才会重绘发现进程已死）。
             remove_tray_icon_before_exit(&app_handle);
+            flush_pending_db_writes(&app_handle);
             log::info!("清理完成，退出应用");
 
             // 短暂等待确保所有 I/O 操作（如数据库写入）刷新到磁盘
@@ -2095,6 +2097,14 @@ pub fn save_window_state_before_exit(app_handle: &tauri::AppHandle) {
     }
 }
 
+/// PERF-03: commit request logs still queued in the batched writer before the
+/// process exits or restarts.
+fn flush_pending_db_writes(app_handle: &tauri::AppHandle) {
+    if let Some(state) = app_handle.try_state::<store::AppState>() {
+        state.db.flush_usage_logs();
+    }
+}
+
 /// 主动释放 single-instance 锁。
 ///
 /// macOS single-instance 使用 `/tmp/{identifier}.sock`。我们有若干路径会直接
@@ -2116,6 +2126,7 @@ pub fn destroy_single_instance_lock(app_handle: &tauri::AppHandle) {
 /// 图标，而 macOS 的 NSStatusItem 操作要求主线程；`set_visible(false)` 走
 /// `run_item_main_thread` 代理，跨线程安全（见 `remove_tray_icon_before_exit`）。
 pub fn restart_process(app_handle: &tauri::AppHandle) -> ! {
+    flush_pending_db_writes(app_handle);
     remove_tray_icon_before_exit(app_handle);
     destroy_single_instance_lock(app_handle);
     tauri::process::restart(&app_handle.env());

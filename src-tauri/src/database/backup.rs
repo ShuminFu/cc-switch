@@ -45,12 +45,16 @@ pub struct BackupEntry {
 impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
     pub fn export_sql_string(&self) -> Result<String, AppError> {
+        // FIX-04: include request logs still queued in the batched writer.
+        self.flush_usage_logs();
         let snapshot = self.snapshot_to_memory()?;
         Self::dump_sql(&snapshot, &[])
     }
 
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
+        // FIX-04: include request logs still queued in the batched writer.
+        self.flush_usage_logs();
         let snapshot = self.snapshot_to_memory()?;
         Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
     }
@@ -151,6 +155,8 @@ impl Database {
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
+        // FIX-04: the backup API bypasses the update hook.
+        self.bump_routing_generation();
 
         let backup_id = backup_path
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -161,6 +167,8 @@ impl Database {
 
     /// 创建内存快照以避免长时间持有数据库锁
     pub(crate) fn snapshot_to_memory(&self) -> Result<Connection, AppError> {
+        // FIX-04: include request logs still queued in the batched writer.
+        self.flush_usage_logs();
         let conn = lock_conn!(self.conn);
         let mut snapshot =
             Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
@@ -328,6 +336,8 @@ impl Database {
 
     /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）
     pub(crate) fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
+        // FIX-04: include request logs still queued in the batched writer.
+        self.flush_usage_logs();
         let db_path = get_app_config_dir().join("cc-switch.db");
         if !db_path.exists() {
             return Ok(None);
@@ -633,6 +643,8 @@ impl Database {
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
+        // FIX-04: the backup API bypasses the update hook.
+        self.bump_routing_generation();
 
         // Step 3: Run schema migrations (backup may be from an older version)
         self.create_tables()?;

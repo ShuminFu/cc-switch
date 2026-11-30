@@ -123,7 +123,7 @@ impl Database {
     /// 获取默认成本倍率
     pub async fn get_default_cost_multiplier(&self, app_type: &str) -> Result<String, AppError> {
         let result = {
-            let conn = lock_conn!(self.conn);
+            let conn = self.read_conn()?;
             conn.query_row(
                 "SELECT default_cost_multiplier FROM proxy_config WHERE app_type = ?1",
                 [app_type],
@@ -169,7 +169,7 @@ impl Database {
     /// 获取计费模式来源
     pub async fn get_pricing_model_source(&self, app_type: &str) -> Result<String, AppError> {
         let result = {
-            let conn = lock_conn!(self.conn);
+            let conn = self.read_conn()?;
             conn.query_row(
                 "SELECT pricing_model_source FROM proxy_config WHERE app_type = ?1",
                 [app_type],
@@ -212,14 +212,14 @@ impl Database {
     }
 
     /// 获取应用级代理配置
-    pub async fn get_proxy_config_for_app(
+    /// FIX-04: synchronous read of one app's proxy config through the read
+    /// pool. `Ok(None)` when the row does not exist yet.
+    pub fn read_proxy_config_for_app(
         &self,
         app_type: &str,
-    ) -> Result<AppProxyConfig, AppError> {
-        // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
-        let app_type_owned = app_type.to_string();
+    ) -> Result<Option<AppProxyConfig>, AppError> {
+        let conn = self.read_conn()?;
         let result = {
-            let conn = lock_conn!(self.conn);
             conn.query_row(
                 "SELECT app_type, enabled, auto_failover_enabled,
                         max_retries, streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
@@ -245,30 +245,36 @@ impl Database {
                 },
             )
         };
-        // conn 已在 block 结束时释放
-
         match result {
-            Ok(config) => Ok(config),
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
-                // 如果不存在，创建默认配置
-                self.init_proxy_config_rows().await?;
-                Ok(AppProxyConfig {
-                    app_type: app_type_owned,
-                    enabled: false,
-                    auto_failover_enabled: false,
-                    max_retries: 3,
-                    streaming_first_byte_timeout: 60,
-                    streaming_idle_timeout: 120,
-                    non_streaming_timeout: 600,
-                    circuit_failure_threshold: 4,
-                    circuit_success_threshold: 2,
-                    circuit_timeout_seconds: 60,
-                    circuit_error_rate_threshold: 0.6,
-                    circuit_min_requests: 10,
-                })
-            }
+            Ok(config) => Ok(Some(config)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AppError::Database(e.to_string())),
         }
+    }
+
+    pub async fn get_proxy_config_for_app(
+        &self,
+        app_type: &str,
+    ) -> Result<AppProxyConfig, AppError> {
+        if let Some(config) = self.read_proxy_config_for_app(app_type)? {
+            return Ok(config);
+        }
+        // 如果不存在，创建默认配置
+        self.init_proxy_config_rows().await?;
+        Ok(AppProxyConfig {
+            app_type: app_type.to_string(),
+            enabled: false,
+            auto_failover_enabled: false,
+            max_retries: 3,
+            streaming_first_byte_timeout: 60,
+            streaming_idle_timeout: 120,
+            non_streaming_timeout: 600,
+            circuit_failure_threshold: 4,
+            circuit_success_threshold: 2,
+            circuit_timeout_seconds: 60,
+            circuit_error_rate_threshold: 0.6,
+            circuit_min_requests: 10,
+        })
     }
 
     /// 更新应用级代理配置
@@ -593,6 +599,25 @@ impl Database {
     /// # Arguments
     /// * `failure_threshold` - 连续失败多少次后标记为不健康
     pub async fn update_provider_health_with_threshold(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        success: bool,
+        error_msg: Option<String>,
+        failure_threshold: u32,
+    ) -> Result<(), AppError> {
+        self.update_provider_health_with_threshold_blocking(
+            provider_id,
+            app_type,
+            success,
+            error_msg,
+            failure_threshold,
+        )
+    }
+
+    /// Synchronous body of [`Self::update_provider_health_with_threshold`]; call
+    /// it via `Database::run_blocking` from async code (FIX-04).
+    pub fn update_provider_health_with_threshold_blocking(
         &self,
         provider_id: &str,
         app_type: &str,

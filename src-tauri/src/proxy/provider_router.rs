@@ -18,7 +18,21 @@ pub struct ProviderRouter {
     db: Arc<Database>,
     /// 熔断器管理器 - key 格式: "app_type:provider_id"
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
+    /// FIX-04: per-app failover routing data, valid while the database's
+    /// routing generation is unchanged.
+    failover_cache: std::sync::RwLock<HashMap<String, CachedFailover>>,
 }
+
+/// Cached result of the failover-mode routing reads for one app.
+struct CachedFailover {
+    generation: u64,
+    /// `None` when auto-failover is disabled for the app.
+    queue: FailoverQueue,
+}
+
+/// Ordered failover providers and the queue length, or `None` when
+/// auto-failover is disabled.
+type FailoverQueue = Option<(Arc<Vec<Provider>>, usize)>;
 
 impl ProviderRouter {
     /// 创建新的供应商路由器
@@ -26,6 +40,7 @@ impl ProviderRouter {
         Self {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
+            failover_cache: std::sync::RwLock::new(HashMap::new()),
         }
     }
 
@@ -39,58 +54,105 @@ impl ProviderRouter {
         let mut total_providers = 0usize;
         let mut circuit_open_count = 0usize;
 
-        // 检查该应用的自动故障转移开关是否开启（从 proxy_config 表读取）
-        let auto_failover_enabled = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(config) => config.auto_failover_enabled,
-            Err(e) => {
-                log::error!("[{app_type}] 读取 proxy_config 失败: {e}，默认禁用故障转移");
-                false
+        // FIX-04: routing data is cached per app and invalidated by the DB's
+        // routing generation; on a miss, the reads run on the blocking pool
+        // (read-only pooled connections), never on a tokio worker.
+        let generation = self.db.routing_generation();
+        let cached = self.failover_cache.read().ok().and_then(|c| {
+            c.get(app_type)
+                .filter(|e| e.generation == generation)
+                .map(|e| e.queue.clone())
+        });
+        let queue = match cached {
+            Some(queue) => queue,
+            None => {
+                let app_owned = app_type.to_string();
+                let queue = self
+                    .db
+                    .run_blocking(move |db| -> Result<FailoverQueue, AppError> {
+                        let auto_failover_enabled = match db.read_proxy_config_for_app(&app_owned) {
+                            Ok(config) => config.map(|c| c.auto_failover_enabled).unwrap_or(false),
+                            Err(e) => {
+                                log::error!(
+                                    "[{app_owned}] 读取 proxy_config 失败: {e}，默认禁用故障转移"
+                                );
+                                false
+                            }
+                        };
+                        if !auto_failover_enabled {
+                            return Ok(None);
+                        }
+                        let mut all_providers = db.get_all_providers(&app_owned)?;
+                        // 使用 DAO 返回的排序结果，确保和前端展示一致
+                        let ordered: Vec<Provider> = db
+                            .get_failover_queue(&app_owned)?
+                            .into_iter()
+                            .filter_map(|item| all_providers.shift_remove(&item.provider_id))
+                            .collect();
+                        let queued = ordered.len();
+                        Ok(Some((Arc::new(ordered), queued)))
+                    })
+                    .await?;
+                if let Ok(mut cache) = self.failover_cache.write() {
+                    cache.insert(
+                        app_type.to_string(),
+                        CachedFailover {
+                            generation,
+                            queue: queue.clone(),
+                        },
+                    );
+                }
+                queue
             }
         };
 
-        if auto_failover_enabled {
-            // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...）
-            let all_providers = self.db.get_all_providers(app_type)?;
+        let snapshot = match queue {
+            Some((ordered, queued)) => RoutingSnapshot::Failover { ordered, queued },
+            None => {
+                // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
+                let app_owned = app_type.to_string();
+                let current = self
+                    .db
+                    .run_blocking(move |db| {
+                        let current_id = AppType::from_str(&app_owned)
+                            .ok()
+                            .and_then(|app_enum| {
+                                crate::settings::get_effective_current_provider(db, &app_enum)
+                                    .ok()
+                                    .flatten()
+                            })
+                            .or_else(|| db.get_current_provider(&app_owned).ok().flatten());
+                        match current_id {
+                            Some(id) => db
+                                .get_provider_by_id(&id, &app_owned)
+                                .map(|p| p.map(Box::new)),
+                            None => Ok(None),
+                        }
+                    })
+                    .await?;
+                RoutingSnapshot::Current(current)
+            }
+        };
 
-            // 使用 DAO 返回的排序结果，确保和前端展示一致
-            let ordered_ids: Vec<String> = self
-                .db
-                .get_failover_queue(app_type)?
-                .into_iter()
-                .map(|item| item.provider_id)
-                .collect();
+        match snapshot {
+            RoutingSnapshot::Failover { ordered, queued } => {
+                // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...）
+                total_providers = queued;
+                for provider in ordered.iter().cloned() {
+                    let circuit_key = format!("{app_type}:{}", provider.id);
+                    let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
 
-            total_providers = ordered_ids.len();
-
-            for provider_id in ordered_ids {
-                let Some(provider) = all_providers.get(&provider_id).cloned() else {
-                    continue;
-                };
-
-                let circuit_key = format!("{app_type}:{}", provider.id);
-                let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-
-                if breaker.is_available().await {
-                    result.push(provider);
-                } else {
-                    circuit_open_count += 1;
+                    if breaker.is_available().await {
+                        result.push(provider);
+                    } else {
+                        circuit_open_count += 1;
+                    }
                 }
             }
-        } else {
-            // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
-            let current_id = AppType::from_str(app_type)
-                .ok()
-                .and_then(|app_enum| {
-                    crate::settings::get_effective_current_provider(&self.db, &app_enum)
-                        .ok()
-                        .flatten()
-                })
-                .or_else(|| self.db.get_current_provider(app_type).ok().flatten());
-
-            if let Some(current_id) = current_id {
-                if let Some(current) = self.db.get_provider_by_id(&current_id, app_type)? {
+            RoutingSnapshot::Current(current) => {
+                if let Some(current) = current {
                     total_providers = 1;
-                    result.push(current);
+                    result.push(*current);
                 }
             }
         }
@@ -132,9 +194,9 @@ impl ProviderRouter {
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
         // 1. 按应用独立获取熔断器配置
-        let failure_threshold = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(app_config) => app_config.circuit_failure_threshold,
-            Err(_) => 5, // 默认值
+        let failure_threshold = match self.read_app_config(app_type).await {
+            Some(app_config) => app_config.circuit_failure_threshold,
+            None => 5, // 默认值
         };
 
         // 2. 更新熔断器状态
@@ -147,16 +209,28 @@ impl ProviderRouter {
             breaker.record_failure(used_half_open_permit).await;
         }
 
-        // 3. 更新数据库健康状态（使用配置的阈值）
-        self.db
-            .update_provider_health_with_threshold(
-                provider_id,
-                app_type,
-                success,
-                error_msg.clone(),
-                failure_threshold,
-            )
-            .await?;
+        // 3. 更新数据库健康状态（使用配置的阈值）。
+        // FIX-04: routing decisions use the in-memory breaker updated above; the
+        // persisted health row only feeds the UI, so it is written off the
+        // request path instead of queueing every response behind the writer.
+        let (pid, app) = (provider_id.to_string(), app_type.to_string());
+        let db = self.db.clone();
+        tokio::spawn(async move {
+            let result = db
+                .run_blocking(move |db| {
+                    db.update_provider_health_with_threshold_blocking(
+                        &pid,
+                        &app,
+                        success,
+                        error_msg,
+                        failure_threshold,
+                    )
+                })
+                .await;
+            if let Err(e) = result {
+                log::warn!("更新供应商健康状态失败: {e}");
+            }
+        });
 
         Ok(())
     }
@@ -251,21 +325,42 @@ impl ProviderRouter {
         let app_type = key.split(':').next().unwrap_or("claude");
 
         // 按应用独立读取熔断器配置
-        let config = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(app_config) => crate::proxy::circuit_breaker::CircuitBreakerConfig {
+        let config = match self.read_app_config(app_type).await {
+            Some(app_config) => crate::proxy::circuit_breaker::CircuitBreakerConfig {
                 failure_threshold: app_config.circuit_failure_threshold,
                 success_threshold: app_config.circuit_success_threshold,
                 timeout_seconds: app_config.circuit_timeout_seconds as u64,
                 error_rate_threshold: app_config.circuit_error_rate_threshold,
                 min_requests: app_config.circuit_min_requests,
             },
-            Err(_) => crate::proxy::circuit_breaker::CircuitBreakerConfig::default(),
+            None => crate::proxy::circuit_breaker::CircuitBreakerConfig::default(),
         };
 
         let breaker = Arc::new(CircuitBreaker::new(config));
         breakers.insert(key.to_string(), breaker.clone());
 
         breaker
+    }
+}
+
+/// DB state needed to route one request, read in a single blocking task.
+enum RoutingSnapshot {
+    Failover {
+        ordered: Arc<Vec<Provider>>,
+        queued: usize,
+    },
+    Current(Option<Box<Provider>>),
+}
+
+impl ProviderRouter {
+    /// Read an app's proxy config off the async workers (FIX-04).
+    async fn read_app_config(&self, app_type: &str) -> Option<crate::proxy::types::AppProxyConfig> {
+        let app = app_type.to_string();
+        self.db
+            .run_blocking(move |db| db.read_proxy_config_for_app(&app))
+            .await
+            .ok()
+            .flatten()
     }
 }
 
@@ -358,6 +453,40 @@ mod tests {
 
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].id, "a");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn routing_cache_is_invalidated_by_queue_and_config_changes() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let a = Provider::with_id("a".into(), "A".into(), json!({}), None);
+        let b = Provider::with_id("b".into(), "B".into(), json!({}), None);
+        db.save_provider("claude", &a).unwrap();
+        db.save_provider("claude", &b).unwrap();
+        db.add_to_failover_queue("claude", "a").unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config.clone())
+            .await
+            .unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let ids = |v: Vec<Provider>| v.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["a"]);
+        // Served from cache while nothing changes.
+        assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["a"]);
+
+        db.add_to_failover_queue("claude", "b").unwrap();
+        assert_eq!(
+            ids(router.select_providers("claude").await.unwrap()),
+            ["a", "b"]
+        );
+
+        config.auto_failover_enabled = false;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_current_provider("claude", "b").unwrap();
+        assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["b"]);
     }
 
     #[tokio::test]

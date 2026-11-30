@@ -2368,25 +2368,33 @@ fn log_forward_error(
 ) {
     use super::usage::logger::UsageLogger;
 
-    let logger = UsageLogger::new(&state.db);
     let status_code = map_proxy_error_to_status(error);
     let error_message = get_error_message(error);
     let request_id = uuid::Uuid::new_v4().to_string();
+    let db = state.db.clone();
+    let provider_id = ctx.provider.id.clone();
+    let app_type = ctx.app_type_str.to_string();
+    let model = ctx.request_model.clone();
+    let latency_ms = ctx.latency_ms();
+    let session_id = Some(ctx.session_id.clone());
 
-    if let Err(e) = logger.log_error_with_context(
-        request_id,
-        ctx.provider.id.clone(),
-        ctx.app_type_str.to_string(),
-        ctx.request_model.clone(),
-        status_code,
-        error_message,
-        ctx.latency_ms(),
-        is_streaming,
-        Some(ctx.session_id.clone()),
-        None,
-    ) {
-        log::warn!("记录失败请求日志失败: {e}");
-    }
+    // FIX-04: SQLite work stays off the tokio workers.
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = UsageLogger::new(&db).log_error_with_context(
+            request_id,
+            provider_id,
+            app_type,
+            model,
+            status_code,
+            error_message,
+            latency_ms,
+            is_streaming,
+            session_id,
+            None,
+        ) {
+            log::warn!("记录失败请求日志失败: {e}");
+        }
+    });
 }
 
 /// 记录请求使用量
@@ -2426,22 +2434,40 @@ async fn log_usage(
 
     let request_id = usage.dedup_request_id();
 
-    if let Err(e) = logger.log_with_calculation(
-        request_id,
+    // FIX-04: SQLite work stays off the tokio workers.
+    let db = state.db.clone();
+    let (provider_id, app_type, model, request_model, pricing_model) = (
         provider_id.to_string(),
         app_type.to_string(),
         model.to_string(),
         request_model.to_string(),
         pricing_model.to_string(),
-        usage,
-        multiplier,
-        latency_ms,
-        first_token_ms,
-        status_code,
-        session_id,
-        None, // provider_type
-        is_streaming,
-    ) {
+    );
+    let write = tokio::task::spawn_blocking(move || {
+        UsageLogger::new(&db).log_with_calculation(
+            request_id,
+            provider_id,
+            app_type,
+            model,
+            request_model,
+            pricing_model,
+            usage,
+            multiplier,
+            latency_ms,
+            first_token_ms,
+            status_code,
+            session_id,
+            None, // provider_type
+            is_streaming,
+        )
+    })
+    .await
+    .unwrap_or_else(|e| {
+        Err(crate::error::AppError::Message(format!(
+            "usage log task failed: {e}"
+        )))
+    });
+    if let Err(e) = write {
         log::warn!("[USG-001] 记录使用量失败: {e}");
     }
 }

@@ -49,8 +49,6 @@ impl<'a> UsageLogger<'a> {
 
     /// 记录成功的请求
     pub fn log_request(&self, log: &RequestLog) -> Result<(), AppError> {
-        let conn = crate::database::lock_conn!(self.db.conn);
-
         let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
             if let Some(cost) = &log.cost {
                 (
@@ -70,7 +68,6 @@ impl<'a> UsageLogger<'a> {
                 )
             };
 
-        let created_at = chrono::Utc::now().timestamp();
         let input_token_semantics =
             if matches!(log.app_type.as_str(), "codex" | "gemini" | "grokbuild") {
                 INPUT_TOKEN_SEMANTICS_TOTAL
@@ -78,49 +75,36 @@ impl<'a> UsageLogger<'a> {
                 INPUT_TOKEN_SEMANTICS_FRESH
             };
 
-        conn.execute(
-            "INSERT OR REPLACE INTO proxy_request_logs (
-                request_id, provider_id, app_type, model, request_model, pricing_model,
-                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                input_token_semantics,
-                input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-                latency_ms, first_token_ms, status_code, error_message, session_id,
-                provider_type, is_streaming, cost_multiplier, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
-            rusqlite::params![
-                log.request_id,
-                log.provider_id,
-                log.app_type,
-                log.model,
-                log.request_model,
-                log.pricing_model,
-                log.usage.input_tokens,
-                log.usage.output_tokens,
-                log.usage.cache_read_tokens,
-                log.usage.cache_creation_tokens,
+        // PERF-03: rows are queued to the batched writer (flushed every 250 ms or
+        // 100 rows); the frontend is notified once the batch commits.
+        self.db
+            .record_usage_log(crate::database::pool::UsageLogRow {
+                request_id: log.request_id.clone(),
+                provider_id: log.provider_id.clone(),
+                app_type: log.app_type.clone(),
+                model: log.model.clone(),
+                request_model: log.request_model.clone(),
+                pricing_model: log.pricing_model.clone(),
+                input_tokens: log.usage.input_tokens,
+                output_tokens: log.usage.output_tokens,
+                cache_read_tokens: log.usage.cache_read_tokens,
+                cache_creation_tokens: log.usage.cache_creation_tokens,
                 input_token_semantics,
                 input_cost,
                 output_cost,
                 cache_read_cost,
                 cache_creation_cost,
                 total_cost,
-                log.latency_ms as i64,
-                log.first_token_ms.map(|v| v as i64),
-                log.status_code as i64,
-                log.error_message,
-                log.session_id,
-                log.provider_type,
-                log.is_streaming as i64,
-                log.cost_multiplier,
-                created_at,
-            ],
-        )
-        .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
-
-        // 通知前端使用统计有更新（200ms 防抖合并，不阻塞写入路径）
-        crate::usage_events::notify_log_recorded();
-
-        Ok(())
+                latency_ms: log.latency_ms as i64,
+                first_token_ms: log.first_token_ms.map(|v| v as i64),
+                status_code: log.status_code as i64,
+                error_message: log.error_message.clone(),
+                session_id: log.session_id.clone(),
+                provider_type: log.provider_type.clone(),
+                is_streaming: log.is_streaming,
+                cost_multiplier: log.cost_multiplier.clone(),
+                created_at: chrono::Utc::now().timestamp(),
+            })
     }
 
     /// 记录失败的请求
@@ -204,7 +188,7 @@ impl<'a> UsageLogger<'a> {
 
     /// 获取模型定价
     pub fn get_model_pricing(&self, model_id: &str) -> Result<Option<ModelPricing>, AppError> {
-        let conn = crate::database::lock_conn!(self.db.conn);
+        let conn = self.db.read_conn()?;
         let row = find_model_pricing_row(&conn, model_id)?;
         match row {
             Some((input, output, cache_read, cache_creation)) => {

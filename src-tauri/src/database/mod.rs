@@ -26,6 +26,7 @@
 pub(crate) mod backup;
 mod dao;
 mod migration;
+pub(crate) mod pool;
 mod schema;
 
 #[cfg(test)]
@@ -78,12 +79,33 @@ pub(crate) use lock_conn;
 /// rusqlite::Connection 本身不是 Sync 的，因此需要这层包装。
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
+    /// FIX-04: read-only connection pool (WAL on-disk databases only).
+    pub(crate) readers: Option<pool::ReaderPool>,
+    /// PERF-03: batched background writer for request logs.
+    pub(crate) usage_writer: Option<pool::UsageLogWriter>,
+    /// FIX-04: bumped whenever routing-relevant tables change, so hot-path
+    /// caches (provider routing) can be invalidated without re-querying.
+    pub(crate) routing_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
-fn register_db_change_hook(conn: &Connection) {
+/// Tables whose contents decide how the proxy routes a request.
+const ROUTING_TABLES: &[&str] = &[
+    "providers",
+    "proxy_config",
+    "provider_endpoints",
+    "settings",
+];
+
+fn register_db_change_hook(
+    conn: &Connection,
+    routing_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) {
     conn.update_hook(Some(
-        |action: Action, _database: &str, table: &str, _row_id: i64| match action {
+        move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
+                if ROUTING_TABLES.contains(&table) {
+                    routing_generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+                }
                 crate::services::webdav_auto_sync::notify_db_changed(table);
                 crate::services::s3_auto_sync::notify_db_changed(table);
             }
@@ -97,7 +119,12 @@ impl Database {
     ///
     /// 数据库文件位于 `~/.cc-switch/cc-switch.db`
     pub fn init() -> Result<Self, AppError> {
-        let db_path = get_app_config_dir().join("cc-switch.db");
+        Self::init_at(&get_app_config_dir().join("cc-switch.db"))
+    }
+
+    /// Open (creating/migrating as needed) the database file at `db_path`.
+    pub(crate) fn init_at(db_path: &std::path::Path) -> Result<Self, AppError> {
+        let db_path = db_path.to_path_buf();
         let db_exists = db_path.exists();
 
         // 确保父目录存在
@@ -110,17 +137,21 @@ impl Database {
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        Self::configure_connection_concurrency(&conn);
+        let wal = Self::configure_connection_concurrency(&conn);
         if !db_exists {
             // For a brand-new database, configure incremental auto-vacuum
             // before creating any tables so no rebuild is needed later.
             conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
-        register_db_change_hook(&conn);
+        let routing_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        register_db_change_hook(&conn, routing_generation.clone());
 
-        let db = Self {
+        let mut db = Self {
             conn: Mutex::new(conn),
+            readers: None,
+            usage_writer: None,
+            routing_generation,
         };
 
         // FIX-10：升级前备份必须在任何 DDL（create_tables 内含幂等 ALTER / DROP）之前进行，
@@ -152,7 +183,33 @@ impl Database {
         }
         db.ensure_model_pricing_seeded()?;
 
+        // FIX-04 / PERF-03: only after the schema is final, so pooled readers and
+        // the background writer never observe a half-migrated database.
+        if wal {
+            match pool::build_reader_pool(&db_path) {
+                Ok(p) => db.readers = Some(p),
+                Err(e) => log::warn!("{e}; 读取将使用写连接"),
+            }
+            match pool::UsageLogWriter::start(db_path.clone()) {
+                Ok(w) => db.usage_writer = Some(w),
+                Err(e) => log::warn!("{e}; 使用日志将同步写入"),
+            }
+        }
+
         Ok(db)
+    }
+
+    /// Current routing-data generation (see [`Database::routing_generation`]).
+    pub(crate) fn routing_generation(&self) -> u64 {
+        self.routing_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Invalidate routing caches after a bulk replace that bypasses the
+    /// update hook (SQLite's backup API writes pages directly).
+    pub(crate) fn bump_routing_generation(&self) {
+        self.routing_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// FIX-11：启动维护（清理旧日志、汇总归档、增量 vacuum）放到后台线程，
@@ -219,13 +276,13 @@ impl Database {
     /// - `busy_timeout`：其他连接（备份、同步导入、外部工具）持锁时等待而不是立刻报 SQLITE_BUSY
     /// - WAL：读写互不阻塞；仅在默认配置目录启用——自定义目录可能位于云同步盘 / 网络文件系统，
     ///   WAL 的 -wal/-shm 文件在这些位置不安全
-    fn configure_connection_concurrency(conn: &Connection) {
+    fn configure_connection_concurrency(conn: &Connection) -> bool {
         if let Err(e) = conn.busy_timeout(std::time::Duration::from_secs(5)) {
             log::warn!("设置 busy_timeout 失败: {e}");
         }
         if crate::app_store::get_app_config_dir_override().is_some() {
             log::info!("使用自定义配置目录，保持 SQLite 默认 rollback journal 模式");
-            return;
+            return false;
         }
         match conn.query_row("PRAGMA journal_mode = WAL;", [], |row| {
             row.get::<_, String>(0)
@@ -234,9 +291,16 @@ impl Database {
                 if let Err(e) = conn.execute_batch("PRAGMA synchronous = NORMAL;") {
                     log::warn!("设置 synchronous=NORMAL 失败: {e}");
                 }
+                true
             }
-            Ok(mode) => log::warn!("SQLite 未能切换到 WAL 模式，当前模式: {mode}"),
-            Err(e) => log::warn!("切换 WAL 模式失败: {e}"),
+            Ok(mode) => {
+                log::warn!("SQLite 未能切换到 WAL 模式，当前模式: {mode}");
+                false
+            }
+            Err(e) => {
+                log::warn!("切换 WAL 模式失败: {e}");
+                false
+            }
         }
     }
 
@@ -265,10 +329,14 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        register_db_change_hook(&conn);
+        let routing_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        register_db_change_hook(&conn, routing_generation.clone());
 
         let db = Self {
             conn: Mutex::new(conn),
+            readers: None,
+            usage_writer: None,
+            routing_generation,
         };
         db.create_tables()?;
         db.ensure_model_pricing_seeded()?;
