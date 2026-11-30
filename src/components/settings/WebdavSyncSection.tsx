@@ -1,17 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { initialSyncFlowState, syncFlowReducer } from "./sync/syncFlowReducer";
-import type { ReactNode } from "react";
-import {
-  Link2,
-  UploadCloud,
-  DownloadCloud,
-  Loader2,
-  Save,
-  Check,
-  Info,
-  AlertTriangle,
-} from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import { SyncActions } from "./sync/SyncActions";
+import { Info, AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -65,14 +55,6 @@ function buildPasswordPreservationKey(values: {
 
 // ─── Types ──────────────────────────────────────────────────
 
-type ActionState =
-  | "idle"
-  | "testing"
-  | "saving"
-  | "uploading"
-  | "downloading"
-  | "fetching_remote";
-
 type SyncType = "webdav" | "s3";
 
 interface WebdavSyncSectionProps {
@@ -80,43 +62,6 @@ interface WebdavSyncSectionProps {
   s3Config?: S3SyncSettings;
   settings?: SettingsFormState;
   onAutoSave?: (updates: Partial<SettingsFormState>) => Promise<unknown>;
-}
-
-// ─── ActionButton ───────────────────────────────────────────
-
-/** Reusable button with loading spinner. */
-function ActionButton({
-  actionState,
-  targetState,
-  alsoActiveFor,
-  icon: Icon,
-  activeLabel,
-  idleLabel,
-  disabled,
-  ...props
-}: {
-  actionState: ActionState;
-  targetState: ActionState;
-  alsoActiveFor?: ActionState[];
-  icon: LucideIcon;
-  activeLabel: ReactNode;
-  idleLabel: ReactNode;
-} & Omit<React.ComponentPropsWithoutRef<typeof Button>, "children">) {
-  const isActive =
-    actionState === targetState ||
-    (alsoActiveFor?.includes(actionState) ?? false);
-  return (
-    <Button {...props} disabled={actionState !== "idle" || disabled}>
-      <span className="inline-flex items-center gap-2">
-        {isActive ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : (
-          <Icon className="h-3.5 w-3.5" />
-        )}
-        {isActive ? activeLabel : idleLabel}
-      </span>
-    </Button>
-  );
 }
 
 // ─── Main component ─────────────────────────────────────────
@@ -1018,105 +963,20 @@ export function WebdavSyncSection({
             </div>
           </div>
 
-          {/* Last sync time */}
-          {lastSyncDisplay && (
-            <p className="text-xs text-muted-foreground">
-              {t("settings.webdavSync.lastSync", { time: lastSyncDisplay })}
-            </p>
-          )}
-          {showAutoSyncError && (
-            <div className="rounded-lg border border-red-300/70 bg-red-50/80 px-3 py-2 text-xs text-red-900 dark:border-red-500/50 dark:bg-red-950/30 dark:text-red-200">
-              <p className="font-medium">
-                {t("settings.webdavSync.autoSyncLastErrorTitle")}
-              </p>
-              <p className="mt-1 break-all whitespace-pre-wrap">{lastError}</p>
-              <p className="mt-1 text-[11px] text-red-700/90 dark:text-red-300/80">
-                {t("settings.webdavSync.autoSyncLastErrorHint")}
-              </p>
-            </div>
-          )}
-
-          {/* Config buttons + save status */}
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <ActionButton
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleTest}
-              actionState={actionState}
-              targetState="testing"
-              icon={Link2}
-              activeLabel={t("settings.webdavSync.testing")}
-              idleLabel={t("settings.webdavSync.test")}
-            />
-            <ActionButton
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleSave}
-              actionState={actionState}
-              targetState="saving"
-              icon={Save}
-              activeLabel={t("settings.webdavSync.saving")}
-              idleLabel={t("settings.webdavSync.save")}
-            />
-
-            {/* Save status indicator */}
-            {dirty && (
-              <span className="inline-flex items-center gap-1.5 text-xs text-amber-500 dark:text-amber-400 animate-in fade-in duration-200">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
-                {t("settings.webdavSync.unsaved")}
-              </span>
-            )}
-            {!dirty && justSaved && (
-              <span className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
-                <Check className="h-3 w-3" />
-                {t("settings.webdavSync.saved")}
-              </span>
-            )}
-          </div>
-
-          {/* Sync buttons */}
-          <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
-            <ActionButton
-              type="button"
-              size="sm"
-              onClick={handleUploadClick}
-              disabled={!hasSavedConfig}
-              actionState={actionState}
-              targetState="uploading"
-              alsoActiveFor={["fetching_remote"]}
-              icon={UploadCloud}
-              activeLabel={
-                actionState === "fetching_remote"
-                  ? t("settings.webdavSync.fetchingRemote")
-                  : t("settings.webdavSync.uploading")
-              }
-              idleLabel={t("settings.webdavSync.upload")}
-            />
-            <ActionButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={handleDownloadClick}
-              disabled={!hasSavedConfig}
-              actionState={actionState}
-              targetState="downloading"
-              alsoActiveFor={["fetching_remote"]}
-              icon={DownloadCloud}
-              activeLabel={
-                actionState === "fetching_remote"
-                  ? t("settings.webdavSync.fetchingRemote")
-                  : t("settings.webdavSync.downloading")
-              }
-              idleLabel={t("settings.webdavSync.download")}
-            />
-          </div>
-          {!hasSavedConfig && (
-            <p className="text-xs text-muted-foreground">
-              {t("settings.webdavSync.saveBeforeSync")}
-            </p>
-          )}
+          <SyncActions
+            i18nPrefix="settings.webdavSync"
+            lastSyncDisplay={lastSyncDisplay}
+            showAutoSyncError={Boolean(showAutoSyncError)}
+            lastError={lastError}
+            actionState={actionState}
+            dirty={dirty}
+            justSaved={justSaved}
+            hasSavedConfig={Boolean(hasSavedConfig)}
+            onTest={handleTest}
+            onSave={handleSave}
+            onUpload={handleUploadClick}
+            onDownload={handleDownloadClick}
+          />
         </div>
       )}
 
@@ -1329,107 +1189,20 @@ export function WebdavSyncSection({
             </div>
           </div>
 
-          {/* Last sync time */}
-          {s3LastSyncDisplay && (
-            <p className="text-xs text-muted-foreground">
-              {t("settings.s3Sync.lastSync", { time: s3LastSyncDisplay })}
-            </p>
-          )}
-          {s3ShowAutoSyncError && (
-            <div className="rounded-lg border border-red-300/70 bg-red-50/80 px-3 py-2 text-xs text-red-900 dark:border-red-500/50 dark:bg-red-950/30 dark:text-red-200">
-              <p className="font-medium">
-                {t("settings.s3Sync.autoSyncLastErrorTitle")}
-              </p>
-              <p className="mt-1 break-all whitespace-pre-wrap">
-                {s3LastError}
-              </p>
-              <p className="mt-1 text-[11px] text-red-700/90 dark:text-red-300/80">
-                {t("settings.s3Sync.autoSyncLastErrorHint")}
-              </p>
-            </div>
-          )}
-
-          {/* Config buttons + save status */}
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <ActionButton
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleS3Test}
-              actionState={s3ActionState}
-              targetState="testing"
-              icon={Link2}
-              activeLabel={t("settings.s3Sync.testing")}
-              idleLabel={t("settings.s3Sync.test")}
-            />
-            <ActionButton
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleS3Save}
-              actionState={s3ActionState}
-              targetState="saving"
-              icon={Save}
-              activeLabel={t("settings.s3Sync.saving")}
-              idleLabel={t("settings.s3Sync.save")}
-            />
-
-            {/* Save status indicator */}
-            {s3Dirty && (
-              <span className="inline-flex items-center gap-1.5 text-xs text-amber-500 dark:text-amber-400 animate-in fade-in duration-200">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
-                {t("settings.s3Sync.unsaved")}
-              </span>
-            )}
-            {!s3Dirty && s3JustSaved && (
-              <span className="inline-flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 animate-in fade-in duration-200">
-                <Check className="h-3 w-3" />
-                {t("settings.s3Sync.saved")}
-              </span>
-            )}
-          </div>
-
-          {/* Sync buttons */}
-          <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
-            <ActionButton
-              type="button"
-              size="sm"
-              onClick={handleS3UploadClick}
-              disabled={!hasS3SavedConfig}
-              actionState={s3ActionState}
-              targetState="uploading"
-              alsoActiveFor={["fetching_remote"]}
-              icon={UploadCloud}
-              activeLabel={
-                s3ActionState === "fetching_remote"
-                  ? t("settings.s3Sync.fetchingRemote")
-                  : t("settings.s3Sync.uploading")
-              }
-              idleLabel={t("settings.s3Sync.upload")}
-            />
-            <ActionButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={handleS3DownloadClick}
-              disabled={!hasS3SavedConfig}
-              actionState={s3ActionState}
-              targetState="downloading"
-              alsoActiveFor={["fetching_remote"]}
-              icon={DownloadCloud}
-              activeLabel={
-                s3ActionState === "fetching_remote"
-                  ? t("settings.s3Sync.fetchingRemote")
-                  : t("settings.s3Sync.downloading")
-              }
-              idleLabel={t("settings.s3Sync.download")}
-            />
-          </div>
-          {!hasS3SavedConfig && (
-            <p className="text-xs text-muted-foreground">
-              {t("settings.s3Sync.saveBeforeSync")}
-            </p>
-          )}
+          <SyncActions
+            i18nPrefix="settings.s3Sync"
+            lastSyncDisplay={s3LastSyncDisplay}
+            showAutoSyncError={Boolean(s3ShowAutoSyncError)}
+            lastError={s3LastError}
+            actionState={s3ActionState}
+            dirty={s3Dirty}
+            justSaved={s3JustSaved}
+            hasSavedConfig={Boolean(hasS3SavedConfig)}
+            onTest={handleS3Test}
+            onSave={handleS3Save}
+            onUpload={handleS3UploadClick}
+            onDownload={handleS3DownloadClick}
+          />
         </div>
       )}
 
