@@ -96,6 +96,30 @@ fn set_windows_app_user_model_id(app: &tauri::AppHandle) {
     }
 }
 
+/// WebView2 normally appends `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, but wry
+/// always passes its own argument list through the environment options, which
+/// wins. Merge the variable into that list so tooling that relies on it
+/// (WebDriver via msedgedriver, remote debugging) keeps working.
+#[cfg(target_os = "windows")]
+fn honor_webview2_browser_args_env(context: &mut tauri::Context<tauri::Wry>) {
+    let Ok(extra) = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") else {
+        return;
+    };
+    let extra = extra.trim();
+    if extra.is_empty() {
+        return;
+    }
+    for window in context.config_mut().app.windows.iter_mut() {
+        if window.additional_browser_args.is_none() {
+            // wry's defaults (mini menu / SmartScreen off, autoplay allowed).
+            window.additional_browser_args = Some(format!(
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+                 --autoplay-policy=no-user-gesture-required {extra}"
+            ));
+        }
+    }
+}
+
 fn redact_url_for_log(url_str: &str) -> String {
     match url::Url::parse(url_str) {
         Ok(url) => {
@@ -691,8 +715,13 @@ pub fn run() {
             commands::is_lightweight_mode,
         ]);
 
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    honor_webview2_browser_args_env(&mut context);
+
     let app = builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application");
 
     app.run(|app_handle, event| {
