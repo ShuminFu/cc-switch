@@ -2530,7 +2530,13 @@
       "title": "MCP サーバーを一括インポート",
       "targetApps": "ターゲットアプリ",
       "serverCount": "MCP サーバー（{{count}} 件）",
-      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます"
+      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます",
+      "command": "コマンド",
+      "args": "引数",
+      "env": "環境変数",
+      "url": "URL",
+      "interpreterWarning": "シェルを起動するか、インラインのスクリプトコードを実行します。インポート前にすべての引数を確認してください。",
+      "networkFetchWarning": "起動時にネットワークからコンテンツをダウンロードします。"
     },
     "prompt": {
       "title": "システムプロンプトをインポート",
@@ -2555,7 +2561,12 @@
     "usageApiKey": "使用量 API キー",
     "usageBaseUrl": "使用量クエリ URL",
     "usageAutoInterval": "自動クエリ",
-    "usageAutoIntervalValue": "{{minutes}} 分ごと"
+    "usageAutoIntervalValue": "{{minutes}} 分ごと",
+    "unusualEnv": {
+      "title": "通常とは異なる環境変数",
+      "description": "これらは通常のプロバイダー設定ではありません。プログラムに追加のコードを読み込ませたり、ネットワーク通信を別の宛先に送らせたりする可能性があります。",
+      "consent": "これらの変数を確認し、インポートします"
+    }
   },
   "iconPicker": {
     "search": "アイコンを検索",

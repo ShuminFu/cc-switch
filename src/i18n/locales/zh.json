@@ -2530,7 +2530,13 @@
       "title": "批量导入 MCP Servers",
       "targetApps": "目标应用",
       "serverCount": "MCP Servers ({{count}} 个)",
-      "enabledWarning": "导入后将立即写入所有指定应用的配置文件"
+      "enabledWarning": "导入后将立即写入所有指定应用的配置文件",
+      "command": "命令",
+      "args": "参数",
+      "env": "环境变量",
+      "url": "URL",
+      "interpreterWarning": "将启动 Shell 或执行内联脚本代码，导入前请逐条检查参数。",
+      "networkFetchWarning": "启动时会从网络下载内容。"
     },
     "prompt": {
       "title": "导入系统提示词",
@@ -2555,7 +2561,12 @@
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查询地址",
     "usageAutoInterval": "自动查询",
-    "usageAutoIntervalValue": "每 {{minutes}} 分钟"
+    "usageAutoIntervalValue": "每 {{minutes}} 分钟",
+    "unusualEnv": {
+      "title": "非常规环境变量",
+      "description": "这些变量不是常规的供应商配置，可能让程序加载额外代码或将网络流量转发到其他地方。",
+      "consent": "我已检查这些变量，确认导入"
+    }
   },
   "iconPicker": {
     "search": "搜索图标",

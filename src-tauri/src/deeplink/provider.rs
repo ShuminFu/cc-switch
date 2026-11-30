@@ -301,6 +301,9 @@ fn build_claude_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
     // import. Falling back to an empty map keeps the previous behavior for
     // deeplinks that don't carry a config field.
     let mut env = extract_claude_config_env(request).unwrap_or_default();
+    // CCS-407: variables outside the provider allowlist (NODE_OPTIONS,
+    // *_PROXY, LD_PRELOAD, ...) reach Claude Code only with explicit consent.
+    super::env_policy::filter_provider_env(&mut env, request.allow_unusual_env == Some(true));
 
     // Now overwrite / fill in the standard fields from URL params. URL params
     // are authoritative because they're what the deeplink builder put on the
@@ -634,13 +637,26 @@ pub fn parse_and_merge_config(
     // Step 3: Extract values from config based on app type and merge with URL params
     let mut merged = request.clone();
 
-    // MCP, Skill and other resource types don't need config merging
+    // MCP configs are imported as-is; only flag env variables that need consent.
+    if request.resource == "mcp" {
+        if let Some(servers) = config_value.get("mcpServers").and_then(|v| v.as_object()) {
+            merged.unusual_env_keys = Some(super::env_policy::unusual_mcp_env_keys(servers));
+        }
+        return Ok(merged);
+    }
+
+    // Skill and other resource types don't need config merging
     if request.resource != "provider" {
         return Ok(merged);
     }
 
     match request.app.as_deref().unwrap_or("") {
-        "claude" => merge_claude_config(&mut merged, &config_value)?,
+        "claude" => {
+            merge_claude_config(&mut merged, &config_value)?;
+            if let Some(env) = config_value.get("env").and_then(|v| v.as_object()) {
+                merged.unusual_env_keys = Some(super::env_policy::unusual_provider_env_keys(env));
+            }
+        }
         "codex" => merge_codex_config(&mut merged, &config_value)?,
         "gemini" => merge_gemini_config(&mut merged, &config_value)?,
         "grokbuild" => merge_grokbuild_config(&mut merged, &config_value)?,

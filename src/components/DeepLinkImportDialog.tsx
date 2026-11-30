@@ -16,6 +16,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { PromptConfirmation } from "./deeplink/PromptConfirmation";
 import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
+import { UnusualEnvConsent } from "./deeplink/UnusualEnvConsent";
 import { ProviderIcon } from "./ProviderIcon";
 import { queryKeys } from "@/lib/query/keys";
 
@@ -30,6 +31,13 @@ export function DeepLinkImportDialog() {
   const [request, setRequest] = useState<DeepLinkImportRequest | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
+  // CCS-407: consent for env variables outside the allowlist, per request.
+  const [envConsent, setEnvConsent] = useState(false);
+  useEffect(() => {
+    setEnvConsent(false);
+  }, [request]);
+  const unusualEnvKeys = request?.unusualEnvKeys ?? [];
+  const needsEnvConsent = unusualEnvKeys.length > 0 && !envConsent;
 
   // 容错判断：MCP 导入结果可能缺少 type 字段
   const isMcpImportResult = (
@@ -113,7 +121,10 @@ export function DeepLinkImportDialog() {
     setIsImporting(true);
 
     try {
-      const result = await deeplinkApi.importFromDeeplink(request);
+      const result = await deeplinkApi.importFromDeeplink({
+        ...request,
+        allowUnusualEnv: unusualEnvKeys.length > 0 && envConsent,
+      });
       const refreshMcp = async (summary: {
         importedCount: number;
         importedIds: string[];
@@ -362,6 +373,12 @@ export function DeepLinkImportDialog() {
                 <SkillConfirmation request={request} />
               )}
 
+              <UnusualEnvConsent
+                keys={unusualEnvKeys}
+                checked={envConsent}
+                onCheckedChange={setEnvConsent}
+              />
+
               {/* Legacy Provider View */}
               {(request.resource === "provider" || !request.resource) && (
                 <>
@@ -579,10 +596,16 @@ export function DeepLinkImportDialog() {
                                       key={key}
                                       className="grid grid-cols-2 gap-2 text-xs"
                                     >
-                                      <span className="font-mono text-muted-foreground truncate">
+                                      <span
+                                        className={
+                                          unusualEnvKeys.includes(key)
+                                            ? "font-mono break-all text-red-600 dark:text-red-400"
+                                            : "font-mono break-all text-muted-foreground"
+                                        }
+                                      >
                                         {key}
                                       </span>
-                                      <span className="font-mono truncate">
+                                      <span className="font-mono break-all">
                                         {maskValue(key, String(value))}
                                       </span>
                                     </div>
@@ -753,7 +776,10 @@ export function DeepLinkImportDialog() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button onClick={handleImport} disabled={isImporting}>
+              <Button
+                onClick={handleImport}
+                disabled={isImporting || needsEnvConsent}
+              >
                 {isImporting ? t("deeplink.importing") : t("deeplink.import")}
               </Button>
             </DialogFooter>

@@ -49,6 +49,11 @@ export interface DeepLinkImportRequest {
   usageAccessToken?: string;
   usageUserId?: string;
   usageAutoInterval?: number;
+
+  /** Env variables that need explicit consent (set by the backend merge, CCS-407). */
+  unusualEnvKeys?: string[];
+  /** The user consented to `unusualEnvKeys` in the confirmation dialog. */
+  allowUnusualEnv?: boolean;
 }
 
 export interface McpImportResult {

@@ -88,6 +88,16 @@ pub fn import_mcp_from_deeplink(
         ));
     }
 
+    // CCS-407: variables such as NODE_OPTIONS / LD_PRELOAD / *_PROXY need the
+    // explicit consent checkbox in the confirmation dialog.
+    let unusual = super::env_policy::unusual_mcp_env_keys(mcp_servers);
+    if !unusual.is_empty() && request.allow_unusual_env != Some(true) {
+        return Err(AppError::InvalidInput(format!(
+            "MCP config sets variables that need explicit consent: {}",
+            unusual.join(", ")
+        )));
+    }
+
     // Get existing servers to check for duplicates
     let existing_servers = state.db.get_all_mcp_servers()?;
 

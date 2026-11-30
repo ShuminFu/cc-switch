@@ -2530,7 +2530,13 @@
       "title": "Batch Import MCP Servers",
       "targetApps": "Target Apps",
       "serverCount": "MCP Servers ({{count}})",
-      "enabledWarning": "After import, configurations will be written to all specified apps immediately"
+      "enabledWarning": "After import, configurations will be written to all specified apps immediately",
+      "command": "Command",
+      "args": "Arguments",
+      "env": "Environment variables",
+      "url": "URL",
+      "interpreterWarning": "Runs a shell or evaluates inline script code. Read every argument before importing.",
+      "networkFetchWarning": "Downloads content from the network when it starts."
     },
     "prompt": {
       "title": "Import System Prompt",
@@ -2555,7 +2561,12 @@
     "usageApiKey": "Usage API Key",
     "usageBaseUrl": "Usage Query URL",
     "usageAutoInterval": "Auto Query",
-    "usageAutoIntervalValue": "Every {{minutes}} minutes"
+    "usageAutoIntervalValue": "Every {{minutes}} minutes",
+    "unusualEnv": {
+      "title": "Unusual environment variables",
+      "description": "These variables are not standard provider settings. They can make programs load extra code or send network traffic elsewhere.",
+      "consent": "I have reviewed these variables and want to import them"
+    }
   },
   "iconPicker": {
     "search": "Search Icons",
