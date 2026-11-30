@@ -310,6 +310,16 @@ fn push_provider_model_filters(
     }
 }
 
+/// 成本字符串：至少 6 位小数（与历史格式一致），更高精度原样保留。
+fn format_cost(value: rust_decimal::Decimal) -> String {
+    let normalized = value.normalize();
+    if normalized.scale() < 6 {
+        format!("{value:.6}")
+    } else {
+        normalized.to_string()
+    }
+}
+
 pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
     let data_source = data_source_expr(log_alias);
     let proxy_data_source = data_source_expr("proxy_dedup");
@@ -1587,7 +1597,8 @@ impl Database {
 
         for row in rows {
             let mut log = row?;
-            Self::maybe_backfill_log_costs(&conn, &mut log, &mut pricing_cache)?;
+            // 只读路径：计算展示用成本，不回写数据库（USE-09）
+            Self::maybe_backfill_log_costs(&conn, &mut log, &mut pricing_cache, false)?;
             logs.push(log);
         }
 
@@ -1624,7 +1635,7 @@ impl Database {
         match result {
             Ok(mut detail) => {
                 let mut pricing_cache = HashMap::new();
-                Self::maybe_backfill_log_costs(&conn, &mut detail, &mut pricing_cache)?;
+                Self::maybe_backfill_log_costs(&conn, &mut detail, &mut pricing_cache, false)?;
                 Ok(Some(detail))
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -1814,7 +1825,7 @@ impl Database {
         let mut updated = 0u64;
         let mut pricing_cache = HashMap::new();
         for log in &mut logs {
-            if Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache)? {
+            if Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache, true)? {
                 updated += 1;
             }
         }
@@ -1829,10 +1840,16 @@ impl Database {
     }
 
     /// 尝试为单条 log 回填成本字段。返回是否实际写入（true=已 UPDATE，false=跳过）。
+    /// 为缺成本的行按落库的计价基准补算成本。
+    ///
+    /// `persist=false` 用于查询路径：只填充返回值中的展示字段，不写库（USE-09：
+    /// 读请求不应产生写锁竞争）。`persist=true` 由周期回填调用；算出的总价为 0
+    /// （免费模型）时不写回，避免每轮都重复扫描同一批行。
     fn maybe_backfill_log_costs(
         conn: &Connection,
         log: &mut RequestLogDetail,
         pricing_cache: &mut HashMap<String, PricingInfo>,
+        persist: bool,
     ) -> Result<bool, AppError> {
         let existing_cost = rust_decimal::Decimal::from_str(&log.total_cost_usd)
             .unwrap_or(rust_decimal::Decimal::ZERO);
@@ -1893,11 +1910,16 @@ impl Database {
         let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
         let total_cost = base_total * multiplier;
 
-        log.input_cost_usd = format!("{input_cost:.6}");
-        log.output_cost_usd = format!("{output_cost:.6}");
-        log.cache_read_cost_usd = format!("{cache_read_cost:.6}");
-        log.cache_creation_cost_usd = format!("{cache_creation_cost:.6}");
-        log.total_cost_usd = format!("{total_cost:.6}");
+        // 至少 6 位小数，但不再截断更多位（USE-09）：$0.0000123 这类小额不会被四舍五入成 0
+        log.input_cost_usd = format_cost(input_cost);
+        log.output_cost_usd = format_cost(output_cost);
+        log.cache_read_cost_usd = format_cost(cache_read_cost);
+        log.cache_creation_cost_usd = format_cost(cache_creation_cost);
+        log.total_cost_usd = format_cost(total_cost);
+
+        if !persist || total_cost.is_zero() {
+            return Ok(false);
+        }
 
         conn.execute(
             "UPDATE proxy_request_logs
@@ -2698,6 +2720,56 @@ mod tests {
     }
 
     #[test]
+    fn request_log_reads_compute_costs_without_writing() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_usage_log(
+                &conn,
+                "read-only-cost",
+                "codex",
+                "_codex_session",
+                "gpt-5.5",
+                "codex_session",
+                1000,
+                1_000_000,
+                0,
+                0,
+                0,
+                200,
+                "0",
+            )?;
+        }
+        let page = db.get_request_logs(
+            &LogFilters {
+                app_type: None,
+                provider_name: None,
+                model: None,
+                status_code: None,
+                start_date: None,
+                end_date: None,
+            },
+            0,
+            50,
+        )?;
+        let row = page
+            .data
+            .iter()
+            .find(|l| l.request_id == "read-only-cost")
+            .expect("row listed");
+        assert_ne!(row.total_cost_usd, "0", "display cost is computed");
+
+        let conn = lock_conn!(db.conn);
+        let stored: String = conn.query_row(
+            "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'read-only-cost'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(stored, "0", "reads must not write (USE-09)");
+        Ok(())
+    }
+
+    #[test]
     fn test_backfill_missing_usage_costs_uses_stored_multiplier() -> Result<(), AppError> {
         let db = Database::memory()?;
 
@@ -3328,6 +3400,19 @@ mod tests {
         assert_eq!(summary.total_output_tokens, 1500);
 
         Ok(())
+    }
+
+    #[test]
+    fn cost_strings_keep_precision_beyond_six_places() {
+        use std::str::FromStr;
+        assert_eq!(
+            super::format_cost(rust_decimal::Decimal::from(5)),
+            "5.000000"
+        );
+        assert_eq!(
+            super::format_cost(rust_decimal::Decimal::from_str("0.0000123").unwrap()),
+            "0.0000123"
+        );
     }
 
     #[test]

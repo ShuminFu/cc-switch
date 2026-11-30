@@ -62,7 +62,9 @@ Line references are against `613fef7`.
 - **Steps:** also match on `proxy.request_model` and `pricing_model`.
 - **AC:** a proxy row with `model=glm-4.6, request_model=claude-sonnet-4-5` dedupes against a session row with `model=claude-sonnet-4-5`.
 
-### USE-09 · Backfill rescans zero-cost rows forever and writes during reads
+### USE-09 · Backfill rescans zero-cost rows forever and writes during reads · 🟡 Steps 2–4 done
+> `get_request_logs` and the detail view now compute missing costs for display only and never write (test `request_log_reads_compute_costs_without_writing`). Only the periodic backfill persists, and it skips rows whose computed total is 0. Costs keep at least 6 decimals without rounding away smaller digits (`format_cost`). Still open: a `cost_status` column so free or unpriced rows aren't re-evaluated on every backfill pass.
+
 **Type** perf/fix · **P2** · **S** · `usage_stats.rs:~1547, 1729–1870`; `usage_rollup.rs:~82`
 - **Steps:**
   1. Add a `cost_status` column (`priced` / `unpriced` / `free`).
