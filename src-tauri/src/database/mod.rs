@@ -30,6 +30,7 @@ pub(crate) mod private_fs;
 pub(crate) mod provider_keys;
 mod schema;
 pub(crate) mod sync_bundle;
+pub(crate) mod sync_merge;
 pub(crate) mod sync_tables;
 
 #[cfg(test)]
@@ -58,7 +59,7 @@ use std::sync::Mutex;
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
-pub(crate) const SCHEMA_VERSION: i32 = 18;
+pub(crate) const SCHEMA_VERSION: i32 = 19;
 
 /// 安全地序列化 JSON，避免 unwrap panic
 pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError> {

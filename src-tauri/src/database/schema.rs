@@ -407,6 +407,9 @@ impl Database {
         )
         .map_err(|e| AppError::Database(format!("创建故障转移索引失败: {e}")))?;
 
+        // CCS-724: per-row sync metadata and its triggers.
+        super::sync_merge::ensure_sync_merge_meta(conn)?;
+
         Ok(())
     }
 
@@ -541,6 +544,11 @@ impl Database {
                         log::info!("迁移数据库从 v17 到 v18（请求日志标记缺失 usage）");
                         Self::migrate_v17_to_v18(conn)?;
                         Self::set_user_version(conn, 18)?;
+                    }
+                    18 => {
+                        log::info!("迁移数据库从 v18 到 v19（同步按条目合并：行元数据与墓碑）");
+                        super::sync_merge::ensure_sync_merge_meta(conn)?;
+                        Self::set_user_version(conn, 19)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(

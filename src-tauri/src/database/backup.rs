@@ -588,6 +588,11 @@ impl Database {
             if name.starts_with("sqlite_") {
                 continue;
             }
+            // Sync metadata triggers (CCS-724) are recreated by the importer
+            // after the data; dumped first they would fire on every row.
+            if obj_type == "trigger" && name.starts_with("sync_meta_") {
+                continue;
+            }
 
             output.push_str(&sql);
             output.push_str(";\n");
