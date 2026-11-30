@@ -469,7 +469,12 @@ async fn handle_claude_transform(
 
     if use_streaming {
         // 根据 api_format 选择流式转换器
-        let stream = response.bytes_stream();
+        let capture_kind = match api_format {
+            "openai_responses" => "r2a_stream",
+            "gemini_native" => "g2a_stream",
+            _ => "o2a_stream",
+        };
+        let stream = super::bridge_capture::tap_sse(response.bytes_stream(), capture_kind, None);
         let sse_stream: Box<
             dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin,
         > = if api_format == "openai_responses" {
@@ -582,6 +587,15 @@ async fn handle_claude_transform(
             )
         })
     });
+
+    super::bridge_capture::capture_with(
+        match api_format {
+            "openai_responses" => "r2a",
+            "gemini_native" => "g2a",
+            _ => "o2a",
+        },
+        || upstream_response.clone(),
+    );
 
     // 根据 api_format 选择非流式转换器
     let transform_result = if api_format == "openai_responses" {
@@ -819,6 +833,9 @@ async fn handle_responses_for_app(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let codex_tool_context = transform_codex_chat::build_codex_tool_context_from_request(&body);
+    // REF-04 corpus capture (off by default): the client request the tool
+    // context was built from.
+    let capture_request = super::bridge_capture::enabled().then(|| body.clone());
 
     let forwarder = ctx.create_forwarder(&state);
     let mut result = match forwarder
@@ -856,6 +873,7 @@ async fn handle_responses_for_app(
             is_stream,
             connection_guard,
             codex_tool_context,
+            capture_request,
         )
         .await;
     }
@@ -868,6 +886,7 @@ async fn handle_responses_for_app(
             is_stream,
             connection_guard,
             codex_tool_context,
+            capture_request,
         )
         .await;
     }
@@ -934,6 +953,9 @@ async fn handle_responses_compact_for_app(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let codex_tool_context = transform_codex_chat::build_codex_tool_context_from_request(&body);
+    // REF-04 corpus capture (off by default): the client request the tool
+    // context was built from.
+    let capture_request = super::bridge_capture::enabled().then(|| body.clone());
 
     let forwarder = ctx.create_forwarder(&state);
     let mut result = match forwarder
@@ -971,6 +993,7 @@ async fn handle_responses_compact_for_app(
             is_stream,
             connection_guard,
             codex_tool_context,
+            capture_request,
         )
         .await;
     }
@@ -983,6 +1006,7 @@ async fn handle_responses_compact_for_app(
             is_stream,
             connection_guard,
             codex_tool_context,
+            capture_request,
         )
         .await;
     }
@@ -1004,6 +1028,7 @@ async fn handle_codex_chat_to_responses_transform(
     is_stream: bool,
     connection_guard: Option<ActiveConnectionGuard>,
     tool_context: transform_codex_chat::CodexToolContext,
+    capture_request: Option<Value>,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
 
@@ -1015,7 +1040,8 @@ async fn handle_codex_chat_to_responses_transform(
     }
 
     if is_stream || response.is_sse() {
-        let stream = response.bytes_stream();
+        let stream =
+            super::bridge_capture::tap_sse(response.bytes_stream(), "c2r_stream", capture_request);
         let sse_stream = create_responses_sse_stream_from_chat_with_context(stream, tool_context);
         let sse_stream = record_responses_sse_stream(sse_stream, state.codex_chat_history.clone());
 
@@ -1143,6 +1169,12 @@ async fn handle_codex_chat_to_responses_transform(
             ));
         }
     };
+    if let Some(request) = capture_request {
+        super::bridge_capture::capture_with(
+            "c2r_ctx",
+            || json!({ "body": chat_response, "request": request }),
+        );
+    }
     let responses_response = transform_codex_chat::chat_completion_to_response_with_context(
         chat_response,
         &tool_context,
@@ -1243,6 +1275,7 @@ async fn handle_codex_anthropic_to_responses_transform(
     is_stream: bool,
     connection_guard: Option<ActiveConnectionGuard>,
     codex_tool_context: transform_codex_chat::CodexToolContext,
+    capture_request: Option<Value>,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
 
@@ -1254,7 +1287,8 @@ async fn handle_codex_anthropic_to_responses_transform(
     // explicit JSON media type. Explicit JSON is buffered below so 2xx error
     // envelopes and gateways that ignore stream:true can be converted faithfully.
     if response.is_sse() || (is_stream && !response.is_json()) {
-        let stream = response.bytes_stream();
+        let stream =
+            super::bridge_capture::tap_sse(response.bytes_stream(), "a2r_stream", capture_request);
         let sse_stream =
             create_responses_sse_stream_from_anthropic_with_context(stream, codex_tool_context);
         return build_codex_anthropic_sse_response(
@@ -1314,6 +1348,12 @@ async fn handle_codex_anthropic_to_responses_transform(
     }
 
     let _connection_guard = connection_guard;
+    if let Some(request) = capture_request {
+        super::bridge_capture::capture_with(
+            "a2r_ctx",
+            || json!({ "body": anthropic_response, "request": request }),
+        );
+    }
     let responses_response =
         transform_codex_anthropic::anthropic_response_to_responses_with_context(
             anthropic_response,

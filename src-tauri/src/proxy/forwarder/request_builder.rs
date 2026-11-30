@@ -360,6 +360,10 @@ impl RequestForwarder {
         crate::proxy::providers::apply_codex_chat_upstream_model(provider, &mut mapped_body);
         let reasoning_config =
             crate::proxy::providers::resolve_codex_chat_reasoning_config(provider, &mapped_body);
+        crate::proxy::bridge_capture::capture_with(
+            "resp2c",
+            || serde_json::json!({ "body": mapped_body, "reasoning": reasoning_config }),
+        );
         let mut chat_body = crate::proxy::providers::transform_codex_chat::responses_to_chat_completions_with_reasoning(
             mapped_body,
             reasoning_config.as_ref(),
@@ -404,6 +408,12 @@ impl RequestForwarder {
         // accepted by every current Claude model and virtually all gateways. The
         // transform clamps any thinking budget below this value.
         const DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS: u64 = 8192;
+        crate::proxy::bridge_capture::capture_with("resp2a", || {
+            serde_json::json!({
+                "body": mapped_body,
+                "default_max_tokens": DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS,
+            })
+        });
         let mut anthropic_body =
             crate::proxy::providers::transform_codex_anthropic::responses_request_to_anthropic(
                 mapped_body,

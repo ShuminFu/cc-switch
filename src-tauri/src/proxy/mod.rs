@@ -4,6 +4,7 @@
 
 pub mod access_token;
 pub mod body_filter;
+pub mod bridge_capture;
 pub mod cache_injector;
 pub mod circuit_breaker;
 pub(crate) mod content_encoding;
