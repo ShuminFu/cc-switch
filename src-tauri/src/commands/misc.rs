@@ -100,6 +100,9 @@ mod tools;
 #[allow(unused_imports)]
 pub use tools::*;
 
+mod install_commands;
+pub use install_commands::*;
+
 /// 打开指定提供商的终端
 ///
 /// 根据提供商配置的环境变量启动一个带有该提供商特定设置的终端

@@ -1482,6 +1482,7 @@ pub fn run() {
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,
             commands::probe_tool_installations,
+            commands::get_one_click_install_commands,
             // Provider terminal
             commands::open_provider_terminal,
             // Universal Provider management
