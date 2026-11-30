@@ -11,9 +11,9 @@ fn claude_dir() -> Result<PathBuf, AppError> {
     if let Some(dir) = crate::settings::get_claude_override_dir() {
         return Ok(dir);
     }
-    let home = dirs::home_dir()
-        .ok_or_else(|| AppError::Config(crate::tr!("common.homeDirUnavailable")))?;
-    Ok(home.join(CLAUDE_DIR))
+    // get_home_dir honours CC_SWITCH_TEST_HOME, which tests rely on (Windows
+    // ignores USERPROFILE in dirs::home_dir).
+    Ok(crate::config::get_home_dir().join(CLAUDE_DIR))
 }
 
 pub fn claude_config_path() -> Result<PathBuf, AppError> {

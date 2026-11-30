@@ -666,14 +666,22 @@ mod tests {
         let any = check_proxy_port(true, "0.0.0.0", port);
         assert_eq!(any.status, CheckStatus::Ok, "{}", any.detail);
 
-        // Nobody listening any more: free when stopped, error when "running".
         drop(listener);
+
+        // Nobody listening: free when stopped, error when "running". Use a
+        // port that never accepted a connection: the one above can sit in
+        // TIME_WAIT after the reachability probes, and then bind() fails.
+        let free_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         assert_eq!(
-            check_proxy_port(false, "127.0.0.1", port).status,
+            check_proxy_port(false, "127.0.0.1", free_port).status,
             CheckStatus::Ok
         );
         assert_eq!(
-            check_proxy_port(true, "127.0.0.1", port).status,
+            check_proxy_port(true, "127.0.0.1", free_port).status,
             CheckStatus::Error
         );
         assert_eq!(
