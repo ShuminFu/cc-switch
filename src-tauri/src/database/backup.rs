@@ -147,10 +147,18 @@ impl Database {
         Self::dump_sql(&snapshot, &[])
     }
 
-    /// Export SQL for sync (WebDAV), skipping local-only tables' data
+    /// Export SQL for sync (WebDAV / S3), skipping local-only tables' data.
+    ///
+    /// DB-03：同步导出跳过的正是体积最大的日志表，因此直接在主连接上的只读
+    /// 事务里导出同步表，而不是先把整个库（含日志）备份进内存再导出——
+    /// 持锁时间与内存都只与同步表大小相关。
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
-        let snapshot = self.snapshot_to_memory()?;
-        Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
+        let conn = lock_conn!(self.conn);
+        conn.execute_batch("BEGIN DEFERRED;")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let result = Self::dump_sql(&conn, SYNC_SKIP_TABLES);
+        let _ = conn.execute_batch("COMMIT;");
+        result
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
