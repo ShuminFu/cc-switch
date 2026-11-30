@@ -88,7 +88,9 @@ Line references are against `613fef7`.
 - **Steps:** compute output as candidates + thoughts, and add toolUsePrompt to input.
 - **AC:** a fixture that includes `toolUsePromptTokenCount` gives correct input and output counts.
 
-### USE-13 · Dead non-streaming parser path contradicts the stored semantics
+### USE-13 · Dead non-streaming parser path contradicts the stored semantics · ✅ Done
+> Deleted: the whole dead `proxy/response_handler.rs` module (`NonStreamHandler`, `StreamHandler`, `ResponseDispatcher`, `ResponseType`), plus `from_codex_response_adjusted`, `from_codex_stream_events` and `from_openrouter_response` with their tests. Those were the only paths that produced "adjusted" input semantics or dropped OpenRouter cache tokens. A new test, `cache_inclusive_parsers_emit_total_input_semantics`, pins TOTAL input semantics for the live Codex and Gemini parsers.
+
 **Type** refactor · **P3** · **S** · `proxy/response_handler.rs:~150–170`; `parser.rs:~233–241, 289–300`; `logger.rs:~74–79`
 - **Steps:**
   1. Delete `NonStreamHandler` and `from_codex_response_adjusted`.
