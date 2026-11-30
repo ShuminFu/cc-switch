@@ -53,7 +53,7 @@ pub async fn handle_gemini(
             &AppType::Gemini,
             method,
             endpoint,
-            body,
+            &body,
             headers,
             extensions,
             ctx.get_providers(),

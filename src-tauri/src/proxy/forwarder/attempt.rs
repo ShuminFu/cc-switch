@@ -957,7 +957,7 @@ impl RequestForwarder {
         let body_bytes = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
             Vec::new()
         } else {
-            serde_json::to_vec(&filtered_body).map_err(|e| {
+            crate::proxy::forwarder::to_vec_exact(&filtered_body).map_err(|e| {
                 ProxyError::Internal(format!("Failed to serialize request body: {e}"))
             })?
         };
@@ -997,6 +997,9 @@ impl RequestForwarder {
                 crate::proxy::redact::loggable_json(&filtered_body)
             );
         }
+        // PRX-11: only the serialized bytes are sent; free the outbound copy of
+        // the JSON before the (possibly slow) network write.
+        drop(filtered_body);
 
         // 确定超时
         let timeout = if self.non_streaming_timeout.is_zero() {

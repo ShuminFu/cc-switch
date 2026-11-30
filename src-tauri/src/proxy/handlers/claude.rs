@@ -71,6 +71,8 @@ pub(super) async fn handle_messages_for_app(
         .to_bytes();
     let body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
+    // PRX-11: the raw bytes are not needed once parsed.
+    drop(body_bytes);
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -95,7 +97,7 @@ pub(super) async fn handle_messages_for_app(
             &app_type,
             method,
             endpoint,
-            body.clone(),
+            &body,
             headers,
             extensions,
             ctx.get_providers(),

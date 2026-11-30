@@ -599,3 +599,134 @@ async fn same_provider_retry_recovers_from_transient_error() {
     assert_eq!(upstream.hits(), 2);
     h.shutdown().await;
 }
+
+/// Upstream that answers `status` (with an Anthropic body on 200) without
+/// keeping the request body. Runs on its own OS thread/runtime so its
+/// allocations are not attributed to the proxy by `test_alloc`.
+fn plain_upstream(status: u16) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let app = axum::Router::new()
+                .fallback(move |body: Bytes| async move {
+                    drop(body);
+                    let payload = if status == 200 {
+                        anthropic_message("ok").to_string()
+                    } else {
+                        json!({"error": {"message": "down"}}).to_string()
+                    };
+                    Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(Body::from(payload))
+                        .unwrap()
+                })
+                .layer(axum::extract::DefaultBodyLimit::disable());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(format!("http://{}", listener.local_addr().unwrap()))
+                .unwrap();
+            axum::serve(listener, app).await.unwrap();
+        });
+    });
+    rx.recv().unwrap()
+}
+
+fn big_request(bytes: usize) -> String {
+    format!(
+        r#"{{"model":"claude-test","max_tokens":16,"messages":[{{"role":"user","content":"{}"}}]}}"#,
+        "x".repeat(bytes)
+    )
+}
+
+/// Send `body` to the proxy from a separate OS thread and return the peak
+/// heap allocated on *this* thread (the proxy's runtime) meanwhile.
+async fn peak_for(h: &Harness, body: &str) -> (usize, u16) {
+    let url = format!("{}/v1/messages", h.base);
+    let body = Bytes::from(body.to_string());
+    crate::test_alloc::start();
+    let client = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let resp = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(url)
+                .header("content-type", "application/json")
+                .header("x-api-key", "PROXY_MANAGED")
+                .header("anthropic-version", "2023-06-01")
+                .body(body)
+                .send()
+                .await
+                .expect("request");
+            let status = resp.status().as_u16();
+            let _ = resp.bytes().await;
+            status
+        })
+    });
+    // Keep driving the proxy on this runtime until the client finishes.
+    let status = loop {
+        if client.is_finished() {
+            break client.join().unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    (crate::test_alloc::stop(), status)
+}
+
+/// PRX-11: two extra failover attempts on a 50 MB request add no memory (the
+/// body is borrowed across attempts, the outbound JSON is freed before the
+/// write and serialized into an exactly-sized buffer, and the request head and
+/// body are written separately). The proxy's own peak is ~3x the body: the
+/// parsed request kept for retries, the per-attempt transformed copy and the
+/// serialized bytes. Getting under 2x needs streaming serialization into the
+/// socket (tracked in docs/roadmap/STATUS.md). Before this work it was ~7x.
+#[tokio::test]
+#[serial]
+async fn failover_attempts_do_not_copy_a_large_request_body() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    const BODY: usize = 50 * 1024 * 1024;
+    let request = big_request(BODY);
+
+    let ok = plain_upstream(200);
+    let single = Harness::claude(&[("p1", &ok)], true).await;
+    let (one_attempt, status) = peak_for(&single, &request).await;
+    assert_eq!(status, 200);
+    single.shutdown().await;
+
+    let failover = Harness::claude(
+        &[
+            ("p1", &plain_upstream(503)),
+            ("p2", &plain_upstream(502)),
+            ("p3", &plain_upstream(200)),
+        ],
+        true,
+    )
+    .await;
+    let (three_attempts, status) = peak_for(&failover, &request).await;
+    assert_eq!(status, 200);
+    failover.shutdown().await;
+
+    let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
+    eprintln!(
+        "PRX-11 proxy peak heap: 1 attempt {:.1} MB, 3 attempts {:.1} MB (body {:.1} MB)",
+        mb(one_attempt),
+        mb(three_attempts),
+        mb(BODY)
+    );
+    assert!(
+        three_attempts < 3 * BODY + BODY / 5,
+        "3 attempts peaked at {three_attempts} bytes"
+    );
+    assert!(
+        three_attempts < one_attempt + BODY / 10,
+        "extra attempts must not copy the body: {three_attempts} vs {one_attempt}"
+    );
+}

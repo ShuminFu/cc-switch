@@ -571,7 +571,17 @@ async fn send_raw_request(
     let pool_key = format!("{scheme}://{host}:{port}|{}", proxy_url.unwrap_or(""));
 
     // Build raw HTTP request bytes
-    let raw = build_raw_request(method, path_and_query, headers, original_cases, body);
+    let mut head = build_raw_head(method, path_and_query, headers, original_cases, body.len());
+    // Small bodies go out in the same write as the head (one segment, as
+    // before); large ones are written separately so they are never copied
+    // into a second buffer (PRX-11).
+    const INLINE_BODY_LIMIT: usize = 256 * 1024;
+    let separate_body: &[u8] = if body.len() <= INLINE_BODY_LIMIT {
+        head.extend_from_slice(body);
+        &[]
+    } else {
+        body
+    };
 
     // At most one retry, and only when a *pooled* connection turns out to be
     // stale; a fresh connection's failure is final.
@@ -583,7 +593,12 @@ async fn send_raw_request(
             None => open_raw_conn(scheme, host, port, proxy_url).await?,
         };
 
-        if let Err(e) = conn.writer.write_all(&raw).await {
+        let written = match conn.writer.write_all(&head).await {
+            Ok(()) if !separate_body.is_empty() => conn.writer.write_all(separate_body).await,
+            Ok(()) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = written {
             if was_reused {
                 log::debug!("[HyperClient] pooled connection failed on write, reconnecting: {e}");
                 continue;
@@ -761,14 +776,16 @@ fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
 }
 
 /// Build raw HTTP/1.1 request bytes with original header casing.
-fn build_raw_request(
+/// Request line + headers + blank line. The body is written to the socket
+/// separately so a large body is never copied into a second buffer (PRX-11).
+fn build_raw_head(
     method: &http::Method,
     path_and_query: &str,
     headers: &http::HeaderMap,
     original_cases: &OriginalHeaderCases,
-    body: &[u8],
+    body_len: usize,
 ) -> Vec<u8> {
-    let mut raw = Vec::with_capacity(4096 + body.len());
+    let mut raw = Vec::with_capacity(4096);
 
     // Request line
     raw.extend_from_slice(method.as_str().as_bytes());
@@ -829,13 +846,12 @@ fn build_raw_request(
     // Add Content-Length if not already present
     if !headers.contains_key(http::header::CONTENT_LENGTH) {
         raw.extend_from_slice(b"Content-Length: ");
-        raw.extend_from_slice(body.len().to_string().as_bytes());
+        raw.extend_from_slice(body_len.to_string().as_bytes());
         raw.extend_from_slice(b"\r\n");
     }
 
-    // End of headers + body
+    // End of headers
     raw.extend_from_slice(b"\r\n");
-    raw.extend_from_slice(body);
 
     raw
 }

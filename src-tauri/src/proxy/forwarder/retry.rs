@@ -19,7 +19,7 @@ impl RequestForwarder {
         app_type: &AppType,
         method: http::Method,
         endpoint: &str,
-        body: Value,
+        body: &Value,
         headers: axum::http::HeaderMap,
         extensions: Extensions,
         providers: Vec<Provider>,
@@ -92,7 +92,7 @@ impl RequestForwarder {
                     }
                     std::borrow::Cow::Owned(b)
                 } else {
-                    std::borrow::Cow::Borrowed(&body)
+                    std::borrow::Cow::Borrowed(body)
                 };
 
             attempted_providers += 1;

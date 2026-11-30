@@ -359,7 +359,7 @@ impl RequestForwarder {
         app_type: &AppType,
         method: http::Method,
         endpoint: &str,
-        body: Value,
+        body: &Value,
         headers: axum::http::HeaderMap,
         extensions: Extensions,
         providers: Vec<Provider>,
@@ -486,3 +486,36 @@ mod retry;
 #[cfg(test)]
 mod tests;
 mod validate;
+
+/// Serialize `value` into a buffer of exactly the right size (PRX-11):
+/// `serde_json::to_vec` grows its buffer by doubling, which for a large
+/// request briefly holds ~2-3x the body. Counting first costs one extra pass
+/// over the value but no allocation.
+pub(crate) fn to_vec_exact(value: &serde_json::Value) -> serde_json::Result<Vec<u8>> {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value)?;
+    let mut out = Vec::with_capacity(counter.0);
+    serde_json::to_writer(&mut out, value)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod to_vec_exact_tests {
+    #[test]
+    fn matches_to_vec_without_spare_capacity() {
+        let v = serde_json::json!({"a": [1, 2, "três"], "b": {"c": null}});
+        let exact = super::to_vec_exact(&v).unwrap();
+        assert_eq!(exact, serde_json::to_vec(&v).unwrap());
+        assert_eq!(exact.capacity(), exact.len());
+    }
+}

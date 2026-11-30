@@ -20,6 +20,11 @@ mod grok_config;
 pub mod hermes_config;
 mod init_status;
 mod ipc_bindings;
+#[cfg(test)]
+mod test_alloc;
+#[cfg(test)]
+#[global_allocator]
+static TEST_ALLOC: test_alloc::TrackingAlloc = test_alloc::TrackingAlloc;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;
