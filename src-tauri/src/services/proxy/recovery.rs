@@ -27,12 +27,7 @@ impl ProxyService {
     pub(super) async fn restore_live_configs(&self) -> Result<(), String> {
         let mut errors = Vec::new();
 
-        for app_type in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::GrokBuild,
-        ] {
+        for app_type in app_live::takeover_apps().map(|live| live.app()) {
             if let Err(e) = self
                 .restore_live_config_for_app_with_fallback(&app_type)
                 .await

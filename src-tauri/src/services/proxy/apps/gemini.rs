@@ -74,7 +74,6 @@ impl ProxyService {
             .is_some_and(is_proxy_token)
     }
 
-    /// 接管指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
     /// Point Gemini CLI's live env at the local proxy with a placeholder key.
     pub(in crate::services::proxy) fn apply_gemini_takeover_fields(
         live_config: &mut Value,
@@ -127,8 +126,10 @@ impl TakeoverLive for GeminiLive {
     ) -> Result<(), String> {
         let proxy_url = urls.proxy_url.as_str();
         match mode {
-            TakeoverMode::Strict => {
-                let mut live_config = svc.read_gemini_live()?;
+            TakeoverMode::Strict | TakeoverMode::IfPresent => {
+                let Some(mut live_config) = mode.live_config(svc.read_gemini_live())? else {
+                    return Ok(());
+                };
 
                 ProxyService::apply_gemini_takeover_fields(&mut live_config, proxy_url);
 

@@ -40,43 +40,31 @@ impl ProxyService {
 
     /// 获取各应用的接管状态（是否改写该应用的 Live 配置指向本地代理）
     pub async fn get_takeover_status(&self) -> Result<ProxyTakeoverStatus, String> {
-        // 从 proxy_config.enabled 读取（优先），兼容旧的 live_backup 备份检测
-        let claude_enabled = self
-            .db
-            .get_proxy_config_for_app("claude")
-            .await
-            .map(|c| c.enabled)
-            .unwrap_or(false);
-        let codex_enabled = self
-            .db
-            .get_proxy_config_for_app("codex")
-            .await
-            .map(|c| c.enabled)
-            .unwrap_or(false);
-        let gemini_enabled = self
-            .db
-            .get_proxy_config_for_app("gemini")
-            .await
-            .map(|c| c.enabled)
-            .unwrap_or(false);
-        let grokbuild_enabled = self
-            .db
-            .get_proxy_config_for_app("grokbuild")
-            .await
-            .map(|c| c.enabled)
-            .unwrap_or(false);
-        // OpenCode and OpenClaw don't support proxy features, always return false
-        let opencode_enabled = false;
-        let openclaw_enabled = false;
+        // 从 proxy_config.enabled 读取；不支持代理的应用（OpenCode / OpenClaw …）恒为 false
+        let mut status = serde_json::to_value(ProxyTakeoverStatus::default())
+            .map_err(|e| format!("构建接管状态失败: {e}"))?;
+        for app in self.takeover_enabled_apps().await {
+            status[app.as_str()] = Value::Bool(true);
+        }
+        serde_json::from_value(status).map_err(|e| format!("构建接管状态失败: {e}"))
+    }
 
-        Ok(ProxyTakeoverStatus {
-            claude: claude_enabled,
-            codex: codex_enabled,
-            gemini: gemini_enabled,
-            grokbuild: grokbuild_enabled,
-            opencode: opencode_enabled,
-            openclaw: openclaw_enabled,
-        })
+    /// Takeover-capable apps whose `proxy_config.enabled` is set.
+    pub(super) async fn takeover_enabled_apps(&self) -> Vec<AppType> {
+        let mut enabled = Vec::new();
+        for live in app_live::takeover_apps() {
+            let app = live.app();
+            if self
+                .db
+                .get_proxy_config_for_app(app.as_str())
+                .await
+                .map(|c| c.enabled)
+                .unwrap_or(false)
+            {
+                enabled.push(app);
+            }
+        }
+        enabled
     }
 
     /// 为指定应用开启/关闭 Live 接管
@@ -335,24 +323,10 @@ impl ProxyService {
     }
 
     pub(super) async fn sync_live_to_providers(&self) -> Result<(), String> {
-        if let Ok(live_config) = self.read_claude_live() {
-            self.sync_live_config_to_provider(&AppType::Claude, &live_config)
-                .await?;
-        }
-
-        if let Ok(live_config) = self.read_codex_live() {
-            self.sync_live_config_to_provider(&AppType::Codex, &live_config)
-                .await?;
-        }
-
-        if let Ok(live_config) = self.read_gemini_live() {
-            self.sync_live_config_to_provider(&AppType::Gemini, &live_config)
-                .await?;
-        }
-
-        if let Ok(live_config) = self.read_grok_live() {
-            self.sync_live_config_to_provider(&AppType::GrokBuild, &live_config)
-                .await?;
+        for live in app_live::takeover_apps() {
+            if let Ok(live_config) = live.read(self) {
+                live.sync_live_to_provider(self, &live_config)?;
+            }
         }
 
         log::info!("Live 配置 Token 同步完成");
@@ -418,61 +392,14 @@ impl ProxyService {
     ///
     /// 因此不需要在 URL 中添加应用前缀。
     pub(super) async fn takeover_live_configs(&self) -> Result<(), String> {
-        let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
-        let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
-
-        // Claude: 修改 ANTHROPIC_BASE_URL，使用占位符替代真实 Token（代理会注入真实 Token）
-        if let Ok(mut live_config) = self.read_claude_live() {
-            let claude_provider = self.require_current_provider_for_app(&AppType::Claude)?;
-            let claude_provider = self.claude_provider_with_effective_settings(&claude_provider)?;
-            Self::apply_claude_takeover_fields_for_provider(
-                &mut live_config,
-                &proxy_url,
-                &claude_provider,
-            );
-            self.write_claude_live(&live_config)?;
-            log::info!("Claude Live 配置已接管，代理地址: {proxy_url}");
+        let urls = self.takeover_urls().await?;
+        for live in app_live::takeover_apps() {
+            live.apply_takeover(self, &urls, app_live::TakeoverMode::IfPresent)?;
         }
-
-        // Codex: project the selected provider through the local Responses endpoint.
-        if let Ok(mut live_config) = self.read_codex_live() {
-            let codex_provider = self.require_current_provider_for_app(&AppType::Codex)?;
-            Self::apply_codex_takeover_fields_for_provider(
-                &mut live_config,
-                &proxy_codex_base_url,
-                &codex_provider,
-            )?;
-
-            self.write_codex_takeover_live_for_provider(&live_config, Some(&codex_provider))?;
-            log::info!("Codex Live 配置已接管，代理地址: {proxy_codex_base_url}");
-        }
-
-        // Gemini: 修改 GOOGLE_GEMINI_BASE_URL，使用占位符替代真实 Token（代理会注入真实 Token）
-        if let Ok(mut live_config) = self.read_gemini_live() {
-            if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
-                env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(&proxy_url));
-                // 使用占位符，避免显示缺少 key 的警告
-                env.insert("GEMINI_API_KEY".to_string(), json!(proxy_token()));
-            } else {
-                live_config["env"] = json!({
-                    "GOOGLE_GEMINI_BASE_URL": &proxy_url,
-                    "GEMINI_API_KEY": proxy_token()
-                });
-            }
-            self.write_gemini_live(&live_config)?;
-            log::info!("Gemini Live 配置已接管，代理地址: {proxy_url}");
-        }
-
-        // Grok Build: keep its own provider namespace while reusing Responses forwarding.
-        if let Ok(mut live_config) = self.read_grok_live() {
-            Self::apply_grok_takeover_fields(&mut live_config, &proxy_grok_base_url)?;
-            self.write_grok_live(&live_config)?;
-            log::info!("Grok Build Live 配置已接管，代理地址: {proxy_grok_base_url}");
-        }
-
         Ok(())
     }
 
+    /// 接管指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
     pub(super) async fn takeover_live_config_strict(
         &self,
         app_type: &AppType,

@@ -31,7 +31,10 @@ impl ProxyService {
             build_effective_settings_with_common_config(self.db.as_ref(), &app_type_enum, provider)
                 .map_err(|e| format!("构建 {app_type} 有效配置失败: {e}"))?;
 
-        if matches!(app_type_enum, AppType::Codex) {
+        let live = crate::services::app_registry::get(&app_type_enum)
+            .takeover()
+            .ok_or_else(|| format!("未知的应用类型: {app_type}"))?;
+        if live.backup_merges_existing() {
             let existing_backup_value = self
                 .db
                 .get_live_backup(app_type)
@@ -44,56 +47,16 @@ impl ProxyService {
                 .transpose()?;
             // A stale takeover marker can survive without its DB backup (for
             // example after a partial cleanup). In that abnormal state the live
-            // auth file is still the only copy of the user's login, so use it as
-            // the preservation source instead of replacing it with the empty
-            // official seed snapshot.
-            let existing_backup_value =
-                existing_backup_value.or_else(|| self.read_codex_live().ok());
-
-            if let Some(existing_value) = existing_backup_value.as_ref() {
-                Self::preserve_toml_mcp_servers_from_existing_config(
-                    &mut effective_settings,
-                    existing_value,
-                )?;
-                Self::preserve_codex_auth_in_backup(
-                    &mut effective_settings,
-                    existing_value,
-                    crate::proxy::providers::is_codex_official_provider(provider),
-                )?;
-            }
-
-            // 统一会话开关：备份是接管释放时恢复 live 的来源，官方配置的
-            // 共享 custom 路由注入必须落在备份里，否则恢复后开关失效。
-            crate::codex_config::apply_codex_unified_session_bucket_to_settings(
-                provider.category.as_deref(),
+            // file is still the only copy of the user's settings, so use it as
+            // the preservation source instead.
+            let existing_backup_value = existing_backup_value.or_else(|| live.read(self).ok());
+            live.merge_existing_into_backup(
                 &mut effective_settings,
-            )
-            .map_err(|e| format!("注入统一会话路由失败: {e}"))?;
+                existing_backup_value.as_ref(),
+                provider,
+            )?;
         }
 
-        if matches!(app_type_enum, AppType::GrokBuild) {
-            let existing_value = self
-                .db
-                .get_live_backup(app_type)
-                .await
-                .map_err(|e| format!("读取 {app_type} 现有备份失败: {e}"))?
-                .map(|backup| {
-                    serde_json::from_str::<Value>(&backup.original_config)
-                        .map_err(|e| format!("解析 {app_type} 现有备份失败: {e}"))
-                })
-                .transpose()?
-                .or_else(|| self.read_grok_live().ok());
-            if let Some(existing_value) = existing_value.as_ref() {
-                Self::preserve_toml_mcp_servers_from_existing_config(
-                    &mut effective_settings,
-                    existing_value,
-                )?;
-            }
-        }
-
-        let live = crate::services::app_registry::get(&app_type_enum)
-            .takeover()
-            .ok_or_else(|| format!("未知的应用类型: {app_type}"))?;
         let backup_json = serde_json::to_string(&live.backup_payload(&effective_settings))
             .map_err(|e| format!("序列化 {} 配置失败: {e}", live.label()))?;
 
@@ -184,16 +147,12 @@ impl ProxyService {
                 self.update_live_backup_from_provider_inner(app_type, &provider)
                     .await?;
 
-                if matches!(app_type_enum, AppType::Claude) {
-                    self.sync_claude_live_from_provider_while_proxy_active(&provider)
-                        .await?;
-                } else if live_taken_over && matches!(app_type_enum, AppType::Codex) {
-                    self.sync_codex_live_from_provider_while_proxy_active(&provider)
-                        .await?;
-                } else if live_taken_over && matches!(app_type_enum, AppType::GrokBuild) {
-                    self.sync_grok_live_from_provider_while_proxy_active(&provider)
-                        .await?;
-                }
+                self.resync_live_from_provider_on_hot_switch(
+                    &app_type_enum,
+                    &provider,
+                    live_taken_over,
+                )
+                .await?;
             }
 
             if has_backup && !live_taken_over && matches!(app_type_enum, AppType::Codex) {
@@ -449,23 +408,32 @@ impl ProxyService {
             return;
         };
 
-        let live_result = if matches!(app_type, AppType::Claude) {
-            self.sync_claude_live_from_provider_while_proxy_active(&previous_provider)
-                .await
-        } else if live_taken_over && matches!(app_type, AppType::Codex) {
-            self.sync_codex_live_from_provider_while_proxy_active(&previous_provider)
-                .await
-        } else if live_taken_over && matches!(app_type, AppType::GrokBuild) {
-            self.sync_grok_live_from_provider_while_proxy_active(&previous_provider)
-                .await
-        } else {
-            Ok(())
-        };
+        let live_result = self
+            .resync_live_from_provider_on_hot_switch(app_type, &previous_provider, live_taken_over)
+            .await;
         if let Err(error) = live_result {
             log::error!(
                 "{} 热切换失败后恢复原 Live 配置失败: {error}",
                 app_type.as_str()
             );
         }
+    }
+
+    /// Rebuild the live config from `provider` during a hot switch (or its
+    /// rollback) for the apps whose takeover implementation asks for it.
+    async fn resync_live_from_provider_on_hot_switch(
+        &self,
+        app_type: &AppType,
+        provider: &Provider,
+        live_taken_over: bool,
+    ) -> Result<(), String> {
+        let Some(live) = crate::services::app_registry::get(app_type).takeover() else {
+            return Ok(());
+        };
+        if !live.resyncs_live_on_hot_switch(live_taken_over) {
+            return Ok(());
+        }
+        let urls = self.takeover_urls().await?;
+        live.sync_live_from_provider(self, &urls, provider)
     }
 }

@@ -375,13 +375,20 @@ impl ProxyService {
         &self,
         provider: &Provider,
     ) -> Result<(), String> {
+        let urls = self.takeover_urls().await?;
+        self.sync_claude_live_from_provider_with_urls(&urls, provider)
+    }
+
+    fn sync_claude_live_from_provider_with_urls(
+        &self,
+        urls: &TakeoverUrls,
+        provider: &Provider,
+    ) -> Result<(), String> {
         let effective_provider = self.claude_provider_with_effective_settings(provider)?;
         let mut effective_settings = effective_provider.settings_config.clone();
-        let (proxy_url, _) = self.build_proxy_urls().await?;
-
         Self::apply_claude_takeover_fields_for_provider(
             &mut effective_settings,
-            &proxy_url,
+            &urls.proxy_url,
             &effective_provider,
         );
         self.write_claude_live(&effective_settings)?;
@@ -416,8 +423,10 @@ impl TakeoverLive for ClaudeLive {
     ) -> Result<(), String> {
         let proxy_url = urls.proxy_url.as_str();
         match mode {
-            TakeoverMode::Strict => {
-                let mut live_config = svc.read_claude_live()?;
+            TakeoverMode::Strict | TakeoverMode::IfPresent => {
+                let Some(mut live_config) = mode.live_config(svc.read_claude_live())? else {
+                    return Ok(());
+                };
                 let claude_provider = svc.require_current_provider_for_app(&AppType::Claude)?;
                 let claude_provider =
                     svc.claude_provider_with_effective_settings(&claude_provider)?;
@@ -464,6 +473,18 @@ impl TakeoverLive for ClaudeLive {
             .and_then(|value| value.as_str())
             .is_some_and(|url| ProxyService::proxy_urls_match(url, proxy_url));
         Ok(ProxyService::is_claude_live_taken_over(&config) && base_url_matches)
+    }
+    /// Claude's live file is rebuilt on every hot switch, taken over or not.
+    fn resyncs_live_on_hot_switch(&self, _live_taken_over: bool) -> bool {
+        true
+    }
+    fn sync_live_from_provider(
+        &self,
+        svc: &ProxyService,
+        urls: &TakeoverUrls,
+        provider: &Provider,
+    ) -> Result<(), String> {
+        svc.sync_claude_live_from_provider_with_urls(urls, provider)
     }
     fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
         let provider_id =

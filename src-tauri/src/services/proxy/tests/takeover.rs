@@ -227,3 +227,25 @@ async fn bulk_takeover_requires_a_current_provider_when_live_exists() {
     let claude = service.read_claude_live().expect("claude live");
     assert_eq!(claude["env"]["ANTHROPIC_AUTH_TOKEN"], json!("claude-real"));
 }
+
+#[tokio::test]
+#[serial]
+async fn takeover_status_reports_enabled_registry_apps_only() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db.clone());
+    for app in ["codex", "grokbuild"] {
+        let mut config = db.get_proxy_config_for_app(app).await.expect("config");
+        config.enabled = true;
+        db.update_proxy_config_for_app(config)
+            .await
+            .expect("enable");
+    }
+
+    let status = service.get_takeover_status().await.expect("status");
+    assert_eq!(
+        serde_json::to_value(status).unwrap(),
+        json!({"claude": false, "codex": true, "gemini": false, "grokbuild": true, "opencode": false, "openclaw": false})
+    );
+}

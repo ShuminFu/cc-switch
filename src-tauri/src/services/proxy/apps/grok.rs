@@ -66,6 +66,15 @@ impl ProxyService {
         &self,
         provider: &Provider,
     ) -> Result<(), String> {
+        let urls = self.takeover_urls().await?;
+        self.sync_grok_live_from_provider_with_urls(&urls, provider)
+    }
+
+    fn sync_grok_live_from_provider_with_urls(
+        &self,
+        urls: &TakeoverUrls,
+        provider: &Provider,
+    ) -> Result<(), String> {
         let existing_live = self.read_grok_live().ok();
         let mut effective_settings = build_effective_settings_with_common_config(
             self.db.as_ref(),
@@ -79,9 +88,7 @@ impl ProxyService {
                 existing_live,
             )?;
         }
-        let (proxy_url, _) = self.build_proxy_urls().await?;
-        let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
-        Self::apply_grok_takeover_fields(&mut effective_settings, &proxy_grok_base_url)?;
+        Self::apply_grok_takeover_fields(&mut effective_settings, &urls.proxy_grok_base_url)?;
         self.write_grok_live(&effective_settings)
     }
 }
@@ -113,8 +120,10 @@ impl TakeoverLive for GrokLive {
     ) -> Result<(), String> {
         let proxy_grok_base_url = urls.proxy_grok_base_url.as_str();
         match mode {
-            TakeoverMode::Strict => {
-                let mut live_config = svc.read_grok_live()?;
+            TakeoverMode::Strict | TakeoverMode::IfPresent => {
+                let Some(mut live_config) = mode.live_config(svc.read_grok_live())? else {
+                    return Ok(());
+                };
                 ProxyService::apply_grok_takeover_fields(&mut live_config, proxy_grok_base_url)?;
                 svc.write_grok_live(&live_config)?;
                 log::info!("Grok Build Live 配置已接管，代理地址: {proxy_grok_base_url}");
@@ -144,6 +153,31 @@ impl TakeoverLive for GrokLive {
                     })
                 });
         Ok(ProxyService::is_grok_live_taken_over(&config) && base_url_matches)
+    }
+    fn backup_merges_existing(&self) -> bool {
+        true
+    }
+    fn merge_existing_into_backup(
+        &self,
+        settings: &mut Value,
+        existing: Option<&Value>,
+        _provider: &Provider,
+    ) -> Result<(), String> {
+        if let Some(existing_value) = existing {
+            ProxyService::preserve_toml_mcp_servers_from_existing_config(settings, existing_value)?;
+        }
+        Ok(())
+    }
+    fn resyncs_live_on_hot_switch(&self, live_taken_over: bool) -> bool {
+        live_taken_over
+    }
+    fn sync_live_from_provider(
+        &self,
+        svc: &ProxyService,
+        urls: &TakeoverUrls,
+        provider: &Provider,
+    ) -> Result<(), String> {
+        svc.sync_grok_live_from_provider_with_urls(urls, provider)
     }
     fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
         let provider_id =

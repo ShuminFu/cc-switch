@@ -27,8 +27,9 @@ pub(crate) trait TakeoverLive: Sync {
     }
     /// Rewrite the live config so the app talks to the local proxy.
     ///
-    /// `Strict` fails when the live config cannot be read; `BestEffort` skips
-    /// the app instead (each app keeps its own skip/error semantics).
+    /// `Strict` fails when the live config cannot be read; `IfPresent` skips a
+    /// missing live config but otherwise behaves like `Strict`; `BestEffort`
+    /// skips the app instead (each app keeps its own skip/error semantics).
     fn apply_takeover(
         &self,
         svc: &ProxyService,
@@ -40,6 +41,38 @@ pub(crate) trait TakeoverLive: Sync {
     /// Copy the real token from the live config back into the current provider
     /// row before takeover replaces it with a placeholder.
     fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String>;
+    /// Whether rebuilding the backup from a provider (hot switch) merges the
+    /// existing backup — or, without one, the live config — via
+    /// [`Self::merge_existing_into_backup`]. Default: no.
+    fn backup_merges_existing(&self) -> bool {
+        false
+    }
+    /// Carry what must survive a hot switch (MCP servers, native auth, ...)
+    /// from the existing backup into the backup rebuilt from `provider`.
+    fn merge_existing_into_backup(
+        &self,
+        _settings: &mut Value,
+        _existing: Option<&Value>,
+        _provider: &Provider,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Whether a hot switch (and its rollback) rebuilds the live config from
+    /// the provider via [`Self::sync_live_from_provider`]. `live_taken_over`
+    /// says whether the live file currently points at the proxy. Default: the
+    /// live file is left alone.
+    fn resyncs_live_on_hot_switch(&self, _live_taken_over: bool) -> bool {
+        false
+    }
+    /// Rebuild the live config from `provider` while the proxy owns it.
+    fn sync_live_from_provider(
+        &self,
+        _svc: &ProxyService,
+        _urls: &TakeoverUrls,
+        _provider: &Provider,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Local proxy endpoints each takeover-capable app is pointed at.
@@ -56,8 +89,28 @@ pub(crate) struct TakeoverUrls {
 pub(crate) enum TakeoverMode {
     /// The live config must exist; errors propagate.
     Strict,
+    /// Missing / unreadable live config is skipped; once it was read, the
+    /// takeover behaves like `Strict` (bulk takeover at proxy start).
+    IfPresent,
     /// Missing / unreadable live config is skipped.
     BestEffort,
+}
+
+impl TakeoverMode {
+    /// The live config to rewrite in `Strict` / `IfPresent` mode: `None` when
+    /// `IfPresent` and it could not be read.
+    pub(crate) fn live_config(self, read: Result<Value, String>) -> Result<Option<Value>, String> {
+        match (read, self) {
+            (Ok(config), _) => Ok(Some(config)),
+            (Err(_), TakeoverMode::IfPresent | TakeoverMode::BestEffort) => Ok(None),
+            (Err(e), TakeoverMode::Strict) => Err(e),
+        }
+    }
+}
+
+/// Every takeover-capable app, in registry order.
+pub(crate) fn takeover_apps() -> impl Iterator<Item = &'static dyn TakeoverLive> {
+    crate::services::app_registry::all().filter_map(|a| a.takeover())
 }
 
 pub(crate) fn unsupported() -> String {

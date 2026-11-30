@@ -379,6 +379,15 @@ impl ProxyService {
         &self,
         provider: &Provider,
     ) -> Result<(), String> {
+        let urls = self.takeover_urls().await?;
+        self.sync_codex_live_from_provider_with_urls(&urls, provider)
+    }
+
+    fn sync_codex_live_from_provider_with_urls(
+        &self,
+        urls: &TakeoverUrls,
+        provider: &Provider,
+    ) -> Result<(), String> {
         let existing_live = self.read_codex_live().ok();
         let mut effective_settings = build_effective_settings_with_common_config(
             self.db.as_ref(),
@@ -392,11 +401,9 @@ impl ProxyService {
                 existing_live,
             )?;
         }
-        let (_, proxy_codex_base_url) = self.build_proxy_urls().await?;
-
         Self::apply_codex_takeover_fields_for_provider(
             &mut effective_settings,
-            &proxy_codex_base_url,
+            &urls.proxy_codex_base_url,
             provider,
         )?;
 
@@ -432,8 +439,10 @@ impl TakeoverLive for CodexLive {
     ) -> Result<(), String> {
         let proxy_codex_base_url = urls.proxy_codex_base_url.as_str();
         match mode {
-            TakeoverMode::Strict => {
-                let mut live_config = svc.read_codex_live()?;
+            TakeoverMode::Strict | TakeoverMode::IfPresent => {
+                let Some(mut live_config) = mode.live_config(svc.read_codex_live())? else {
+                    return Ok(());
+                };
                 let codex_provider = svc.require_current_provider_for_app(&AppType::Codex)?;
                 ProxyService::apply_codex_takeover_fields_for_provider(
                     &mut live_config,
@@ -474,6 +483,43 @@ impl TakeoverLive for CodexLive {
                 })
             });
         Ok(ProxyService::is_codex_live_taken_over(&config) && base_url_matches)
+    }
+    fn backup_merges_existing(&self) -> bool {
+        true
+    }
+    fn merge_existing_into_backup(
+        &self,
+        settings: &mut Value,
+        existing: Option<&Value>,
+        provider: &Provider,
+    ) -> Result<(), String> {
+        if let Some(existing_value) = existing {
+            ProxyService::preserve_toml_mcp_servers_from_existing_config(settings, existing_value)?;
+            ProxyService::preserve_codex_auth_in_backup(
+                settings,
+                existing_value,
+                crate::proxy::providers::is_codex_official_provider(provider),
+            )?;
+        }
+
+        // 统一会话开关：备份是接管释放时恢复 live 的来源，官方配置的
+        // 共享 custom 路由注入必须落在备份里，否则恢复后开关失效。
+        crate::codex_config::apply_codex_unified_session_bucket_to_settings(
+            provider.category.as_deref(),
+            settings,
+        )
+        .map_err(|e| format!("注入统一会话路由失败: {e}"))
+    }
+    fn resyncs_live_on_hot_switch(&self, live_taken_over: bool) -> bool {
+        live_taken_over
+    }
+    fn sync_live_from_provider(
+        &self,
+        svc: &ProxyService,
+        urls: &TakeoverUrls,
+        provider: &Provider,
+    ) -> Result<(), String> {
+        svc.sync_codex_live_from_provider_with_urls(urls, provider)
     }
     fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
         let provider_id = crate::settings::get_effective_current_provider(&svc.db, &AppType::Codex)
