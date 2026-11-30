@@ -339,34 +339,21 @@ impl Database {
     }
 
     /// Periodic maintenance, always enabled regardless of auto-backup settings.
+    /// FIX-11 follow-up: runs in bounded batches (see `database::maintenance`).
     pub(crate) fn periodic_maintenance(&self) {
-        let mut reclaimed_rows = 0u64;
-        match self.cleanup_old_stream_check_logs(7) {
-            Ok(deleted) => {
-                reclaimed_rows += deleted;
-            }
-            Err(e) => {
-                log::warn!("Periodic stream_check_logs cleanup failed: {e}");
-            }
-        }
-        match self.rollup_and_prune(30) {
-            Ok(deleted) => {
-                reclaimed_rows += deleted;
-            }
-            Err(e) => {
-                log::warn!("Periodic rollup_and_prune failed: {e}");
-            }
-        }
-        if reclaimed_rows > 0 {
-            match self.conn.lock() {
-                Ok(conn) => {
-                    if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
-                        log::warn!("Periodic incremental vacuum failed: {e}");
-                    }
-                }
-                Err(e) => log::warn!("Periodic incremental vacuum skipped: {e}"),
-            }
-        }
+        let report = self.run_maintenance_batched(
+            super::maintenance::BATCH_ROWS,
+            super::maintenance::VACUUM_PAGES_PER_STEP,
+        );
+        log::info!(
+            "Maintenance: {} stream logs, {} usage rows pruned, {} pages freed; \
+             {} batches, longest writer hold {:?}",
+            report.stream_logs_deleted,
+            report.usage_rows_pruned,
+            report.vacuum_pages_freed,
+            report.stats.batches,
+            report.stats.longest_hold,
+        );
     }
 
     /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）

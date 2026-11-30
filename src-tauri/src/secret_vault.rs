@@ -21,7 +21,11 @@
 //! - Credentials inside TOML documents stored as JSON strings (Codex
 //!   `config` with `experimental_bearer_token`, Grok Build `config` with
 //!   `api_key`) are sealed in place with `toml_edit`, so the rest of the TOML
-//!   text is preserved byte for byte.
+//!   text is preserved byte for byte. The reference is written in the
+//!   secret's quote style (basic, literal, multi-line), and opening writes
+//!   the secret back in that style; when the style alone would not give the
+//!   original text back (unusual escapes), the original text is kept in the
+//!   vault next to the secret. The round trip is byte-identical.
 //! - Live config files (`~/.claude/settings.json`, `~/.codex/auth.json`, ...)
 //!   still contain keys by design: the CLIs read them from there.
 #![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
@@ -227,23 +231,52 @@ fn should_seal(key: &str, value: &str) -> bool {
         && !crate::proxy::access_token::is_proxy_token(v)
 }
 
-fn walk(value: &mut Value, key: Option<&str>, visit: &mut dyn FnMut(&str, &mut String)) {
+/// What [`walk`] does with each string value.
+trait Visitor {
+    /// Visit the string `value` found under `key`; may replace it.
+    fn visit(&mut self, key: &str, value: &mut String);
+
+    /// A TOML string holding `old`, written as `old_raw` in quote style
+    /// `quote`, is being replaced by `new`. Returns the exact TOML text to
+    /// write for `new` when there is a preferred one; otherwise `new` is
+    /// written in the same quote style as `old`.
+    fn toml_raw(
+        &mut self,
+        _old: &str,
+        _old_raw: Option<&str>,
+        _new: &str,
+        _quote: Option<TomlQuote>,
+    ) -> Option<String> {
+        None
+    }
+}
+
+/// A [`Visitor`] from a closure, for walks that do not care about TOML text.
+struct FnVisitor<F>(F);
+
+impl<F: FnMut(&str, &mut String)> Visitor for FnVisitor<F> {
+    fn visit(&mut self, key: &str, value: &mut String) {
+        (self.0)(key, value)
+    }
+}
+
+fn walk(value: &mut Value, key: Option<&str>, visitor: &mut dyn Visitor) {
     match value {
         Value::Object(map) => {
             for (k, child) in map.iter_mut() {
-                walk(child, Some(k), visit);
+                walk(child, Some(k), visitor);
             }
         }
         Value::Array(items) => {
             for item in items {
-                walk(item, key, visit);
+                walk(item, key, visitor);
             }
         }
         Value::String(s) => {
             if let Some(k) = key {
-                visit(k, s);
+                visitor.visit(k, s);
                 if is_toml_document_key(k) {
-                    walk_toml(s, visit);
+                    walk_toml(s, visitor);
                 }
             }
         }
@@ -258,11 +291,100 @@ fn is_toml_document_key(key: &str) -> bool {
     key == "config"
 }
 
+/// How a TOML string was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TomlQuote {
+    /// `"…"`
+    Basic,
+    /// `'…'`
+    Literal,
+    /// `"""…"""`
+    MultiLineBasic,
+    /// `'''…'''`
+    MultiLineLiteral,
+}
+
+impl TomlQuote {
+    fn of(raw: &str) -> Option<Self> {
+        if raw.starts_with("\"\"\"") {
+            Some(Self::MultiLineBasic)
+        } else if raw.starts_with("'''") {
+            Some(Self::MultiLineLiteral)
+        } else if raw.starts_with('"') {
+            Some(Self::Basic)
+        } else if raw.starts_with('\'') {
+            Some(Self::Literal)
+        } else {
+            None
+        }
+    }
+
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Basic => "basic",
+            Self::Literal => "literal",
+            Self::MultiLineBasic => "ml-basic",
+            Self::MultiLineLiteral => "ml-literal",
+        }
+    }
+
+    /// `value` written in this quote style, the way a person would usually
+    /// write it, or `None` when the style cannot hold it (a `'` in a literal
+    /// string, say).
+    fn render(self, value: &str) -> Option<String> {
+        // A newline right after the opening delimiter is not part of a
+        // multi-line string, so a value starting with one needs another.
+        let lead = if value.starts_with('\n') { "\n" } else { "" };
+        let raw = match self {
+            Self::Basic => format!("\"{}\"", escape_basic(value, false)),
+            Self::MultiLineBasic => format!("\"\"\"{lead}{}\"\"\"", escape_basic(value, true)),
+            Self::Literal => format!("'{value}'"),
+            Self::MultiLineLiteral => format!("'''{lead}{value}'''"),
+        };
+        toml_string_from_raw(&raw, value).map(|_| raw)
+    }
+}
+
+fn escape_basic(value: &str, multi_line: bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' if multi_line => out.push('\n'),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if c < ' ' || c == '\u{7f}' => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The TOML string written as `raw`, if `raw` is one and holds `expected`.
+fn toml_string_from_raw(raw: &str, expected: &str) -> Option<toml_edit::Formatted<String>> {
+    match raw.parse::<toml_edit::Value>().ok()? {
+        toml_edit::Value::String(f) if f.value() == expected => Some(f),
+        _ => None,
+    }
+}
+
+/// Vault entry recording how a TOML-embedded secret was written, for the
+/// rare text that its quote style alone does not reproduce (escapes such as
+/// `A`, a literal tab in a basic string, line-ending backslashes).
+fn toml_raw_entry(reference: &str, quote: TomlQuote) -> String {
+    format!("{reference}#toml-{}", quote.tag())
+}
+
 /// Visit every string value of the TOML document in `text`, keyed by its TOML
 /// key. When the visitor changes a value, the document is re-rendered with
 /// `toml_edit`, so everything except the changed values is preserved byte for
-/// byte. Text that is not TOML is left alone.
-fn walk_toml(text: &mut String, visit: &mut dyn FnMut(&str, &mut String)) {
+/// byte, and the changed values keep their quote style. Text that is not TOML
+/// is left alone.
+fn walk_toml(text: &mut String, visitor: &mut dyn Visitor) {
     if !text.contains('=') {
         return;
     }
@@ -270,35 +392,31 @@ fn walk_toml(text: &mut String, visit: &mut dyn FnMut(&str, &mut String)) {
         return;
     };
     let mut changed = false;
-    walk_toml_table(doc.as_table_mut(), visit, &mut changed);
+    walk_toml_table(doc.as_table_mut(), visitor, &mut changed);
     if changed {
         *text = doc.to_string();
     }
 }
 
-fn walk_toml_table(
-    table: &mut toml_edit::Table,
-    visit: &mut dyn FnMut(&str, &mut String),
-    changed: &mut bool,
-) {
+fn walk_toml_table(table: &mut toml_edit::Table, visitor: &mut dyn Visitor, changed: &mut bool) {
     for (k, item) in table.iter_mut() {
         let k = k.get().to_string();
-        walk_toml_item(item, &k, visit, changed);
+        walk_toml_item(item, &k, visitor, changed);
     }
 }
 
 fn walk_toml_item(
     item: &mut toml_edit::Item,
     key: &str,
-    visit: &mut dyn FnMut(&str, &mut String),
+    visitor: &mut dyn Visitor,
     changed: &mut bool,
 ) {
     match item {
-        toml_edit::Item::Value(v) => walk_toml_value(v, key, visit, changed),
-        toml_edit::Item::Table(t) => walk_toml_table(t, visit, changed),
+        toml_edit::Item::Value(v) => walk_toml_value(v, key, visitor, changed),
+        toml_edit::Item::Table(t) => walk_toml_table(t, visitor, changed),
         toml_edit::Item::ArrayOfTables(a) => {
             for t in a.iter_mut() {
-                walk_toml_table(t, visit, changed);
+                walk_toml_table(t, visitor, changed);
             }
         }
         toml_edit::Item::None => {}
@@ -308,18 +426,30 @@ fn walk_toml_item(
 fn walk_toml_value(
     value: &mut toml_edit::Value,
     key: &str,
-    visit: &mut dyn FnMut(&str, &mut String),
+    visitor: &mut dyn Visitor,
     changed: &mut bool,
 ) {
     match value {
         toml_edit::Value::String(f) => {
             let original = f.value().clone();
             let mut s = original.clone();
-            visit(key, &mut s);
+            visitor.visit(key, &mut s);
             if s != original {
-                let decor = f.decor().clone();
-                let mut replaced = toml_edit::Formatted::new(s);
-                *replaced.decor_mut() = decor;
+                let raw = f
+                    .as_repr()
+                    .and_then(|r| r.as_raw().as_str())
+                    .map(str::to_owned);
+                let quote = raw.as_deref().and_then(TomlQuote::of);
+                let preferred = visitor.toml_raw(&original, raw.as_deref(), &s, quote);
+                let mut replaced = preferred
+                    .and_then(|r| toml_string_from_raw(&r, &s))
+                    .or_else(|| {
+                        quote
+                            .and_then(|q| q.render(&s))
+                            .and_then(|r| toml_string_from_raw(&r, &s))
+                    })
+                    .unwrap_or_else(|| toml_edit::Formatted::new(s));
+                *replaced.decor_mut() = f.decor().clone();
                 *f = replaced;
                 *changed = true;
             }
@@ -327,15 +457,82 @@ fn walk_toml_value(
         toml_edit::Value::InlineTable(t) => {
             for (k, v) in t.iter_mut() {
                 let k = k.get().to_string();
-                walk_toml_value(v, &k, visit, changed);
+                walk_toml_value(v, &k, visitor, changed);
             }
         }
         toml_edit::Value::Array(a) => {
             for v in a.iter_mut() {
-                walk_toml_value(v, key, visit, changed);
+                walk_toml_value(v, key, visitor, changed);
             }
         }
         _ => {}
+    }
+}
+
+/// Replaces credentials with references and collects the vault entries.
+struct SealVisitor<'k> {
+    key: &'k [u8; 32],
+    pending: Vec<(String, String)>,
+}
+
+impl Visitor for SealVisitor<'_> {
+    fn visit(&mut self, key: &str, value: &mut String) {
+        if should_seal(key, value) {
+            let r = reference_for(self.key, value);
+            self.pending.push((r.clone(), std::mem::replace(value, r)));
+        }
+    }
+
+    fn toml_raw(
+        &mut self,
+        old: &str,
+        old_raw: Option<&str>,
+        new: &str,
+        quote: Option<TomlQuote>,
+    ) -> Option<String> {
+        if let (Some(raw), Some(quote)) = (old_raw, quote) {
+            if new.starts_with(REF_PREFIX) && quote.render(old).as_deref() != Some(raw) {
+                self.pending
+                    .push((toml_raw_entry(new, quote), raw.to_string()));
+            }
+        }
+        // The reference itself is written in the secret's quote style.
+        None
+    }
+}
+
+/// Resolves references against the vault map.
+struct OpenVisitor<'m> {
+    map: &'m BTreeMap<String, String>,
+    missing: usize,
+}
+
+impl Visitor for OpenVisitor<'_> {
+    fn visit(&mut self, _key: &str, value: &mut String) {
+        if value.starts_with(REF_PREFIX) {
+            match self.map.get(value.as_str()) {
+                Some(secret) => *value = secret.clone(),
+                None => {
+                    self.missing += 1;
+                    value.clear();
+                }
+            }
+        }
+    }
+
+    fn toml_raw(
+        &mut self,
+        old: &str,
+        _old_raw: Option<&str>,
+        _new: &str,
+        quote: Option<TomlQuote>,
+    ) -> Option<String> {
+        // Checked against the resolved value by the caller.
+        let quote = quote?;
+        if !old.starts_with(REF_PREFIX) {
+            return None;
+        }
+        self.map.get(&toml_raw_entry(old, quote)).cloned()
     }
 }
 
@@ -349,13 +546,12 @@ pub fn seal(value: &Value) -> Value {
     let Some(key) = master_key() else {
         return out;
     };
-    let mut pending: Vec<(String, String)> = Vec::new();
-    walk(&mut out, None, &mut |k, s| {
-        if should_seal(k, s) {
-            let r = reference_for(&key, s);
-            pending.push((r.clone(), std::mem::replace(s, r)));
-        }
-    });
+    let mut visitor = SealVisitor {
+        key: &key,
+        pending: Vec::new(),
+    };
+    walk(&mut out, None, &mut visitor);
+    let pending = visitor.pending;
     if pending.is_empty() {
         return out;
     }
@@ -384,11 +580,15 @@ pub fn seal(value: &Value) -> Value {
 pub fn open(value: &Value) -> Value {
     let mut out = value.clone();
     let mut has_refs = false;
-    walk(&mut out, None, &mut |_, s| {
-        if s.starts_with(REF_PREFIX) {
-            has_refs = true;
-        }
-    });
+    walk(
+        &mut out,
+        None,
+        &mut FnVisitor(|_: &str, s: &mut String| {
+            if s.starts_with(REF_PREFIX) {
+                has_refs = true;
+            }
+        }),
+    );
     if !has_refs {
         return out;
     }
@@ -397,19 +597,12 @@ pub fn open(value: &Value) -> Value {
         return out;
     };
     let resolved = with_vault(&key, |map| {
-        let mut missing = 0usize;
-        walk(&mut out, None, &mut |_, s| {
-            if s.starts_with(REF_PREFIX) {
-                match map.get(s.as_str()) {
-                    Some(secret) => *s = secret.clone(),
-                    None => {
-                        missing += 1;
-                        s.clear();
-                    }
-                }
-            }
-        });
-        (missing, false)
+        let mut visitor = OpenVisitor {
+            map: &*map,
+            missing: 0,
+        };
+        walk(&mut out, None, &mut visitor);
+        (visitor.missing, false)
     });
     match resolved {
         Ok(0) => {}
@@ -533,9 +726,15 @@ mod tests {
         let opened = open(&sealed);
         assert_eq!(opened["config"].as_str().unwrap(), codex);
         assert_eq!(opened["auth"], settings["auth"]);
-        let opened_grok = opened["grok"]["config"].as_str().unwrap();
-        assert!(opened_grok.contains("tok-grok-2"));
-        assert!(opened_grok.contains("proxy = { api_key = \"PROXY_MANAGED\" }"));
+        // The single-quoted literal stays single-quoted, sealed and opened.
+        assert!(
+            sealed["grok"]["config"]
+                .as_str()
+                .unwrap()
+                .contains("api_key = 'ccs-secret://"),
+            "{sealed}"
+        );
+        assert_eq!(opened["grok"]["config"].as_str().unwrap(), grok);
         // Text form helpers handle the nested TOML too.
         let raw = serde_json::to_string(&settings).unwrap();
         let sealed_raw = seal_json_str(&raw);
@@ -551,6 +750,144 @@ mod tests {
             Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
             None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn toml_secrets_round_trip_byte_identical_in_every_quote_style() {
+        let home = tempfile::tempdir().unwrap();
+        let prev = std::env::var("CC_SWITCH_TEST_HOME").ok();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        set_thread_test_key(Some([6u8; 32]));
+        *VAULT.lock().unwrap() = None;
+
+        // (TOML line, secret it holds, how the sealed reference is quoted)
+        let cases: &[(&str, &str, &str)] = &[
+            ("api_key = 'sk-single-1'", "sk-single-1", "'ccs-secret://"),
+            (
+                "api_key = \"sk-double-2\"",
+                "sk-double-2",
+                "\"ccs-secret://",
+            ),
+            (
+                r#"api_key = "sk-\"quoted\"-\\back\\-\ttab-3""#,
+                "sk-\"quoted\"-\\back\\-\ttab-3",
+                "\"ccs-secret://",
+            ),
+            (
+                r"api_key = 'C:\keys\sk-literal-backslash-4'",
+                r"C:\keys\sk-literal-backslash-4",
+                "'ccs-secret://",
+            ),
+            // Escapes the quote style alone would not reproduce.
+            (
+                r#"api_key = "sk-\u0041\u00e9-unicode-5""#,
+                "sk-Aé-unicode-5",
+                "\"ccs-secret://",
+            ),
+            (
+                "api_key = \"sk-raw\ttab-6\"",
+                "sk-raw\ttab-6",
+                "\"ccs-secret://",
+            ),
+            // Multi-line strings, with and without the trimmed first newline.
+            (
+                "api_key = '''sk-ml-literal-7'''",
+                "sk-ml-literal-7",
+                "'''ccs-secret://",
+            ),
+            (
+                "api_key = '''\nsk-ml-literal-8'''",
+                "sk-ml-literal-8",
+                "'''ccs-secret://",
+            ),
+            (
+                "api_key = \"\"\"\nsk-ml-basic-\\\n    9\"\"\"",
+                "sk-ml-basic-9",
+                "\"\"\"ccs-secret://",
+            ),
+            (
+                "api_key = \"\"\"sk-ml-\"quoted\"-10\"\"\"",
+                "sk-ml-\"quoted\"-10",
+                "\"\"\"ccs-secret://",
+            ),
+        ];
+        for (line, secret, sealed_quote) in cases {
+            let doc = format!(
+                "# leading comment\n[model_providers.relay]\nbase_url = 'https://relay.example'\n{line}   # trailing\nproxy = {{ api_key = \"PROXY_MANAGED\", password = 'pw-{secret}' }}\n"
+            );
+            // The fixture must hold the secret it claims to.
+            let parsed: toml::Value = toml::from_str(&doc).unwrap();
+            assert_eq!(
+                parsed["model_providers"]["relay"]["api_key"].as_str(),
+                Some(*secret),
+                "{line}"
+            );
+            let settings = json!({ "config": doc });
+            let sealed = seal(&settings);
+            let sealed_doc = sealed["config"].as_str().unwrap();
+            assert!(!sealed_doc.contains("sk-"), "{sealed_doc}");
+            assert!(
+                sealed_doc.contains(&format!("api_key = {sealed_quote}")),
+                "{line} sealed as {sealed_doc}"
+            );
+            assert!(
+                sealed_doc.contains("password = 'ccs-secret://"),
+                "{sealed_doc}"
+            );
+            assert!(sealed_doc.contains("   # trailing\n"), "{sealed_doc}");
+            assert_eq!(seal(&settings), sealed, "refs are deterministic");
+
+            let opened = open(&sealed);
+            assert_eq!(opened["config"].as_str().unwrap(), doc, "{line}");
+            // Also through the text helpers and a fresh vault read.
+            *VAULT.lock().unwrap() = None;
+            let raw = serde_json::to_string(&settings).unwrap();
+            assert_eq!(open_json_str(&seal_json_str(&raw)), raw, "{line}");
+        }
+
+        // References sealed before quote styles were kept (always basic)
+        // still open, in basic quotes.
+        let sealed = seal(&json!({ "config": "api_key = 'sk-old-11'\n" }));
+        let legacy = sealed["config"].as_str().unwrap().replace('\'', "\"");
+        let opened = open(&json!({ "config": legacy }));
+        assert_eq!(opened["config"], "api_key = \"sk-old-11\"\n");
+
+        set_thread_test_key(None);
+        *VAULT.lock().unwrap() = None;
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
+
+    #[test]
+    fn toml_quote_render_round_trips_or_declines() {
+        for value in [
+            "plain",
+            "with \"quotes\"",
+            "back\\slash",
+            "tab\there",
+            "nl\nline",
+        ] {
+            for quote in [
+                TomlQuote::Basic,
+                TomlQuote::Literal,
+                TomlQuote::MultiLineBasic,
+                TomlQuote::MultiLineLiteral,
+            ] {
+                if let Some(raw) = quote.render(value) {
+                    assert_eq!(TomlQuote::of(&raw), Some(quote), "{raw}");
+                    assert!(toml_string_from_raw(&raw, value).is_some(), "{raw}");
+                }
+            }
+        }
+        assert_eq!(TomlQuote::Literal.render("it's"), None);
+        assert_eq!(TomlQuote::Literal.render("a\nb"), None);
+        assert_eq!(
+            TomlQuote::MultiLineLiteral.render("\nlead").as_deref(),
+            Some("'''\n\nlead'''")
+        );
     }
 
     #[test]

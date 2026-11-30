@@ -1,5 +1,6 @@
-//! FIX-11 cold-start measurement on a large synthetic database (ignored by
-//! default; it writes ~1 GB to a temp dir and takes minutes).
+//! FIX-11 cold-start and maintenance measurement on a large synthetic
+//! database (ignored by default; it writes ~2 GB to a temp dir and takes
+//! minutes).
 //!
 //! ```text
 //! CARGO_INCREMENTAL=0 cargo test --lib \
@@ -8,7 +9,12 @@
 //!   fix11_cold_start -- --ignored --nocapture
 //! ```
 //!
-//! `CC_SWITCH_BENCH_DB_MB` sets the database size (default 500). The two
+//! `CC_SWITCH_BENCH_DB_MB` sets the database size (default 500),
+//! `CC_SWITCH_BENCH_BATCH_ROWS` the maintenance batch size (default
+//! `maintenance::BATCH_ROWS`), and `CC_SWITCH_BENCH_ORDER=chronological`
+//! writes timestamps in insertion order, as real usage logs are, instead of
+//! scattering them over the table (the default, and the worst case for
+//! batched pruning). The two
 //! `--config` flags build SQLite optimised, as in a release build, so the
 //! numbers are not dominated by an `-O0` SQLite.
 //!
@@ -20,13 +26,28 @@
 //! - **before (683bebf3)**: `Database::init()` followed by the synchronous
 //!   `periodic_backup_if_needed()` that startup ran then. It is timed as its
 //!   two halves: `backup_if_due` (nothing has been backed up yet, so a backup
-//!   is due) and `periodic_maintenance` (stream-log cleanup,
-//!   `rollup_and_prune(30)`, `incremental_vacuum`).
-//! - **before, steady state**: the same, on a copy that was already
-//!   maintained and backed up, as on every later start before FIX-11.
+//!   is due) and the one-shot maintenance of that time
+//!   (`periodic_maintenance_one_shot`: stream-log cleanup,
+//!   `rollup_and_prune(30)`, `incremental_vacuum`, one statement each).
+//! - **batched maintenance (FIX-11 follow-up)**: the same backlog through
+//!   `run_maintenance_batched`, the code `periodic_maintenance` runs now.
+//! - **before, steady state**: an already maintained copy, as on every later
+//!   start.
 //! - **after (FIX-11)**: `Database::init()` followed by
 //!   `spawn_startup_maintenance`, which only spawns the delayed thread.
-
+//!
+//! During both maintenance runs two writers run concurrently, every 10 ms,
+//! and the longest time each waited is reported:
+//!
+//! - a UI-style write (`set_setting`) through the shared writer connection's
+//!   mutex;
+//! - a usage-log insert on its own connection with a 5 s busy timeout, like
+//!   the background `UsageLogWriter`. Inserts that hit the timeout are
+//!   counted as failed (the real writer would then drop the batch).
+//!
+//! The longest single hold of the writer is measured inside the maintenance
+//! code (`BatchStats`) for the batched run and per statement for the
+//! one-shot run.
 use super::*;
 use std::time::{Duration, Instant};
 
@@ -57,6 +78,11 @@ fn fill(db: &Database, path: &std::path::Path, target_mb: f64) -> u64 {
     ];
     let providers = ["p-relay", "p-official", "p-backup", "p-mirror", "p-cheap"];
     let apps = ["claude", "codex", "gemini"];
+    // Default: timestamps scattered over the table (worst case for batched
+    // pruning: every batch touches pages all over the file). Chronological:
+    // timestamps grow with the rowid, as when the proxy appends logs.
+    let chronological = std::env::var("CC_SWITCH_BENCH_ORDER").as_deref() == Ok("chronological");
+    let step = (span as f64 / (target_mb * 2900.0)).max(1.0);
     let mut rows = 0u64;
     loop {
         {
@@ -76,7 +102,11 @@ fn fill(db: &Database, path: &std::path::Path, target_mb: f64) -> u64 {
                     .unwrap();
                 for _ in 0..50_000 {
                     let i = rows as i64;
-                    let created = now - span + (i * 7919) % span;
+                    let created = if chronological {
+                        (now - span + (i as f64 * step) as i64).min(now - 1)
+                    } else {
+                        now - span + (i * 7919) % span
+                    };
                     let failed = i % 23 == 0;
                     stmt.execute(rusqlite::params![
                         format!("req-{i:012}-{:08x}", (i * 2654435761) & 0xffff_ffff),
@@ -166,14 +196,123 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
+/// Longest wait seen by one concurrent writer.
+#[derive(Default)]
+struct WaitStats {
+    writes: u64,
+    failed: u64,
+    longest: Duration,
+}
+
+impl std::fmt::Display for WaitStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "longest wait {:.0} ms over {} writes, {} failed",
+            ms(self.longest),
+            self.writes,
+            self.failed
+        )
+    }
+}
+
+/// Writers that run while maintenance runs (see the module docs).
+struct Probes {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    mutex_writer: std::thread::JoinHandle<WaitStats>,
+    own_connection_writer: std::thread::JoinHandle<WaitStats>,
+}
+
+impl Probes {
+    fn start(db: std::sync::Arc<Database>, path: std::path::PathBuf) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let mutex_writer = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut stats = WaitStats::default();
+                while !stop.load(Ordering::Relaxed) {
+                    let t = Instant::now();
+                    let ok = db.set_setting("bench_probe", &stats.writes.to_string());
+                    stats.longest = stats.longest.max(t.elapsed());
+                    stats.writes += 1;
+                    stats.failed += u64::from(ok.is_err());
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                stats
+            })
+        };
+        let own_connection_writer = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let conn = rusqlite::Connection::open(&path).unwrap();
+                conn.busy_timeout(Duration::from_secs(5)).unwrap();
+                let mut stats = WaitStats::default();
+                while !stop.load(Ordering::Relaxed) {
+                    let t = Instant::now();
+                    let ok = conn.execute(
+                        "INSERT INTO proxy_request_logs (request_id, provider_id, app_type,
+                         model, latency_ms, status_code, created_at)
+                         VALUES (?1, 'p-probe', 'claude', 'probe', 1, 200, ?2)",
+                        rusqlite::params![
+                            format!("probe-{}", stats.writes),
+                            chrono::Utc::now().timestamp()
+                        ],
+                    );
+                    stats.longest = stats.longest.max(t.elapsed());
+                    stats.writes += 1;
+                    stats.failed += u64::from(ok.is_err());
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                stats
+            })
+        };
+        // Let both writers start before the measured work.
+        std::thread::sleep(Duration::from_millis(50));
+        Self {
+            stop,
+            mutex_writer,
+            own_connection_writer,
+        }
+    }
+
+    fn finish(self) -> (WaitStats, WaitStats) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        (
+            self.mutex_writer.join().unwrap(),
+            self.own_connection_writer.join().unwrap(),
+        )
+    }
+}
+
+/// Totals that must not depend on how maintenance ran.
+fn outcome(db: &Database) -> (i64, i64, i64, i64) {
+    db.conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM proxy_request_logs WHERE provider_id <> 'p-probe'),
+                    (SELECT COUNT(*) FROM usage_daily_rollups),
+                    (SELECT SUM(request_count) FROM usage_daily_rollups),
+                    (SELECT SUM(total_cost_micros) FROM usage_daily_rollups)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap()
+}
+
 #[test]
-#[ignore = "benchmark: writes ~1 GB and takes minutes; see module docs"]
+#[ignore = "benchmark: writes ~2 GB and takes minutes; see module docs"]
 #[serial_test::serial]
 fn fix11_cold_start() {
     let target_mb: f64 = std::env::var("CC_SWITCH_BENCH_DB_MB")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(500.0);
+    let batch_rows: usize = std::env::var("CC_SWITCH_BENCH_BATCH_ROWS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(maintenance::BATCH_ROWS);
     let work = tempfile::tempdir().unwrap();
     let template = work.path().join("template.db");
 
@@ -188,23 +327,25 @@ fn fix11_cold_start() {
         t.elapsed().as_secs_f64()
     );
 
-    // ── before (683bebf3): init + synchronous periodic_backup_if_needed ──
-    let maintained = work.path().join("maintained.db");
+    // ── before (683bebf3): init + synchronous backup + one-shot maintenance ──
+    let one_shot_outcome;
     {
         let home = Home::with_copy_of(&template);
         let cold = drop_page_cache();
         let t0 = Instant::now();
-        let db = Database::init().expect("init");
+        let db = std::sync::Arc::new(Database::init().expect("init"));
         let init = t0.elapsed();
         let t1 = Instant::now();
         db.backup_if_due().expect("backup");
         let backup = t1.elapsed();
+        let probes = Probes::start(db.clone(), home.db_path());
         let t2 = Instant::now();
-        db.periodic_maintenance();
+        let steps = db.periodic_maintenance_one_shot();
         let maintenance = t2.elapsed();
+        let (mutex_writer, own_writer) = probes.finish();
         println!(
             "before (683bebf3), first start: init {:.0} ms + backup_if_due {:.0} ms + \
-             periodic_maintenance {:.0} ms = {:.0} ms (page cache dropped: {cold}); \
+             one-shot maintenance {:.0} ms = {:.0} ms (page cache dropped: {cold}); \
              db after: {:.0} MB",
             ms(init),
             ms(backup),
@@ -212,6 +353,62 @@ fn fix11_cold_start() {
             ms(init + backup + maintenance),
             size_mb(&home.db_path()),
         );
+        println!(
+            "  one-shot maintenance: stream cleanup {:.0} ms, rollup_and_prune {:.0} ms, \
+             incremental_vacuum {:.0} ms; longest writer hold {:.0} ms",
+            ms(steps[0]),
+            ms(steps[1]),
+            ms(steps[2]),
+            ms(steps.iter().copied().max().unwrap()),
+        );
+        println!("  concurrent set_setting (writer mutex): {mutex_writer}");
+        println!("  concurrent usage insert (own connection, 5 s busy timeout): {own_writer}");
+        one_shot_outcome = outcome(&db);
+    }
+
+    // ── FIX-11 follow-up: the same backlog through the batched maintenance ──
+    let maintained = work.path().join("maintained.db");
+    {
+        let home = Home::with_copy_of(&template);
+        let cold = drop_page_cache();
+        let db = std::sync::Arc::new(Database::init().expect("init"));
+        let probes = Probes::start(db.clone(), home.db_path());
+        let t0 = Instant::now();
+        let report = db.run_maintenance_batched(batch_rows, maintenance::VACUUM_PAGES_PER_STEP);
+        let total = t0.elapsed();
+        let (mutex_writer, own_writer) = probes.finish();
+        println!(
+            "batched maintenance (FIX-11 follow-up): {:.0} ms total (page cache dropped: {cold}); \
+             {} batches of <= {} rows / {} pages, writer held {:.0} ms in total, \
+             longest single hold {:.1} ms ({}); {} usage rows pruned, {} stream logs, \
+             {} pages freed; db after: {:.0} MB",
+            ms(total),
+            report.stats.batches,
+            batch_rows,
+            maintenance::VACUUM_PAGES_PER_STEP,
+            ms(report.stats.total_hold),
+            ms(report.stats.longest_hold),
+            report.stats.longest_step,
+            report.usage_rows_pruned,
+            report.stream_logs_deleted,
+            report.vacuum_pages_freed,
+            size_mb(&home.db_path()),
+        );
+        for (step, (batches, total, longest)) in &report.stats.per_step {
+            println!(
+                "  {step}: {batches} batches, held {:.0} ms in total, longest {:.1} ms",
+                ms(*total),
+                ms(*longest)
+            );
+        }
+        println!("  concurrent set_setting (writer mutex): {mutex_writer}");
+        println!("  concurrent usage insert (own connection, 5 s busy timeout): {own_writer}");
+        let batched_outcome = outcome(&db);
+        println!(
+            "  outcome (detail rows, rollup rows, rolled-up requests, rolled-up cost): \
+             one-shot {one_shot_outcome:?}, batched {batched_outcome:?}"
+        );
+        assert_eq!(batched_outcome, one_shot_outcome);
         db.conn
             .lock()
             .unwrap()
@@ -221,7 +418,7 @@ fn fix11_cold_start() {
         std::fs::copy(home.db_path(), &maintained).unwrap();
     }
 
-    // ── before, steady state: already maintained, backup not due ──
+    // ── steady state: already maintained, backup not due ──
     {
         let home = Home::with_copy_of(&maintained);
         // A recent backup exists, as after any earlier start.
@@ -240,7 +437,7 @@ fn fix11_cold_start() {
         db.periodic_maintenance();
         let maintenance = t2.elapsed();
         println!(
-            "before (683bebf3), later start: init {:.0} ms + backup_if_due {:.0} ms + \
+            "steady state, later start: init {:.0} ms + backup_if_due {:.0} ms + \
              periodic_maintenance {:.0} ms = {:.0} ms (page cache dropped: {cold})",
             ms(init),
             ms(backup),

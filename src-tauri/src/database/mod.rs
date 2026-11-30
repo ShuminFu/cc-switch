@@ -25,6 +25,7 @@
 
 pub(crate) mod backup;
 mod dao;
+pub(crate) mod maintenance;
 mod migration;
 pub(crate) mod pool;
 mod schema;
@@ -284,21 +285,12 @@ impl Database {
     }
 
     /// 执行一次数据库维护
+    ///
+    /// Same work as [`Database::periodic_maintenance`]: stream-log cleanup,
+    /// rollup + prune and incremental vacuum, in bounded batches that release
+    /// the writer lock in between (see `database::maintenance`).
     pub fn run_maintenance(&self) {
-        if let Err(e) = self.cleanup_old_stream_check_logs(7) {
-            log::warn!("stream_check_logs cleanup failed: {e}");
-        }
-        if let Err(e) = self.rollup_and_prune(30) {
-            log::warn!("rollup_and_prune failed: {e}");
-        }
-        match self.conn.lock() {
-            Ok(conn) => {
-                if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
-                    log::warn!("incremental vacuum failed: {e}");
-                }
-            }
-            Err(e) => log::warn!("incremental vacuum skipped: {e}"),
-        }
+        self.periodic_maintenance();
     }
 
     /// FIX-04：降低锁竞争
