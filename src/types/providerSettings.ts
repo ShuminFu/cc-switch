@@ -3,6 +3,8 @@ import type {
   CodexSettings,
   GeminiSettings,
   GrokBuildSettings,
+  OpenClawProviderConfig,
+  OpenCodeProviderConfig,
 } from "@/lib/api/bindings/provider_settings";
 
 /**
@@ -14,6 +16,8 @@ export type ProviderSettingsByApp = {
   codex: CodexSettings;
   gemini: GeminiSettings;
   grokbuild: GrokBuildSettings;
+  opencode: OpenCodeProviderConfig;
+  openclaw: OpenClawProviderConfig;
 };
 
 export type ProviderSettingsFor<A extends keyof ProviderSettingsByApp> =

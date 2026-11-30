@@ -888,7 +888,7 @@ requires_openai_auth = true"#
 ///   "models": { "gpt-4o": { "name": "GPT-4o" } }
 /// }
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct OpenCodeProviderConfig {
     /// AI SDK 包名，如 "@ai-sdk/openai-compatible", "@ai-sdk/anthropic"
     pub npm: String,
@@ -918,7 +918,7 @@ impl Default for OpenCodeProviderConfig {
 }
 
 /// OpenCode 供应商选项
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct OpenCodeProviderOptions {
     /// API 基础 URL
     #[serde(rename = "baseURL", skip_serializing_if = "Option::is_none")]
@@ -939,7 +939,7 @@ pub struct OpenCodeProviderOptions {
 }
 
 /// OpenCode 模型定义
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct OpenCodeModel {
     /// 模型显示名称
     pub name: String,
@@ -959,7 +959,7 @@ pub struct OpenCodeModel {
 }
 
 /// OpenCode 模型限制
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct OpenCodeModelLimit {
     /// 上下文 token 限制
     #[serde(skip_serializing_if = "Option::is_none")]

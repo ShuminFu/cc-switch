@@ -644,7 +644,9 @@ mod tests {
                 .typ::<crate::provider::ClaudeSettingsShape>()
                 .typ::<crate::provider::CodexSettingsShape>()
                 .typ::<crate::provider::GeminiSettingsShape>()
-                .typ::<crate::provider::GrokBuildSettingsShape>(),
+                .typ::<crate::provider::GrokBuildSettingsShape>()
+                .typ::<crate::provider::OpenCodeProviderConfig>()
+                .typ::<crate::openclaw_config::OpenClawProviderConfig>(),
             "provider_settings.ts",
         );
     }

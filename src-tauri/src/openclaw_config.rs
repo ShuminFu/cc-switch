@@ -86,7 +86,7 @@ pub struct OpenClawWriteOutcome {
 }
 
 /// OpenClaw 供应商配置（对应 models.providers 中的条目）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenClawProviderConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,7 +104,7 @@ pub struct OpenClawProviderConfig {
 }
 
 /// OpenClaw 模型条目
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenClawModelEntry {
     pub id: String,
@@ -121,7 +121,7 @@ pub struct OpenClawModelEntry {
 }
 
 /// OpenClaw 模型成本配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct OpenClawModelCost {
     pub input: f64,
     pub output: f64,

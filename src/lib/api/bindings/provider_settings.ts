@@ -36,6 +36,102 @@ export type GeminiSettings = { env?: Partial<{ [key in string]: string }> | null
  */
 export type GrokBuildSettings = { config?: string | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+/**
+ * OpenClaw 模型成本配置
+ */
+export type OpenClawModelCost = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { input: number; output: number }
+/**
+ * OpenClaw 模型条目
+ */
+export type OpenClawModelEntry = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { id: string; name?: string | null; alias?: string | null; cost?: OpenClawModelCost | null; contextWindow?: number | null }
+/**
+ * OpenClaw 供应商配置（对应 models.providers 中的条目）
+ */
+export type OpenClawProviderConfig = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { baseUrl?: string | null; apiKey?: string | null; api?: string | null; models: OpenClawModelEntry[]; headers: Partial<{ [key in string]: string }> }
+/**
+ * OpenCode 模型定义
+ */
+export type OpenCodeModel = 
+/**
+ * 额外字段（cost、modalities、thinking、variants 等）
+ * 使用 flatten 捕获所有未明确定义的字段
+ */
+(Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { 
+/**
+ * 模型显示名称
+ */
+name: string; 
+/**
+ * 模型限制（上下文和输出 token 数）
+ */
+limit?: OpenCodeModelLimit | null; 
+/**
+ * 模型额外选项（provider 路由等）
+ */
+options?: Partial<{ [key in string]: JsonValue }> | null }
+/**
+ * OpenCode 模型限制
+ */
+export type OpenCodeModelLimit = { 
+/**
+ * 上下文 token 限制
+ */
+context?: number | null; 
+/**
+ * 输出 token 限制
+ */
+output?: number | null }
+/**
+ * OpenCode 供应商的 settings_config 结构
+ * 
+ * OpenCode 使用 AI SDK 包名来指定供应商类型，与其他应用的配置格式不同。
+ * 配置示例：
+ * ```json
+ * {
+ * "npm": "@ai-sdk/openai-compatible",
+ * "options": { "baseURL": "https://api.example.com/v1", "apiKey": "sk-xxx" },
+ * "models": { "gpt-4o": { "name": "GPT-4o" } }
+ * }
+ * ```
+ */
+export type OpenCodeProviderConfig = { 
+/**
+ * AI SDK 包名，如 "@ai-sdk/openai-compatible", "@ai-sdk/anthropic"
+ */
+npm: string; 
+/**
+ * 供应商名称（可选，用于显示）
+ */
+name?: string | null; 
+/**
+ * 供应商选项（API 密钥、基础 URL 等）
+ */
+options?: OpenCodeProviderOptions; 
+/**
+ * 模型定义映射
+ */
+models?: Partial<{ [key in string]: OpenCodeModel }> }
+/**
+ * OpenCode 供应商选项
+ */
+export type OpenCodeProviderOptions = 
+/**
+ * 额外选项（timeout, setCacheKey 等）
+ * 使用 flatten 捕获所有未明确定义的字段
+ */
+(Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { 
+/**
+ * API 基础 URL
+ */
+baseURL?: string | null; 
+/**
+ * API 密钥（支持环境变量引用，如 "{env:API_KEY}"）
+ */
+apiKey?: string | null; 
+/**
+ * 自定义请求头
+ */
+headers?: Partial<{ [key in string]: string }> | null }
 
 /** tauri-specta globals **/
 
