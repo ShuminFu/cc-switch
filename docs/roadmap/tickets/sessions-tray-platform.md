@@ -124,8 +124,8 @@ Line references are against `613fef7`.
   3. Read the log level from settings before the logging plugin initializes, defaulting to Info.
 - **AC:** after a crash and relaunch, the previous log still exists, and the log directory stays at or under 30 MB.
 
-### PLAT-07 · Crash backtraces are unsymbolicated, and `crash.log` grows forever unseen · 🟡 Steps 2–3 done
-> `crash.log` now rotates to `crash.log.old` once it passes 1 MB. The panic hook also writes a `crash.pending` summary. On the next launch `take_last_crash` returns it once and then deletes it, and the app shows a "CC Switch crashed last time" toast with an "Open log folder" action. Covered by unit tests. Still open: step 1, shipping split debuginfo or logging module offsets so traces can be symbolicated.
+### PLAT-07 · ✅ Done · Crash backtraces are unsymbolicated, and `crash.log` grows forever unseen
+> `crash.log` now rotates to `crash.log.old` once it passes 1 MB. The panic hook also writes a `crash.pending` summary. On the next launch `take_last_crash` returns it once and then deletes it, and the app shows a "CC Switch crashed last time" toast with an "Open log folder" action. Covered by unit tests. Step 1: each crash report now has a "Symbolication" section listing every frame's instruction pointer as an offset from `cc_switch_crash_anchor`, a `#[no_mangle]` function. The offsets stay valid under ASLR, and the shipped binary stays stripped, so its size is unchanged. `scripts/symbolicate-crash.py crash.log <unstripped binary>` finds the anchor with `nm`, adds the offsets, and resolves them with `llvm-symbolizer`/`addr2line`. Build the unstripped binary from the release tag with `CARGO_PROFILE_RELEASE_STRIP=none cargo build --release`; stripping happens at link time, so code addresses match. Checked end to end: a report produced by the test binary resolves to the right functions and source lines.
 
 **Type** observability · **P2** · **M** · `Cargo.toml:~110`; `panic_hook.rs:~139, 176`
 - **Steps:**

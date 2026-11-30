@@ -90,6 +90,49 @@ fn get_system_info() -> String {
     )
 }
 
+/// 符号还原锚点（PLAT-07）：`#[no_mangle]` 保证未剥离的构建里有固定的符号名。
+/// 崩溃日志记录每一帧相对它的偏移，ASLR 下依然有效：
+/// `文件内地址 = nm 查到的锚点地址 + 偏移`，再交给 addr2line / llvm-symbolizer。
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn cc_switch_crash_anchor() {}
+
+pub(crate) const CRASH_ANCHOR_SYMBOL: &str = "cc_switch_crash_anchor";
+
+/// 当前调用栈各帧相对锚点的偏移（字节，可为负）
+pub(crate) fn relative_frame_offsets() -> (usize, Vec<i128>) {
+    let anchor = cc_switch_crash_anchor as *const () as usize;
+    let mut offsets = Vec::new();
+    backtrace::trace(|frame| {
+        offsets.push(frame.ip() as usize as i128 - anchor as i128);
+        offsets.len() < 128
+    });
+    (anchor, offsets)
+}
+
+fn format_offset(offset: i128) -> String {
+    if offset < 0 {
+        format!("-0x{:x}", -offset)
+    } else {
+        format!("+0x{offset:x}")
+    }
+}
+
+/// 崩溃日志中的符号还原段落；`scripts/symbolicate-crash.py` 解析这一格式。
+fn symbolication_section() -> String {
+    let (anchor, offsets) = relative_frame_offsets();
+    let mut out = format!(
+        "anchor: {CRASH_ANCHOR_SYMBOL} = 0x{anchor:x}\nversion: {}\ntarget: {}-{}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+    );
+    for (i, offset) in offsets.iter().enumerate() {
+        out.push_str(&format!("frame {i}: {}\n", format_offset(*offset)));
+    }
+    out
+}
+
 /// 设置 panic hook，捕获崩溃信息并写入日志文件
 ///
 /// 在应用启动时调用此函数，确保任何 panic 都会被记录。
@@ -158,6 +201,9 @@ pub fn setup_panic_hook() {
         // 捕获 backtrace（完整调用栈）
         let backtrace = std::backtrace::Backtrace::force_capture();
         let backtrace_str = format!("{backtrace}");
+        // 发布版剥离了符号：额外记录相对锚点的帧偏移，可用未剥离的同版本构建离线还原（PLAT-07）
+        let symbolication = std::panic::catch_unwind(symbolication_section)
+            .unwrap_or_else(|_| "unavailable".to_string());
 
         // 格式化日志条目
         let separator = "=".repeat(80);
@@ -184,6 +230,11 @@ Location: {location}
 Stack Trace (Backtrace)
 {sub_separator}
 {backtrace_str}
+
+{sub_separator}
+Symbolication
+{sub_separator}
+{symbolication}
 
 {separator}
 "#
@@ -258,5 +309,40 @@ mod tests {
         assert!(info.contains("OS:"));
         assert!(info.contains("Arch:"));
         assert!(info.contains("App Version:"));
+    }
+}
+
+#[cfg(test)]
+mod symbolication_tests {
+    #[inline(never)]
+    fn plat07_marker_frame() -> String {
+        let s = super::symbolication_section();
+        std::hint::black_box(s)
+    }
+
+    #[test]
+    fn section_lists_anchor_and_relative_frames() {
+        let section = plat07_marker_frame();
+        assert!(section.starts_with("anchor: cc_switch_crash_anchor = 0x"));
+        let frames = section.lines().filter(|l| l.starts_with("frame ")).count();
+        assert!(frames > 3, "{section}");
+        assert!(section
+            .lines()
+            .filter(|l| l.starts_with("frame "))
+            .all(|l| l.contains(": +0x") || l.contains(": -0x")));
+        // Lets scripts/symbolicate-crash.py be checked end to end against this test binary.
+        if let Ok(out) = std::env::var("CC_SWITCH_SYMBOLICATION_OUT") {
+            std::fs::write(
+                out,
+                format!("[CRASH REPORT] test\nMessage: plat07\n{section}"),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn offsets_are_signed_hex() {
+        assert_eq!(super::format_offset(0x10), "+0x10");
+        assert_eq!(super::format_offset(-0x10), "-0x10");
     }
 }
