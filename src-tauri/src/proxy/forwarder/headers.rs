@@ -194,6 +194,8 @@ fn is_hop_or_tracing_header(key_str: &str) -> bool {
         key_str,
         "content-length"
             | "transfer-encoding"
+            // FEAT-03: CC Switch's own proxy token never goes upstream.
+            | "x-cc-switch-token"
             | "x-forwarded-host"
             | "x-forwarded-port"
             | "x-forwarded-proto"

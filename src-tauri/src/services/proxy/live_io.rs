@@ -15,8 +15,12 @@ impl ProxyService {
         provider: Option<&Provider>,
     ) -> Result<String, String> {
         if provider.is_some_and(crate::proxy::providers::is_codex_official_provider) {
-            return crate::codex_config::apply_codex_official_proxy_route(toml_str, proxy_url)
-                .map_err(|e| format!("生成 Codex 官方接管配置失败: {e}"));
+            let routed = crate::codex_config::apply_codex_official_proxy_route(toml_str, proxy_url)
+                .map_err(|e| format!("生成 Codex 官方接管配置失败: {e}"))?;
+            // FEAT-03: Authorization carries the ChatGPT login here, so the
+            // proxy access token travels in its own header.
+            return crate::codex_config::set_codex_proxy_token_header(&routed, &proxy_token())
+                .map_err(|e| format!("写入 Codex 代理令牌失败: {e}"));
         }
 
         let updated = crate::codex_config::update_codex_toml_field(toml_str, "base_url", proxy_url)
@@ -33,7 +37,8 @@ impl ProxyService {
                     .map_err(|e| format!("更新 Codex 上游模型失败: {e}"))?;
         }
 
-        Ok(updated)
+        crate::codex_config::set_codex_proxy_token_header(&updated, &proxy_token())
+            .map_err(|e| format!("写入 Codex 代理令牌失败: {e}"))
     }
 
     pub(super) fn apply_codex_takeover_auth_placeholder(
@@ -45,11 +50,11 @@ impl ProxyService {
         }
 
         if let Some(auth) = settings.get_mut("auth").and_then(|v| v.as_object_mut()) {
-            auth.insert("OPENAI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
+            auth.insert("OPENAI_API_KEY".to_string(), json!(proxy_token()));
         } else if let Some(root) = settings.as_object_mut() {
             root.insert(
                 "auth".to_string(),
-                json!({ "OPENAI_API_KEY": PROXY_TOKEN_PLACEHOLDER }),
+                json!({ "OPENAI_API_KEY": proxy_token() }),
             );
         }
     }
@@ -151,8 +156,10 @@ impl ProxyService {
                     config.get("auth"),
                     config.get("config").and_then(|v| v.as_str()),
                 ) {
-                    if auth.get("OPENAI_API_KEY").and_then(|v| v.as_str())
-                        == Some(PROXY_TOKEN_PLACEHOLDER)
+                    if auth
+                        .get("OPENAI_API_KEY")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(is_proxy_token)
                     {
                         let live_config = crate::codex_config::prepare_codex_provider_live_config(
                             auth, config_str,
@@ -185,7 +192,9 @@ impl ProxyService {
     }
 
     pub(super) fn codex_auth_has_proxy_placeholder(auth: &Value) -> bool {
-        auth.get("OPENAI_API_KEY").and_then(|v| v.as_str()) == Some(PROXY_TOKEN_PLACEHOLDER)
+        auth.get("OPENAI_API_KEY")
+            .and_then(|v| v.as_str())
+            .is_some_and(is_proxy_token)
     }
 
     pub(super) fn write_codex_takeover_live_for_provider(

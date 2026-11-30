@@ -1,0 +1,110 @@
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import "@testing-library/jest-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ProxyAccessTokens } from "@/components/proxy/ProxyAccessTokens";
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("@/components/ui/switch", () => ({
+  Switch: ({ checked, onCheckedChange, ...props }: any) => (
+    <button
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onCheckedChange?.(!checked)}
+      {...props}
+    />
+  ),
+}));
+
+const { api } = vi.hoisted(() => ({
+  api: {
+    getAccessToken: vi.fn(),
+    regenerateAccessToken: vi.fn(),
+    getLanClientsEnabled: vi.fn(),
+    setLanClientsEnabled: vi.fn(),
+    listClientTokens: vi.fn(),
+    createClientToken: vi.fn(),
+    revokeClientToken: vi.fn(),
+  },
+}));
+vi.mock("@/lib/api/proxy", () => ({ proxyApi: api }));
+
+function renderIt() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <ProxyAccessTokens />
+    </QueryClientProvider>,
+  );
+}
+
+describe("ProxyAccessTokens", () => {
+  beforeEach(() => {
+    Object.values(api).forEach((fn) => fn.mockReset());
+    api.getAccessToken.mockResolvedValue("PROXY_MANAGED-aaa");
+    api.getLanClientsEnabled.mockResolvedValue(false);
+    api.listClientTokens.mockResolvedValue([]);
+  });
+
+  it("shows the access token and regenerates it", async () => {
+    api.regenerateAccessToken.mockResolvedValue("PROXY_MANAGED-bbb");
+    renderIt();
+    const field = (await screen.findByLabelText(
+      "proxy.accessToken.label",
+    )) as HTMLInputElement;
+    await waitFor(() => expect(field.value).toBe("PROXY_MANAGED-aaa"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "proxy.accessToken.regenerate" }),
+    );
+    await waitFor(() => expect(field.value).toBe("PROXY_MANAGED-bbb"));
+  });
+
+  it("hides device tokens until LAN clients are allowed", async () => {
+    api.setLanClientsEnabled.mockResolvedValue(undefined);
+    renderIt();
+    await screen.findByLabelText("proxy.accessToken.label");
+    expect(screen.queryByTestId("proxy-client-tokens")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch"));
+    await waitFor(() =>
+      expect(api.setLanClientsEnabled).toHaveBeenCalledWith(true),
+    );
+    expect(
+      await screen.findByTestId("proxy-client-tokens"),
+    ).toBeInTheDocument();
+  });
+
+  it("creates and revokes a device token", async () => {
+    api.getLanClientsEnabled.mockResolvedValue(true);
+    api.createClientToken.mockResolvedValue({
+      id: "c1",
+      name: "Laptop",
+      token: "ccs-client-1",
+      createdAt: 1,
+    });
+    api.revokeClientToken.mockResolvedValue(undefined);
+    renderIt();
+    const name = await screen.findByLabelText("proxy.accessToken.clientName");
+    fireEvent.change(name, { target: { value: "Laptop" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: /proxy.accessToken.addClient/ }),
+    );
+    await waitFor(() =>
+      expect(api.createClientToken).toHaveBeenCalledWith("Laptop"),
+    );
+    expect(await screen.findByText("Laptop")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "proxy.accessToken.revoke" }),
+    );
+    await waitFor(() =>
+      expect(api.revokeClientToken).toHaveBeenCalledWith("c1"),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Laptop")).not.toBeInTheDocument(),
+    );
+  });
+});

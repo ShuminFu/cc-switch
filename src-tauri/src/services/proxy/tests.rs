@@ -1,3 +1,6 @@
+/// Unit tests never initialise the install token, so takeover writes the
+/// legacy placeholder (see `access_token::cache`).
+const LEGACY_TOKEN: &str = crate::proxy::access_token::LEGACY_PLACEHOLDER;
 /// QA-04 / SEC-03：通过真实 HTTP 请求验证代理守卫
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn proxy_guard_rejects_browser_style_requests_over_http() {
@@ -43,6 +46,82 @@ async fn proxy_guard_rejects_browser_style_requests_over_http() {
         .await
         .unwrap();
     assert_eq!(simple.status().as_u16(), 415);
+
+    service.stop().await.expect("stop");
+}
+
+/// FEAT-03 over real HTTP: every route except `/health` needs the access
+/// token, presented the way each client sends its API key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_requires_access_token_over_http() {
+    let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
+    let mut config = db.get_proxy_config().await.expect("proxy config");
+    config.listen_port = 0;
+    db.update_proxy_config(config).await.expect("update config");
+    let token = crate::proxy::access_token::get_or_create_install_token(&db).expect("token");
+    let client_token = crate::proxy::access_token::create_client_token(&db, "Laptop")
+        .expect("client token")
+        .token;
+    let service = super::ProxyService::new(db.clone());
+    let info = service.start().await.expect("start");
+    let base = format!("http://127.0.0.1:{}", info.port);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let post = |path: &str| {
+        client
+            .post(format!("{base}{path}"))
+            .header("Content-Type", "application/json")
+            .body("{}")
+    };
+
+    // Liveness stays open.
+    let health = client.get(format!("{base}/health")).send().await.unwrap();
+    assert!(health.status().is_success());
+
+    // No token, the old fixed placeholder, or a random key: 401.
+    for req in [
+        post("/v1/messages"),
+        post("/v1/messages").header("x-api-key", "PROXY_MANAGED"),
+        post("/v1/responses").header("Authorization", "Bearer sk-not-ours"),
+        client.get(format!("{base}/status")),
+    ] {
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 401);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["error"]["type"], "authentication_error");
+    }
+
+    // With the token (any client location) the guard lets the request through;
+    // whatever happens next (no provider configured) is not a 401.
+    for req in [
+        post("/v1/messages").header("x-api-key", &token),
+        post("/v1/messages").header("Authorization", format!("Bearer {token}")),
+        post("/v1/responses")
+            .header("Authorization", "Bearer chatgpt-oauth")
+            .header("x-cc-switch-token", &token),
+        post(&format!(
+            "/v1beta/models/gemini-pro:generateContent?key={token}"
+        )),
+        post("/v1/messages").header("x-cc-switch-token", &client_token),
+        client
+            .get(format!("{base}/status"))
+            .header("x-cc-switch-token", &token),
+    ] {
+        let status = req.send().await.unwrap().status().as_u16();
+        assert_ne!(status, 401);
+        assert_ne!(status, 403);
+    }
+
+    // A revoked client token stops working immediately.
+    let id = crate::proxy::access_token::list_client_tokens(&db).unwrap()[0]
+        .id
+        .clone();
+    crate::proxy::access_token::revoke_client_token(&db, &id).unwrap();
+    let revoked = post("/v1/messages")
+        .header("x-cc-switch-token", &client_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked.status().as_u16(), 401);
 
     service.stop().await.expect("stop");
 }
@@ -196,7 +275,7 @@ fn managed_account_claude_takeover_uses_api_key_placeholder() {
     assert_eq!(
         env.get("ANTHROPIC_API_KEY")
             .and_then(|value| value.as_str()),
-        Some(PROXY_TOKEN_PLACEHOLDER)
+        Some(LEGACY_TOKEN)
     );
     assert!(
         env.get("ANTHROPIC_AUTH_TOKEN").is_none(),
@@ -282,7 +361,7 @@ fn managed_account_claude_takeover_sources_copilot_models_from_provider() {
         "CLAUDE_CODE_SUBAGENT_MODEL",
         Some("claude-sonnet-4.6[1M]"),
     );
-    assert_env_str(env, "ANTHROPIC_API_KEY", Some(PROXY_TOKEN_PLACEHOLDER));
+    assert_env_str(env, "ANTHROPIC_API_KEY", Some(LEGACY_TOKEN));
     assert_env_str(env, "ANTHROPIC_AUTH_TOKEN", None);
 }
 
@@ -389,7 +468,7 @@ fn managed_account_claude_takeover_sources_codex_models_from_provider() {
     assert_env_str(env, "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME", Some("gpt-5.4"));
     // Codex 系只保留 AUTH_TOKEN；双键会触发 Claude Code 告警（#4919）
     assert_env_str(env, "ANTHROPIC_API_KEY", None);
-    assert_env_str(env, "ANTHROPIC_AUTH_TOKEN", Some(PROXY_TOKEN_PLACEHOLDER));
+    assert_env_str(env, "ANTHROPIC_AUTH_TOKEN", Some(LEGACY_TOKEN));
 }
 
 #[test]
@@ -422,7 +501,7 @@ fn managed_account_claude_takeover_codex_injects_auth_token_without_preexisting_
         .and_then(|value| value.as_object())
         .expect("env should exist");
     assert_env_str(env, "ANTHROPIC_API_KEY", None);
-    assert_env_str(env, "ANTHROPIC_AUTH_TOKEN", Some(PROXY_TOKEN_PLACEHOLDER));
+    assert_env_str(env, "ANTHROPIC_AUTH_TOKEN", Some(LEGACY_TOKEN));
 }
 
 #[test]
@@ -454,7 +533,7 @@ fn managed_account_claude_takeover_codex_by_base_url_keeps_auth_token() {
         .and_then(|value| value.as_object())
         .expect("env should exist");
     assert_env_str(env, "ANTHROPIC_API_KEY", None);
-    assert_env_str(env, "ANTHROPIC_AUTH_TOKEN", Some(PROXY_TOKEN_PLACEHOLDER));
+    assert_env_str(env, "ANTHROPIC_AUTH_TOKEN", Some(LEGACY_TOKEN));
 }
 
 // #4919 复现场景：从第三方 Claude 供应商（live 已有 AUTH_TOKEN）切换到
@@ -492,7 +571,7 @@ fn managed_account_claude_takeover_codex_from_third_party_keeps_single_auth_key(
         .get("env")
         .and_then(|value| value.as_object())
         .expect("env should exist");
-    assert_env_str(env, "ANTHROPIC_AUTH_TOKEN", Some(PROXY_TOKEN_PLACEHOLDER));
+    assert_env_str(env, "ANTHROPIC_AUTH_TOKEN", Some(LEGACY_TOKEN));
     assert_env_str(env, "ANTHROPIC_API_KEY", None);
 }
 
@@ -529,7 +608,7 @@ fn managed_account_claude_takeover_copilot_removes_stale_auth_token() {
         .get("env")
         .and_then(|value| value.as_object())
         .expect("env should exist");
-    assert_env_str(env, "ANTHROPIC_API_KEY", Some(PROXY_TOKEN_PLACEHOLDER));
+    assert_env_str(env, "ANTHROPIC_API_KEY", Some(LEGACY_TOKEN));
     assert_env_str(env, "ANTHROPIC_AUTH_TOKEN", None);
 }
 
@@ -549,7 +628,7 @@ fn normal_claude_takeover_without_token_keeps_auth_token_fallback() {
             .get("env")
             .and_then(|env| env.get("ANTHROPIC_AUTH_TOKEN"))
             .and_then(|value| value.as_str()),
-        Some(PROXY_TOKEN_PLACEHOLDER)
+        Some(LEGACY_TOKEN)
     );
     assert!(
         live_config
@@ -677,7 +756,7 @@ wire_api = "responses"
     provider.category = Some("custom".to_string());
     let takeover_settings = json!({
         "auth": {
-            "OPENAI_API_KEY": PROXY_TOKEN_PLACEHOLDER
+            "OPENAI_API_KEY": LEGACY_TOKEN
         },
         "config": r#"model_provider = "rightcode"
 model = "gpt-5-codex"
@@ -708,7 +787,7 @@ wire_api = "responses"
         "proxy placeholder should move into config.toml instead of auth.json"
     );
     assert!(
-        live_config.contains(PROXY_TOKEN_PLACEHOLDER),
+        live_config.contains(LEGACY_TOKEN),
         "live config should carry the proxy placeholder token"
     );
 
@@ -790,7 +869,7 @@ wire_api = "responses"
     let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
         .expect("read live config");
     assert!(
-        live_config.contains(PROXY_TOKEN_PLACEHOLDER),
+        live_config.contains(LEGACY_TOKEN),
         "takeover placeholder should move into config.toml"
     );
     assert!(
@@ -876,7 +955,7 @@ wire_api = "responses"
     let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
         .expect("read live config");
     assert!(
-        live_config.contains(PROXY_TOKEN_PLACEHOLDER),
+        live_config.contains(LEGACY_TOKEN),
         "takeover placeholder should move into config.toml"
     );
 
@@ -956,7 +1035,10 @@ wire_api = "responses"
         &official_live
     ));
     assert!(official_live.contains("requires_openai_auth = true"));
-    assert!(!official_live.contains(PROXY_TOKEN_PLACEHOLDER));
+    // FEAT-03: the ChatGPT login owns Authorization; the proxy token rides only
+    // in the dedicated header, never as a bearer token.
+    assert!(!official_live.contains("experimental_bearer_token"));
+    assert!(official_live.contains(&format!("x-cc-switch-token = \"{LEGACY_TOKEN}\"")));
 
     service
         .hot_switch_provider("codex", "rightcode")
@@ -969,7 +1051,7 @@ wire_api = "responses"
     );
     let third_party_live = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
         .expect("read third-party takeover config");
-    assert!(third_party_live.contains(PROXY_TOKEN_PLACEHOLDER));
+    assert!(third_party_live.contains(LEGACY_TOKEN));
     assert!(!crate::codex_config::codex_config_has_official_proxy_route(
         &third_party_live
     ));
@@ -988,7 +1070,11 @@ wire_api = "responses"
     assert!(crate::codex_config::codex_config_has_official_proxy_route(
         &official_live
     ));
-    assert!(!official_live.contains(PROXY_TOKEN_PLACEHOLDER));
+    // Only the official provider's header carries the token; the stale
+    // third-party table and bearer placeholder are cleaned up.
+    assert!(!official_live.contains("experimental_bearer_token"));
+    assert_eq!(official_live.matches(LEGACY_TOKEN).count(), 1);
+    assert!(official_live.contains(&format!("x-cc-switch-token = \"{LEGACY_TOKEN}\"")));
 
     service
         .set_takeover_for_app("codex", false)
@@ -1389,7 +1475,7 @@ wire_api = "responses"
     let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
         .expect("read live config");
     assert!(
-        live_config.contains(PROXY_TOKEN_PLACEHOLDER),
+        live_config.contains(LEGACY_TOKEN),
         "activation-time provider sync must keep the proxy bearer placeholder"
     );
     assert!(
@@ -1514,7 +1600,7 @@ wire_api = "responses"
         "stale enabled takeover must be rebuilt to the current proxy base_url"
     );
     assert!(
-        live_config.contains(PROXY_TOKEN_PLACEHOLDER),
+        live_config.contains(LEGACY_TOKEN),
         "rebuilt takeover should keep the proxy bearer placeholder"
     );
     assert!(
@@ -1627,7 +1713,7 @@ wire_api = "responses"
     let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
         .expect("read live config");
     assert!(
-        live_config.contains(PROXY_TOKEN_PLACEHOLDER),
+        live_config.contains(LEGACY_TOKEN),
         "third-party takeover should carry its local placeholder in config.toml"
     );
 
@@ -1686,7 +1772,7 @@ experimental_bearer_token = "PROXY_MANAGED"
     let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
         .expect("read live config");
     assert!(
-        !live_config.contains(PROXY_TOKEN_PLACEHOLDER),
+        !live_config.contains(LEGACY_TOKEN),
         "cleanup should remove config.toml proxy bearer placeholder"
     );
     assert!(
@@ -1745,7 +1831,7 @@ wire_api = "responses"
     );
     provider.category = Some("custom".to_string());
     let takeover_auth = json!({
-        "OPENAI_API_KEY": PROXY_TOKEN_PLACEHOLDER
+        "OPENAI_API_KEY": LEGACY_TOKEN
     });
     let takeover_settings = json!({
         "auth": takeover_auth,
@@ -1769,7 +1855,7 @@ wire_api = "responses"
     assert_eq!(
         live_auth,
         json!({
-            "OPENAI_API_KEY": PROXY_TOKEN_PLACEHOLDER
+            "OPENAI_API_KEY": LEGACY_TOKEN
         }),
         "disabled preservation should let third-party switches overwrite auth.json"
     );
@@ -2285,7 +2371,7 @@ async fn hot_switch_provider_updates_claude_live_while_preserving_takeover_field
         .write_claude_live(&json!({
             "env": {
                 "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
-                "ANTHROPIC_API_KEY": PROXY_TOKEN_PLACEHOLDER,
+                "ANTHROPIC_API_KEY": LEGACY_TOKEN,
                 "ANTHROPIC_MODEL": "stale-model",
                 "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME": "Stale Sonnet",
                 "CLAUDE_CODE_SUBAGENT_MODEL": "stale-subagent"
@@ -2309,7 +2395,7 @@ async fn hot_switch_provider_updates_claude_live_while_preserving_takeover_field
         live.get("env")
             .and_then(|env| env.get("ANTHROPIC_API_KEY"))
             .and_then(|v| v.as_str()),
-        Some(PROXY_TOKEN_PLACEHOLDER),
+        Some(LEGACY_TOKEN),
         "takeover token placeholder should be preserved"
     );
     assert_eq!(
@@ -2819,7 +2905,7 @@ requires_openai_auth = true
     service
         .write_codex_live(&json!({
             "auth": {
-                "OPENAI_API_KEY": PROXY_TOKEN_PLACEHOLDER
+                "OPENAI_API_KEY": LEGACY_TOKEN
             },
             "config": r#"model_provider = "rightcode"
 model = "gpt-5.4"
@@ -2992,7 +3078,7 @@ requires_openai_auth = true
     service
         .write_codex_live(&json!({
             "auth": {
-                "OPENAI_API_KEY": PROXY_TOKEN_PLACEHOLDER
+                "OPENAI_API_KEY": LEGACY_TOKEN
             },
             "config": r#"model_provider = "stable"
 model = "responses-model"
@@ -3046,7 +3132,7 @@ requires_openai_auth = true
         live.get("auth")
             .and_then(|auth| auth.get("OPENAI_API_KEY"))
             .and_then(|v| v.as_str()),
-        Some(PROXY_TOKEN_PLACEHOLDER)
+        Some(LEGACY_TOKEN)
     );
 }
 
@@ -3728,7 +3814,7 @@ async fn restore_falls_through_to_ssot_when_backup_is_proxy_placeholder() {
     // Seed backup with proxy placeholder (the corrupted state)
     let corrupted_backup = serde_json::to_string(&json!({
         "env": {
-            "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+            "ANTHROPIC_AUTH_TOKEN": LEGACY_TOKEN,
             "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
         }
     }))
@@ -3741,7 +3827,7 @@ async fn restore_falls_through_to_ssot_when_backup_is_proxy_placeholder() {
     service
         .write_claude_live(&json!({
             "env": {
-                "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+                "ANTHROPIC_AUTH_TOKEN": LEGACY_TOKEN,
                 "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
             }
         }))
@@ -3789,7 +3875,7 @@ async fn restore_falls_through_to_ssot_when_backup_is_proxy_placeholder() {
             .get("env")
             .and_then(|env| env.get("ANTHROPIC_AUTH_TOKEN"))
             .and_then(|v| v.as_str()),
-        Some(PROXY_TOKEN_PLACEHOLDER),
+        Some(LEGACY_TOKEN),
         "Live must not still carry the proxy placeholder"
     );
 }
@@ -3823,7 +3909,7 @@ async fn backup_skips_when_live_is_already_proxy_placeholder() {
     service
         .write_claude_live(&json!({
             "env": {
-                "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+                "ANTHROPIC_AUTH_TOKEN": LEGACY_TOKEN,
                 "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
             }
         }))
@@ -3891,7 +3977,7 @@ async fn bulk_backup_skips_all_when_live_is_proxy_placeholder() {
     service
         .write_claude_live(&json!({
             "env": {
-                "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN_PLACEHOLDER,
+                "ANTHROPIC_AUTH_TOKEN": LEGACY_TOKEN,
                 "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721"
             }
         }))
@@ -4059,7 +4145,7 @@ async fn failed_hot_switch_grokbuild_keeps_previous_current_and_backup() {
             .as_str()
             .expect("provider config"),
         "http://127.0.0.1:15721/grokbuild/v1",
-        PROXY_TOKEN_PLACEHOLDER,
+        LEGACY_TOKEN,
     )
     .expect("build takeover config");
     service

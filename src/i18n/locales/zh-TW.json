@@ -2782,12 +2782,21 @@
     },
     "stoppedWithRestore": "路由服務已關閉，已還原所有路由設定",
     "stopWithRestoreFailed": "停止失敗：{{detail}}",
-    "lanToken": {
-      "label": "其他裝置的存取權杖",
-      "description": "代理目前可被區域網路存取。來自其他裝置的請求必須在 {{header}} 請求標頭中攜帶此權杖；本機請求無需攜帶。",
+    "accessToken": {
+      "label": "代理存取權杖",
+      "description": "傳送到代理的每個請求都必須攜帶此權杖（作為 API Key、Authorization: Bearer 標頭或 {{header}} 標頭）。接管應用程式時會自動寫入該應用程式的設定。重新產生後會重新套用接管，你的應用程式可繼續正常使用。",
       "copied": "權杖已複製",
-      "regenerated": "已產生新權杖，舊權杖立即失效",
-      "regenerate": "重新產生權杖"
+      "regenerated": "已產生新權杖並套用到已接管的應用程式，舊權杖已失效",
+      "regenerate": "產生新權杖",
+      "allowLan": "允許其他裝置",
+      "allowLanDescription": "接受區域網路內其他裝置的請求。每台裝置需要下方各自的權杖。監聽位址也必須能從網路存取。",
+      "clientsTitle": "裝置權杖",
+      "noClients": "尚無裝置權杖。",
+      "clientName": "裝置名稱",
+      "addClient": "新增裝置",
+      "clientCreated": "已為 {{name}} 建立權杖",
+      "clientRevoked": "已撤銷 {{name}} 的權杖",
+      "revoke": "撤銷 {{name}} 的權杖"
     }
   },
   "streamCheck": {

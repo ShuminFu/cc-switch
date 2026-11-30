@@ -33,10 +33,11 @@ pub(super) fn codex_unified_official_provider_table() -> toml_edit::Table {
 pub(super) fn remove_codex_proxy_placeholders_from_providers(providers: &mut toml_edit::Table) {
     for (_, item) in providers.iter_mut() {
         if let Some(table) = item.as_table_mut() {
+            remove_proxy_token_header(table);
             let should_remove = table
                 .get("experimental_bearer_token")
                 .and_then(|item| item.as_str())
-                == Some(CODEX_PROXY_AUTH_PLACEHOLDER);
+                .is_some_and(crate::proxy::access_token::is_proxy_token);
             if should_remove {
                 table.remove("experimental_bearer_token");
             }
@@ -44,7 +45,7 @@ pub(super) fn remove_codex_proxy_placeholders_from_providers(providers: &mut tom
             let should_remove = table
                 .get("experimental_bearer_token")
                 .and_then(|value| value.as_str())
-                == Some(CODEX_PROXY_AUTH_PLACEHOLDER);
+                .is_some_and(crate::proxy::access_token::is_proxy_token);
             if should_remove {
                 table.remove("experimental_bearer_token");
             }
@@ -294,4 +295,130 @@ pub fn strip_codex_unified_session_bucket_from_settings(
         }
     }
     Ok(())
+}
+
+/// FEAT-03 header carrying the proxy access token for Codex model providers.
+const PROXY_TOKEN_HEADER: &str = "x-cc-switch-token";
+
+/// Drop CC Switch's proxy-token entry from a provider's `http_headers`,
+/// removing the table when nothing else is left in it.
+fn remove_proxy_token_header(table: &mut toml_edit::Table) {
+    let now_empty = match table.get_mut("http_headers") {
+        Some(item) => {
+            if let Some(inline) = item.as_inline_table_mut() {
+                inline.remove(PROXY_TOKEN_HEADER);
+                inline.is_empty()
+            } else if let Some(t) = item.as_table_mut() {
+                t.remove(PROXY_TOKEN_HEADER);
+                t.is_empty()
+            } else {
+                false
+            }
+        }
+        None => false,
+    };
+    if now_empty {
+        table.remove("http_headers");
+    }
+}
+
+/// FEAT-03: make the active Codex model provider send the proxy access token
+/// in `x-cc-switch-token` (needed when `Authorization` carries the user's
+/// ChatGPT login rather than the token). Existing headers are preserved.
+pub fn set_codex_proxy_token_header(config_text: &str, token: &str) -> Result<String, AppError> {
+    let mut doc = config_text
+        .parse::<DocumentMut>()
+        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+    let Some(provider_key) = doc
+        .get("model_provider")
+        .and_then(|item| item.as_str())
+        .map(str::to_string)
+    else {
+        return Ok(doc.to_string());
+    };
+    if doc.get("model_providers").is_none() {
+        doc["model_providers"] = toml_edit::table();
+    }
+    let providers = doc["model_providers"].as_table_mut().ok_or_else(|| {
+        AppError::Message("Invalid Codex config.toml: model_providers must be a table".to_string())
+    })?;
+    if !providers.contains_key(&provider_key) {
+        providers[&provider_key] = toml_edit::table();
+    }
+    let Some(table) = providers[&provider_key].as_table_mut() else {
+        return Ok(doc.to_string());
+    };
+    match table.get_mut("http_headers") {
+        Some(item) if item.is_inline_table() => {
+            if let Some(inline) = item.as_inline_table_mut() {
+                inline.insert(PROXY_TOKEN_HEADER, token.into());
+            }
+        }
+        Some(item) if item.is_table() => {
+            if let Some(t) = item.as_table_mut() {
+                t[PROXY_TOKEN_HEADER] = toml_edit::value(token);
+            }
+        }
+        _ => {
+            let mut inline = toml_edit::InlineTable::new();
+            inline.insert(PROXY_TOKEN_HEADER, token.into());
+            table["http_headers"] = toml_edit::value(inline);
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// Remove the FEAT-03 proxy-token header from every Codex model provider.
+pub fn strip_codex_proxy_token_headers(config_text: &str) -> Result<String, AppError> {
+    let mut doc = config_text
+        .parse::<DocumentMut>()
+        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+    if let Some(providers) = doc
+        .get_mut("model_providers")
+        .and_then(|item| item.as_table_mut())
+    {
+        for (_, item) in providers.iter_mut() {
+            if let Some(table) = item.as_table_mut() {
+                remove_proxy_token_header(table);
+            }
+        }
+    }
+    Ok(doc.to_string())
+}
+
+#[cfg(test)]
+mod proxy_token_header_tests {
+    use super::*;
+
+    #[test]
+    fn header_is_added_to_the_active_provider_and_stripped_again() {
+        let input = "model_provider = \"cc\"\n\n[model_providers.cc]\nbase_url = \"http://127.0.0.1:15721/v1\"\nhttp_headers = { \"X-Keep\" = \"1\" }\n";
+        let with = set_codex_proxy_token_header(input, "PROXY_MANAGED-t").unwrap();
+        let doc: DocumentMut = with.parse().unwrap();
+        let headers = doc["model_providers"]["cc"]["http_headers"]
+            .as_inline_table()
+            .unwrap();
+        assert_eq!(
+            headers.get("x-cc-switch-token").unwrap().as_str(),
+            Some("PROXY_MANAGED-t")
+        );
+        assert_eq!(headers.get("X-Keep").unwrap().as_str(), Some("1"));
+
+        let without = strip_codex_proxy_token_headers(&with).unwrap();
+        let doc: DocumentMut = without.parse().unwrap();
+        let headers = doc["model_providers"]["cc"]["http_headers"]
+            .as_inline_table()
+            .unwrap();
+        assert!(headers.get("x-cc-switch-token").is_none());
+        assert!(headers.get("X-Keep").is_some());
+    }
+
+    #[test]
+    fn header_table_is_created_and_removed_when_only_ours() {
+        let input = "model_provider = \"cc\"\n";
+        let with = set_codex_proxy_token_header(input, "PROXY_MANAGED-t").unwrap();
+        assert!(with.contains("x-cc-switch-token"));
+        let without = strip_codex_proxy_token_headers(&with).unwrap();
+        assert!(!without.contains("http_headers"));
+    }
 }

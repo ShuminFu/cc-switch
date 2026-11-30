@@ -161,7 +161,7 @@ impl TakeoverLive for ClaudeLive {
                             .and_then(|v| v.as_str())
                             .map(|s| (key, s.trim()))
                     })
-                    .filter(|(_, token)| !token.is_empty() && *token != PROXY_TOKEN_PLACEHOLDER);
+                    .filter(|(_, token)| !token.is_empty() && !is_proxy_token(token));
 
                     if let Some((token_key, token)) = token_pair {
                         let env_obj = provider
@@ -313,7 +313,7 @@ impl TakeoverLive for CodexLive {
                     .and_then(|v| v.get("OPENAI_API_KEY"))
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim())
-                    .filter(|s| !s.is_empty() && *s != PROXY_TOKEN_PLACEHOLDER)
+                    .filter(|s| !s.is_empty() && !is_proxy_token(s))
                 {
                     if let Some(auth_obj) = provider
                         .settings_config
@@ -426,7 +426,7 @@ impl TakeoverLive for GeminiLive {
                     .and_then(|v| v.get("GEMINI_API_KEY"))
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim())
-                    .filter(|s| !s.is_empty() && *s != PROXY_TOKEN_PLACEHOLDER)
+                    .filter(|s| !s.is_empty() && !is_proxy_token(s))
                 {
                     if let Some(env_obj) = provider
                         .settings_config
@@ -535,7 +535,7 @@ impl TakeoverLive for GrokLive {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 if let Some(token) = crate::grok_config::extract_inline_api_key(live_config_toml) {
-                    if !token.is_empty() && token != PROXY_TOKEN_PLACEHOLDER {
+                    if !token.is_empty() && !is_proxy_token(&token) {
                         if let Some(provider_config) = provider
                             .settings_config
                             .get("config")

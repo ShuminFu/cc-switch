@@ -15,38 +15,12 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
+use super::access_token;
 use super::server::ProxyState;
 
 /// 客户端 TCP 对端地址（由 accept loop 写入请求 extensions）
 #[derive(Debug, Clone, Copy)]
 pub struct PeerAddr(pub std::net::SocketAddr);
-
-/// 局域网客户端访问令牌所在的请求头
-pub const LAN_TOKEN_HEADER: &str = "x-cc-switch-token";
-/// settings 表中保存局域网访问令牌的键
-pub const LAN_TOKEN_SETTING_KEY: &str = "proxy_lan_access_token";
-
-/// 获取（必要时生成）局域网访问令牌（FEAT-03）
-pub fn get_or_create_lan_token(
-    db: &crate::database::Database,
-) -> Result<String, crate::error::AppError> {
-    if let Some(token) = db.get_setting(LAN_TOKEN_SETTING_KEY)? {
-        let trimmed = token.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
-        }
-    }
-    regenerate_lan_token(db)
-}
-
-/// 重新生成局域网访问令牌（旧令牌立即失效）
-pub fn regenerate_lan_token(
-    db: &crate::database::Database,
-) -> Result<String, crate::error::AppError> {
-    let token = format!("ccs-lan-{}", uuid::Uuid::new_v4().simple());
-    db.set_setting(LAN_TOKEN_SETTING_KEY, &token)?;
-    Ok(token)
-}
 
 /// 对端是否为本机（含 IPv4-mapped IPv6 回环）
 pub fn is_loopback_peer(ip: std::net::IpAddr) -> bool {
@@ -62,31 +36,6 @@ pub fn is_loopback_peer(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// 校验非本机客户端携带的访问令牌
-pub fn check_lan_token(
-    peer: Option<std::net::SocketAddr>,
-    headers: &HeaderMap,
-    expected: Option<&str>,
-) -> Result<(), GuardRejection> {
-    let Some(peer) = peer else { return Ok(()) };
-    if is_loopback_peer(peer.ip()) {
-        return Ok(());
-    }
-    let Some(expected) = expected.filter(|t| !t.is_empty()) else {
-        return Err(GuardRejection::LanTokenRequired);
-    };
-    let provided = headers
-        .get(LAN_TOKEN_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .unwrap_or("");
-    if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-        Ok(())
-    } else {
-        Err(GuardRejection::LanTokenRequired)
-    }
-}
-
 /// 守卫拒绝原因
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardRejection {
@@ -96,8 +45,10 @@ pub enum GuardRejection {
     CrossOrigin,
     /// CORS 简单请求的 Content-Type（CSRF 防护）
     SimpleContentType,
-    /// 局域网客户端缺少有效访问令牌
-    LanTokenRequired,
+    /// FEAT-03: no valid proxy access token presented
+    TokenRequired,
+    /// FEAT-03: request from another device while LAN clients are disabled
+    LanDisabled,
 }
 
 impl GuardRejection {
@@ -105,7 +56,8 @@ impl GuardRejection {
         match self {
             GuardRejection::ForeignHost | GuardRejection::CrossOrigin => StatusCode::FORBIDDEN,
             GuardRejection::SimpleContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            GuardRejection::LanTokenRequired => StatusCode::UNAUTHORIZED,
+            GuardRejection::TokenRequired => StatusCode::UNAUTHORIZED,
+            GuardRejection::LanDisabled => StatusCode::FORBIDDEN,
         }
     }
 
@@ -120,8 +72,11 @@ impl GuardRejection {
             GuardRejection::SimpleContentType => {
                 "cc-switch proxy: unsupported Content-Type, use application/json"
             }
-            GuardRejection::LanTokenRequired => {
-                "cc-switch proxy: requests from other devices must send a valid x-cc-switch-token header"
+            GuardRejection::TokenRequired => {
+                "cc-switch proxy: missing or invalid access token. Send the token shown in CC Switch's proxy settings as the API key, an Authorization: Bearer header, or the x-cc-switch-token header"
+            }
+            GuardRejection::LanDisabled => {
+                "cc-switch proxy: requests from other devices are disabled; enable \"Allow other devices\" in CC Switch's proxy settings"
             }
         }
     }
@@ -221,7 +176,11 @@ pub fn check_request(
 }
 
 /// axum 中间件
-pub async fn guard(State(state): State<ProxyState>, req: Request<Body>, next: Next) -> Response {
+pub async fn guard(
+    State(state): State<ProxyState>,
+    mut req: Request<Body>,
+    next: Next,
+) -> Response {
     // Claude Desktop gateway 路由自带 Bearer token 校验（浏览器无法在无预检的情况下附带
     // Authorization 头），且其客户端可能来自 Electron 渲染进程（会携带 Origin），因此放行。
     if is_token_authenticated_path(req.uri().path()) {
@@ -230,14 +189,31 @@ pub async fn guard(State(state): State<ProxyState>, req: Request<Body>, next: Ne
     let listen_address = state.config.read().await.listen_address.clone();
     let peer = req.extensions().get::<PeerAddr>().map(|p| p.0);
     let peer_is_remote = peer.map(|p| !is_loopback_peer(p.ip())).unwrap_or(false);
-    let lan_check = if peer_is_remote {
-        let expected = get_or_create_lan_token(state.db.as_ref()).ok();
-        check_lan_token(peer, req.headers(), expected.as_deref())
-    } else {
-        Ok(())
-    };
-    match lan_check.and_then(|_| check_request(&listen_address, req.method(), req.headers())) {
-        Ok(()) => next.run(req).await,
+
+    let mut verdict = check_request(&listen_address, req.method(), req.headers());
+    // FEAT-03: every route except the liveness probe needs an access token.
+    if verdict.is_ok() && !is_public_path(req.method(), req.uri().path()) {
+        let presented = access_token::presented_tokens(req.headers(), req.uri().query());
+        let db = state.db.clone();
+        let accepted = tokio::task::spawn_blocking(move || access_token::AcceptedTokens::load(&db))
+            .await
+            .ok();
+        verdict = match accepted {
+            Some(accepted) => {
+                access_token::check(&presented, peer_is_remote, &accepted).map_err(|r| match r {
+                    access_token::TokenRejection::Missing => GuardRejection::TokenRequired,
+                    access_token::TokenRejection::LanDisabled => GuardRejection::LanDisabled,
+                })
+            }
+            None => Err(GuardRejection::TokenRequired),
+        };
+    }
+
+    match verdict {
+        Ok(()) => {
+            strip_proxy_credentials(&mut req);
+            next.run(req).await
+        }
         Err(rejection) => {
             log::warn!(
                 "[ProxyGuard] 拒绝请求 {} {}: {:?}",
@@ -247,11 +223,53 @@ pub async fn guard(State(state): State<ProxyState>, req: Request<Body>, next: Ne
             );
             let body = serde_json::json!({
                 "error": {
-                    "type": "forbidden",
+                    "type": if rejection.status() == StatusCode::UNAUTHORIZED {
+                        "authentication_error"
+                    } else {
+                        "forbidden"
+                    },
                     "message": rejection.message(),
                 }
             });
             (rejection.status(), axum::Json(body)).into_response()
+        }
+    }
+}
+
+/// Routes reachable without a token: the liveness probe only.
+pub fn is_public_path(method: &Method, path: &str) -> bool {
+    method == Method::GET && path == "/health"
+}
+
+/// Remove CC Switch's own token from places the forwarder would otherwise pass
+/// upstream verbatim (the dedicated header and a Gemini `key=` query value).
+/// Credential headers are replaced by the forwarder with the provider's key.
+fn strip_proxy_credentials(req: &mut Request<Body>) {
+    req.headers_mut().remove(access_token::TOKEN_HEADER);
+    let Some(query) = req.uri().query() else {
+        return;
+    };
+    if !query.contains("key=") {
+        return;
+    }
+    let kept: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
+        .filter(|(k, v)| !(k == "key" && access_token::is_proxy_token(v)))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let new_query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(kept)
+        .finish();
+    let path = req.uri().path().to_string();
+    let path_and_query = if new_query.is_empty() {
+        path
+    } else {
+        format!("{path}?{new_query}")
+    };
+    let mut parts = req.uri().clone().into_parts();
+    if let Ok(pq) = path_and_query.parse() {
+        parts.path_and_query = Some(pq);
+        if let Ok(uri) = axum::http::Uri::from_parts(parts) {
+            *req.uri_mut() = uri;
         }
     }
 }
@@ -374,30 +392,6 @@ mod tests {
         // GET 不受影响
         let h = headers(&[("host", "127.0.0.1:15721"), ("content-type", "text/plain")]);
         assert_eq!(check_request("127.0.0.1", &Method::GET, &h), Ok(()));
-    }
-
-    #[test]
-    fn lan_peers_need_the_access_token() {
-        let local: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();
-        let lan: std::net::SocketAddr = "192.168.1.20:5000".parse().unwrap();
-        let none = HeaderMap::new();
-        assert_eq!(check_lan_token(Some(local), &none, Some("tok")), Ok(()));
-        assert_eq!(check_lan_token(None, &none, Some("tok")), Ok(()));
-        assert_eq!(
-            check_lan_token(Some(lan), &none, Some("tok")),
-            Err(GuardRejection::LanTokenRequired)
-        );
-        let good = headers(&[("x-cc-switch-token", "tok")]);
-        assert_eq!(check_lan_token(Some(lan), &good, Some("tok")), Ok(()));
-        let bad = headers(&[("x-cc-switch-token", "nope")]);
-        assert_eq!(
-            check_lan_token(Some(lan), &bad, Some("tok")),
-            Err(GuardRejection::LanTokenRequired)
-        );
-        assert_eq!(
-            check_lan_token(Some(lan), &good, None),
-            Err(GuardRejection::LanTokenRequired)
-        );
     }
 
     #[test]

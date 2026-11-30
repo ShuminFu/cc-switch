@@ -454,20 +454,71 @@ pub async fn get_circuit_breaker_stats(
     Ok(None)
 }
 
-/// 获取局域网访问令牌（FEAT-03）：代理监听非回环地址时，其他设备需在
-/// `x-cc-switch-token` 请求头中携带此令牌
+// ==================== FEAT-03: proxy access tokens ====================
+
+/// The per-install token every proxy request must carry.
 #[tauri::command]
-pub async fn get_proxy_lan_token(
+pub async fn get_proxy_access_token(
     state: tauri::State<'_, crate::store::AppState>,
 ) -> Result<String, String> {
-    crate::proxy::request_guard::get_or_create_lan_token(state.db.as_ref())
+    crate::proxy::access_token::get_or_create_install_token(state.db.as_ref())
         .map_err(|e| e.to_string())
 }
 
-/// 重新生成局域网访问令牌，旧令牌立即失效（FEAT-03）
+/// Rotate the install token (the old one stops working immediately) and
+/// rewrite the live config of every taken-over app with the new value.
 #[tauri::command]
-pub async fn regenerate_proxy_lan_token(
+pub async fn regenerate_proxy_access_token(
     state: tauri::State<'_, crate::store::AppState>,
 ) -> Result<String, String> {
-    crate::proxy::request_guard::regenerate_lan_token(state.db.as_ref()).map_err(|e| e.to_string())
+    let token = crate::proxy::access_token::regenerate_install_token(state.db.as_ref())
+        .map_err(|e| e.to_string())?;
+    state
+        .proxy_service
+        .reapply_takeover_for_active_apps()
+        .await?;
+    Ok(token)
+}
+
+#[tauri::command]
+pub async fn get_proxy_lan_clients_enabled(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<bool, String> {
+    Ok(crate::proxy::access_token::lan_clients_enabled(
+        state.db.as_ref(),
+    ))
+}
+
+#[tauri::command]
+pub async fn set_proxy_lan_clients_enabled(
+    state: tauri::State<'_, crate::store::AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    crate::proxy::access_token::set_lan_clients_enabled(state.db.as_ref(), enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_proxy_client_tokens(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<Vec<crate::proxy::access_token::ClientToken>, String> {
+    crate::proxy::access_token::list_client_tokens(state.db.as_ref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn create_proxy_client_token(
+    state: tauri::State<'_, crate::store::AppState>,
+    name: String,
+) -> Result<crate::proxy::access_token::ClientToken, String> {
+    crate::proxy::access_token::create_client_token(state.db.as_ref(), &name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn revoke_proxy_client_token(
+    state: tauri::State<'_, crate::store::AppState>,
+    id: String,
+) -> Result<(), String> {
+    crate::proxy::access_token::revoke_client_token(state.db.as_ref(), &id)
+        .map_err(|e| e.to_string())
 }

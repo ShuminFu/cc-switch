@@ -31,7 +31,7 @@ import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { LanAccessToken } from "@/components/proxy/LanAccessToken";
+import { ProxyAccessTokens } from "@/components/proxy/ProxyAccessTokens";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
@@ -532,10 +532,7 @@ export function ProxyPanel({
                 </div>
               </div>
 
-              {globalConfig &&
-                !isLoopbackAddress(globalConfig.listenAddress) && (
-                  <LanAccessToken />
-                )}
+              <ProxyAccessTokens />
 
               <div className="flex justify-end">
                 <Button

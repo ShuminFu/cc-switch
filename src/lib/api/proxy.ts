@@ -8,14 +8,45 @@ import type {
   AppProxyConfig,
 } from "@/types/proxy";
 
+/** A named token for one other device (FEAT-03). */
+export interface ProxyClientToken {
+  id: string;
+  name: string;
+  token: string;
+  createdAt: number;
+}
+
 export const proxyApi = {
-  /** FEAT-03: token other devices must send in `x-cc-switch-token` */
-  async getLanToken(): Promise<string> {
-    return invoke("get_proxy_lan_token");
+  // ========== FEAT-03: proxy access tokens ==========
+
+  /** Per-install token every proxy request must carry. */
+  async getAccessToken(): Promise<string> {
+    return invoke("get_proxy_access_token");
   },
 
-  async regenerateLanToken(): Promise<string> {
-    return invoke("regenerate_proxy_lan_token");
+  /** Rotate the per-install token; taken-over apps are re-pointed at it. */
+  async regenerateAccessToken(): Promise<string> {
+    return invoke("regenerate_proxy_access_token");
+  },
+
+  async getLanClientsEnabled(): Promise<boolean> {
+    return invoke("get_proxy_lan_clients_enabled");
+  },
+
+  async setLanClientsEnabled(enabled: boolean): Promise<void> {
+    return invoke("set_proxy_lan_clients_enabled", { enabled });
+  },
+
+  async listClientTokens(): Promise<ProxyClientToken[]> {
+    return invoke("list_proxy_client_tokens");
+  },
+
+  async createClientToken(name: string): Promise<ProxyClientToken> {
+    return invoke("create_proxy_client_token", { name });
+  },
+
+  async revokeClientToken(id: string): Promise<void> {
+    return invoke("revoke_proxy_client_token", { id });
   },
 
   // ========== 代理服务器控制 API ==========

@@ -2782,12 +2782,21 @@
     },
     "stoppedWithRestore": "Routing service stopped, all routing configs restored",
     "stopWithRestoreFailed": "Stop failed: {{detail}}",
-    "lanToken": {
-      "label": "Access token for other devices",
-      "description": "The proxy is reachable from your network. Requests from other devices must send this token in the {{header}} request header; requests from this computer don't need it.",
+    "accessToken": {
+      "label": "Proxy access token",
+      "description": "Every request to the proxy must carry this token (as the API key, an Authorization: Bearer header, or the {{header}} header). Taking over an app writes it into that app's config for you. Generating a new one re-applies takeover so your apps keep working.",
       "copied": "Token copied",
-      "regenerated": "A new token was generated; the old one no longer works",
-      "regenerate": "Generate a new token"
+      "regenerated": "A new token was generated and applied to taken-over apps; the old one no longer works",
+      "regenerate": "Generate a new token",
+      "allowLan": "Allow other devices",
+      "allowLanDescription": "Accept requests from other devices on your network. Each device needs its own token below. The listen address must also be reachable from the network.",
+      "clientsTitle": "Device tokens",
+      "noClients": "No device tokens yet.",
+      "clientName": "Device name",
+      "addClient": "Add device",
+      "clientCreated": "Token created for {{name}}",
+      "clientRevoked": "Token for {{name}} revoked",
+      "revoke": "Revoke token for {{name}}"
     }
   },
   "streamCheck": {

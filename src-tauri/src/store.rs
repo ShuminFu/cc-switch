@@ -12,6 +12,10 @@ pub struct AppState {
 impl AppState {
     /// 创建新的应用状态
     pub fn new(db: Arc<Database>) -> Self {
+        // FEAT-03: load the proxy access token before any takeover writes it.
+        if let Err(e) = crate::proxy::access_token::init(&db) {
+            log::warn!("初始化代理访问令牌失败: {e}");
+        }
         let proxy_service = ProxyService::new(db.clone());
 
         Self {

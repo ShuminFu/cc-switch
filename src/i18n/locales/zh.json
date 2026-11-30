@@ -2782,12 +2782,21 @@
     },
     "stoppedWithRestore": "路由服务已关闭，已恢复所有路由配置",
     "stopWithRestoreFailed": "停止失败: {{detail}}",
-    "lanToken": {
-      "label": "其他设备的访问令牌",
-      "description": "代理当前可被局域网访问。来自其他设备的请求必须在 {{header}} 请求头中携带此令牌；本机请求无需携带。",
+    "accessToken": {
+      "label": "代理访问令牌",
+      "description": "发往代理的每个请求都必须携带此令牌（作为 API Key、Authorization: Bearer 请求头或 {{header}} 请求头）。接管应用时会自动写入该应用的配置。重新生成后会重新应用接管，你的应用可继续正常使用。",
       "copied": "令牌已复制",
-      "regenerated": "已生成新令牌，旧令牌立即失效",
-      "regenerate": "重新生成令牌"
+      "regenerated": "已生成新令牌并应用到已接管的应用，旧令牌已失效",
+      "regenerate": "生成新令牌",
+      "allowLan": "允许其他设备",
+      "allowLanDescription": "接受局域网内其他设备的请求。每台设备需要下方各自的令牌。监听地址也必须能从网络访问。",
+      "clientsTitle": "设备令牌",
+      "noClients": "还没有设备令牌。",
+      "clientName": "设备名称",
+      "addClient": "添加设备",
+      "clientCreated": "已为 {{name}} 创建令牌",
+      "clientRevoked": "已吊销 {{name}} 的令牌",
+      "revoke": "吊销 {{name}} 的令牌"
     }
   },
   "streamCheck": {

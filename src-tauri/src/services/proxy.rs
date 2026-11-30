@@ -21,7 +21,16 @@ use tauri::Emitter;
 use tokio::sync::RwLock;
 
 /// 用于接管 Live 配置时的占位符（避免客户端提示缺少 key，同时不泄露真实 Token）
-const PROXY_TOKEN_PLACEHOLDER: &str = "PROXY_MANAGED";
+/// FEAT-03: the per-install proxy access token takeover writes as each
+/// client's API key (replaces the old fixed `PROXY_MANAGED` placeholder).
+fn proxy_token() -> String {
+    crate::proxy::access_token::install_token()
+}
+
+/// Whether a live-config value is a CC Switch proxy token (current or legacy).
+fn is_proxy_token(value: &str) -> bool {
+    crate::proxy::access_token::is_proxy_token(value)
+}
 
 /// 代理接管模式下需要从 Claude Live 配置中移除的"模型覆盖"字段。
 ///
@@ -1025,12 +1034,9 @@ impl ProxyService {
             .get("config")
             .and_then(Value::as_str)
             .ok_or_else(|| "Grok Build 配置缺少 config 字段".to_string())?;
-        let updated = crate::grok_config::apply_proxy_takeover(
-            config_toml,
-            proxy_base_url,
-            PROXY_TOKEN_PLACEHOLDER,
-        )
-        .map_err(|e| format!("更新 Grok Build 接管配置失败: {e}"))?;
+        let updated =
+            crate::grok_config::apply_proxy_takeover(config_toml, proxy_base_url, &proxy_token())
+                .map_err(|e| format!("更新 Grok Build 接管配置失败: {e}"))?;
         config["config"] = json!(updated);
         Ok(())
     }
@@ -1078,11 +1084,11 @@ impl ProxyService {
             if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
                 env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(&proxy_url));
                 // 使用占位符，避免显示缺少 key 的警告
-                env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
+                env.insert("GEMINI_API_KEY".to_string(), json!(proxy_token()));
             } else {
                 live_config["env"] = json!({
                     "GOOGLE_GEMINI_BASE_URL": &proxy_url,
-                    "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
+                    "GEMINI_API_KEY": proxy_token()
                 });
             }
             self.write_gemini_live(&live_config)?;
@@ -1104,11 +1110,11 @@ impl ProxyService {
     fn apply_gemini_takeover_fields(live_config: &mut Value, proxy_url: &str) {
         if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
             env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(proxy_url));
-            env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
+            env.insert("GEMINI_API_KEY".to_string(), json!(proxy_token()));
         } else {
             live_config["env"] = json!({
                 "GOOGLE_GEMINI_BASE_URL": proxy_url,
-                "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
+                "GEMINI_API_KEY": proxy_token()
             });
         }
     }
@@ -1127,6 +1133,25 @@ impl ProxyService {
             Some(live) => live.apply_takeover(self, &urls, app_live::TakeoverMode::BestEffort),
             None => Ok(()),
         }
+    }
+
+    /// FEAT-03: rewrite the live config of every taken-over app, e.g. after the
+    /// access token was rotated, so clients pick up the new token.
+    pub async fn reapply_takeover_for_active_apps(&self) -> Result<(), String> {
+        for live in app_live::TAKEOVER_APPS.iter() {
+            let app = live.app();
+            let has_backup = self
+                .db
+                .get_live_backup(app.as_str())
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            if has_backup || self.detect_takeover_in_live_config_for_app(&app) {
+                self.takeover_live_config_best_effort(&app).await?;
+            }
+        }
+        Ok(())
     }
 
     // ==================== 原有方法 ====================
