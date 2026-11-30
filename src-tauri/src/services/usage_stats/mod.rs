@@ -510,12 +510,14 @@ fn local_day_start_rfc3339(day: NaiveDate) -> String {
 }
 
 mod backfill;
+mod export;
 mod limits;
 mod pricing_resolve;
 mod queries;
 #[cfg(test)]
 mod tests;
 
+pub use export::{UsageExportFormat, UsageExportKind, UsageExportStats};
 pub use limits::ProviderLimitStatus;
 pub(crate) use pricing_resolve::{
     find_model_pricing, find_model_pricing_row, is_placeholder_pricing_model,

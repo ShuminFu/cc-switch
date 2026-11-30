@@ -118,6 +118,15 @@ export interface ModelStats {
   avgCostPerRequest: string;
 }
 
+/** What `export_usage` writes (CCS-737). */
+export type UsageExportKind = "requests" | "monthlyReport";
+export type UsageExportFormat = "csv" | "json";
+
+export interface UsageExportResult {
+  path: string;
+  rows: number;
+}
+
 export interface LogFilters {
   appType?: string;
   providerName?: string;

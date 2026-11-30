@@ -1773,7 +1773,17 @@
       "saveFailed": "無法儲存設定：{{error}}"
     },
     "modelsDevProviderFilter": "依供應商篩選",
-    "pricingSource": "{{app}} 的計價來源"
+    "pricingSource": "{{app}} 的計價來源",
+    "export": {
+      "button": "匯出",
+      "requestsCsv": "請求日誌（CSV）",
+      "requestsJson": "請求日誌（JSON）",
+      "monthlyCsv": "月度成本報告（CSV）",
+      "monthlyJson": "月度成本報告（JSON）",
+      "exporting": "正在匯出用量資料…",
+      "success": "已匯出 {{count}} 列至 {{path}}",
+      "failed": "匯出失敗：{{error}}"
+    }
   },
   "usageScript": {
     "title": "設定用量查詢",

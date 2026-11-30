@@ -1773,7 +1773,17 @@
       "saveFailed": "Einstellung konnte nicht gespeichert werden: {{error}}"
     },
     "modelsDevProviderFilter": "Nach Anbieter filtern",
-    "pricingSource": "Preisquelle für {{app}}"
+    "pricingSource": "Preisquelle für {{app}}",
+    "export": {
+      "button": "Exportieren",
+      "requestsCsv": "Anfrageprotokolle (CSV)",
+      "requestsJson": "Anfrageprotokolle (JSON)",
+      "monthlyCsv": "Monatlicher Kostenbericht (CSV)",
+      "monthlyJson": "Monatlicher Kostenbericht (JSON)",
+      "exporting": "Nutzungsdaten werden exportiert …",
+      "success": "{{count}} Zeilen nach {{path}} exportiert",
+      "failed": "Export fehlgeschlagen: {{error}}"
+    }
   },
   "usageScript": {
     "title": "Nutzungsabfrage konfigurieren",

@@ -42,6 +42,7 @@ import { cn } from "@/lib/utils";
 import { getLocaleFromLanguage } from "./format";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
+import { UsageExportMenu } from "./UsageExportMenu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const APP_FILTER_OPTIONS: AppTypeFilter[] = ["all", ...KNOWN_APP_TYPES];
@@ -326,6 +327,13 @@ export function UsageDashboard({
               selection={range}
               triggerLabel={rangeLabel}
               onApply={(nextRange) => setRange(nextRange)}
+            />
+
+            <UsageExportMenu
+              range={range}
+              appType={appType}
+              providerName={providerName}
+              model={model}
             />
           </div>
         </div>
