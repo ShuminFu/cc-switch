@@ -60,6 +60,11 @@ import {
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
 import { buildProviderMeta } from "./helpers/buildProviderMeta";
 import {
+  detectManagedAuth,
+  validateProviderSubmit,
+  type SubmitMessage,
+} from "./helpers/validateProviderSubmit";
+import {
   buildCodexSettingsConfig,
   buildGeminiSettingsConfig,
   buildOmoSettingsConfig,
@@ -69,7 +74,6 @@ import {
   extractCodexWireApi,
   setCodexWireApi,
 } from "@/utils/providerConfigUtils";
-import { isNonNegativeDecimalString } from "@/types/usage";
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
 import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
@@ -84,7 +88,6 @@ import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
 import { CodexFormFields } from "./CodexFormFields";
 import { GeminiFormFields } from "./GeminiFormFields";
 import { OmoFormFields } from "./OmoFormFields";
-import { parseOmoOtherFieldsObject } from "@/types/omo";
 import {
   ProviderAdvancedConfig,
   type PricingModelSourceOption,
@@ -129,7 +132,6 @@ import { useHermesLiveProviderIds } from "@/hooks/useHermes";
 import { queryKeys } from "@/lib/query/keys";
 import { settingsOf } from "@/types/providerSettings";
 import { useProviderKeyLock } from "./hooks/useProviderKeyLock";
-import { validateAdditiveProviderKey } from "./helpers/additiveProviderKey";
 
 type PresetEntry = {
   id: string;
@@ -927,6 +929,17 @@ function ProviderFormFull({
   const shouldApplyLocalProxyRequestOverrides =
     (appId === "claude" || appId === "codex") && category !== "official";
 
+  const translateMessage = (message: SubmitMessage): string => {
+    if (!message.options) return t(message.key);
+    const options = Object.fromEntries(
+      Object.entries(message.options).map(([name, value]) => [
+        name,
+        typeof value === "object" ? translateMessage(value) : value,
+      ]),
+    );
+    return t(message.key, options);
+  };
+
   const handleSubmit = async (values: ProviderFormData) => {
     const overridesResult = shouldApplyLocalProxyRequestOverrides
       ? buildLocalProxyRequestOverrides(
@@ -944,222 +957,61 @@ function ProviderFormFull({
       return;
     }
 
+    const templateValidation =
+      appId === "claude" && templateValueEntries.length > 0
+        ? validateTemplateValues()
+        : undefined;
+    const validation = validateProviderSubmit({
+      appId,
+      category,
+      name: values.name,
+      missingTemplateLabel:
+        templateValidation &&
+        !templateValidation.isValid &&
+        templateValidation.missingField
+          ? templateValidation.missingField.label
+          : undefined,
+      pricing: pricingConfig,
+      isAnyOmoCategory,
+      providerKey: {
+        value:
+          appId === "opencode"
+            ? opencodeForm.opencodeProviderKey
+            : appId === "openclaw"
+              ? openclawForm.openclawProviderKey
+              : hermesForm.hermesProviderKey,
+        lockStateLoading: isProviderKeyLockStateLoading,
+        locked: isProviderKeyLocked,
+        existingKeys: additiveExistingProviderKeys,
+      },
+      opencodeModelCount: Object.keys(opencodeForm.opencodeModels).length,
+      managedAuth: detectManagedAuth({
+        presetProviderType: templatePreset?.providerType,
+        initialProviderType: initialData?.meta?.providerType,
+        baseUrl,
+      }),
+      copilotAuthenticated: isCopilotAuthenticated,
+      codexOauthAuthenticated: isCodexOauthAuthenticated,
+      omoOtherFieldsStr: omoDraft.omoOtherFieldsStr,
+      endpoint:
+        appId === "codex"
+          ? codexBaseUrl
+          : appId === "gemini"
+            ? geminiBaseUrl
+            : baseUrl,
+      apiKey:
+        appId === "codex"
+          ? codexApiKey
+          : appId === "gemini"
+            ? geminiApiKey
+            : apiKey,
+    });
+    if (validation.kind === "reject") {
+      toast.error(translateMessage(validation.message));
+      return;
+    }
     // 软性问题（业务约束，用户可选择仍要保存）
-    const issues: string[] = [];
-
-    // 模板变量未填：A 类（空值）
-    if (appId === "claude" && templateValueEntries.length > 0) {
-      const validation = validateTemplateValues();
-      if (!validation.isValid && validation.missingField) {
-        issues.push(
-          t("providerForm.fillParameter", {
-            label: validation.missingField.label,
-            defaultValue: `请填写 ${validation.missingField.label}`,
-          }),
-        );
-      }
-    }
-
-    // 供应商名空：A 类
-    if (!values.name.trim()) {
-      issues.push(
-        t("providerForm.fillSupplierName", {
-          defaultValue: "请填写供应商名称",
-        }),
-      );
-    }
-
-    const costMultiplier = pricingConfig.costMultiplier?.trim();
-    if (
-      pricingConfig.enabled &&
-      costMultiplier &&
-      !isNonNegativeDecimalString(costMultiplier)
-    ) {
-      toast.error(
-        t("settings.globalProxy.defaultCostMultiplierInvalid", {
-          defaultValue: "成本倍率必须为非负数",
-        }),
-      );
-      return;
-    }
-
-    // opencode / openclaw / hermes: providerKey 相关
-    // A 类（空）归到 issues；B 类（正则不合法 / 重复 / 状态加载中）仍硬拒绝
-
-    if (appId === "opencode" && !isAnyOmoCategory) {
-      // providerKey 是 opencode / openclaw / hermes 的主键 ID，空或格式不合法
-      // 都属于完整性约束，保留硬拒绝（mutations 层也会 throw，软化只会让错误更晦涩）
-      const keyError = validateAdditiveProviderKey({
-        key: opencodeForm.opencodeProviderKey,
-        messagePrefix: "opencode",
-        lockStateLoading: isProviderKeyLockStateLoading,
-        locked: isProviderKeyLocked,
-        existingKeys: additiveExistingProviderKeys,
-      });
-      if (keyError) {
-        toast.error(
-          t(keyError, {
-            defaultValue:
-              keyError === "providerForm.providerKeyStatusLoading"
-                ? "正在加载供应商标识状态，请稍后再试"
-                : undefined,
-          }),
-        );
-        return;
-      }
-      if (Object.keys(opencodeForm.opencodeModels).length === 0) {
-        issues.push(t("opencode.modelsRequired"));
-      }
-    }
-
-    if (appId === "openclaw") {
-      const keyError = validateAdditiveProviderKey({
-        key: openclawForm.openclawProviderKey,
-        messagePrefix: "openclaw",
-        lockStateLoading: isProviderKeyLockStateLoading,
-        locked: isProviderKeyLocked,
-        existingKeys: additiveExistingProviderKeys,
-      });
-      if (keyError) {
-        toast.error(
-          t(keyError, {
-            defaultValue:
-              keyError === "providerForm.providerKeyStatusLoading"
-                ? "正在加载供应商标识状态，请稍后再试"
-                : undefined,
-          }),
-        );
-        return;
-      }
-    }
-
-    if (appId === "hermes") {
-      const keyError = validateAdditiveProviderKey({
-        key: hermesForm.hermesProviderKey,
-        messagePrefix: "hermes.form",
-        lockStateLoading: isProviderKeyLockStateLoading,
-        locked: isProviderKeyLocked,
-        existingKeys: additiveExistingProviderKeys,
-      });
-      if (keyError) {
-        toast.error(
-          t(keyError, {
-            defaultValue:
-              keyError === "providerForm.providerKeyStatusLoading"
-                ? "正在加载供应商标识状态，请稍后再试"
-                : undefined,
-          }),
-        );
-        return;
-      }
-    }
-
-    // OAuth 未登录：B 类（token 根本不存在，保存了也没法建立）
-    const isCopilotProvider =
-      templatePreset?.providerType === "github_copilot" ||
-      initialData?.meta?.providerType === "github_copilot" ||
-      baseUrl.includes("githubcopilot.com");
-    const isCodexOauthProvider =
-      templatePreset?.providerType === "codex_oauth" ||
-      initialData?.meta?.providerType === "codex_oauth";
-    if (isCopilotProvider && !isCopilotAuthenticated) {
-      toast.error(
-        t("copilot.loginRequired", {
-          defaultValue: "请先登录 GitHub Copilot",
-        }),
-      );
-      return;
-    }
-    if (isCodexOauthProvider && !isCodexOauthAuthenticated) {
-      toast.error(
-        t("codexOauth.loginRequired", {
-          defaultValue: "请先登录 ChatGPT 账号",
-        }),
-      );
-      return;
-    }
-
-    // OMO Other Fields JSON：B 类（格式错了保存下去数据就坏了）
-    if (
-      appId === "opencode" &&
-      isAnyOmoCategory &&
-      omoDraft.omoOtherFieldsStr.trim()
-    ) {
-      try {
-        const otherFields = parseOmoOtherFieldsObject(
-          omoDraft.omoOtherFieldsStr,
-        );
-        if (!otherFields) {
-          toast.error(
-            t("omo.jsonMustBeObject", {
-              field: t("omo.otherFields", {
-                defaultValue: "Other Config",
-              }),
-              defaultValue: "{{field}} must be a JSON object",
-            }),
-          );
-          return;
-        }
-      } catch {
-        toast.error(
-          t("omo.invalidJson", {
-            defaultValue: "Other Fields contains invalid JSON",
-          }),
-        );
-        return;
-      }
-    }
-
-    // 非官方供应商端点 / API Key 空：A 类
-    // cloud_provider（如 Bedrock）通过模板变量处理认证，跳过通用校验
-    if (category !== "official" && category !== "cloud_provider") {
-      if (appId === "claude") {
-        if (!isCodexOauthProvider && !baseUrl.trim()) {
-          issues.push(
-            t("providerForm.endpointRequired", {
-              defaultValue: "非官方供应商请填写 API 端点",
-            }),
-          );
-        }
-        if (!isCopilotProvider && !isCodexOauthProvider && !apiKey.trim()) {
-          issues.push(
-            t("providerForm.apiKeyRequired", {
-              defaultValue: "非官方供应商请填写 API Key",
-            }),
-          );
-        }
-      } else if (appId === "codex") {
-        if (!codexBaseUrl.trim()) {
-          issues.push(
-            t("providerForm.endpointRequired", {
-              defaultValue: "非官方供应商请填写 API 端点",
-            }),
-          );
-        }
-        if (!codexApiKey.trim()) {
-          issues.push(
-            t("providerForm.apiKeyRequired", {
-              defaultValue: "非官方供应商请填写 API Key",
-            }),
-          );
-        }
-      } else if (appId === "gemini") {
-        if (!geminiBaseUrl.trim()) {
-          issues.push(
-            t("providerForm.endpointRequired", {
-              defaultValue: "非官方供应商请填写 API 端点",
-            }),
-          );
-        }
-        if (!geminiApiKey.trim()) {
-          issues.push(
-            t("providerForm.apiKeyRequired", {
-              defaultValue: "非官方供应商请填写 API Key",
-            }),
-          );
-        }
-      }
-    }
+    const issues = validation.issues.map(translateMessage);
 
     if (issues.length > 0) {
       // 弹确认框让用户决定是否仍要保存
@@ -1186,14 +1038,13 @@ function ProviderFormFull({
       return;
     }
 
-    // OAuth / 其它身份识别（与 handleSubmit 保持一致）
-    const isCopilotProvider =
-      templatePreset?.providerType === "github_copilot" ||
-      initialData?.meta?.providerType === "github_copilot" ||
-      baseUrl.includes("githubcopilot.com");
-    const isCodexOauthProvider =
-      templatePreset?.providerType === "codex_oauth" ||
-      initialData?.meta?.providerType === "codex_oauth";
+    // OAuth / 其它身份识别（与 handleSubmit 共用 detectManagedAuth）
+    const { isCopilot: isCopilotProvider, isCodexOauth: isCodexOauthProvider } =
+      detectManagedAuth({
+        presetProviderType: templatePreset?.providerType,
+        initialProviderType: initialData?.meta?.providerType,
+        baseUrl,
+      });
 
     const fallbackSettings = values.settingsConfig.trim();
     let settingsConfig: string;
