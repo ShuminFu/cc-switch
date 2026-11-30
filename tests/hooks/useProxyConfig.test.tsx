@@ -30,7 +30,6 @@ const config: ProxyConfig = {
   listen_address: "127.0.0.1",
   listen_port: 15721,
   max_retries: 3,
-  request_timeout: 60,
   enable_logging: true,
   streaming_first_byte_timeout: 30,
   streaming_idle_timeout: 60,
