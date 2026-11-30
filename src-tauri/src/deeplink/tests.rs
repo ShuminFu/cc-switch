@@ -1089,6 +1089,7 @@ fn test_deeplink_url_cannot_grant_env_consent() {
 }
 
 #[test]
+#[serial_test::serial]
 fn test_mcp_import_with_unusual_env_requires_consent() {
     let _home = TestHomeGuard::new();
     let db = Arc::new(Database::memory().expect("create memory db"));
