@@ -153,6 +153,37 @@ html.dark {
   @apply outline-2 outline-blue-500 outline-offset-2;
 }
 
+/* UX-16: a setting reached through search or a deep link. */
+.setting-highlight {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 4px;
+  border-radius: 0.5rem;
+  transition: outline-color 0.3s ease;
+}
+
+/* UX-10: high contrast. Colours come from the palette the ThemeProvider
+   writes into the CSS variables; these rules drop translucency and make
+   outlines and borders solid. */
+html.high-contrast *:focus-visible {
+  outline: 3px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+html.high-contrast .glass,
+html.high-contrast .glass-card,
+html.high-contrast .glass-card-active {
+  background: hsl(var(--card));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid hsl(var(--border));
+  box-shadow: none;
+}
+
+html.high-contrast .glass-card-active {
+  border-width: 2px;
+  border-color: hsl(var(--primary));
+}
+
 @layer utilities {
   .scroll-overlay {
     scrollbar-gutter: stable both-edges;

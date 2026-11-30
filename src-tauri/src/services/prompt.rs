@@ -64,6 +64,8 @@ impl PromptService {
             if prompt.enabled {
                 return Err(AppError::InvalidInput("无法删除已启用的提示词".to_string()));
             }
+            // UX-15: snapshot so the deletion can be undone.
+            crate::services::trash::trash_prompt(&app, prompt);
         }
 
         state.db.delete_prompt(app.as_str(), id)?;

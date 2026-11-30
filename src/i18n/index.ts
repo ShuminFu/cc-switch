@@ -5,21 +5,19 @@ import { initReactI18next } from "react-i18next";
 // (FE-03) so only the active language ships in the initial chunk.
 import en from "./locales/en.json";
 
-type Language = "zh" | "zh-TW" | "en" | "ja" | "de";
+import { type Language, detectSystemLanguage, isLanguage } from "./languages";
 
 const DEFAULT_LANGUAGE: Language = "en";
 
+/**
+ * Stored preference first, then the first supported system locale
+ * (UX-14), then English.
+ */
 export const getInitialLanguage = (): Language => {
   if (typeof window !== "undefined") {
     try {
       const stored = window.localStorage.getItem("language");
-      if (
-        stored === "zh" ||
-        stored === "zh-TW" ||
-        stored === "en" ||
-        stored === "ja" ||
-        stored === "de"
-      ) {
+      if (isLanguage(stored)) {
         return stored;
       }
     } catch (error) {
@@ -27,42 +25,11 @@ export const getInitialLanguage = (): Language => {
     }
   }
 
-  const navigatorLang =
+  const locales =
     typeof navigator !== "undefined"
-      ? (navigator.language?.toLowerCase() ??
-        navigator.languages?.[0]?.toLowerCase())
-      : undefined;
-
-  if (navigatorLang === "zh") {
-    return "zh";
-  }
-
-  if (
-    navigatorLang?.startsWith("zh-tw") ||
-    navigatorLang?.startsWith("zh-hk") ||
-    navigatorLang?.startsWith("zh-mo") ||
-    navigatorLang?.startsWith("zh-hant")
-  ) {
-    return "zh-TW";
-  }
-
-  if (navigatorLang?.startsWith("zh")) {
-    return "zh";
-  }
-
-  if (navigatorLang?.startsWith("ja")) {
-    return "ja";
-  }
-
-  if (navigatorLang?.startsWith("de")) {
-    return "de";
-  }
-
-  if (navigatorLang?.startsWith("en")) {
-    return "en";
-  }
-
-  return DEFAULT_LANGUAGE;
+      ? [navigator.language, ...(navigator.languages ?? [])]
+      : [];
+  return detectSystemLanguage(locales) ?? DEFAULT_LANGUAGE;
 };
 
 const localeLoaders: Record<
@@ -73,6 +40,10 @@ const localeLoaders: Record<
   de: () => import("./locales/de.json"),
   zh: () => import("./locales/zh.json"),
   "zh-TW": () => import("./locales/zh-TW.json"),
+  fr: () => import("./locales/fr.json"),
+  es: () => import("./locales/es.json"),
+  ko: () => import("./locales/ko.json"),
+  "pt-BR": () => import("./locales/pt-BR.json"),
 };
 
 /** Load a locale bundle (no-op for English or already loaded locales). */

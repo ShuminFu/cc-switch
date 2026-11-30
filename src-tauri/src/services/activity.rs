@@ -128,187 +128,15 @@ pub fn wants_os_notification(enabled: Option<&[String]>, kind: ActivityKind) -> 
     enabled.is_some_and(|kinds| kinds.iter().any(|k| k == kind.as_str()))
 }
 
-fn field<'a>(payload: &'a Value, key: &str) -> &'a str {
-    payload.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
-/// Title and body of the OS notification for an activity event.
+/// Title and body of the OS notification for an activity event, in the
+/// UI language (all nine; unknown codes use English).
 pub fn os_notification_text(
     lang: &str,
     kind: ActivityKind,
     app: Option<&str>,
     payload: &Value,
 ) -> (String, String) {
-    let app = app.unwrap_or("");
-    let provider = {
-        let name = field(payload, "providerName");
-        if name.is_empty() {
-            field(payload, "providerId")
-        } else {
-            name
-        }
-    };
-    let service = field(payload, "service");
-    let error = field(payload, "error");
-    let from = payload
-        .get("from")
-        .map(|v| v.to_string())
-        .unwrap_or_default();
-    let to = payload.get("to").map(|v| v.to_string()).unwrap_or_default();
-    let zh = lang.starts_with("zh");
-    let ja = lang.starts_with("ja");
-    let de = lang.starts_with("de");
-    let body = match kind {
-        ActivityKind::FailoverSwitched if zh => format!("{app}：已故障转移到 {provider}"),
-        ActivityKind::FailoverSwitched if ja => {
-            format!("{app}: {provider} にフェイルオーバーしました")
-        }
-        ActivityKind::FailoverSwitched if de => {
-            format!("{app}: Failover auf {provider} umgeschaltet")
-        }
-        ActivityKind::FailoverSwitched => format!("{app}: failover switched to {provider}"),
-        ActivityKind::BreakerOpened if zh => format!("{app}：{provider} 的熔断器已打开"),
-        ActivityKind::BreakerOpened if ja => {
-            format!("{app}: {provider} のサーキットブレーカーが作動しました")
-        }
-        ActivityKind::BreakerOpened if de => {
-            format!("{app}: Schutzschalter für {provider} ausgelöst")
-        }
-        ActivityKind::BreakerOpened => format!("{app}: circuit breaker opened for {provider}"),
-        ActivityKind::LimitReached if zh => format!("{app}：{provider} 已达到消费限额"),
-        ActivityKind::LimitReached if ja => format!("{app}: {provider} が利用上限に達しました"),
-        ActivityKind::LimitReached if de => {
-            format!("{app}: {provider} hat sein Ausgabenlimit erreicht")
-        }
-        ActivityKind::LimitReached => format!("{app}: {provider} reached its spending limit"),
-        ActivityKind::SyncDone if zh => format!("{service} 同步已恢复"),
-        ActivityKind::SyncDone if ja => format!("{service} 同期が復旧しました"),
-        ActivityKind::SyncDone if de => format!("{service}-Synchronisierung funktioniert wieder"),
-        ActivityKind::SyncDone => format!("{service} sync succeeded again"),
-        ActivityKind::SyncFailed if zh => format!("{service} 同步失败：{error}"),
-        ActivityKind::SyncFailed if ja => format!("{service} 同期に失敗しました: {error}"),
-        ActivityKind::SyncFailed if de => {
-            format!("{service}-Synchronisierung fehlgeschlagen: {error}")
-        }
-        ActivityKind::SyncFailed => format!("{service} sync failed: {error}"),
-        ActivityKind::MigrationDone if zh => format!("数据库已从 v{from} 升级到 v{to}"),
-        ActivityKind::MigrationDone if ja => {
-            format!("データベースを v{from} から v{to} にアップグレードしました")
-        }
-        ActivityKind::MigrationDone if de => {
-            format!("Datenbank von v{from} auf v{to} aktualisiert")
-        }
-        ActivityKind::MigrationDone => format!("Database upgraded from v{from} to v{to}"),
-        ActivityKind::ImportDone if zh => "配置已导入".to_string(),
-        ActivityKind::ImportDone if ja => "設定をインポートしました".to_string(),
-        ActivityKind::ImportDone if de => "Konfiguration importiert".to_string(),
-        ActivityKind::ImportDone => "Configuration imported".to_string(),
-        ActivityKind::BudgetThreshold => {
-            let name = field(payload, "budgetName");
-            let pct = payload
-                .get("threshold")
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            let spent = field(payload, "spentUsd");
-            let amount = field(payload, "amountUsd");
-            if zh {
-                format!("预算「{name}」已用 {pct}%（${spent} / ${amount}）")
-            } else if ja {
-                format!("予算「{name}」が {pct}% に達しました（${spent} / ${amount}）")
-            } else if de {
-                format!("Budget „{name}“ hat {pct}% erreicht (${spent} / ${amount})")
-            } else {
-                format!("Budget \"{name}\" reached {pct}% (${spent} / ${amount})")
-            }
-        }
-        ActivityKind::WebhookFailed if zh => format!("用量 Webhook 发送失败：{error}"),
-        ActivityKind::WebhookFailed if ja => {
-            format!("使用量 Webhook の送信に失敗しました: {error}")
-        }
-        ActivityKind::WebhookFailed if de => {
-            format!("Nutzungs-Webhook konnte nicht zugestellt werden: {error}")
-        }
-        ActivityKind::WebhookFailed => format!("Usage webhook delivery failed: {error}"),
-        ActivityKind::UsageDigest => {
-            let cost = field(payload, "totalCostUsd");
-            let model = field(payload, "topModel");
-            let weekly = field(payload, "frequency") == "weekly";
-            match (zh, ja, de, weekly) {
-                (true, _, _, false) => format!("昨日花费 ${cost}，最常用模型 {model}"),
-                (true, _, _, true) => format!("上周花费 ${cost}，最常用模型 {model}"),
-                (_, true, _, false) => format!("昨日の利用額 ${cost}、最多モデル {model}"),
-                (_, true, _, true) => format!("先週の利用額 ${cost}、最多モデル {model}"),
-                (_, _, true, false) => format!("Gestern ausgegeben: ${cost}, Top-Modell {model}"),
-                (_, _, true, true) => {
-                    format!("Letzte Woche ausgegeben: ${cost}, Top-Modell {model}")
-                }
-                (_, _, _, false) => format!("Yesterday's spend: ${cost}, top model {model}"),
-                (_, _, _, true) => format!("Last week's spend: ${cost}, top model {model}"),
-            }
-        }
-        ActivityKind::SyncRemoteApplied => {
-            let n = payload
-                .get("changes")
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            if zh {
-                format!("{service}：已应用来自其他设备的 {n} 项更改")
-            } else if ja {
-                format!("{service}: 他のデバイスからの変更 {n} 件を適用しました")
-            } else if de {
-                format!("{service}: {n} Änderungen von anderen Geräten übernommen")
-            } else {
-                format!("{service}: applied {n} changes from other devices")
-            }
-        }
-        ActivityKind::ApplyRolledBack if zh => {
-            format!("{app}：切换到 {provider} 时写入配置失败，已回滚所有文件：{error}")
-        }
-        ActivityKind::ApplyRolledBack if ja => format!(
-            "{app}: {provider} への切り替え中に書き込みが失敗したため、すべてのファイルを元に戻しました: {error}"
-        ),
-        ActivityKind::ApplyRolledBack if de => format!(
-            "{app}: Schreiben beim Wechsel zu {provider} fehlgeschlagen, alle Dateien wurden zurückgesetzt: {error}"
-        ),
-        ActivityKind::ApplyRolledBack => format!(
-            "{app}: writing the config for {provider} failed; all files were rolled back: {error}"
-        ),
-        ActivityKind::KeyRotated => {
-            let n = payload
-                .get("providers")
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            if zh {
-                format!("已在 {n} 个供应商中轮换 API 密钥")
-            } else if ja {
-                format!("{n} 件のプロバイダーで API キーをローテーションしました")
-            } else if de {
-                format!("API-Schlüssel in {n} Anbietern rotiert")
-            } else {
-                format!("API key rotated in {n} providers")
-            }
-        }
-        ActivityKind::UsageAnomaly => {
-            let metric = field(payload, "metric");
-            if zh {
-                format!("{app}：检测到异常（{metric}）")
-            } else if ja {
-                format!("{app}: 異常を検出しました（{metric}）")
-            } else if de {
-                format!("{app}: Auffälligkeit erkannt ({metric})")
-            } else {
-                format!("{app}: unusual {metric} detected")
-            }
-        }
-        ActivityKind::HookFailed if zh => format!("{app}：{provider} 的请求钩子失败：{error}"),
-        ActivityKind::HookFailed if ja => {
-            format!("{app}: {provider} のリクエストフックが失敗しました: {error}")
-        }
-        ActivityKind::HookFailed if de => {
-            format!("{app}: Request-Hook von {provider} fehlgeschlagen: {error}")
-        }
-        ActivityKind::HookFailed => format!("{app}: request hook of {provider} failed: {error}"),
-    };
+    let body = crate::services::activity_text::notification_body(lang, kind, app, payload);
     ("CC Switch".to_string(), body)
 }
 
@@ -347,7 +175,7 @@ mod tests {
         let payload =
             json!({"providerName": "Backup", "service": "S3", "error": "x", "from": 15, "to": 16});
         for kind in ActivityKind::ALL {
-            for lang in ["en", "zh", "zh-TW", "ja", "de"] {
+            for lang in ["en", "zh", "zh-TW", "ja", "de", "fr", "es", "ko", "pt-BR"] {
                 let (title, body) = os_notification_text(lang, kind, Some("claude"), &payload);
                 assert_eq!(title, "CC Switch");
                 assert!(!body.trim().is_empty(), "{kind:?}/{lang}");

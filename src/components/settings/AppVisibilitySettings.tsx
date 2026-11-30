@@ -66,7 +66,7 @@ export function AppVisibilitySettings({
   };
 
   return (
-    <section className="space-y-2">
+    <section className="space-y-2" data-setting-id="appVisibility">
       <header className="space-y-1">
         <h3 className="text-sm font-medium">
           {t("settings.appVisibility.title")}

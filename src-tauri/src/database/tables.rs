@@ -37,6 +37,50 @@ impl Database {
         .map_err(|e| AppError::Database(format!("create session_index: {e}")))
     }
 
+    /// UX-11 (v23): full-text index of session messages. `session_fts` is an
+    /// FTS5 table with the trigram tokenizer (substring search, works for CJK);
+    /// `session_fts_state` remembers which version (`stamp`) of each session
+    /// is indexed so updates are incremental. Both are derived, local-only
+    /// data: SQL exports skip every `session_fts*` object.
+    pub(crate) fn create_session_fts_tables(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_fts_state (
+                provider TEXT NOT NULL,
+                source_path TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                stamp TEXT NOT NULL,
+                indexed_at INTEGER NOT NULL,
+                PRIMARY KEY (provider, source_path)
+            );
+            CREATE VIRTUAL TABLE IF NOT EXISTS session_fts USING fts5(
+                content,
+                provider UNINDEXED,
+                source_path UNINDEXED,
+                msg_index UNINDEXED,
+                role UNINDEXED,
+                tokenize = 'trigram'
+            );",
+        )
+        .map_err(|e| AppError::Database(format!("create session_fts: {e}")))
+    }
+
+    /// UX-13 (v23): session attribution hints on usage rows. `client_session`
+    /// is 1 when the client sent its own session id, 0 when the proxy
+    /// generated one, NULL for older rows; `client_cwd` is the working
+    /// directory named in the request's prompt.
+    pub(crate) fn add_session_attribution_columns(conn: &Connection) -> Result<(), AppError> {
+        if !Self::table_exists(conn, "proxy_request_logs")? {
+            return Ok(());
+        }
+        Self::add_column_if_missing(conn, "proxy_request_logs", "client_session", "INTEGER")?;
+        Self::add_column_if_missing(conn, "proxy_request_logs", "client_cwd", "TEXT")?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_request_logs_client_cwd
+             ON proxy_request_logs(client_cwd) WHERE client_cwd IS NOT NULL;",
+        )
+        .map_err(|e| AppError::Database(format!("create idx_request_logs_client_cwd: {e}")))
+    }
+
     pub(crate) fn create_enablement_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS resource_app_enablement (

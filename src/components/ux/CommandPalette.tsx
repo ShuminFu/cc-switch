@@ -23,6 +23,8 @@ import { APP_IDS } from "@/config/appIds";
 import { VIEW_IDS, VIEW_META, type View } from "@/components/app/views";
 import { copyText } from "@/lib/clipboard";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { searchSettings } from "@/lib/settingsRegistry";
+import { requestSettingsFocus } from "@/lib/settingsNavigation";
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -99,6 +101,13 @@ export function CommandPalette({
       .catch((error) => toast.error(extractErrorMessage(error)));
   };
 
+  // UX-16: deep links to individual settings.
+  const settingResults = useMemo(
+    () =>
+      query.trim() ? searchSettings(query, (key) => t(key)).slice(0, 8) : [],
+    [query, t],
+  );
+
   const viewLabel = (view: View) =>
     view === "providers"
       ? t("ux.palette.viewProviders")
@@ -159,6 +168,25 @@ export function CommandPalette({
                 </CommandItem>
               ))}
             </CommandGroup>
+
+            {settingResults.length > 0 && (
+              <CommandGroup heading={t("settings.search.paletteGroup")}>
+                {settingResults.map((result) => (
+                  <CommandItem
+                    key={result.entry.id}
+                    value={`setting ${result.entry.id} ${result.label} ${result.path}`}
+                    onSelect={() =>
+                      run(() => requestSettingsFocus(result.entry.id))
+                    }
+                  >
+                    <span className="truncate">{result.label}</span>
+                    <span className="ml-auto truncate pl-2 text-xs text-muted-foreground">
+                      {result.path}
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
 
             {providerList.length > 0 && (
               <CommandGroup

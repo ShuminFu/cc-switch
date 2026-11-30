@@ -17,6 +17,8 @@ import { ShadowComparisonPanel } from "./ShadowComparisonPanel";
 import {
   USAGE_FOCUS_EVENT,
   takePendingUsageFocus,
+  takePendingUsageTab,
+  type UsageDashboardTab,
   type UsageFocusDetail,
 } from "@/lib/usageFocus";
 import {
@@ -119,6 +121,10 @@ export function UsageDashboard({
     undefined,
   );
   const [model, setModel] = useState<string | undefined>(undefined);
+  // UX-09: the tray can open the dashboard on the Live inspector tab.
+  const [tab, setTab] = useState<UsageDashboardTab>(
+    () => takePendingUsageTab() ?? "logs",
+  );
   const [refreshIntervalMs, setRefreshIntervalMs] = useState(() =>
     normalizeRefreshInterval(savedRefreshIntervalMs),
   );
@@ -149,6 +155,8 @@ export function UsageDashboard({
       const detail = (event as CustomEvent<UsageFocusDetail>).detail;
       const next = asAppFilter(detail?.appType);
       takePendingUsageFocus();
+      takePendingUsageTab();
+      if (detail?.tab) setTab(detail.tab);
       if (next) {
         setAppType(next);
         setProviderName(undefined);
@@ -395,7 +403,11 @@ export function UsageDashboard({
       />
 
       <div className="space-y-4">
-        <Tabs defaultValue="logs" className="w-full">
+        <Tabs
+          value={tab}
+          onValueChange={(value) => setTab(value as UsageDashboardTab)}
+          className="w-full"
+        >
           <div className="flex items-center justify-between mb-4">
             <TabsList className="bg-muted/50">
               <TabsTrigger value="logs" className="gap-2">
@@ -498,6 +510,7 @@ export function UsageDashboard({
       <Accordion type="multiple" defaultValue={[]} className="w-full space-y-4">
         <AccordionItem
           value="budgets"
+          data-settings-section="budgets"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -519,6 +532,7 @@ export function UsageDashboard({
         </AccordionItem>
         <AccordionItem
           value="quotas"
+          data-settings-section="quotas"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -540,6 +554,7 @@ export function UsageDashboard({
         </AccordionItem>
         <AccordionItem
           value="alerts"
+          data-settings-section="alerts"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -561,6 +576,7 @@ export function UsageDashboard({
         </AccordionItem>
         <AccordionItem
           value="storage"
+          data-settings-section="storage"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -582,6 +598,7 @@ export function UsageDashboard({
         </AccordionItem>
         <AccordionItem
           value="pricing"
+          data-settings-section="pricing"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">

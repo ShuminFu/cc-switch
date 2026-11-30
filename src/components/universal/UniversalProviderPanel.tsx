@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { Layers } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { undoDeleteAction, UNDO_TOAST_DURATION } from "@/lib/trashUndo";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { UniversalProviderCard } from "./UniversalProviderCard";
 import { UniversalProviderFormModal } from "./UniversalProviderFormModal";
@@ -96,7 +97,12 @@ export function UniversalProviderPanel() {
 
     try {
       await universalProvidersApi.delete(deleteConfirm.id);
-      toast.success(t("universalProvider.deleted"));
+      toast.success(t("universalProvider.deleted"), {
+        action: undoDeleteAction(t, "universalProvider", deleteConfirm.id, {
+          onRestored: loadProviders,
+        }),
+        duration: UNDO_TOAST_DURATION,
+      });
       loadProviders();
     } catch (error) {
       console.error("Failed to delete universal provider:", error);

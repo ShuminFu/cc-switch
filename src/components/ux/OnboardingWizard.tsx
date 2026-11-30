@@ -28,6 +28,7 @@ import {
   type ImportCandidate,
 } from "@/lib/api";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { LANGUAGE_OPTIONS } from "@/i18n/languages";
 
 /** Window event that (re)opens the wizard, e.g. from Settings (UX-02). */
 export const OPEN_ONBOARDING_EVENT = "cc-switch:open-onboarding";
@@ -40,14 +41,6 @@ const STEPS = ["welcome", "clis", "import", "security"] as const;
 const NO_CANDIDATES: ImportCandidate[] = [];
 const NO_CLIS: DetectedCli[] = [];
 type Step = (typeof STEPS)[number];
-
-const LANGUAGES = [
-  ["en", "settings.languageOptionEnglish"],
-  ["zh", "settings.languageOptionChinese"],
-  ["zh-TW", "settings.languageOptionTraditionalChinese"],
-  ["ja", "settings.languageOptionJapanese"],
-  ["de", "settings.languageOptionGerman"],
-] as const;
 
 /**
  * First-run wizard (UX-02): language/theme, CLI detection, import of
@@ -195,7 +188,7 @@ export function OnboardingWizard() {
                   {t("settings.language")}
                 </legend>
                 <div className="flex flex-wrap gap-2">
-                  {LANGUAGES.map(([lang, key]) => (
+                  {LANGUAGE_OPTIONS.map(({ code: lang, labelKey: key }) => (
                     <Button
                       key={lang}
                       size="sm"

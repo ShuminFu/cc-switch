@@ -75,7 +75,8 @@ pub(crate) async fn execute_and_format_usage_result(
 
             let msg = match err {
                 AppError::Localized { zh, en, .. } => {
-                    if lang == "en" {
+                    // Localized errors carry zh/en only; the UX-14 languages read English.
+                    if matches!(lang.as_str(), "en" | "fr" | "es" | "ko" | "pt-BR") {
                         en
                     } else {
                         zh

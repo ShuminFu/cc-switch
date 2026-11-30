@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSessionSearch } from "@/hooks/useSessionSearch";
+import { useSessionContentSearch } from "@/hooks/useSessionContentSearch";
 import type { SessionMeta } from "@/types";
 import {
   getSessionDirectoryGroupKey,
+  getSessionKey,
   groupSessionsByProviderAndDirectory,
 } from "@/components/sessions/utils";
 
@@ -151,9 +153,31 @@ export function useSessionFilters({
     providerFilter,
   });
 
+  // UX-11: message-content matches from the backend full-text index.
+  const {
+    hits: contentHits,
+    isSearching: isContentSearching,
+    status: contentSearchStatus,
+  } = useSessionContentSearch(search);
+
   const filteredSessions = useMemo(() => {
-    return searchSessions(search);
-  }, [searchSessions, search]);
+    const metaMatches = searchSessions(search);
+    if (contentHits.size === 0) return metaMatches;
+    // Metadata matches first, then sessions found only by their messages
+    // (in rank order), within the provider filter.
+    const seen = new Set(metaMatches.map(getSessionKey));
+    const byKey = new Map(sessions.map((s) => [getSessionKey(s), s]));
+    const contentOnly: SessionMeta[] = [];
+    for (const key of contentHits.keys()) {
+      const session = byKey.get(key);
+      if (!session || seen.has(key)) continue;
+      if (providerFilter !== "all" && session.providerId !== providerFilter) {
+        continue;
+      }
+      contentOnly.push(session);
+    }
+    return [...metaMatches, ...contentOnly];
+  }, [searchSessions, search, contentHits, sessions, providerFilter]);
 
   const groupedSessions = useMemo(
     () =>
@@ -247,6 +271,9 @@ export function useSessionFilters({
     setListViewMode,
     listViewModeLabel,
     filteredSessions,
+    contentHits,
+    isContentSearching,
+    contentSearchStatus,
     groupedSessions,
     expandedProviderGroups,
     expandedDirectoryGroups,

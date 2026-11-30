@@ -2113,3 +2113,60 @@ async fn metrics_endpoint_is_opt_in_and_valid() {
     );
     h.shutdown().await;
 }
+
+/// UX-13: usage rows record whether the client sent its own session id and
+/// the working directory named in its prompt, for cost-per-session.
+#[tokio::test]
+#[serial]
+async fn usage_rows_carry_session_attribution_hints() {
+    let upstream = MockUpstream::default();
+    // Distinct message ids: usage rows are keyed by the response id.
+    for id in ["msg_a", "msg_b"] {
+        let mut message = anthropic_message("ok");
+        message["id"] = json!(id);
+        upstream.push(MockResponse::Json(200, message));
+    }
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude(&[("p1", &url)], false).await;
+
+    let with_cwd = r#"{"model":"claude-test","max_tokens":16,
+        "system":[{"type":"text","text":"<env>\nWorking directory: /work/e2e\n</env>"}],
+        "messages":[{"role":"user","content":"hi"}]}"#;
+    let resp = h
+        .post_messages_with_headers(with_cwd, &[("x-claude-code-session-id", "sess-e2e")])
+        .await;
+    assert_eq!(resp.status(), 200);
+    let _ = resp.bytes().await;
+    let resp = h.post_messages(with_cwd).await;
+    assert_eq!(resp.status(), 200);
+    let _ = resp.bytes().await;
+
+    let mut rows: Vec<(Option<String>, Option<i64>, Option<String>)> = Vec::new();
+    for _ in 0..50 {
+        rows = {
+            let conn = h.db.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT session_id, client_session, client_cwd FROM proxy_request_logs
+                     ORDER BY client_session DESC",
+                )
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        if rows.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].0.as_deref(), Some("sess-e2e"));
+    assert_eq!(rows[0].1, Some(1));
+    assert_eq!(rows[0].2.as_deref(), Some("/work/e2e"));
+    // No client session id: the proxy generated one; the cwd still links it.
+    assert_eq!(rows[1].1, Some(0));
+    assert_eq!(rows[1].2.as_deref(), Some("/work/e2e"));
+    h.shutdown().await;
+}

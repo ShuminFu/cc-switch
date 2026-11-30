@@ -454,6 +454,12 @@ impl Database {
             if name.starts_with("sqlite_") {
                 continue;
             }
+            // UX-11: the session full-text index (an FTS5 table plus its
+            // shadow tables) is derived, local data; re-creating the shadow
+            // tables on import would fail, and the index rebuilds itself.
+            if Self::is_derived_local_object(&name) {
+                continue;
+            }
 
             output.push_str(&sql);
             output.push_str(";\n");
@@ -503,6 +509,11 @@ impl Database {
 
         output.push_str("COMMIT;\nPRAGMA foreign_keys=ON;\n");
         Ok(output)
+    }
+
+    /// Objects never written to SQL exports (UX-11 session search index).
+    pub(crate) fn is_derived_local_object(name: &str) -> bool {
+        name.starts_with("session_fts")
     }
 
     /// 获取表的列名列表

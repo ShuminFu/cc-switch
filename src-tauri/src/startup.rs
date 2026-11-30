@@ -180,6 +180,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                 crate::deeplink::signature::attach_db(Arc::clone(&db));
                 // FEAT-05: the session index persists in the database.
                 crate::session_manager::index::attach_db(Arc::clone(&db));
+                // UX-11: the session full-text index lives in the database too.
+                crate::session_manager::search::attach_db(Arc::clone(&db));
                 let maintenance_db = Arc::clone(&db);
                 let integrity_handle = app.handle().clone();
                 std::thread::spawn(move || {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDeleteSessionMutation, useSessionsQuery } from "@/lib/query";
 import { sessionsApi } from "@/lib/api";
 import type { SessionMeta } from "@/types";
@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useSessionFilters } from "@/hooks/useSessionFilters";
+import { requestSettingsFocus } from "@/lib/settingsNavigation";
 import { SessionListToolbar } from "./SessionListToolbar";
 import { SessionList } from "./SessionList";
 import { SessionDetail } from "./SessionDetail";
@@ -20,6 +21,22 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data, isLoading, refetch } = useSessionsQuery();
+  // UX-13: cost per session from linked usage rows.
+  const { data: costList } = useQuery({
+    queryKey: ["sessions", "costs"],
+    queryFn: sessionsApi.costs,
+    staleTime: 60_000,
+  });
+  const sessionCosts = useMemo(
+    () =>
+      new Map(
+        (costList ?? []).map((c) => [
+          `${c.providerId}:${c.sessionId}:${c.sourcePath ?? ""}`,
+          c,
+        ]),
+      ),
+    [costList],
+  );
   const sessions = useMemo(() => data ?? [], [data]);
   const [deleteTargets, setDeleteTargets] = useState<SessionMeta[] | null>(
     null,
@@ -39,6 +56,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     setListViewMode,
     listViewModeLabel,
     filteredSessions,
+    contentHits,
+    contentSearchStatus,
     groupedSessions,
     expandedProviderGroups,
     expandedDirectoryGroups,
@@ -371,6 +390,18 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                   onRefresh={() => void refetch()}
                 />
               </CardHeader>
+              {search.trim() && contentSearchStatus?.enabled === false && (
+                <div className="border-b px-3 py-1.5 text-[11px] text-muted-foreground">
+                  {t("sessionManager.contentSearchOff")}{" "}
+                  <button
+                    type="button"
+                    className="text-primary underline-offset-2 hover:underline"
+                    onClick={() => requestSettingsFocus("sessionSearchIndex")}
+                  >
+                    {t("sessionManager.contentSearchEnable")}
+                  </button>
+                </div>
+              )}
               <CardContent className="flex-1 min-h-0 p-0">
                 <ScrollArea className="h-full">
                   <SessionList
@@ -386,6 +417,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                     setSelectedKey={setSelectedKey}
                     selectionMode={selectionMode}
                     search={search}
+                    contentHits={contentHits}
+                    costs={sessionCosts}
                     selectedSessionKeys={selectedSessionKeys}
                     toggleSessionChecked={toggleSessionChecked}
                     toggleSessionGroupChecked={toggleSessionGroupChecked}

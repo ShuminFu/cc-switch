@@ -26,6 +26,7 @@ import {
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { redactSecrets } from "@/utils/redactSecrets";
 import { SessionMessageItem } from "./SessionMessageItem";
+import { SessionExportMenu } from "./SessionExportMenu";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
   extractCodexPromptPreview,
@@ -269,6 +270,7 @@ export function SessionDetail({
                     {t("sessionManager.maskSecretsTooltip")}
                   </TooltipContent>
                 </Tooltip>
+                <SessionExportMenu session={selectedSession} />
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button

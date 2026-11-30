@@ -2,55 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSettingsQuery } from "@/lib/query";
 import type { Settings } from "@/types";
-
-type Language = "zh" | "zh-TW" | "en" | "ja" | "de";
+import { type Language, matchLanguage } from "@/i18n/languages";
 
 export type SettingsFormState = Omit<Settings, "language"> & {
   language: Language;
 };
 
-const normalizeLanguage = (lang?: string | null): Language => {
-  if (!lang) return "zh";
-  const normalized = lang.toLowerCase().replace(/_/g, "-");
+// Unknown or missing languages keep the historical "zh" default.
+const normalizeLanguage = (lang?: string | null): Language =>
+  matchLanguage(lang) ?? "zh";
 
-  if (normalized === "zh") {
-    return "zh";
-  }
-
-  if (
-    normalized === "zh-tw" ||
-    normalized.startsWith("zh-hant") ||
-    normalized.startsWith("zh-hk") ||
-    normalized.startsWith("zh-mo")
-  ) {
-    return "zh-TW";
-  }
-
-  if (normalized === "en" || normalized === "ja" || normalized === "de") {
-    return normalized;
-  }
-
-  if (normalized.startsWith("zh")) {
-    return "zh";
-  }
-
-  if (normalized.startsWith("de")) {
-    return "de";
-  }
-
-  return "zh";
-};
-
-const isSupportedLanguage = (lang?: string | null): boolean => {
-  if (!lang) return false;
-  const normalized = lang.toLowerCase().replace(/_/g, "-");
-  return (
-    normalized === "en" ||
-    normalized === "ja" ||
-    normalized.startsWith("de") ||
-    normalized.startsWith("zh")
-  );
-};
+const isSupportedLanguage = (lang?: string | null): boolean =>
+  matchLanguage(lang) !== undefined;
 
 const sanitizeDir = (value?: string | null): string | undefined => {
   if (!value) return undefined;

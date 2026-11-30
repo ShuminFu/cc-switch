@@ -921,7 +921,30 @@
       "send": "Diesen Bericht senden",
       "sent": "Absturzbericht gesendet.",
       "sendFailed": "Absturzbericht konnte nicht gesendet werden: {{error}}"
-    }
+    },
+    "sessionSearch": {
+      "title": "Sitzungsnachrichten durchsuchen",
+      "description": "Hält einen lokalen Volltextindex deiner Sitzungsverläufe, damit der Sitzungsmanager Nachrichteninhalte durchsuchen kann. Geheimnisse werden vor der Indexierung maskiert. Beim Ausschalten wird der Index gelöscht.",
+      "indexing": "Sitzungen werden indexiert…",
+      "indexed_one": "{{count}} Sitzung indexiert",
+      "indexed_other": "{{count}} Sitzungen indexiert"
+    },
+    "highContrast": "Hoher Kontrast",
+    "highContrastHint": "Volle Schwarz-Weiß-Farben mit mindestens 7:1 Textkontrast. Funktioniert mit hellem, dunklem und System-Design.",
+    "accentColor": "Akzentfarbe",
+    "accentColorHint": "Für Schaltflächen, Links und Fokusrahmen. Bei hohem Kontrast wird sie abgedunkelt oder aufgehellt, damit sie lesbar bleibt.",
+    "accentDefault": "Standard",
+    "accentCustom": "Eigene",
+    "search": {
+      "placeholder": "Einstellungen durchsuchen",
+      "results": "Passende Einstellungen",
+      "noResults": "Keine Einstellung passt zur Suche.",
+      "paletteGroup": "Einstellungen"
+    },
+    "languageOptionFrench": "Français",
+    "languageOptionSpanish": "Español",
+    "languageOptionKorean": "한국어",
+    "languageOptionPortugueseBrazil": "Português (Brasil)"
   },
   "apps": {
     "claude": "Claude",
@@ -1025,7 +1048,27 @@
     "expandContent": "Gesamten Inhalt anzeigen",
     "collapseContent": "Einklappen",
     "maskSecrets": "Geheimnisse maskieren",
-    "maskSecretsTooltip": "API-Schlüssel, Tokens und Passwörter in diesem Verlauf ausblenden (auch beim Kopieren)"
+    "maskSecretsTooltip": "API-Schlüssel, Tokens und Passwörter in diesem Verlauf ausblenden (auch beim Kopieren)",
+    "contentMatches_one": "{{count}} passende Nachricht",
+    "contentMatches_other": "{{count}} passende Nachrichten",
+    "export": {
+      "title": "Exportieren",
+      "markdown": "Markdown (.md)",
+      "html": "HTML-Seite (eigenständig)",
+      "mask": "Geheimnisse maskieren",
+      "done": "Sitzung exportiert",
+      "failed": "Export fehlgeschlagen: {{error}}"
+    },
+    "cost": {
+      "tooltip": "{{requests}} zugeordnete Anfragen · {{input}} Eingabe- / {{output}} Ausgabe-Tokens · zugeordnet über {{source}}",
+      "matchedBy": {
+        "sessionId": "Sitzungs-ID",
+        "workingDirectory": "Arbeitsverzeichnis und Zeit",
+        "both": "Sitzungs-ID, Arbeitsverzeichnis und Zeit"
+      }
+    },
+    "contentSearchOff": "Die Nachrichtensuche ist aus, daher werden nur Titel und Verzeichnisse durchsucht.",
+    "contentSearchEnable": "Einschalten"
   },
   "console": {
     "providerSwitchReceived": "Anbieterwechsel-Ereignis empfangen:",
@@ -3327,7 +3370,14 @@
     "deletedAt": "Gelöscht am {{date}}",
     "restore": "Wiederherstellen",
     "restored": "{{name}} wiederhergestellt",
-    "deleteForever": "Endgültig löschen"
+    "deleteForever": "Endgültig löschen",
+    "kindPrompt": "Prompt ({{app}})",
+    "kindSkill": "Skill (mit Dateien)",
+    "kindProfile": "Projekt",
+    "kindUniversalProvider": "Universeller Anbieter",
+    "undoRestored": "Wiederhergestellt",
+    "undoUnavailable": "Nichts wiederherzustellen: Das Element ist nicht mehr im Papierkorb.",
+    "undoFailed": "Wiederherstellen fehlgeschlagen: {{error}}"
   },
   "activity": {
     "title": "Aktivität",

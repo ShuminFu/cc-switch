@@ -799,6 +799,10 @@ impl SkillService {
         let backup_path =
             Self::create_uninstall_backup(&skill)?.map(|path| path.to_string_lossy().to_string());
 
+        // UX-15: snapshot the skill and its files so the uninstall can be undone.
+        let source = Self::resolve_uninstall_backup_source(&skill).ok().flatten();
+        crate::services::trash::trash_skill(&skill, source.as_deref());
+
         // 从所有应用目录删除
         for app in AppType::all() {
             let _ = Self::remove_from_app(&skill.directory, &app);

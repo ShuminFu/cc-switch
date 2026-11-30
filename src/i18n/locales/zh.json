@@ -921,7 +921,30 @@
       "send": "发送此报告",
       "sent": "崩溃报告已发送。",
       "sendFailed": "无法发送崩溃报告：{{error}}"
-    }
+    },
+    "sessionSearch": {
+      "title": "搜索会话消息",
+      "description": "在本地为会话记录建立全文索引，以便会话管理器搜索消息内容。密钥在建立索引前会被遮蔽。关闭后索引将被删除。",
+      "indexing": "正在索引会话…",
+      "indexed_one": "已索引 {{count}} 个会话",
+      "indexed_other": "已索引 {{count}} 个会话"
+    },
+    "highContrast": "高对比度",
+    "highContrastHint": "使用纯黑白配色，文字对比度至少 7:1。可与浅色、深色和跟随系统主题一起使用。",
+    "accentColor": "强调色",
+    "accentColorHint": "用于按钮、链接和焦点框。高对比度模式下会自动调亮或调暗以保持可读。",
+    "accentDefault": "默认",
+    "accentCustom": "自定义",
+    "search": {
+      "placeholder": "搜索设置",
+      "results": "匹配的设置",
+      "noResults": "没有匹配的设置。",
+      "paletteGroup": "设置"
+    },
+    "languageOptionFrench": "Français",
+    "languageOptionSpanish": "Español",
+    "languageOptionKorean": "한국어",
+    "languageOptionPortugueseBrazil": "Português (Brasil)"
   },
   "apps": {
     "claude": "Claude",
@@ -1025,7 +1048,27 @@
     "expandContent": "展开完整内容",
     "collapseContent": "收起",
     "maskSecrets": "隐藏密钥",
-    "maskSecretsTooltip": "隐藏会话内容中的 API Key、Token 和密码（复制时同样生效）"
+    "maskSecretsTooltip": "隐藏会话内容中的 API Key、Token 和密码（复制时同样生效）",
+    "contentMatches_one": "{{count}} 条匹配消息",
+    "contentMatches_other": "{{count}} 条匹配消息",
+    "export": {
+      "title": "导出",
+      "markdown": "Markdown（.md）",
+      "html": "HTML 页面（独立文件）",
+      "mask": "遮蔽密钥",
+      "done": "会话已导出",
+      "failed": "导出失败：{{error}}"
+    },
+    "cost": {
+      "tooltip": "关联请求 {{requests}} 个 · 输入 {{input}} / 输出 {{output}} tokens · 匹配方式：{{source}}",
+      "matchedBy": {
+        "sessionId": "会话 ID",
+        "workingDirectory": "工作目录和时间",
+        "both": "会话 ID、工作目录和时间"
+      }
+    },
+    "contentSearchOff": "消息搜索已关闭，目前只搜索标题和目录。",
+    "contentSearchEnable": "开启"
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
@@ -3327,7 +3370,14 @@
     "deletedAt": "删除于 {{date}}",
     "restore": "恢复",
     "restored": "已恢复 {{name}}",
-    "deleteForever": "永久删除"
+    "deleteForever": "永久删除",
+    "kindPrompt": "提示词（{{app}}）",
+    "kindSkill": "技能（含文件）",
+    "kindProfile": "项目",
+    "kindUniversalProvider": "统一供应商",
+    "undoRestored": "已恢复",
+    "undoUnavailable": "无可恢复内容：该项已不在回收站中。",
+    "undoFailed": "恢复失败：{{error}}"
   },
   "activity": {
     "title": "活动",

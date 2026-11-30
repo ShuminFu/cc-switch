@@ -1,5 +1,8 @@
+pub mod export;
 pub mod index;
+pub mod mask;
 pub mod providers;
+pub mod search;
 pub mod terminal;
 
 use serde::{Deserialize, Serialize};
@@ -133,6 +136,19 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
 }
 
 pub fn delete_session(
+    provider_id: &str,
+    session_id: &str,
+    source_path: &str,
+) -> Result<bool, String> {
+    let deleted = delete_session_inner(provider_id, session_id, source_path)?;
+    if deleted {
+        // UX-11: drop the session from the full-text index.
+        search::remove_session(provider_id, source_path);
+    }
+    Ok(deleted)
+}
+
+fn delete_session_inner(
     provider_id: &str,
     session_id: &str,
     source_path: &str,

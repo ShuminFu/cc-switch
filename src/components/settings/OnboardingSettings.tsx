@@ -7,7 +7,7 @@ import { openOnboarding } from "@/components/ux/OnboardingWizard";
 export function OnboardingSettings() {
   const { t } = useTranslation();
   return (
-    <section className="space-y-2">
+    <section className="space-y-2" data-setting-id="onboarding">
       <header className="space-y-1">
         <h3 className="text-sm font-medium">
           {t("ux.onboarding.settingsTitle")}

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
+import { undoDeleteAction, UNDO_TOAST_DURATION } from "@/lib/trashUndo";
 import { profilesApi, providersApi } from "@/lib/api";
 import type { ProfileScope } from "@/lib/api/profiles";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -77,10 +78,19 @@ export const useDeleteProfileMutation = () => {
 
   return useMutation({
     mutationFn: (id: string) => profilesApi.delete(id),
-    onSuccess: async () => {
+    onSuccess: async (_data, id) => {
       await queryClient.invalidateQueries({ queryKey: ["profiles"] });
       await updateTrayMenuSafely();
-      toast.success(t("profiles.deleteSuccess"), { closeButton: true });
+      toast.success(t("profiles.deleteSuccess"), {
+        closeButton: true,
+        action: undoDeleteAction(t, "profile", id, {
+          onRestored: async () => {
+            await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+            await updateTrayMenuSafely();
+          },
+        }),
+        duration: UNDO_TOAST_DURATION,
+      });
     },
     onError: (error: Error) => {
       const detail = extractErrorMessage(error) || t("common.unknown");

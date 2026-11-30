@@ -130,7 +130,7 @@ impl SkillService {
     }
 
     /// 递归复制目录
-    pub(super) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
+    pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
         fs::create_dir_all(dest)?;
 
         for entry in fs::read_dir(src)? {
@@ -148,7 +148,7 @@ impl SkillService {
         Ok(())
     }
 
-    pub(super) fn resolve_uninstall_backup_source(
+    pub(crate) fn resolve_uninstall_backup_source(
         skill: &InstalledSkill,
     ) -> Result<Option<PathBuf>> {
         let ssot_path = Self::get_ssot_dir()?.join(&skill.directory);

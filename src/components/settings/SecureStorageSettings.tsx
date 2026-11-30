@@ -25,7 +25,10 @@ export function SecureStorageSettings() {
   const active = status.enabled && status.available;
 
   return (
-    <section className="mt-6 space-y-2 rounded-lg border border-border/60 p-4">
+    <section
+      className="mt-6 space-y-2 rounded-lg border border-border/60 p-4"
+      data-setting-id="secureStorage"
+    >
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <KeyRound className="size-4 text-emerald-500" />

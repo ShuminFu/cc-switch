@@ -105,6 +105,7 @@ export function ProxyTabContent({
         {/* Local Proxy */}
         <AccordionItem
           value="proxy"
+          data-settings-section="proxy"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -146,6 +147,7 @@ export function ProxyTabContent({
         {/* Auto Failover */}
         <AccordionItem
           value="failover"
+          data-settings-section="failover"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -227,6 +229,7 @@ export function ProxyTabContent({
         {/* Routing rules (PX-02) */}
         <AccordionItem
           value="routing"
+          data-settings-section="routing"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -261,6 +264,7 @@ export function ProxyTabContent({
         {/* Traffic tools (PX-03/05/09/12) */}
         <AccordionItem
           value="trafficTools"
+          data-settings-section="trafficTools"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -284,6 +288,7 @@ export function ProxyTabContent({
         {/* Provider hooks (PX-10) */}
         <AccordionItem
           value="hooks"
+          data-settings-section="hooks"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -307,6 +312,7 @@ export function ProxyTabContent({
         {/* Rectifier */}
         <AccordionItem
           value="rectifier"
+          data-settings-section="rectifier"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -330,6 +336,7 @@ export function ProxyTabContent({
         {/* Global Outbound Proxy */}
         <AccordionItem
           value="globalProxy"
+          data-settings-section="globalProxy"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">

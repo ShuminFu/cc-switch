@@ -921,7 +921,30 @@
       "send": "傳送此報告",
       "sent": "當機報告已傳送。",
       "sendFailed": "無法傳送當機報告：{{error}}"
-    }
+    },
+    "sessionSearch": {
+      "title": "搜尋工作階段訊息",
+      "description": "在本機為工作階段記錄建立全文索引，讓工作階段管理器可以搜尋訊息內容。金鑰在建立索引前會被遮蔽。關閉後索引將被刪除。",
+      "indexing": "正在建立工作階段索引…",
+      "indexed_one": "已索引 {{count}} 個工作階段",
+      "indexed_other": "已索引 {{count}} 個工作階段"
+    },
+    "highContrast": "高對比",
+    "highContrastHint": "使用純黑白配色，文字對比度至少 7:1。可與淺色、深色和跟隨系統主題一起使用。",
+    "accentColor": "強調色",
+    "accentColorHint": "用於按鈕、連結和焦點框。高對比模式下會自動調亮或調暗以保持可讀。",
+    "accentDefault": "預設",
+    "accentCustom": "自訂",
+    "search": {
+      "placeholder": "搜尋設定",
+      "results": "相符的設定",
+      "noResults": "沒有相符的設定。",
+      "paletteGroup": "設定"
+    },
+    "languageOptionFrench": "Français",
+    "languageOptionSpanish": "Español",
+    "languageOptionKorean": "한국어",
+    "languageOptionPortugueseBrazil": "Português (Brasil)"
   },
   "apps": {
     "claude": "Claude",
@@ -1025,7 +1048,27 @@
     "expandContent": "展開完整內容",
     "collapseContent": "收起",
     "maskSecrets": "隱藏金鑰",
-    "maskSecretsTooltip": "隱藏對話內容中的 API Key、Token 與密碼（複製時同樣生效）"
+    "maskSecretsTooltip": "隱藏對話內容中的 API Key、Token 與密碼（複製時同樣生效）",
+    "contentMatches_one": "{{count}} 則相符訊息",
+    "contentMatches_other": "{{count}} 則相符訊息",
+    "export": {
+      "title": "匯出",
+      "markdown": "Markdown（.md）",
+      "html": "HTML 頁面（獨立檔案）",
+      "mask": "遮蔽金鑰",
+      "done": "工作階段已匯出",
+      "failed": "匯出失敗：{{error}}"
+    },
+    "cost": {
+      "tooltip": "關聯請求 {{requests}} 個 · 輸入 {{input}} / 輸出 {{output}} tokens · 比對方式：{{source}}",
+      "matchedBy": {
+        "sessionId": "工作階段 ID",
+        "workingDirectory": "工作目錄和時間",
+        "both": "工作階段 ID、工作目錄和時間"
+      }
+    },
+    "contentSearchOff": "訊息搜尋已關閉，目前只搜尋標題和目錄。",
+    "contentSearchEnable": "開啟"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
@@ -3327,7 +3370,14 @@
     "deletedAt": "刪除於 {{date}}",
     "restore": "還原",
     "restored": "已還原 {{name}}",
-    "deleteForever": "永久刪除"
+    "deleteForever": "永久刪除",
+    "kindPrompt": "提示詞（{{app}}）",
+    "kindSkill": "技能（含檔案）",
+    "kindProfile": "專案",
+    "kindUniversalProvider": "統一供應商",
+    "undoRestored": "已還原",
+    "undoUnavailable": "無可還原內容：該項目已不在資源回收筒中。",
+    "undoFailed": "還原失敗：{{error}}"
   },
   "activity": {
     "title": "活動",

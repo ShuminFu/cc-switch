@@ -921,7 +921,30 @@
       "send": "このレポートを送信",
       "sent": "クラッシュレポートを送信しました。",
       "sendFailed": "クラッシュレポートを送信できませんでした: {{error}}"
-    }
+    },
+    "sessionSearch": {
+      "title": "セッションメッセージを検索",
+      "description": "セッション履歴のローカル全文インデックスを保持し、セッションマネージャーでメッセージ内容を検索できるようにします。シークレットはインデックス化の前にマスクされます。オフにするとインデックスは削除されます。",
+      "indexing": "セッションをインデックス化しています…",
+      "indexed_one": "{{count}} 件のセッションをインデックス済み",
+      "indexed_other": "{{count}} 件のセッションをインデックス済み"
+    },
+    "highContrast": "ハイコントラスト",
+    "highContrastHint": "テキストのコントラスト比が 7:1 以上になる白黒中心の配色です。ライト・ダーク・システムのどのテーマでも使えます。",
+    "accentColor": "アクセントカラー",
+    "accentColorHint": "ボタン、リンク、フォーカスリングに使われます。ハイコントラストでは読みやすさを保つため明るさが調整されます。",
+    "accentDefault": "デフォルト",
+    "accentCustom": "カスタム",
+    "search": {
+      "placeholder": "設定を検索",
+      "results": "一致する設定",
+      "noResults": "検索に一致する設定はありません。",
+      "paletteGroup": "設定"
+    },
+    "languageOptionFrench": "Français",
+    "languageOptionSpanish": "Español",
+    "languageOptionKorean": "한국어",
+    "languageOptionPortugueseBrazil": "Português (Brasil)"
   },
   "apps": {
     "claude": "Claude",
@@ -1025,7 +1048,27 @@
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
     "maskSecrets": "シークレットを隠す",
-    "maskSecretsTooltip": "このトランスクリプト内の API キー・トークン・パスワードを隠します（コピー時も）"
+    "maskSecretsTooltip": "このトランスクリプト内の API キー・トークン・パスワードを隠します（コピー時も）",
+    "contentMatches_one": "一致するメッセージ {{count}} 件",
+    "contentMatches_other": "一致するメッセージ {{count}} 件",
+    "export": {
+      "title": "エクスポート",
+      "markdown": "Markdown (.md)",
+      "html": "HTML ページ（単体で表示可能）",
+      "mask": "シークレットをマスク",
+      "done": "セッションをエクスポートしました",
+      "failed": "エクスポートに失敗しました: {{error}}"
+    },
+    "cost": {
+      "tooltip": "紐付いたリクエスト {{requests}} 件 · 入力 {{input}} / 出力 {{output}} トークン · 照合方法: {{source}}",
+      "matchedBy": {
+        "sessionId": "セッション ID",
+        "workingDirectory": "作業ディレクトリと時間",
+        "both": "セッション ID、作業ディレクトリと時間"
+      }
+    },
+    "contentSearchOff": "メッセージ検索がオフのため、タイトルとディレクトリのみ検索しています。",
+    "contentSearchEnable": "オンにする"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -3327,7 +3370,14 @@
     "deletedAt": "削除日時 {{date}}",
     "restore": "復元",
     "restored": "{{name}} を復元しました",
-    "deleteForever": "完全に削除"
+    "deleteForever": "完全に削除",
+    "kindPrompt": "プロンプト ({{app}})",
+    "kindSkill": "スキル（ファイルを含む）",
+    "kindProfile": "プロジェクト",
+    "kindUniversalProvider": "ユニバーサルプロバイダー",
+    "undoRestored": "復元しました",
+    "undoUnavailable": "復元できる項目がありません。ゴミ箱にもう存在しません。",
+    "undoFailed": "復元に失敗しました: {{error}}"
   },
   "activity": {
     "title": "アクティビティ",

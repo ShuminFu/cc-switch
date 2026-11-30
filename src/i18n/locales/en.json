@@ -921,7 +921,30 @@
       "send": "Send this report",
       "sent": "Crash report sent.",
       "sendFailed": "Could not send the crash report: {{error}}"
-    }
+    },
+    "sessionSearch": {
+      "title": "Search session messages",
+      "description": "Keeps a local full-text index of your session transcripts so the session manager can search message content. Secrets are masked before indexing. Turning this off deletes the index.",
+      "indexing": "Indexing sessions…",
+      "indexed_one": "{{count}} session indexed",
+      "indexed_other": "{{count}} sessions indexed"
+    },
+    "highContrast": "High contrast",
+    "highContrastHint": "Solid black/white colours with at least 7:1 text contrast. Works with light, dark and system themes.",
+    "accentColor": "Accent colour",
+    "accentColorHint": "Used for buttons, links and focus rings. In high contrast it is darkened or lightened to stay readable.",
+    "accentDefault": "Default",
+    "accentCustom": "Custom",
+    "search": {
+      "placeholder": "Search settings",
+      "results": "Matching settings",
+      "noResults": "No settings match your search.",
+      "paletteGroup": "Settings"
+    },
+    "languageOptionFrench": "Français",
+    "languageOptionSpanish": "Español",
+    "languageOptionKorean": "한국어",
+    "languageOptionPortugueseBrazil": "Português (Brasil)"
   },
   "apps": {
     "claude": "Claude",
@@ -1025,7 +1048,27 @@
     "expandContent": "Expand full content",
     "collapseContent": "Collapse",
     "maskSecrets": "Mask secrets",
-    "maskSecretsTooltip": "Hide API keys, tokens and passwords in this transcript (also when copying)"
+    "maskSecretsTooltip": "Hide API keys, tokens and passwords in this transcript (also when copying)",
+    "contentMatches_one": "{{count}} matching message",
+    "contentMatches_other": "{{count}} matching messages",
+    "export": {
+      "title": "Export",
+      "markdown": "Markdown (.md)",
+      "html": "HTML page (self-contained)",
+      "mask": "Mask secrets",
+      "done": "Session exported",
+      "failed": "Export failed: {{error}}"
+    },
+    "cost": {
+      "tooltip": "{{requests}} linked requests · {{input}} input / {{output}} output tokens · matched by {{source}}",
+      "matchedBy": {
+        "sessionId": "session id",
+        "workingDirectory": "working directory and time",
+        "both": "session id, working directory and time"
+      }
+    },
+    "contentSearchOff": "Message search is off, so only titles and directories are searched.",
+    "contentSearchEnable": "Turn it on"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",
@@ -3327,7 +3370,14 @@
     "deletedAt": "Deleted {{date}}",
     "restore": "Restore",
     "restored": "Restored {{name}}",
-    "deleteForever": "Delete permanently"
+    "deleteForever": "Delete permanently",
+    "kindPrompt": "Prompt ({{app}})",
+    "kindSkill": "Skill (with files)",
+    "kindProfile": "Project",
+    "kindUniversalProvider": "Universal provider",
+    "undoRestored": "Restored",
+    "undoUnavailable": "Nothing to restore: the item is no longer in the trash.",
+    "undoFailed": "Restore failed: {{error}}"
   },
   "activity": {
     "title": "Activity",

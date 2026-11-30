@@ -27,6 +27,7 @@ mod generate {
     use crate::services::provider_status::ProviderRuntimeStatus;
     use crate::services::resource_tags::ResourceTags;
     use crate::services::scheduled_backup::{ScheduledBackupEntry, ScheduledBackupSettings};
+    use crate::services::session_cost::SessionCost;
     use crate::services::sync_local::SyncPreferences;
     use crate::services::sync_merge::{ConflictSide, SyncDevice, SyncOutcome};
     use crate::services::team_bundle::{BundleApplyResult, BundlePreview, TeamSubscription};
@@ -41,6 +42,7 @@ mod generate {
         retention::{RetentionSettings, StorageInfo},
         webhook::{WebhookSettings, WebhookUpdate},
     };
+    use crate::session_manager::search::{SessionSearchResult, SessionSearchStatus};
     use crate::settings::AppSettings;
     use ts_rs::TS;
 
@@ -885,6 +887,36 @@ mod generate {
                 args: vec![],
                 ret: "string | null".to_string(),
                 imports: vec![],
+                generic: false,
+            },
+            // UX-11: session full-text search.
+            Cmd {
+                name: "search_sessions",
+                args: vec![("query", ty::<String>()), ("limit?", "number".to_string())],
+                ret: ty::<SessionSearchResult>(),
+                imports: vec![ty::<SessionSearchResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_session_search_status",
+                args: vec![],
+                ret: ty::<SessionSearchStatus>(),
+                imports: vec![ty::<SessionSearchStatus>()],
+                generic: false,
+            },
+            // UX-13: cost per session.
+            Cmd {
+                name: "get_session_costs",
+                args: vec![],
+                ret: format!("{}[]", ty::<SessionCost>()),
+                imports: vec![ty::<SessionCost>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_session_search_enabled",
+                args: vec![("enabled", ty::<bool>())],
+                ret: ty::<SessionSearchStatus>(),
+                imports: vec![ty::<SessionSearchStatus>()],
                 generic: false,
             },
         ]

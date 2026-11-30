@@ -24,6 +24,7 @@ import type { AppId } from "@/lib/api/types";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { skillsApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
+import { undoDeleteAction, UNDO_TOAST_DURATION } from "@/lib/trashUndo";
 import { SKILLS_APP_IDS } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
 import { InstalledSkillListItem } from "./InstalledSkillListItem";
@@ -142,6 +143,10 @@ const UnifiedSkillsPanel = React.forwardRef<
               ? t("skills.backup.location", { path: result.backupPath })
               : undefined,
             closeButton: true,
+            action: undoDeleteAction(t, "skill", skill.id, {
+              onRestored: result.refreshAfterRestore,
+            }),
+            duration: UNDO_TOAST_DURATION,
           });
         } catch (error) {
           toast.error(t("common.error"), { description: String(error) });

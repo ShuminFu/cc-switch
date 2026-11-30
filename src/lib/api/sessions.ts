@@ -1,5 +1,24 @@
 import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
+import type { SessionSearchHit } from "@/types/generated/SessionSearchHit";
+import type { SessionSearchStatus } from "@/types/generated/SessionSearchStatus";
+import type { SessionCost } from "@/types/generated/SessionCost";
 import type { SessionMessage, SessionMeta } from "@/types";
+
+export type { SessionCost, SessionSearchHit, SessionSearchStatus };
+
+export type SessionExportFormat = "markdown" | "html";
+
+export interface SessionExportOptions {
+  providerId: string;
+  sessionId: string;
+  sourcePath: string;
+  title?: string | null;
+  projectDir?: string | null;
+  format: SessionExportFormat;
+  /** Replace credentials with •••• (default in the UI). */
+  mask: boolean;
+}
 
 export interface DeleteSessionOptions {
   providerId: string;
@@ -38,6 +57,23 @@ export const sessionsApi = {
   ): Promise<DeleteSessionResult[]> {
     return await invoke("delete_sessions", { items });
   },
+
+  /** UX-11: full-text search across session messages. */
+  search: (query: string, limit?: number) =>
+    commands.searchSessions(query, limit),
+  searchStatus: () => commands.getSessionSearchStatus(),
+  setSearchEnabled: (enabled: boolean) =>
+    commands.setSessionSearchEnabled(enabled),
+
+  /** UX-13: tokens and cost per session (linked usage rows only). */
+  costs: () => commands.getSessionCosts(),
+
+  /**
+   * UX-12: export a session to Markdown or self-contained HTML. Returns the
+   * written path, or null when the save dialog was cancelled.
+   */
+  export: (options: SessionExportOptions) =>
+    invoke<string | null>("export_session", { ...options }),
 
   async launchTerminal(options: {
     command: string;

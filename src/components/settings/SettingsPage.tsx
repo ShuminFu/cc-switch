@@ -60,12 +60,15 @@ import { TrashSection } from "@/components/settings/TrashSection";
 import { SecureStorageSettings } from "@/components/settings/SecureStorageSettings";
 import { TrustedDeeplinkKeysSettings } from "@/components/settings/TrustedDeeplinkKeysSettings";
 import { CrashReportingSettings } from "@/components/settings/CrashReportingSettings";
+import { SessionSearchSettings } from "@/components/settings/SessionSearchSettings";
 import { SyncEncryptionSettings } from "@/components/settings/SyncEncryptionSettings";
 import { SyncMergePanel } from "@/components/settings/sync/SyncMergePanel";
 import { TeamBundlesSection } from "@/components/settings/team/TeamBundlesSection";
 import { GitExportSection } from "@/components/settings/team/GitExportSection";
 import { ScheduledBackupSection } from "@/components/settings/team/ScheduledBackupSection";
 import { KeyRotationSection } from "@/components/settings/team/KeyRotationSection";
+import { SettingsSearch } from "@/components/settings/SettingsSearch";
+import { useSettingsDeepLink } from "@/components/settings/useSettingsDeepLink";
 import { useInstalledSkills } from "@/hooks/useSkills";
 import { useSettings } from "@/hooks/useSettings";
 import { useImportExport } from "@/hooks/useImportExport";
@@ -122,6 +125,8 @@ export function SettingsPage({
   const { data: installedSkills } = useInstalledSkills();
 
   const [activeTab, setActiveTab] = useState<string>("general");
+  // UX-16: search and deep links to individual settings.
+  const focusSetting = useSettingsDeepLink(setActiveTab);
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
   const tabScrollContainerRef = useRef<HTMLDivElement>(null);
 
@@ -234,6 +239,7 @@ export function SettingsPage({
           onValueChange={setActiveTab}
           className="flex flex-col h-full"
         >
+          <SettingsSearch onSelect={focusSetting} />
           <TabsList className="grid w-full grid-cols-6 mb-6 glass rounded-lg">
             <TabsTrigger value="general">
               {t("settings.tabGeneral")}
@@ -336,6 +342,7 @@ export function SettingsPage({
                     >
                       <AccordionItem
                         value="directory"
+                        data-settings-section="directory"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -374,6 +381,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="data"
+                        data-settings-section="data"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -402,6 +410,7 @@ export function SettingsPage({
                             onClear={clearSelection}
                           />
                           <SecureStorageSettings />
+                          <SessionSearchSettings />
                           <KeyRotationSection />
                           <TrustedDeeplinkKeysSettings />
                         </AccordionContent>
@@ -409,6 +418,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="backup"
+                        data-settings-section="backup"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -443,6 +453,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="trash"
+                        data-settings-section="trash"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -465,6 +476,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="cloudSync"
+                        data-settings-section="cloudSync"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -499,6 +511,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="teams"
+                        data-settings-section="teams"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -521,6 +534,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="configRepo"
+                        data-settings-section="configRepo"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -543,6 +557,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="connectivityCheck"
+                        data-settings-section="connectivityCheck"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -567,6 +582,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="logConfig"
+                        data-settings-section="logConfig"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">

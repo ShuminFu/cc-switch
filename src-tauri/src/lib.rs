@@ -84,6 +84,13 @@ pub mod bench_api {
         anthropic_to_responses, responses_to_anthropic,
     };
     pub use crate::session_manager::scan_sessions;
+    // UX-11 / UX-12 performance budgets (benches/sessions.rs).
+    pub use crate::database::Database;
+    pub use crate::session_manager::export::{render as render_export, ExportFormat, ExportHeader};
+    pub use crate::session_manager::search::{
+        search as search_sessions, sync as sync_search_index,
+    };
+    pub use crate::session_manager::{SessionMessage, SessionMeta};
 }
 /// SR-02: fuzz entry points (see `fuzz_api.rs`).
 #[cfg(any(test, feature = "fuzzing"))]
@@ -703,6 +710,11 @@ pub fn run() {
             commands::get_session_messages,
             commands::delete_session,
             commands::delete_sessions,
+            commands::search_sessions,
+            commands::export_session,
+            commands::get_session_costs,
+            commands::get_session_search_status,
+            commands::set_session_search_enabled,
             commands::launch_session_terminal,
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,

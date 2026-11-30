@@ -45,7 +45,7 @@ export function ImportExportSection({
   }, [selectedFile]);
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-4" data-setting-id="sqlImportExport">
       <header className="space-y-2">
         <h3 className="text-base font-semibold text-foreground">
           {t("settings.importExport")}
