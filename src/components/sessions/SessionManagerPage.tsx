@@ -9,7 +9,6 @@ import {
   Copy,
   RefreshCw,
   Search,
-  Trash2,
   MessageSquare,
   Clock,
   FolderOpen,
@@ -18,7 +17,6 @@ import {
   ChevronDown,
   ChevronRight,
   Pin,
-  Download,
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
@@ -60,6 +58,7 @@ import {
 } from "./VirtualSessionRows";
 import { SessionSearchInput } from "./SessionSearchInput";
 import { BatchModeToggle } from "./BatchModeToggle";
+import { BatchActionBar } from "./BatchActionBar";
 import { ListViewModeControls } from "./ListViewModeControls";
 import { SessionStorageMenu } from "./SessionStorageMenu";
 import { SessionFilterMenu, type TimeRange } from "./SessionFilterMenu";
@@ -1176,85 +1175,19 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                       </div>
                     </div>
                     {selectionMode && (
-                      <div className="grid gap-3 rounded-md border bg-muted/40 px-3 py-2.5">
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                          <Badge variant="outline" className="text-xs">
-                            {t("sessionManager.selectedCount", {
-                              defaultValue: "已选 {{count}} 项",
-                              count: selectedDeletableSessions.length,
-                            })}
-                          </Badge>
-                          <span className="truncate">
-                            {t("sessionManager.batchModeHint", {
-                              defaultValue: "勾选要删除的会话",
-                            })}
-                          </span>
-                        </div>
-                        <div className="grid gap-3 min-[520px]:grid-cols-[minmax(0,1fr)_auto] min-[520px]:items-center">
-                          <div className="flex flex-wrap items-center gap-2">
-                            {deletableFilteredSessions.length > 0 && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 px-2.5 text-xs whitespace-nowrap"
-                                onClick={handleToggleSelectAll}
-                              >
-                                {allFilteredSelected
-                                  ? t("sessionManager.clearFilteredSelection", {
-                                      defaultValue: "取消全选",
-                                    })
-                                  : t("sessionManager.selectAllFiltered", {
-                                      defaultValue: "全选当前",
-                                    })}
-                              </Button>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 px-2.5 text-xs whitespace-nowrap"
-                              onClick={() => setSelectedSessionKeys(new Set())}
-                            >
-                              {t("sessionManager.clearSelection", {
-                                defaultValue: "清空已选",
-                              })}
-                            </Button>
-                          </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 gap-1.5 px-2.5 whitespace-nowrap"
-                            onClick={() => void exportSelectedSessions()}
-                            disabled={selectedDeletableSessions.length === 0}
-                            title={t("sessionManager.export.maskHint")}
-                          >
-                            <Download className="size-3.5" />
-                            <span className="text-xs">
-                              {t("sessionManager.export.selected")}
-                            </span>
-                          </Button>
-                          <Button
-                            variant="destructive"
-                            size="sm"
-                            className="h-7 gap-1.5 px-2.5 whitespace-nowrap justify-self-start min-[520px]:justify-self-end"
-                            onClick={openBatchDeleteDialog}
-                            disabled={
-                              isDeleting ||
-                              selectedDeletableSessions.length === 0
-                            }
-                          >
-                            <Trash2 className="size-3.5" />
-                            <span className="text-xs">
-                              {isBatchDeleting
-                                ? t("sessionManager.batchDeleting", {
-                                    defaultValue: "删除中...",
-                                  })
-                                : t("sessionManager.deleteSelected", {
-                                    defaultValue: "批量删除",
-                                  })}
-                            </span>
-                          </Button>
-                        </div>
-                      </div>
+                      <BatchActionBar
+                        selectedCount={selectedDeletableSessions.length}
+                        canSelectAll={deletableFilteredSessions.length > 0}
+                        allSelected={allFilteredSelected}
+                        onToggleSelectAll={handleToggleSelectAll}
+                        onClearSelection={() =>
+                          setSelectedSessionKeys(new Set())
+                        }
+                        onExport={() => void exportSelectedSessions()}
+                        onDelete={openBatchDeleteDialog}
+                        isDeleting={isDeleting}
+                        isBatchDeleting={isBatchDeleting}
+                      />
                     )}
                   </div>
                 )}
