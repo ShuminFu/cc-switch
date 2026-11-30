@@ -2,8 +2,9 @@
 
 use super::calculator::{CostBreakdown, CostCalculator, ModelPricing};
 use super::parser::TokenUsage;
-use crate::database::{Database, PRICING_SOURCE_REQUEST, PRICING_SOURCE_RESPONSE};
+use crate::database::Database;
 use crate::error::AppError;
+use crate::proxy::kinds::PricingSource;
 use crate::services::sql_helpers::{INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL};
 use crate::services::usage_stats::{find_model_pricing_row, is_placeholder_pricing_model};
 use rust_decimal::Decimal;
@@ -222,12 +223,23 @@ impl<'a> UsageLogger<'a> {
         }
     }
 
-    /// 获取有效的倍率与计费模式来源（供应商优先，未配置则回退全局默认）
+    /// 获取有效的倍率与计费模式来源（字符串形式，见 [`Self::resolve_pricing`]）
+    #[cfg(test)]
     pub async fn resolve_pricing_config(
         &self,
         provider_id: &str,
         app_type: &str,
     ) -> (Decimal, String) {
+        let (multiplier, source) = self.resolve_pricing(provider_id, app_type).await;
+        (multiplier, source.as_str().to_string())
+    }
+
+    /// 获取有效的倍率与计费模式来源（供应商优先，未配置则回退全局默认）
+    pub async fn resolve_pricing(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> (Decimal, PricingSource) {
         // Claude Desktop 网关没有独立的全局计费配置（proxy_config 的 CHECK 仅
         // 允许 claude/codex/gemini，前端也只暴露三项），全局默认继承 claude；
         // 供应商级 meta 覆盖仍按 claude-desktop 查找（providers 表按该 app_type 存）。
@@ -259,19 +271,16 @@ impl<'a> UsageLogger<'a> {
                 Ok(value) => value,
                 Err(e) => {
                     log::warn!("[USG-003] 获取默认计费模式失败 (app_type={app_type}): {e}");
-                    PRICING_SOURCE_RESPONSE.to_string()
+                    PricingSource::Response.as_str().to_string()
                 }
             };
-        let default_pricing_source = if default_pricing_source_raw == PRICING_SOURCE_RESPONSE
-            || default_pricing_source_raw == PRICING_SOURCE_REQUEST
-        {
-            default_pricing_source_raw
-        } else {
-            log::warn!(
-                "[USG-003] 默认计费模式无效 (app_type={app_type}): {default_pricing_source_raw}"
-            );
-            PRICING_SOURCE_RESPONSE.to_string()
-        };
+        let default_pricing_source = PricingSource::parse(&default_pricing_source_raw)
+            .unwrap_or_else(|| {
+                log::warn!(
+                    "[USG-003] 默认计费模式无效 (app_type={app_type}): {default_pricing_source_raw}"
+                );
+                PricingSource::Response
+            });
 
         let provider = self
             .db
@@ -304,14 +313,11 @@ impl<'a> UsageLogger<'a> {
         };
 
         let pricing_model_source = match provider_pricing_source {
-            Some(value) if value == PRICING_SOURCE_RESPONSE || value == PRICING_SOURCE_REQUEST => {
-                value.to_string()
-            }
-            Some(value) => {
+            Some(value) => PricingSource::parse(value).unwrap_or_else(|| {
                 log::warn!("[USG-003] 供应商计费模式无效 (provider_id={provider_id}): {value}");
-                default_pricing_source.clone()
-            }
-            None => default_pricing_source.clone(),
+                default_pricing_source
+            }),
+            None => default_pricing_source,
         };
 
         (cost_multiplier, pricing_model_source)

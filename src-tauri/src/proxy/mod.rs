@@ -29,6 +29,7 @@ pub mod hyper_client;
 pub mod ingress;
 pub mod inspector;
 pub(crate) mod json_canonical;
+pub mod kinds;
 pub mod log_codes;
 pub mod media_sanitizer;
 pub mod metrics;

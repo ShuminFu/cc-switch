@@ -14,8 +14,8 @@
 
 use super::logger::UsageLogger;
 use super::parser::TokenUsage;
-use crate::database::PRICING_SOURCE_REQUEST;
 use crate::proxy::handler_context::RequestContext;
+use crate::proxy::kinds::PricingSource;
 use crate::proxy::server::ProxyState;
 
 /// A usage row about to be written.
@@ -171,11 +171,10 @@ async fn write(state: &ProxyState, record: UsageRecord) {
     }
 
     let logger = UsageLogger::new(&state.db);
-    let (multiplier, pricing_model_source) =
-        logger.resolve_pricing_config(&provider_id, app_type).await;
+    let (multiplier, pricing_model_source) = logger.resolve_pricing(&provider_id, app_type).await;
     // 「按请求计价」：按代理发出的请求计价、不信任上游回显。接管场景下发出的请求模型
     // 是映射后的出站模型而非客户端别名。
-    let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
+    let pricing_model = if pricing_model_source == PricingSource::Request {
         outbound_model
     } else {
         model.clone()

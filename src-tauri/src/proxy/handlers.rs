@@ -11,6 +11,7 @@ use super::codec::protocol::{
     bridge_response, bridge_stream, byte_stream, AnthropicCodec, ChatCodec, GeminiCodec,
     ProtocolCodec, ResponsesCodec, TargetCaps,
 };
+use super::kinds::{ApiFormat, ProviderKind};
 use super::{
     content_encoding::{decompress_body, get_content_encoding, is_supported_content_encoding},
     error_mapper::{get_error_message, map_proxy_error_to_status},
@@ -22,7 +23,7 @@ use super::{
     handler_context::RequestContext,
     ingress::{client_error_response, parse_json_body, read_limited_body, ClientProtocol},
     providers::{
-        codex_chat_history::record_responses_sse_stream, get_adapter, get_claude_api_format,
+        claude_api_format, codex_chat_history::record_responses_sse_stream, get_adapter,
         streaming_codex_anthropic::responses_sse_events_from_anthropic_message,
         transform_codex_chat, transform_gemini, transform_responses,
     },
@@ -205,9 +206,7 @@ async fn handle_messages_for_app(
     ctx.provider = result.provider;
     let api_format = result
         .claude_api_format
-        .as_deref()
-        .unwrap_or_else(|| get_claude_api_format(&ctx.provider))
-        .to_string();
+        .unwrap_or_else(|| claude_api_format(&ctx.provider));
     let response = result.response;
 
     // 检查是否需要格式转换（OpenRouter 等中转服务）
@@ -222,7 +221,7 @@ async fn handle_messages_for_app(
             &state,
             &body,
             is_stream,
-            &api_format,
+            api_format,
             connection_guard,
         )
         .await;
@@ -275,23 +274,18 @@ async fn handle_claude_transform(
     state: &ProxyState,
     original_body: &Value,
     is_stream: bool,
-    api_format: &str,
+    api_format: ApiFormat,
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
-    let is_codex_oauth = ctx
-        .provider
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.provider_type.as_deref())
-        == Some("codex_oauth");
+    let is_codex_oauth = ProviderKind::is_codex_oauth(&ctx.provider);
     // Codex OAuth 会把 openai_responses 响应强制升级为 SSE，即使客户端发的是 stream:false。
     // should_use_claude_transform_streaming 默认会把这个组合路由到流式转换器——虽然能避免
     // JSON parse 报 422，但会让非流客户端收到 text/event-stream，违反 Anthropic 非流语义。
     // 这里为这个特定组合打开 override：把上游 SSE 聚合成 Anthropic JSON 回给客户端，其它
     // 场景（任意上游 is_sse、非 Codex OAuth 等）仍沿用原有流式兜底。
     let aggregate_codex_oauth_responses_sse =
-        !is_stream && is_codex_oauth && api_format == "openai_responses";
+        !is_stream && is_codex_oauth && api_format == ApiFormat::OpenaiResponses;
     let use_streaming = if aggregate_codex_oauth_responses_sse {
         false
     } else {
@@ -362,7 +356,7 @@ async fn handle_claude_transform(
             // Content-Type 标成 application/json 等，is_sse() 的 header 检查失效。
             // 此时按 SSE 聚合成单个 JSON 再走既有非流转换器，客户端仍收到
             // Anthropic JSON，非流语义不变。gemini_native 暂无聚合器，落诊断错误。
-            Err(_) if body_looks_like_sse(&body_str) && api_format != "gemini_native" => {
+            Err(_) if body_looks_like_sse(&body_str) && api_format != ApiFormat::GeminiNative => {
                 log::warn!(
                     "[Claude] 上游对非流请求返回未标记的 SSE 体（api_format={api_format}），按 SSE 聚合兜底"
                 );
@@ -395,7 +389,7 @@ async fn handle_claude_transform(
 
     // Preserve raw Responses usage so a post-upstream conversion failure still
     // records the tokens already consumed by the successful upstream request.
-    let raw_usage_response = (api_format == "openai_responses").then(|| {
+    let raw_usage_response = (api_format == ApiFormat::OpenaiResponses).then(|| {
         json!({
             "id": upstream_response.get("id").cloned().unwrap_or(Value::Null),
             "model": upstream_response.get("model").cloned().unwrap_or(Value::Null),
@@ -1471,11 +1465,11 @@ pub async fn handle_gemini(
 }
 
 /// Upstream codec of the Claude transform path for a provider `api_format`.
-fn claude_upstream_codec(api_format: &str) -> &'static dyn ProtocolCodec {
+fn claude_upstream_codec(api_format: ApiFormat) -> &'static dyn ProtocolCodec {
     match api_format {
-        "openai_responses" => &ResponsesCodec,
-        "gemini_native" => &GeminiCodec,
-        _ => &ChatCodec,
+        ApiFormat::OpenaiResponses => &ResponsesCodec,
+        ApiFormat::GeminiNative => &GeminiCodec,
+        ApiFormat::OpenaiChat | ApiFormat::Anthropic => &ChatCodec,
     }
 }
 
@@ -1494,10 +1488,12 @@ pub(super) fn responses_sse_to_response_value(body: &str) -> Result<Value, Proxy
 fn should_use_claude_transform_streaming(
     requested_streaming: bool,
     upstream_is_sse: bool,
-    api_format: &str,
+    api_format: impl Into<ApiFormat>,
     is_codex_oauth: bool,
 ) -> bool {
-    requested_streaming || upstream_is_sse || (is_codex_oauth && api_format == "openai_responses")
+    requested_streaming
+        || upstream_is_sse
+        || (is_codex_oauth && api_format.into() == ApiFormat::OpenaiResponses)
 }
 
 /// 判断响应体是否"看起来像" SSE 文本（#2234 兜底嗅探）。

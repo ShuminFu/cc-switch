@@ -402,7 +402,7 @@ pub(super) fn rewrite_codex_responses_endpoint_to_anthropic(
 
 pub(super) fn rewrite_claude_transform_endpoint(
     endpoint: &str,
-    api_format: &str,
+    api_format: impl Into<crate::proxy::kinds::ApiFormat>,
     is_copilot: bool,
     body: &Value,
 ) -> (String, Option<String>) {
@@ -417,7 +417,8 @@ pub(super) fn rewrite_claude_transform_endpoint(
         return (endpoint.to_string(), passthrough_query);
     }
 
-    if api_format == "gemini_native" {
+    let api_format = api_format.into();
+    if api_format == crate::proxy::kinds::ApiFormat::GeminiNative {
         let model = crate::proxy::providers::transform_gemini::extract_gemini_model(body)
             .unwrap_or("unknown");
         // Accept both bare ids (`gemini-2.5-pro`) and the resource-name
@@ -447,11 +448,12 @@ pub(super) fn rewrite_claude_transform_endpoint(
         return (rewritten, rewritten_query);
     }
 
-    let target_path = if is_copilot && api_format == "openai_responses" {
+    let is_responses = api_format == crate::proxy::kinds::ApiFormat::OpenaiResponses;
+    let target_path = if is_copilot && is_responses {
         "/v1/responses"
     } else if is_copilot {
         "/chat/completions"
-    } else if api_format == "openai_responses" {
+    } else if is_responses {
         "/v1/responses"
     } else {
         "/v1/chat/completions"
@@ -574,7 +576,10 @@ pub(super) fn should_preserve_exact_header_case(
         return false;
     }
 
-    matches!(resolved_claude_api_format, None | Some("anthropic"))
+    matches!(
+        resolved_claude_api_format.map(crate::proxy::kinds::ApiFormat::parse_lossy),
+        None | Some(crate::proxy::kinds::ApiFormat::Anthropic)
+    )
 }
 
 pub(super) fn is_streaming_request(

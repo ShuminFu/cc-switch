@@ -70,7 +70,7 @@ fn validate_codex_official_authorization(headers: &http::HeaderMap) -> Result<()
 pub struct ForwardResult {
     pub response: ProxyResponse,
     pub provider: Provider,
-    pub claude_api_format: Option<String>,
+    pub claude_api_format: Option<crate::proxy::kinds::ApiFormat>,
     /// 实际发往上游的模型名（路由接管/模型映射后的真值）。
     ///
     /// usage 归因不能依赖 ctx.request_model（映射前的客户端别名）：上游响应

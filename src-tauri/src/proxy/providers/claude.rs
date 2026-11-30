@@ -21,6 +21,7 @@ use crate::proxy::codec::protocol::{
     ResponsesCodec, TargetCaps,
 };
 use crate::proxy::error::ProxyError;
+use crate::proxy::kinds::{ApiFormat, ProviderKind};
 use serde_json::{json, Value};
 
 const ANTHROPIC_THINKING_PLACEHOLDER: &str = "tool call";
@@ -39,23 +40,16 @@ const CODEX_OAUTH_CLIENT_VERSION: &str = "0.144.1";
 ///
 /// 供 handler/forwarder 外部使用的公开函数。
 /// 优先级：meta.apiFormat > settings_config.api_format > openrouter_compat_mode > 默认 "anthropic"
-pub fn get_claude_api_format(provider: &Provider) -> &'static str {
+pub fn claude_api_format(provider: &Provider) -> ApiFormat {
     // 0) Codex OAuth 强制使用 openai_responses（不可被覆盖）
-    if let Some(meta) = provider.meta.as_ref() {
-        if meta.provider_type.as_deref() == Some("codex_oauth") {
-            return "openai_responses";
-        }
+    if ProviderKind::is_codex_oauth(provider) {
+        return ApiFormat::OpenaiResponses;
     }
 
     // 1) Preferred: meta.apiFormat (SSOT, never written to Claude Code config)
     if let Some(meta) = provider.meta.as_ref() {
         if let Some(api_format) = meta.api_format.as_deref() {
-            return match api_format {
-                "openai_chat" => "openai_chat",
-                "openai_responses" => "openai_responses",
-                "gemini_native" => "gemini_native",
-                _ => "anthropic",
-            };
+            return ApiFormat::parse_lossy(api_format);
         }
     }
 
@@ -65,12 +59,7 @@ pub fn get_claude_api_format(provider: &Provider) -> &'static str {
         .get("api_format")
         .and_then(|v| v.as_str())
     {
-        return match api_format {
-            "openai_chat" => "openai_chat",
-            "openai_responses" => "openai_responses",
-            "gemini_native" => "gemini_native",
-            _ => "anthropic",
-        };
+        return ApiFormat::parse_lossy(api_format);
     }
 
     // 3) Backward compatibility: legacy openrouter_compat_mode (bool/number/string)
@@ -86,17 +75,10 @@ pub fn get_claude_api_format(provider: &Provider) -> &'static str {
     };
 
     if enabled {
-        "openai_chat"
+        ApiFormat::OpenaiChat
     } else {
-        "anthropic"
+        ApiFormat::Anthropic
     }
-}
-
-pub fn claude_api_format_needs_transform(api_format: &str) -> bool {
-    matches!(
-        api_format,
-        "openai_chat" | "openai_responses" | "gemini_native"
-    )
 }
 
 fn is_reasoning_vendor_identifier(value: &str) -> bool {
@@ -109,9 +91,9 @@ fn is_reasoning_vendor_identifier(value: &str) -> bool {
 fn should_normalize_anthropic_tool_thinking_history(
     provider: &Provider,
     body: &Value,
-    api_format: &str,
+    api_format: ApiFormat,
 ) -> bool {
-    if api_format.trim() != "anthropic" {
+    if api_format != ApiFormat::Anthropic {
         return false;
     }
 
@@ -147,9 +129,9 @@ fn should_normalize_anthropic_tool_thinking_history(
 pub fn normalize_anthropic_tool_thinking_history_for_provider(
     body: &mut Value,
     provider: &Provider,
-    api_format: &str,
+    api_format: impl Into<ApiFormat>,
 ) -> bool {
-    if !should_normalize_anthropic_tool_thinking_history(provider, body, api_format) {
+    if !should_normalize_anthropic_tool_thinking_history(provider, body, api_format.into()) {
         return false;
     }
 
@@ -230,9 +212,10 @@ pub fn normalize_deepseek_thinking_disabled_strip_effort(
 pub fn normalize_anthropic_messages_for_provider(
     body: &mut Value,
     provider: &Provider,
-    api_format: &str,
+    api_format: impl Into<ApiFormat>,
 ) -> bool {
-    if api_format.trim() != "anthropic" {
+    let api_format = api_format.into();
+    if api_format != ApiFormat::Anthropic {
         return false;
     }
 
@@ -341,7 +324,7 @@ fn should_preserve_reasoning_content_for_openai_chat(provider: &Provider, body: 
 pub fn transform_claude_request_for_api_format(
     body: serde_json::Value,
     provider: &Provider,
-    api_format: &str,
+    api_format: impl Into<ApiFormat>,
     session_id: Option<&str>,
     shadow_store: Option<&super::gemini_shadow::GeminiShadowStore>,
 ) -> Result<serde_json::Value, ProxyError> {
@@ -350,11 +333,7 @@ pub fn transform_claude_request_for_api_format(
     // Copilot 场景：优先从 metadata.user_id 提取 session ID 作为 cache key
     // 格式: "uuid_sessionId" → 提取 "_" 后面的部分作为 session 标识
     // 同一会话的请求共享 cache key，提升 Copilot 缓存命中率
-    let is_copilot = provider
-        .meta
-        .as_ref()
-        .and_then(|m| m.provider_type.as_deref())
-        == Some("github_copilot")
+    let is_copilot = ProviderKind::is_github_copilot(provider)
         || provider
             .settings_config
             .get("baseUrl")
@@ -394,8 +373,8 @@ pub fn transform_claude_request_for_api_format(
     } else {
         (None, "none")
     };
-    match api_format {
-        "openai_responses" => {
+    match api_format.into() {
+        ApiFormat::OpenaiResponses => {
             log::debug!(
                 "[Cache] OpenAI Responses prompt_cache_key source={cache_key_source}, provider={}, codex_oauth={is_codex_oauth}, has_key={}",
                 provider.id,
@@ -412,7 +391,7 @@ pub fn transform_claude_request_for_api_format(
             };
             bridge_request(&AnthropicCodec, &ResponsesCodec, body, &caps)
         }
-        "openai_chat" => {
+        ApiFormat::OpenaiChat => {
             let preserve_reasoning_content =
                 should_preserve_reasoning_content_for_openai_chat(provider, &body);
             let caps = TargetCaps {
@@ -434,7 +413,7 @@ pub fn transform_claude_request_for_api_format(
             super::transform::inject_openai_stream_include_usage(&mut result);
             Ok(result)
         }
-        "gemini_native" => {
+        ApiFormat::GeminiNative => {
             let caps = TargetCaps {
                 gemini_shadow: shadow_store,
                 provider_id: Some(&provider.id),
@@ -443,7 +422,7 @@ pub fn transform_claude_request_for_api_format(
             };
             bridge_request(&AnthropicCodec, &GeminiCodec, body, &caps)
         }
-        _ => Ok(body),
+        ApiFormat::Anthropic => Ok(body),
     }
 }
 
@@ -465,7 +444,7 @@ impl ClaudeAdapter {
     /// - Claude: 默认 Anthropic 官方
     pub fn provider_type(&self, provider: &Provider) -> ProviderType {
         // 检测 Gemini Native 格式
-        if self.get_api_format(provider) == "gemini_native" {
+        if self.get_api_format(provider) == ApiFormat::GeminiNative {
             return match self.extract_key(provider) {
                 Some(key) if key.starts_with("ya29.") || key.starts_with('{') => {
                     ProviderType::GeminiCli
@@ -499,21 +478,14 @@ impl ClaudeAdapter {
 
     /// 检测是否为 Codex OAuth 供应商（ChatGPT Plus/Pro 反代）
     fn is_codex_oauth(&self, provider: &Provider) -> bool {
-        if let Some(meta) = provider.meta.as_ref() {
-            if meta.provider_type.as_deref() == Some("codex_oauth") {
-                return true;
-            }
-        }
-        false
+        ProviderKind::is_codex_oauth(provider)
     }
 
     /// 检测是否为 GitHub Copilot 供应商
     fn is_github_copilot(&self, provider: &Provider) -> bool {
         // 方式1: 检查 meta.provider_type
-        if let Some(meta) = provider.meta.as_ref() {
-            if meta.provider_type.as_deref() == Some("github_copilot") {
-                return true;
-            }
+        if ProviderKind::is_github_copilot(provider) {
+            return true;
         }
 
         // 方式2: 检查 base_url（兼容旧数据的 fallback，后续应优先依赖 providerType）
@@ -540,8 +512,8 @@ impl ClaudeAdapter {
     /// - "anthropic" (默认): Anthropic Messages API 格式，直接透传
     /// - "openai_chat": OpenAI Chat Completions 格式，需要格式转换
     /// - "openai_responses": OpenAI Responses API 格式，需要格式转换
-    fn get_api_format(&self, provider: &Provider) -> &'static str {
-        get_claude_api_format(provider)
+    fn get_api_format(&self, provider: &Provider) -> ApiFormat {
+        claude_api_format(provider)
     }
 
     /// 检测是否为仅 Bearer 认证模式
@@ -932,10 +904,7 @@ impl ProviderAdapter for ClaudeAdapter {
         // - "anthropic" (默认): 直接透传，无需转换
         // - "openai_chat": 需要 Anthropic ↔ OpenAI Chat Completions 格式转换
         // - "openai_responses": 需要 Anthropic ↔ OpenAI Responses API 格式转换
-        matches!(
-            self.get_api_format(provider),
-            "openai_chat" | "openai_responses" | "gemini_native"
-        )
+        self.get_api_format(provider).needs_transform()
     }
 
     fn transform_request(

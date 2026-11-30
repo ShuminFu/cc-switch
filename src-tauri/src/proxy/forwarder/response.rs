@@ -250,9 +250,9 @@ impl RequestForwarder {
         provider: &Provider,
         body: &Value,
         is_copilot: bool,
-    ) -> String {
+    ) -> crate::proxy::kinds::ApiFormat {
         if !is_copilot {
-            return crate::proxy::providers::get_claude_api_format(provider).to_string();
+            return crate::proxy::providers::claude_api_format(provider);
         }
 
         let model = body.get("model").and_then(|value| value.as_str());
@@ -261,11 +261,11 @@ impl RequestForwarder {
                 .is_copilot_openai_vendor_model(provider, model_id)
                 .await
             {
-                return "openai_responses".to_string();
+                return crate::proxy::kinds::ApiFormat::OpenaiResponses;
             }
         }
 
-        "openai_chat".to_string()
+        crate::proxy::kinds::ApiFormat::OpenaiChat
     }
 
     /// 用 Copilot live `/models` 列表确认 model ID 真实可用，找不到时按 family 降级。
@@ -285,10 +285,9 @@ impl RequestForwarder {
         };
         let copilot_state = app_handle.state::<CopilotAuthState>();
         let copilot_auth = copilot_state.0.read().await;
-        let account_id = provider
-            .meta
-            .as_ref()
-            .and_then(|m| m.managed_account_id_for("github_copilot"));
+        let account_id = provider.meta.as_ref().and_then(|m| {
+            m.managed_account_id_for(crate::proxy::kinds::ProviderKind::GITHUB_COPILOT)
+        });
 
         let models_result = match account_id.as_deref() {
             Some(id) => copilot_auth.fetch_models_for_account(id).await,
@@ -323,10 +322,9 @@ impl RequestForwarder {
 
         let copilot_state = app_handle.state::<CopilotAuthState>();
         let copilot_auth = copilot_state.0.read().await;
-        let account_id = provider
-            .meta
-            .as_ref()
-            .and_then(|m| m.managed_account_id_for("github_copilot"));
+        let account_id = provider.meta.as_ref().and_then(|m| {
+            m.managed_account_id_for(crate::proxy::kinds::ProviderKind::GITHUB_COPILOT)
+        });
 
         let vendor_result = match account_id.as_deref() {
             Some(id) => {

@@ -12,12 +12,12 @@
 //! [`MIN_PROBE_INTERVAL`].
 
 use super::circuit_breaker::OpenReason;
+use super::kinds::BreakerKey;
 use super::server::ProxyState;
 use crate::app_config::AppType;
 use crate::services::stream_check::StreamCheckService;
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_secs(15);
@@ -33,11 +33,17 @@ pub(crate) fn may_probe(reason: Option<OpenReason>) -> bool {
 }
 
 /// Apps whose proxied traffic goes through circuit breakers.
-const PROBED_APPS: &[&str] = &["claude", "claude-desktop", "codex", "gemini", "grokbuild"];
+const PROBED_APPS: &[AppType] = &[
+    AppType::Claude,
+    AppType::ClaudeDesktop,
+    AppType::Codex,
+    AppType::Gemini,
+    AppType::GrokBuild,
+];
 
 pub fn spawn(state: ProxyState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut last_probe: HashMap<String, Instant> = HashMap::new();
+        let mut last_probe: HashMap<BreakerKey, Instant> = HashMap::new();
         let mut ticker = tokio::time::interval(TICK);
         loop {
             ticker.tick().await;
@@ -49,7 +55,7 @@ pub fn spawn(state: ProxyState) -> tokio::task::JoinHandle<()> {
     })
 }
 
-async fn probe_once(state: &ProxyState, last_probe: &mut HashMap<String, Instant>) {
+async fn probe_once(state: &ProxyState, last_probe: &mut HashMap<BreakerKey, Instant>) {
     probe_once_with_timeout(state, last_probe, PROBE_TIMEOUT).await;
 }
 
@@ -59,17 +65,15 @@ async fn probe_once(state: &ProxyState, last_probe: &mut HashMap<String, Instant
 /// breakers that no longer exist (deleted providers) are pruned.
 async fn probe_once_with_timeout(
     state: &ProxyState,
-    last_probe: &mut HashMap<String, Instant>,
+    last_probe: &mut HashMap<BreakerKey, Instant>,
     timeout: Duration,
 ) {
     let mut live_keys = HashSet::new();
     let mut targets = Vec::new();
-    for app in PROBED_APPS {
-        let Ok(app_type) = AppType::from_str(app) else {
-            continue;
-        };
+    for app_type in PROBED_APPS {
+        let app = app_type.as_str();
         for (provider_id, stats) in state.provider_router.list_circuit_breaker_stats(app).await {
-            let key = format!("{app}:{provider_id}");
+            let key = BreakerKey::new(app, &provider_id);
             live_keys.insert(key.clone());
             if stats.state != super::circuit_breaker::CircuitState::Open {
                 continue;
@@ -88,7 +92,7 @@ async fn probe_once_with_timeout(
                 continue;
             }
             last_probe.insert(key, Instant::now());
-            targets.push((*app, app_type.clone(), provider_id));
+            targets.push((app, app_type.clone(), provider_id));
         }
     }
     last_probe.retain(|key, _| live_keys.contains(key));
@@ -141,6 +145,7 @@ mod tests {
     use super::super::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig, CircuitState};
 
     use super::super::circuit_breaker::OpenReason;
+    use super::super::kinds::BreakerKey;
     use super::super::server::ProxyState;
     use crate::database::Database;
     use std::collections::HashMap;
@@ -359,10 +364,13 @@ mod tests {
         let state = state_with_provider(&url);
         open_breaker(&state, OpenReason::Server).await;
         let mut last_probe = HashMap::new();
-        last_probe.insert("claude:deleted".to_string(), std::time::Instant::now());
+        last_probe.insert(
+            BreakerKey::from("claude:deleted"),
+            std::time::Instant::now(),
+        );
         super::probe_once(&state, &mut last_probe).await;
-        assert!(last_probe.contains_key("claude:p1"));
-        assert!(!last_probe.contains_key("claude:deleted"));
+        assert!(last_probe.contains_key(&BreakerKey::from("claude:p1")));
+        assert!(!last_probe.contains_key(&BreakerKey::from("claude:deleted")));
 
         state.provider_router.remove_provider_breakers("p1").await;
         super::probe_once(&state, &mut last_probe).await;
