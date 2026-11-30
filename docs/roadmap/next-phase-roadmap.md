@@ -473,7 +473,8 @@ Check in SQLite snapshots for schema v1, v5, v10, v12 and v14. A test opens each
 **Type** test · **Priority** P2 · **Size** M
 Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`, `proxy/server.rs`, `deeplink/parser.rs` (only covered indirectly), `opencode_config.rs`, `proxy/handler_config.rs`, `proxy/error.rs`, `database/dao/{settings,skills}.rs`, `database/migration.rs`, plus usage stats/pricing and WebDAV/S3 sync (mock server). Target: every listed module has a `#[cfg(test)]` block that covers its happy path and one failure path.
 
-### INFRA-12 · Frontend test gaps
+### INFRA-12 · Frontend test gaps · 🟡 Partly done
+> `useSessionSearch` and the cross-app preset consistency test already existed; added `useTauriEvent` (latest-handler delivery, unsubscribe on unmount and before `listen` resolves). Still open: `useManagedAuth`, `useAutoCompact`, `useBackupManager`, `usePromptActions`, `useProxyConfig`, `useUsageCacheBridge`, and the listed components.
 **Type** test · **Priority** P2 · **Size** M
 - Hooks with no tests: `useSessionSearch`, `useManagedAuth`, `useAutoCompact`, `useBackupManager`, `usePromptActions`, `useProxyConfig`, `useTauriEvent`, `useUsageCacheBridge`.
 - Components: `UsageScriptModal`, `AboutSection`, `DatabaseUpgrade`.
