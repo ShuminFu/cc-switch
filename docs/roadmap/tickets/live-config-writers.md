@@ -86,7 +86,9 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
 - **Steps:** parse `next_source` first; if it is invalid, return an error and write nothing.
 - **AC:** a mutation that breaks serialization leaves the original file byte-identical.
 
-### LIVE-12 · Hermes YAML splice deletes comments and never re-parses
+### LIVE-12 · Hermes YAML splice deletes comments and never re-parses · ✅ Done (top-level comments)
+> `find_yaml_section_range` now ends a section before the block of blank lines and column-0 comments that sits directly above the next top-level key, so a `# header` stays attached to its key. The spliced text is converted to CRLF when the file uses CRLF, and is re-parsed with `serde_yaml` before writing; if that fails, the write is refused. Tests cover the header and CRLF cases. Comments indented inside the rewritten section are still lost to `serde_yaml` re-serialization.
+
 **Type** fix · **P2** · **M** · `hermes_config.rs:~245–470`
 - **Problems:**
   - A column-0 comment above the next section falls inside the previous section's range (`find_yaml_section_range`) and gets deleted.

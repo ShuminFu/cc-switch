@@ -268,8 +268,19 @@ fn find_yaml_section_range(raw: &str, section_key: &str) -> Option<(usize, usize
     let target = format!("{}:", section_key);
     let mut section_start = None;
     let mut offset = 0;
+    // 段尾紧邻下一顶级键之前的空行 / 顶格注释属于下一个键（LIVE-12），
+    // 记录这段尾部块的起点，替换时不删除它们
+    let mut trailing_block_start: Option<usize> = None;
 
     for line in raw.split('\n') {
+        let trimmed = line.trim_end_matches('\r');
+        if section_start.is_some() && !is_top_level_key_line(line) {
+            if trimmed.trim().is_empty() || trimmed.starts_with('#') {
+                trailing_block_start.get_or_insert(offset);
+            } else {
+                trailing_block_start = None;
+            }
+        }
         if section_start.is_none() && is_top_level_key_line(line) && line.starts_with(&target) {
             // Verify exact match: after "key:" must be whitespace or EOL
             let after_target = &line[target.len()..];
@@ -281,8 +292,12 @@ fn find_yaml_section_range(raw: &str, section_key: &str) -> Option<(usize, usize
                 section_start = Some(offset);
             }
         } else if section_start.is_some() && is_top_level_key_line(line) {
-            // Found the next top-level key — this is the end of our section
-            return Some((section_start.unwrap(), offset));
+            // Found the next top-level key — this is the end of our section,
+            // minus the comment/blank block that sits directly above that key
+            return Some((
+                section_start.unwrap(),
+                trailing_block_start.unwrap_or(offset),
+            ));
         }
         offset += line.len() + 1; // +1 for the \n
     }
@@ -441,10 +456,23 @@ fn write_yaml_section_to_config_locked(
     };
 
     let new_raw = replace_yaml_section(&raw, section_key, value)?;
+    // 保持原文件换行风格（LIVE-12）：拼接进来的片段是 LF
+    let new_raw = if raw.contains("\r\n") {
+        new_raw.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        new_raw
+    };
 
     if new_raw == raw {
         return Ok(HermesWriteOutcome::default());
     }
+
+    // 写入前重新解析，拼接出错时中止而不是写坏用户配置（LIVE-12）
+    serde_yaml::from_str::<serde_yaml::Value>(&new_raw).map_err(|e| {
+        AppError::Config(format!(
+            "Refusing to write Hermes config: spliced YAML is invalid: {e}"
+        ))
+    })?;
 
     let backup_path = if !raw.is_empty() {
         Some(create_hermes_backup(&raw)?)
@@ -1139,6 +1167,45 @@ pub fn read_memory_limits() -> Result<HermesMemoryLimits, AppError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    #[serial_test::serial]
+    fn section_writes_keep_crlf_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("HERMES_HOME");
+        std::env::set_var("HERMES_HOME", dir.path());
+        let path = get_hermes_config_path();
+        std::fs::write(&path, "model:\r\n  default: old\r\n# keep\r\nother: 1\r\n").unwrap();
+
+        let mut model = serde_yaml::Mapping::new();
+        model.insert("default".into(), "new".into());
+        write_yaml_section_to_config("model", &serde_yaml::Value::Mapping(model)).unwrap();
+        let out = std::fs::read_to_string(&path).unwrap();
+        assert!(out.contains("default: new\r\n"), "{out:?}");
+        assert!(!out.replace("\r\n", "").contains('\n'), "all CRLF: {out:?}");
+        assert!(out.contains("# keep\r\nother: 1"));
+
+        match prev {
+            Some(v) => std::env::set_var("HERMES_HOME", v),
+            None => std::env::remove_var("HERMES_HOME"),
+        }
+    }
+
+    #[test]
+    fn header_comment_above_next_key_survives_a_section_rewrite() {
+        let raw = "model:\n  default: old\n\n# custom providers live here\ncustom_providers:\n  - name: a\n";
+        let mut model = serde_yaml::Mapping::new();
+        model.insert("default".into(), "new".into());
+        let out = replace_yaml_section(raw, "model", &serde_yaml::Value::Mapping(model)).unwrap();
+        assert!(
+            out.contains("# custom providers live here\ncustom_providers:"),
+            "{out}"
+        );
+        assert!(out.contains("default: new"));
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        assert_eq!(parsed["custom_providers"][0]["name"], "a");
+    }
+
     use super::*;
     use serial_test::serial;
     use std::sync::{Mutex, OnceLock};
