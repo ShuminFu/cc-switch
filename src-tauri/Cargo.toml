@@ -141,3 +141,9 @@ required-features = ["bench"]
 name = "session_scan"
 harness = false
 required-features = ["bench"]
+
+# UX-11 / UX-12 budgets: session search and export.
+[[bench]]
+name = "sessions"
+harness = false
+required-features = ["bench"]

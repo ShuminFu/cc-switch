@@ -81,6 +81,13 @@ pub mod bench_api {
         anthropic_to_responses, responses_to_anthropic,
     };
     pub use crate::session_manager::scan_sessions;
+    // UX-11 / UX-12 performance budgets (benches/sessions.rs).
+    pub use crate::database::Database;
+    pub use crate::session_manager::export::{render as render_export, ExportFormat, ExportHeader};
+    pub use crate::session_manager::search::{
+        search as search_sessions, sync as sync_search_index,
+    };
+    pub use crate::session_manager::{SessionMessage, SessionMeta};
 }
 pub use provider::{Provider, ProviderMeta};
 pub use services::trash;

@@ -1,5 +1,14 @@
 use std::cell::Cell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// UX-11 budget: 200 ms warm for 1,000 sessions in an optimised build;
+/// unoptimised test builds only guard against gross regressions (see
+/// `cargo bench --features bench --bench sessions`).
+const SEARCH_BUDGET: Duration = if cfg!(debug_assertions) {
+    Duration::from_millis(1000)
+} else {
+    Duration::from_millis(200)
+};
 
 use super::*;
 
@@ -222,7 +231,7 @@ fn search_over_1000_sessions_is_fast_when_warm() {
             .unwrap();
         eprintln!("warm search {query:?}: {elapsed:?}");
         assert!(
-            elapsed.as_millis() < 200,
+            elapsed < SEARCH_BUDGET,
             "warm search for {query:?} took {elapsed:?}"
         );
     }
