@@ -38,8 +38,12 @@ impl ProfileAppliedSignal {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or_default();
+        // The counter keeps nonces unique even when the clock's resolution
+        // (microseconds on macOS) gives two signals the same timestamp.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
-            nonce: format!("{}-{nanos}", std::process::id()),
+            nonce: format!("{}-{nanos}-{seq}", std::process::id()),
             profile_id: profile_id.to_string(),
             scopes,
             stop_proxy,
@@ -70,30 +74,21 @@ fn read_signal() -> Option<ProfileAppliedSignal> {
 /// existed when the watcher was created is ignored (it predates this run).
 pub struct SignalWatcher {
     last_nonce: Option<String>,
-    last_modified: Option<SystemTime>,
 }
 
 impl SignalWatcher {
     pub fn new() -> Self {
         Self {
             last_nonce: read_signal().map(|s| s.nonce),
-            last_modified: Self::modified(),
         }
-    }
-
-    fn modified() -> Option<SystemTime> {
-        std::fs::metadata(signal_path())
-            .and_then(|m| m.modified())
-            .ok()
     }
 
     /// The new signal, if one was published since the last poll.
+    ///
+    /// Decided by the nonce alone: the file is tiny and polled once a second,
+    /// and an mtime check would miss a rewrite within the filesystem's
+    /// timestamp granularity (two CLI applies in quick succession).
     pub fn poll(&mut self) -> Option<ProfileAppliedSignal> {
-        let modified = Self::modified()?;
-        if self.last_modified == Some(modified) {
-            return None;
-        }
-        self.last_modified = Some(modified);
         let signal = read_signal()?;
         if self.last_nonce.as_deref() == Some(signal.nonce.as_str()) {
             return None;
@@ -219,8 +214,8 @@ mod tests {
         assert_eq!(watcher.poll(), Some(first));
         assert_eq!(watcher.poll(), None, "handled once");
 
-        // Same mtime granularity can hide a rewrite; the nonce still differs.
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // A rewrite right away (same mtime tick on coarse filesystems) is
+        // still seen: only the nonce decides.
         let second = ProfileAppliedSignal::new("p2", vec!["codex".into()], false);
         assert_ne!(second.nonce, watcher.last_nonce.clone().unwrap());
         publish(&second).unwrap();
