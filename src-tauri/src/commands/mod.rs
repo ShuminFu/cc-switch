@@ -177,7 +177,8 @@ mod handler_tests {
             }
         }
         // FEAT-06 removed five unused commands; REF-16 added get_one_click_install_commands.
-        assert_eq!(seen.len(), 299);
+        // + take_pending_deeplink (cold-start deep links).
+        assert_eq!(seen.len(), 300);
         for name in [
             "switch_provider",
             "get_settings",

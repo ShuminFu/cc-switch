@@ -8,7 +8,11 @@ use tauri::State;
 /// Parse a deep link URL and return the parsed request for frontend confirmation
 #[tauri::command]
 pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, String> {
-    log::info!("Parsing deep link URL: {url}");
+    // SEC-06: never log the raw URL (it can carry an apiKey).
+    log::info!(
+        "Parsing deep link URL: {}",
+        crate::bootstrap::deeplink::redact_url_for_log(&url)
+    );
     parse_deeplink_url(&url).map_err(|e| e.to_string())
 }
 
@@ -85,11 +89,19 @@ pub async fn import_from_deeplink_unified(
     }
 }
 
+/// The deep link the app was launched with (cold start), taken once by the
+/// import dialog when it mounts.
+#[tauri::command]
+pub fn take_pending_deeplink() -> Option<crate::bootstrap::deeplink::PendingDeepLink> {
+    crate::bootstrap::deeplink::take_pending_deeplink()
+}
+
 /// REF-06: this domain's commands, combined in `commands::invoke_handler`.
 pub(super) fn handlers() -> super::DomainHandlers {
     super::domain_handlers![
         parse_deeplink,
         merge_deeplink_config,
         import_from_deeplink_unified,
+        take_pending_deeplink,
     ]
 }

@@ -15,6 +15,7 @@ import { createTestQueryClient } from "../utils/testQueryClient";
 const deeplinkMock = vi.hoisted(() => ({
   mergeDeeplinkConfig: vi.fn(),
   importFromDeeplink: vi.fn(),
+  takePendingDeeplink: vi.fn(),
 }));
 vi.mock("@/lib/api/deeplink", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/deeplink")>()),
@@ -73,10 +74,35 @@ beforeEach(() => {
   deeplinkMock.mergeDeeplinkConfig.mockReset();
   deeplinkMock.mergeDeeplinkConfig.mockImplementation(async (r) => r);
   deeplinkMock.importFromDeeplink.mockReset();
+  deeplinkMock.takePendingDeeplink.mockReset();
+  deeplinkMock.takePendingDeeplink.mockResolvedValue(null);
   Object.values(toastMock).forEach((fn) => fn.mockReset());
 });
 
 describe("DeepLinkImportDialog", () => {
+  it("opens for the deep link the app was launched with (cold start)", async () => {
+    deeplinkMock.takePendingDeeplink.mockResolvedValue({
+      kind: "import",
+      request: providerRequest({ name: "Cold Start" }),
+    });
+    renderDialog();
+    expect(await screen.findByText("Cold Start")).toBeInTheDocument();
+    expect(deeplinkMock.takePendingDeeplink).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows an error toast for a malformed launch deep link", async () => {
+    deeplinkMock.takePendingDeeplink.mockResolvedValue({
+      kind: "error",
+      url: "ccswitch://v1/import",
+      error: "bad resource",
+    });
+    renderDialog();
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
+    expect(toastMock.error.mock.calls[0][1]).toEqual({
+      description: "bad resource",
+    });
+  });
+
   it("shows a provider request with masked key and all endpoints", async () => {
     renderDialog();
     await receive(providerRequest());

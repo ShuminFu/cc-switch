@@ -71,7 +71,20 @@ export type ImportResult =
     }
   | { type: "skill"; key: string };
 
+/** A deep link the app was launched with (cold start). */
+export type PendingDeepLink =
+  | { kind: "import"; request: DeepLinkImportRequest }
+  | { kind: "error"; url: string; error: string };
+
 export const deeplinkApi = {
+  /**
+   * Take the deep link the app was launched with, if any (cold start). The
+   * backend hands it out once; later links arrive as `deeplink-import` events.
+   */
+  takePendingDeeplink: async (): Promise<PendingDeepLink | null> => {
+    return invoke("take_pending_deeplink");
+  },
+
   /**
    * Parse a deep link URL
    * @param url The ccswitch:// URL to parse

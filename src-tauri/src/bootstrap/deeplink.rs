@@ -2,6 +2,55 @@
 
 use crate::*;
 
+/// A deep link the app was launched with (cold start), kept until the
+/// frontend's import dialog is mounted and asks for it. Events emitted before
+/// the webview listens are lost, so a cold-start link cannot rely on them.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PendingDeepLink {
+    Import {
+        request: Box<crate::deeplink::DeepLinkImportRequest>,
+    },
+    Error {
+        url: String,
+        error: String,
+    },
+}
+
+static PENDING_DEEPLINK: std::sync::Mutex<Option<PendingDeepLink>> = std::sync::Mutex::new(None);
+
+/// Take (and clear) the cold-start deep link, if any.
+pub(crate) fn take_pending_deeplink() -> Option<PendingDeepLink> {
+    PENDING_DEEPLINK
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+}
+
+/// Remember the first `ccswitch://` URL among `urls` as the pending deep link.
+/// Returns whether one was found.
+pub(crate) fn stash_launch_deeplink<'a>(urls: impl IntoIterator<Item = &'a str>) -> bool {
+    for url in urls {
+        let Some(parsed) = parse_deeplink_for_handling(url, "launch args") else {
+            continue;
+        };
+        let pending = match parsed {
+            Ok(request) => PendingDeepLink::Import {
+                request: Box::new(request),
+            },
+            Err(e) => PendingDeepLink::Error {
+                url: redact_url_for_log(url),
+                error: e.to_string(),
+            },
+        };
+        if let Ok(mut slot) = PENDING_DEEPLINK.lock() {
+            *slot = Some(pending);
+        }
+        return true;
+    }
+    false
+}
+
 pub(crate) fn redact_url_for_log(url_str: &str) -> String {
     match url::Url::parse(url_str) {
         Ok(url) => {
@@ -179,4 +228,55 @@ pub(crate) fn register_deep_link_handlers(app: &tauri::App) {
         }
     });
     log::info!("✓ Deep-link URL handler registered");
+
+    // Cold start: the link the app was launched with (argv on Linux/Windows,
+    // the launch event on macOS) does not go through on_open_url / the
+    // single-instance callback. Keep it for the import dialog.
+    match app.deep_link().get_current() {
+        Ok(Some(urls)) => {
+            if stash_launch_deeplink(urls.iter().map(|u| u.as_str())) {
+                log::info!("✓ Deep link from launch arguments kept for the import dialog");
+            }
+        }
+        Ok(None) => {}
+        Err(e) => log::warn!("读取启动深链接失败: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+
+    #[test]
+    #[serial_test::serial]
+    fn launch_deeplink_is_kept_until_taken_once() {
+        let _ = take_pending_deeplink();
+        assert!(!stash_launch_deeplink(["--flag", "https://example.com"]));
+        assert!(take_pending_deeplink().is_none());
+
+        let url = "ccswitch://v1/import?resource=provider&app=claude&name=Cold&endpoint=https%3A%2F%2Fapi.example.com&apiKey=sk-cold&enabled=false";
+        assert!(stash_launch_deeplink(["--flag", url]));
+        match take_pending_deeplink() {
+            Some(PendingDeepLink::Import { request }) => {
+                assert_eq!(request.name.as_deref(), Some("Cold"));
+            }
+            other => panic!("expected an import, got {other:?}"),
+        }
+        assert!(take_pending_deeplink().is_none(), "taken only once");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn malformed_launch_deeplink_is_kept_as_a_redacted_error() {
+        let _ = take_pending_deeplink();
+        assert!(stash_launch_deeplink([
+            "ccswitch://v1/import?resource=bogus&apiKey=sk-secret"
+        ]));
+        match take_pending_deeplink() {
+            Some(PendingDeepLink::Error { url, .. }) => {
+                assert!(!url.contains("sk-secret"), "{url}");
+            }
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
 }
