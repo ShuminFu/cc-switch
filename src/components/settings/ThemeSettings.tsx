@@ -35,7 +35,7 @@ export function ThemeSettings() {
 
   return (
     <div className="space-y-6">
-      <section className="space-y-2">
+      <section className="space-y-2" data-settings-anchor="theme">
         <header className="space-y-1">
           <h3 className="text-sm font-medium">{t("settings.theme")}</h3>
           <p className="text-xs text-muted-foreground">
@@ -66,7 +66,7 @@ export function ThemeSettings() {
           </ThemeButton>
         </div>
       </section>
-      <section className="space-y-2">
+      <section className="space-y-2" data-settings-anchor="density">
         <header className="space-y-1">
           <h3 className="text-sm font-medium">{t("settings.density")}</h3>
           <p className="text-xs text-muted-foreground">
@@ -116,13 +116,14 @@ export function ThemeSettings() {
         </Button>
       </section>
       <ToggleRow
+        anchor="highContrast"
         icon={<Contrast className="h-4 w-4" />}
         title={t("settings.highContrast")}
         description={t("settings.highContrastHint")}
         checked={appearance.highContrast}
         onCheckedChange={(highContrast) => setAppearance({ highContrast })}
       />
-      <section className="space-y-2">
+      <section className="space-y-2" data-settings-anchor="fontScale">
         <header className="space-y-1">
           <h3 className="text-sm font-medium">{t("settings.fontScale")}</h3>
           <p className="text-xs text-muted-foreground">
@@ -149,7 +150,7 @@ export function ThemeSettings() {
           ))}
         </div>
       </section>
-      <section className="space-y-2">
+      <section className="space-y-2" data-settings-anchor="reducedMotion">
         <header className="space-y-1">
           <h3 className="text-sm font-medium">{t("settings.reducedMotion")}</h3>
           <p className="text-xs text-muted-foreground">

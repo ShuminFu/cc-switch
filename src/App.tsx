@@ -34,6 +34,10 @@ import { TitleBar } from "@/components/TitleBar";
 import { LiveAnnouncer } from "@/components/LiveAnnouncer";
 import { useShellAnnouncements } from "@/components/app/useShellAnnouncements";
 import { useAppearance } from "@/components/theme-provider";
+import {
+  getSettingsEntry,
+  parseSettingsHash,
+} from "@/components/settings/settingsIndex";
 import { AppHeader, type AppHeaderProps } from "@/components/app/AppHeader";
 import { AppViewRouter } from "@/components/app/AppViewRouter";
 import { usePanelActionRunner } from "@/components/app/usePanelActionRunner";
@@ -331,10 +335,31 @@ function App() {
   );
   const runPanelAction = usePanelActionRunner(panelRefs, setCurrentView);
 
-  const openSettings = useCallback((tab: string) => {
+  const [settingsAnchor, setSettingsAnchor] = useState<{
+    id: string;
+    request: number;
+  } | null>(null);
+  const openSettings = useCallback((tab: string, anchor?: string) => {
     setSettingsDefaultTab(tab);
+    setSettingsAnchor(
+      anchor
+        ? (prev) => ({ id: anchor, request: (prev?.request ?? 0) + 1 })
+        : null,
+    );
     setCurrentView("settings");
   }, []);
+
+  // Deep links to a setting: #settings/<id> (CCS-736).
+  useEffect(() => {
+    const openFromHash = () => {
+      const id = parseSettingsHash(window.location.hash);
+      const entry = id ? getSettingsEntry(id) : undefined;
+      if (entry) openSettings(entry.tab, entry.id);
+    };
+    openFromHash();
+    window.addEventListener("hashchange", openFromHash);
+    return () => window.removeEventListener("hashchange", openFromHash);
+  }, [openSettings]);
 
   const paletteHost: PaletteHost = {
     activeApp,
@@ -485,6 +510,7 @@ function App() {
           setCurrentView={setCurrentView}
           sharedFeatureApp={sharedFeatureApp}
           settingsDefaultTab={settingsDefaultTab}
+          settingsAnchor={settingsAnchor ?? undefined}
           focusSessionKey={focusSessionKey}
           panelRefs={headerProps.panelRefs}
           handleImportSuccess={handleImportSuccess}

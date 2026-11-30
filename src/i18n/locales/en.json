@@ -978,6 +978,11 @@
       "system": "Follow system",
       "always": "Always",
       "never": "Never"
+    },
+    "search": {
+      "placeholder": "Search settings",
+      "empty": "No matching settings",
+      "results": "Matching settings"
     }
   },
   "apps": {
@@ -3232,7 +3237,8 @@
       "prompt": "Prompts",
       "skill": "Skills",
       "mcp": "MCP servers"
-    }
+    },
+    "openSetting": "Setting: {{name}}"
   },
   "shortcuts": {
     "title": "Keyboard shortcuts",

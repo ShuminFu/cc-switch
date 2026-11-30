@@ -978,6 +978,11 @@
       "system": "システムに従う",
       "always": "常に",
       "never": "しない"
+    },
+    "search": {
+      "placeholder": "設定を検索",
+      "empty": "一致する設定はありません",
+      "results": "一致する設定"
     }
   },
   "apps": {
@@ -3232,7 +3237,8 @@
       "prompt": "プロンプト",
       "skill": "スキル",
       "mcp": "MCP サーバー"
-    }
+    },
+    "openSetting": "設定項目：{{name}}"
   },
   "shortcuts": {
     "title": "キーボードショートカット",

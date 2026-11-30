@@ -250,6 +250,13 @@ html.dark {
   transform: translateY(0);
 }
 
+/* Setting revealed by settings search / deep link (CCS-736). */
+[data-settings-highlight] {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 4px;
+  border-radius: 0.75rem;
+}
+
 @layer utilities {
   .scroll-overlay {
     scrollbar-gutter: stable both-edges;

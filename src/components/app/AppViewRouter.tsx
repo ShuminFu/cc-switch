@@ -50,6 +50,8 @@ export interface AppViewRouterProps {
   setCurrentView: (view: View) => void;
   sharedFeatureApp: AppId;
   settingsDefaultTab: string;
+  /** Setting to reveal in the settings page (CCS-736). */
+  settingsAnchor?: { id: string; request: number };
   /** Session to select when the session manager opens (CCS-726). */
   focusSessionKey?: string;
   panelRefs: AppPanelRefs;
@@ -66,6 +68,7 @@ export function AppViewRouter({
   setCurrentView,
   sharedFeatureApp,
   settingsDefaultTab,
+  settingsAnchor,
   focusSessionKey,
   panelRefs: {
     promptPanelRef,
@@ -87,6 +90,8 @@ export function AppViewRouter({
             onOpenChange={() => setCurrentView("providers")}
             onImportSuccess={handleImportSuccess}
             defaultTab={settingsDefaultTab}
+            anchor={settingsAnchor?.id}
+            anchorRequest={settingsAnchor?.request}
           />
         );
       case "prompts":

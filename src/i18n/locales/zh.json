@@ -978,6 +978,11 @@
       "system": "跟随系统",
       "always": "始终",
       "never": "从不"
+    },
+    "search": {
+      "placeholder": "搜索设置",
+      "empty": "没有匹配的设置",
+      "results": "匹配的设置"
     }
   },
   "apps": {
@@ -3232,7 +3237,8 @@
       "prompt": "提示词",
       "skill": "技能",
       "mcp": "MCP 服务器"
-    }
+    },
+    "openSetting": "设置项：{{name}}"
   },
   "shortcuts": {
     "title": "键盘快捷键",

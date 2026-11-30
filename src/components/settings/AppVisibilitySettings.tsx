@@ -66,7 +66,7 @@ export function AppVisibilitySettings({
   };
 
   return (
-    <section className="space-y-2">
+    <section className="space-y-2" data-settings-anchor="appVisibility">
       <header className="space-y-1">
         <h3 className="text-sm font-medium">
           {t("settings.appVisibility.title")}
@@ -96,6 +96,7 @@ export function AppVisibilitySettings({
         })}
       </div>
       <ToggleRow
+        anchor="showProfileSwitcher"
         icon={<FolderOpen className="h-4 w-4 text-emerald-500" />}
         title={t("settings.appVisibility.showProfileSwitcher")}
         description={t("settings.appVisibility.showProfileSwitcherDescription")}

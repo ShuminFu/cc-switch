@@ -978,6 +978,11 @@
       "system": "跟隨系統",
       "always": "總是",
       "never": "從不"
+    },
+    "search": {
+      "placeholder": "搜尋設定",
+      "empty": "沒有符合的設定",
+      "results": "符合的設定"
     }
   },
   "apps": {
@@ -3232,7 +3237,8 @@
       "prompt": "提示詞",
       "skill": "技能",
       "mcp": "MCP 伺服器"
-    }
+    },
+    "openSetting": "設定項：{{name}}"
   },
   "shortcuts": {
     "title": "鍵盤快速鍵",

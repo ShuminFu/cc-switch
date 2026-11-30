@@ -5,6 +5,7 @@ import type { View } from "@/components/app/types";
 import { getSkillsPageHeaderActions } from "@/components/skills/skillsPageHeader";
 import type { ShortcutId } from "@/lib/shortcuts";
 import type { PaletteHost } from "./types";
+import { SETTINGS_INDEX } from "@/components/settings/settingsIndex";
 
 export type PaletteGroup =
   | "actions"
@@ -37,6 +38,8 @@ export interface PaletteAction {
   shortcut?: ShortcutId;
   /** Marks the current state (active provider, enabled takeover, …). */
   active?: boolean;
+  /** Listed only when the query matches (e.g. individual settings). */
+  searchOnly?: boolean;
   run: () => void;
 }
 
@@ -355,6 +358,24 @@ export function buildPaletteActions(
     });
   }
 
+  // ---- individual settings (CCS-736) ----------------------------------------
+  for (const entry of SETTINGS_INDEX) {
+    const tab = SETTINGS_TABS.find((s) => s.tab === entry.tab);
+    actions.push({
+      id: `setting.${entry.id}`,
+      group: "settings",
+      label: t("palette.openSetting", { name: t(entry.labelKey) }),
+      keywords: [
+        "settings",
+        entry.id,
+        tab ? t(tab.labelKey) : entry.tab,
+        ...(entry.keywordKeys ?? []).map((key) => t(key)),
+      ],
+      searchOnly: true,
+      run: () => host.openSettings(entry.tab, entry.id),
+    });
+  }
+
   // ---- help -----------------------------------------------------------------
   actions.push({
     id: "help.shortcuts",
@@ -377,7 +398,7 @@ export function filterPaletteActions(
   query: string,
 ): PaletteAction[] {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return [...actions];
+  if (tokens.length === 0) return actions.filter((a) => !a.searchOnly);
   return actions.filter((action) => {
     const haystack = [action.label, ...(action.keywords ?? [])]
       .join(" ")

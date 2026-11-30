@@ -174,8 +174,9 @@ describe("CommandPalette (CCS-725)", () => {
         within(palette)
           .getAllByRole("option")
           .map((o) => o.getAttribute("data-action-id"))
-          // Global search results (CCS-726) follow the commands.
-          .filter(Boolean),
+          // Global search results (CCS-726) and individual settings
+          // (CCS-736) follow the commands.
+          .filter((id) => id && !id.startsWith("setting.")),
       ).toEqual(["app.codex"]),
     );
     await user.keyboard("{Enter}");
