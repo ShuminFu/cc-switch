@@ -42,6 +42,7 @@ import { isWindows } from "@/lib/platform";
 import { isUpdateAvailable } from "@/lib/version";
 import { ToolUpgradeConfirmDialog } from "./ToolUpgradeConfirmDialog";
 import { ToolInstallRow } from "./ToolInstallRow";
+import { UpdateChannelSelect } from "./UpdateChannelSelect";
 import { copyText } from "@/lib/clipboard";
 
 interface AboutSectionProps {
@@ -501,6 +502,14 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
     }
   }, [checkUpdate, hasUpdate, isPortable, resetDismiss, t]);
 
+  // CCS-801: a new channel may offer a different (or no) update.
+  const handleChannelChanged = useCallback(() => {
+    resetDismiss();
+    checkUpdate().catch((error) => {
+      console.error("[AboutSection] Check update failed", error);
+    });
+  }, [checkUpdate, resetDismiss]);
+
   const handleCopyInstallCommands = useCallback(async () => {
     try {
       await copyText(ONE_CLICK_INSTALL_COMMANDS);
@@ -863,7 +872,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="outline"
@@ -898,6 +907,12 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
               <ExternalLink className="h-3.5 w-3.5" />
               {t("settings.releaseNotes")}
             </Button>
+            {!isPortable && (
+              <UpdateChannelSelect
+                disabled={isChecking || isDownloading}
+                onChanged={handleChannelChanged}
+              />
+            )}
             <Button
               type="button"
               size="sm"

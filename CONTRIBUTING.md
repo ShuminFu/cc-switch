@@ -18,6 +18,8 @@ There are many ways to contribute:
 
 ## Development Setup
 
+New to the code base? Start with [ARCHITECTURE.md](./ARCHITECTURE.md) (backend/frontend map, adapters, protocol codec, IPC and query keys) and [RELEASING.md](./RELEASING.md).
+
 ### Prerequisites
 
 - Node.js 22 LTS (see `.nvmrc`; `nvm use` picks it up) and pnpm 10 (pinned in `package.json#packageManager`; run `corepack enable` to use it)
@@ -46,6 +48,9 @@ pnpm dev
 | `pnpm format` | Format code (Prettier) |
 | `pnpm format:check` | Check code formatting |
 | `pnpm check:toolchain` | Check that all workflows use the Node/pnpm versions from `.nvmrc` / `packageManager` |
+| `pnpm check:docs` | Check that every guide exists in English, Chinese and Japanese |
+| `pnpm test:coverage` | Unit tests with coverage (`coverage/`) |
+| `pnpm test:e2e` | Desktop UI e2e suite (see `e2e/smoke.test.mjs` for prerequisites) |
 
 For Rust backend:
 
@@ -61,6 +66,9 @@ cargo test       # Run tests
 - **Frontend**: Prettier for formatting, ESLint for linting, strict TypeScript (`pnpm typecheck`)
 - **Backend**: `cargo fmt` for formatting, `cargo clippy` for linting
 - **Tauri 2.0**: Command names must use camelCase
+- **Colours**: use theme tokens (`bg-background`, `text-foreground`, `text-muted-foreground`, `bg-muted`, `border-border`, …), not raw `gray-*` / `white` / `black` classes (ESLint)
+- **UI copy**: every user-visible string, including `title` / `aria-label` / `placeholder`, goes through `t()` and all four locale files (`pnpm check:i18n`)
+- **Comments**: new comments are written in English (`pnpm check:comments`)
 
 Run all checks before submitting:
 
@@ -147,6 +155,8 @@ CC Switch supports three languages. When modifying user-facing text:
 
 ## 开发环境搭建
 
+第一次接触代码？请先阅读 [ARCHITECTURE.md](./ARCHITECTURE.md)（前后端结构、适配器、协议编解码、IPC 与 query key）和 [RELEASING.md](./RELEASING.md)。
+
 ### 前提条件
 
 - Node.js 22 LTS（见 `.nvmrc`，可用 `nvm use`）和 pnpm 10（由 `package.json#packageManager` 锁定，执行 `corepack enable` 即可使用）
@@ -175,6 +185,9 @@ pnpm dev
 | `pnpm format` | 格式化代码（Prettier） |
 | `pnpm format:check` | 检查代码格式 |
 | `pnpm check:toolchain` | 检查所有 workflow 使用 `.nvmrc` / `packageManager` 声明的 Node/pnpm 版本 |
+| `pnpm check:docs` | 检查每篇指南都有英文、中文、日文版本 |
+| `pnpm test:coverage` | 运行单元测试并生成覆盖率报告（`coverage/`） |
+| `pnpm test:e2e` | 桌面 UI 端到端测试（前置条件见 `e2e/smoke.test.mjs`） |
 
 Rust 后端命令：
 
@@ -190,6 +203,9 @@ cargo test       # 运行测试
 - **前端**：使用 Prettier 格式化、ESLint 检查、严格 TypeScript（`pnpm typecheck`）
 - **后端**：使用 `cargo fmt` 格式化、`cargo clippy` 检查
 - **Tauri 2.0**：命令名必须使用 camelCase
+- **颜色**：使用主题 token（`bg-background`、`text-foreground`、`text-muted-foreground`、`bg-muted`、`border-border` 等），不要使用原始的 `gray-*` / `white` / `black` 类（ESLint 检查）
+- **界面文案**：所有用户可见文本（包括 `title` / `aria-label` / `placeholder`）都通过 `t()` 并写入四个语言文件（`pnpm check:i18n`）
+- **注释**：新增注释使用英文（`pnpm check:comments`）
 
 提交前运行所有检查：
 

@@ -975,6 +975,13 @@
       "reportIn": "Moved {{keys}} key(s) of {{providers}} provider(s) into the keychain.",
       "reportOut": "Moved {{keys}} key(s) of {{providers}} provider(s) back into the database.",
       "unresolved": "{{count}} keychain reference(s) could not be resolved and were left as they are; re-enter those keys in the provider settings."
+    },
+    "updateChannel": {
+      "label": "Update channel",
+      "hint": "Beta receives pre-releases before they reach stable",
+      "stable": "Stable",
+      "beta": "Beta",
+      "saveFailed": "Failed to save the update channel"
     }
   },
   "apps": {

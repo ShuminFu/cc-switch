@@ -975,6 +975,13 @@
       "reportIn": "已将 {{providers}} 个供应商的 {{keys}} 个密钥移入钥匙串。",
       "reportOut": "已将 {{providers}} 个供应商的 {{keys}} 个密钥移回数据库。",
       "unresolved": "有 {{count}} 个钥匙串引用无法解析，已原样保留；请在对应供应商设置中重新填写这些密钥。"
+    },
+    "updateChannel": {
+      "label": "更新通道",
+      "hint": "Beta 通道会提前收到预发布版本",
+      "stable": "稳定版",
+      "beta": "Beta",
+      "saveFailed": "保存更新通道失败"
     }
   },
   "apps": {

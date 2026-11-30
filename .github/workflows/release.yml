@@ -17,8 +17,14 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
 
+  # CCS-808: nor one whose desktop UI e2e suites (Linux + Windows) fail.
+  e2e:
+    uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
+    with:
+      ui-only: true
+
   release:
-    needs: ci
+    needs: [ci, e2e]
     runs-on: ${{ matrix.os }}
     environment: release
     strategy:
@@ -265,17 +271,95 @@ jobs:
             sleep "$sleep_seconds"
           done
 
+      - name: Configure Windows code signing
+        # CCS-802: Azure Artifact Signing (Trusted Signing) through Tauri's
+        # bundle.windows.signCommand -> scripts/windows-sign.ps1, so the exe
+        # and the MSI are signed while they are bundled. Skipped with a
+        # warning while the secrets / variables are not configured.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          HAS_TENANT: ${{ secrets.AZURE_TENANT_ID != '' }}
+          HAS_CLIENT: ${{ secrets.AZURE_CLIENT_ID != '' }}
+          HAS_SECRET: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
+          SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $missing = @()
+          if ($env:HAS_TENANT -ne 'true') { $missing += 'secret AZURE_TENANT_ID' }
+          if ($env:HAS_CLIENT -ne 'true') { $missing += 'secret AZURE_CLIENT_ID' }
+          if ($env:HAS_SECRET -ne 'true') { $missing += 'secret AZURE_CLIENT_SECRET' }
+          if (-not $env:SIGNING_ENDPOINT) { $missing += 'variable AZURE_SIGNING_ENDPOINT' }
+          if (-not $env:SIGNING_ACCOUNT) { $missing += 'variable AZURE_SIGNING_ACCOUNT' }
+          if (-not $env:SIGNING_PROFILE) { $missing += 'variable AZURE_SIGNING_PROFILE' }
+          if ($missing.Count -gt 0) {
+            Write-Host "::warning title=Windows artifacts are NOT code-signed::Missing $($missing -join ', '). See RELEASING.md (Windows code signing)."
+            exit 0
+          }
+          $script = Join-Path $env:GITHUB_WORKSPACE 'scripts/windows-sign.ps1'
+          $config = @{
+            bundle = @{
+              windows = @{
+                signCommand = @{
+                  cmd  = 'pwsh'
+                  args = @('-NoProfile', '-NonInteractive', '-File', $script, '%1')
+                }
+              }
+            }
+          } | ConvertTo-Json -Depth 6
+          $configPath = Join-Path $env:RUNNER_TEMP 'tauri.windows-sign.conf.json'
+          Set-Content -LiteralPath $configPath -Value $config -Encoding utf8
+          Get-Content -LiteralPath $configPath
+          "WINDOWS_SIGN_CONFIG=$configPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build Tauri App (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
+          # Read by scripts/windows-sign.ps1 (only when signing is configured).
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $signArgs = @()
+          if ($env:WINDOWS_SIGN_CONFIG) { $signArgs = @('--config', $env:WINDOWS_SIGN_CONFIG) }
           if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') {
-            pnpm tauri build --target aarch64-pc-windows-msvc --bundles msi
+            pnpm tauri build --target aarch64-pc-windows-msvc --bundles msi @signArgs
           } else {
-            pnpm tauri build
+            pnpm tauri build @signArgs
+          }
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
+
+      - name: Sign the portable executable if the bundler left it unsigned
+        if: runner.os == 'Windows' && env.WINDOWS_SIGN_CONFIG != ''
+        shell: pwsh
+        env:
+          WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') {
+            'src-tauri/target/aarch64-pc-windows-msvc/release/cc-switch.exe'
+          } else {
+            'src-tauri/target/release/cc-switch.exe'
+          }
+          if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne 'Valid') {
+            & pwsh -NoProfile -NonInteractive -File scripts/windows-sign.ps1 $exe
+            if ($LASTEXITCODE -ne 0) { throw "signing $exe failed" }
+          } else {
+            Write-Host "$exe is already signed"
           }
 
       - name: Build Tauri App (Linux)
@@ -520,6 +604,37 @@ jobs:
             Write-Warning 'Portable exe not found'
           }
 
+      - name: Verify Windows code signatures
+        # CCS-802 AC: `signtool verify /pa` on every Windows artifact.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:WINDOWS_SIGN_CONFIG) {
+            Write-Host '::warning title=Windows signature check skipped::Code signing is not configured, so the MSI and portable exe are unsigned.'
+            exit 0
+          }
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
+            Where-Object { $_.Directory.Parent.Name -match '^\d+(\.\d+){3}$' } |
+            Sort-Object { [version]($_.Directory.Parent.Name) } -Descending |
+            Select-Object -First 1
+          $check = Join-Path $env:RUNNER_TEMP 'signature-check'
+          Remove-Item -Recurse -Force $check -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $check | Out-Null
+          $files = @(Get-ChildItem release-assets -Filter *.msi)
+          foreach ($zip in Get-ChildItem release-assets -Filter *-Portable.zip) {
+            $dest = Join-Path $check $zip.BaseName
+            Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dest
+            $files += Get-ChildItem $dest -Recurse -Filter *.exe
+          }
+          if ($files.Count -eq 0) { throw 'No Windows artifacts to verify' }
+          foreach ($f in $files) {
+            Write-Host "=== signtool verify /pa $($f.Name)"
+            & $signtool.FullName verify /pa /v $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $($f.Name)" }
+          }
+          Write-Host "Verified $($files.Count) signed Windows artifact(s)"
+
       - name: Prepare Linux Assets
         if: runner.os == 'Linux'
         shell: bash
@@ -592,10 +707,43 @@ jobs:
             security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
           fi
 
+  release-notes:
+    # CCS-811: release body generated on every tag from conventional commits
+    # since the previous tag (scripts/release-notes.mjs), with the
+    # trilingual download header and links to docs/release-notes/<tag>-*.md.
+    name: Draft release notes
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout (full history and tags)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Generate the release body
+        run: |
+          set -euo pipefail
+          node scripts/release-notes.mjs --tag "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" --out release-body.md
+          cat release-body.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the release body
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-body
+          path: release-body.md
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-22.04
-    needs: release
+    needs: [release, release-notes]
     permissions:
       contents: write
     steps:
@@ -606,6 +754,12 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Download the release body
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-body
+          path: release-body
+
       - name: List downloaded release artifacts
         shell: bash
         run: |
@@ -613,7 +767,7 @@ jobs:
           ls -la release-assets
 
       - name: Upload Release Assets
-        # zizmor: ignore[superfluous-actions] -- keeps the bilingual body/asset upload logic in one place
+        # zizmor: ignore[superfluous-actions] -- keeps the generated body/asset upload logic in one place
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ github.ref_name }}
@@ -623,137 +777,123 @@ jobs:
           # (/releases/latest/download/latest.json) serves them immediately.
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ !contains(github.ref_name, '-') }}
-          body: |
-            ## CC Switch ${{ github.ref_name }}
-
-            🌐 **Only Official Website / 唯一官方网站 / 唯一の公式サイト**: [ccswitch.io](https://ccswitch.io)
-
-            Claude Code 供应商切换工具
-
-            ### 下载
-
-            - **macOS**: `CC-Switch-${{ github.ref_name }}-macOS.dmg`（推荐）或 `CC-Switch-${{ github.ref_name }}-macOS.zip`（解压即用）
-            - **Windows (x86_64)**: `CC-Switch-${{ github.ref_name }}-Windows.msi`（安装版）或 `CC-Switch-${{ github.ref_name }}-Windows-Portable.zip`（绿色版）
-            - **Windows (ARM64)**: `CC-Switch-${{ github.ref_name }}-Windows-arm64.msi`（安装版）或 `CC-Switch-${{ github.ref_name }}-Windows-arm64-Portable.zip`（绿色版）
-            - **Linux (x86_64)**: `CC-Switch-${{ github.ref_name }}-Linux-x86_64.AppImage` / `.deb` / `.rpm`
-            - **Linux (ARM64)**: `CC-Switch-${{ github.ref_name }}-Linux-arm64.AppImage` / `.deb` / `.rpm`
-
-            > `.tar.gz` 为 Tauri updater 自动更新专用，无需手动下载。
-
-            ---
-            macOS 版本已通过 Apple 代码签名和公证，可直接安装使用。
+          # Trilingual header + changes since the previous tag (release-notes job).
+          body_path: release-body/release-body.md
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   assemble-latest-json:
-    name: Assemble latest.json
+    # CCS-801: per-channel updater manifests. Each tag's release keeps its own
+    # latest.json (the pre-channel endpoint, /releases/latest/download/...);
+    # latest.json (stable) and beta.json (stable + pre-release) are also
+    # published to the fixed `updater` release that the app reads per channel.
+    name: Publish updater manifests
     runs-on: ubuntu-22.04
     needs: publish-release
     permissions:
       contents: write
+    # Two tags released at once must not race on the shared manifests.
+    concurrency:
+      group: updater-manifests
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      MANIFEST_TAG: updater
     steps:
-      - name: Prepare GH
-        run: |
-          gh --version || (type -p curl >/dev/null && sudo apt-get update && sudo apt-get install -y gh || true)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
       - name: Download all release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euxo pipefail
-          TAG="${GITHUB_REF_NAME}"
           mkdir -p dl
-          gh release download "$TAG" --dir dl --repo "$GITHUB_REPOSITORY"
-          ls -la dl || true
-      - name: Generate latest.json
-        env:
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          gh release download "$GITHUB_REF_NAME" --dir dl --repo "$GITHUB_REPOSITORY"
+          ls -la dl
+
+      - name: Ensure the updater release exists
         run: |
           set -euo pipefail
-          VERSION="${TAG#v}"
-          PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          base_url="https://github.com/$REPO/releases/download/$TAG"
-          # 初始化空平台映射
-          mac_url=""; mac_sig=""
-          win_x64_url=""; win_x64_sig=""
-          win_arm64_url=""; win_arm64_sig=""
-          linux_x64_url=""; linux_x64_sig=""
-          linux_arm64_url=""; linux_arm64_sig=""
-          shopt -s nullglob
-          for sig in dl/*.sig; do
-            base=${sig%.sig}
-            fname=$(basename "$base")
-            url="$base_url/$fname"
-            sig_content=$(cat "$sig")
-            case "$fname" in
-              *.tar.gz)
-                # 视为 macOS updater artifact
-                mac_url="$url"; mac_sig="$sig_content";;
-              *-Windows-arm64.msi)
-                win_arm64_url="$url"; win_arm64_sig="$sig_content";;
-              *-Windows.msi)
-                win_x64_url="$url"; win_x64_sig="$sig_content";;
-              *-Linux-arm64.AppImage|*-Linux-arm64.appimage)
-                linux_arm64_url="$url"; linux_arm64_sig="$sig_content";;
-              *-Linux-x86_64.AppImage|*-Linux-x86_64.appimage)
-                linux_x64_url="$url"; linux_x64_sig="$sig_content";;
-            esac
+          if ! gh release view "$MANIFEST_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A prerelease never becomes /releases/latest.
+            gh release create "$MANIFEST_TAG" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Updater manifests" \
+              --notes "Update channel manifests read by CC Switch (latest.json = stable, beta.json = beta). Do not delete."
+          fi
+
+      - name: Fetch the published channel manifests
+        run: |
+          set -euo pipefail
+          mkdir -p current
+          for f in latest.json beta.json; do
+            gh release download "$MANIFEST_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$f" --dir current --clobber 2>/dev/null \
+              || echo "$f not published yet"
           done
-          # 构造 JSON（仅包含存在的目标）
-          tmp_json=$(mktemp)
-          {
-            echo '{'
-            echo "  \"version\": \"$VERSION\",";
-            echo "  \"notes\": \"Release $TAG\",";
-            echo "  \"pub_date\": \"$PUB_DATE\",";
-            echo '  "platforms": {'
-            first=1
-            if [ -n "$mac_url" ] && [ -n "$mac_sig" ]; then
-              # 为兼容 arm64 / x64，重复写入两个键，指向同一 universal 包
-              for key in darwin-aarch64 darwin-x86_64; do
-                [ $first -eq 0 ] && echo ','
-                echo "    \"$key\": {\"signature\": \"$mac_sig\", \"url\": \"$mac_url\"}"
-                first=0
-              done
-            fi
-            if [ -n "$win_x64_url" ] && [ -n "$win_x64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"windows-x86_64\": {\"signature\": \"$win_x64_sig\", \"url\": \"$win_x64_url\"}"
-              first=0
-            fi
-            if [ -n "$win_arm64_url" ] && [ -n "$win_arm64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"windows-aarch64\": {\"signature\": \"$win_arm64_sig\", \"url\": \"$win_arm64_url\"}"
-              first=0
-            fi
-            if [ -n "$linux_x64_url" ] && [ -n "$linux_x64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"linux-x86_64\": {\"signature\": \"$linux_x64_sig\", \"url\": \"$linux_x64_url\"}"
-              first=0
-            fi
-            if [ -n "$linux_arm64_url" ] && [ -n "$linux_arm64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"linux-aarch64\": {\"signature\": \"$linux_arm64_sig\", \"url\": \"$linux_arm64_url\"}"
-              first=0
-            fi
-            echo '  }'
-            echo '}'
-          } > "$tmp_json"
-          echo "Generated latest.json:" && cat "$tmp_json"
-          mv "$tmp_json" latest.json
-      - name: Upload latest.json to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ls -la current
+
+      - name: Generate manifests
+        run: |
+          set -euo pipefail
+          node scripts/updater-manifest.mjs \
+            --assets dl --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" \
+            --current-latest current/latest.json --current-beta current/beta.json \
+            --out manifests
+          for f in manifests/*.json; do echo "--- $f"; cat "$f"; done
+
+      - name: Upload latest.json to the tag's release
         run: |
           set -euxo pipefail
+          cp manifests/release.json latest.json
           gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Publish channel manifests
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=()
+          for f in manifests/latest.json manifests/beta.json; do files+=("$f"); done
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No channel moves for $GITHUB_REF_NAME"
+            exit 0
+          fi
+          gh release upload "$MANIFEST_TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Verify the channel endpoints serve this release
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$MANIFEST_TAG"
+          for f in latest.json beta.json; do
+            [ -f "manifests/$f" ] || continue
+            served=""
+            for _ in 1 2 3 4 5 6; do
+              served=$(curl -fsSL "$base/$f" | jq -r .version) && [ "$served" = "$version" ] && break
+              sleep 10
+            done
+            if [ "$served" != "$version" ]; then
+              echo "::error::$base/$f serves $served, expected $version" >&2
+              exit 1
+            fi
+            echo "$f -> $served"
+          done
+          # Whatever moved, the stable endpoint must never offer a pre-release.
+          stable=$(curl -fsSL "$base/latest.json" | jq -r .version)
+          case "$stable" in
+            *-*) echo "::error::stable manifest serves pre-release $stable" >&2; exit 1 ;;
+          esac
+
       - name: Verify stable release is served by /releases/latest
         if: ${{ !contains(github.ref_name, '-') }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
@@ -766,7 +906,7 @@ jobs:
             echo "::error::stable tag $GITHUB_REF_NAME was published as a prerelease" >&2
             exit 1
           fi
-          # The updater endpoint must resolve to this version's latest.json.
+          # The pre-channel updater endpoint must resolve to this version's latest.json.
           served=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json" | jq -r .version)
           if [ "$served" != "${GITHUB_REF_NAME#v}" ]; then
             echo "::error::/releases/latest/download/latest.json serves $served, expected ${GITHUB_REF_NAME#v}" >&2
@@ -848,3 +988,92 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" \
             pricing/pricing.json pricing/pricing.json.minisig \
             --clobber --repo "$GITHUB_REPOSITORY"
+
+  provenance:
+    # CCS-803: SBOMs (CycloneDX, cargo + npm), SHA256SUMS and SLSA build
+    # provenance for every asset of the release, then `gh attestation
+    # verify` on each one. Runs last so it covers latest.json and
+    # pricing.json(.minisig) too.
+    name: Checksums, SBOM and provenance
+    runs-on: ubuntu-22.04
+    needs: [publish-release, assemble-latest-json, publish-pricing]
+    permissions:
+      contents: write # upload SHA256SUMS / SBOMs to the release
+      id-token: write # sign the attestations (Sigstore)
+      attestations: write # store them on the repository
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Stage the npm manifest for the npm SBOM
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/npm-sbom"
+          cp package.json pnpm-lock.yaml "$RUNNER_TEMP/npm-sbom/"
+          echo "NPM_SBOM_DIR=$RUNNER_TEMP/npm-sbom" >> "$GITHUB_ENV"
+
+      - name: SBOM (cargo)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: src-tauri
+          format: cyclonedx-json
+          output-file: sbom/CC-Switch-${{ github.ref_name }}-cargo.cdx.json
+          syft-version: v1.57.2
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: SBOM (npm)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: ${{ env.NPM_SBOM_DIR }}
+          format: cyclonedx-json
+          output-file: sbom/CC-Switch-${{ github.ref_name }}-npm.cdx.json
+          syft-version: v1.57.2
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Check the SBOMs
+        run: |
+          set -euo pipefail
+          for f in sbom/*.cdx.json; do
+            n=$(jq '.components | length' "$f")
+            echo "$f: $n components"
+            [ "$n" -gt 0 ] || { echo "::error::$f lists no components" >&2; exit 1; }
+          done
+
+      - name: Collect release assets and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          gh release download "$GITHUB_REF_NAME" --dir assets --repo "$GITHUB_REPOSITORY" --clobber
+          rm -f assets/SHA256SUMS
+          cp sbom/*.cdx.json assets/
+          (cd assets && sha256sum -- * | LC_ALL=C sort -k2 > ../SHA256SUMS)
+          mv SHA256SUMS assets/SHA256SUMS
+          cat assets/SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: assets/*
+
+      - name: Upload SHA256SUMS and SBOMs
+        run: |
+          set -euxo pipefail
+          gh release upload "$GITHUB_REF_NAME" assets/SHA256SUMS assets/*.cdx.json \
+            --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Verify every release asset
+        run: |
+          set -euo pipefail
+          rm -rf verify && mkdir verify
+          gh release download "$GITHUB_REF_NAME" --dir verify --repo "$GITHUB_REPOSITORY"
+          (cd verify && sha256sum -c SHA256SUMS)
+          for f in verify/*; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" >/dev/null
+            echo "attested: $(basename "$f")"
+          done

@@ -10,6 +10,9 @@
 //    contain CJK characters, except in the allowlisted files below (vendor
 //    preset names, number-unit formatting, and matching of backend/script
 //    messages that still needs structured error codes, see CCS-129).
+// 4. No hard-coded English UI copy (CCS-812): JSX text and title /
+//    aria-label / placeholder / alt literals that read like UI copy must go
+//    through t() (product names and technical placeholders are allowed).
 //
 // Exits with a non-zero status when any problem is found.
 import fs from "node:fs";
@@ -167,6 +170,95 @@ if (cjkHits.length > 0) {
   problems.push(
     `[cjk] ${cjkHits.length} hard-coded CJK string(s) in src/ (move them to the locale files):\n` +
       cjkHits.join("\n"),
+  );
+}
+
+// ---- 4. no hard-coded English UI copy in JSX (CCS-812) --------------------
+// JSX text and the title / aria-label / placeholder / alt attributes must
+// come from t(). Product and vendor names, units, log levels and technical
+// placeholders (URLs, paths, JSON/TOML samples, model ids) are not UI copy:
+// a literal is flagged only when it reads like a sentence or label, i.e. it
+// has an ellipsis or at least two plain words of which one is not a name.
+const UI_ATTRS = new Set([
+  "title",
+  "aria-label",
+  "aria-description",
+  "placeholder",
+  "alt",
+]);
+const NAMES = new Set(
+  (
+    "CC Switch Claude Code Codex Gemini CLI OpenAI Grok Build OpenCode " +
+    "OpenClaw Hermes GitHub Copilot ChatGPT Alacritty " +
+    "WezTerm Ghostty Slim OMO Desktop Kimi DeepSeek"
+  ).split(" "),
+);
+// Existing literals, to be moved to the locale files (tracked by CCS-812).
+// Do not add to this list: use t() for new copy.
+const LITERAL_BASELINE = new Set([
+  "src/components/settings/BackupListSection.tsx|Loading...",
+  "src/components/universal/UniversalProviderFormModal.tsx|Reasoning Effort",
+]);
+
+function looksLikeUiCopy(raw) {
+  const text = raw.replace(/\s+/g, " ").trim();
+  if (!/[A-Za-z]{2,}/.test(text)) return false;
+  // URLs, paths, code samples, key=value, templates.
+  if (/[{}=<>\\@#`]|https?:|~\/|\/\w|\w\/|\$\{/.test(text)) return false;
+  if (/^[A-Z][a-z]+(\.\.\.|…)$/.test(text)) return true;
+  const words = text
+    .split(" ")
+    .map((w) => w.replace(/[.,:;!?()…]+$/g, "").replace(/^\(/, ""))
+    .filter((w) => /^[A-Za-z][a-z]+$/.test(w));
+  return words.length >= 2 && words.some((w) => !NAMES.has(w));
+}
+
+const literalHits = [];
+for (const file of walk(srcDir)) {
+  if (!file.endsWith(".tsx")) continue;
+  const rel = path.relative(root, file).split(path.sep).join("/");
+  if (/\.test\.tsx$/.test(rel)) continue;
+  const text = fs.readFileSync(file, "utf8");
+  const sf = ts.createSourceFile(
+    file,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  const report = (node, kind, value) => {
+    if (!looksLikeUiCopy(value)) return;
+    if (LITERAL_BASELINE.has(`${rel}|${value.trim()}`)) return;
+    const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+    literalHits.push(
+      `    - ${rel}:${line}  ${kind} "${value.trim().slice(0, 60)}"`,
+    );
+  };
+  const visit = (node) => {
+    if (ts.isJsxText(node)) {
+      report(node, "text", node.text);
+    } else if (
+      ts.isJsxAttribute(node) &&
+      UI_ATTRS.has(node.name.getText(sf)) &&
+      node.initializer
+    ) {
+      const init = node.initializer;
+      const expr = ts.isJsxExpression(init) ? init.expression : init;
+      if (
+        expr &&
+        (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr))
+      ) {
+        report(node, node.name.getText(sf), expr.text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+}
+if (literalHits.length > 0) {
+  problems.push(
+    `[literal] ${literalHits.length} hard-coded UI string(s) in JSX (use t() and the locale files):\n` +
+      literalHits.join("\n"),
   );
 }
 

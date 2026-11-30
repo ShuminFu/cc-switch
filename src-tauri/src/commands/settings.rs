@@ -1,7 +1,6 @@
 #![allow(non_snake_case)]
 
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_updater::UpdaterExt;
 
 /// 应用更新下载进度（通过 `update-download-progress` 事件发给前端）。
 #[derive(Clone, serde::Serialize)]
@@ -292,10 +291,7 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
 /// 这里把退出清理、安装和重启串在同一个后端流程中，避免依赖旧前端继续执行。
 #[tauri::command]
 pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> {
-    let updater = app
-        .updater_builder()
-        .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
+    let updater = crate::update_channel::channel_updater(&app, None)?;
 
     let Some(update) = updater
         .check()
@@ -369,15 +365,47 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
 /// 升级无法解决，而不是让其反复尝试。
 #[tauri::command]
 pub async fn check_app_update_available(app: AppHandle) -> Result<Option<String>, String> {
-    let updater = app
-        .updater_builder()
-        .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
+    let updater = crate::update_channel::channel_updater(&app, None)?;
     let update = updater
         .check()
         .await
         .map_err(|e| format!("检查更新失败: {e}"))?;
     Ok(update.map(|u| u.version))
+}
+
+/// Update offered by the configured channel (CCS-801).
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    current_version: String,
+    version: String,
+    notes: Option<String>,
+    date: Option<String>,
+    channel: &'static str,
+}
+
+/// Check the configured update channel; `None` when already up to date.
+#[tauri::command]
+pub async fn check_app_update(
+    app: AppHandle,
+    timeout_ms: Option<u64>,
+) -> Result<Option<AppUpdateInfo>, String> {
+    let channel = crate::update_channel::UpdateChannel::current();
+    let updater = crate::update_channel::channel_updater(
+        &app,
+        timeout_ms.map(std::time::Duration::from_millis),
+    )?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败: {e}"))?;
+    Ok(update.map(|u| AppUpdateInfo {
+        current_version: u.current_version.clone(),
+        version: u.version.clone(),
+        notes: u.body.clone(),
+        date: u.date.map(|d| d.to_string()),
+        channel: channel.as_str(),
+    }))
 }
 
 /// 获取 app_config_dir 覆盖配置 (从 Store)
