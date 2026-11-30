@@ -114,7 +114,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
     <div className={`space-y-4 ${className || ""}`}>
       {/* 认证状态标题 */}
       <div className="flex items-center justify-between">
-        <Label>{t("copilot.authStatus", "GitHub Copilot 认证")}</Label>
+        <Label>{t("copilot.authStatus")}</Label>
         <Badge
           variant={hasAnyAccount ? "default" : "secondary"}
           className={hasAnyAccount ? "bg-green-500 hover:bg-green-600" : ""}
@@ -123,14 +123,14 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
             ? t("copilot.accountCount", {
                 count: accounts.length,
               })
-            : t("copilot.notAuthenticated", "未认证")}
+            : t("copilot.notAuthenticated")}
         </Badge>
       </div>
 
       {/* GitHub 部署类型选择 */}
       <div className="space-y-2">
         <Label className="text-sm text-muted-foreground">
-          {t("copilot.deploymentType", "GitHub 部署类型")}
+          {t("copilot.deploymentType")}
         </Label>
         <Select
           value={deploymentType}
@@ -143,19 +143,16 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="github.com">
-              {t("copilot.deploymentGitHubCom", "GitHub.com")}
+              {t("copilot.deploymentGitHubCom")}
             </SelectItem>
             <SelectItem value="enterprise">
-              {t("copilot.deploymentEnterprise", "GitHub Enterprise Server")}
+              {t("copilot.deploymentEnterprise")}
             </SelectItem>
           </SelectContent>
         </Select>
         {deploymentType === "enterprise" && (
           <Input
-            placeholder={t(
-              "copilot.enterpriseDomainPlaceholder",
-              "例如：company.ghe.com",
-            )}
+            placeholder={t("copilot.enterpriseDomainPlaceholder")}
             value={enterpriseDomain}
             onChange={(e) => setEnterpriseDomain(e.target.value)}
           />
@@ -174,7 +171,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
       {hasAnyAccount && onAccountSelect && (
         <div className="space-y-2">
           <Label className="text-sm text-muted-foreground">
-            {t("copilot.selectAccount", "选择账号")}
+            {t("copilot.selectAccount")}
           </Label>
           <Select
             value={selectedAccountId || "none"}
@@ -182,16 +179,13 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
           >
             <SelectTrigger>
               <SelectValue
-                placeholder={t(
-                  "copilot.selectAccountPlaceholder",
-                  "选择一个 GitHub 账号",
-                )}
+                placeholder={t("copilot.selectAccountPlaceholder")}
               />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="none">
                 <span className="text-muted-foreground">
-                  {t("copilot.useDefaultAccount", "使用默认账号")}
+                  {t("copilot.useDefaultAccount")}
                 </span>
               </SelectItem>
               {accounts.map((account) => (
@@ -211,7 +205,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
       {hasAnyAccount && (
         <div className="space-y-2">
           <Label className="text-sm text-muted-foreground">
-            {t("copilot.loggedInAccounts", "已登录账号")}
+            {t("copilot.loggedInAccounts")}
           </Label>
           <div className="space-y-1">
             {accounts.map((account) => (
@@ -224,7 +218,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
                   <span className="text-sm font-medium">{account.login}</span>
                   {defaultAccountId === account.id && (
                     <Badge variant="secondary" className="text-xs">
-                      {t("copilot.defaultAccount", "默认")}
+                      {t("copilot.defaultAccount")}
                     </Badge>
                   )}
                   {account.github_domain &&
@@ -235,7 +229,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
                     )}
                   {selectedAccountId === account.id && (
                     <Badge variant="outline" className="text-xs">
-                      {t("copilot.selected", "已选中")}
+                      {t("copilot.selected")}
                     </Badge>
                   )}
                 </div>
@@ -249,7 +243,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
                       onClick={() => setDefaultAccount(account.id)}
                       disabled={isSettingDefaultAccount}
                     >
-                      {t("copilot.setAsDefault", "设为默认")}
+                      {t("copilot.setAsDefault")}
                     </Button>
                   )}
                   <Button
@@ -259,7 +253,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
                     className="h-7 w-7 text-muted-foreground hover:text-red-500"
                     onClick={(e) => handleRemoveAccount(account.id, e)}
                     disabled={isRemovingAccount}
-                    title={t("copilot.removeAccount", "移除账号")}
+                    title={t("copilot.removeAccount")}
                   >
                     <X className="h-4 w-4" />
                   </Button>
@@ -280,7 +274,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
           disabled={deploymentType === "enterprise" && !enterpriseDomain.trim()}
         >
           <Github className="mr-2 h-4 w-4" />
-          {t("copilot.loginWithGitHub", "使用 GitHub 登录")}
+          {t("copilot.loginWithGitHub")}
         </Button>
       )}
 
@@ -297,7 +291,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
           }
         >
           <Plus className="mr-2 h-4 w-4" />
-          {t("copilot.addAnotherAccount", "添加其他账号")}
+          {t("copilot.addAnotherAccount")}
         </Button>
       )}
 
@@ -306,13 +300,13 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
         <div className="space-y-3 p-4 rounded-lg border border-border bg-muted/50">
           <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
-            {t("copilot.waitingForAuth", "等待授权中...")}
+            {t("copilot.waitingForAuth")}
           </div>
 
           {/* 用户码 */}
           <div className="text-center">
             <p className="text-xs text-muted-foreground mb-1">
-              {t("copilot.enterCode", "在浏览器中输入以下代码：")}
+              {t("copilot.enterCode")}
             </p>
             <div className="flex items-center justify-center gap-2">
               <code className="text-2xl font-mono font-bold tracking-wider bg-background px-4 py-2 rounded-sm border">
@@ -323,7 +317,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
                 size="icon"
                 variant="ghost"
                 onClick={copyUserCode}
-                title={t("copilot.copyCode", "复制代码")}
+                title={t("copilot.copyCode")}
               >
                 {copied ? (
                   <Check className="h-4 w-4 text-green-500" />
@@ -353,7 +347,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
               size="sm"
               onClick={cancelAuth}
             >
-              {t("common.cancel", "取消")}
+              {t("common.cancel")}
             </Button>
           </div>
         </div>
@@ -370,7 +364,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
               variant="outline"
               size="sm"
             >
-              {t("copilot.retry", "重试")}
+              {t("copilot.retry")}
             </Button>
             <Button
               type="button"
@@ -378,7 +372,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
               variant="ghost"
               size="sm"
             >
-              {t("common.cancel", "取消")}
+              {t("common.cancel")}
             </Button>
           </div>
         </div>
@@ -393,7 +387,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
           className="w-full text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
         >
           <LogOut className="mr-2 h-4 w-4" />
-          {t("copilot.logoutAll", "注销所有账号")}
+          {t("copilot.logoutAll")}
         </Button>
       )}
     </div>

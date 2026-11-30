@@ -6,8 +6,7 @@ import type { ModelPricing } from "@/types/usage";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: string | { defaultValue?: string }) =>
-      typeof options === "string" ? options : (options?.defaultValue ?? key),
+    t: (key: string) => key,
   }),
 }));
 
@@ -62,7 +61,7 @@ describe("PricingEditModal", () => {
 
     for (const { id } of PRICE_FIELDS) {
       const input = screen.getByLabelText(
-        /每百万 tokens/ as unknown as string,
+        /CostPerMillion$/ as unknown as string,
         {
           selector: `#${id}`,
         },
