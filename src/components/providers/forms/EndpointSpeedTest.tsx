@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { CustomEndpoint, EndpointCandidate } from "@/types";
+import { logError } from "@/lib/log";
 
 // 端点测速超时配置（秒）
 const ENDPOINT_TIMEOUT_SECS: Record<AppId, number> = {
@@ -181,7 +182,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
         });
       } catch (error) {
         if (!cancelled) {
-          console.error(t("endpointTest.loadEndpointsFailed"), error);
+          logError(t("endpointTest.loadEndpointsFailed"), error);
         }
       }
     };

@@ -6,6 +6,7 @@ import type {
   UsageRangeSelection,
   UsageScopeFilters,
 } from "@/types/usage";
+import { SILENT_MUTATION } from "./mutationErrors";
 
 const DEFAULT_REFETCH_INTERVAL_MS = 30000;
 
@@ -359,6 +360,7 @@ export function useUpdateModelPricing() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (params: {
       modelId: string;
       displayName: string;

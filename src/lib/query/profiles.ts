@@ -5,6 +5,7 @@ import { profilesApi, providersApi } from "@/lib/api";
 import type { ProfileScope } from "@/lib/api/profiles";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
+import { SILENT_MUTATION } from "./mutationErrors";
 
 const updateTrayMenuSafely = async () => {
   try {
@@ -26,6 +27,7 @@ export const useCreateProfileMutation = () => {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({ name, scope }: { name: string; scope: ProfileScope }) =>
       profilesApi.create(name, scope),
     onSuccess: async () => {
@@ -47,6 +49,7 @@ export const useUpdateProfileMutation = () => {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       id,
       name,
@@ -77,6 +80,7 @@ export const useDeleteProfileMutation = () => {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (id: string) => profilesApi.delete(id),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.profiles });
@@ -97,6 +101,7 @@ export const useClearProfileMutation = () => {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (scope: ProfileScope) => profilesApi.clearCurrent(scope),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.profiles });
@@ -117,6 +122,7 @@ export const useApplyProfileMutation = () => {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({ id, scope }: { id: string; scope: ProfileScope }) =>
       profilesApi.apply(id, scope),
     onSuccess: async (warnings) => {

@@ -4,6 +4,7 @@ import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
 import { analyzeCommand } from "@/lib/deeplink/commandRisk";
 import type { McpServerSpec } from "@/types";
+import { logError } from "@/lib/log";
 
 /**
  * MCP import review (CCS-407): shows everything that will run — the command,
@@ -24,7 +25,7 @@ export function McpConfirmation({
       const parsed = JSON.parse(decoded);
       return parsed.mcpServers || {};
     } catch (e) {
-      console.error("Failed to parse MCP config:", e);
+      logError("Failed to parse MCP config:", e);
       return null;
     }
   }, [request.config]);

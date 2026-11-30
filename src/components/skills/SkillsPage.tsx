@@ -37,6 +37,7 @@ import type {
 import { formatSkillError } from "@/lib/errors/skillErrorParser";
 
 import type { SkillsPageHandle, SkillsPageSource } from "./skillsPageHeader";
+import { logError } from "@/lib/log";
 
 export {
   getSkillsPageHeaderActions,
@@ -235,7 +236,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
           description,
           duration: 10000,
         });
-        console.error("Install skill failed:", error);
+        logError("Install skill failed:", error);
       }
     };
 

@@ -5,6 +5,7 @@ import { hasTomlCommonConfigSnippet } from "@/utils/providerConfigUtils";
 import { configApi } from "@/lib/api";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import { useOwnConfigWrite } from "./useOwnConfigWrite";
+import { logError } from "@/lib/log";
 
 /**
  * 合并/剥离通用配置片段（走后端 toml_edit，保注释、保键序）。
@@ -158,7 +159,7 @@ export function useCodexCommonConfig({
           }
         }
       } catch (error) {
-        console.error("Failed to load Codex common config:", error);
+        logError("Failed to load Codex common config:", error);
       } finally {
         if (mounted) {
           setIsLoading(false);
@@ -396,7 +397,7 @@ export function useCodexCommonConfig({
         configApi
           .setCommonConfigSnippet("codex", "")
           .catch((error: unknown) => {
-            console.error("Failed to save Codex common config:", error);
+            logError("Failed to save Codex common config:", error);
             setCommonConfigError(
               t("codexConfig.saveFailed", { error: String(error) }),
             );
@@ -452,7 +453,7 @@ export function useCodexCommonConfig({
       configApi
         .setCommonConfigSnippet("codex", value)
         .catch((error: unknown) => {
-          console.error("Failed to save Codex common config:", error);
+          logError("Failed to save Codex common config:", error);
           setCommonConfigError(
             t("codexConfig.saveFailed", { error: String(error) }),
           );
@@ -518,7 +519,7 @@ export function useCodexCommonConfig({
       // 保存到后端
       await configApi.setCommonConfigSnippet("codex", extracted);
     } catch (error) {
-      console.error("Failed to extract Codex common config:", error);
+      logError("Failed to extract Codex common config:", error);
       setCommonConfigError(
         t("codexConfig.extractFailed", { error: String(error) }),
       );

@@ -43,6 +43,7 @@ import { getLocaleFromLanguage } from "./format";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { logError } from "@/lib/log";
 
 const APP_FILTER_OPTIONS: AppTypeFilter[] = ["all", ...KNOWN_APP_TYPES];
 
@@ -130,10 +131,7 @@ export function UsageDashboard({
         setRefreshIntervalMs(previous);
       }
     } catch (error) {
-      console.error(
-        "[UsageDashboard] Failed to persist refresh interval",
-        error,
-      );
+      logError("[UsageDashboard] Failed to persist refresh interval", error);
       setRefreshIntervalMs(previous);
     }
   };

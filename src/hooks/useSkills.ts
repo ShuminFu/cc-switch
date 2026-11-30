@@ -16,6 +16,7 @@ import {
 import type { AppId } from "@/lib/api/types";
 import { mergeImportedSkills } from "@/hooks/useSkills.helpers";
 import { queryKeys } from "@/lib/query/keys";
+import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 /**
  * 查询所有已安装的 Skills
@@ -42,6 +43,7 @@ export function useSkillBackups() {
 export function useDeleteSkillBackup() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (backupId: string) => skillsApi.deleteBackup(backupId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.skills.backups });
@@ -70,6 +72,7 @@ export function useDiscoverableSkills() {
 export function useInstallSkill() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       skill,
       currentApp,
@@ -117,6 +120,7 @@ export function useInstallSkill() {
 export function useUninstallSkill() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({ id, skillKey }: { id: string; skillKey: string }) =>
       skillsApi
         .uninstallUnified(id)
@@ -151,6 +155,7 @@ export function useUninstallSkill() {
 export function useRestoreSkillBackup() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       backupId,
       currentApp,
@@ -171,6 +176,7 @@ export function useRestoreSkillBackup() {
 export function useToggleSkillApp() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       id,
       app,
@@ -211,6 +217,7 @@ export function useScanUnmanagedSkills(options?: { enabled?: boolean }) {
 export function useImportSkillsFromApps() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (imports: ImportSkillSelection[]) =>
       skillsApi.importFromApps(imports),
     onSuccess: (importedSkills) => {
@@ -241,6 +248,7 @@ export function useSkillRepos() {
 export function useAddSkillRepo() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: skillsApi.addRepo,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.skills.repos });
@@ -257,6 +265,7 @@ export function useAddSkillRepo() {
 export function useRemoveSkillRepo() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({ owner, name }: { owner: string; name: string }) =>
       skillsApi.removeRepo(owner, name),
     onSuccess: () => {
@@ -275,6 +284,7 @@ export function useRemoveSkillRepo() {
 export function useInstallSkillsFromZip() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       filePath,
       currentApp,
@@ -315,6 +325,7 @@ export function useCheckSkillUpdates() {
 export function useUpdateSkill() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (
       args: string | { id: string; overwriteLocalChanges?: boolean },
     ) =>

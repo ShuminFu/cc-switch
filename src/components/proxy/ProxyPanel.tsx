@@ -33,6 +33,7 @@ import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { copyText } from "@/lib/clipboard";
+import { logError } from "@/lib/log";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
@@ -286,10 +287,7 @@ export function ProxyPanel({
                           closeButton: true,
                         });
                       } catch (error) {
-                        console.error(
-                          "[ProxyPanel] Failed to copy address",
-                          error,
-                        );
+                        logError("[ProxyPanel] Failed to copy address", error);
                         toast.error(t("common.copyFailed"));
                       }
                     }}

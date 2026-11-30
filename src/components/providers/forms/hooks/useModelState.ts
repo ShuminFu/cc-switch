@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from "react";
+import { logError } from "@/lib/log";
 
 interface UseModelStateProps {
   settingsConfig: string;
@@ -218,7 +219,7 @@ export function useModelState({
         latestConfigRef.current = updatedConfig;
         onConfigChange(updatedConfig);
       } catch (err) {
-        console.error("Failed to update model config:", err);
+        logError("Failed to update model config:", err);
       }
     },
     [onConfigChange],

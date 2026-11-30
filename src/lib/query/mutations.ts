@@ -13,12 +13,14 @@ import { usageKeys } from "@/lib/query/usage";
 import { CODEX_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 import { invalidateProviderScope, queryKeys } from "@/lib/query/keys";
 import { copyText } from "@/lib/clipboard";
+import { SILENT_MUTATION } from "./mutationErrors";
 
 export const useAddProviderMutation = (appId: AppId) => {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: async (
       providerInput: Omit<Provider, "id"> & {
         providerKey?: string;
@@ -142,6 +144,7 @@ export const useUpdateProviderMutation = (appId: AppId) => {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: async ({
       provider,
       originalId,
@@ -190,6 +193,7 @@ export const useDeleteProviderMutation = (appId: AppId) => {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: async (providerId: string) => {
       await providersApi.delete(providerId, appId);
     },
@@ -250,6 +254,7 @@ export const useSwitchProviderMutation = (appId: AppId) => {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: async (providerId: string): Promise<SwitchResult> => {
       return await providersApi.switch(providerId, appId);
     },
@@ -326,6 +331,7 @@ export const useDeleteSessionMutation = () => {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: async (input: DeleteSessionOptions) => {
       await sessionsApi.delete(input);
       return input;
@@ -364,6 +370,7 @@ export const useSaveSettingsMutation = () => {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: async (settings: Settings) => {
       await settingsApi.save(settings);
     },

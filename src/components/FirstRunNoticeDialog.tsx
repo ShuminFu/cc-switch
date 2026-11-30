@@ -11,6 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { useSettingsQuery } from "@/lib/query";
 import { useAcknowledgeFlag } from "@/hooks/useAcknowledgeFlag";
+import { logError } from "@/lib/log";
 
 /** 首次运行欢迎提示：仅当后端启动阶段保留 firstRunNoticeConfirmed 为空时弹出。 */
 export function FirstRunNoticeDialog() {
@@ -28,7 +29,7 @@ export function FirstRunNoticeDialog() {
     try {
       await acknowledge();
     } catch (error) {
-      console.error("Failed to save firstRunNoticeConfirmed:", error);
+      logError("Failed to save firstRunNoticeConfirmed:", error);
     }
   };
 

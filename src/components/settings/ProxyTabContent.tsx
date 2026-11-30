@@ -28,6 +28,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import type { SettingsFormState } from "@/hooks/useSettings";
+import { logError } from "@/lib/log";
 
 interface ProxyTabContentProps {
   settings: SettingsFormState;
@@ -60,7 +61,7 @@ export function ProxyTabContent({
         await startProxyServer();
       }
     } catch (error) {
-      console.error("Toggle proxy failed:", error);
+      logError("Toggle proxy failed:", error);
     }
   };
 
@@ -70,7 +71,7 @@ export function ProxyTabContent({
       await onAutoSave({ proxyConfirmed: true });
       await startProxyServer();
     } catch (error) {
-      console.error("Proxy confirm failed:", error);
+      logError("Proxy confirm failed:", error);
     }
   };
 
@@ -87,7 +88,7 @@ export function ProxyTabContent({
     try {
       await onAutoSave({ failoverConfirmed: true, enableFailoverToggle: true });
     } catch (error) {
-      console.error("Failover confirm failed:", error);
+      logError("Failover confirm failed:", error);
     }
   };
 

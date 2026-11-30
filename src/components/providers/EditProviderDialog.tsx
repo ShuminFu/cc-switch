@@ -10,6 +10,7 @@ import {
   type ProviderFormValues,
 } from "@/components/providers/forms/ProviderForm";
 import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
+import { logError } from "@/lib/log";
 
 interface EditProviderDialogProps {
   open: boolean;
@@ -115,10 +116,7 @@ export function EditProviderDialog({
           }
         }
       } catch (error) {
-        console.error(
-          "[EditProviderDialog] Failed to load current provider",
-          error,
-        );
+        logError("[EditProviderDialog] Failed to load current provider", error);
         if (!cancelled) {
           toast.error(t("provider.loadLiveConfigFailed"));
         }

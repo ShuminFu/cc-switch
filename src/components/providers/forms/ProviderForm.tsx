@@ -47,6 +47,7 @@ import { useProviderCategory, useApiKeyLink } from "./hooks";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useSettingsQuery } from "@/lib/query";
 import { normalizePricingSource } from "./helpers/opencodeFormUtils";
+import { logError } from "@/lib/log";
 
 export interface ProviderFormProps {
   appId: AppId;
@@ -119,7 +120,7 @@ function ProviderFormFull({
     try {
       await acknowledgeCommonConfig();
     } catch (error) {
-      console.error("Failed to save commonConfigConfirmed:", error);
+      logError("Failed to save commonConfigConfirmed:", error);
       toast.error(
         t("confirm.commonConfig.saveFailed", {
           error: extractErrorMessage(error) || t("common.unknown"),
@@ -410,7 +411,7 @@ function ProviderFormFull({
             setSoftIssues(null);
             setPendingFormValues(null);
           } catch (error) {
-            console.error("[ProviderForm] soft-confirm submit failed:", error);
+            logError("[ProviderForm] soft-confirm submit failed:", error);
             // 保留确认框和 pending values，让用户可以重试或取消
           } finally {
             setIsConfirmSubmitting(false);

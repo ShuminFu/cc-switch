@@ -5,6 +5,7 @@ import { Maximize2, Minimize2, Minus, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Button } from "@/components/ui/button";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { logError } from "@/lib/log";
 
 interface TitleBarProps {
   /** Height of the draggable strip at the top of the window (0 = none). */
@@ -50,7 +51,7 @@ export function TitleBar({
           void syncWindowMaximizedState();
         });
       } catch (error) {
-        console.error("[App] Failed to sync window maximized state", error);
+        logError("[App] Failed to sync window maximized state", error);
       }
     };
 
@@ -69,7 +70,7 @@ export function TitleBar({
       try {
         await getCurrentWindow().setDecorations(!useAppWindowControls);
       } catch (error) {
-        console.error("[App] Failed to update window decorations", error);
+        logError("[App] Failed to update window decorations", error);
       }
     };
 
@@ -88,7 +89,7 @@ export function TitleBar({
     try {
       await getCurrentWindow().minimize();
     } catch (error) {
-      console.error("[App] Failed to minimize window", error);
+      logError("[App] Failed to minimize window", error);
       notifyWindowControlError(error);
     }
   };
@@ -99,7 +100,7 @@ export function TitleBar({
       await currentWindow.toggleMaximize();
       setIsWindowMaximized(await currentWindow.isMaximized());
     } catch (error) {
-      console.error("[App] Failed to toggle maximize", error);
+      logError("[App] Failed to toggle maximize", error);
       notifyWindowControlError(error);
     }
   };
@@ -108,7 +109,7 @@ export function TitleBar({
     try {
       await getCurrentWindow().close();
     } catch (error) {
-      console.error("[App] Failed to close window", error);
+      logError("[App] Failed to close window", error);
       notifyWindowControlError(error);
     }
   };

@@ -6,6 +6,7 @@ import type {
   OpenClawToolsConfig,
   OpenClawAgentsDefaults,
 } from "@/types";
+import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 /**
  * Centralized query keys for all OpenClaw-related queries.
@@ -102,6 +103,7 @@ export function useOpenClawHealth(enabled: boolean) {
 export function useSaveOpenClawEnv() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (env: OpenClawEnvConfig) => openclawApi.setEnv(env),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: openclawKeys.env });
@@ -117,6 +119,7 @@ export function useSaveOpenClawEnv() {
 export function useSaveOpenClawTools() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (tools: OpenClawToolsConfig) => openclawApi.setTools(tools),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: openclawKeys.tools });
@@ -133,6 +136,7 @@ export function useSaveOpenClawTools() {
 export function useSaveOpenClawAgentsDefaults() {
   const queryClient = useQueryClient();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (defaults: OpenClawAgentsDefaults) =>
       openclawApi.setAgentsDefaults(defaults),
     onSuccess: () => {

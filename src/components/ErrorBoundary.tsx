@@ -6,6 +6,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Button } from "@/components/ui/button";
 import { buildDiagnostics } from "@/lib/diagnostics";
 import { copyText } from "@/lib/clipboard";
+import { logError } from "@/lib/log";
 
 /**
  * Error boundary (CCS-526). `scope="app"` wraps the whole window and offers a
@@ -35,7 +36,7 @@ export class ErrorBoundary extends Component<
   }
 
   componentDidCatch(error: unknown, info: ErrorInfo) {
-    console.error(
+    logError(
       `[ErrorBoundary:${this.props.scope}${this.props.name ? `:${this.props.name}` : ""}]`,
       error,
     );
@@ -95,7 +96,7 @@ function ErrorFallback({
       await copyText(text);
       toast.success(t("errorBoundary.copied"));
     } catch (e) {
-      console.error("Failed to copy diagnostics", e);
+      logError("Failed to copy diagnostics", e);
       toast.error(t("errorBoundary.copyFailed"));
     }
   };

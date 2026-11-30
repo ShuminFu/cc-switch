@@ -11,6 +11,7 @@ import { hermesApi } from "@/lib/api/hermes";
 import { providersApi } from "@/lib/api/providers";
 import type { HermesMemoryKind } from "@/types";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 /**
  * Error code returned by the Rust `open_hermes_web_ui` command when probing
@@ -94,6 +95,7 @@ export function useSaveHermesMemory() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       kind,
       content,
@@ -122,6 +124,7 @@ export function useToggleHermesMemoryEnabled() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       kind,
       enabled,

@@ -8,6 +8,7 @@ import { UniversalProviderFormModal } from "./UniversalProviderFormModal";
 import { universalProvidersApi } from "@/lib/api";
 import type { UniversalProvider, UniversalProvidersMap } from "@/types";
 import { deepClone } from "@/utils/deepClone";
+import { logError } from "@/lib/log";
 
 export function UniversalProviderPanel() {
   const { t } = useTranslation();
@@ -36,7 +37,7 @@ export function UniversalProviderPanel() {
       const data = await universalProvidersApi.getAll();
       setProviders(data);
     } catch (error) {
-      console.error("Failed to load universal providers:", error);
+      logError("Failed to load universal providers:", error);
       toast.error(t("universalProvider.loadError"));
     } finally {
       setLoading(false);
@@ -66,7 +67,7 @@ export function UniversalProviderPanel() {
         loadProviders();
         setEditingProvider(null);
       } catch (error) {
-        console.error("Failed to save universal provider:", error);
+        logError("Failed to save universal provider:", error);
         toast.error(t("universalProvider.saveError"));
       }
     },
@@ -83,7 +84,7 @@ export function UniversalProviderPanel() {
         loadProviders();
         setEditingProvider(null);
       } catch (error) {
-        console.error("Failed to save and sync universal provider:", error);
+        logError("Failed to save and sync universal provider:", error);
         toast.error(t("universalProvider.saveAndSyncError"));
       }
     },
@@ -99,7 +100,7 @@ export function UniversalProviderPanel() {
       toast.success(t("universalProvider.deleted"));
       loadProviders();
     } catch (error) {
-      console.error("Failed to delete universal provider:", error);
+      logError("Failed to delete universal provider:", error);
       toast.error(t("universalProvider.deleteError"));
     } finally {
       setDeleteConfirm({ open: false, id: "", name: "" });
@@ -114,7 +115,7 @@ export function UniversalProviderPanel() {
       await universalProvidersApi.sync(syncConfirm.id);
       toast.success(t("universalProvider.synced"));
     } catch (error) {
-      console.error("Failed to sync universal provider:", error);
+      logError("Failed to sync universal provider:", error);
       toast.error(t("universalProvider.syncError"));
     } finally {
       setSyncConfirm({ open: false, id: "", name: "" });
@@ -149,7 +150,7 @@ export function UniversalProviderPanel() {
         toast.success(t("universalProvider.duplicatedAndSynced"));
         loadProviders();
       } catch (error) {
-        console.error("Failed to duplicate universal provider:", error);
+        logError("Failed to duplicate universal provider:", error);
         toast.error(t("universalProvider.duplicateError"));
       }
     },
