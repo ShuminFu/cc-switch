@@ -2,16 +2,16 @@
 
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::services::stream_check::{StreamCheckConfig, StreamCheckResult};
+use crate::services::reachability::{ReachabilityConfig, ReachabilityResult};
 
 impl Database {
     /// 保存流式检查日志
-    pub fn save_stream_check_log(
+    pub fn save_reachability_log(
         &self,
         provider_id: &str,
         provider_name: &str,
         app_type: &str,
-        result: &StreamCheckResult,
+        result: &ReachabilityResult,
     ) -> Result<i64, AppError> {
         let conn = lock_conn!(self.conn);
 
@@ -40,17 +40,17 @@ impl Database {
     }
 
     /// 获取流式检查配置
-    pub fn get_stream_check_config(&self) -> Result<StreamCheckConfig, AppError> {
+    pub fn get_reachability_config(&self) -> Result<ReachabilityConfig, AppError> {
         match self.get_setting("stream_check_config")? {
             Some(json) => serde_json::from_str(&json)
                 .map_err(|e| AppError::Message(format!("解析配置失败: {e}"))),
-            None => Ok(StreamCheckConfig::default()),
+            None => Ok(ReachabilityConfig::default()),
         }
     }
 
     /// Delete stream check logs older than `retain_days` days.
     /// Returns the number of deleted rows.
-    pub fn cleanup_old_stream_check_logs(&self, retain_days: i64) -> Result<u64, AppError> {
+    pub fn cleanup_old_reachability_logs(&self, retain_days: i64) -> Result<u64, AppError> {
         let cutoff = chrono::Utc::now().timestamp() - retain_days * 86400;
         let conn = lock_conn!(self.conn);
         let deleted = conn
@@ -66,7 +66,7 @@ impl Database {
     }
 
     /// 保存流式检查配置
-    pub fn save_stream_check_config(&self, config: &StreamCheckConfig) -> Result<(), AppError> {
+    pub fn save_reachability_config(&self, config: &ReachabilityConfig) -> Result<(), AppError> {
         let json = serde_json::to_string(config)
             .map_err(|e| AppError::Message(format!("序列化配置失败: {e}")))?;
         self.set_setting("stream_check_config", &json)

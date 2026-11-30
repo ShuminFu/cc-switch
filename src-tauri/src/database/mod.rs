@@ -219,7 +219,7 @@ impl Database {
         db.ensure_model_pricing_seeded()?;
 
         // Startup cleanup: prune old logs and reclaim space
-        if let Err(e) = db.cleanup_old_stream_check_logs(7) {
+        if let Err(e) = db.cleanup_old_reachability_logs(7) {
             log::warn!("Startup stream_check_logs cleanup failed: {e}");
         }
         if let Err(e) = db.rollup_and_prune(30) {

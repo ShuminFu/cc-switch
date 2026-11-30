@@ -7,9 +7,9 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Save, Loader2, Info } from "lucide-react";
 import { toast } from "sonner";
 import {
-  getStreamCheckConfig,
-  saveStreamCheckConfig,
-  type StreamCheckConfig,
+  getReachabilityConfig,
+  saveReachabilityConfig,
+  type ReachabilityConfig,
 } from "@/lib/api/connectivity-check";
 
 export function ConnectivityCheckConfigPanel() {
@@ -32,7 +32,7 @@ export function ConnectivityCheckConfigPanel() {
     try {
       setIsLoading(true);
       setError(null);
-      const data = await getStreamCheckConfig();
+      const data = await getReachabilityConfig();
       setConfig({
         timeoutSecs: String(data.timeoutSecs),
         maxRetries: String(data.maxRetries),
@@ -53,12 +53,12 @@ export function ConnectivityCheckConfigPanel() {
     };
     try {
       setIsSaving(true);
-      const parsed: StreamCheckConfig = {
+      const parsed: ReachabilityConfig = {
         timeoutSecs: parseNum(config.timeoutSecs, 8),
         maxRetries: parseNum(config.maxRetries, 1),
         degradedThresholdMs: parseNum(config.degradedThresholdMs, 6000),
       };
-      await saveStreamCheckConfig(parsed);
+      await saveReachabilityConfig(parsed);
       toast.success(t("streamCheck.configSaved"), {
         closeButton: true,
       });

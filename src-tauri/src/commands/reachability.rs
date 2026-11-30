@@ -1,13 +1,13 @@
 //! 供应商连通性检查命令
 //!
 //! 注意：本检查只探测 base_url 是否可达，不发真实大模型请求，也不触碰故障转移
-//! 熔断器（熔断器由真实转发流量驱动）。详见 `services::stream_check`。
+//! 熔断器（熔断器由真实转发流量驱动）。详见 `services::reachability`。
 
 use crate::app_config::AppType;
 use crate::commands::copilot::CopilotAuthState;
 use crate::error::AppError;
-use crate::services::stream_check::{
-    HealthStatus, StreamCheckConfig, StreamCheckResult, StreamCheckService,
+use crate::services::reachability::{
+    HealthStatus, ReachabilityConfig, ReachabilityResult, ReachabilityService,
 };
 use crate::store::AppState;
 use std::collections::HashSet;
@@ -15,13 +15,13 @@ use tauri::State;
 
 /// 连通性检查（单个供应商）
 #[tauri::command]
-pub async fn stream_check_provider(
+pub async fn check_provider_reachability(
     state: State<'_, AppState>,
     copilot_state: State<'_, CopilotAuthState>,
     app_type: AppType,
     provider_id: String,
-) -> Result<StreamCheckResult, AppError> {
-    let config = state.db.get_stream_check_config()?;
+) -> Result<ReachabilityResult, AppError> {
+    let config = state.db.get_reachability_config()?;
 
     let providers = state.db.get_all_providers(app_type.as_str())?;
     let provider = providers
@@ -32,27 +32,27 @@ pub async fn stream_check_provider(
     // 其余供应商传 None，由服务层从 settings_config 提取 base_url。无需鉴权。
     let base_url_override = resolve_copilot_base_url_override(provider, &copilot_state).await?;
     let result =
-        StreamCheckService::check_with_retry(&app_type, provider, &config, base_url_override)
+        ReachabilityService::check_with_retry(&app_type, provider, &config, base_url_override)
             .await?;
 
     // 记录日志
     let _ =
         state
             .db
-            .save_stream_check_log(&provider_id, &provider.name, app_type.as_str(), &result);
+            .save_reachability_log(&provider_id, &provider.name, app_type.as_str(), &result);
 
     Ok(result)
 }
 
 /// 批量连通性检查
 #[tauri::command]
-pub async fn stream_check_all_providers(
+pub async fn check_all_providers_reachability(
     state: State<'_, AppState>,
     copilot_state: State<'_, CopilotAuthState>,
     app_type: AppType,
     proxy_targets_only: bool,
-) -> Result<Vec<(String, StreamCheckResult)>, AppError> {
-    let config = state.db.get_stream_check_config()?;
+) -> Result<Vec<(String, ReachabilityResult)>, AppError> {
+    let config = state.db.get_reachability_config()?;
     let providers = state.db.get_all_providers(app_type.as_str())?;
 
     let allowed_ids: Option<HashSet<String>> = if proxy_targets_only {
@@ -87,9 +87,9 @@ pub async fn stream_check_all_providers(
         let base_url_override =
             resolve_copilot_base_url_override(&provider, &copilot_state).await?;
         let result =
-            StreamCheckService::check_with_retry(&app_type, &provider, &config, base_url_override)
+            ReachabilityService::check_with_retry(&app_type, &provider, &config, base_url_override)
                 .await
-                .unwrap_or_else(|e| StreamCheckResult {
+                .unwrap_or_else(|e| ReachabilityResult {
                     status: HealthStatus::Failed,
                     success: false,
                     message: e.to_string(),
@@ -103,7 +103,7 @@ pub async fn stream_check_all_providers(
 
         let _ = state
             .db
-            .save_stream_check_log(&id, &provider.name, app_type.as_str(), &result);
+            .save_reachability_log(&id, &provider.name, app_type.as_str(), &result);
 
         results.push((id, result));
     }
@@ -113,17 +113,17 @@ pub async fn stream_check_all_providers(
 
 /// 获取连通性检查配置
 #[tauri::command]
-pub fn get_stream_check_config(state: State<'_, AppState>) -> Result<StreamCheckConfig, AppError> {
-    state.db.get_stream_check_config()
+pub fn get_reachability_config(state: State<'_, AppState>) -> Result<ReachabilityConfig, AppError> {
+    state.db.get_reachability_config()
 }
 
 /// 保存连通性检查配置
 #[tauri::command]
-pub fn save_stream_check_config(
+pub fn save_reachability_config(
     state: State<'_, AppState>,
-    config: StreamCheckConfig,
+    config: ReachabilityConfig,
 ) -> Result<(), AppError> {
-    state.db.save_stream_check_config(&config)
+    state.db.save_reachability_config(&config)
 }
 
 /// Copilot 供应商的 base_url 需要从 OAuth 管理器动态解析（按账号或默认端点）。

@@ -169,8 +169,8 @@ Line references are against `613fef7`.
 **Type** quality · **P3** · **S** · `services/speedtest.rs:~72–105`
 - **Steps:** consume the warm-up body, take 3 samples and report median and jitter, cap at 20 URLs, and allow http(s) only.
 
-### PLAT-12 · Rename `stream_check` to `reachability` and fill in error categories · 🟡 Categories done
-> `error_category` is now filled (dns / connect / tls / timeout / request / config) by classifying the `reqwest::Error` and its source chain, and retries are decided from the category. The rename (which touches the `stream_check_logs` table and frontend API) is still open.
+### PLAT-12 · ✅ Done · Rename `stream_check` to `reachability` and fill in error categories
+> `error_category` is filled (dns / connect / tls / timeout / request / config) by classifying the `reqwest::Error` and its source chain, and retries are decided from the category. Rename: the modules are now `services/reachability.rs`, `commands/reachability.rs` and `dao/reachability.rs`. Types are `ReachabilityService` / `ReachabilityResult` / `ReachabilityConfig`, and the commands are `check_provider_reachability`, `check_all_providers_reachability`, `get_reachability_config` and `save_reachability_config`. On the frontend, `useReachabilityCheck`, the API wrappers and the query helpers were renamed. Persisted names were left unchanged so existing data and settings keep working without a migration: the `stream_check_logs` table and index, the `stream_check_config` settings key, the `streamCheckRetainDays` setting and the i18n keys.
 **Type** refactor · **P3** · **S** · `services/stream_check.rs:~1–17, 226–268`
 - **Steps:** after the rename, populate `error_category` (dns, connect, tls, timeout) from `reqwest::Error`, and decide retries from that category instead of matching strings.
 

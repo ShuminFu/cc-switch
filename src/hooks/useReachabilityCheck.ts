@@ -1,11 +1,11 @@
 import { useState, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { lastStreamCheckKey } from "@/components/providers/LastCheckBadge";
+import { lastReachabilityKey } from "@/components/providers/LastCheckBadge";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import {
-  streamCheckProvider,
-  type StreamCheckResult,
+  checkProviderReachability,
+  type ReachabilityResult,
 } from "@/lib/api/connectivity-check";
 import type { AppId } from "@/lib/api";
 
@@ -16,7 +16,7 @@ import type { AppId } from "@/lib/api";
  * 刻意 **不** 重置故障转移熔断器——可达 ≠ 配置正确，一个端口通但鉴权废的供应商
  * 不应被误判为"健康"而切回线上。熔断器只由真实转发流量驱动（见 proxy/forwarder.rs）。
  */
-export function useStreamCheck(appId: AppId) {
+export function useReachabilityCheck(appId: AppId) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
@@ -25,13 +25,13 @@ export function useStreamCheck(appId: AppId) {
     async (
       providerId: string,
       providerName: string,
-    ): Promise<StreamCheckResult | null> => {
+    ): Promise<ReachabilityResult | null> => {
       setCheckingIds((prev) => new Set(prev).add(providerId));
 
       try {
-        const result = await streamCheckProvider(appId, providerId);
+        const result = await checkProviderReachability(appId, providerId);
         // 结果留存在卡片上，而不只是 2 秒的 toast（UX-25）
-        queryClient.setQueryData(lastStreamCheckKey(appId, providerId), {
+        queryClient.setQueryData(lastReachabilityKey(appId, providerId), {
           ...result,
           testedAt: result.testedAt || Date.now(),
         });

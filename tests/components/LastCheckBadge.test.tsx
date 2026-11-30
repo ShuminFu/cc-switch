@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   LastCheckBadge,
-  lastStreamCheckKey,
+  lastReachabilityKey,
 } from "@/components/providers/LastCheckBadge";
 
 describe("LastCheckBadge (UX-25)", () => {
@@ -16,7 +16,7 @@ describe("LastCheckBadge (UX-25)", () => {
     );
     expect(screen.queryByTestId("last-check-badge")).toBeNull();
 
-    qc.setQueryData(lastStreamCheckKey("claude", "p1"), {
+    qc.setQueryData(lastReachabilityKey("claude", "p1"), {
       status: "operational",
       success: true,
       message: "ok",

@@ -493,7 +493,7 @@ impl Database {
         let mut reclaimed_rows = 0u64;
         // 保留期可在设置中调整（DB-05），下次维护时生效
         match self
-            .cleanup_old_stream_check_logs(crate::settings::effective_stream_check_retain_days())
+            .cleanup_old_reachability_logs(crate::settings::effective_stream_check_retain_days())
         {
             Ok(deleted) => {
                 reclaimed_rows += deleted;

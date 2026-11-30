@@ -1001,10 +1001,10 @@ pub fn run() {
             commands::sync_session_usage,
             commands::get_usage_data_sources,
             // Stream health check
-            commands::stream_check_provider,
-            commands::stream_check_all_providers,
-            commands::get_stream_check_config,
-            commands::save_stream_check_config,
+            commands::check_provider_reachability,
+            commands::check_all_providers_reachability,
+            commands::get_reachability_config,
+            commands::save_reachability_config,
             // Session manager
             commands::list_sessions,
             commands::get_session_scan_issues,

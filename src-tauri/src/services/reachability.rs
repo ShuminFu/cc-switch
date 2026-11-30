@@ -38,7 +38,7 @@ pub enum HealthStatus {
 /// 连通性检查配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StreamCheckConfig {
+pub struct ReachabilityConfig {
     /// 单次探测超时（秒）
     pub timeout_secs: u64,
     /// 超时类失败的最大重试次数
@@ -47,7 +47,7 @@ pub struct StreamCheckConfig {
     pub degraded_threshold_ms: u64,
 }
 
-impl Default for StreamCheckConfig {
+impl Default for ReachabilityConfig {
     fn default() -> Self {
         // 可达性探测打的是 base_url 的小请求（仅读响应头），不等待模型生成，故超时远小于
         // 旧的真实请求检查（45s → 8s）；降级阈值沿用旧尺度 6000ms——探测 TTFB 一般远低于
@@ -63,7 +63,7 @@ impl Default for StreamCheckConfig {
 /// 连通性检查结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StreamCheckResult {
+pub struct ReachabilityResult {
     pub status: HealthStatus,
     pub success: bool,
     pub message: String,
@@ -124,9 +124,9 @@ fn classify_error_chain(is_connect: bool, chain: &str) -> &'static str {
 }
 
 /// 连通性检查服务
-pub struct StreamCheckService;
+pub struct ReachabilityService;
 
-impl StreamCheckService {
+impl ReachabilityService {
     /// 执行连通性检查（仅对超时类失败重试）。
     ///
     /// `base_url_override`：用于 Copilot 等需要从 OAuth 管理器动态解析端点的供应商，
@@ -134,10 +134,10 @@ impl StreamCheckService {
     pub async fn check_with_retry(
         app_type: &AppType,
         provider: &Provider,
-        config: &StreamCheckConfig,
+        config: &ReachabilityConfig,
         base_url_override: Option<String>,
-    ) -> Result<StreamCheckResult, AppError> {
-        let mut last_result: Option<StreamCheckResult> = None;
+    ) -> Result<ReachabilityResult, AppError> {
+        let mut last_result: Option<ReachabilityResult> = None;
         for attempt in 0..=config.max_retries {
             let start = Instant::now();
             let result =
@@ -145,7 +145,7 @@ impl StreamCheckService {
                     .await?;
 
             if result.success {
-                return Ok(StreamCheckResult {
+                return Ok(ReachabilityResult {
                     retry_count: attempt,
                     ..result
                 });
@@ -157,13 +157,13 @@ impl StreamCheckService {
                 last_result = Some(result);
                 continue;
             }
-            return Ok(StreamCheckResult {
+            return Ok(ReachabilityResult {
                 retry_count: attempt,
                 ..result
             });
         }
 
-        Ok(last_result.unwrap_or_else(|| StreamCheckResult {
+        Ok(last_result.unwrap_or_else(|| ReachabilityResult {
             status: HealthStatus::Failed,
             success: false,
             message: "Check failed".to_string(),
@@ -180,10 +180,10 @@ impl StreamCheckService {
     async fn check_once(
         app_type: &AppType,
         provider: &Provider,
-        config: &StreamCheckConfig,
+        config: &ReachabilityConfig,
         base_url_override: Option<String>,
         start: Instant,
-    ) -> Result<StreamCheckResult, AppError> {
+    ) -> Result<ReachabilityResult, AppError> {
         let base_url = match base_url_override {
             Some(b) => b,
             None => Self::resolve_base_url(app_type, provider)?,
@@ -271,15 +271,15 @@ impl StreamCheckService {
         }
     }
 
-    /// 将探测原始结果包装成 `StreamCheckResult`。
+    /// 将探测原始结果包装成 `ReachabilityResult`。
     fn build_result(
         result: Result<u16, ProbeFailure>,
         response_time: u64,
         degraded_threshold_ms: u64,
-    ) -> StreamCheckResult {
+    ) -> ReachabilityResult {
         let tested_at = chrono::Utc::now().timestamp();
         match result {
-            Ok(status) => StreamCheckResult {
+            Ok(status) => ReachabilityResult {
                 status: Self::determine_status(response_time, degraded_threshold_ms),
                 success: true,
                 message: "Reachable".to_string(),
@@ -290,7 +290,7 @@ impl StreamCheckService {
                 retry_count: 0,
                 error_category: None,
             },
-            Err(e) => StreamCheckResult {
+            Err(e) => ReachabilityResult {
                 status: HealthStatus::Failed,
                 success: false,
                 message: e.message,
@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn test_default_config_uses_reachability_friendly_values() {
-        let config = StreamCheckConfig::default();
+        let config = ReachabilityConfig::default();
         assert_eq!(config.timeout_secs, 8);
         assert_eq!(config.max_retries, 1);
         // 降级阈值沿用旧尺度，避免把 1 秒多的正常延迟误判为"较慢"
@@ -446,24 +446,24 @@ mod tests {
     #[test]
     fn test_determine_status() {
         assert_eq!(
-            StreamCheckService::determine_status(1000, 1500),
+            ReachabilityService::determine_status(1000, 1500),
             HealthStatus::Operational
         );
         assert_eq!(
-            StreamCheckService::determine_status(1500, 1500),
+            ReachabilityService::determine_status(1500, 1500),
             HealthStatus::Operational
         );
         assert_eq!(
-            StreamCheckService::determine_status(1501, 1500),
+            ReachabilityService::determine_status(1501, 1500),
             HealthStatus::Degraded
         );
     }
 
     #[test]
     fn test_should_retry_only_on_timeout_like_errors() {
-        assert!(StreamCheckService::should_retry(Some("timeout")));
-        assert!(!StreamCheckService::should_retry(Some("dns")));
-        assert!(!StreamCheckService::should_retry(None));
+        assert!(ReachabilityService::should_retry(Some("timeout")));
+        assert!(!ReachabilityService::should_retry(Some("dns")));
+        assert!(!ReachabilityService::should_retry(None));
         assert_eq!(
             classify_error_chain(true, "dns error: failed to lookup address"),
             "dns"
@@ -480,7 +480,7 @@ mod tests {
     fn test_build_result_any_http_status_is_reachable() {
         // 任何 HTTP 状态码都算可达（success=true）
         for status in [200u16, 401, 403, 404, 429, 500, 503] {
-            let r = StreamCheckService::build_result(Ok(status), 100, 1500);
+            let r = ReachabilityService::build_result(Ok(status), 100, 1500);
             assert!(r.success, "status {status} should be reachable");
             assert_eq!(r.status, HealthStatus::Operational);
             assert_eq!(r.http_status, Some(status));
@@ -491,7 +491,7 @@ mod tests {
 
     #[test]
     fn test_build_result_network_error_is_unreachable() {
-        let r = StreamCheckService::build_result(
+        let r = ReachabilityService::build_result(
             Err(ProbeFailure {
                 category: "connect",
                 message: "Connection failed: refused".to_string(),
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn test_build_result_slow_response_is_degraded() {
-        let r = StreamCheckService::build_result(Ok(200), 3000, 1500);
+        let r = ReachabilityService::build_result(Ok(200), 3000, 1500);
         assert!(r.success);
         assert_eq!(r.status, HealthStatus::Degraded);
     }
@@ -520,7 +520,7 @@ mod tests {
             "models": {},
         }));
         let resolved =
-            StreamCheckService::resolve_opencode_base_url(&p, Some("@ai-sdk/openai")).unwrap();
+            ReachabilityService::resolve_opencode_base_url(&p, Some("@ai-sdk/openai")).unwrap();
         assert_eq!(resolved, "https://proxy.local/v1");
     }
 
@@ -532,7 +532,7 @@ mod tests {
             "models": {},
         }));
         let resolved =
-            StreamCheckService::resolve_opencode_base_url(&p, Some("@ai-sdk/anthropic")).unwrap();
+            ReachabilityService::resolve_opencode_base_url(&p, Some("@ai-sdk/anthropic")).unwrap();
         assert_eq!(resolved, "https://api.anthropic.com");
     }
 
@@ -544,18 +544,18 @@ mod tests {
             "models": {},
         }));
         let result =
-            StreamCheckService::resolve_opencode_base_url(&p, Some("@ai-sdk/openai-compatible"));
+            ReachabilityService::resolve_opencode_base_url(&p, Some("@ai-sdk/openai-compatible"));
         assert!(result.is_err());
     }
 
     #[test]
     fn test_extract_openclaw_base_url_missing_errors() {
         let p = make_provider(serde_json::json!({ "apiKey": "k", "api": "openai-completions" }));
-        assert!(StreamCheckService::extract_openclaw_base_url(&p).is_err());
+        assert!(ReachabilityService::extract_openclaw_base_url(&p).is_err());
 
         let p2 = make_provider(serde_json::json!({ "baseUrl": "https://api.deepseek.com/v1" }));
         assert_eq!(
-            StreamCheckService::extract_openclaw_base_url(&p2).unwrap(),
+            ReachabilityService::extract_openclaw_base_url(&p2).unwrap(),
             "https://api.deepseek.com/v1"
         );
     }
@@ -567,18 +567,18 @@ mod tests {
             serde_json::json!({ "env": { "ANTHROPIC_BASE_URL": "https://relay.example/v1" } }),
         );
         assert_eq!(
-            StreamCheckService::resolve_base_url(&AppType::Claude, &p).unwrap(),
+            ReachabilityService::resolve_base_url(&AppType::Claude, &p).unwrap(),
             "https://relay.example/v1"
         );
 
         // 缺 base_url（官方留空 / 用户忘填）→ 报错。官方供应商的检测按钮在前端已隐藏，
         // 不会走到这里；不做官方端点回退（避免给忘填地址的第三方误显绿灯）。
         let empty = make_provider(serde_json::json!({ "env": {} }));
-        assert!(StreamCheckService::resolve_base_url(&AppType::Claude, &empty).is_err());
+        assert!(ReachabilityService::resolve_base_url(&AppType::Claude, &empty).is_err());
 
         let mut official = make_provider(serde_json::json!({ "auth": {}, "config": "" }));
         official.id = crate::database::CODEX_OFFICIAL_PROVIDER_ID.to_string();
         official.category = Some("official".to_string());
-        assert!(StreamCheckService::resolve_base_url(&AppType::Codex, &official).is_err());
+        assert!(ReachabilityService::resolve_base_url(&AppType::Codex, &official).is_err());
     }
 }

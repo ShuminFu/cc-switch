@@ -6,7 +6,7 @@ import type { AppId } from "./types";
 
 export type HealthStatus = "operational" | "degraded" | "failed";
 
-export interface StreamCheckConfig {
+export interface ReachabilityConfig {
   /** 单次探测超时（秒） */
   timeoutSecs: number;
   /** 超时类失败的最大重试次数 */
@@ -15,7 +15,7 @@ export interface StreamCheckConfig {
   degradedThresholdMs: number;
 }
 
-export interface StreamCheckResult {
+export interface ReachabilityResult {
   status: HealthStatus;
   success: boolean;
   message: string;
@@ -30,35 +30,38 @@ export interface StreamCheckResult {
 /**
  * 连通性检查（单个供应商）
  */
-export async function streamCheckProvider(
+export async function checkProviderReachability(
   appType: AppId,
   providerId: string,
-): Promise<StreamCheckResult> {
-  return invoke("stream_check_provider", { appType, providerId });
+): Promise<ReachabilityResult> {
+  return invoke("check_provider_reachability", { appType, providerId });
 }
 
 /**
  * 批量连通性检查
  */
-export async function streamCheckAllProviders(
+export async function checkAllProvidersReachability(
   appType: AppId,
   proxyTargetsOnly: boolean = false,
-): Promise<Array<[string, StreamCheckResult]>> {
-  return invoke("stream_check_all_providers", { appType, proxyTargetsOnly });
+): Promise<Array<[string, ReachabilityResult]>> {
+  return invoke("check_all_providers_reachability", {
+    appType,
+    proxyTargetsOnly,
+  });
 }
 
 /**
  * 获取连通性检查配置
  */
-export async function getStreamCheckConfig(): Promise<StreamCheckConfig> {
-  return invoke("get_stream_check_config");
+export async function getReachabilityConfig(): Promise<ReachabilityConfig> {
+  return invoke("get_reachability_config");
 }
 
 /**
  * 保存连通性检查配置
  */
-export async function saveStreamCheckConfig(
-  config: StreamCheckConfig,
+export async function saveReachabilityConfig(
+  config: ReachabilityConfig,
 ): Promise<void> {
-  return invoke("save_stream_check_config", { config });
+  return invoke("save_reachability_config", { config });
 }

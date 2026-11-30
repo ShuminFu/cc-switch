@@ -3,15 +3,15 @@ import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import type { AppId } from "@/lib/api";
-import type { StreamCheckResult } from "@/lib/api/connectivity-check";
+import type { ReachabilityResult } from "@/lib/api/connectivity-check";
 
-export const lastStreamCheckKey = (appId: AppId, providerId: string) =>
+export const lastReachabilityKey = (appId: AppId, providerId: string) =>
   ["streamCheckResult", appId, providerId] as const;
 
-/** 最近一次连通性检查（UX-25）：只读缓存，由 useStreamCheck 写入。 */
-export function useLastStreamCheck(appId: AppId, providerId: string) {
-  return useQuery<StreamCheckResult | null>({
-    queryKey: lastStreamCheckKey(appId, providerId),
+/** 最近一次连通性检查（UX-25）：只读缓存，由 useReachabilityCheck 写入。 */
+export function useLastReachability(appId: AppId, providerId: string) {
+  return useQuery<ReachabilityResult | null>({
+    queryKey: lastReachabilityKey(appId, providerId),
     queryFn: () => null,
     enabled: false,
     staleTime: Infinity,
@@ -36,7 +36,7 @@ export function LastCheckBadge({
   providerId: string;
 }) {
   const { i18n, t } = useTranslation();
-  const { data } = useLastStreamCheck(appId, providerId);
+  const { data } = useLastReachability(appId, providerId);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
