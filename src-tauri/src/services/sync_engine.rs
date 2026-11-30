@@ -88,6 +88,15 @@ pub struct SnapshotHistoryEntry {
     pub encrypted: bool,
 }
 
+// ─── Sync apply lock (CCS-413) ───────────────────────────────
+
+/// One process-wide lock for every sync operation. WebDAV and S3 apply to
+/// the same database and skills directory, so they must never interleave.
+pub fn sync_apply_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 // ─── Local sync state (CCS-403) ──────────────────────────────
 
 /// What this device last saw of one remote; used for rollback detection.

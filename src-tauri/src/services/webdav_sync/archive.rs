@@ -65,7 +65,128 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Skills SSOT path without creating it (unlike `SkillService::get_ssot_dir`),
+/// so startup recovery can tell a missing directory from an empty one.
+fn ssot_path() -> PathBuf {
+    match crate::settings::get_skill_storage_location() {
+        crate::services::skill::SkillStorageLocation::CcSwitch => {
+            crate::config::get_app_config_dir().join("skills")
+        }
+        crate::services::skill::SkillStorageLocation::Unified => {
+            crate::config::get_home_dir().join(".agents").join("skills")
+        }
+    }
+}
+
+fn backup_path(ssot: &Path) -> PathBuf {
+    ssot.with_extension("bak")
+}
+
+const STAGING_MARKER: &str = ".incoming-";
+
+fn staging_prefix(ssot: &Path) -> String {
+    let name = ssot
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "skills".to_string());
+    format!("{name}{STAGING_MARKER}")
+}
+
+fn dir_is_empty(path: &Path) -> bool {
+    fs::read_dir(path)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(false)
+}
+
+/// Crash recovery for an interrupted skills restore (CCS-413): when
+/// `<skills>.bak` exists and `<skills>` is missing (or an empty directory
+/// recreated since), the backup is put back; otherwise the stale backup is
+/// dropped. Leftover staging directories are removed.
+pub(crate) fn recover_skills_dir(ssot: &Path) -> Result<(), AppError> {
+    let bak = backup_path(ssot);
+    if bak.is_dir() {
+        let ssot_missing = !ssot.exists();
+        if ssot_missing || (ssot.is_dir() && dir_is_empty(ssot) && !dir_is_empty(&bak)) {
+            if !ssot_missing {
+                fs::remove_dir(ssot).map_err(|e| AppError::io(ssot, e))?;
+            }
+            fs::rename(&bak, ssot).map_err(|e| AppError::io(&bak, e))?;
+            log::warn!(
+                "[Sync] Restored skills from {} after an interrupted restore",
+                bak.display()
+            );
+        } else {
+            fs::remove_dir_all(&bak).map_err(|e| AppError::io(&bak, e))?;
+        }
+    }
+    if let Some(parent) = ssot.parent() {
+        let prefix = staging_prefix(ssot);
+        if let Ok(entries) = fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    let _ = fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Startup hook: finish or undo a skills restore interrupted by a crash.
+pub(crate) fn recover_interrupted_skills_restore() {
+    if let Err(e) = recover_skills_dir(&ssot_path()) {
+        log::warn!("[Sync] Skills restore recovery failed: {e}");
+    }
+}
+
 pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
+    let ssot = SkillService::get_ssot_dir().map_err(|e| {
+        localized(
+            "webdav.sync.skills_ssot_dir_failed",
+            format!("获取 Skills SSOT 目录失败: {e}"),
+            format!("Failed to resolve Skills SSOT directory: {e}"),
+        )
+    })?;
+    restore_skills_zip_into(raw, &ssot)
+}
+
+/// Extract `raw` into a sibling staging directory, then swap it in with
+/// renames: at no point is `ssot` missing without a `.bak` next to it, and
+/// [`recover_skills_dir`] can always finish or undo the swap.
+fn restore_skills_zip_into(raw: &[u8], ssot: &Path) -> Result<(), AppError> {
+    recover_skills_dir(ssot)?;
+    let parent = ssot
+        .parent()
+        .ok_or_else(|| AppError::Config("无效的 Skills 目录".to_string()))?;
+    let staging = parent.join(format!(
+        "{}{}",
+        staging_prefix(ssot),
+        uuid::Uuid::new_v4().simple()
+    ));
+    if let Err(e) = extract_skills_zip(raw, &staging) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
+    let bak = backup_path(ssot);
+    if ssot.exists() {
+        fs::rename(ssot, &bak).map_err(|e| {
+            let _ = fs::remove_dir_all(&staging);
+            AppError::io(ssot, e)
+        })?;
+    }
+    if let Err(e) = fs::rename(&staging, ssot) {
+        if bak.exists() {
+            let _ = fs::rename(&bak, ssot);
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(AppError::io(ssot, e));
+    }
+    let _ = fs::remove_dir_all(&bak);
+    Ok(())
+}
+
+fn extract_skills_zip(raw: &[u8], extracted: &Path) -> Result<(), AppError> {
     let tmp = tempdir().map_err(|e| {
         io_context_localized(
             "webdav.sync.skills_extract_tmpdir_failed",
@@ -86,8 +207,7 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
         )
     })?;
 
-    let extracted = tmp.path().join("skills-extracted");
-    fs::create_dir_all(&extracted).map_err(|e| AppError::io(&extracted, e))?;
+    fs::create_dir_all(extracted).map_err(|e| AppError::io(extracted, e))?;
 
     if archive.len() > MAX_EXTRACT_ENTRIES {
         return Err(localized(
@@ -132,32 +252,6 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
             &out_path,
         )?;
     }
-
-    let ssot = SkillService::get_ssot_dir().map_err(|e| {
-        localized(
-            "webdav.sync.skills_ssot_dir_failed",
-            format!("获取 Skills SSOT 目录失败: {e}"),
-            format!("Failed to resolve Skills SSOT directory: {e}"),
-        )
-    })?;
-    let bak = ssot.with_extension("bak");
-
-    if ssot.exists() {
-        if bak.exists() {
-            let _ = fs::remove_dir_all(&bak);
-        }
-        fs::rename(&ssot, &bak).map_err(|e| AppError::io(&ssot, e))?;
-    }
-
-    if let Err(e) = copy_dir_recursive(&extracted, &ssot) {
-        if bak.exists() {
-            let _ = fs::remove_dir_all(&ssot);
-            let _ = fs::rename(&bak, &ssot);
-        }
-        return Err(e);
-    }
-
-    let _ = fs::remove_dir_all(&bak);
     Ok(())
 }
 
@@ -364,6 +458,86 @@ fn copy_entry_with_total_limit<R: Read, W: Write>(
         written += n as u64;
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    fn zip_with(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buf);
+            for (name, body) in files {
+                writer
+                    .start_file(*name, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(body.as_bytes()).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn restore_swaps_in_a_complete_directory() {
+        let tmp = tempdir().unwrap();
+        let ssot = tmp.path().join("skills");
+        fs::create_dir_all(ssot.join("old")).unwrap();
+        fs::write(ssot.join("old/SKILL.md"), "old").unwrap();
+        restore_skills_zip_into(&zip_with(&[("new/SKILL.md", "new")]), &ssot).unwrap();
+        assert_eq!(
+            fs::read_to_string(ssot.join("new/SKILL.md")).unwrap(),
+            "new"
+        );
+        assert!(!ssot.join("old").exists());
+        assert!(!backup_path(&ssot).exists());
+        // No staging leftovers next to the skills directory.
+        let names: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["skills"]);
+
+        // A corrupt archive leaves the current skills untouched.
+        assert!(restore_skills_zip_into(b"not a zip", &ssot).is_err());
+        assert_eq!(
+            fs::read_to_string(ssot.join("new/SKILL.md")).unwrap(),
+            "new"
+        );
+        assert!(!backup_path(&ssot).exists());
+    }
+
+    #[test]
+    fn startup_recovery_restores_backup_after_crash() {
+        let tmp = tempdir().unwrap();
+        let ssot = tmp.path().join("skills");
+        let bak = backup_path(&ssot);
+        // Crash between "rename skills -> skills.bak" and the swap-in.
+        fs::create_dir_all(bak.join("mine")).unwrap();
+        fs::write(bak.join("mine/SKILL.md"), "keep me").unwrap();
+        fs::create_dir_all(tmp.path().join("skills.incoming-abc/partial")).unwrap();
+        recover_skills_dir(&ssot).unwrap();
+        assert_eq!(
+            fs::read_to_string(ssot.join("mine/SKILL.md")).unwrap(),
+            "keep me"
+        );
+        assert!(!bak.exists());
+        assert!(!tmp.path().join("skills.incoming-abc").exists());
+
+        // Same crash, but something recreated an empty skills directory.
+        fs::rename(&ssot, &bak).unwrap();
+        fs::create_dir_all(&ssot).unwrap();
+        recover_skills_dir(&ssot).unwrap();
+        assert!(ssot.join("mine/SKILL.md").exists());
+
+        // Crash after the swap: the complete new directory wins.
+        fs::create_dir_all(bak.join("stale")).unwrap();
+        recover_skills_dir(&ssot).unwrap();
+        assert!(ssot.join("mine/SKILL.md").exists());
+        assert!(!bak.exists());
+    }
 }
 
 #[cfg(test)]

@@ -192,6 +192,9 @@ pub(crate) fn open_database(app: &mut tauri::App) -> StepResult<Option<Arc<Datab
         }
     };
 
+    // Finish or undo a skills restore interrupted by a crash (CCS-413).
+    crate::services::webdav_sync::archive::recover_interrupted_skills_restore();
+
     // 如果有预加载的配置，执行迁移
     if let Some(config) = migration_config {
         log::info!("开始执行数据迁移...");

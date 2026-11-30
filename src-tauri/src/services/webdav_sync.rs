@@ -4,7 +4,6 @@
 //! primitives in [`super::webdav`]. Artifact set: `db.sql` + `skills.zip`.
 
 use std::future::Future;
-use std::sync::OnceLock;
 
 use chrono::Utc;
 use serde_json::Value;
@@ -27,9 +26,10 @@ pub(crate) mod archive;
 
 // ─── Sync lock ───────────────────────────────────────────────
 
+/// The process-wide sync lock, shared with S3 (CCS-413): both apply to
+/// the same database and skills directory.
 pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    sync_engine::sync_apply_lock()
 }
 
 pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
