@@ -117,9 +117,13 @@ export function useUninstallSkill() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ id, skillKey }: { id: string; skillKey: string }) =>
-      skillsApi
-        .uninstallUnified(id)
-        .then((result) => ({ ...result, skillKey })),
+      skillsApi.uninstallUnified(id).then((result) => ({
+        ...result,
+        skillKey,
+        // UX-15: refresh the lists after the uninstall is undone.
+        refreshAfterRestore: () =>
+          queryClient.invalidateQueries({ queryKey: ["skills"] }),
+      })),
     onSuccess: ({ skillKey }, _vars) => {
       // 直接更新 installed 缓存，移除该 skill
       queryClient.setQueryData<InstalledSkill[]>(

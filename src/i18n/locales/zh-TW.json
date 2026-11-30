@@ -3294,7 +3294,7 @@
   },
   "trash": {
     "title": "資源回收筒",
-    "description": "還原已刪除的供應商和 MCP 伺服器",
+    "description": "還原已刪除的供應商、MCP 伺服器、提示詞、技能、專案和統一供應商",
     "retentionHint": "已刪除的項目會保留 30 天。",
     "empty": "清空資源回收筒",
     "noItems": "資源回收筒是空的。",
@@ -3303,7 +3303,14 @@
     "deletedAt": "刪除於 {{date}}",
     "restore": "還原",
     "restored": "已還原 {{name}}",
-    "deleteForever": "永久刪除"
+    "deleteForever": "永久刪除",
+    "kindPrompt": "提示詞（{{app}}）",
+    "kindSkill": "技能（含檔案）",
+    "kindProfile": "專案",
+    "kindUniversalProvider": "統一供應商",
+    "undoRestored": "已還原",
+    "undoUnavailable": "無可還原內容：該項目已不在資源回收筒中。",
+    "undoFailed": "還原失敗：{{error}}"
   },
   "activity": {
     "title": "活動",

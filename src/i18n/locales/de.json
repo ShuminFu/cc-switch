@@ -3294,7 +3294,7 @@
   },
   "trash": {
     "title": "Papierkorb",
-    "description": "Gelöschte Anbieter und MCP-Server wiederherstellen",
+    "description": "Gelöschte Anbieter, MCP-Server, Prompts, Skills, Projekte und universelle Anbieter wiederherstellen",
     "retentionHint": "Gelöschte Elemente werden 30 Tage lang aufbewahrt.",
     "empty": "Papierkorb leeren",
     "noItems": "Der Papierkorb ist leer.",
@@ -3303,7 +3303,14 @@
     "deletedAt": "Gelöscht am {{date}}",
     "restore": "Wiederherstellen",
     "restored": "{{name}} wiederhergestellt",
-    "deleteForever": "Endgültig löschen"
+    "deleteForever": "Endgültig löschen",
+    "kindPrompt": "Prompt ({{app}})",
+    "kindSkill": "Skill (mit Dateien)",
+    "kindProfile": "Projekt",
+    "kindUniversalProvider": "Universeller Anbieter",
+    "undoRestored": "Wiederhergestellt",
+    "undoUnavailable": "Nichts wiederherzustellen: Das Element ist nicht mehr im Papierkorb.",
+    "undoFailed": "Wiederherstellen fehlgeschlagen: {{error}}"
   },
   "activity": {
     "title": "Aktivität",

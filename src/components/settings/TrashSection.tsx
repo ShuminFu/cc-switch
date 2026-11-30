@@ -9,7 +9,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 
 export const trashQueryKey = ["trash"] as const;
 
-/** FEAT-16: lists deleted providers / MCP servers and restores them. */
+/** FEAT-16 / UX-15: lists deleted items and restores them. */
 export function TrashSection() {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
@@ -27,6 +27,35 @@ export function TrashSection() {
     }
     if (item?.kind === "mcp") {
       await queryClient.invalidateQueries({ queryKey: ["mcp"] });
+    }
+    if (item?.kind === "prompt") {
+      await queryClient.invalidateQueries({ queryKey: ["prompts"] });
+    }
+    if (item?.kind === "skill") {
+      await queryClient.invalidateQueries({ queryKey: ["skills"] });
+    }
+    if (item?.kind === "profile") {
+      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+    }
+    if (item?.kind === "universalProvider") {
+      await queryClient.invalidateQueries({ queryKey: ["universalProviders"] });
+    }
+  };
+
+  const kindLabel = (item: TrashItem) => {
+    switch (item.kind) {
+      case "provider":
+        return t("trash.kindProvider", { app: item.app ?? "" });
+      case "mcp":
+        return t("trash.kindMcp");
+      case "prompt":
+        return t("trash.kindPrompt", { app: item.app ?? "" });
+      case "skill":
+        return t("trash.kindSkill");
+      case "profile":
+        return t("trash.kindProfile");
+      case "universalProvider":
+        return t("trash.kindUniversalProvider");
     }
   };
 
@@ -92,9 +121,7 @@ export function TrashSection() {
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium">{item.name}</div>
                 <div className="text-xs text-muted-foreground">
-                  {item.kind === "provider"
-                    ? t("trash.kindProvider", { app: item.app ?? "" })
-                    : t("trash.kindMcp")}
+                  {kindLabel(item)}
                   {" · "}
                   {t("trash.deletedAt", { date: formatDate(item.deletedAt) })}
                 </div>

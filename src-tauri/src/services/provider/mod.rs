@@ -466,6 +466,18 @@ impl ProviderService {
         // 获取统一供应商（用于删除生成的子供应商）
         let provider = state.db.get_universal_provider(id)?;
 
+        // UX-15: snapshot it and its generated per-app providers for undo.
+        if let Some(p) = &provider {
+            let mut children = Vec::new();
+            for app in ["claude", "codex", "gemini"] {
+                let child_id = format!("universal-{app}-{id}");
+                if let Ok(Some(child)) = state.db.get_provider_by_id(&child_id, app) {
+                    children.push((app.to_string(), child));
+                }
+            }
+            crate::services::trash::trash_universal_provider(p, children);
+        }
+
         // 删除统一供应商
         state.db.delete_universal_provider(id)?;
 

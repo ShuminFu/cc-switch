@@ -2,6 +2,7 @@ import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { promptsApi, type Prompt, type AppId } from "@/lib/api";
+import { undoDeleteAction, UNDO_TOAST_DURATION } from "@/lib/trashUndo";
 
 export function usePromptActions(appId: AppId) {
   const { t } = useTranslation();
@@ -50,7 +51,14 @@ export function usePromptActions(appId: AppId) {
       try {
         await promptsApi.deletePrompt(appId, id);
         await reload();
-        toast.success(t("prompts.deleteSuccess"), { closeButton: true });
+        toast.success(t("prompts.deleteSuccess"), {
+          closeButton: true,
+          action: undoDeleteAction(t, "prompt", id, {
+            app: appId,
+            onRestored: reload,
+          }),
+          duration: UNDO_TOAST_DURATION,
+        });
       } catch (error) {
         toast.error(t("prompts.deleteFailed"));
         throw error;

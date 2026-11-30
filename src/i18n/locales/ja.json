@@ -3294,7 +3294,7 @@
   },
   "trash": {
     "title": "ゴミ箱",
-    "description": "削除したプロバイダーと MCP サーバーを復元します",
+    "description": "削除したプロバイダー、MCP サーバー、プロンプト、スキル、プロジェクト、ユニバーサルプロバイダーを復元します",
     "retentionHint": "削除した項目は 30 日間保持されます。",
     "empty": "ゴミ箱を空にする",
     "noItems": "ゴミ箱は空です。",
@@ -3303,7 +3303,14 @@
     "deletedAt": "削除日時 {{date}}",
     "restore": "復元",
     "restored": "{{name}} を復元しました",
-    "deleteForever": "完全に削除"
+    "deleteForever": "完全に削除",
+    "kindPrompt": "プロンプト ({{app}})",
+    "kindSkill": "スキル（ファイルを含む）",
+    "kindProfile": "プロジェクト",
+    "kindUniversalProvider": "ユニバーサルプロバイダー",
+    "undoRestored": "復元しました",
+    "undoUnavailable": "復元できる項目がありません。ゴミ箱にもう存在しません。",
+    "undoFailed": "復元に失敗しました: {{error}}"
   },
   "activity": {
     "title": "アクティビティ",

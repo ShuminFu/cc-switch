@@ -302,6 +302,16 @@ impl ProfileService {
 
     /// 删除项目；若删除的是某分组当前激活项目，一并清除该分组的激活标记
     pub fn delete(state: &AppState, id: &str) -> Result<(), AppError> {
+        // UX-15: snapshot the profile and where it is current so it can be undone.
+        if let Some(profile) = state.db.get_profile(id)? {
+            let mut current_scopes = Vec::new();
+            for scope in ProfileScope::ALL {
+                if state.db.get_current_profile_id(scope.as_str())?.as_deref() == Some(id) {
+                    current_scopes.push(scope.as_str().to_string());
+                }
+            }
+            crate::services::trash::trash_profile(&profile, current_scopes);
+        }
         state.db.delete_profile(id)?;
         for scope in ProfileScope::ALL {
             if state.db.get_current_profile_id(scope.as_str())?.as_deref() == Some(id) {

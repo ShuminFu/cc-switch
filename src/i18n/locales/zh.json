@@ -3294,7 +3294,7 @@
   },
   "trash": {
     "title": "回收站",
-    "description": "恢复已删除的供应商和 MCP 服务器",
+    "description": "恢复已删除的供应商、MCP 服务器、提示词、技能、项目和统一供应商",
     "retentionHint": "已删除的项目会保留 30 天。",
     "empty": "清空回收站",
     "noItems": "回收站为空。",
@@ -3303,7 +3303,14 @@
     "deletedAt": "删除于 {{date}}",
     "restore": "恢复",
     "restored": "已恢复 {{name}}",
-    "deleteForever": "永久删除"
+    "deleteForever": "永久删除",
+    "kindPrompt": "提示词（{{app}}）",
+    "kindSkill": "技能（含文件）",
+    "kindProfile": "项目",
+    "kindUniversalProvider": "统一供应商",
+    "undoRestored": "已恢复",
+    "undoUnavailable": "无可恢复内容：该项已不在回收站中。",
+    "undoFailed": "恢复失败：{{error}}"
   },
   "activity": {
     "title": "活动",
