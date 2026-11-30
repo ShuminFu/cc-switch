@@ -46,8 +46,15 @@ pub fn get_opencode_dir() -> PathBuf {
         .join("opencode")
 }
 
+/// OpenCode 配置文件路径：存在 `opencode.jsonc` 时优先使用它（LIVE-10），
+/// 否则为 `opencode.json`（不会另外创建一份 .json）。
 pub fn get_opencode_config_path() -> PathBuf {
-    get_opencode_dir().join("opencode.json")
+    let dir = get_opencode_dir();
+    let jsonc = dir.join("opencode.jsonc");
+    if jsonc.exists() {
+        return jsonc;
+    }
+    dir.join("opencode.json")
 }
 
 /// 获取 OpenCode SQLite 数据库路径
@@ -109,8 +116,37 @@ pub fn read_opencode_config() -> Result<Value, AppError> {
 
 pub fn write_opencode_config(config: &Value) -> Result<(), AppError> {
     let path = get_opencode_config_path();
-    write_json_file(&path, config)?;
 
+    // 已有文件：只替换发生变化的根级键，保留用户的注释与格式（LIVE-10）
+    if let Ok(source) = std::fs::read_to_string(&path) {
+        if let (Ok(current), Some(next)) = (json5::from_str::<Value>(&source), config.as_object()) {
+            let changed: Vec<(&str, &Value)> = next
+                .iter()
+                .filter(|(k, v)| current.get(k.as_str()) != Some(*v))
+                .map(|(k, v)| (k.as_str(), v))
+                .collect();
+            let removed_keys = current
+                .as_object()
+                .map(|cur| cur.keys().any(|k| !next.contains_key(k)))
+                .unwrap_or(false);
+            if changed.is_empty() && !removed_keys {
+                return Ok(());
+            }
+            if !removed_keys {
+                match crate::openclaw_config::rewrite_json5_root_sections(&source, &changed) {
+                    Ok(text) if json5::from_str::<Value>(&text).ok().as_ref() == Some(config) => {
+                        crate::config::write_text_file(&path, &text)?;
+                        log::debug!("OpenCode config updated in place at {path:?}");
+                        return Ok(());
+                    }
+                    Ok(_) => log::warn!("OpenCode 保留格式写入结果校验不一致，回退为整体写入"),
+                    Err(e) => log::warn!("OpenCode 保留格式写入失败，回退为整体写入: {e}"),
+                }
+            }
+        }
+    }
+
+    write_json_file(&path, config)?;
     log::debug!("OpenCode config written to {path:?}");
     Ok(())
 }
@@ -304,5 +340,52 @@ mod mcp_merge_tests {
         assert_eq!(merged["timeout"], 30000);
         assert_eq!(merged["oauth"]["clientId"], "x");
         assert_eq!(merged["enabled"], false);
+    }
+}
+
+#[cfg(test)]
+mod jsonc_tests {
+    use super::*;
+
+    #[test]
+    #[serial_test::serial]
+    fn commented_jsonc_keeps_comments_across_provider_add_and_remove() {
+        let home = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+
+        let dir = get_opencode_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let jsonc = dir.join("opencode.jsonc");
+        std::fs::write(
+            &jsonc,
+            "{\n  // my theme choice\n  \"theme\": \"dark\",\n  /* providers below */\n  \"provider\": {}\n}\n",
+        )
+        .unwrap();
+        assert_eq!(get_opencode_config_path(), jsonc);
+
+        set_provider(
+            "demo",
+            json!({"npm": "@ai-sdk/openai", "options": {"baseURL": "https://x"}}),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&jsonc).unwrap();
+        assert!(text.contains("// my theme choice"), "{text}");
+        assert!(text.contains("/* providers below */"), "{text}");
+        assert!(text.contains("\"demo\""));
+
+        remove_provider("demo").unwrap();
+        let text = std::fs::read_to_string(&jsonc).unwrap();
+        assert!(text.contains("// my theme choice"));
+        assert!(!text.contains("\"demo\""));
+        assert!(
+            !dir.join("opencode.json").exists(),
+            "no stray opencode.json"
+        );
+
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
     }
 }

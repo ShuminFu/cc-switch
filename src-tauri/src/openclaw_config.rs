@@ -227,6 +227,88 @@ pub fn scan_openclaw_config_health() -> Result<Vec<OpenClawHealthWarning>, AppEr
     }
 }
 
+/// json-five 0.3.1 的往返序列化会把块注释 `/* … */` 输出成 `/* … *`（丢掉结尾的 `/`），
+/// 生成无法解析的 JSON5。按原文中的每个块注释，把输出里被截断的版本补回 `*/`。
+pub(crate) fn repair_block_comments(original: &str, output: &str) -> String {
+    let mut comments = Vec::new();
+    let bytes = original.as_bytes();
+    let (mut i, mut in_str, mut quote) = (0usize, false, b'"');
+    while i + 1 < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            in_str = true;
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if c == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'/' && bytes[i + 1] == b'*' {
+            if let Some(end) = original[i + 2..].find("*/") {
+                let full_end = i + 2 + end + 2;
+                comments.push(&original[i..full_end]);
+                i = full_end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    let mut out = output.to_string();
+    for comment in comments {
+        let truncated = &comment[..comment.len() - 1];
+        let mut search_from = 0;
+        while let Some(pos) = out[search_from..].find(truncated) {
+            let at = search_from + pos + truncated.len();
+            if out.as_bytes().get(at) != Some(&b'/') {
+                out.insert(at, '/');
+            }
+            search_from = at + 1;
+        }
+    }
+    out
+}
+
+/// 在保留注释与格式的前提下，替换 JSON5/JSONC 文本中的若干根级键（LIVE-10）。
+///
+/// 复用 OpenClaw 的往返（CST）编辑器：只改动 `updates` 里的键，文件其余部分
+/// （注释、空行、键序、尾逗号）原样保留。供 OpenCode 等同为 JSONC 的配置使用。
+pub(crate) fn rewrite_json5_root_sections(
+    source: &str,
+    updates: &[(&str, &Value)],
+) -> Result<String, AppError> {
+    let text = rt_from_str(source).map_err(|e| {
+        AppError::Config(format!(
+            "Failed to parse config as round-trip JSON5 document: {}",
+            e.message
+        ))
+    })?;
+    let mut doc = OpenClawConfigDocument {
+        path: PathBuf::new(),
+        original_source: None,
+        text,
+    };
+    for (key, value) in updates {
+        doc.set_root_section(key, value)?;
+    }
+    Ok(repair_block_comments(source, &doc.text.to_string()))
+}
+
 struct OpenClawConfigDocument {
     path: PathBuf,
     original_source: Option<String>,
@@ -336,7 +418,12 @@ impl OpenClawConfigDocument {
             ));
         }
 
-        let next_source = self.text.to_string();
+        let next_source = repair_block_comments(
+            self.original_source
+                .as_deref()
+                .unwrap_or(OPENCLAW_DEFAULT_SOURCE),
+            &self.text.to_string(),
+        );
         if current_source.as_deref() == Some(next_source.as_str()) {
             let warnings = scan_openclaw_health_from_value(
                 &json5::from_str::<Value>(&next_source).map_err(|e| {
@@ -914,6 +1001,17 @@ pub fn set_tools_config(tools: &OpenClawToolsConfig) -> Result<OpenClawWriteOutc
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn block_comments_survive_round_trip_rewrites() {
+        let src = "{\n  /* keep me */\n  \"a\": 1, // line\n  \"s\": \"/* not a comment */\"\n}\n";
+        let out = rewrite_json5_root_sections(src, &[("a", &serde_json::json!(2))]).unwrap();
+        assert!(out.contains("/* keep me */"), "{out}");
+        assert!(out.contains("\"/* not a comment */\""), "{out}");
+        let parsed: serde_json::Value = json5::from_str(&out).unwrap();
+        assert_eq!(parsed["a"], 2);
+    }
+
     use super::*;
     use serial_test::serial;
     use std::sync::{Mutex, OnceLock};

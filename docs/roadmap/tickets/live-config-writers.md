@@ -70,7 +70,9 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
 - **Steps:** add `write_json_file_preserving` for live files; keep sorted output only for files CC Switch owns.
 - **AC:** `{"z":1,"a":2}`, after an `env` edit, still has `z` before `a`.
 
-### LIVE-10 · OpenCode rewrite drops JSONC comments and ignores `opencode.jsonc`
+### LIVE-10 · OpenCode rewrite drops JSONC comments and ignores `opencode.jsonc` · ✅ Done
+> `write_opencode_config` now replaces only the root keys that changed, through the new `rewrite_json5_root_sections` helper, which reuses OpenClaw's CST editor and verifies the result parses to the intended value before writing; anything else falls back to a whole-file write. `get_opencode_config_path` prefers `opencode.jsonc` when it exists. This turned up a json-five 0.3.1 bug: its round-trip serializer emits block comments as `/* … *`, which also stopped OpenClaw configs containing block comments from being saved (LIVE-11 rejected the broken output). `repair_block_comments` restores them in both paths. Tests cover the AC (comments survive a provider add and remove, and no stray `opencode.json`) and block comments next to look-alike strings.
+
 **Type** fix · **P1** · **M** · `opencode_config.rs:~46, 97, 106`
 - **Steps:**
   1. Reuse OpenClaw's CST-preserving document editor (`OpenClawConfigDocument`, `openclaw_config.rs:~240–380`) to edit only the `provider` and `mcp` keys.
