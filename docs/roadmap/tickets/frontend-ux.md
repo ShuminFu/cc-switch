@@ -152,7 +152,8 @@ Paired with USE-17.
 - **Steps:** show every field error inline with `aria-invalid`, focus the first invalid field, and keep toasts for backend errors only.
 - **AC:** submitting an empty form highlights the fields and shows no toast.
 
-### UX-22 · Keyboard shortcuts assume macOS and can't be discovered
+### UX-22 · Keyboard shortcuts assume macOS and can't be discovered · ✅ Done
+> `isModKey`/`modLabel` in `lib/platform.ts` used by every shortcut handler; hints interpolate the platform modifier; "?" opens `ShortcutsDialog`.
 **Type** ux · **P3** · **S** · `McpWizardModal.tsx:~168`; `en.json:~1979`; `App.tsx:~602`; `ProviderList.tsx:~252`
 - **Steps:**
   1. Add `isModKey(e)` and `modLabel` helpers in `lib/platform.ts`.

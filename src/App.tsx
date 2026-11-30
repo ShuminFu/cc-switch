@@ -48,6 +48,7 @@ import { useLastValidValue } from "@/hooks/useLastValidValue";
 import { useScanUnmanagedSkills } from "@/hooks/useSkills";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { deepClone } from "@/utils/deepClone";
 import { cn } from "@/lib/utils";
 import {
@@ -55,6 +56,7 @@ import {
   isLinux,
   DRAG_REGION_ATTR,
   DRAG_REGION_STYLE,
+  isModKey,
 } from "@/lib/platform";
 import { AppSwitcher } from "@/components/AppSwitcher";
 import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";
@@ -227,6 +229,7 @@ function App() {
     useState<SkillsPageSource>("repos");
   const [settingsDefaultTab, setSettingsDefaultTab] = useState("general");
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
 
   useEffect(() => {
@@ -656,9 +659,22 @@ function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "," && (event.metaKey || event.ctrlKey)) {
+      if (event.key === "," && isModKey(event)) {
         event.preventDefault();
         setCurrentView("settings");
+        return;
+      }
+
+      // "?" 打开快捷键速查表（UX-22），输入框里不拦截
+      if (
+        event.key === "?" &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !isTextEditableTarget(event.target)
+      ) {
+        event.preventDefault();
+        setShortcutsOpen(true);
         return;
       }
 
@@ -1726,6 +1742,7 @@ function App() {
 
       <DeepLinkImportDialog />
       <FirstRunNoticeDialog />
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </div>
   );
 }

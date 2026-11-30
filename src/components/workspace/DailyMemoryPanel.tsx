@@ -19,6 +19,7 @@ import {
   type DailyMemoryFileInfo,
   type DailyMemorySearchResult,
 } from "@/lib/api/workspace";
+import { isModKey, modLabel } from "@/lib/platform";
 
 interface DailyMemoryPanelProps {
   isOpen: boolean;
@@ -150,7 +151,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     if (!isOpen || editingFile) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "f") {
+      if (isModKey(e) && e.key === "f") {
         e.preventDefault();
         if (!isSearchOpen) {
           openSearch();
@@ -366,7 +367,9 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                 size="icon"
                 className="h-8 w-8"
                 onClick={isSearchOpen ? closeSearch : openSearch}
-                title={t("workspace.dailyMemory.searchScopeHint")}
+                title={t("workspace.dailyMemory.searchScopeHint", {
+                  mod: modLabel(),
+                })}
               >
                 <Search className="w-4 h-4" />
               </Button>

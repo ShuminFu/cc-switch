@@ -30,6 +30,18 @@ export const isLinux = (): boolean => {
   }
 };
 
+/**
+ * 平台主修饰键是否按下（UX-22）：macOS 用 ⌘，Windows/Linux 用 Ctrl。
+ * 不再把两者混用，避免 Linux 上 Super 键或 macOS 上 Ctrl 误触发。
+ */
+export const isModKey = (event: {
+  metaKey: boolean;
+  ctrlKey: boolean;
+}): boolean => (isMac() ? event.metaKey : event.ctrlKey);
+
+/** 用于提示文字的修饰键标签 */
+export const modLabel = (): string => (isMac() ? "⌘" : "Ctrl");
+
 // Linux 上禁用所有 drag region，规避 Wayland 下 gtk_window_begin_move_drag
 // 相关的窗口事件异常（Tauri #13440）。macOS 上保留原有拖动行为；Windows
 // 项目原本就不依赖这个。

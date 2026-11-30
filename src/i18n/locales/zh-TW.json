@@ -2065,7 +2065,7 @@
       "confirmDeleteTitle": "刪除每日記憶",
       "confirmDeleteMessage": "確定刪除 {{date}} 的每日記憶嗎？此操作不可復原。",
       "searchPlaceholder": "搜尋全文內容...",
-      "searchScopeHint": "全文搜尋所有每日記憶 ⌘F",
+      "searchScopeHint": "全文搜尋所有每日記憶 {{mod}}+F",
       "searchCloseHint": "Esc 關閉",
       "noSearchResults": "沒有找到符合的每日記憶。",
       "searching": "搜尋中...",
@@ -3144,5 +3144,13 @@
   "crash": {
     "lastRunTitle": "CC Switch 上次執行時當機了",
     "openLogFolder": "開啟日誌目錄"
+  },
+  "shortcuts": {
+    "title": "鍵盤快捷鍵",
+    "openSettings": "開啟設定",
+    "search": "搜尋目前清單",
+    "submitWizard": "送出 MCP 精靈",
+    "back": "返回 / 關閉",
+    "showHelp": "顯示此說明"
   }
 }

@@ -26,6 +26,7 @@ import {
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { isModKey } from "@/lib/platform";
 
 type PresetTranslator = (key: string) => unknown;
 
@@ -180,7 +181,7 @@ export function ProviderPresetSelector({
   // 这里用 rAF 命令式地把焦点移回搜索框（不 select，避免吞掉随后输入的首字符）。
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+      if (isModKey(event) && event.key.toLowerCase() === "f") {
         event.preventDefault();
         event.stopPropagation();
         setSearchOpen(true);

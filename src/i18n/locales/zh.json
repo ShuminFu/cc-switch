@@ -2065,7 +2065,7 @@
       "confirmDeleteTitle": "删除每日记忆",
       "confirmDeleteMessage": "确定删除 {{date}} 的每日记忆吗？此操作不可撤销。",
       "searchPlaceholder": "搜索全文内容...",
-      "searchScopeHint": "全文搜索所有每日记忆 ⌘F",
+      "searchScopeHint": "全文搜索所有每日记忆 {{mod}}+F",
       "searchCloseHint": "Esc 关闭",
       "noSearchResults": "没有找到匹配的每日记忆。",
       "searching": "搜索中...",
@@ -3144,5 +3144,13 @@
   "crash": {
     "lastRunTitle": "CC Switch 上次运行时崩溃了",
     "openLogFolder": "打开日志目录"
+  },
+  "shortcuts": {
+    "title": "键盘快捷键",
+    "openSettings": "打开设置",
+    "search": "搜索当前列表",
+    "submitWizard": "提交 MCP 向导",
+    "back": "返回 / 关闭",
+    "showHelp": "显示此帮助"
   }
 }

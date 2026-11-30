@@ -2065,7 +2065,7 @@
       "confirmDeleteTitle": "Delete Daily Memory",
       "confirmDeleteMessage": "Delete the daily memory for {{date}}? This cannot be undone.",
       "searchPlaceholder": "Search full content...",
-      "searchScopeHint": "Full-text search across all daily memories. ⌘F",
+      "searchScopeHint": "Full-text search across all daily memories. {{mod}}+F",
       "searchCloseHint": "Esc to close",
       "noSearchResults": "No daily memories match your search.",
       "searching": "Searching...",
@@ -3144,5 +3144,13 @@
   "crash": {
     "lastRunTitle": "CC Switch crashed last time",
     "openLogFolder": "Open log folder"
+  },
+  "shortcuts": {
+    "title": "Keyboard shortcuts",
+    "openSettings": "Open settings",
+    "search": "Search the current list",
+    "submitWizard": "Submit the MCP wizard",
+    "back": "Go back / close",
+    "showHelp": "Show this help"
   }
 }

@@ -287,7 +287,7 @@ describe("ProviderList Component", () => {
       />,
     );
 
-    fireEvent.keyDown(window, { key: "f", metaKey: true });
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
     const searchInput = screen.getByPlaceholderText(
       "Search name, notes, or URL...",
     );

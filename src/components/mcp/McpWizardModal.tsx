@@ -12,6 +12,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { McpServerSpec } from "@/types";
+import { isModKey } from "@/lib/platform";
 
 interface McpWizardModalProps {
   isOpen: boolean;
@@ -166,7 +167,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // Cmd+Enter (macOS) / Ctrl+Enter (Windows/Linux)（UX-22）
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    if (e.key === "Enter" && isModKey(e)) {
       e.preventDefault();
       handleApply();
     }
