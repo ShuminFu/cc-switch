@@ -19,32 +19,18 @@ import {
   createProviderSchema,
   type ProviderFormData,
 } from "@/lib/schemas/provider";
-import {
-  buildLocalProxyRequestOverrides,
-  formatRequestOverrideObject,
-} from "@/lib/requestOverrides";
+import { formatRequestOverrideObject } from "@/lib/requestOverrides";
 import type {
   ClaudeApiKeyField,
   CodexApiFormat,
   CodexChatReasoning,
   PromptCacheRoutingMode,
   ProviderCategory,
-  ProviderMeta,
 } from "@/types";
 import type { ProviderFormProps, ProviderFormValues } from "./ProviderForm";
 import { BasicFormFields } from "./BasicFormFields";
 import { CodexFormFields } from "./CodexFormFields";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
-import {
-  codexProviderPresets,
-  type CodexProviderPreset,
-} from "@/config/codexProviderPresets";
-import {
-  codexApiFormatFromWireApi,
-  extractCodexBaseUrl,
-  extractCodexModelName,
-  extractCodexWireApi,
-} from "@/utils/providerConfigUtils";
 import {
   buildGrokBuildConfig,
   parseGrokBuildConfig,
@@ -53,21 +39,11 @@ import {
 } from "@/utils/grokBuildConfig";
 import { resolveProviderIcon } from "@/utils/providerIcon";
 import { formAdapters } from "./adapters";
+import { grokApiBackendFromApiFormat } from "./adapters/grokbuild";
 
 type GrokBuildProviderFormProps = Omit<ProviderFormProps, "appId">;
 
-const grokPresetEntries: Array<{
-  id: string;
-  preset: CodexProviderPreset;
-}> = codexProviderPresets
-  .map((preset, index) => ({ id: `grokbuild-${index}`, preset }))
-  .filter(({ preset }) => preset.category !== "official" && !preset.isOfficial);
-
-export const grokApiBackendFromApiFormat = (format: CodexApiFormat): string => {
-  if (format === "openai_chat") return "chat_completions";
-  if (format === "anthropic") return "messages";
-  return "responses";
-};
+const grokPresetEntries = formAdapters.grokbuild.presetEntries();
 
 export function GrokBuildProviderForm({
   providerId,
@@ -237,18 +213,15 @@ export function GrokBuildProviderForm({
     );
     if (!entry) return;
     const preset = entry.preset;
-    const presetName = preset.nameKey ? String(t(preset.nameKey)) : preset.name;
-    const presetBaseUrl = extractCodexBaseUrl(preset.config) ?? "";
-    const presetModel = extractCodexModelName(preset.config) ?? profile;
-    const presetApiFormat =
-      preset.apiFormat ??
-      codexApiFormatFromWireApi(extractCodexWireApi(preset.config)) ??
-      "openai_responses";
-    const presetApiKey =
-      "auth" in preset && typeof preset.auth?.OPENAI_API_KEY === "string"
-        ? preset.auth.OPENAI_API_KEY
-        : "";
-    const presetApiBackend = grokApiBackendFromApiFormat(presetApiFormat);
+    const presetState = formAdapters.grokbuild.presetState(preset);
+    const presetName = presetState.nameKey
+      ? String(t(presetState.nameKey))
+      : presetState.name;
+    const presetBaseUrl = presetState.baseUrl;
+    const presetModel = presetState.upstreamModel ?? profile;
+    const presetApiFormat = presetState.apiFormat;
+    const presetApiKey = presetState.apiKey;
+    const presetApiBackend = presetState.apiBackend;
 
     form.setValue("name", presetName);
     form.setValue("websiteUrl", preset.websiteUrl ?? "");
@@ -262,7 +235,7 @@ export function GrokBuildProviderForm({
     setUpstreamModel(presetModel);
     setApiFormat(presetApiFormat);
     setApiBackend(presetApiBackend);
-    setPresetEndpoints(preset.endpointCandidates ?? []);
+    setPresetEndpoints(presetState.endpointCandidates);
     setRawConfig(
       buildGrokBuildConfig({
         model: profile,
@@ -290,89 +263,50 @@ export function GrokBuildProviderForm({
   };
 
   const handleSubmit = async (values: ProviderFormData) => {
-    const name = values.name.trim();
-    const parsedContextWindow = Number.parseInt(contextWindow, 10);
-    const [issue] = formAdapters.grokbuild.validate({
-      name,
-      baseUrl,
-      apiKey,
-      envKey: parseGrokBuildConfig(rawConfig).envKey,
-      profile,
-      contextWindow,
-    });
-    if (issue) {
-      toast.error(t(issue));
-      return;
-    }
-
-    const finalConfig = updateGrokBuildConfig(rawConfig, {
-      model: profile,
-      upstreamModel,
-      baseUrl,
-      name,
-      apiKey,
-      apiBackend,
-      contextWindow: parsedContextWindow,
-    });
-    const configError = validateGrokBuildConfig(finalConfig);
-    if (configError) {
-      toast.error(
-        t("grokBuild.invalidToml", {
-          error: configError,
-        }),
-      );
-      return;
-    }
-
-    const requestOverrides = buildLocalProxyRequestOverrides(
-      headersOverride,
-      bodyOverride,
+    const result = formAdapters.grokbuild.collectSubmitValues(
+      {
+        name: values.name,
+        baseUrl,
+        apiKey,
+        profile,
+        contextWindow,
+        rawConfig,
+        upstreamModel,
+        apiBackend,
+        apiFormat,
+        anthropicAuthField,
+        impersonateClaudeCode,
+        maxOutputTokens,
+        codexChatReasoning,
+        promptCacheRouting,
+        isFullUrl,
+        endpointAutoSelect,
+        isPartner,
+        partnerPromotionKey,
+        customUserAgent,
+        headersOverride,
+        bodyOverride,
+        draftCustomEndpoints,
+        isEdit: Boolean(providerId),
+        initialMeta: initialData?.meta,
+      },
+      t,
     );
-    if (requestOverrides.error) {
-      toast.error(requestOverrides.error);
+    if (result.blockingIssue) {
+      toast.error(result.blockingIssue);
       return;
     }
 
-    const customEndpoints = Object.fromEntries(
-      draftCustomEndpoints.map((url) => [
-        url,
-        { url, addedAt: Date.now(), lastUsed: undefined },
-      ]),
-    );
-    const parsedMaxOutputTokens = Number.parseInt(maxOutputTokens, 10);
-    const initialMeta = { ...(initialData?.meta ?? {}) };
-    delete initialMeta.custom_endpoints;
-    const meta: ProviderMeta = {
-      ...initialMeta,
-      apiFormat,
-      apiKeyField: anthropicAuthField,
-      isFullUrl,
-      endpointAutoSelect,
-      isPartner,
-      partnerPromotionKey,
-      impersonateClaudeCode,
-      promptCacheRouting,
-      codexChatReasoning,
-      customUserAgent: customUserAgent.trim() || undefined,
-      localProxyRequestOverrides: requestOverrides.overrides,
-      maxOutputTokens:
-        Number.isInteger(parsedMaxOutputTokens) && parsedMaxOutputTokens > 0
-          ? parsedMaxOutputTokens
-          : undefined,
-    };
-    if (!providerId && Object.keys(customEndpoints).length > 0) {
-      meta.custom_endpoints = customEndpoints;
-    }
     const payload: ProviderFormValues = {
       ...values,
-      name,
+      name: values.name.trim(),
       websiteUrl: values.websiteUrl?.trim() ?? "",
       notes: values.notes?.trim() ?? "",
-      settingsConfig: JSON.stringify({ config: finalConfig }),
+      settingsConfig: result.settingsConfig ?? values.settingsConfig,
       presetId: selectedPresetId ?? undefined,
       presetCategory: category ?? "custom",
       isPartner,
-      meta,
+      meta: result.meta,
     };
 
     await onSubmit(payload);
