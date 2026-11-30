@@ -1,5 +1,6 @@
 //! End-to-end tests of the observability and access features of the proxy:
-//! Prometheus metrics (CCS-707), OTLP trace export (CCS-708).
+//! Prometheus metrics (CCS-707), OTLP trace export (CCS-708), token
+//! counting (CCS-709).
 
 use super::*;
 
@@ -285,5 +286,136 @@ async fn otlp_export_has_request_and_attempt_spans_without_prompts() {
         s.proxy_otel_endpoint = None;
         s.proxy_otel_capture_content = false;
     });
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-709: /v1/messages/count_tokens
+// ---------------------------------------------------------------------------
+
+/// A count request shaped like Claude Code's `/context` call.
+fn context_count_request() -> Value {
+    json!({
+        "model": "count-model",
+        "system": [{"type": "text", "text": "You are a coding assistant. Be concise."}],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "Summarise the repository layout."}]},
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "toolu_1", "name": "list_files", "input": {"path": "."}}
+            ]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "src/\ntests/\nREADME.md"}
+            ]}
+        ],
+        "tools": [{
+            "name": "list_files",
+            "description": "List files in a directory",
+            "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
+        }]
+    })
+}
+
+async fn post_count_tokens(harness: &Harness) -> (u16, String, Value) {
+    let resp = client()
+        .post(format!(
+            "{}/v1/messages/count_tokens?beta=true",
+            harness.base
+        ))
+        .header("x-api-key", "client-key")
+        .header("anthropic-version", "2023-06-01")
+        .header("anthropic-beta", "token-counting-2024-11-01")
+        .json(&context_count_request())
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let source = resp
+        .headers()
+        .get(super::super::token_estimate::SOURCE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let body = resp.json().await.unwrap_or(Value::Null);
+    (status, source, body)
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn count_tokens_through_an_openai_backed_provider_is_estimated_locally() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: "{}".to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, Some("openai_chat"))).await;
+
+    let (status, source, body) = post_count_tokens(&harness).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(source, "estimated");
+    let tokens = body["input_tokens"].as_u64().expect("input_tokens");
+    assert!((60..=200).contains(&tokens), "{tokens}");
+    assert!(
+        upstream.requests.lock().unwrap().is_empty(),
+        "an OpenAI upstream has no count endpoint; nothing is sent"
+    );
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn count_tokens_passes_through_to_anthropic_native_providers() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json!({"input_tokens": 4242}).to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+
+    let (status, source, body) = post_count_tokens(&harness).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(source, "upstream");
+    assert_eq!(body["input_tokens"], 4242);
+    let requests = upstream.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].0, "/v1/messages/count_tokens");
+    assert_eq!(requests[0].1["model"], "count-model");
+    // Counting is not a model call: no usage row.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let rows: i64 = harness
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn count_tokens_falls_back_when_the_gateway_lacks_the_endpoint() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::NOT_FOUND,
+        content_type: "application/json",
+        body: json!({"error": {"message": "not found"}}).to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+
+    let (status, source, body) = post_count_tokens(&harness).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(source, "estimated");
+    assert!(body["input_tokens"].as_u64().unwrap() > 0);
+    // A gateway without the endpoint is not a failing provider.
+    let failed = harness
+        .server
+        .get_circuit_breaker_stats("e2e", "claude")
+        .await
+        .map(|s| s.failed_requests)
+        .unwrap_or(0);
+    assert_eq!(failed, 0);
     harness.stop().await;
 }

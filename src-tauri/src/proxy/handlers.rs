@@ -339,19 +339,7 @@ async fn run_pipeline<T>(
     }
     super::otel::record_request(spec.app_type_str, &ctx.request_model, &body);
 
-    let endpoint = match spec.endpoint {
-        EndpointRule::FromUri { strip_prefix } => {
-            let raw = uri
-                .path_and_query()
-                .map(|path_and_query| path_and_query.as_str())
-                .unwrap_or(uri.path());
-            strip_prefix
-                .and_then(|prefix| raw.strip_prefix(prefix))
-                .unwrap_or(raw)
-                .to_string()
-        }
-        EndpointRule::Fixed(path) => endpoint_with_query(&uri, path),
-    };
+    let endpoint = route_endpoint(spec, &uri);
 
     let is_stream = body
         .get("stream")
@@ -512,6 +500,147 @@ fn validate_claude_desktop_gateway_auth(
 }
 
 // ============================================================================
+// /v1/messages/count_tokens（CCS-709）
+// ============================================================================
+
+/// POST /v1/messages/count_tokens — Claude Code's `/context` and
+/// auto-compaction ask for input-token counts here.
+pub async fn handle_count_tokens(
+    State(state): State<ProxyState>,
+    request: axum::extract::Request,
+) -> HandlerResult {
+    run_count_tokens(&state, request, &CLAUDE_ROUTE).await
+}
+
+pub async fn handle_claude_desktop_count_tokens(
+    State(state): State<ProxyState>,
+    request: axum::extract::Request,
+) -> HandlerResult {
+    validate_claude_desktop_gateway_auth(&state, request.headers())?;
+    run_count_tokens(&state, request, &CLAUDE_DESKTOP_ROUTE).await
+}
+
+/// Anthropic-native providers: one passthrough attempt to the upstream
+/// endpoint (no failover, no breaker or usage bookkeeping — counting is
+/// free and must not trip a provider). Bridged providers (OpenAI / Gemini
+/// upstreams have no such endpoint), full-URL providers and upstreams that
+/// fail the call get a local estimate for the upstream's tokenizer family.
+/// The `x-cc-switch-token-count` header says which one answered.
+async fn run_count_tokens(
+    state: &ProxyState,
+    request: axum::extract::Request,
+    spec: &RouteSpec,
+) -> HandlerResult {
+    use super::token_estimate::{estimate_input_tokens, Family, SOURCE_HEADER};
+    use axum::response::IntoResponse;
+
+    let (parts, req_body) = request.into_parts();
+    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
+        Ok(bytes) => bytes,
+        Err(e) => return Ok(client_error_response(spec.client, e)),
+    };
+    let body = match parse_json_body(&body_bytes) {
+        Ok(body) => body,
+        Err(e) => return Ok(client_error_response(spec.client, e)),
+    };
+    let ctx = RequestContext::new(
+        state,
+        &body,
+        &parts.headers,
+        spec.app_type.clone(),
+        spec.tag,
+        spec.app_type_str,
+    )
+    .await?;
+    let provider = ctx.provider.clone();
+    let adapter = get_adapter(&spec.app_type);
+    let bridged = adapter.needs_transform(&provider);
+    let full_url = provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.is_full_url)
+        .unwrap_or(false);
+
+    if !bridged && !full_url {
+        let endpoint = route_endpoint(spec, &parts.uri);
+        let forwarder = ctx.create_forwarder(state);
+        match forwarder
+            .forward_single(
+                &spec.app_type,
+                parts.method.clone(),
+                &provider,
+                &endpoint,
+                &body,
+                &parts.headers,
+                &parts.extensions,
+            )
+            .await
+        {
+            Ok(response) => {
+                let status = response.status();
+                let headers = response.headers().clone();
+                match response.bytes().await {
+                    Ok(bytes) => {
+                        let bytes = match get_content_encoding(&headers) {
+                            Some(encoding) => match decompress_body(&encoding, &bytes) {
+                                Ok(Some(plain)) => Bytes::from(plain),
+                                _ => bytes,
+                            },
+                            None => bytes,
+                        };
+                        if serde_json::from_slice::<Value>(&bytes)
+                            .ok()
+                            .and_then(|v| v.get("input_tokens").and_then(Value::as_u64))
+                            .is_some()
+                        {
+                            return Ok((
+                                StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::OK),
+                                [
+                                    (axum::http::header::CONTENT_TYPE, "application/json"),
+                                    (
+                                        axum::http::HeaderName::from_static(SOURCE_HEADER),
+                                        "upstream",
+                                    ),
+                                ],
+                                bytes,
+                            )
+                                .into_response());
+                        }
+                        log::info!(
+                            "[{}] count_tokens: upstream answered without input_tokens; using a local estimate",
+                            spec.tag
+                        );
+                    }
+                    Err(e) => log::info!(
+                        "[{}] count_tokens: reading the upstream answer failed ({e}); using a local estimate",
+                        spec.tag
+                    ),
+                }
+            }
+            Err(e) => log::info!(
+                "[{}] count_tokens: upstream cannot count ({e}); using a local estimate",
+                spec.tag
+            ),
+        }
+    }
+
+    let family = if bridged {
+        Family::for_api_format(claude_api_format(&provider))
+    } else {
+        Family::Anthropic
+    };
+    let tokens = estimate_input_tokens(&body, family);
+    Ok((
+        [(
+            axum::http::HeaderName::from_static(SOURCE_HEADER),
+            "estimated",
+        )],
+        Json(json!({ "input_tokens": tokens })),
+    )
+        .into_response())
+}
+
+// ============================================================================
 // Codex API 处理器
 // ============================================================================
 
@@ -609,6 +738,23 @@ async fn run_responses(
         f.connection_guard,
     )
     .await
+}
+
+/// The upstream endpoint (path + query) of a request on `spec`'s route.
+fn route_endpoint(spec: &RouteSpec, uri: &axum::http::Uri) -> String {
+    match spec.endpoint {
+        EndpointRule::FromUri { strip_prefix } => {
+            let raw = uri
+                .path_and_query()
+                .map(|path_and_query| path_and_query.as_str())
+                .unwrap_or(uri.path());
+            strip_prefix
+                .and_then(|prefix| raw.strip_prefix(prefix))
+                .unwrap_or(raw)
+                .to_string()
+        }
+        EndpointRule::Fixed(path) => endpoint_with_query(uri, path),
+    }
 }
 
 fn endpoint_with_query(uri: &axum::http::Uri, endpoint: &str) -> String {

@@ -160,6 +160,37 @@ pub struct RequestForwarder {
 }
 
 impl RequestForwarder {
+    /// One attempt against `provider`, outside the failover loop: no retry,
+    /// no breaker or status bookkeeping. For auxiliary calls whose failure
+    /// must not count against the provider, such as
+    /// `/v1/messages/count_tokens` (CCS-709). The request goes through the
+    /// same mapping, URL, header and auth handling as a normal attempt.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn forward_single(
+        &self,
+        app_type: &AppType,
+        method: http::Method,
+        provider: &Provider,
+        endpoint: &str,
+        body: &Value,
+        headers: &axum::http::HeaderMap,
+        extensions: &Extensions,
+    ) -> Result<ProxyResponse, ProxyError> {
+        let adapter = get_adapter(app_type);
+        self.forward(
+            app_type,
+            &method,
+            provider,
+            endpoint,
+            body,
+            headers,
+            extensions,
+            adapter.as_ref(),
+        )
+        .await
+        .map(|(response, _, _)| response)
+    }
+
     /// 预防式 media 降级：发送前对 text-only 模型把图片块替换为标记。
     ///
     /// 受 `enabled && request_media_fallback` 管辖；其中"启发式模型名单预测"
