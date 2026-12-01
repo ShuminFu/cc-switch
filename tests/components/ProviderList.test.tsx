@@ -1,4 +1,10 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { ReactElement } from "react";
@@ -89,11 +95,24 @@ vi.mock("@/hooks/useStreamCheck", () => ({
   }),
 }));
 
+const failoverState = vi.hoisted(() => ({
+  enabled: false,
+  queue: [] as Array<{ providerId: string }>,
+  add: vi.fn(),
+  remove: vi.fn(),
+}));
+
 vi.mock("@/lib/query/failover", () => ({
-  useAutoFailoverEnabled: () => ({ data: false }),
-  useFailoverQueue: () => ({ data: [] }),
-  useAddToFailoverQueue: () => ({ mutate: vi.fn() }),
-  useRemoveFromFailoverQueue: () => ({ mutate: vi.fn() }),
+  useAutoFailoverEnabled: () => ({ data: failoverState.enabled }),
+  useFailoverQueue: () => ({ data: failoverState.queue }),
+  useAddToFailoverQueue: () => ({
+    mutate: vi.fn(),
+    mutateAsync: failoverState.add,
+  }),
+  useRemoveFromFailoverQueue: () => ({
+    mutate: vi.fn(),
+    mutateAsync: failoverState.remove,
+  }),
   useReorderFailoverQueue: () => ({ mutate: vi.fn() }),
   useAppProvidersHealth: () => ({ data: undefined }),
 }));
@@ -122,6 +141,10 @@ function renderWithQueryClient(ui: ReactElement) {
 }
 
 beforeEach(() => {
+  failoverState.enabled = false;
+  failoverState.queue = [];
+  failoverState.add.mockReset().mockResolvedValue(undefined);
+  failoverState.remove.mockReset().mockResolvedValue(undefined);
   useDragSortMock.mockReset();
   useSortableMock.mockReset();
   providerCardRenderSpy.mockClear();
@@ -306,7 +329,7 @@ describe("ProviderList Component", () => {
     expect(screen.getByText("provider.noSearchResults")).toBeInTheDocument();
   });
 
-  it("search matches base URL and model, and opens from a button (UX-07)", () => {
+  it("search matches base URL and model, and Ctrl/Cmd+F focuses it (UX-07)", () => {
     const relay = createProvider({
       id: "relay",
       name: "Relay",
@@ -342,10 +365,12 @@ describe("ProviderList Component", () => {
       />,
     );
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "provider.searchAriaLabel" }),
-    );
-    const input = screen.getByPlaceholderText("provider.searchPlaceholder");
+    // the shared ListToolbar search is always visible
+    const input = screen.getByRole("searchbox", {
+      name: "provider.searchAriaLabel",
+    });
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    expect(input).toHaveFocus();
 
     fireEvent.change(input, { target: { value: "relay.example" } });
     expect(screen.getByTestId("provider-card-relay")).toBeInTheDocument();
@@ -360,5 +385,165 @@ describe("ProviderList Component", () => {
 
     fireEvent.change(input, { target: { value: "gw.internal" } });
     expect(screen.getByTestId("provider-card-codex")).toBeInTheDocument();
+  });
+
+  describe("bulk actions (UX-07)", () => {
+    const a = createProvider({ id: "a", name: "Alpha" });
+    const b = createProvider({ id: "b", name: "Beta" });
+    const c = createProvider({ id: "c", name: "Gamma" });
+
+    function renderList(
+      extra: Partial<Parameters<typeof ProviderList>[0]> = {},
+    ) {
+      useDragSortMock.mockReturnValue({
+        sortedProviders: [a, b, c],
+        sensors: [],
+        handleDragEnd: vi.fn(),
+      });
+      return renderWithQueryClient(
+        <ProviderList
+          providers={{ a, b, c }}
+          currentProviderId="a"
+          appId="claude"
+          onSwitch={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onDuplicate={vi.fn()}
+          onOpenWebsite={vi.fn()}
+          {...extra}
+        />,
+      );
+    }
+
+    const bulkGroup = () =>
+      screen.getByRole("group", { name: "list.bulkActions" });
+
+    it("selects rows and all rows through the shared toolbar", () => {
+      renderList({ onBulkDelete: vi.fn() });
+      expect(screen.queryByRole("group", { name: "list.bulkActions" })).toBe(
+        null,
+      );
+      fireEvent.click(
+        screen.getAllByRole("checkbox", { name: "list.selectItem" })[1],
+      );
+      expect(bulkGroup()).toBeInTheDocument();
+      expect(screen.getByText("list.selectedCount")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("checkbox", { name: "list.selectAll" }));
+      const rows = screen.getAllByRole("checkbox", { name: "list.selectItem" });
+      expect(rows).toHaveLength(3);
+      rows.forEach((row) => expect(row).toBeChecked());
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "list.clearSelection" }),
+      );
+      rows.forEach((row) => expect(row).not.toBeChecked());
+    });
+
+    it("bulk delete confirms, skips the current provider and uses the undoable flow", async () => {
+      const onBulkDelete = vi.fn();
+      renderList({ onBulkDelete });
+      fireEvent.click(screen.getByRole("checkbox", { name: "list.selectAll" }));
+      fireEvent.click(
+        within(bulkGroup()).getByRole("button", {
+          name: "list.deleteSelected",
+        }),
+      );
+      // the confirmation mentions the skipped (current) provider
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog).toHaveTextContent("provider.bulk.deleteSkipped");
+      expect(onBulkDelete).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole("button", { name: /confirm/ }));
+      await waitFor(() => expect(onBulkDelete).toHaveBeenCalledTimes(1));
+      expect(onBulkDelete.mock.calls[0][0].map((p: Provider) => p.id)).toEqual([
+        "b",
+        "c",
+      ]);
+    });
+
+    it("cannot bulk-delete when only the current provider is selected", () => {
+      const onBulkDelete = vi.fn();
+      renderList({ onBulkDelete });
+      const [first] = screen.getAllByRole("checkbox", {
+        name: "list.selectItem",
+      });
+      fireEvent.click(first);
+      expect(
+        within(bulkGroup()).getByRole("button", {
+          name: "list.deleteSelected",
+        }),
+      ).toBeDisabled();
+    });
+
+    it("also guards the provider the proxy routes to", async () => {
+      const onBulkDelete = vi.fn();
+      renderList({ onBulkDelete, activeProviderId: "c" });
+      fireEvent.click(screen.getByRole("checkbox", { name: "list.selectAll" }));
+      fireEvent.click(
+        within(bulkGroup()).getByRole("button", {
+          name: "list.deleteSelected",
+        }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: /confirm/ }));
+      await waitFor(() => expect(onBulkDelete).toHaveBeenCalledTimes(1));
+      expect(onBulkDelete.mock.calls[0][0].map((p: Provider) => p.id)).toEqual([
+        "b",
+      ]);
+    });
+
+    it("adds to and removes from the failover queue in failover mode", async () => {
+      failoverState.enabled = true;
+      failoverState.queue = [{ providerId: "b" }];
+      renderList({ isProxyTakeover: true, isProxyRunning: true });
+      // no bulk delete without the handler
+      fireEvent.click(screen.getByRole("checkbox", { name: "list.selectAll" }));
+      expect(
+        within(bulkGroup()).queryByRole("button", {
+          name: "list.deleteSelected",
+        }),
+      ).toBe(null);
+
+      fireEvent.click(
+        within(bulkGroup()).getByRole("button", {
+          name: "provider.bulk.addToFailover",
+        }),
+      );
+      await waitFor(() => expect(failoverState.add).toHaveBeenCalledTimes(2));
+      expect(failoverState.add.mock.calls.map(([v]) => v)).toEqual([
+        { appType: "claude", providerId: "a" },
+        { appType: "claude", providerId: "c" },
+      ]);
+      // selection is cleared after the action
+      await waitFor(() =>
+        expect(screen.queryByRole("group", { name: "list.bulkActions" })).toBe(
+          null,
+        ),
+      );
+
+      fireEvent.click(screen.getByRole("checkbox", { name: "list.selectAll" }));
+      fireEvent.click(
+        within(bulkGroup()).getByRole("button", {
+          name: "provider.bulk.removeFromFailover",
+        }),
+      );
+      await waitFor(() =>
+        expect(failoverState.remove).toHaveBeenCalledWith({
+          appType: "claude",
+          providerId: "b",
+        }),
+      );
+      expect(failoverState.remove).toHaveBeenCalledTimes(1);
+    });
+
+    it("hides failover bulk actions outside failover mode", () => {
+      renderList({ onBulkDelete: vi.fn() });
+      fireEvent.click(screen.getByRole("checkbox", { name: "list.selectAll" }));
+      expect(
+        within(bulkGroup()).queryByRole("button", {
+          name: "provider.bulk.addToFailover",
+        }),
+      ).toBe(null);
+    });
   });
 });

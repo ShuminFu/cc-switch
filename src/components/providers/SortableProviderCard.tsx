@@ -1,6 +1,8 @@
 import { CSS } from "@dnd-kit/utilities";
 import { useSortable } from "@dnd-kit/sortable";
 import { memo, useCallback, useMemo, type CSSProperties } from "react";
+import { useTranslation } from "react-i18next";
+import { Checkbox } from "@/components/ui/checkbox";
 import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
 import { ProviderCard } from "@/components/providers/ProviderCard";
@@ -36,6 +38,9 @@ interface SortableProviderCardProps {
   // OpenClaw: default model
   isDefaultModel?: boolean;
   onSetAsDefault?: (provider: Provider) => void;
+  /** UX-07: row selection for bulk actions. */
+  isSelected?: boolean;
+  onToggleSelect?: (providerId: string) => void;
 }
 
 /** PERF-11: memoized; per-card closures are built here, not in the list. */
@@ -68,7 +73,10 @@ export const SortableProviderCard = memo(function SortableProviderCard({
   health,
   isDefaultModel,
   onSetAsDefault,
+  isSelected = false,
+  onToggleSelect,
 }: SortableProviderCardProps) {
+  const { t } = useTranslation();
   const handleToggleFailover = useCallback(
     (enabled: boolean) => onToggleFailover(provider.id, enabled),
     [onToggleFailover, provider.id],
@@ -96,43 +104,52 @@ export const SortableProviderCard = memo(function SortableProviderCard({
   };
 
   return (
-    <div ref={setNodeRef} style={style}>
-      <ProviderCard
-        provider={provider}
-        isCurrent={isCurrent}
-        appId={appId}
-        isInConfig={isInConfig}
-        isOmo={isOmo}
-        isOmoSlim={isOmoSlim}
-        onSwitch={onSwitch}
-        onEdit={onEdit}
-        onDelete={onDelete}
-        onRemoveFromConfig={onRemoveFromConfig}
-        onDisableOmo={onDisableOmo}
-        onDisableOmoSlim={onDisableOmoSlim}
-        onDuplicate={onDuplicate}
-        onConfigureUsage={handleConfigureUsage}
-        onOpenWebsite={onOpenWebsite}
-        onOpenTerminal={onOpenTerminal}
-        onTest={onTest}
-        isTesting={isTesting}
-        isProxyRunning={isProxyRunning}
-        isProxyTakeover={isProxyTakeover}
-        dragHandleProps={{
-          attributes,
-          listeners,
-          isDragging,
-        }}
-        isAutoFailoverEnabled={isAutoFailoverEnabled}
-        failoverPriority={failoverPriority}
-        isInFailoverQueue={isInFailoverQueue}
-        onToggleFailover={handleToggleFailover}
-        activeProviderId={activeProviderId}
-        health={health}
-        // OpenClaw: default model
-        isDefaultModel={isDefaultModel}
-        onSetAsDefault={handleSetAsDefault}
-      />
+    <div ref={setNodeRef} style={style} className="flex items-center gap-3">
+      {onToggleSelect && (
+        <Checkbox
+          aria-label={t("list.selectItem", { name: provider.name })}
+          checked={isSelected}
+          onCheckedChange={() => onToggleSelect(provider.id)}
+        />
+      )}
+      <div className="flex-1 min-w-0">
+        <ProviderCard
+          provider={provider}
+          isCurrent={isCurrent}
+          appId={appId}
+          isInConfig={isInConfig}
+          isOmo={isOmo}
+          isOmoSlim={isOmoSlim}
+          onSwitch={onSwitch}
+          onEdit={onEdit}
+          onDelete={onDelete}
+          onRemoveFromConfig={onRemoveFromConfig}
+          onDisableOmo={onDisableOmo}
+          onDisableOmoSlim={onDisableOmoSlim}
+          onDuplicate={onDuplicate}
+          onConfigureUsage={handleConfigureUsage}
+          onOpenWebsite={onOpenWebsite}
+          onOpenTerminal={onOpenTerminal}
+          onTest={onTest}
+          isTesting={isTesting}
+          isProxyRunning={isProxyRunning}
+          isProxyTakeover={isProxyTakeover}
+          dragHandleProps={{
+            attributes,
+            listeners,
+            isDragging,
+          }}
+          isAutoFailoverEnabled={isAutoFailoverEnabled}
+          failoverPriority={failoverPriority}
+          isInFailoverQueue={isInFailoverQueue}
+          onToggleFailover={handleToggleFailover}
+          activeProviderId={activeProviderId}
+          health={health}
+          // OpenClaw: default model
+          isDefaultModel={isDefaultModel}
+          onSetAsDefault={handleSetAsDefault}
+        />
+      </div>
     </div>
   );
 });

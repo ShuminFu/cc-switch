@@ -38,6 +38,20 @@ export function fmtUsd(
   return formatUsd(num, currentLocale(), digits);
 }
 
+/**
+ * Cost axis tick in the UI locale (I18N-05): "$1.5" / "1,5 $", whole
+ * dollars without decimals.
+ */
+export function fmtUsdTick(value: number, locale: string): string {
+  return formatNumber(value, locale, {
+    style: "currency",
+    currency: "USD",
+    currencyDisplay: "narrowSymbol",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+}
+
 function normalizeLanguageTag(language: string): string {
   return language.toLowerCase().replace(/_/g, "-");
 }

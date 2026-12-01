@@ -10,7 +10,6 @@ import {
   useCircuitBreakerConfig,
   useCircuitBreakerStats,
   useFailoverQueue,
-  useProviderHealth,
   useRemoveFromFailoverQueue,
   useResetCircuitBreaker,
   useSetAutoFailoverEnabled,
@@ -66,21 +65,6 @@ describe("failover query hooks (QA-09)", () => {
     for (const fn of Object.values(failoverApiMock)) fn.mockReset();
   });
 
-  it("reads one provider's health, and skips the query without ids", async () => {
-    failoverApiMock.getProviderHealth.mockResolvedValue(health("a", true));
-    const { result } = renderHook(() => useProviderHealth("a", "claude"), {
-      wrapper,
-    });
-    await waitFor(() => expect(result.current.data?.is_healthy).toBe(true));
-    expect(failoverApiMock.getProviderHealth).toHaveBeenCalledWith(
-      "a",
-      "claude",
-    );
-
-    renderHook(() => useProviderHealth("", "claude"), { wrapper });
-    expect(failoverApiMock.getProviderHealth).toHaveBeenCalledTimes(1);
-  });
-
   it("indexes app-wide health by provider id, only while enabled (PERF-11)", async () => {
     failoverApiMock.getProvidersHealth.mockResolvedValue([
       health("a", true),
@@ -113,7 +97,7 @@ describe("failover query hooks (QA-09)", () => {
       "codex",
     );
     expect(invalidatedKeys(spy)).toEqual([
-      queryKeys.failover.providerHealth("a", "codex"),
+      queryKeys.failover.appHealth("codex"),
       queryKeys.providers.byApp("codex"),
       queryKeys.proxy.status,
     ]);
@@ -199,7 +183,7 @@ describe("failover query hooks (QA-09)", () => {
       "a",
     );
     expect(invalidatedKeys(spy)).toContainEqual(
-      queryKeys.failover.providerHealth("a", "claude"),
+      queryKeys.failover.appHealth("claude"),
     );
     expect(invalidatedKeys(spy)).toContainEqual(
       queryKeys.failover.circuitBreakerStats("a", "claude"),

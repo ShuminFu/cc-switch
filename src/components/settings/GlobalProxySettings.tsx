@@ -5,7 +5,7 @@
  */
 
 import { IconButton } from "@/components/ui/icon-button";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,21 @@ import {
   useScanProxies,
   type DetectedProxy,
 } from "@/hooks/useGlobalProxy";
+import { SKIP_SAVE, useAutoSave } from "@/hooks/useAutoSave";
+import { AutoSaveStatus, FieldError } from "@/components/common/AutoSaveStatus";
+
+const PROXY_SCHEMES = ["http:", "https:", "socks5:", "socks5h:"];
+
+/** UX-08: empty (direct connection) or a URL the backend accepts. */
+export function isValidProxyUrl(value: string): boolean {
+  if (!value.trim()) return true;
+  try {
+    const parsed = new URL(value.trim());
+    return PROXY_SCHEMES.includes(parsed.protocol) && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
 
 /** 从完整 URL 提取认证信息 */
 function extractAuth(url: string): {
@@ -70,6 +85,12 @@ function mergeAuth(
   }
 }
 
+/** Saved URL in the form the inputs rebuild it (for change detection). */
+function normalizeProxyUrl(value: string): string {
+  const { baseUrl, username, password } = extractAuth(value);
+  return mergeAuth(baseUrl, username, password);
+}
+
 export function GlobalProxySettings() {
   const { t } = useTranslation();
   const { data: savedUrl, isLoading } = useGlobalProxyUrl();
@@ -81,7 +102,6 @@ export function GlobalProxySettings() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [dirty, setDirty] = useState(false);
   const [detected, setDetected] = useState<DetectedProxy[]>([]);
 
   // 计算完整 URL（含认证信息）
@@ -89,22 +109,45 @@ export function GlobalProxySettings() {
     () => mergeAuth(url, username, password),
     [url, username, password],
   );
+  const urlInvalid = !isValidProxyUrl(url);
 
-  // 同步远程配置
+  const fullUrlRef = useRef(fullUrl);
+  fullUrlRef.current = fullUrl;
+
+  // 同步远程配置（本地未保存的编辑不被覆盖）
+  const lastSaved = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (savedUrl !== undefined) {
-      const { baseUrl, username: u, password: p } = extractAuth(savedUrl || "");
-      setUrl(baseUrl);
-      setUsername(u);
-      setPassword(p);
-      setDirty(false);
-    }
+    if (savedUrl === undefined) return;
+    const prev = lastSaved.current;
+    lastSaved.current = normalizeProxyUrl(savedUrl || "");
+    if (prev !== undefined && fullUrlRef.current !== prev) return;
+    const { baseUrl, username: u, password: p } = extractAuth(savedUrl || "");
+    setUrl(baseUrl);
+    setUsername(u);
+    setPassword(p);
   }, [savedUrl]);
 
-  const handleSave = async () => {
+  /**
+   * UX-08: the outbound proxy applies to every request at once, so it is
+   * committed on blur / Enter / clear / picking a scanned proxy (and on
+   * unmount), never mid-typing; an invalid URL is not saved.
+   */
+  const autoSave = useAutoSave(async () => {
+    if (!isValidProxyUrl(url)) return SKIP_SAVE;
+    if (fullUrl === (lastSaved.current ?? "")) return SKIP_SAVE;
     await setMutation.mutateAsync(fullUrl);
-    setDirty(false);
-  };
+    lastSaved.current = fullUrl;
+  });
+  const commitRef = useRef(autoSave.commit);
+  commitRef.current = autoSave.commit;
+  useEffect(() => () => void commitRef.current(), []);
+
+  // state updates from clear / select land first, then commit
+  const { commit } = autoSave;
+  const [commitRequest, setCommitRequest] = useState(0);
+  useEffect(() => {
+    if (commitRequest > 0) void commit();
+  }, [commitRequest, commit]);
 
   const handleTest = async () => {
     if (fullUrl) {
@@ -122,21 +165,20 @@ export function GlobalProxySettings() {
     setUrl(baseUrl);
     setUsername(u);
     setPassword(p);
-    setDirty(true);
     setDetected([]);
+    setCommitRequest((n) => n + 1);
   };
 
   const handleClear = () => {
     setUrl("");
     setUsername("");
     setPassword("");
-    setDirty(true);
+    setCommitRequest((n) => n + 1);
   };
 
+  const commitOnBlur = () => void autoSave.commit();
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && dirty && !setMutation.isPending) {
-      void handleSave();
-    }
+    if (e.key === "Enter") void autoSave.commit();
   };
 
   // 只在首次加载且无数据时显示加载状态
@@ -161,11 +203,11 @@ export function GlobalProxySettings() {
           aria-label={t("settings.globalProxy.label")}
           placeholder="http://127.0.0.1:7890 / socks5://127.0.0.1:1080"
           value={url}
-          onChange={(e) => {
-            setUrl(e.target.value);
-            setDirty(true);
-          }}
+          onChange={(e) => setUrl(e.target.value)}
+          onBlur={commitOnBlur}
           onKeyDown={handleKeyDown}
+          aria-invalid={urlInvalid}
+          aria-describedby={urlInvalid ? "global-proxy-url-error" : undefined}
           className="font-mono text-sm flex-1"
         />
         <Button
@@ -203,17 +245,11 @@ export function GlobalProxySettings() {
         >
           <X className="h-4 w-4" />
         </Button>
-        <Button
-          onClick={handleSave}
-          disabled={!dirty || setMutation.isPending}
-          size="sm"
-        >
-          {setMutation.isPending && (
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          )}
-          {t("common.save")}
-        </Button>
       </div>
+      <FieldError
+        id="global-proxy-url-error"
+        message={urlInvalid ? t("settings.globalProxy.invalidUrl") : undefined}
+      />
 
       {/* 认证信息：用户名 + 密码（可选） */}
       <div className="flex gap-2">
@@ -221,10 +257,8 @@ export function GlobalProxySettings() {
           aria-label={t("settings.globalProxy.username")}
           placeholder={t("settings.globalProxy.username")}
           value={username}
-          onChange={(e) => {
-            setUsername(e.target.value);
-            setDirty(true);
-          }}
+          onChange={(e) => setUsername(e.target.value)}
+          onBlur={commitOnBlur}
           onKeyDown={handleKeyDown}
           className="font-mono text-sm flex-1"
         />
@@ -234,10 +268,8 @@ export function GlobalProxySettings() {
             type={showPassword ? "text" : "password"}
             placeholder={t("settings.globalProxy.password")}
             value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              setDirty(true);
-            }}
+            onChange={(e) => setPassword(e.target.value)}
+            onBlur={commitOnBlur}
             onKeyDown={handleKeyDown}
             className="font-mono text-sm pr-10"
           />
@@ -255,6 +287,13 @@ export function GlobalProxySettings() {
             )}
           </IconButton>
         </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-muted-foreground">
+          {t("common.autoSave.onBlurHint")}
+        </p>
+        <AutoSaveStatus status={autoSave.status} error={autoSave.error} />
       </div>
 
       {/* 扫描结果 */}

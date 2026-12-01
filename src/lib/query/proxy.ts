@@ -1,7 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { proxyApi } from "@/lib/api/proxy";
-import { toast } from "sonner";
-import { useTranslation } from "react-i18next";
 import type { GlobalProxyConfig, AppProxyConfig } from "@/types/proxy";
 import { queryKeys } from "@/lib/query/keys";
 
@@ -69,23 +67,16 @@ export function useGlobalProxyConfig() {
  */
 export function useUpdateGlobalProxyConfig() {
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
 
   return useMutation({
     mutationFn: (config: GlobalProxyConfig) =>
       proxyApi.updateGlobalProxyConfig(config),
     onSuccess: () => {
-      toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.globalProxy.config,
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.config });
       void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
-    },
-    onError: (error: Error) => {
-      toast.error(
-        t("proxy.settings.toast.saveFailed", { error: error.message }),
-      );
     },
   });
 }
@@ -106,13 +97,11 @@ export function useAppProxyConfig(appType: string) {
  */
 export function useUpdateAppProxyConfig() {
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
 
   return useMutation({
     mutationFn: (config: AppProxyConfig) =>
       proxyApi.updateProxyConfigForApp(config),
     onSuccess: (_, variables) => {
-      toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.appProxyConfig(variables.appType),
       });
@@ -124,11 +113,6 @@ export function useUpdateAppProxyConfig() {
         queryKey: queryKeys.proxy.circuitBreakerConfig,
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
-    },
-    onError: (error: Error) => {
-      toast.error(
-        t("proxy.settings.toast.saveFailed", { error: error.message }),
-      );
     },
   });
 }

@@ -32,6 +32,8 @@ import { isNonNegativeDecimalString, type ModelPricing } from "@/types/usage";
 import { Plus, Pencil, Trash2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { proxyApi } from "@/lib/api/proxy";
+import { SKIP_SAVE, useAutoSave } from "@/hooks/useAutoSave";
+import { AutoSaveStatus, FieldError } from "@/components/common/AutoSaveStatus";
 
 const PRICING_APPS = ["claude", "codex", "gemini", "grokbuild"] as const;
 type PricingApp = (typeof PRICING_APPS)[number];
@@ -63,16 +65,18 @@ export function PricingConfigPanel() {
     null,
   );
   const [isConfigLoading, setIsConfigLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
 
-  // 检查是否有改动
-  const isDirty =
-    originalConfigs !== null &&
-    PRICING_APPS.some(
-      (app) =>
-        appConfigs[app].multiplier !== originalConfigs[app].multiplier ||
-        appConfigs[app].source !== originalConfigs[app].source,
-    );
+  /** Validation message of an app's multiplier, if invalid. */
+  const multiplierError = (app: PricingApp): string | undefined => {
+    const trimmed = appConfigs[app].multiplier.trim();
+    if (!trimmed) {
+      return t("settings.globalProxy.defaultCostMultiplierRequired");
+    }
+    if (!isNonNegativeDecimalString(trimmed)) {
+      return t("settings.globalProxy.defaultCostMultiplierInvalid");
+    }
+    return undefined;
+  };
 
   // 加载所有应用的配置
   useEffect(() => {
@@ -134,51 +138,41 @@ export function PricingConfigPanel() {
     };
   }, [t]);
 
-  // 保存所有配置
-  const handleSaveAll = async () => {
-    // 验证所有倍率
-    for (const app of PRICING_APPS) {
-      const trimmed = appConfigs[app].multiplier.trim();
-      if (!trimmed) {
-        toast.error(
-          `${t(`apps.${app}`)}: ${t("settings.globalProxy.defaultCostMultiplierRequired")}`,
-        );
-        return;
+  /**
+   * UX-08: defaults auto-save (debounced, flushed on unmount); only apps
+   * that changed are written, and an invalid multiplier blocks the save.
+   */
+  const autoSave = useAutoSave(async () => {
+    if (!originalConfigs) return SKIP_SAVE;
+    if (PRICING_APPS.some((app) => multiplierError(app))) return SKIP_SAVE;
+    const changed = PRICING_APPS.filter(
+      (app) =>
+        appConfigs[app].multiplier.trim() !== originalConfigs[app].multiplier ||
+        appConfigs[app].source !== originalConfigs[app].source,
+    );
+    if (changed.length === 0) return SKIP_SAVE;
+    const snapshot = { ...appConfigs };
+    await Promise.all(
+      changed.flatMap((app) => [
+        proxyApi.setDefaultCostMultiplier(app, snapshot[app].multiplier.trim()),
+        proxyApi.setPricingModelSource(app, snapshot[app].source),
+      ]),
+    );
+    setOriginalConfigs((prev) => {
+      const next = { ...(prev ?? snapshot) };
+      for (const app of changed) {
+        next[app] = {
+          multiplier: snapshot[app].multiplier.trim(),
+          source: snapshot[app].source,
+        };
       }
-      if (!isNonNegativeDecimalString(trimmed)) {
-        toast.error(
-          `${t(`apps.${app}`)}: ${t("settings.globalProxy.defaultCostMultiplierInvalid")}`,
-        );
-        return;
-      }
-    }
+      return next;
+    });
+  });
 
-    setIsSaving(true);
-    try {
-      await Promise.all(
-        PRICING_APPS.flatMap((app) => [
-          proxyApi.setDefaultCostMultiplier(
-            app,
-            appConfigs[app].multiplier.trim(),
-          ),
-          proxyApi.setPricingModelSource(app, appConfigs[app].source),
-        ]),
-      );
-      toast.success(t("settings.globalProxy.pricingSaved"));
-      setOriginalConfigs({ ...appConfigs });
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : typeof error === "string"
-            ? error
-            : "Unknown error";
-      toast.error(
-        t("settings.globalProxy.pricingSaveFailed", { error: message }),
-      );
-    } finally {
-      setIsSaving(false);
-    }
+  const updateApp = (app: PricingApp, patch: Partial<AppConfig>) => {
+    setAppConfigs((prev) => ({ ...prev, [app]: { ...prev[app], ...patch } }));
+    autoSave.schedule();
   };
 
   const handleDelete = (modelId: string) => {
@@ -230,20 +224,7 @@ export function PricingConfigPanel() {
               {t("settings.globalProxy.pricingDefaultsDescription")}
             </p>
           </div>
-          <Button
-            onClick={handleSaveAll}
-            disabled={isConfigLoading || isSaving || !isDirty}
-            size="sm"
-          >
-            {isSaving ? (
-              <>
-                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                {t("common.saving")}
-              </>
-            ) : (
-              t("common.save")
-            )}
-          </Button>
+          <AutoSaveStatus status={autoSave.status} error={autoSave.error} />
         </div>
 
         {isConfigLoading ? (
@@ -290,29 +271,30 @@ export function PricingConfigPanel() {
                         inputMode="decimal"
                         value={appConfigs[app].multiplier}
                         onChange={(e) =>
-                          setAppConfigs((prev) => ({
-                            ...prev,
-                            [app]: { ...prev[app], multiplier: e.target.value },
-                          }))
+                          updateApp(app, { multiplier: e.target.value })
                         }
-                        disabled={isSaving}
+                        aria-invalid={Boolean(multiplierError(app))}
+                        aria-describedby={
+                          multiplierError(app)
+                            ? `pricing-multiplier-${app}-error`
+                            : undefined
+                        }
                         placeholder="1"
                         className="h-7 w-24"
+                      />
+                      <FieldError
+                        id={`pricing-multiplier-${app}-error`}
+                        message={multiplierError(app)}
                       />
                     </td>
                     <td className="px-3 py-1.5">
                       <Select
                         value={appConfigs[app].source}
                         onValueChange={(value) =>
-                          setAppConfigs((prev) => ({
-                            ...prev,
-                            [app]: {
-                              ...prev[app],
-                              source: value as PricingModelSource,
-                            },
-                          }))
+                          updateApp(app, {
+                            source: value as PricingModelSource,
+                          })
                         }
-                        disabled={isSaving}
                       >
                         <SelectTrigger
                           aria-label={t(

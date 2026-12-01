@@ -24,6 +24,8 @@ import {
 import { useUpdateModelPricing } from "@/lib/query/usage";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { queryKeys } from "@/lib/query/keys";
+import { compareStrings } from "@/lib/locale";
+import { useAppLocale } from "@/hooks/useAppLocale";
 
 const MODELS_DEV_API_URL = "https://models.dev/api.json";
 // 全量约 5000 条：默认只展示最新发布的一批，搜索时才做全量匹配
@@ -123,10 +125,14 @@ export function flattenModels(data: ModelsDevResponse): ModelsDevEntry[] {
     }
   }
   // 最新发布的排在前面
+  // (ISO dates compare as plain strings; names in the UI language, I18N-05)
   entries.sort(
     (a, b) =>
-      b.releaseDate.localeCompare(a.releaseDate) ||
-      a.modelName.localeCompare(b.modelName),
+      (a.releaseDate < b.releaseDate
+        ? 1
+        : a.releaseDate > b.releaseDate
+          ? -1
+          : 0) || compareStrings(a.modelName, b.modelName),
   );
   return entries;
 }
@@ -144,6 +150,7 @@ export function ModelsDevPickerDialog({
   onImported,
 }: ModelsDevPickerDialogProps) {
   const { t } = useTranslation();
+  const { compare } = useAppLocale();
   const updatePricing = useUpdateModelPricing();
 
   const [search, setSearch] = useState("");
@@ -183,9 +190,9 @@ export function ModelsDevPickerDialog({
       }
     }
     return Array.from(map, ([id, name]) => ({ id, name })).sort((a, b) =>
-      a.name.localeCompare(b.name),
+      compare(a.name, b.name),
     );
-  }, [entries]);
+  }, [entries, compare]);
 
   const isFiltering = search.trim() !== "" || providerFilter !== "all";
 

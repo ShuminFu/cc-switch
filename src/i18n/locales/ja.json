@@ -49,7 +49,16 @@
     "retry": "再試行",
     "backgroundRefreshFailed": "データの更新に失敗しました。前回読み込んだ値を表示しています",
     "deletedWithUndo": "「{{name}}」を削除しました",
-    "undo": "元に戻す"
+    "undo": "元に戻す",
+    "deletedManyWithUndo_one": "{{count}} 件を削除しました",
+    "deletedManyWithUndo_other": "{{count}} 件を削除しました",
+    "autoSave": {
+      "saved": "保存しました",
+      "failed": "保存できませんでした: {{error}}",
+      "hint": "変更は自動的に保存されます。",
+      "intRange": "{{min}}〜{{max}} の整数を入力してください",
+      "onBlurHint": "入力欄を離れるか Enter キーを押すと保存されます。"
+    }
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -145,9 +154,6 @@
     "dragHandle": "ドラッグで並べ替え",
     "searchPlaceholder": "名前・メモ・URL・モデルで検索...",
     "searchAriaLabel": "プロバイダーを検索",
-    "searchScopeHint": "名前・メモ・サイト・Base URL・モデルを対象に検索します。",
-    "searchCloseHint": "Esc で閉じる",
-    "searchCloseAriaLabel": "検索を閉じる",
     "noSearchResults": "一致するプロバイダーがありません。",
     "duplicate": "複製",
     "sortUpdateFailed": "並び順の更新に失敗しました",
@@ -209,6 +215,16 @@
       "copyTo": "別のアプリにコピー",
       "copiedTo": "「{{name}}」を {{app}} にコピーしました",
       "copyToFailed": "コピーに失敗しました：{{error}}"
+    },
+    "bulk": {
+      "addToFailover": "フェイルオーバーキューに追加",
+      "removeFromFailover": "フェイルオーバーキューから削除",
+      "nothingDeletable": "使用中のプロバイダーと読み取り専用のプロバイダーは削除できません",
+      "deleteTitle": "選択したプロバイダーを削除",
+      "deleteMessage_one": "{{count}} 件のプロバイダーを削除しますか？数秒間は元に戻せます。",
+      "deleteMessage_other": "{{count}} 件のプロバイダーを削除しますか？数秒間は元に戻せます。",
+      "deleteSkipped_one": "使用中または読み取り専用の {{count}} 件は残します。",
+      "deleteSkipped_other": "使用中または読み取り専用の {{count}} 件は残します。"
     }
   },
   "claudeCode": {
@@ -919,7 +935,8 @@
       "pricingSaveFailed": "課金設定の保存に失敗しました: {{error}}",
       "pricingLoadFailed": "課金設定の読み込みに失敗しました: {{error}}",
       "defaultCostMultiplierRequired": "デフォルト倍率は必須です",
-      "defaultCostMultiplierInvalid": "デフォルト倍率の形式が正しくありません"
+      "defaultCostMultiplierInvalid": "デフォルト倍率の形式が正しくありません",
+      "invalidUrl": "http://127.0.0.1:7890 や socks5://127.0.0.1:1080 のようなプロキシ URL を入力してください"
     },
     "saveFailedGeneric": "保存に失敗しました。もう一度お試しください",
     "syncEncryption": {

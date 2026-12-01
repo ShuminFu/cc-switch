@@ -7,9 +7,16 @@ import {
 } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import "@testing-library/jest-dom";
-import { createContext, useContext, type ComponentProps } from "react";
+import {
+  createContext,
+  useContext,
+  useState,
+  type ComponentProps,
+} from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SettingsPage } from "@/components/settings/SettingsPage";
+import { http, HttpResponse } from "msw";
+import { server } from "../msw/server";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -23,7 +30,10 @@ vi.mock("sonner", () => ({
 
 const tMock = vi.fn((key: string) => key);
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: tMock }),
+  useTranslation: () => ({
+    t: tMock,
+    i18n: { language: "en", resolvedLanguage: "en" },
+  }),
 }));
 
 vi.mock("@/hooks/useProxyStatus", () => ({
@@ -168,11 +178,25 @@ vi.mock("@/components/ui/dialog", () => ({
 
 vi.mock("@/components/ui/tabs", () => {
   return {
-    Tabs: ({ value, onValueChange, children }: any) => (
-      <TabsContext.Provider value={{ value, onValueChange }}>
-        <div data-testid="tabs">{children}</div>
-      </TabsContext.Provider>
-    ),
+    Tabs: function MockTabs({
+      value,
+      defaultValue,
+      onValueChange,
+      children,
+    }: any) {
+      // uncontrolled tabs (e.g. the per-app failover tabs) use defaultValue
+      const [local, setLocal] = useState(defaultValue);
+      const current = value ?? local;
+      const change = (next: string) => {
+        setLocal(next);
+        onValueChange?.(next);
+      };
+      return (
+        <TabsContext.Provider value={{ value: current, onValueChange: change }}>
+          <div data-testid="tabs">{children}</div>
+        </TabsContext.Provider>
+      );
+    },
     TabsList: ({ children }: any) => <div>{children}</div>,
     TabsTrigger: ({ value, children }: any) => {
       const ctx = useContext(TabsContext);
@@ -393,17 +417,90 @@ describe("SettingsPage Component", () => {
     expect(onImportSuccess).toHaveBeenCalledTimes(1);
   });
 
-  it("Advanced has no Save button; directory edits auto-save (UX-08)", async () => {
+  /** Opens every collapsed accordion section of the current tab. */
+  async function expandAllSections() {
+    for (let i = 0; i < 20; i++) {
+      const closed = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          'h3[data-state="closed"] > button[aria-expanded="false"]',
+        ),
+      );
+      if (closed.length === 0) return;
+      await act(async () => {
+        closed.forEach((trigger) => fireEvent.click(trigger));
+      });
+    }
+    throw new Error("accordion sections kept collapsing");
+  }
+
+  it("no Save button anywhere in Settings, with every section expanded (UX-08)", async () => {
+    Element.prototype.scrollIntoView ??= vi.fn();
+    // every backend call fails fast: the panels render their (error) state
+    // (pricing loads, so its defaults table is really rendered)
+    server.use(
+      http.post("http://tauri.local/get_model_pricing", () =>
+        HttpResponse.json([]),
+      ),
+      http.post("http://tauri.local/get_default_cost_multiplier", () =>
+        HttpResponse.json("1"),
+      ),
+      http.post("http://tauri.local/get_pricing_model_source", () =>
+        HttpResponse.json("response"),
+      ),
+      http.post("http://tauri.local/:command", () =>
+        HttpResponse.text("unavailable in this test", { status: 500 }),
+      ),
+    );
+    renderSettingsPage();
+    const noSaveButton = () =>
+      expect(screen.queryAllByRole("button", { name: /common\.save/ })).toEqual(
+        [],
+      );
+
+    noSaveButton();
+
+    fireEvent.click(screen.getByText("settings.tabAdvanced"));
+    await expandAllSections();
+    // the auto-saving panels are really rendered (not vacuous)
+    expect(await screen.findByLabelText("streamCheck.timeout")).toBeVisible();
+    expect(
+      screen.getByText("settings.advanced.logConfig.title"),
+    ).toBeInTheDocument();
+    noSaveButton();
+
+    fireEvent.click(screen.getByText("settings.tabProxy"));
+    await expandAllSections();
+    expect(
+      await screen.findByLabelText("proxy.settings.fields.listenPort.label"),
+    ).toBeVisible();
+    expect(
+      await screen.findByLabelText("settings.globalProxy.label"),
+    ).toBeVisible();
+    expect(
+      await screen.findByLabelText("proxy.autoFailover.maxRetries"),
+    ).toBeVisible();
+    noSaveButton();
+
+    fireEvent.click(screen.getByText("usage.title"));
+    // the usage dashboard is lazy-loaded
+    await screen.findByText("settings.advanced.pricing.title");
+    await expandAllSections();
+    expect(
+      await screen.findAllByLabelText("a11y.costMultiplierFor"),
+    ).not.toHaveLength(0);
+    noSaveButton();
+
+    fireEvent.click(screen.getByText("settings.tabAuth"));
+    noSaveButton();
+  });
+
+  it("directory edits auto-save, debounced (UX-08)", async () => {
     vi.useFakeTimers();
     try {
       const onOpenChange = vi.fn();
       renderSettingsPage({ onOpenChange });
 
       fireEvent.click(screen.getByText("settings.tabAdvanced"));
-      expect(
-        screen.queryByRole("button", { name: /common\.save/ }),
-      ).not.toBeInTheDocument();
-
       fireEvent.click(screen.getByText("settings.advanced.configDir.title"));
       fireEvent.click(screen.getByText("change-directory"));
       fireEvent.click(screen.getByText("change-app-config"));

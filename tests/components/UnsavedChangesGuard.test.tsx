@@ -10,7 +10,7 @@ import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
 import McpFormModal from "@/components/mcp/McpFormModal";
 import PromptFormPanel from "@/components/prompts/PromptFormPanel";
 import { UniversalProviderFormModal } from "@/components/universal/UniversalProviderFormModal";
-import type { Provider } from "@/types";
+import type { McpServer, Provider } from "@/types";
 import { setSettings } from "../msw/state";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
@@ -162,6 +162,112 @@ describe("unsaved-changes guard (UX-02)", () => {
     await user.type(screen.getByLabelText("prompts.name"), "Rules");
     escOnPanel();
     await expectAsks(onClose);
+  });
+
+  describe("edit modes (loaded data is the baseline)", () => {
+    const mcpServer: McpServer = {
+      id: "fetch",
+      name: "Fetch Server",
+      server: { type: "stdio", command: "uvx", args: ["mcp-server-fetch"] },
+      apps: { claude: true, codex: false, gemini: false },
+      description: "fetches pages",
+    } as McpServer;
+
+    it("MCP server form (edit): untouched or focused-only closes, an edit asks", async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      renderWithClient(
+        <McpFormModal
+          editingId="fetch"
+          initialData={mcpServer}
+          onSave={vi.fn()}
+          onClose={onClose}
+        />,
+      );
+      const name = await screen.findByDisplayValue("Fetch Server");
+      escOnPanel();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      onClose.mockClear();
+
+      // focusing a field (first interaction) is not an edit
+      await user.click(name);
+      escOnPanel();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      onClose.mockClear();
+
+      await user.type(name, " 2");
+      escOnPanel();
+      await expectAsks(onClose);
+    });
+
+    it("prompt form (edit): clean closes, an edit asks, typing it back is clean", async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      renderWithClient(
+        <PromptFormPanel
+          appId="claude"
+          editingId="rules"
+          initialData={{
+            id: "rules",
+            name: "Rules",
+            content: "Be terse.",
+            description: "house rules",
+            enabled: true,
+          }}
+          onSave={vi.fn()}
+          onClose={onClose}
+        />,
+      );
+      const name = screen.getByLabelText("prompts.name");
+      await waitFor(() => expect(name).toHaveValue("Rules"));
+      escOnPanel();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      onClose.mockClear();
+
+      await user.type(name, "!");
+      escOnPanel();
+      await expectAsks(onClose);
+      fireEvent.click(
+        screen.getByRole("button", { name: "common.keepEditing" }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByText("common.discardChangesTitle")).toBeNull(),
+      );
+
+      await user.type(name, "{Backspace}");
+      expect(name).toHaveValue("Rules");
+      escOnPanel();
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("universal provider form (edit): clean closes, an edit asks", async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      renderWithClient(
+        <UniversalProviderFormModal
+          isOpen
+          onClose={onClose}
+          onSave={vi.fn()}
+          editingProvider={{
+            id: "u1",
+            name: "My Gateway",
+            providerType: "custom",
+            apps: { claude: true, codex: true, gemini: false },
+            baseUrl: "https://gw.example.com",
+            apiKey: "sk-test",
+            models: {},
+          }}
+        />,
+      );
+      const name = await screen.findByDisplayValue("My Gateway");
+      escOnPanel();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      onClose.mockClear();
+
+      await user.type(name, " EU");
+      escOnPanel();
+      await expectAsks(onClose);
+    });
   });
 
   it("universal provider form: clean closes at once, dirty asks", async () => {

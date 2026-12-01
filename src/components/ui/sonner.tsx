@@ -10,6 +10,12 @@ export function Toaster() {
 
   return (
     <SonnerToaster
+      // A modal Radix dialog (FullScreenPanel, Dialog) sets
+      // `pointer-events: none` on <body>; toasts (e.g. "Undo") must stay
+      // clickable above it. The list itself has no height (toasts are
+      // absolutely positioned), so this blocks nothing else. Its aria-live
+      // <section> is kept visible by Radix's aria-hidden pass.
+      style={{ pointerEvents: "auto" }}
       position="top-center"
       richColors
       theme={sonnerTheme}

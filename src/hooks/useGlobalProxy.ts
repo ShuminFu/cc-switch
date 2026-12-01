@@ -33,27 +33,17 @@ export function useGlobalProxyUrl() {
  */
 export function useSetGlobalProxyUrl() {
   const queryClient = useQueryClient();
-  const { t } = useTranslation();
 
   return useMutation({
     mutationFn: setGlobalProxyUrl,
+    // UX-08: the settings form shows saved / failed inline
     onSuccess: () => {
-      toast.success(t("settings.globalProxy.saved"));
       void queryClient.invalidateQueries({
         queryKey: queryKeys.globalProxy.url,
       });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.globalProxy.upstreamStatus,
       });
-    },
-    onError: (error: unknown) => {
-      const message =
-        error instanceof Error
-          ? error.message
-          : typeof error === "string"
-            ? error
-            : "Unknown error";
-      toast.error(t("settings.globalProxy.saveFailed", { error: message }));
     },
   });
 }

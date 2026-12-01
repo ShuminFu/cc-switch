@@ -49,7 +49,16 @@
     "retry": "Retry",
     "backgroundRefreshFailed": "Refreshing data failed; showing the last loaded values",
     "deletedWithUndo": "Deleted \"{{name}}\"",
-    "undo": "Undo"
+    "undo": "Undo",
+    "deletedManyWithUndo_one": "Deleted {{count}} item",
+    "deletedManyWithUndo_other": "Deleted {{count}} items",
+    "autoSave": {
+      "saved": "Saved",
+      "failed": "Couldn't save: {{error}}",
+      "hint": "Changes are saved automatically.",
+      "intRange": "Enter a whole number from {{min}} to {{max}}",
+      "onBlurHint": "Saved when you leave the field or press Enter."
+    }
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -145,9 +154,6 @@
     "dragHandle": "Drag to reorder",
     "searchPlaceholder": "Search name, notes, URL or model...",
     "searchAriaLabel": "Search providers",
-    "searchScopeHint": "Matches provider name, notes, website, base URL and model.",
-    "searchCloseHint": "Press Esc to close",
-    "searchCloseAriaLabel": "Close provider search",
     "noSearchResults": "No providers match your search.",
     "duplicate": "Duplicate",
     "sortUpdateFailed": "Failed to update sort order",
@@ -209,6 +215,16 @@
       "copyTo": "Copy to another app",
       "copiedTo": "Copied “{{name}}” to {{app}}",
       "copyToFailed": "Copy failed: {{error}}"
+    },
+    "bulk": {
+      "addToFailover": "Add to failover queue",
+      "removeFromFailover": "Remove from failover queue",
+      "nothingDeletable": "The provider in use and read-only providers can't be deleted",
+      "deleteTitle": "Delete selected providers",
+      "deleteMessage_one": "Delete {{count}} provider? You can undo for a few seconds.",
+      "deleteMessage_other": "Delete {{count}} providers? You can undo for a few seconds.",
+      "deleteSkipped_one": "{{count}} provider in use or read-only is kept.",
+      "deleteSkipped_other": "{{count}} providers in use or read-only are kept."
     }
   },
   "claudeCode": {
@@ -923,7 +939,8 @@
       "pricingSaveFailed": "Failed to save pricing defaults: {{error}}",
       "pricingLoadFailed": "Failed to load pricing defaults: {{error}}",
       "defaultCostMultiplierRequired": "Default multiplier is required",
-      "defaultCostMultiplierInvalid": "Invalid multiplier format"
+      "defaultCostMultiplierInvalid": "Invalid multiplier format",
+      "invalidUrl": "Enter a proxy URL such as http://127.0.0.1:7890 or socks5://127.0.0.1:1080"
     },
     "saveFailedGeneric": "Save failed, please try again",
     "syncEncryption": {

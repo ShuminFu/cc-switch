@@ -49,7 +49,16 @@
     "retry": "重試",
     "backgroundRefreshFailed": "重新整理資料失敗，目前顯示的是上次載入的資料",
     "deletedWithUndo": "已刪除「{{name}}」",
-    "undo": "復原"
+    "undo": "復原",
+    "deletedManyWithUndo_one": "已刪除 {{count}} 項",
+    "deletedManyWithUndo_other": "已刪除 {{count}} 項",
+    "autoSave": {
+      "saved": "已儲存",
+      "failed": "儲存失敗：{{error}}",
+      "hint": "變更會自動儲存。",
+      "intRange": "請輸入 {{min}} 到 {{max}} 之間的整數",
+      "onBlurHint": "離開輸入框或按 Enter 時儲存。"
+    }
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",
@@ -145,9 +154,6 @@
     "dragHandle": "拖曳排序",
     "searchPlaceholder": "搜尋名稱、備註、URL 或模型...",
     "searchAriaLabel": "搜尋供應商",
-    "searchScopeHint": "比對供應商名稱、備註、網址、Base URL 與模型。",
-    "searchCloseHint": "按 Esc 關閉",
-    "searchCloseAriaLabel": "關閉供應商搜尋",
     "noSearchResults": "沒有符合搜尋條件的供應商。",
     "duplicate": "複製",
     "sortUpdateFailed": "排序更新失敗",
@@ -209,6 +215,16 @@
       "copyTo": "複製到其他應用程式",
       "copiedTo": "已將「{{name}}」複製到 {{app}}",
       "copyToFailed": "複製失敗：{{error}}"
+    },
+    "bulk": {
+      "addToFailover": "加入容錯移轉佇列",
+      "removeFromFailover": "移出容錯移轉佇列",
+      "nothingDeletable": "使用中的供應商和唯讀供應商無法刪除",
+      "deleteTitle": "刪除所選供應商",
+      "deleteMessage_one": "刪除 {{count}} 個供應商？幾秒內可復原。",
+      "deleteMessage_other": "刪除 {{count}} 個供應商？幾秒內可復原。",
+      "deleteSkipped_one": "{{count}} 個使用中或唯讀的供應商將被保留。",
+      "deleteSkipped_other": "{{count}} 個使用中或唯讀的供應商將被保留。"
     }
   },
   "claudeCode": {
@@ -890,7 +906,8 @@
       "pricingSaveFailed": "儲存計費設定失敗：{{error}}",
       "pricingLoadFailed": "載入計費設定失敗：{{error}}",
       "defaultCostMultiplierRequired": "預設倍率不能為空",
-      "defaultCostMultiplierInvalid": "預設倍率格式不正確"
+      "defaultCostMultiplierInvalid": "預設倍率格式不正確",
+      "invalidUrl": "請輸入代理位址，例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
     },
     "saveFailedGeneric": "儲存失敗，請重試",
     "manualInstallCommands": "手動安裝指令",

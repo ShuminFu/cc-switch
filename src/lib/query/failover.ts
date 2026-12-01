@@ -10,19 +10,6 @@ import { appLabel } from "@/config/appLabels";
 // ========== 熔断器 Hooks ==========
 
 /**
- * 获取供应商健康状态
- */
-export function useProviderHealth(providerId: string, appType: string) {
-  return useQuery({
-    queryKey: queryKeys.failover.providerHealth(providerId, appType),
-    queryFn: () => failoverApi.getProviderHealth(providerId, appType),
-    enabled: !!providerId && !!appType,
-    refetchInterval: 5000, // 每 5 秒刷新一次
-    retry: false,
-  });
-}
-
-/**
  * PERF-11: breaker health of every provider of an app, as one query polled
  * every 5 s — only while `enabled` (proxy running and the app taken over);
  * otherwise no health IPC at all. Returns health by provider id; providers
@@ -63,12 +50,9 @@ export function useResetCircuitBreaker() {
       appType: string;
     }) => failoverApi.resetCircuitBreaker(providerId, appType),
     onSuccess: (_, variables) => {
-      // 刷新健康状态
+      // 刷新健康状态（PERF-11：按应用批量查询）
       void queryClient.invalidateQueries({
-        queryKey: queryKeys.failover.providerHealth(
-          variables.providerId,
-          variables.appType,
-        ),
+        queryKey: queryKeys.failover.appHealth(variables.appType),
       });
       // 刷新供应商列表（因为可能发生了自动恢复切换）
       void queryClient.invalidateQueries({
@@ -200,12 +184,9 @@ export function useRemoveFromFailoverQueue() {
       void queryClient.invalidateQueries({
         queryKey: queryKeys.providers.byApp(variables.appType),
       });
-      // 清除该供应商的健康状态缓存（退出队列后不再需要健康监控）
+      // 刷新该应用的健康状态（PERF-11：按应用批量查询）
       void queryClient.invalidateQueries({
-        queryKey: queryKeys.failover.providerHealth(
-          variables.providerId,
-          variables.appType,
-        ),
+        queryKey: queryKeys.failover.appHealth(variables.appType),
       });
       // 清除该供应商的熔断器统计缓存
       void queryClient.invalidateQueries({

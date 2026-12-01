@@ -26,6 +26,8 @@ interface ProvidersViewProps {
   onOpenTerminal: (provider: Provider) => Promise<void>;
   onCreate: () => void;
   onSetAsDefaultModel: (provider: Provider) => Promise<unknown> | void;
+  /** UX-07: soft-delete several providers (one undo toast). */
+  onBulkDelete?: (providers: Provider[]) => void;
 }
 
 /** REF-14: the provider list page, with per-app actions wired in. */

@@ -65,7 +65,6 @@ function renderPanel() {
 }
 
 const multipliers = () => screen.getAllByRole("spinbutton");
-const saveButton = () => screen.getByRole("button", { name: "common.save" });
 
 describe("PricingConfigPanel (QA-09)", () => {
   beforeEach(() => {
@@ -98,11 +97,12 @@ describe("PricingConfigPanel (QA-09)", () => {
     expect(comboboxes[2]).toHaveTextContent(
       "settings.globalProxy.pricingModelSourceRequest",
     );
-    // Nothing changed yet.
-    expect(saveButton()).toBeDisabled();
+    // UX-08: no Save button; nothing is saved until something changes
+    expect(screen.queryByRole("button", { name: "common.save" })).toBeNull();
+    expect(proxyApiMock.setDefaultCostMultiplier).not.toHaveBeenCalled();
   });
 
-  it("saves edited multipliers and model source for every app", async () => {
+  it("auto-saves the apps whose multiplier or model source changed (UX-08)", async () => {
     renderPanel();
     await waitFor(() => expect(multipliers()).toHaveLength(4));
 
@@ -113,63 +113,61 @@ describe("PricingConfigPanel (QA-09)", () => {
         name: "settings.globalProxy.pricingModelSourceRequest",
       }),
     );
-    expect(saveButton()).toBeEnabled();
-    fireEvent.click(saveButton());
 
     await waitFor(() =>
-      expect(toastMock.success).toHaveBeenCalledWith(
-        "settings.globalProxy.pricingSaved",
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "common.autoSave.saved",
       ),
     );
     expect(proxyApiMock.setDefaultCostMultiplier).toHaveBeenCalledWith(
       "claude",
       "2.5",
     );
-    expect(proxyApiMock.setDefaultCostMultiplier).toHaveBeenCalledWith(
-      "codex",
-      "1.5",
-    );
     expect(proxyApiMock.setPricingModelSource).toHaveBeenCalledWith(
       "codex",
       "request",
     );
-    expect(proxyApiMock.setDefaultCostMultiplier).toHaveBeenCalledTimes(4);
-    // Saved state becomes the new baseline.
-    await waitFor(() => expect(saveButton()).toBeDisabled());
+    // unchanged apps are not rewritten
+    expect(proxyApiMock.setDefaultCostMultiplier).toHaveBeenCalledTimes(2);
+    expect(proxyApiMock.setDefaultCostMultiplier).not.toHaveBeenCalledWith(
+      "gemini",
+      expect.anything(),
+    );
   });
 
-  it("rejects an empty or invalid multiplier without saving", async () => {
-    renderPanel();
+  it("marks an empty or invalid multiplier and does not save it (UX-08)", async () => {
+    const { unmount } = renderPanel();
     await waitFor(() => expect(multipliers()).toHaveLength(4));
 
     fireEvent.change(multipliers()[1], { target: { value: "" } });
-    fireEvent.click(saveButton());
-    expect(toastMock.error).toHaveBeenCalledWith(
-      "apps.codex: settings.globalProxy.defaultCostMultiplierRequired",
+    expect(multipliers()[1]).toHaveAttribute("aria-invalid", "true");
+    expect(multipliers()[1]).toHaveAccessibleDescription(
+      "settings.globalProxy.defaultCostMultiplierRequired",
     );
 
     fireEvent.change(multipliers()[1], { target: { value: "-1" } });
-    fireEvent.click(saveButton());
-    expect(toastMock.error).toHaveBeenCalledWith(
-      "apps.codex: settings.globalProxy.defaultCostMultiplierInvalid",
+    expect(multipliers()[1]).toHaveAccessibleDescription(
+      "settings.globalProxy.defaultCostMultiplierInvalid",
     );
+    // even the unmount flush is blocked by the invalid value
+    unmount();
+    await Promise.resolve();
     expect(proxyApiMock.setDefaultCostMultiplier).not.toHaveBeenCalled();
   });
 
-  it("reports a failed save and keeps the edit", async () => {
+  it("reports a failed save inline and keeps the edit (UX-08)", async () => {
     proxyApiMock.setDefaultCostMultiplier.mockRejectedValue("disk full");
     renderPanel();
     await waitFor(() => expect(multipliers()).toHaveLength(4));
 
     fireEvent.change(multipliers()[3], { target: { value: "3" } });
-    fireEvent.click(saveButton());
 
     await waitFor(() =>
-      expect(toastMock.error).toHaveBeenCalledWith(
-        "settings.globalProxy.pricingSaveFailed",
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "common.autoSave.failed",
       ),
     );
-    expect(saveButton()).toBeEnabled();
+    expect((multipliers()[3] as HTMLInputElement).value).toBe("3");
   });
 
   it("reports a failed config load", async () => {
