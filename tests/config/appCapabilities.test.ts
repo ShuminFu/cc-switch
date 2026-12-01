@@ -39,12 +39,22 @@ describe("app capabilities (REF-10)", () => {
       "opencode",
       "hermes",
     ]);
-    expect(MCP_APP_IDS).toEqual(SKILLS_APP_IDS);
+    // OpenClaw has MCP (`mcp.servers`, FEAT-10) but no skills
+    expect(MCP_APP_IDS).toEqual([
+      "claude",
+      "codex",
+      "gemini",
+      "grokbuild",
+      "opencode",
+      "openclaw",
+      "hermes",
+    ]);
     // every MCP-capable app has a flag in the generated `McpApps` (REF-24)
     expect(MCP_APP_IDS).toEqual(
       APP_IDS.filter((id) => APP_CAPABILITIES[id].mcp),
     );
-    expect(APP_CAPABILITIES.openclaw.mcp).toBe(false);
+    expect(APP_CAPABILITIES.openclaw.mcp).toBe(true);
+    expect(APP_CAPABILITIES.openclaw.skills).toBe(false);
     expect(APP_CAPABILITIES["claude-desktop"].prompts).toBe(false);
   });
 });

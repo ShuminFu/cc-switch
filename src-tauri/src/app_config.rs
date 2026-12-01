@@ -15,6 +15,8 @@ pub struct McpApps {
     pub grokbuild: bool,
     pub opencode: bool,
     pub hermes: bool,
+    /// OpenClaw `mcp.servers`（FEAT-10，OpenClaw 2026.11 起支持）
+    pub openclaw: bool,
 }
 
 impl McpApps {
@@ -26,7 +28,7 @@ impl McpApps {
             AppType::Gemini => self.gemini,
             AppType::GrokBuild => self.grokbuild,
             AppType::OpenCode => self.opencode,
-            AppType::OpenClaw => false, // OpenClaw doesn't support MCP
+            AppType::OpenClaw => self.openclaw,
             AppType::Hermes => self.hermes,
             AppType::ClaudeDesktop => false,
         }
@@ -40,7 +42,7 @@ impl McpApps {
             AppType::Gemini => self.gemini = enabled,
             AppType::GrokBuild => self.grokbuild = enabled,
             AppType::OpenCode => self.opencode = enabled,
-            AppType::OpenClaw => {} // OpenClaw doesn't support MCP, ignore
+            AppType::OpenClaw => self.openclaw = enabled,
             AppType::Hermes => self.hermes = enabled,
             AppType::ClaudeDesktop => {} // Claude Desktop 3P provider config doesn't support MCP here
         }
@@ -67,6 +69,9 @@ impl McpApps {
         if self.hermes {
             apps.push(AppType::Hermes);
         }
+        if self.openclaw {
+            apps.push(AppType::OpenClaw);
+        }
         apps
     }
 
@@ -78,6 +83,7 @@ impl McpApps {
             && !self.grokbuild
             && !self.opencode
             && !self.hermes
+            && !self.openclaw
     }
 }
 

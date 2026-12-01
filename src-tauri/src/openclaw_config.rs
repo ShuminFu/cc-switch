@@ -847,6 +847,45 @@ pub fn remove_provider(id: &str) -> Result<OpenClawWriteOutcome, AppError> {
 }
 
 // ============================================================================
+// MCP Functions (FEAT-10)
+// ============================================================================
+
+/// 读取 `mcp.servers`（OpenClaw 2026.11 起的 MCP 服务器定义）
+pub fn get_mcp_servers() -> Result<Map<String, Value>, AppError> {
+    let config = read_openclaw_config()?;
+    Ok(config
+        .get("mcp")
+        .and_then(|m| m.get("servers"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// 一次读写更新 `mcp.servers`；`mcp` 下的其它键（`sessionIdleTtlMs`、`apps`）
+/// 与文件其余部分（含注释）保持不变，内容未变化时不写文件。
+pub fn update_mcp_servers(mutate: impl FnOnce(&mut Map<String, Value>)) -> Result<(), AppError> {
+    let config = read_openclaw_config()?;
+    let mut mcp = config
+        .get("mcp")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let had_servers = mcp.get("servers").is_some_and(Value::is_object);
+    let mut servers = mcp
+        .get("servers")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let before = servers.clone();
+    mutate(&mut servers);
+    if servers == before && (had_servers || servers.is_empty()) {
+        return Ok(());
+    }
+    mcp.insert("servers".to_string(), Value::Object(servers));
+    write_root_section("mcp", &Value::Object(mcp)).map(|_| ())
+}
+
+// ============================================================================
 // Provider Functions (Typed)
 // ============================================================================
 

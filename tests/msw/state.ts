@@ -165,6 +165,7 @@ let mcpConfigs: McpConfigState = {
         grokbuild: false,
         opencode: false,
         hermes: false,
+        openclaw: false,
       },
       server: {
         type: "stdio",
@@ -185,6 +186,7 @@ let mcpConfigs: McpConfigState = {
         grokbuild: false,
         opencode: false,
         hermes: false,
+        openclaw: false,
       },
       server: {
         type: "http",
@@ -232,6 +234,7 @@ export const resetProviderState = () => {
           grokbuild: false,
           opencode: false,
           hermes: false,
+          openclaw: false,
         },
         server: {
           type: "stdio",
@@ -252,6 +255,7 @@ export const resetProviderState = () => {
           grokbuild: false,
           opencode: false,
           hermes: false,
+          openclaw: false,
         },
         server: {
           type: "http",

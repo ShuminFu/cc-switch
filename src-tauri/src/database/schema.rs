@@ -67,7 +67,8 @@ impl Database {
             enabled_claude BOOLEAN NOT NULL DEFAULT 0, enabled_codex BOOLEAN NOT NULL DEFAULT 0,
             enabled_gemini BOOLEAN NOT NULL DEFAULT 0, enabled_grokbuild BOOLEAN NOT NULL DEFAULT 0,
             enabled_opencode BOOLEAN NOT NULL DEFAULT 0,
-            enabled_hermes BOOLEAN NOT NULL DEFAULT 0
+            enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
+            enabled_openclaw BOOLEAN NOT NULL DEFAULT 0
         )",
             [],
         )
@@ -645,6 +646,11 @@ impl Database {
                         log::info!("迁移数据库从 v21 到 v22（请求日志 routing_rule，PRX-F1）");
                         Self::migrate_v21_to_v22_request_log_routing_rule(conn)?;
                         Self::set_user_version(conn, 22)?;
+                    }
+                    22 => {
+                        log::info!("迁移数据库从 v22 到 v23（OpenClaw MCP 同步，FEAT-10）");
+                        Self::migrate_v22_to_v23_openclaw_mcp(conn)?;
+                        Self::set_user_version(conn, 23)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1576,6 +1582,19 @@ impl Database {
     /// v21 -> v22：请求日志记录命中的模型路由规则（PRX-F1）
     fn migrate_v21_to_v22_request_log_routing_rule(conn: &Connection) -> Result<(), AppError> {
         Self::ensure_request_log_routing_rule(conn)
+    }
+
+    /// v22 -> v23：MCP 服务器可同步到 OpenClaw（`mcp.servers`，FEAT-10）
+    fn migrate_v22_to_v23_openclaw_mcp(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "mcp_servers")? {
+            Self::add_column_if_missing(
+                conn,
+                "mcp_servers",
+                "enabled_openclaw",
+                "BOOLEAN NOT NULL DEFAULT 0",
+            )?;
+        }
+        Ok(())
     }
 
     fn seed_additive_proxy_config_rows(conn: &Connection) -> Result<(), AppError> {

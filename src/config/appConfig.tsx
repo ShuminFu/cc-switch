@@ -84,12 +84,13 @@ const MCP_APP_FLAGS: Record<McpAppId, true> = {
   gemini: true,
   grokbuild: true,
   opencode: true,
+  openclaw: true,
   hermes: true,
 };
 
 export const isMcpApp = (id: AppId): id is McpAppId => id in MCP_APP_FLAGS;
 
-/** App IDs shown in MCP panels (excludes OpenClaw); `tests/config/appCapabilities.test.ts`
+/** App IDs shown in MCP panels; `tests/config/appCapabilities.test.ts`
  * checks that the filter drops no app the capability table marks `mcp` */
 export const MCP_APP_IDS: McpAppId[] = appsWith("mcp").filter(isMcpApp);
 

@@ -63,7 +63,7 @@
     "app": "openclaw",
     "capabilities": {
       "proxyTakeover": true,
-      "mcp": false,
+      "mcp": true,
       "skills": false,
       "prompts": true,
       "profiles": true

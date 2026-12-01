@@ -83,6 +83,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       return {
         ...initialData.apps,
         grokbuild: initialData.apps.grokbuild ?? false,
+        openclaw: initialData.apps.openclaw ?? false,
       };
     }
     return {
@@ -92,6 +93,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       grokbuild: defaultEnabledApps.includes("grokbuild"),
       opencode: defaultEnabledApps.includes("opencode"),
       hermes: defaultEnabledApps.includes("hermes"),
+      openclaw: defaultEnabledApps.includes("openclaw"),
     };
   });
 
@@ -699,6 +701,22 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                     className="text-sm text-foreground cursor-pointer select-none"
                   >
                     {t("mcp.unifiedPanel.apps.opencode")}
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="enable-openclaw"
+                    checked={enabledApps.openclaw}
+                    onCheckedChange={(checked: boolean) =>
+                      setEnabledApps({ ...enabledApps, openclaw: checked })
+                    }
+                  />
+                  <label
+                    htmlFor="enable-openclaw"
+                    className="text-sm text-foreground cursor-pointer select-none"
+                  >
+                    {t("mcp.unifiedPanel.apps.openclaw")}
                   </label>
                 </div>
 

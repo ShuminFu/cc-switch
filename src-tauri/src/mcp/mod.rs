@@ -10,12 +10,14 @@
 //! - `gemini` - Gemini MCP 同步和导入
 //! - `opencode` - OpenCode MCP 同步和导入（含 local/remote 格式转换）
 //! - `hermes` - Hermes MCP 同步和导入
+//! - `openclaw` - OpenClaw MCP 同步和导入（`mcp.servers`，FEAT-10）
 
 mod claude;
 mod codex;
 mod gemini;
 mod grokbuild;
 mod hermes;
+mod openclaw;
 mod opencode;
 mod validation;
 
@@ -39,6 +41,10 @@ pub use grokbuild::{
 pub use hermes::{
     import_from_hermes, project_servers_to_hermes, remove_server_from_hermes,
     sync_single_server_to_hermes,
+};
+pub use openclaw::{
+    import_from_openclaw, project_servers_to_openclaw, remove_server_from_openclaw,
+    sync_single_server_to_openclaw,
 };
 pub use opencode::{
     import_from_opencode, project_servers_to_opencode, remove_server_from_opencode,

@@ -27,6 +27,7 @@ describe("McpImportConflictsDialog (MCP-11)", () => {
               grokbuild: false,
               opencode: false,
               hermes: false,
+              openclaw: false,
             },
           } as any,
         }}

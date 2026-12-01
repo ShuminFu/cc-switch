@@ -112,7 +112,7 @@ impl McpService {
     ) -> Vec<(AppType, AppError)> {
         let mut failures = Vec::new();
         for app in AppType::all() {
-            if matches!(app, AppType::OpenClaw | AppType::ClaudeDesktop) {
+            if super::mcp_target::mcp_target(&app).is_none() {
                 continue;
             }
             let was = prev.is_some_and(|p| p.apps.is_enabled_for(&app));
@@ -416,18 +416,24 @@ impl McpService {
         Self::import_via(state, AppType::Hermes, crate::mcp::import_from_hermes)
     }
 
+    /// 从 OpenClaw 导入 MCP（`mcp.servers`，FEAT-10）
+    pub fn import_from_openclaw(state: &AppState) -> Result<usize, AppError> {
+        Self::import_via(state, AppType::OpenClaw, crate::mcp::import_from_openclaw)
+    }
+
     pub fn import_from_all_apps(state: &AppState) -> Result<usize, AppError> {
         clear_import_conflicts();
         let mut total = 0;
         let mut failures: Vec<String> = Vec::new();
 
-        let results: [(&str, Result<usize, AppError>); 6] = [
+        let results: [(&str, Result<usize, AppError>); 7] = [
             ("claude", Self::import_from_claude(state)),
             ("codex", Self::import_from_codex(state)),
             ("gemini", Self::import_from_gemini(state)),
             ("grokbuild", Self::import_from_grokbuild(state)),
             ("opencode", Self::import_from_opencode(state)),
             ("hermes", Self::import_from_hermes(state)),
+            ("openclaw", Self::import_from_openclaw(state)),
         ];
         for (app, result) in results {
             match result {

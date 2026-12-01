@@ -407,6 +407,7 @@ type = "stdio"
       codex: false,
       gemini: false,
       grokbuild: false,
+      openclaw: false,
     });
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave).toHaveBeenCalledWith();
@@ -428,6 +429,7 @@ type = "stdio"
         grokbuild: false,
         opencode: false,
         hermes: false,
+        openclaw: false,
       },
     } as McpServer;
     renderForm({ editingId: "gh", initialData });
@@ -498,6 +500,7 @@ type = "stdio"
       grokbuild: false,
       opencode: false,
       hermes: false,
+      openclaw: false,
     });
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).not.toHaveBeenCalled();

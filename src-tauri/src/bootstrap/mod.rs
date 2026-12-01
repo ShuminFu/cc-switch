@@ -330,6 +330,14 @@ pub(crate) fn run_startup_imports(app_state: &AppState) {
             Ok(_) => log::debug!("○ No Hermes MCP servers found to import"),
             Err(e) => log::warn!("✗ Failed to import Hermes MCP: {e}"),
         }
+
+        match crate::services::mcp::McpService::import_from_openclaw(app_state) {
+            Ok(count) if count > 0 => {
+                log::info!("✓ Imported {count} MCP server(s) from OpenClaw");
+            }
+            Ok(_) => log::debug!("○ No OpenClaw MCP servers found to import"),
+            Err(e) => log::warn!("✗ Failed to import OpenClaw MCP: {e}"),
+        }
     }
 
     // 4. 导入提示词文件（表空时触发）

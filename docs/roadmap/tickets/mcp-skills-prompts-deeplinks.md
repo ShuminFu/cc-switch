@@ -1,6 +1,6 @@
 # MCP, Skills, Prompts and Deep Links (MCP-xx, SKILL-xx, PROMPT-xx, DL-xx)
 
-Out of scope here, because the main roadmap already covers them: skill zip-slip (SEC-01, ✅ done), splitting `skill.rs` (REF-25), deep-link stdio confirmation (SEC-07), remote `config_url` (FEAT-05), OpenClaw MCP (FEAT-10), and the usage-script sandbox (SEC-03, ✅ done).
+Out of scope here, because the main roadmap already covers them: skill zip-slip (SEC-01, ✅ done), splitting `skill.rs` (REF-25), deep-link stdio confirmation (SEC-07), remote `config_url` (FEAT-05), OpenClaw MCP (FEAT-10, ✅ done: `mcp.servers` in `openclaw.json`, OpenClaw 2026.11+), and the usage-script sandbox (SEC-03, ✅ done).
 Line references are against `613fef7`.
 
 **Common test gap.** Add MCP round-trip property tests for every app (unified → live → unified must be identical) to `src-tauri/tests/mcp_commands.rs`.

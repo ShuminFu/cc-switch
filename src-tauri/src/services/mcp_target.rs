@@ -36,6 +36,7 @@ struct GeminiMcp;
 struct GrokMcp;
 struct OpenCodeMcp;
 struct HermesMcp;
+struct OpenClawMcp;
 
 impl McpTarget for ClaudeMcp {
     fn upsert(&self, id: &str, spec: &Value) -> Result<(), AppError> {
@@ -110,6 +111,18 @@ impl McpTarget for HermesMcp {
     }
 }
 
+impl McpTarget for OpenClawMcp {
+    fn upsert(&self, id: &str, spec: &Value) -> Result<(), AppError> {
+        mcp::sync_single_server_to_openclaw(&Default::default(), id, spec)
+    }
+    fn remove(&self, id: &str) -> Result<(), AppError> {
+        mcp::remove_server_from_openclaw(id)
+    }
+    fn project(&self, upserts: &[(&str, &Value)], removes: &[&str]) -> Result<(), AppError> {
+        mcp::project_servers_to_openclaw(upserts, removes)
+    }
+}
+
 /// 应用 → MCP 投影目标；不支持 MCP 的应用返回 `None`
 pub(crate) fn mcp_target(app: &AppType) -> Option<&'static dyn McpTarget> {
     match app {
@@ -119,9 +132,10 @@ pub(crate) fn mcp_target(app: &AppType) -> Option<&'static dyn McpTarget> {
         AppType::GrokBuild => Some(&GrokMcp),
         AppType::OpenCode => Some(&OpenCodeMcp),
         AppType::Hermes => Some(&HermesMcp),
-        // Claude Desktop 3P 配置不使用 CC Switch 的 MCP 同步；
-        // OpenClaw 的 MCP 支持仍在开发中（Issue #4834）
-        AppType::ClaudeDesktop | AppType::OpenClaw => None,
+        // OpenClaw 2026.11 起在 openclaw.json 的 `mcp.servers` 保存 MCP（FEAT-10）
+        AppType::OpenClaw => Some(&OpenClawMcp),
+        // Claude Desktop 3P 配置不使用 CC Switch 的 MCP 同步
+        AppType::ClaudeDesktop => None,
     }
 }
 
@@ -267,6 +281,109 @@ mod tests {
                 "{path:?} rewritten on a no-op projection"
             );
         }
+    }
+
+    /// FEAT-10: OpenClaw `mcp.servers` projection keeps comments, other root
+    /// sections, other `mcp` keys, unmanaged servers and OpenClaw-only fields;
+    /// import reads the entries back; a no-op projection does not rewrite.
+    #[test]
+    #[serial_test::serial]
+    fn openclaw_projection_round_trips_and_preserves_the_file() {
+        let (_guard, home) = TestHome::new();
+        let path = crate::openclaw_config::get_openclaw_config_path();
+        assert!(path.starts_with(&home), "{path:?}");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{
+  // user comment
+  models: { mode: 'merge', providers: {} },
+  mcp: {
+    sessionIdleTtlMs: 60000,
+    servers: {
+      manual: { command: 'manual' },
+      stale: { command: 'old' },
+      managed: { url: 'https://old.example/mcp', transport: 'sse', enabled: false, requestTimeoutMs: 20000, auth: 'oauth' },
+    },
+  },
+}
+"#,
+        )
+        .unwrap();
+
+        let stdio = serde_json::json!({
+            "type": "stdio", "command": "npx", "args": ["-y", "pkg"], "env": {"K": "v"}
+        });
+        let remote = serde_json::json!({
+            "type": "http", "url": "https://new.example/mcp", "headers": {"Authorization": "Bearer t"}
+        });
+        let upserts: Vec<(&str, &Value)> = vec![("local", &stdio), ("managed", &remote)];
+        let removes = vec!["stale"];
+        let target = mcp_target(&AppType::OpenClaw).unwrap();
+        target.project(&upserts, &removes).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// user comment"), "{text}");
+        let cfg: Value = json5::from_str(&text).unwrap();
+        assert_eq!(cfg["models"]["mode"], "merge");
+        assert_eq!(cfg["mcp"]["sessionIdleTtlMs"], 60000);
+        let servers = &cfg["mcp"]["servers"];
+        assert_eq!(servers["manual"]["command"], "manual");
+        assert!(servers.get("stale").is_none());
+        assert_eq!(
+            servers["local"],
+            serde_json::json!({"command": "npx", "args": ["-y", "pkg"], "env": {"K": "v"}})
+        );
+        assert_eq!(servers["managed"]["url"], "https://new.example/mcp");
+        assert_eq!(servers["managed"]["transport"], "streamable-http");
+        assert_eq!(servers["managed"]["headers"]["Authorization"], "Bearer t");
+        assert_eq!(
+            servers["managed"]["enabled"], false,
+            "OpenClaw-only field kept"
+        );
+        assert_eq!(servers["managed"]["requestTimeoutMs"], 20000);
+        assert_eq!(servers["managed"]["auth"], "oauth");
+        assert!(servers["managed"].get("type").is_none());
+        // Manual check against a real OpenClaw: copy the projected file out and
+        // run `openclaw config validate` / `openclaw mcp list` on it.
+        if let Some(dump) = std::env::var_os("CC_SWITCH_OPENCLAW_MCP_DUMP") {
+            std::fs::copy(&path, dump).unwrap();
+        }
+
+        // Import reads the same entries back in the unified format
+        let mut config = crate::app_config::MultiAppConfig::default();
+        let imported = mcp::import_from_openclaw(&mut config).unwrap();
+        assert_eq!(imported, 3);
+        let imported = config.mcp.servers.as_ref().unwrap();
+        assert_eq!(imported["local"].server, stdio);
+        assert_eq!(imported["managed"].server, remote);
+        assert!(imported["manual"].apps.openclaw && !imported["manual"].apps.claude);
+
+        // No-op projection leaves the file untouched
+        let before = std::fs::read(&path).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        target.project(&upserts, &removes).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+
+        target.remove("local").unwrap();
+        let cfg: Value = json5::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(cfg["mcp"]["servers"].get("local").is_none());
+        assert!(cfg["mcp"]["servers"].get("manual").is_some());
+    }
+
+    /// Without an OpenClaw directory nothing is created
+    #[test]
+    #[serial_test::serial]
+    fn openclaw_projection_skips_missing_install() {
+        let (_guard, _home) = TestHome::new();
+        let stdio = serde_json::json!({"type": "stdio", "command": "x"});
+        mcp_target(&AppType::OpenClaw)
+            .unwrap()
+            .project(&[("a", &stdio)], &[])
+            .unwrap();
+        assert!(!crate::openclaw_config::get_openclaw_dir().exists());
     }
 
     #[test]

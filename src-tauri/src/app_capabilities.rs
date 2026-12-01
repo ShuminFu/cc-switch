@@ -47,8 +47,8 @@ impl AppType {
             // 多供应商共存应用：逐供应商透传接管（FEAT-09），无跨供应商故障转移；
             // 项目记录 live 中启用的供应商集合（FEAT-06）
             AppType::OpenCode => (true, true, true, true, true),
-            // OpenClaw 不支持 MCP 与 Skills
-            AppType::OpenClaw => (true, false, false, true, true),
+            // OpenClaw 的 MCP 在 `mcp.servers`（FEAT-10）；不支持 Skills
+            AppType::OpenClaw => (true, true, false, true, true),
             AppType::Hermes => (true, true, true, true, true),
         };
         AppCapabilities {
