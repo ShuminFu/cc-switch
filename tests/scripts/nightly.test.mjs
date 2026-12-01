@@ -40,9 +40,14 @@ describe("nightly workflow", () => {
 
   it("follows the toolchain and pinning rules", () => {
     expect(checkWorkflow("nightly.yml", text)).toEqual([]);
+    // Third-party actions by full SHA; the repository's own composite
+    // actions (CCS-1214) pin theirs internally (workflows.test.mjs).
     for (const m of text.matchAll(/uses:\s*(\S+)/g)) {
+      if (m[1].startsWith("./.github/actions/")) continue;
       expect(m[1], m[1]).toMatch(/@[0-9a-f]{40}$/);
     }
+    expect(text).toContain("uses: ./.github/actions/setup-linux-deps");
+    expect(text).not.toContain("apt-get");
   });
 
   it("runs the ignored tests with --ignored against MinIO (CCS-1411)", () => {

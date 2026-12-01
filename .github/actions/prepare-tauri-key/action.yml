@@ -1,0 +1,63 @@
+name: Tauri updater key
+description: >-
+  Checks the updater signing key before a build spends its time (CCS-1214):
+  the key is normalized and masked by scripts/tauri-signing-key.mjs and must
+  sign a probe file with the lockfile-pinned Tauri CLI, so a wrong format or
+  password fails here and not after the bundle was built. With `throwaway`
+  it first generates a password-less key (release dry run) and returns its
+  file. Needs `pnpm install` to have run.
+
+inputs:
+  signing-key:
+    description: The updater private key (any accepted format); ignored with `throwaway`.
+    required: false
+    default: ""
+  signing-key-password:
+    description: Its password.
+    required: false
+    default: ""
+  throwaway:
+    description: Generate and check a throw-away key instead.
+    required: false
+    default: "false"
+
+outputs:
+  key-file:
+    description: The throw-away key file (with `throwaway` only).
+    value: ${{ steps.throwaway.outputs.key-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Generate a throw-away updater key
+      id: throwaway
+      if: inputs.throwaway == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        key="$RUNNER_TEMP/throwaway-updater.key"
+        rm -f "$key" "$key.pub"
+        pnpm tauri signer generate --ci -p "" -w "$key"
+        echo "key-file=$key" >> "$GITHUB_OUTPUT"
+
+    - name: The key signs with the pinned Tauri CLI
+      shell: bash
+      env:
+        INPUT_KEY: ${{ inputs.signing-key }}
+        INPUT_PASSWORD: ${{ inputs.signing-key-password }}
+        KEY_FILE: ${{ steps.throwaway.outputs.key-file }}
+      run: |
+        set -euo pipefail
+        if [ -n "$KEY_FILE" ]; then
+          TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_FILE")"
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+        else
+          TAURI_SIGNING_PRIVATE_KEY="$INPUT_KEY"
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$INPUT_PASSWORD"
+        fi
+        export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+        probe="$RUNNER_TEMP/updater-key-probe.txt"
+        echo "cc-switch updater key probe" > "$probe"
+        node scripts/tauri-signing-key.mjs exec -- pnpm tauri signer sign "$probe"
+        test -s "$probe.sig"
+        rm -f "$probe" "$probe.sig"
