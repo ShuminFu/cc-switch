@@ -279,9 +279,20 @@ impl ProxyServer {
                             }
                         };
                         let Some(acceptor) = tls_acceptor.clone() else { continue };
+                        // SEC-09: at most MAX_TLS_HANDSHAKES handshakes run at
+                        // once; beyond that new connections are closed at once
+                        // instead of each holding a task for the full timeout.
+                        let Some(slot) = state.guard.try_tls_handshake_slot() else {
+                            log::debug!("[SEC-09] too many TLS handshakes in progress; closing {remote_addr}");
+                            drop(stream);
+                            continue;
+                        };
                         let (app, conn_shutdown) = (app.clone(), conn_shutdown_rx.clone());
                         connections.spawn(async move {
-                            match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                            let handshake =
+                                tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await;
+                            drop(slot);
+                            match handshake {
                                 Ok(Ok(tls)) => {
                                     serve_connection(tls, remote_addr, true, app, conn_shutdown).await
                                 }
