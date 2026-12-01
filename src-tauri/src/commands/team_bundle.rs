@@ -5,7 +5,6 @@ use tauri::State;
 use crate::services::team_bundle::{
     self, BundleSelection, SigningKeyInfo, TeamBundleImportResult, TeamBundlePreview,
 };
-use crate::settings::TrustedBundleKey;
 use crate::store::AppState;
 
 #[tauri::command]
@@ -16,23 +15,6 @@ pub fn get_bundle_signing_key() -> Option<SigningKeyInfo> {
 #[tauri::command]
 pub fn generate_bundle_signing_key() -> Result<SigningKeyInfo, String> {
     team_bundle::generate_signing_key().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn list_trusted_bundle_keys() -> Vec<TrustedBundleKey> {
-    crate::settings::get_settings().trusted_bundle_keys
-}
-
-#[tauri::command]
-pub fn remove_trusted_bundle_key(key_id: String) -> Result<bool, String> {
-    let mut keys = crate::settings::get_settings().trusted_bundle_keys;
-    let before = keys.len();
-    keys.retain(|k| k.key_id != key_id);
-    if keys.len() == before {
-        return Ok(false);
-    }
-    crate::settings::set_trusted_bundle_keys(keys).map_err(|e| e.to_string())?;
-    Ok(true)
 }
 
 /// Signs the selection and writes it to `path`.

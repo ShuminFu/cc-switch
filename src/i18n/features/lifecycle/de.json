@@ -93,8 +93,6 @@
     "export_one": "{{count}} Eintrag exportieren",
     "export_other": "{{count}} Einträge exportieren",
     "exported": "Signiertes Paket gespeichert",
-    "trustedKeys": "Vertrauenswürdige Signierende",
-    "untrust": "Diesem Signierenden nicht mehr vertrauen",
     "reviewTitle": "„{{name}}“ importieren",
     "reviewDescription": "Die Signatur ist gültig. Prüfen Sie vor dem Import alles, was das Paket hinzufügt.",
     "signedByYou": "Mit Ihrem eigenen Schlüssel signiert ({{keyId}}).",
@@ -116,5 +114,20 @@
     "confirmTitle": "API-Schlüssel im Klartext anzeigen?",
     "confirmMessage": "API-Schlüssel und Tokens in diesen Dateien sind maskiert. Beim Anzeigen erscheinen sie vollständig auf dem Bildschirm und können in Screenshots oder Bildschirmfreigaben landen.",
     "confirm": "Anzeigen"
+  },
+  "trustedKeys": {
+    "title": "Vertrauenswürdige Signaturschlüssel",
+    "hint": "minisign-Schlüssel, deren Team-Bundles und Preset-Pakete du vertraust. Das Entfernen eines Schlüssels widerruft ihn für beides.",
+    "none": "Noch keine vertrauenswürdigen Schlüssel",
+    "builtin": "Integriert",
+    "remove": "{{name}} entfernen",
+    "name": "Bezeichnung",
+    "publicKey": "minisign-Public-Key",
+    "purposeLabel": "Vertraut für",
+    "add": "Schlüssel vertrauen",
+    "purpose": {
+      "bundle": "Team-Bundles",
+      "pack": "Preset-Pakete"
+    }
   }
 }

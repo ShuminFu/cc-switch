@@ -5,7 +5,7 @@ use std::str::FromStr;
 use tauri::State;
 
 use crate::app_config::AppType;
-use crate::packs::{self, PackPreset, PackSummary, VendorKey};
+use crate::packs::{self, PackPreset, PackSummary};
 use crate::store::AppState;
 
 async fn blocking<T: Send + 'static>(
@@ -82,25 +82,6 @@ pub async fn install_staged_pack(sha256: String) -> Result<PackSummary, String> 
 #[tauri::command]
 pub async fn uninstall_pack(id: String) -> Result<(), String> {
     blocking(move || packs::uninstall_from(&packs::packs_dir(), &id)).await
-}
-
-/// The vendor key allowlist (built-in plus user-trusted keys).
-#[tauri::command]
-pub async fn list_pack_vendor_keys() -> Result<Vec<VendorKey>, String> {
-    Ok(packs::configured_vendor_keys())
-}
-
-#[tauri::command]
-pub async fn add_pack_vendor_key(
-    name: String,
-    publicKey: String,
-) -> Result<Vec<VendorKey>, String> {
-    blocking(move || packs::add_trusted_key(&name, &publicKey)).await
-}
-
-#[tauri::command]
-pub async fn remove_pack_vendor_key(keyId: String) -> Result<Vec<VendorKey>, String> {
-    blocking(move || packs::remove_trusted_key(&keyId)).await
 }
 
 /// Attach a pack's usage script to a provider. The script keeps the

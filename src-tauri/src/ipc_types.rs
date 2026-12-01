@@ -400,7 +400,7 @@ ipc_types! {
     crate::services::sync_engine::SnapshotHistoryEntry,
     crate::services::tool_lifecycle::ToolVersion,
     crate::session_manager::trash::TrashEntry,
-    crate::packs::VendorKey,
+    crate::trust::TrustedSigningKey,
 }
 
 /// The generated TypeScript module.

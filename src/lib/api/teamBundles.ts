@@ -8,15 +8,11 @@ export type {
   TeamBundle,
   TeamBundleImportResult,
   TeamBundlePreview,
-  TrustedBundleKey,
 } from "@/types/generated/ipc";
 
 export const teamBundlesApi = {
   getSigningKey: () => typedInvoke("get_bundle_signing_key"),
   generateSigningKey: () => typedInvoke("generate_bundle_signing_key"),
-  listTrustedKeys: () => typedInvoke("list_trusted_bundle_keys"),
-  removeTrustedKey: (keyId: string) =>
-    typedInvoke("remove_trusted_bundle_key", { keyId }),
   export: (
     path: string,
     name: string,

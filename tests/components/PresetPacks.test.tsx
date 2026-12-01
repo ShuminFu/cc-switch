@@ -1,7 +1,8 @@
 /**
  * Signed preset packs (CCS-735): installed pack presets appear in the
  * provider preset selector; the deep-link review shows a verified pack or
- * the backend's rejection; the settings gallery lists packs and keys.
+ * the backend's rejection; the settings gallery lists packs (their
+ * signing keys live in the shared trust store, CCS-1204).
  */
 import type { ReactNode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -163,36 +164,15 @@ describe("pack deep-link review (CCS-735)", () => {
 });
 
 describe("pack gallery (CCS-735)", () => {
-  it("lists installed packs and the vendor key allowlist", async () => {
+  it("lists installed packs and points to the shared trust store", async () => {
     server.use(
       http.post(`${TAURI}/list_packs`, () => HttpResponse.json([summary])),
-      http.post(`${TAURI}/list_pack_vendor_keys`, () =>
-        HttpResponse.json([
-          {
-            name: "CC Switch",
-            keyId: "C8028C9A573928E3",
-            builtin: true,
-            publicKey: "x",
-          },
-          {
-            name: "Acme",
-            keyId: "0123456789ABCDEF",
-            builtin: false,
-            publicKey: "y",
-          },
-        ]),
-      ),
       http.post(`${TAURI}/get_providers`, () => HttpResponse.json({})),
     );
     wrap(<PackGallerySection />);
     expect(await screen.findByTestId("pack-installed")).toHaveTextContent(
       "Acme Relay Pack",
     );
-    await waitFor(() =>
-      expect(screen.getAllByTestId("pack-vendor-key")).toHaveLength(2),
-    );
-    expect(
-      screen.getAllByRole("button", { name: "packs.removeKey" }),
-    ).toHaveLength(1);
+    expect(screen.getByText("packs.trustedKeysMoved")).toBeInTheDocument();
   });
 });

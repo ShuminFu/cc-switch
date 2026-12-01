@@ -15,7 +15,7 @@
 //!
 //! **Trust.** The signature must verify against a key on the vendor
 //! allowlist: the built-in keys (CC Switch's own release key) plus keys the
-//! user explicitly trusted in Settings → Preset packs. Every other entry of
+//! user explicitly trusted (the shared trust store, `crate::trust`, CCS-1204). Every other entry of
 //! the archive must be listed in the signed manifest with its SHA-256, and
 //! nothing else may be present, so an unsigned, re-signed-by-a-stranger or
 //! tampered pack is rejected. Installed archives are verified again
@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use minisign_verify::{PublicKey, Signature};
+use minisign_verify::Signature;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -127,34 +127,7 @@ pub struct VendorKey {
     pub public_key: String,
 }
 
-fn key_line(encoded: &str) -> Option<String> {
-    let text = STANDARD
-        .decode(encoded.trim())
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .unwrap_or_else(|| encoded.to_string());
-    text.lines()
-        .map(str::trim)
-        .rfind(|line| !line.is_empty() && !line.starts_with("untrusted comment:"))
-        .map(str::to_string)
-}
-
-/// minisign key id (hex, as `minisign` prints it).
-pub fn key_id(encoded: &str) -> Option<String> {
-    let raw = STANDARD.decode(key_line(encoded)?).ok()?;
-    if raw.len() != 42 || &raw[..2] != b"Ed" {
-        return None;
-    }
-    let mut id = [0u8; 8];
-    id.copy_from_slice(&raw[2..10]);
-    Some(format!("{:016X}", u64::from_le_bytes(id)))
-}
-
-pub fn parse_public_key(encoded: &str) -> Result<PublicKey, AppError> {
-    let line = key_line(encoded).ok_or_else(|| pack_error("Empty minisign public key"))?;
-    PublicKey::from_base64(&line)
-        .map_err(|e| pack_error(format!("Invalid minisign public key: {e}")))
-}
+pub use crate::trust::key_id;
 
 /// Built-in vendor keys: CC Switch's own release key.
 fn builtin_keys() -> Vec<VendorKey> {
@@ -199,53 +172,16 @@ pub fn vendor_keys(trusted: &[TrustedKey]) -> Vec<VendorKey> {
     keys
 }
 
-fn trusted_keys_path() -> PathBuf {
-    packs_dir().join("trusted-keys.json")
-}
-
-/// Vendor keys the user trusted (kept next to the packs, not in
-/// settings.json, so a settings save from the UI can never drop them).
-pub fn load_trusted_keys() -> Vec<TrustedKey> {
-    std::fs::read(trusted_keys_path())
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
-}
-
-fn save_trusted_keys(keys: &[TrustedKey]) -> Result<(), AppError> {
-    let path = trusted_keys_path();
-    crate::database::private_fs::create_private_dir_all(&packs_dir())?;
-    let bytes = serde_json::to_vec_pretty(keys).map_err(|e| AppError::Message(e.to_string()))?;
-    std::fs::write(&path, bytes).map_err(|e| AppError::io(&path, e))
-}
-
-/// Trust a vendor key; returns the updated allowlist.
-pub fn add_trusted_key(name: &str, public_key: &str) -> Result<Vec<VendorKey>, AppError> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(pack_error("A name for the vendor key is required"));
-    }
-    parse_public_key(public_key)?;
-    let id = key_id(public_key).ok_or_else(|| pack_error("Invalid minisign public key"))?;
-    let mut keys = load_trusted_keys();
-    keys.retain(|k| key_id(&k.public_key).as_deref() != Some(id.as_str()));
-    keys.push(TrustedKey {
-        name: name.to_string(),
-        public_key: key_line(public_key).unwrap_or_else(|| public_key.trim().to_string()),
-    });
-    save_trusted_keys(&keys)?;
-    Ok(configured_vendor_keys())
-}
-
-pub fn remove_trusted_key(id: &str) -> Result<Vec<VendorKey>, AppError> {
-    let mut keys = load_trusted_keys();
-    keys.retain(|k| key_id(&k.public_key).as_deref() != Some(id));
-    save_trusted_keys(&keys)?;
-    Ok(configured_vendor_keys())
-}
-
+/// The allowlist: built-in keys plus keys trusted for packs.
 pub fn configured_vendor_keys() -> Vec<VendorKey> {
-    vendor_keys(&load_trusted_keys())
+    let trusted: Vec<TrustedKey> = crate::trust::list_for(crate::trust::KeyPurpose::Pack)
+        .into_iter()
+        .map(|k| TrustedKey {
+            name: k.name,
+            public_key: k.public_key,
+        })
+        .collect();
+    vendor_keys(&trusted)
 }
 
 // ─── Verification ────────────────────────────────────────────
@@ -361,14 +297,14 @@ pub fn verify(archive: &[u8], keys: &[VendorKey]) -> Result<VerifiedPack, AppErr
         .ok_or_else(|| pack_error("Pack is not signed (manifest.json.minisig missing)"))?;
     let signature_text =
         String::from_utf8(signature_text).map_err(|_| pack_error("Invalid pack signature"))?;
-    let signature = Signature::decode(&signature_text)
+    Signature::decode(&signature_text)
         .map_err(|e| pack_error(format!("Invalid pack signature: {e}")))?;
 
     let signer = keys
         .iter()
         .find(|key| {
-            parse_public_key(&key.public_key)
-                .is_ok_and(|pk| pk.verify(&manifest_bytes, &signature, false).is_ok())
+            crate::trust::verify_signature(&key.public_key, &manifest_bytes, &signature_text)
+                .is_ok()
         })
         .cloned()
         .ok_or_else(|| {

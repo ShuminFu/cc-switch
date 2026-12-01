@@ -173,19 +173,13 @@ fn key_store() -> Arc<dyn SecureTokenStore> {
 }
 
 fn key_id_of(public_key: &str) -> Result<String, AppError> {
-    let pk = minisign::PublicKey::from_base64(public_key).map_err(|e| {
+    crate::trust::key_id(public_key).ok_or_else(|| {
         err(
             "team_bundle.bad_public_key",
-            format!("公钥无效: {e}"),
-            format!("Invalid public key: {e}"),
+            "公钥无效",
+            "Invalid public key",
         )
-    })?;
-    Ok(pk
-        .keynum()
-        .iter()
-        .rev()
-        .map(|b| format!("{b:02X}"))
-        .collect())
+    })
 }
 
 /// This device's signing key, if one was generated.
@@ -275,19 +269,12 @@ pub fn verify(signed: &SignedTeamBundle) -> Result<TeamBundle, AppError> {
             ),
         )
     };
-    let pk =
-        minisign::PublicKey::from_base64(&signed.public_key).map_err(|e| invalid(e.to_string()))?;
-    let sig = minisign::SignatureBox::from_string(&signed.signature)
-        .map_err(|e| invalid(e.to_string()))?;
-    minisign::verify(
-        &pk,
-        &sig,
-        std::io::Cursor::new(signed.payload.as_bytes()),
-        true,
-        false,
-        false,
+    crate::trust::verify_signature(
+        &signed.public_key,
+        signed.payload.as_bytes(),
+        &signed.signature,
     )
-    .map_err(|e| invalid(e.to_string()))?;
+    .map_err(invalid)?;
     let bundle: TeamBundle =
         serde_json::from_str(&signed.payload).map_err(|e| invalid(format!("payload: {e}")))?;
     if bundle.format != PAYLOAD_FORMAT || bundle.version != VERSION {
@@ -484,10 +471,7 @@ pub fn read_file(path: &str) -> Result<SignedTeamBundle, AppError> {
 }
 
 fn is_trusted(public_key: &str) -> bool {
-    crate::settings::get_settings()
-        .trusted_bundle_keys
-        .iter()
-        .any(|k| k.public_key == public_key)
+    crate::trust::is_trusted(public_key, crate::trust::KeyPurpose::Bundle)
 }
 
 fn unusual_env_keys(bundle: &TeamBundle, selection: Option<&BundleSelection>) -> Vec<String> {
@@ -563,12 +547,11 @@ pub fn import(
     }
     let result = apply(state, preview.bundle, selection)?;
     if !preview.trusted && trust_signer {
-        let mut keys = crate::settings::get_settings().trusted_bundle_keys;
-        keys.push(crate::settings::TrustedBundleKey {
-            key_id: preview.key_id.clone(),
-            public_key: preview.public_key.clone(),
-        });
-        crate::settings::set_trusted_bundle_keys(keys)?;
+        crate::trust::add(
+            &preview.key_id,
+            &preview.public_key,
+            crate::trust::KeyPurpose::Bundle,
+        )?;
     }
     Ok(result)
 }
@@ -1302,5 +1285,33 @@ mod tests {
         assert_eq!(mcp["env"]["TOKEN"], "");
         assert_eq!(mcp["headers"]["Authorization"], "");
         assert_eq!(mcp["command"], "x");
+    }
+
+    /// CCS-1204: one store decides bundle and pack trust; removing a key
+    /// revokes it for both.
+    #[test]
+    #[serial_test::serial]
+    fn removing_a_key_revokes_bundle_and_pack_trust() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let (sk, pk) = keypair();
+        let payload = serde_json::to_string(&sample()).unwrap();
+        let signed = sign_payload(&payload, &sk, &pk).unwrap();
+        assert!(!preview(&signed).unwrap().trusted);
+
+        crate::trust::add("Team", &pk, crate::trust::KeyPurpose::Bundle).unwrap();
+        crate::trust::add("Team", &pk, crate::trust::KeyPurpose::Pack).unwrap();
+        let id = key_id_of(&pk).unwrap();
+        assert!(preview(&signed).unwrap().trusted);
+        assert!(crate::packs::configured_vendor_keys()
+            .iter()
+            .any(|k| k.key_id == id));
+
+        assert!(crate::trust::remove(&id).unwrap());
+        assert!(!preview(&signed).unwrap().trusted);
+        assert!(!crate::packs::configured_vendor_keys()
+            .iter()
+            .any(|k| k.key_id == id));
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 }

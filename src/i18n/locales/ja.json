@@ -3566,13 +3566,7 @@
     "provider": "プロバイダー",
     "attachScript": "このプロバイダーで使う",
     "scriptAttached": "使用量スクリプトを設定しました",
-    "vendorKeys": "信頼するベンダー鍵",
-    "vendorKeysHint": "これらの minisign 鍵で署名されたパックのみインストールできます。信頼できるベンダーの鍵だけを追加してください。",
-    "builtinKey": "組み込み",
-    "removeKey": "鍵を削除",
-    "keyName": "ベンダー名",
-    "publicKey": "minisign 公開鍵",
-    "trustKey": "鍵を信頼"
+    "trustedKeysMoved": "パックの署名鍵は「設定 → 設定のライフサイクル → 信頼する署名鍵」で管理します。"
   },
   "routing": {
     "inspectorLabel": "ルーティング：",

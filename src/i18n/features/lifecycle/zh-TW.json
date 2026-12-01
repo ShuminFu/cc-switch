@@ -93,8 +93,6 @@
     "export_one": "匯出 {{count}} 項",
     "export_other": "匯出 {{count}} 項",
     "exported": "已儲存簽章設定包",
-    "trustedKeys": "受信任的簽署者",
-    "untrust": "不再信任此簽署者",
     "reviewTitle": "匯入「{{name}}」",
     "reviewDescription": "簽章有效。匯入前請檢查設定包將新增的全部內容。",
     "signedByYou": "由你自己的金鑰簽章（{{keyId}}）。",
@@ -116,5 +114,20 @@
     "confirmTitle": "以明文顯示 API 金鑰？",
     "confirmMessage": "這些檔案中的 API 金鑰與權杖已被遮蓋。顯示後會在螢幕上完整呈現，可能出現在截圖或螢幕分享中。",
     "confirm": "顯示"
+  },
+  "trustedKeys": {
+    "title": "受信任的簽章金鑰",
+    "hint": "你信任其團隊設定包與預設包的 minisign 金鑰。移除金鑰會同時撤銷兩種用途的信任。",
+    "none": "尚無受信任的金鑰",
+    "builtin": "內建",
+    "remove": "移除 {{name}}",
+    "name": "名稱",
+    "publicKey": "minisign 公鑰",
+    "purposeLabel": "信任用途",
+    "add": "信任金鑰",
+    "purpose": {
+      "bundle": "團隊設定包",
+      "pack": "預設包"
+    }
   }
 }

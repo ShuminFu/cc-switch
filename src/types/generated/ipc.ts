@@ -804,12 +804,6 @@ export type PackSummary = {
   usageScripts: Array<PackScriptDecl>,
   installedVersion?: string,
 };
-export type PackVendorKey = {
-  name: string,
-  keyId: string,
-  builtin: boolean,
-  publicKey: string,
-};
 export type PaginatedLogs = {
   data: Array<RequestLog>,
   total: number,
@@ -1598,9 +1592,17 @@ export type TrashItem = {
   stored: string,
   isDir: boolean,
 };
+export type TrustPurpose = "bundle" | "pack";
 export type TrustedBundleKey = {
   keyId: string,
   publicKey: string,
+};
+export type TrustedSigningKey = {
+  name: string,
+  keyId: string,
+  publicKey: string,
+  purposes: Array<TrustPurpose>,
+  builtin: boolean,
 };
 export type UniversalProvider = {
   id: string,

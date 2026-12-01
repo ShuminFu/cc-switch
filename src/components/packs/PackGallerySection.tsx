@@ -119,96 +119,6 @@ function AttachScript({ pack }: { pack: PackSummary }) {
   );
 }
 
-function VendorKeys() {
-  const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const [name, setName] = useState("");
-  const [publicKey, setPublicKey] = useState("");
-  const { data: keys = [] } = useQuery({
-    queryKey: queryKeys.packs.vendorKeys,
-    queryFn: () => packsApi.vendorKeys(),
-  });
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: queryKeys.packs.all });
-  const add = useAppMutation({
-    mutationFn: () => packsApi.addVendorKey(name, publicKey),
-    onSuccess: async () => {
-      setName("");
-      setPublicKey("");
-      await refresh();
-    },
-    onError: (error) => toast.error(extractErrorMessage(error)),
-  });
-  const remove = useAppMutation({
-    mutationFn: (keyId: string) => packsApi.removeVendorKey(keyId),
-    onSuccess: refresh,
-    onError: (error) => toast.error(extractErrorMessage(error)),
-  });
-  return (
-    <div className="space-y-2">
-      <h4 className="flex items-center gap-1.5 text-sm font-medium">
-        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-        {t("packs.vendorKeys")}
-      </h4>
-      <p className="text-xs text-muted-foreground">
-        {t("packs.vendorKeysHint")}
-      </p>
-      <ul className="space-y-1">
-        {keys.map((k) => (
-          <li
-            key={k.keyId}
-            className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
-            data-testid="pack-vendor-key"
-          >
-            <span className="font-medium">{k.name}</span>
-            <span className="font-mono text-muted-foreground">{k.keyId}</span>
-            {k.builtin ? (
-              <span className="ml-auto text-muted-foreground">
-                {t("packs.builtinKey")}
-              </span>
-            ) : (
-              <Button
-                size="icon"
-                variant="ghost"
-                className="ml-auto h-6 w-6"
-                aria-label={t("packs.removeKey")}
-                onClick={() => remove.mutate(k.keyId)}
-              >
-                <Trash2 className="h-3 w-3" />
-              </Button>
-            )}
-          </li>
-        ))}
-      </ul>
-      <div className="grid gap-2 sm:grid-cols-[1fr_2fr_auto]">
-        <Input
-          className="h-8 text-xs"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={t("packs.keyName")}
-          aria-label={t("packs.keyName")}
-        />
-        <Input
-          className="h-8 font-mono text-xs"
-          value={publicKey}
-          onChange={(e) => setPublicKey(e.target.value)}
-          placeholder={t("packs.publicKey")}
-          aria-label={t("packs.publicKey")}
-        />
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-8 text-xs"
-          disabled={!name.trim() || !publicKey.trim() || add.isPending}
-          onClick={() => add.mutate()}
-        >
-          {t("packs.trustKey")}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export default function PackGallerySection() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -346,7 +256,10 @@ export default function PackGallerySection() {
         ))}
       </div>
 
-      <VendorKeys />
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+        {t("packs.trustedKeysMoved")}
+      </p>
     </div>
   );
 }

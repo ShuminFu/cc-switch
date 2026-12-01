@@ -55,6 +55,7 @@ mod settings;
 mod shared_file;
 mod store;
 mod temp_files;
+mod trust;
 
 mod tray;
 mod ui_events;
@@ -427,8 +428,9 @@ pub fn run() {
             commands::approve_mcp_server,
             commands::get_bundle_signing_key,
             commands::generate_bundle_signing_key,
-            commands::list_trusted_bundle_keys,
-            commands::remove_trusted_bundle_key,
+            commands::list_trusted_keys,
+            commands::add_trusted_key,
+            commands::remove_trusted_key,
             commands::export_team_bundle,
             commands::preview_team_bundle,
             commands::import_team_bundle,
@@ -720,9 +722,6 @@ pub fn run() {
             commands::preview_pack_file,
             commands::install_staged_pack,
             commands::uninstall_pack,
-            commands::list_pack_vendor_keys,
-            commands::add_pack_vendor_key,
-            commands::remove_pack_vendor_key,
             commands::apply_pack_usage_script,
             commands::get_managed_settings_overview,
             commands::get_backup_schedule_status,

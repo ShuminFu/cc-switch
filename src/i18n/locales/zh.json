@@ -3566,13 +3566,7 @@
     "provider": "供应商",
     "attachScript": "用于此供应商",
     "scriptAttached": "已设置用量脚本",
-    "vendorKeys": "受信任的供应商密钥",
-    "vendorKeysHint": "只有使用以下 minisign 密钥签名的预设包才能安装。仅在信任该供应商时添加其密钥。",
-    "builtinKey": "内置",
-    "removeKey": "移除密钥",
-    "keyName": "供应商名称",
-    "publicKey": "minisign 公钥",
-    "trustKey": "信任此密钥"
+    "trustedKeysMoved": "预设包的签名密钥在“设置 → 配置生命周期 → 受信任的签名密钥”中管理。"
   },
   "routing": {
     "inspectorLabel": "路由：",

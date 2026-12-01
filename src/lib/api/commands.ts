@@ -50,7 +50,7 @@ import type {
 } from "./migration";
 import type { ManagedOverview } from "./managedSettings";
 import type { BackupScheduleStatus } from "./backupSchedule";
-import type { PackPreset, PackSummary, PackVendorKey } from "./packs";
+import type { PackPreset, PackSummary } from "./packs";
 import type { SessionExportFormat, SessionTrashEntry } from "./sessionTrash";
 import type { FetchedModel } from "./model-fetch";
 import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
@@ -61,8 +61,8 @@ import type {
   SigningKeyInfo,
   TeamBundleImportResult,
   TeamBundlePreview,
-  TrustedBundleKey,
 } from "./teamBundles";
+import type { TrustedSigningKey, TrustPurpose } from "./trust";
 import type {
   ClaudeDesktopDefaultRoute,
   ClaudeDesktopStatus,
@@ -667,18 +667,6 @@ export interface Commands {
   uninstall_pack: {
     args: { id: string };
     result: void;
-  };
-  list_pack_vendor_keys: {
-    args: void;
-    result: PackVendorKey[];
-  };
-  add_pack_vendor_key: {
-    args: { name: string; publicKey: string };
-    result: PackVendorKey[];
-  };
-  remove_pack_vendor_key: {
-    args: { keyId: string };
-    result: PackVendorKey[];
   };
   apply_pack_usage_script: {
     args: { packId: string; scriptId: string; app: string; providerId: string };
@@ -1599,11 +1587,15 @@ export interface Commands {
     args: void;
     result: SigningKeyInfo;
   };
-  list_trusted_bundle_keys: {
+  list_trusted_keys: {
     args: void;
-    result: TrustedBundleKey[];
+    result: TrustedSigningKey[];
   };
-  remove_trusted_bundle_key: {
+  add_trusted_key: {
+    args: { name: string; publicKey: string; purpose: TrustPurpose };
+    result: TrustedSigningKey[];
+  };
+  remove_trusted_key: {
     args: { keyId: string };
     result: boolean;
   };
@@ -1962,9 +1954,6 @@ export const COMMAND_NAMES = [
   "preview_pack_file",
   "install_staged_pack",
   "uninstall_pack",
-  "list_pack_vendor_keys",
-  "add_pack_vendor_key",
-  "remove_pack_vendor_key",
   "apply_pack_usage_script",
   "get_mcp_config",
   "get_mcp_servers",
@@ -2166,8 +2155,9 @@ export const COMMAND_NAMES = [
   "list_project_bindings",
   "get_bundle_signing_key",
   "generate_bundle_signing_key",
-  "list_trusted_bundle_keys",
-  "remove_trusted_bundle_key",
+  "list_trusted_keys",
+  "add_trusted_key",
+  "remove_trusted_key",
   "export_team_bundle",
   "preview_team_bundle",
   "import_team_bundle",

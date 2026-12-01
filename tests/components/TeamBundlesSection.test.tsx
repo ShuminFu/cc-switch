@@ -67,7 +67,6 @@ vi.mock("@/lib/api/prompts", () => ({
 vi.mock("@/lib/api/teamBundles", () => ({
   teamBundlesApi: {
     getSigningKey: vi.fn(async () => null),
-    listTrustedKeys: vi.fn(async () => []),
     preview: vi.fn(async () => preview),
     import: (path: string, selection: BundleSelection) =>
       importBundle(path, selection),

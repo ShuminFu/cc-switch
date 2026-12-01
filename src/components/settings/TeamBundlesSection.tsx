@@ -13,7 +13,6 @@ import {
   Download,
   KeyRound,
   ShieldCheck,
-  Trash2,
   Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -125,7 +124,7 @@ function ImportReview({
       });
       await queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
       await queryClient.invalidateQueries({
-        queryKey: queryKeys.teamBundles.trustedKeys,
+        queryKey: queryKeys.trustedKeys,
       });
       onClose();
     },
@@ -385,10 +384,6 @@ export function TeamBundlesSection() {
     queryKey: queryKeys.teamBundles.signingKey,
     queryFn: () => teamBundlesApi.getSigningKey(),
   });
-  const trusted = useQuery({
-    queryKey: queryKeys.teamBundles.trustedKeys,
-    queryFn: () => teamBundlesApi.listTrustedKeys(),
-  });
   const providers = useQuery(providersListOptions(app));
   const prompts = useQuery({
     queryKey: queryKeys.teamBundles.prompts(app),
@@ -433,13 +428,6 @@ export function TeamBundlesSection() {
     },
     onSuccess: (result) => result && setReview(result),
     onError: (error) => toast.error(extractErrorMessage(error)),
-  });
-  const removeTrusted = useAppMutation({
-    mutationFn: (keyId: string) => teamBundlesApi.removeTrustedKey(keyId),
-    onSuccess: () =>
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.teamBundles.trustedKeys,
-      }),
   });
 
   const count =
@@ -634,29 +622,6 @@ export function TeamBundlesSection() {
             <Download className="mr-1 h-3.5 w-3.5" />
             {t("teamBundles.export", { count })}
           </Button>
-        </div>
-      )}
-
-      {(trusted.data ?? []).length > 0 && (
-        <div className="space-y-1">
-          <p className="text-xs font-medium">{t("teamBundles.trustedKeys")}</p>
-          {(trusted.data ?? []).map((entry) => (
-            <div
-              key={entry.keyId}
-              className="flex items-center justify-between rounded border border-border px-2 py-1 font-mono text-xs"
-            >
-              {entry.keyId}
-              <Button
-                size="icon"
-                variant="ghost"
-                className="h-6 w-6"
-                aria-label={t("teamBundles.untrust")}
-                onClick={() => removeTrusted.mutate(entry.keyId)}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-          ))}
         </div>
       )}
 

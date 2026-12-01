@@ -3,14 +3,10 @@
  */
 import { typedInvoke } from "./commands";
 import type * as G from "@/types/generated/ipc";
-import type { PackSummary, PackVendorKey } from "@/types/generated/ipc";
+import type { PackSummary } from "@/types/generated/ipc";
 import type { Refine } from "@/types/refine";
 
-export type {
-  PackScriptDecl,
-  PackSummary,
-  PackVendorKey,
-} from "@/types/generated/ipc";
+export type { PackScriptDecl, PackSummary } from "@/types/generated/ipc";
 
 /** A provider preset shipped by a pack. */
 export type PackPreset = Refine<
@@ -37,18 +33,6 @@ export const packsApi = {
   },
   async uninstall(id: string): Promise<void> {
     return await typedInvoke("uninstall_pack", { id });
-  },
-  async vendorKeys(): Promise<PackVendorKey[]> {
-    return await typedInvoke("list_pack_vendor_keys");
-  },
-  async addVendorKey(
-    name: string,
-    publicKey: string,
-  ): Promise<PackVendorKey[]> {
-    return await typedInvoke("add_pack_vendor_key", { name, publicKey });
-  },
-  async removeVendorKey(keyId: string): Promise<PackVendorKey[]> {
-    return await typedInvoke("remove_pack_vendor_key", { keyId });
   },
   async applyUsageScript(args: {
     packId: string;

@@ -93,8 +93,6 @@
     "export_one": "{{count}} 件をエクスポート",
     "export_other": "{{count}} 件をエクスポート",
     "exported": "署名付きバンドルを保存しました",
-    "trustedKeys": "信頼済みの署名者",
-    "untrust": "この署名者の信頼を解除",
     "reviewTitle": "「{{name}}」をインポート",
     "reviewDescription": "署名は有効です。インポートする前に、追加される内容をすべて確認してください。",
     "signedByYou": "あなた自身の鍵（{{keyId}}）で署名されています。",
@@ -116,5 +114,20 @@
     "confirmTitle": "API キーを平文で表示しますか？",
     "confirmMessage": "これらのファイル内の API キーとトークンはマスクされています。表示すると画面に完全に表示され、スクリーンショットや画面共有に写り込む可能性があります。",
     "confirm": "表示"
+  },
+  "trustedKeys": {
+    "title": "信頼する署名鍵",
+    "hint": "チームバンドルとプリセットパックを信頼する minisign 鍵です。鍵を削除すると両方の用途で信頼が取り消されます。",
+    "none": "信頼する鍵はまだありません",
+    "builtin": "組み込み",
+    "remove": "{{name}} を削除",
+    "name": "名前",
+    "publicKey": "minisign 公開鍵",
+    "purposeLabel": "信頼する用途",
+    "add": "鍵を信頼",
+    "purpose": {
+      "bundle": "チームバンドル",
+      "pack": "プリセットパック"
+    }
   }
 }

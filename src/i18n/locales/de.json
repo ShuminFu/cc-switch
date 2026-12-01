@@ -3566,13 +3566,7 @@
     "provider": "Anbieter",
     "attachScript": "Für Anbieter verwenden",
     "scriptAttached": "Nutzungsskript zugewiesen",
-    "vendorKeys": "Vertrauenswürdige Herstellerschlüssel",
-    "vendorKeysHint": "Nur mit einem dieser minisign-Schlüssel signierte Pakete können installiert werden. Fügen Sie nur Schlüssel von Herstellern hinzu, denen Sie vertrauen.",
-    "builtinKey": "Integriert",
-    "removeKey": "Schlüssel entfernen",
-    "keyName": "Herstellername",
-    "publicKey": "Öffentlicher minisign-Schlüssel",
-    "trustKey": "Schlüssel vertrauen"
+    "trustedKeysMoved": "Signaturschlüssel für Pakete werden unter Einstellungen → Konfigurationsverlauf → Vertrauenswürdige Signaturschlüssel verwaltet."
   },
   "routing": {
     "inspectorLabel": "Weiterleitung:",

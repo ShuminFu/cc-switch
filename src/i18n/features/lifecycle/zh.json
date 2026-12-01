@@ -93,8 +93,6 @@
     "export_one": "导出 {{count}} 项",
     "export_other": "导出 {{count}} 项",
     "exported": "已保存签名配置包",
-    "trustedKeys": "受信任的签名者",
-    "untrust": "不再信任此签名者",
     "reviewTitle": "导入“{{name}}”",
     "reviewDescription": "签名有效。导入前请检查配置包将添加的全部内容。",
     "signedByYou": "由你自己的密钥签名（{{keyId}}）。",
@@ -116,5 +114,20 @@
     "confirmTitle": "以明文显示 API 密钥？",
     "confirmMessage": "这些文件中的 API 密钥和令牌已被遮盖。显示后会在屏幕上完整呈现，可能出现在截图或屏幕共享中。",
     "confirm": "显示"
+  },
+  "trustedKeys": {
+    "title": "受信任的签名密钥",
+    "hint": "你信任其团队配置包和预设包的 minisign 密钥。移除密钥会同时撤销两种用途的信任。",
+    "none": "尚无受信任的密钥",
+    "builtin": "内置",
+    "remove": "移除 {{name}}",
+    "name": "名称",
+    "publicKey": "minisign 公钥",
+    "purposeLabel": "信任用途",
+    "add": "信任密钥",
+    "purpose": {
+      "bundle": "团队配置包",
+      "pack": "预设包"
+    }
   }
 }

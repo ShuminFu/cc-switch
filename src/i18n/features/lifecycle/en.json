@@ -93,8 +93,6 @@
     "export_one": "Export {{count}} item",
     "export_other": "Export {{count}} items",
     "exported": "Signed bundle saved",
-    "trustedKeys": "Trusted signers",
-    "untrust": "Stop trusting this signer",
     "reviewTitle": "Import “{{name}}”",
     "reviewDescription": "The signature is valid. Review everything the bundle adds before importing.",
     "signedByYou": "Signed with your own key ({{keyId}}).",
@@ -116,5 +114,20 @@
     "confirmTitle": "Show API keys in clear text?",
     "confirmMessage": "API keys and tokens in these files are masked. Revealing shows them in full on screen, where they can end up in screenshots or screen shares.",
     "confirm": "Reveal"
+  },
+  "trustedKeys": {
+    "title": "Trusted signing keys",
+    "hint": "minisign keys whose team bundles and preset packs you trust. Removing a key revokes it for both.",
+    "none": "No trusted keys yet",
+    "builtin": "Built-in",
+    "remove": "Remove {{name}}",
+    "name": "Name",
+    "publicKey": "minisign public key",
+    "purposeLabel": "Trusted for",
+    "add": "Trust key",
+    "purpose": {
+      "bundle": "Team bundles",
+      "pack": "Preset packs"
+    }
   }
 }
