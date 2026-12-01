@@ -153,6 +153,7 @@ pub fn collect_files(input: &DiagnosticsInput) -> Vec<(String, String)> {
         "webviewVersion": input.webview_version,
         "schemaVersion": input.schema_version,
         "supportedSchemaVersion": input.supported_schema_version,
+        "logDirBytes": crate::panic_hook::log_dir_size(&input.log_dir),
     });
     files.push(("system.json".to_string(), pretty(&system)));
     files.push(("settings.json".to_string(), pretty(&input.settings)));
