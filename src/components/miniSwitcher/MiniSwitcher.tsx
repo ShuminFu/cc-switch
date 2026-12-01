@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Pin, PinOff } from "lucide-react";
+import { Check, Pin, PinOff, Undo2 } from "lucide-react";
 import {
   Command,
   CommandEmpty,
@@ -28,6 +28,7 @@ import {
 } from "@/lib/api/quickSwitch";
 import { profilesApi } from "@/lib/api/profiles";
 import { proxyApi } from "@/lib/api/proxy";
+import { undoSwitch } from "@/lib/undoSwitch";
 
 const DOT_CLASS: Record<HealthDot, string> = {
   healthy: "bg-emerald-500",
@@ -115,6 +116,9 @@ export function MiniSwitcher() {
   const running = proxy.data?.running === true;
   const proxyLabel = running ? t("palette.stopProxy") : t("palette.startProxy");
   const showProxy = matches(query, proxyLabel, "proxy");
+  // CCS-1305: undo the latest switch from here as well.
+  const undoLabel = t("palette.undoLastSwitch");
+  const showUndo = matches(query, undoLabel, "undo");
 
   return (
     <div className="flex h-screen flex-col overflow-hidden rounded-xl border border-border bg-background text-foreground">
@@ -198,6 +202,18 @@ export function MiniSwitcher() {
               ))}
             </CommandGroup>
           ))}
+          {showUndo && (
+            <CommandGroup heading={t("miniSwitcher.history")}>
+              <CommandItem
+                value="history:undo"
+                data-testid="mini-undo-last-switch"
+                onSelect={() => run("undo", () => undoSwitch(queryClient))}
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span className="flex-1 truncate">{undoLabel}</span>
+              </CommandItem>
+            </CommandGroup>
+          )}
           {profileList.length > 0 && (
             <CommandGroup heading={t("palette.groups.profiles")}>
               {profileList.map((profile) => (

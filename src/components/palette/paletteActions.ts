@@ -174,6 +174,7 @@ export function buildPaletteActions(
   host: PaletteHost,
   proxy?: ProxyPaletteState,
   profiles?: ProfilePaletteState,
+  undoLastSwitch?: () => void,
 ): PaletteAction[] {
   const actions: PaletteAction[] = [];
   const appName = (app: AppId) => t(`apps.${app}`);
@@ -278,6 +279,16 @@ export function buildPaletteActions(
       keywords: [provider.name, provider.notes ?? "", "switch", "provider"],
       active: provider.id === host.currentProviderId,
       run: () => void host.switchProvider(provider),
+    });
+  }
+  // CCS-1305: undo the latest switch (any app, any entry point).
+  if (undoLastSwitch) {
+    actions.push({
+      id: "provider.undoLastSwitch",
+      group: "providers",
+      label: t("palette.undoLastSwitch"),
+      keywords: ["undo", "revert", "switch", "provider"],
+      run: undoLastSwitch,
     });
   }
 

@@ -60,6 +60,9 @@ export type BackupInfo = {
   timestamp: string,
   conflicts: Array<EnvConflict>,
 };
+export type BackupRestoreOp = {
+  filename: string,
+};
 export type BackupScheduleStatus = {
   lastBackupAt?: string,
   lastBackupFile?: string,
@@ -768,6 +771,12 @@ export type OpenCodeProviderOptions = {
   apiKey?: string,
   headers?: { [key in string]: string },
 } & { [key in string]: unknown };
+export type OperationPreview = {
+  files: Array<SwitchPreviewFile>,
+  rows: Array<RowChange>,
+  warnings: Array<string>,
+  stopsProxy: boolean,
+};
 export type OptimizerConfig = {
   enabled: boolean,
   thinkingOptimizer: boolean,
@@ -822,12 +831,19 @@ export type PreviewCandidate = {
   providerName: string,
   outboundModel: string,
 };
+export type PreviewOp = {
+  "kind": "switch",
+} & SwitchOp | { "kind": "profileApply" } & ProfileApplyOp | { "kind": "projectBind" } & ProjectBindOp | { "kind": "backupRestore" } & BackupRestoreOp | { "kind": "teamBundleImport" } & TeamBundleImportOp;
 export type Profile = {
   id: string,
   name: string,
   payload: ProfilePayload,
   createdAt?: number,
   updatedAt?: number,
+};
+export type ProfileApplyOp = {
+  profileId: string,
+  scope?: ProfileScope | null,
 };
 export type ProfilePayload = {
   providers: PerApp<string | null>,
@@ -839,6 +855,13 @@ export type ProfileScope = "claude" | "claude-desktop" | "codex";
 export type ProfilesResponse = {
   profiles: Array<Profile>,
   currentIds: CurrentProfileIds,
+};
+export type ProjectBindOp = {
+  path: string,
+  app: AppType,
+  providerId: string,
+  mode: ProjectBindingMode,
+  excludeFromGit?: boolean | null,
 };
 export type ProjectBinding = {
   path: string,
@@ -1195,6 +1218,12 @@ export type RowBudget = {
   action: BudgetAction,
   usage: Array<BudgetUsage>,
 };
+export type RowChange = {
+  table: string,
+  key: string,
+  change: RowChangeKind,
+};
+export type RowChangeKind = "added" | "removed" | "changed";
 export type RuleMatch = {
   model?: string,
   hasImages?: boolean,
@@ -1504,6 +1533,10 @@ export type SwitchHistoryFileDiff = {
   diff: string,
 };
 export type SwitchHistoryKind = "switch" | "revert" | "unknown";
+export type SwitchOp = {
+  app: AppType,
+  providerId: string,
+};
 export type SwitchPreview = {
   app: string,
   providerId: string,
@@ -1524,6 +1557,7 @@ export type SwitchPreviewFile = {
 export type SwitchPreviewWriteMode = "write" | "proxyHotSwitch";
 export type SwitchResult = {
   warnings: Array<string>,
+  historyEntryId?: string,
 };
 export type SwitchSource = "manual" | "tray" | "cli" | "autoSwitch" | "failover" | "profile" | "revert" | "syncApply" | "import" | "edit" | "unknown";
 export type SyncEncryptionStatus = {
@@ -1540,6 +1574,12 @@ export type TeamBundle = {
   mcpServers: Array<McpServer>,
   prompts: Array<BundlePrompt>,
   routing?: Array<BundleRouting>,
+};
+export type TeamBundleImportOp = {
+  path: string,
+  selection: BundleSelection,
+  trustSigner: boolean,
+  allowUnusualEnv: boolean,
 };
 export type TeamBundleImportResult = {
   providers: number,

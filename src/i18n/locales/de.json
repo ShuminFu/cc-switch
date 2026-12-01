@@ -298,7 +298,11 @@
       "updateAvailableBody": "CC Switch {{version}} kann installiert werden.",
       "budgetWarningTitle": "Ausgabenbudget bei 80 %",
       "budgetExhaustedTitle": "Ausgabenbudget aufgebraucht"
-    }
+    },
+    "undo": "Rückgängig",
+    "switchUndone": "Wechsel rückgängig gemacht",
+    "undoFailed": "Rückgängig machen fehlgeschlagen: {{error}}",
+    "nothingToUndo": "Es gibt keinen Wechsel zum Rückgängigmachen"
   },
   "confirm": {
     "deleteProvider": "Anbieter löschen",
@@ -342,7 +346,8 @@
       "message": "Mit dem „gemeinsamen Konfigurationsausschnitt“ teilst du Plugins, Umgebungsvariablen und andere Einstellungen zwischen Anbietern – so gehen sie beim Wechsel nicht verloren.\n\nSo geht's:\n① Anbieter bearbeiten → „Gemeinsame Konfiguration bearbeiten“ → „Aus Editor übernehmen“\n② Beim Anlegen eines neuen Anbieters „Gemeinsame Konfiguration anwenden“ aktivieren (standardmäßig an)\n\nWenn du neue Plugins oder Hooks installiert hast, übernimm die gemeinsame Konfiguration erneut, damit alles synchron bleibt.",
       "confirm": "Verstanden",
       "saveFailed": "Konnte nicht speichern, dass du diesen Hinweis gelesen hast: {{error}}"
-    }
+    },
+    "deleteProviderBindings": "Er ist an {{n}} Projekt(e) gebunden; beim Löschen werden diese Bindungen und die dort geschriebenen Schlüssel ebenfalls entfernt:\n{{paths}}"
   },
   "settings": {
     "title": "Einstellungen",
@@ -966,6 +971,12 @@
         "passphraseMismatch": "Die Passphrase dieses Geräts entsperrt die Remote-Daten nicht. Es wurde nichts hochgeladen. Geben Sie die auf Ihren anderen Geräten verwendete Passphrase ein oder initialisieren Sie das Remote neu.",
         "remoteUnencrypted": "Auf diesem Gerät ist eine Passphrase gesetzt, aber die Remote-Daten sind nicht verschlüsselt, daher wurden sie nicht heruntergeladen. Initialisieren Sie das Remote neu, um die Daten dieses Geräts verschlüsselt hochzuladen.",
         "manifestAuthFailed": "Die Remote-Sync-Daten haben die Integritätsprüfung nicht bestanden (sie wurden möglicherweise manipuliert). Es wurde nichts angewendet."
+      },
+      "newRemote": {
+        "title": "Dieses Sync-Ziel verschlüsseln?",
+        "description": "Neue Sync-Ziele nutzen standardmäßig Ende-zu-Ende-Verschlüsselung: Lege eine Passphrase fest, damit der Server nur Chiffretext speichert. Jedes synchronisierende Gerät braucht dieselbe Passphrase.",
+        "encrypt": "Verschlüsseln und speichern",
+        "optOut": "Ohne Verschlüsselung speichern"
       }
     },
     "remoteSnapshots": {
@@ -3417,7 +3428,8 @@
       "skill": "Skill-Liste",
       "mcp": "MCP-Server"
     },
-    "openSetting": "Einstellung: {{name}}"
+    "openSetting": "Einstellung: {{name}}",
+    "undoLastSwitch": "Letzten Wechsel rückgängig machen"
   },
   "shortcuts": {
     "title": "Tastenkürzel",
@@ -3610,6 +3622,7 @@
       "healthy": "In Ordnung",
       "degraded": "Eingeschränkt",
       "down": "Nicht verfügbar"
-    }
+    },
+    "history": "Verlauf"
   }
 }
