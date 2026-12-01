@@ -11,6 +11,10 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+vi.mock("@/components/usage/useMoneyFormatter", () => ({
+  useMoneyFormatter: () => (usd: unknown) => `$${Number(usd).toFixed(2)}`,
+}));
+
 vi.mock("@/lib/query/usageInsights", () => ({
   useMonthForecast: (...args: unknown[]) => useMonthForecastMock(...args),
 }));

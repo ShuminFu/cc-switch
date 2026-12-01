@@ -71,3 +71,38 @@ pub async fn get_whatif_repricing(
     let db = state.db.clone();
     blocking(move || db.get_whatif_repricing(&request)).await
 }
+
+/// Display currency, FX rates and per-provider billing currencies (USE-F5).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_fx_config(
+    state: State<'_, AppState>,
+) -> Result<crate::services::usage_stats::insights::fx::FxConfig, AppError> {
+    let db = state.db.clone();
+    blocking(move || db.get_fx_config()).await
+}
+
+/// Save the display-currency settings. Stored USD costs are never changed.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_fx_config(
+    state: State<'_, AppState>,
+    config: crate::services::usage_stats::insights::fx::FxConfig,
+) -> Result<crate::services::usage_stats::insights::fx::FxConfig, AppError> {
+    let db = state.db.clone();
+    blocking(move || db.save_fx_config(config)).await
+}
+
+/// Fetch current USD rates (user-triggered). Fails without changing the
+/// saved rates when offline.
+#[tauri::command]
+#[specta::specta]
+pub async fn refresh_fx_rates(
+    state: State<'_, AppState>,
+) -> Result<crate::services::usage_stats::insights::fx::FxConfig, AppError> {
+    use crate::services::usage_stats::insights::fx::{FxRateSource, OpenErApiSource};
+    let source = OpenErApiSource;
+    let fetched = source.fetch().await?;
+    let db = state.db.clone();
+    blocking(move || db.apply_fetched_fx_rates(&fetched, source.name())).await
+}

@@ -11,13 +11,9 @@ import {
   Legend,
 } from "recharts";
 import { useUsageTrends } from "@/lib/query/usage";
-import {
-  fmtInt,
-  fmtUsd,
-  getLocaleFromLanguage,
-  parseFiniteNumber,
-} from "./format";
+import { fmtInt, getLocaleFromLanguage, parseFiniteNumber } from "./format";
 import { resolveUsageRange } from "@/lib/usageRange";
+import { useMoneyFormatter } from "./useMoneyFormatter";
 import type { UsageRangeSelection } from "@/types/usage";
 
 interface UsageTrendChartProps {
@@ -38,6 +34,7 @@ export function UsageTrendChart({
   refreshIntervalMs,
 }: UsageTrendChartProps) {
   const { t, i18n } = useTranslation();
+  const money = useMoneyFormatter();
   const { startDate, endDate } = resolveUsageRange(range);
   const {
     data: trends,
@@ -117,7 +114,7 @@ export function UsageTrendChart({
               <span className="font-medium">{entry.name}:</span>
               <span>
                 {entry.dataKey === "cost"
-                  ? fmtUsd(entry.value, 6)
+                  ? money(entry.value, 6)
                   : fmtInt(entry.value, dateLocale)}
               </span>
             </div>

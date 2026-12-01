@@ -3683,6 +3683,27 @@
       "hint": "使用定價表中的基礎牌價；不計長上下文溢價與供應商倍率。",
       "unpricedTokens_one": "未定價模型的 {{count}} 個 Token 未計入牌價基準。",
       "unpricedTokens_other": "未定價模型的 {{count}} 個 Token 未計入牌價基準。"
+    },
+    "fx": {
+      "button": "顯示貨幣",
+      "title": "顯示貨幣",
+      "description": "成本始終以美元記錄且不會被改寫；這裡只改變顯示方式。",
+      "displayCurrency": "成本顯示為",
+      "rates": "匯率",
+      "rateFor": "每美元兌換的 {{code}}",
+      "fetch": "取得最新匯率",
+      "updated": "匯率來源：{{source}}，{{time}}",
+      "manual": "手動輸入",
+      "noRates": "請輸入匯率或線上取得（需要連網）。沒有匯率時金額仍以美元顯示。",
+      "providerCurrency": "供應商計費貨幣",
+      "providerCurrencyHint": "用於折算未標明貨幣的餘額（例如自訂用量腳本回傳的餘額）。",
+      "add": "新增",
+      "remove": "移除",
+      "saved": "顯示貨幣已儲存",
+      "failed": "儲存顯示貨幣失敗",
+      "refreshed": "匯率已更新",
+      "refreshFailed": "取得匯率失敗，已儲存的匯率保持不變。{{error}}",
+      "invalidRate": "{{code}} 的匯率必須是正數"
     }
   }
 }

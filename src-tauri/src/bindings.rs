@@ -731,6 +731,9 @@ mod tests {
                 crate::commands::usage_insights::get_project_stats,
                 crate::commands::usage_insights::get_month_forecast,
                 crate::commands::usage_insights::get_whatif_repricing,
+                crate::commands::usage_insights::get_fx_config,
+                crate::commands::usage_insights::save_fx_config,
+                crate::commands::usage_insights::refresh_fx_rates,
             ]),
             "usage_insights.ts",
         );

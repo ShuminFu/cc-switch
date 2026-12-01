@@ -48,6 +48,7 @@ import { getLocaleFromLanguage } from "./format";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import { UsageExportDialog } from "./UsageExportDialog";
+import { CurrencySettingsDialog } from "./CurrencySettingsDialog";
 import { toUsageScope } from "@/lib/api/usageInsights";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -339,6 +340,7 @@ export function UsageDashboard({
             />
 
             <UsageExportDialog getScope={getExportScope} />
+            <CurrencySettingsDialog />
           </div>
         </div>
       </div>

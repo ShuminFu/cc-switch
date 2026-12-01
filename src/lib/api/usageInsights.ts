@@ -1,5 +1,6 @@
 import {
   commands,
+  type FxConfig,
   type MonthForecast,
   type ProjectStats,
   type UsageExportDataset,
@@ -12,6 +13,7 @@ import { unwrap } from "@/lib/api/invoke";
 import type { UsageScopeFilters } from "@/types/usage";
 
 export type {
+  FxConfig,
   MonthForecast,
   ProjectStats,
   UsageExportDataset,
@@ -67,4 +69,9 @@ export const usageInsightsApi = {
     targetModels: string[],
   ): Promise<WhatIfReport> =>
     unwrap(commands.getWhatifRepricing({ scope, targetModels })),
+
+  getFxConfig: (): Promise<FxConfig> => unwrap(commands.getFxConfig()),
+  saveFxConfig: (config: FxConfig): Promise<FxConfig> =>
+    unwrap(commands.saveFxConfig(config)),
+  refreshFxRates: (): Promise<FxConfig> => unwrap(commands.refreshFxRates()),
 };

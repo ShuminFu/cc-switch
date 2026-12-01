@@ -3683,6 +3683,27 @@
       "hint": "Uses base list prices from the pricing table; long-context premiums and provider multipliers are not applied.",
       "unpricedTokens_one": "{{count}} token from unpriced models is left out of the list-price baseline.",
       "unpricedTokens_other": "{{count}} tokens from unpriced models are left out of the list-price baseline."
+    },
+    "fx": {
+      "button": "Display currency",
+      "title": "Display currency",
+      "description": "Costs are recorded in USD and stay that way; this only changes how they are shown.",
+      "displayCurrency": "Show costs in",
+      "rates": "Exchange rates",
+      "rateFor": "Units of {{code}} per USD",
+      "fetch": "Fetch latest",
+      "updated": "Rates from {{source}}, {{time}}",
+      "manual": "manual entry",
+      "noRates": "Enter a rate, or fetch one (needs internet). Without a rate, amounts stay in USD.",
+      "providerCurrency": "Provider billing currency",
+      "providerCurrencyHint": "Used to convert balances that are reported without a currency, e.g. from custom usage scripts.",
+      "add": "Add",
+      "remove": "Remove",
+      "saved": "Display currency saved",
+      "failed": "Could not save the display currency",
+      "refreshed": "Exchange rates updated",
+      "refreshFailed": "Could not fetch rates; your saved rates are unchanged. {{error}}",
+      "invalidRate": "The rate for {{code}} must be a positive number"
     }
   }
 }

@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 pub mod export;
 pub mod forecast;
+pub mod fx;
 pub mod projects;
 pub mod whatif;
 

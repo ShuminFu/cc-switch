@@ -52,6 +52,40 @@ async getWhatifRepricing(request: WhatIfRequest) : Promise<Result<WhatIfReport, 
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Display currency, FX rates and per-provider billing currencies (USE-F5).
+ */
+async getFxConfig() : Promise<Result<FxConfig, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_fx_config") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Save the display-currency settings. Stored USD costs are never changed.
+ */
+async saveFxConfig(config: FxConfig) : Promise<Result<FxConfig, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_fx_config", { config }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Fetch current USD rates (user-triggered). Fails without changing the
+ * saved rates when offline.
+ */
+async refreshFxRates() : Promise<Result<FxConfig, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("refresh_fx_rates") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -69,6 +103,27 @@ async getWhatifRepricing(request: WhatIfRequest) : Promise<Result<WhatIfReport, 
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
 export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+export type FxConfig = { 
+/**
+ * ISO 4217 code costs are shown in (`USD` = no conversion)
+ */
+displayCurrency: string; 
+/**
+ * Units of each currency per 1 USD, e.g. `{"CNY": 7.2}`
+ */
+rates?: Partial<{ [key in string]: number }>; 
+/**
+ * Billing currency per provider, keyed `"<appType>:<providerId>"`
+ */
+providerCurrencies?: Partial<{ [key in string]: string }>; 
+/**
+ * Where the rates came from: `manual` or a source name
+ */
+rateSource?: string | null; 
+/**
+ * Unix seconds of the last successful refresh or manual edit
+ */
+ratesUpdatedAt?: number | null }
 export type MonthForecast = { 
 /**
  * `YYYY-MM` (local time)

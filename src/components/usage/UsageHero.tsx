@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 import { Card, CardContent } from "@/components/ui/card";
 import { MonthForecastStat } from "./MonthForecast";
+import { useMoneyFormatter } from "./useMoneyFormatter";
 import { useUsageSummaryByApp } from "@/lib/query/usage";
 import { cn } from "@/lib/utils";
 import { APP_ICON_MAP } from "@/config/appConfig";
@@ -18,7 +19,6 @@ import {
   Zap,
 } from "lucide-react";
 import {
-  fmtUsd,
   formatTokensShort,
   getResolvedLang,
   parseFiniteNumber,
@@ -178,6 +178,7 @@ export function UsageHero({
 }: UsageHeroProps) {
   const { t, i18n } = useTranslation();
   const lang = getResolvedLang(i18n);
+  const money = useMoneyFormatter();
 
   const { data, isLoading } = useUsageSummaryByApp(
     range,
@@ -320,7 +321,7 @@ export function UsageHero({
                   <span className="font-semibold text-green-500 text-sm tabular-nums">
                     {totalCost == null
                       ? "--"
-                      : `${(summary?.unpricedRequestCount ?? 0) > 0 ? "≥ " : ""}${fmtUsd(totalCost, 4)}`}
+                      : `${(summary?.unpricedRequestCount ?? 0) > 0 ? "≥ " : ""}${money(totalCost, 4)}`}
                   </span>
                   {(summary?.unpricedRequestCount ?? 0) > 0 && (
                     <span

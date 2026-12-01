@@ -6,6 +6,7 @@ import { useUsageQuery } from "@/lib/query/queries";
 import { UsageData, Provider } from "@/types";
 import { TierBadge } from "@/components/SubscriptionQuotaFooter";
 import type { QuotaTier } from "@/types/subscription";
+import { FxHint } from "@/components/usage/FxHint";
 
 interface UsageFooterProps {
   provider: Provider;
@@ -259,6 +260,12 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
               {firstUsage.unit}
             </span>
           )}
+          {/* 显示货币折算（USE-F5） */}
+          <FxHint
+            amount={firstUsage.remaining ?? firstUsage.used}
+            unit={firstUsage.unit}
+            providerKey={`${appId}:${providerId}`}
+          />
 
           {/* 扩展字段 extra */}
           {firstUsage.extra && (

@@ -3683,6 +3683,27 @@
       "hint": "使用定价表中的基础标价；不计长上下文溢价与供应商倍率。",
       "unpricedTokens_one": "未定价模型的 {{count}} 个 Token 未计入标价基准。",
       "unpricedTokens_other": "未定价模型的 {{count}} 个 Token 未计入标价基准。"
+    },
+    "fx": {
+      "button": "显示货币",
+      "title": "显示货币",
+      "description": "成本始终以美元记录且不会被改写；这里只改变显示方式。",
+      "displayCurrency": "成本显示为",
+      "rates": "汇率",
+      "rateFor": "每美元兑换的 {{code}}",
+      "fetch": "获取最新汇率",
+      "updated": "汇率来源：{{source}}，{{time}}",
+      "manual": "手动输入",
+      "noRates": "请输入汇率或在线获取（需要联网）。没有汇率时金额仍以美元显示。",
+      "providerCurrency": "供应商计费货币",
+      "providerCurrencyHint": "用于折算未标明货币的余额（例如自定义用量脚本返回的余额）。",
+      "add": "添加",
+      "remove": "移除",
+      "saved": "显示货币已保存",
+      "failed": "保存显示货币失败",
+      "refreshed": "汇率已更新",
+      "refreshFailed": "获取汇率失败，已保存的汇率保持不变。{{error}}",
+      "invalidRate": "{{code}} 的汇率必须是正数"
     }
   }
 }

@@ -1,6 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { resolveUsageRange } from "@/lib/usageRange";
-import { toUsageScope, usageInsightsApi } from "@/lib/api/usageInsights";
+import {
+  toUsageScope,
+  usageInsightsApi,
+  type FxConfig,
+} from "@/lib/api/usageInsights";
 import type { UsageRangeSelection, UsageScopeFilters } from "@/types/usage";
 
 type InsightQueryOptions = { refetchInterval?: number | false };
@@ -86,5 +90,33 @@ export function useWhatIf(
         targets,
       ),
     refetchInterval: options?.refetchInterval ?? false,
+  });
+}
+
+// Display-currency settings live outside ["usage"]: they never change because
+// of new usage rows and must not refetch with them (USE-F5).
+export const fxConfigKey = ["fxConfig"] as const;
+
+export function useFxConfig() {
+  return useQuery({
+    queryKey: fxConfigKey,
+    queryFn: usageInsightsApi.getFxConfig,
+    staleTime: Infinity,
+  });
+}
+
+export function useSaveFxConfig() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (config: FxConfig) => usageInsightsApi.saveFxConfig(config),
+    onSuccess: (saved) => queryClient.setQueryData(fxConfigKey, saved),
+  });
+}
+
+export function useRefreshFxRates() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: usageInsightsApi.refreshFxRates,
+    onSuccess: (saved) => queryClient.setQueryData(fxConfigKey, saved),
   });
 }
