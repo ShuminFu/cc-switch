@@ -57,6 +57,8 @@ pub struct RequestLogExtras {
     pub client_cwd: Option<String>,
     /// RT-04: why providers were skipped or moved for this request.
     pub routing_reason: Option<String>,
+    /// OB-05: cost a response-cache hit avoided (set by the logger).
+    pub saved_cost_usd: Option<String>,
 }
 
 /// Outcome of a side request once it has been logged.
@@ -168,6 +170,7 @@ impl RequestMeta {
             client_cwd: inner.client.as_ref().and_then(|(_, cwd)| cwd.clone()),
             routing_reason: (!inner.routing_notes.is_empty())
                 .then(|| inner.routing_notes.join("; ")),
+            saved_cost_usd: None,
         }
     }
 }

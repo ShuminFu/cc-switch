@@ -55,6 +55,9 @@ mod generate {
         retention::{RetentionSettings, StorageInfo},
         webhook::{WebhookSettings, WebhookUpdate},
     };
+    use crate::services::usage_stats::insights::{
+        CacheSavingsReport, LatencyReport, UnpricedUsage,
+    };
     use crate::session_manager::search::{SessionSearchResult, SessionSearchStatus};
     use crate::settings::AppSettings;
     use ts_rs::TS;
@@ -73,6 +76,15 @@ mod generate {
 
     fn ty<T: TS>() -> String {
         T::name()
+    }
+
+    /// `(startDate?, endDate?, appType?)` of the usage queries.
+    fn range_args() -> Vec<(&'static str, String)> {
+        vec![
+            ("startDate?", "number".to_string()),
+            ("endDate?", "number".to_string()),
+            ("appType?", ty::<String>()),
+        ]
     }
 
     pub(super) fn commands() -> Vec<Cmd> {
@@ -260,6 +272,28 @@ mod generate {
                 ],
                 ret: format!("{}[]", ty::<ProjectStats>()),
                 imports: vec![ty::<ProjectStats>()],
+                generic: false,
+            },
+            // OB-04 / OB-05 / OB-06
+            Cmd {
+                name: "get_latency_report",
+                args: range_args(),
+                ret: ty::<LatencyReport>(),
+                imports: vec![ty::<LatencyReport>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_cache_savings",
+                args: range_args(),
+                ret: ty::<CacheSavingsReport>(),
+                imports: vec![ty::<CacheSavingsReport>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_unpriced_usage",
+                args: range_args(),
+                ret: ty::<UnpricedUsage>(),
+                imports: vec![ty::<UnpricedUsage>()],
                 generic: false,
             },
             Cmd {

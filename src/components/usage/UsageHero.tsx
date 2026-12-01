@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 import { Card, CardContent } from "@/components/ui/card";
 import { useUsageSummaryByApp } from "@/lib/query/usage";
+import { UnpricedUsageNotice } from "./UnpricedUsageNotice";
 import { cn } from "@/lib/utils";
 import { APP_ICON_MAP } from "@/config/appConfig";
 import type { AppId } from "@/lib/api/types";
@@ -349,6 +350,11 @@ export function UsageHero({
                 </div>
               </div>
             </div>
+            <UnpricedUsageNotice
+              range={range}
+              appType={appType}
+              refreshIntervalMs={refreshIntervalMs}
+            />
           </div>
         </CardContent>
       </Card>

@@ -174,6 +174,15 @@ impl Database {
                         Self::migrate_v26_to_v27(conn)?;
                         Self::set_user_version(conn, 27)?;
                     }
+                    27 => {
+                        // v28 belongs to a parallel change; the integrator renumbers.
+                        Self::set_user_version(conn, 28)?;
+                    }
+                    28 => {
+                        log::info!("Migrating database -> v29 (response-cache savings, OB-05)");
+                        Self::migrate_v28_to_v29(conn)?;
+                        Self::set_user_version(conn, 29)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1469,6 +1478,8 @@ impl Database {
         Ok(())
     }
 }
+
+mod v29;
 
 /// Columns `proxy_request_logs` gains in v20: the matched routing rule
 /// (PX-02), queue wait (PX-08), a tag such as `cache_hit` (PX-09) and the

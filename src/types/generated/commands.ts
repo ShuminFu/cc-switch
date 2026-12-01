@@ -11,9 +11,11 @@ import type { BulkDeleteResult } from "./BulkDeleteResult";
 import type { BulkFailure } from "./BulkFailure";
 import type { BundleApplyResult } from "./BundleApplyResult";
 import type { BundlePreview } from "./BundlePreview";
+import type { CacheSavingsReport } from "./CacheSavingsReport";
 import type { CaptureSettings } from "./CaptureSettings";
 import type { CapturedBodies } from "./CapturedBodies";
 import type { CircuitBreakerStats } from "./CircuitBreakerStats";
+import type { ClaudeStatusLineInfo } from "./ClaudeStatusLineInfo";
 import type { CodexProfileEntry } from "./CodexProfileEntry";
 import type { ConflictSide } from "./ConflictSide";
 import type { CostForecast } from "./CostForecast";
@@ -40,6 +42,7 @@ import type { ImportCandidate } from "./ImportCandidate";
 import type { IntegrityReport } from "./IntegrityReport";
 import type { KeyRotationResult } from "./KeyRotationResult";
 import type { KeyUsage } from "./KeyUsage";
+import type { LatencyReport } from "./LatencyReport";
 import type { LiveChangePreview } from "./LiveChangePreview";
 import type { LiveDrift } from "./LiveDrift";
 import type { LiveHook } from "./LiveHook";
@@ -91,6 +94,7 @@ import type { SyncDevice } from "./SyncDevice";
 import type { SyncOutcome } from "./SyncOutcome";
 import type { SyncPreferences } from "./SyncPreferences";
 import type { TeamSubscription } from "./TeamSubscription";
+import type { UnpricedUsage } from "./UnpricedUsage";
 import type { WebhookSettings } from "./WebhookSettings";
 import type { WebhookUpdate } from "./WebhookUpdate";
 
@@ -119,6 +123,9 @@ export const commands = {
   getUsageForecast: (appType?: string) => invoke<CostForecast | null>("get_usage_forecast", { appType }),
   exportUsage: (dataset: ExportDataset, format: ExportFormat, filter: ExportFilter) => invoke<string | null>("export_usage", { dataset, format, filter }),
   getProjectStats: (startDate?: number, endDate?: number, appType?: string) => invoke<ProjectStats[]>("get_project_stats", { startDate, endDate, appType }),
+  getLatencyReport: (startDate?: number, endDate?: number, appType?: string) => invoke<LatencyReport>("get_latency_report", { startDate, endDate, appType }),
+  getCacheSavings: (startDate?: number, endDate?: number, appType?: string) => invoke<CacheSavingsReport>("get_cache_savings", { startDate, endDate, appType }),
+  getUnpricedUsage: (startDate?: number, endDate?: number, appType?: string) => invoke<UnpricedUsage>("get_unpriced_usage", { startDate, endDate, appType }),
   getUsageQuotas: () => invoke<ProviderQuota[]>("get_usage_quotas"),
   saveUsageQuotas: (quotas: ProviderQuota[]) => invoke<void>("save_usage_quotas", { quotas }),
   getQuotaStatus: () => invoke<ProviderQuotaStatus[]>("get_quota_status"),
@@ -439,6 +446,8 @@ export const commands = {
   setPermissionPreset: (args: { app: string; presetId?: string | null; projectDir?: string | null }) => invoke<void>("set_permission_preset", args),
   listCodexProfiles: () => invoke<CodexProfileEntry[]>("list_codex_profiles"),
   setCodexProfileExposed: (args: { providerId: string; exposed: boolean }) => invoke<void>("set_codex_profile_exposed", args),
+  getClaudeStatusLine: () => invoke<ClaudeStatusLineInfo>("get_claude_status_line"),
+  setClaudeStatusLine: (args: { enabled: boolean }) => invoke<ClaudeStatusLineInfo>("set_claude_status_line", args),
   deleteSession: (args: { providerId: string; sessionId: string; sourcePath: string }) => invoke<boolean>("delete_session", args),
   deleteSessions: <R = unknown>(args: { items: unknown[] }) => invoke<R>("delete_sessions", args),
   exportSession: (args: { providerId: string; sessionId: string; sourcePath: string; title?: string | null; projectDir?: string | null; format: "markdown" | "html"; mask: boolean }) => invoke<string | null>("export_session", args),

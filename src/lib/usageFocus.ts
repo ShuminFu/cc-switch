@@ -12,7 +12,8 @@ export type UsageDashboardTab =
   | "models"
   | "projects"
   | "live"
-  | "shadow";
+  | "shadow"
+  | "savings";
 
 let pending: string | undefined;
 let pendingTab: UsageDashboardTab | undefined;

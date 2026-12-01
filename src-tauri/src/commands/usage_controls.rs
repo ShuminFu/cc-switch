@@ -12,6 +12,7 @@ use crate::services::usage_controls::{
     retention::{self, RetentionSettings, StorageInfo},
     webhook::{self, WebhookSettings, WebhookUpdate},
 };
+use crate::services::usage_stats::insights::{CacheSavingsReport, LatencyReport, UnpricedUsage};
 use crate::store::AppState;
 use tauri::State;
 
@@ -90,6 +91,7 @@ pub async fn export_usage(
         match dataset {
             ExportDataset::Requests => "requests",
             ExportDataset::Daily => "daily",
+            ExportDataset::Savings => "savings",
         },
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     );
@@ -123,6 +125,48 @@ pub async fn get_project_stats(
 ) -> Result<Vec<ProjectStats>, AppError> {
     blocking(&state, move |s| {
         s.db.get_project_stats(start_date, end_date, app_type.as_deref())
+    })
+    .await
+}
+
+/// OB-04: latency percentiles per provider and model.
+#[tauri::command]
+pub async fn get_latency_report(
+    state: State<'_, AppState>,
+    start_date: Option<i64>,
+    end_date: Option<i64>,
+    app_type: Option<String>,
+) -> Result<LatencyReport, AppError> {
+    blocking(&state, move |s| {
+        s.db.get_latency_report(start_date, end_date, app_type.as_deref())
+    })
+    .await
+}
+
+/// OB-05: prompt-cache and response-cache savings.
+#[tauri::command]
+pub async fn get_cache_savings(
+    state: State<'_, AppState>,
+    start_date: Option<i64>,
+    end_date: Option<i64>,
+    app_type: Option<String>,
+) -> Result<CacheSavingsReport, AppError> {
+    blocking(&state, move |s| {
+        s.db.get_cache_savings(start_date, end_date, app_type.as_deref())
+    })
+    .await
+}
+
+/// OB-06: usage of models without a price.
+#[tauri::command]
+pub async fn get_unpriced_usage(
+    state: State<'_, AppState>,
+    start_date: Option<i64>,
+    end_date: Option<i64>,
+    app_type: Option<String>,
+) -> Result<UnpricedUsage, AppError> {
+    blocking(&state, move |s| {
+        s.db.get_unpriced_usage(start_date, end_date, app_type.as_deref())
     })
     .await
 }

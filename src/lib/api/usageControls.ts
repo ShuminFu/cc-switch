@@ -10,6 +10,12 @@ import type { RetentionSettings } from "@/types/generated/RetentionSettings";
 import type { WebhookUpdate } from "@/types/generated/WebhookUpdate";
 
 export type { AnomalySettings } from "@/types/generated/AnomalySettings";
+export type { CacheSavings } from "@/types/generated/CacheSavings";
+export type { CacheSavingsReport } from "@/types/generated/CacheSavingsReport";
+export type { LatencyReport } from "@/types/generated/LatencyReport";
+export type { LatencyStats } from "@/types/generated/LatencyStats";
+export type { UnpricedModel } from "@/types/generated/UnpricedModel";
+export type { UnpricedUsage } from "@/types/generated/UnpricedUsage";
 export type { Budget } from "@/types/generated/Budget";
 export type { BudgetAction } from "@/types/generated/BudgetAction";
 export type { BudgetPeriod } from "@/types/generated/BudgetPeriod";
@@ -43,6 +49,15 @@ export const usageControlsApi = {
   ) => commands.exportUsage(dataset, format, filter),
   getProjectStats: (startDate?: number, endDate?: number, appType?: string) =>
     commands.getProjectStats(startDate, endDate, appType),
+  /** OB-04: latency percentiles per provider and model. */
+  getLatencyReport: (startDate?: number, endDate?: number, appType?: string) =>
+    commands.getLatencyReport(startDate, endDate, appType),
+  /** OB-05: prompt-cache and response-cache savings. */
+  getCacheSavings: (startDate?: number, endDate?: number, appType?: string) =>
+    commands.getCacheSavings(startDate, endDate, appType),
+  /** OB-06: usage of models without a price. */
+  getUnpricedUsage: (startDate?: number, endDate?: number, appType?: string) =>
+    commands.getUnpricedUsage(startDate, endDate, appType),
   getQuotas: () => commands.getUsageQuotas(),
   saveQuotas: (quotas: ProviderQuota[]) => commands.saveUsageQuotas(quotas),
   getQuotaStatus: () => commands.getQuotaStatus(),

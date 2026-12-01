@@ -94,7 +94,8 @@ pub(super) async fn log_usage(
 }
 
 /// Answer a request from the response cache (PX-09): logged with the
-/// `cache_hit` tag, no tokens and cost 0.
+/// `cache_hit` tag, no tokens and cost 0; the avoided cost goes to
+/// `saved_cost_usd` (OB-05).
 pub(super) fn serve_cache_hit(
     state: &ProxyState,
     ctx: &RequestContext,
@@ -115,6 +116,8 @@ pub(super) fn serve_cache_hit(
         let latency_ms = ctx.latency_ms();
         let session_id = ctx.session_id.clone();
         let meta = ctx.meta.clone();
+        // OB-05: the cached response's usage prices what the hit saved.
+        let saved_usage = crate::proxy::response_cache::cached_usage(app_type, &hit.body);
         tokio::spawn(async move {
             crate::proxy::response_processor::log_usage_internal(
                 &state,
@@ -123,7 +126,7 @@ pub(super) fn serve_cache_hit(
                 &model,
                 &model,
                 &model,
-                TokenUsage::default(),
+                saved_usage,
                 latency_ms,
                 None,
                 false,

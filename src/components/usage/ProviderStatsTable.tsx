@@ -9,6 +9,8 @@ import {
 } from "@/components/ui/table";
 import { useProviderStats } from "@/lib/query/usage";
 import { fmtUsd } from "./format";
+import { useLatencyReport } from "@/lib/query/usageInsights";
+import { LatencyHeads, LatencyRowCells } from "./LatencyCells";
 import type { UsageRangeSelection } from "@/types/usage";
 
 interface ProviderStatsTableProps {
@@ -34,6 +36,14 @@ export function ProviderStatsTable({
       refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     },
   );
+  // OB-04: p50 / p95 latency and time to first token.
+  const { data: latency } = useLatencyReport(
+    range,
+    appType,
+    refreshIntervalMs > 0 ? refreshIntervalMs : false,
+  );
+  const latencyOf = (key: string) =>
+    latency?.providers.find((l) => l.key === key);
 
   if (isLoading) {
     return <div className="h-[400px] animate-pulse rounded bg-gray-100" />;
@@ -59,13 +69,14 @@ export function ProviderStatsTable({
             <TableHead className="text-right">
               {t("usage.cacheHitRate")}
             </TableHead>
+            <LatencyHeads />
           </TableRow>
         </TableHeader>
         <TableBody>
           {stats?.length === 0 ? (
             <TableRow>
               <TableCell
-                colSpan={7}
+                colSpan={10}
                 className="text-center text-muted-foreground"
               >
                 {t("usage.noData")}
@@ -95,6 +106,7 @@ export function ProviderStatsTable({
                 <TableCell className="text-right">
                   {((stat.cacheHitRate ?? 0) * 100).toFixed(1)}%
                 </TableCell>
+                <LatencyRowCells stats={latencyOf(stat.providerId)} />
               </TableRow>
             ))
           )}
