@@ -87,7 +87,7 @@ CC Switch ユーザーマニュアル
 | [3.3-skills.md](./3-extensions/3.3-skills.md) | スキルの発見、インストール・アンインストール、リポジトリ管理 |
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | セッションマネージャー：閲覧、検索、再開、削除 |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | ワークスペースファイルとデイリーメモリー（OpenClaw） |
-| [3.6-team-bundles.md](./3-extensions/3.6-team-bundles.md) | 署名付きチームバンドル、プリセットパック、信頼済みの署名者とベンダー鍵 |
+| [3.6-team-bundles.md](./3-extensions/3.6-team-bundles.md) | 署名付き（暗号化可）チームバンドル、プリセットパック、信頼する署名鍵 |
 | [3.7-session-trash.md](./3-extensions/3.7-session-trash.md) | セッションのゴミ箱と復元、セッションのエクスポート |
 
 ### 4. プロキシと高可用性

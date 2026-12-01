@@ -50,7 +50,17 @@ import type {
 } from "./migration";
 import type { ManagedOverview } from "./managedSettings";
 import type { BackupScheduleStatus } from "./backupSchedule";
-import type { PackPreset, PackSummary, PackVendorKey } from "./packs";
+import type {
+  FullExportSummary,
+  FullRestoreReport,
+  UnresolvedKeyRef,
+} from "./fullBackup";
+import type {
+  OutdatedPackScript,
+  PackPreset,
+  PackScriptUpdateReport,
+  PackSummary,
+} from "./packs";
 import type { SessionExportFormat, SessionTrashEntry } from "./sessionTrash";
 import type { FetchedModel } from "./model-fetch";
 import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
@@ -61,8 +71,8 @@ import type {
   SigningKeyInfo,
   TeamBundleImportResult,
   TeamBundlePreview,
-  TrustedBundleKey,
 } from "./teamBundles";
+import type { TrustedSigningKey, TrustPurpose } from "./trust";
 import type {
   ClaudeDesktopDefaultRoute,
   ClaudeDesktopStatus,
@@ -635,6 +645,22 @@ export interface Commands {
     args: { filePath?: string };
     result: string | null;
   };
+  export_full_backup: {
+    args: { passphrase: string; filePath?: string };
+    result: FullExportSummary | null;
+  };
+  restore_full_backup: {
+    args: { passphrase?: string; filePath?: string };
+    result: FullRestoreReport | null;
+  };
+  list_unresolved_key_refs: {
+    args: void;
+    result: UnresolvedKeyRef[];
+  };
+  reenter_provider_key: {
+    args: { app: string; providerId: string; refId: string; key: string };
+    result: void;
+  };
   list_session_trash: {
     args: void;
     result: SessionTrashEntry[];
@@ -664,24 +690,20 @@ export interface Commands {
     result: PackSummary | null;
   };
   install_staged_pack: {
-    args: { sha256: string };
+    args: { sha256: string; allowDowngrade?: boolean };
     result: PackSummary;
+  };
+  list_outdated_pack_scripts: {
+    args: void;
+    result: OutdatedPackScript[];
+  };
+  update_pack_attached_scripts: {
+    args: { packId?: string };
+    result: PackScriptUpdateReport;
   };
   uninstall_pack: {
     args: { id: string };
     result: void;
-  };
-  list_pack_vendor_keys: {
-    args: void;
-    result: PackVendorKey[];
-  };
-  add_pack_vendor_key: {
-    args: { name: string; publicKey: string };
-    result: PackVendorKey[];
-  };
-  remove_pack_vendor_key: {
-    args: { keyId: string };
-    result: PackVendorKey[];
   };
   apply_pack_usage_script: {
     args: { packId: string; scriptId: string; app: string; providerId: string };
@@ -1614,11 +1636,15 @@ export interface Commands {
     args: void;
     result: SigningKeyInfo;
   };
-  list_trusted_bundle_keys: {
+  list_trusted_keys: {
     args: void;
-    result: TrustedBundleKey[];
+    result: TrustedSigningKey[];
   };
-  remove_trusted_bundle_key: {
+  add_trusted_key: {
+    args: { name: string; publicKey: string; purpose: TrustPurpose };
+    result: TrustedSigningKey[];
+  };
+  remove_trusted_key: {
     args: { keyId: string };
     result: boolean;
   };
@@ -1628,11 +1654,12 @@ export interface Commands {
       name: string;
       selection: BundleSelection;
       includeSecrets: boolean;
+      passphrase?: string;
     };
     result: SigningKeyInfo;
   };
   preview_team_bundle: {
-    args: { path: string };
+    args: { path: string; passphrase?: string };
     result: TeamBundlePreview;
   };
   import_team_bundle: {
@@ -1641,6 +1668,7 @@ export interface Commands {
       selection: BundleSelection;
       trustSigner: boolean;
       allowUnusualEnv: boolean;
+      passphrase?: string;
     };
     result: TeamBundleImportResult;
   };
@@ -1971,6 +1999,10 @@ export const COMMAND_NAMES = [
   "get_backup_schedule_status",
   "run_scheduled_backup_now",
   "import_encrypted_backup",
+  "export_full_backup",
+  "restore_full_backup",
+  "list_unresolved_key_refs",
+  "reenter_provider_key",
   "list_session_trash",
   "restore_session_from_trash",
   "purge_session_trash",
@@ -1980,10 +2012,9 @@ export const COMMAND_NAMES = [
   "preview_pack_url",
   "preview_pack_file",
   "install_staged_pack",
+  "list_outdated_pack_scripts",
+  "update_pack_attached_scripts",
   "uninstall_pack",
-  "list_pack_vendor_keys",
-  "add_pack_vendor_key",
-  "remove_pack_vendor_key",
   "apply_pack_usage_script",
   "get_mcp_config",
   "get_mcp_servers",
@@ -2187,8 +2218,9 @@ export const COMMAND_NAMES = [
   "list_project_bindings",
   "get_bundle_signing_key",
   "generate_bundle_signing_key",
-  "list_trusted_bundle_keys",
-  "remove_trusted_bundle_key",
+  "list_trusted_keys",
+  "add_trusted_key",
+  "remove_trusted_key",
   "export_team_bundle",
   "preview_team_bundle",
   "import_team_bundle",

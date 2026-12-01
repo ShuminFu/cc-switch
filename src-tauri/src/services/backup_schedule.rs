@@ -11,7 +11,10 @@
 //!   uploaded to the configured sync remote (WebDAV, else S3) under
 //!   `<profile>/backups/`, always encrypted with the sync passphrase
 //!   (XChaCha20-Poly1305, Argon2id key; see `sync_crypto`). Without a
-//!   passphrase the upload is refused rather than sent in clear text.
+//!   passphrase the upload is refused rather than sent in clear text. The
+//!   upload is a full export (CCS-1318, `full_backup`): the database with
+//!   keychain-held provider keys resolved, `settings.json` minus sync
+//!   secrets, the switch history and the packs.
 //! * **Status.** The outcome of the last run is kept in
 //!   `<config>/backups/schedule-status.json` and shown in settings.
 
@@ -338,6 +341,13 @@ pub fn import_encrypted_file(path: &Path) -> Result<String, AppError> {
     let data = std::fs::read(path).map_err(|e| AppError::io(path, e))?;
     let passphrase = sync_crypto::load_passphrase()?.ok_or_else(passphrase_needed)?;
     let (name, plain) = open_backup(&passphrase, &data)?;
+    // A full export (CCS-1318) lists its database in the backup list; the
+    // complete restore goes through `full_backup::restore_archive`.
+    let plain = if super::full_backup::is_full_archive(&plain) {
+        super::full_backup::database_of(&plain)?
+    } else {
+        plain
+    };
     // The name comes from the (authenticated) header; still keep it a plain
     // `*.db` file name inside the backup directory.
     let stem = Path::new(&name)
@@ -392,7 +402,9 @@ impl BackupRunner for DbRunner {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .ok_or_else(invalid_backup)?;
-        let bytes = std::fs::read(path).map_err(|e| AppError::io(path, e))?;
+        // CCS-1318: the remote copy is a full export with resolved keys, so
+        // it restores into an empty profile with an empty keychain.
+        let (bytes, _) = super::full_backup::build_archive(&self.db)?;
         if let Some(settings) = crate::settings::get_webdav_sync_settings()
             .filter(|s| s.enabled && !s.base_url.trim().is_empty())
         {

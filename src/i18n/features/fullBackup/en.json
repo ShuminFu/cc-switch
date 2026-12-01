@@ -1,0 +1,17 @@
+{
+  "fullBackup": {
+    "title": "Full backup",
+    "hint": "One encrypted file with the database (provider keys from the keychain included), settings without sync credentials, the switch history and the installed packs. Remote backups use the same format.",
+    "passphrase": "Passphrase for the export",
+    "export": "Export everything…",
+    "exported": "Full backup saved: {{providers}} provider(s), {{history}} history entries, {{packs}} pack(s)",
+    "exportedWithMissingKeys": "Full backup saved, but {{n}} provider key(s) could not be read from the keychain and are missing",
+    "restorePassphrase": "Backup passphrase (empty: sync passphrase)",
+    "restore": "Restore full backup…",
+    "restored": "Backup restored: {{history}} history entries, {{packs}} pack(s); {{missing}} key(s) to enter again",
+    "missingKeys": "{{n}} provider key(s) are not in this device's keychain. Enter them again:",
+    "keyFor": "{{provider}} ({{app}}) · {{field}}",
+    "saveKey": "Save key",
+    "keySaved": "Key of {{provider}} saved"
+  }
+}

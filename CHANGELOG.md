@@ -23,6 +23,8 @@ Everything merged since v3.17.0. The database schema moves from v13 to v22: the 
 - **Session trash**: deleted sessions are kept for 30 days and can be restored; session export.
 - **Update channels**: Stable and Beta, chosen in Settings → About.
 - **Diagnostics bundle**: Settings → About → Export diagnostics writes a zip of recent logs, the crash log, versions, settings, proxy status and recent switches with API keys, tokens and passwords removed.
+- **Complete backups**: an encrypted full export (database with keychain-held provider keys, settings without sync credentials, switch history, packs) that remote backups also use, so a restore on a new machine has working keys and project bindings; unresolved keys are listed for re-entry.
+- Team bundles with API keys are encrypted with a passphrase; one list of trusted signing keys serves bundles and packs; installing an older pack version asks first, and pack updates can update the usage scripts attached from them.
 - MCP server health checks, scheduled backups, desktop notifications, a provider health dashboard, onboarding, theming and density options, a German translation, usage export.
 
 ### Changed

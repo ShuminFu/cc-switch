@@ -420,6 +420,20 @@ export type FetchedModel = {
   id: string,
   ownedBy: string | null,
 };
+export type FullExportSummary = {
+  providers: number,
+  historyEntries: number,
+  packs: number,
+  unresolvedKeyRefs: Array<UnresolvedKeyRef>,
+};
+export type FullRestoreReport = {
+  safetyBackup: string,
+  settingsRestored: boolean,
+  trustedKeysAdded: number,
+  historyEntries: number,
+  packsRestored: number,
+  unresolvedKeyRefs: Array<UnresolvedKeyRef>,
+};
 export type GeminiModelConfig = {
   model?: string,
 };
@@ -802,6 +816,16 @@ export type OptimizerConfig = {
   thinkingOptimizer: boolean,
   cacheInjection: boolean,
 };
+export type OutdatedPackScript = {
+  app: string,
+  providerId: string,
+  providerName: string,
+  packId: string,
+  scriptId: string,
+  attachedVersion: string,
+  installedVersion: string,
+  modified: boolean,
+};
 export type PackPreset = {
   packId: string,
   packName: string,
@@ -814,6 +838,16 @@ export type PackScriptDecl = {
   name: string,
   file: string,
   hosts: Array<string>,
+};
+export type PackScriptSource = {
+  packId: string,
+  version: string,
+  scriptId: string,
+  codeSha256: string,
+};
+export type PackScriptUpdateReport = {
+  updated: number,
+  skippedModified: number,
 };
 export type PackSummary = {
   id: string,
@@ -828,12 +862,7 @@ export type PackSummary = {
   presets: { [key in string]: Array<string> },
   usageScripts: Array<PackScriptDecl>,
   installedVersion?: string,
-};
-export type PackVendorKey = {
-  name: string,
-  keyId: string,
-  builtin: boolean,
-  publicKey: string,
+  downgrade?: boolean,
 };
 export type PaginatedLogs = {
   data: Array<RequestLog>,
@@ -1604,6 +1633,7 @@ export type TeamBundleImportOp = {
   selection: BundleSelection,
   trustSigner: boolean,
   allowUnusualEnv: boolean,
+  passphrase?: string,
 };
 export type TeamBundleImportResult = {
   providers: number,
@@ -1658,9 +1688,17 @@ export type TrashItem = {
   stored: string,
   isDir: boolean,
 };
+export type TrustPurpose = "bundle" | "pack";
 export type TrustedBundleKey = {
   keyId: string,
   publicKey: string,
+};
+export type TrustedSigningKey = {
+  name: string,
+  keyId: string,
+  publicKey: string,
+  purposes: Array<TrustPurpose>,
+  builtin: boolean,
 };
 export type UniversalProvider = {
   id: string,
@@ -1694,6 +1732,13 @@ export type UnmanagedSkill = {
   description?: string,
   foundIn: Array<string>,
   path: string,
+};
+export type UnresolvedKeyRef = {
+  app: string,
+  providerId: string,
+  providerName: string,
+  refId: string,
+  field: string,
 };
 export type UpstreamApiFormat = "anthropic" | "openai_chat" | "openai_responses" | "gemini_native";
 export type UpstreamProxyStatus = {
@@ -1739,6 +1784,7 @@ export type UsageScript = {
   teamProjectId?: string,
   origin?: string,
   approvedPrivateHosts?: Array<string>,
+  packSource?: PackScriptSource,
 };
 export type UsageSummary = {
   totalRequests: number,

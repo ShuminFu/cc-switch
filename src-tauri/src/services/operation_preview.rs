@@ -79,6 +79,10 @@ pub struct TeamBundleImportOp {
     pub trust_signer: bool,
     #[serde(default)]
     pub allow_unusual_env: bool,
+    /// Passphrase of an encrypted bundle (CCS-1317).
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub passphrase: Option<String>,
 }
 
 /// An operation that can be previewed.
@@ -144,7 +148,7 @@ fn run(state: &AppState, op: &PreviewOp) -> Result<(Vec<String>, bool), AppError
             Ok((Vec::new(), false))
         }
         PreviewOp::TeamBundleImport(op) => {
-            let signed = team_bundle::read_file(&op.path)?;
+            let signed = team_bundle::read_file(&op.path, op.passphrase.as_deref())?;
             team_bundle::import(
                 state,
                 &signed,

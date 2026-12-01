@@ -1,0 +1,17 @@
+{
+  "fullBackup": {
+    "title": "完整備份",
+    "hint": "一個加密檔案，包含資料庫（含鑰匙圈中的供應商金鑰）、不含同步憑證的設定、切換歷史與已安裝的預設包。遠端備份使用相同格式。",
+    "passphrase": "匯出密語",
+    "export": "全部匯出…",
+    "exported": "完整備份已儲存：{{providers}} 個供應商、{{history}} 筆歷史紀錄、{{packs}} 個預設包",
+    "exportedWithMissingKeys": "完整備份已儲存，但有 {{n}} 個供應商金鑰無法從鑰匙圈讀取，備份中缺少它們",
+    "restorePassphrase": "備份密語（留空則使用同步密語）",
+    "restore": "還原完整備份…",
+    "restored": "備份已還原：{{history}} 筆歷史紀錄、{{packs}} 個預設包；{{missing}} 個金鑰需要重新輸入",
+    "missingKeys": "有 {{n}} 個供應商金鑰不在本裝置的鑰匙圈中，請重新輸入：",
+    "keyFor": "{{provider}}（{{app}}）· {{field}}",
+    "saveKey": "儲存金鑰",
+    "keySaved": "已儲存 {{provider}} 的金鑰"
+  }
+}

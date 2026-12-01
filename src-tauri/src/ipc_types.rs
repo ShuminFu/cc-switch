@@ -228,6 +228,10 @@ ipc_types! {
     crate::openclaw_config::OpenClawWriteOutcome,
     crate::packs::PackPreset,
     crate::packs::PackSummary,
+    crate::services::full_backup::FullExportSummary,
+    crate::services::full_backup::FullRestoreReport,
+    crate::packs::attached::OutdatedPackScript,
+    crate::packs::attached::PackScriptUpdateReport,
     crate::prompt::Prompt,
     crate::provider::AuthBinding,
     crate::provider::AuthBindingSource,
@@ -403,7 +407,7 @@ ipc_types! {
     crate::services::sync_engine::SnapshotHistoryEntry,
     crate::services::tool_lifecycle::ToolVersion,
     crate::session_manager::trash::TrashEntry,
-    crate::packs::VendorKey,
+    crate::trust::TrustedSigningKey,
 }
 
 /// The generated TypeScript module.

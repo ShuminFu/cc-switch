@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod env_checker;
 pub mod env_manager;
 pub mod failover;
+pub mod full_backup;
 pub mod mcp;
 pub mod mcp_health;
 pub mod model_fetch;

@@ -1,0 +1,17 @@
+{
+  "fullBackup": {
+    "title": "Vollständige Sicherung",
+    "hint": "Eine verschlüsselte Datei mit der Datenbank (inklusive Anbieter-Schlüsseln aus dem Schlüsselbund), den Einstellungen ohne Sync-Zugangsdaten, dem Wechselverlauf und den installierten Paketen. Remote-Sicherungen nutzen dasselbe Format.",
+    "passphrase": "Passphrase für den Export",
+    "export": "Alles exportieren…",
+    "exported": "Vollständige Sicherung gespeichert: {{providers}} Anbieter, {{history}} Verlaufseinträge, {{packs}} Paket(e)",
+    "exportedWithMissingKeys": "Vollständige Sicherung gespeichert, aber {{n}} Anbieter-Schlüssel konnten nicht aus dem Schlüsselbund gelesen werden und fehlen",
+    "restorePassphrase": "Passphrase der Sicherung (leer: Sync-Passphrase)",
+    "restore": "Vollständige Sicherung wiederherstellen…",
+    "restored": "Sicherung wiederhergestellt: {{history}} Verlaufseinträge, {{packs}} Paket(e); {{missing}} Schlüssel neu einzugeben",
+    "missingKeys": "{{n}} Anbieter-Schlüssel sind nicht im Schlüsselbund dieses Geräts. Gib sie erneut ein:",
+    "keyFor": "{{provider}} ({{app}}) · Feld {{field}}",
+    "saveKey": "Schlüssel speichern",
+    "keySaved": "Schlüssel von {{provider}} gespeichert"
+  }
+}

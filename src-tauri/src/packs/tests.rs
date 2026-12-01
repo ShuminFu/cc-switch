@@ -334,6 +334,7 @@ fn attached_pack_script_keeps_the_private_network_guard() {
         &AppType::Claude,
         "p",
         String::from_utf8(SCRIPT.to_vec()).unwrap(),
+        None,
     )
     .unwrap();
     let provider = db.get_provider_by_id("p", "claude").unwrap().unwrap();
@@ -346,5 +347,127 @@ fn attached_pack_script_keeps_the_private_network_guard() {
             approved_hosts: Vec::new()
         }
     );
-    assert!(attach_usage_script(&db, &AppType::Claude, "missing", "x".into()).is_err());
+    assert!(attach_usage_script(&db, &AppType::Claude, "missing", "x".into(), None).is_err());
+}
+
+fn versioned(version: &str, script: &[u8]) -> PackBuilder {
+    let mut builder = PackBuilder::sample();
+    builder.manifest["version"] = json!(version);
+    for (name, bytes) in &mut builder.files {
+        if name == "scripts/balance.js" {
+            *bytes = script.to_vec();
+        }
+    }
+    builder
+}
+
+/// CCS-1317: installing an older version over a newer one asks first.
+#[test]
+fn downgrade_needs_confirmation() {
+    let vendor = TestVendor::new();
+    let keys = vendor.trusted("Acme");
+    let dir = tempfile::tempdir().unwrap();
+    install_checked(
+        dir.path(),
+        &versioned("1.2.0", SCRIPT).build(&vendor),
+        &keys,
+        false,
+    )
+    .unwrap();
+
+    let older = versioned("1.1.9", SCRIPT).build(&vendor);
+    let refused = install_checked(dir.path(), &older, &keys, false).unwrap_err();
+    assert_eq!(refused.code(), Some("packs.downgrade"));
+    assert_eq!(installed_in(dir.path(), &keys)[0].manifest.version, "1.2.0");
+
+    // Confirmed: the older version replaces the newer one.
+    install_checked(dir.path(), &older, &keys, true).unwrap();
+    assert_eq!(installed_in(dir.path(), &keys)[0].manifest.version, "1.1.9");
+    // Upgrades and reinstalls need no confirmation.
+    install_checked(
+        dir.path(),
+        &versioned("1.1.9", SCRIPT).build(&vendor),
+        &keys,
+        false,
+    )
+    .unwrap();
+    install_checked(
+        dir.path(),
+        &versioned("2.0.0", SCRIPT).build(&vendor),
+        &keys,
+        false,
+    )
+    .unwrap();
+
+    assert!(is_downgrade("v2.0.0", "1.9.9"));
+    assert!(!is_downgrade("1.0.0", "1.0.0"));
+    assert!(
+        !is_downgrade("weekly", "1.0.0"),
+        "unparseable versions are not compared"
+    );
+}
+
+/// CCS-1317: a pack update reaches the scripts attached from it; a script
+/// edited since is left alone.
+#[test]
+fn pack_update_reaches_attached_scripts() {
+    use crate::app_config::AppType;
+    use crate::provider::Provider;
+    let vendor = TestVendor::new();
+    let keys = vendor.trusted("Acme");
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::database::Database::memory().unwrap();
+    for id in ["a", "b"] {
+        db.save_provider(
+            "claude",
+            &Provider::with_id(id.into(), id.into(), json!({"env": {}}), None),
+        )
+        .unwrap();
+    }
+    install_into(
+        dir.path(),
+        &versioned("1.0.0", SCRIPT).build(&vendor),
+        &keys,
+    )
+    .unwrap();
+    let v1 = installed_in(dir.path(), &keys);
+    for id in ["a", "b"] {
+        let (code, source) = attached::script_of(&v1[0], "balance").unwrap();
+        assert_eq!(source.version, "1.0.0");
+        attach_usage_script(&db, &AppType::Claude, id, code, Some(source)).unwrap();
+    }
+    // "b" is edited by hand after attaching.
+    let mut b = db.get_provider_by_id("b", "claude").unwrap().unwrap();
+    b.meta.as_mut().unwrap().usage_script.as_mut().unwrap().code = "/* mine */".into();
+    db.save_provider("claude", &b).unwrap();
+    assert!(attached::outdated(&db, &v1).unwrap().is_empty());
+
+    let v2_script = b"({ request: { url: 'https://api.acme.example/v2/balance' } })";
+    install_into(
+        dir.path(),
+        &versioned("1.1.0", v2_script).build(&vendor),
+        &keys,
+    )
+    .unwrap();
+    let v2 = installed_in(dir.path(), &keys);
+    let outdated = attached::outdated(&db, &v2).unwrap();
+    assert_eq!(outdated.len(), 2);
+    assert!(outdated
+        .iter()
+        .all(|o| o.attached_version == "1.0.0" && o.installed_version == "1.1.0"));
+    assert!(outdated.iter().any(|o| o.provider_id == "b" && o.modified));
+
+    let report = attached::update(&db, &v2, Some("acme-relay")).unwrap();
+    assert_eq!(report.updated, 1);
+    assert_eq!(report.skipped_modified, 1);
+    let a = db.get_provider_by_id("a", "claude").unwrap().unwrap();
+    let script = a.meta.unwrap().usage_script.unwrap();
+    assert_eq!(script.code.as_bytes(), v2_script);
+    assert_eq!(script.pack_source.unwrap().version, "1.1.0");
+    let b = db.get_provider_by_id("b", "claude").unwrap().unwrap();
+    assert_eq!(b.meta.unwrap().usage_script.unwrap().code, "/* mine */");
+    // Nothing left to update except the edited script.
+    let left = attached::outdated(&db, &v2).unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].modified);
 }

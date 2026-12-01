@@ -3586,13 +3586,12 @@
     "provider": "Anbieter",
     "attachScript": "Für Anbieter verwenden",
     "scriptAttached": "Nutzungsskript zugewiesen",
-    "vendorKeys": "Vertrauenswürdige Herstellerschlüssel",
-    "vendorKeysHint": "Nur mit einem dieser minisign-Schlüssel signierte Pakete können installiert werden. Fügen Sie nur Schlüssel von Herstellern hinzu, denen Sie vertrauen.",
-    "builtinKey": "Integriert",
-    "removeKey": "Schlüssel entfernen",
-    "keyName": "Herstellername",
-    "publicKey": "Öffentlicher minisign-Schlüssel",
-    "trustKey": "Schlüssel vertrauen"
+    "trustedKeysMoved": "Signaturschlüssel für Pakete werden unter Einstellungen → Konfigurationsverlauf → Vertrauenswürdige Signaturschlüssel verwaltet.",
+    "downgradeWarning": "Die installierte Version {{installed}} ist neuer als {{version}}. Die Installation ersetzt sie durch die ältere Version.",
+    "confirmDowngrade": "Ältere Version trotzdem installieren",
+    "scriptsOutdated": "{{count}} zugeordnete Nutzungsskript(e) stammen aus einer älteren Version dieses Pakets ({{providers}}).",
+    "updateScripts": "Zugeordnete Skripte aktualisieren ({{count}})",
+    "scriptsUpdated": "{{updated}} zugeordnete(s) Skript(e) aktualisiert; {{skipped}} bearbeitete(s) Skript(e) unverändert"
   },
   "routing": {
     "inspectorLabel": "Weiterleitung:",
