@@ -860,7 +860,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] e2e: passthrough and estimated responses both match Anthropic's response shape; no `proxy_request_logs` row is written.
+- [x] e2e: passthrough and estimated responses both match Anthropic's response shape; no `proxy_request_logs` row is written.
 
 **Depends on:** —
 
@@ -881,8 +881,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] e2e: an overflow 400 from provider A leads to provider B; A's breaker stays closed.
-- [ ] Routing decisions show the reason in the inspector.
+- [x] e2e: an overflow 400 from provider A leads to provider B; A's breaker stays closed.
+- [x] Routing decisions show the reason in the inspector.
 
 **Depends on:** —
 
@@ -903,7 +903,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Two requests that differ only in working directory route to different providers (e2e).
+- [x] Two requests that differ only in working directory route to different providers (e2e).
 
 **Depends on:** —
 
@@ -924,7 +924,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Simulated order equals the order `RequestContext::new` produces in unit tests over the same state.
+- [x] Simulated order equals the order `RequestContext::new` produces in unit tests over the same state.
 
 **Depends on:** RT-05
 
@@ -945,8 +945,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] e2e with two fake upstreams: one through a test CONNECT proxy, one direct.
-- [ ] Provider export and team bundles never include the CA file contents.
+- [x] e2e with two fake upstreams: one through a test CONNECT proxy, one direct.
+- [x] Provider export and team bundles never include the CA file contents.
 
 **Depends on:** —
 
@@ -967,8 +967,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] e2e for each mode; with the feature off the bytes on the wire are unchanged (ADR-0013 test still green).
-- [ ] Scanning a 1 MB body adds < 5 ms (bench).
+- [x] e2e for each mode; with the feature off the bytes on the wire are unchanged (ADR-0013 test still green).
+- [x] Scanning a 1 MB body adds < 5 ms (bench).
 
 **Depends on:** —
 
@@ -989,7 +989,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A 50 MB Codex `/responses` request peaks < 1.5× the body for 1 and 3 attempts (new e2e like `failover_attempts_do_not_copy_a_large_request_body`).
+- [x] A 50 MB Codex `/responses` request peaks < 1.5× the body for 1 and 3 attempts (new e2e like `failover_attempts_do_not_copy_a_large_request_body`).
 
 **Depends on:** —
 
@@ -1010,7 +1010,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A 50 MB body of 10,000 short messages peaks < 1.5× (test_alloc); bytes on the wire unchanged.
+- [x] A 50 MB body of 10,000 short messages peaks < 1.5× (test_alloc); bytes on the wire unchanged.
 
 **Depends on:** —
 
@@ -1031,7 +1031,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] e2e: a 1 MB request to an upstream that answers 307 succeeds at the target.
+- [x] e2e: a 1 MB request to an upstream that answers 307 succeeds at the target.
 
 **Depends on:** —
 
@@ -1052,7 +1052,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] `sse_overhead` bench gains Responses and Gemini cases, each ≤ 2× passthrough; output bytes unchanged (golden tests).
+- [x] `sse_overhead` bench gains Responses and Gemini cases, each ≤ 2× passthrough; output bytes unchanged (golden tests).
 
 **Depends on:** —
 
@@ -1094,7 +1094,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Heap and open FDs return within 10% of the start value after the run; no request is lost or duplicated.
+- [x] Heap and open FDs return within 10% of the start value after the run; no request is lost or duplicated.
 
 **Depends on:** —
 

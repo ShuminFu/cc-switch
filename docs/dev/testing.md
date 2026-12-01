@@ -57,6 +57,17 @@ let resp = h.post_messages(SIMPLE_REQUEST).await;
 
 To add a protocol-bridge regression, capture the upstream SSE transcript (scrub keys), feed it through `MockResponse::Sse`, and assert on what the client receives.
 
+Newer scenarios live in submodules of `e2e_tests/` (they see the parent's harness):
+
+* `harness.rs`: `Harness::app("codex", &[("p1", codex_settings("p1", &url))], failover, customize)` for any app, `h.post(path, body, headers)`, `peak_for_path` (proxy heap while one request runs) and `plain_upstream_with(status, payload)`.
+* `codex_body.rs` (CA-14), `transport.rs` (CA-15, CA-16, RT-07: a CONNECT/forwarding test proxy and a TLS upstream signed by the throwaway CA in `tls_fixture.rs`), `routing_rt.rs` (RT-03..RT-06, RT-08).
+* `soak.rs` (QA-06): many streaming clients with failover and breaker churn; checks that no request is lost or answered twice and that heap (`test_alloc::live_bytes`) and open file descriptors return within 10% of their post-warm-up values. `proxy_soak_short` runs in the normal suite; the 10-minute, 100-client run is `#[ignore]`d and run nightly by `.github/workflows/soak.yml`:
+
+  ```bash
+  cd src-tauri && CC_SWITCH_SOAK_SECS=600 CC_SWITCH_SOAK_CLIENTS=100 \
+    cargo test --lib proxy_soak_nightly -- --ignored --nocapture --test-threads=1
+  ```
+
 ## Desktop E2E (tauri-driver + WebdriverIO, DX-04)
 
 `tests/e2e-desktop/` is a standalone package (own `package.json`, lockfile and `tsconfig.json`; excluded from the root `tsc`, ESLint and Vitest) whose specs drive the real app window through [`tauri-driver`](https://v2.tauri.app/develop/tests/webdriver/) and WebKitWebDriver. It only runs on Linux (no WebDriver for macOS WKWebView) and is meant for CI (`.github/workflows/e2e-desktop.yml`, on PRs touching `src/`, `src-tauri/` or the specs).

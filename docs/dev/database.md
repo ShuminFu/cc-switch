@@ -59,6 +59,12 @@ The table is the only source of truth. The legacy `enabled_<app>` columns on `mc
 * `proxy_request_logs` gains `routing_rule_id`, `routing_rule_name`, `queue_wait_ms`, `request_tag` (`cache_hit`) and `capture_id`.
 * Feature settings are JSON in `settings`: `proxy_body_capture`, `proxy_metrics`, `proxy_shadow.<app>`, `proxy_response_cache.<app>`.
 
+## Routing reasons (RT-04, v27)
+
+* `proxy_request_logs.routing_reason TEXT`: why providers were skipped or moved for the request (`<provider>: context_window (estimated N > window M)`, `<provider>: context_overflow (window M), retried on a larger window`), `; `-separated; shown in the live inspector.
+* Secret scanning (RT-08) stores its mode as JSON in `settings` under `proxy_secret_scan.<app>`; no table.
+* Provider network settings (RT-07) and context windows (RT-04) live in the provider `meta` JSON (`outboundProxy`, `caBundle` — a path only — and `contextWindow`); no migration.
+
 ## Prices
 
 Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strings). `builtin_pricing_json_is_valid` checks ids are unique and prices are non-negative numbers.
