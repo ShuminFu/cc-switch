@@ -6,9 +6,11 @@ import fs from "node:fs";
 import path from "node:path";
 
 const BASELINE_KB = 3580;
-// PERF-12: the 135 KB icon index left the initial bundle (1,422 KB -> 1,277 KB
-// measured). The limit sits just below the pre-PERF-12 size, so the icon
-// payload cannot creep back into the entry chunk.
+// PERF-12: the 135 KB icon index left the initial bundle (it was 1,422 KB
+// before). The size since then is printed by every run (`initial JS: ...`)
+// and recorded in the CI log; it moves with each release, so it is not
+// repeated here. The limit sits just below the pre-PERF-12 size, so the
+// icon payload cannot creep back into the entry chunk.
 const LIMIT_KB = 1420;
 const dist = path.resolve("dist");
 const html = fs.readFileSync(path.join(dist, "index.html"), "utf8");

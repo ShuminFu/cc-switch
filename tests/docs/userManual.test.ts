@@ -72,3 +72,26 @@ describe("DOC-03: user manual", () => {
     expect(unreleased).toContain("docs/user-manual/en/6-security/");
   });
 });
+
+/** FEAT-15: the privacy page lists every host the app itself contacts. */
+describe("FEAT-15: privacy page", () => {
+  const hosts = [
+    "github.com",
+    "models.dev",
+    "raw.githubusercontent.com",
+    "claude.ai",
+    "opencode.ai",
+    "registry.npmjs.org",
+    "pypi.org",
+    "api.github.com",
+    "avatars.githubusercontent.com",
+    "configUrl",
+  ];
+  it.each(LANGS)("%s lists every outbound host", (lang) => {
+    const page = fs.readFileSync(
+      path.join(manual, lang, "6-security", "6.9-privacy.md"),
+      "utf8",
+    );
+    for (const host of hosts) expect(page).toContain(`\`${host}\``);
+  });
+});
