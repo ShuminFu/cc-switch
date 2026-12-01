@@ -1,0 +1,13 @@
+{
+  "usage": {
+    "keyUsage": {
+      "title": "選択した期間における受信 API キーごとの使用量です。",
+      "key": "キー",
+      "deletedKey": "削除されたキー {{id}}",
+      "empty": "この期間に受信キーを使ったリクエストはありません。",
+      "showRequests": "{{name}} のリクエストを表示",
+      "requestsFor": "{{name}} を使ったリクエスト",
+      "clear": "すべてのキーを表示"
+    }
+  }
+}

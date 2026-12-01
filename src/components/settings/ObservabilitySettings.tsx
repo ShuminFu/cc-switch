@@ -36,6 +36,15 @@ export default function ObservabilitySettings({
   const [endpoint, setEndpoint] = useState(saved);
   useEffect(() => setEndpoint(saved), [saved]);
   const endpointValid = isValidOtelEndpoint(endpoint);
+  // CCS-913: collector auth headers; a secret, so the field is masked.
+  const savedHeaders = settings?.proxyOtelHeaders ?? "";
+  const [headers, setHeaders] = useState(savedHeaders);
+  useEffect(() => setHeaders(savedHeaders), [savedHeaders]);
+  const saveHeaders = () => {
+    const trimmed = headers.trim();
+    if (trimmed === savedHeaders) return;
+    void onAutoSave({ proxyOtelHeaders: trimmed });
+  };
 
   const saveEndpoint = () => {
     const trimmed = endpoint.trim();
@@ -94,6 +103,29 @@ export default function ObservabilitySettings({
           {endpointValid
             ? t("proxy.observability.otelEndpointDescription")
             : t("proxy.observability.otelEndpointInvalid")}
+        </p>
+      </div>
+      <div
+        data-settings-anchor="otelHeaders"
+        className="space-y-2 rounded-xl border border-border bg-card/50 p-4"
+      >
+        <label htmlFor="otel-headers" className="text-sm font-medium">
+          {t("proxy.observability.otelHeaders")}
+        </label>
+        <Input
+          id="otel-headers"
+          type="password"
+          autoComplete="off"
+          value={headers}
+          placeholder="Authorization=Bearer …"
+          onChange={(e) => setHeaders(e.target.value)}
+          onBlur={saveHeaders}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") saveHeaders();
+          }}
+        />
+        <p className="text-xs text-muted-foreground">
+          {t("proxy.observability.otelHeadersDescription")}
         </p>
       </div>
       <ToggleRow

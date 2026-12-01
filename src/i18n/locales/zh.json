@@ -1717,6 +1717,7 @@
     "requestLogs": "请求日志",
     "providerStats": "Provider 统计",
     "modelStats": "模型统计",
+    "keyStats": "密钥",
     "time": "时间",
     "provider": "供应商",
     "billingModel": "计费模型",

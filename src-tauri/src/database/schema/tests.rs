@@ -88,6 +88,49 @@ fn migrate_v17_to_v18_adds_usage_missing_flag() -> Result<(), AppError> {
 }
 
 #[test]
+fn migrate_v20_to_v21_adds_inbound_key_limits() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE inbound_api_keys (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                key_prefix TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                daily_budget_usd REAL,
+                monthly_budget_usd REAL,
+                allowed_models TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO inbound_api_keys (id, name, key_hash, key_prefix, created_at)
+            VALUES ('k', 'old', 'h', 'ccsk-', 1);",
+    )?;
+    Database::set_user_version(&conn, 20)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    for column in [
+        "rpm",
+        "tpm",
+        "max_concurrency",
+        "expires_at",
+        "allowed_apps",
+        "last_used_at",
+        "previous_key_hash",
+        "previous_valid_until",
+    ] {
+        assert!(
+            Database::has_column(&conn, "inbound_api_keys", column)?,
+            "{column}"
+        );
+    }
+    let apps: String = conn.query_row("SELECT allowed_apps FROM inbound_api_keys", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(apps, "[]", "existing keys may call every app");
+    Ok(())
+}
+
+#[test]
 fn migrate_v19_to_v20_adds_inbound_keys() -> Result<(), AppError> {
     let conn = Connection::open_in_memory()?;
     conn.execute_batch(

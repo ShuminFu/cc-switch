@@ -105,6 +105,53 @@ The proxy panel exposes these settings:
 | Request timeout | 120 s | Timeout of a single request |
 | Enable logging | Yes | Whether request logs are stored. With logging off, usage is still priced in memory, so budgets, key budgets, TPM limits, latency routing and the cost metric keep working; nothing is written to the request log |
 
+## Network access (LAN)
+
+By default the proxy listens on `127.0.0.1` and only programs on this
+computer can use it. To share it on a local network, set the listen address
+to `0.0.0.0` (or a LAN address). This needs at least one enabled inbound API
+key (Settings → Routing → Inbound API keys), and then:
+
+- every caller on another computer must send a key, as its API key or in the
+  `x-cc-switch-key` header; keys can carry budgets, a model allowlist,
+  RPM / TPM / concurrency limits, an expiry date and an app scope, and can be
+  rotated with a grace period for the previous secret;
+- the Claude Desktop gateway (`/claude-desktop/…`) also needs an inbound key
+  from other computers; its own token is enough only on this computer. The
+  token can be rotated from the inbound keys panel;
+- `/metrics` answers requests addressed to `localhost` or carrying a valid
+  key (a web page cannot read it through DNS rebinding);
+- a request body must arrive within 60 seconds, open connections are capped
+  (1024 in total, 64 per computer), and a computer that keeps sending wrong
+  keys is held off for a while (HTTP 429) with a single log line.
+
+### Encrypting LAN traffic (TLS)
+
+The proxy speaks plain HTTP, so keys and prompts cross the network
+unencrypted. CC Switch does not manage certificates itself; to encrypt LAN
+traffic, keep the proxy on `127.0.0.1` and put a TLS reverse proxy in front
+of it, for example [Caddy](https://caddyserver.com):
+
+```
+# Caddyfile: TLS on port 15722 in front of the proxy on 127.0.0.1:15721
+https://cc-switch.lan:15722 {
+    tls internal
+    reverse_proxy 127.0.0.1:15721 {
+        header_up Host 127.0.0.1:15721
+    }
+}
+```
+
+Clients then use `https://cc-switch.lan:15722` as their base URL and send
+their inbound key as usual. With `tls internal`, Caddy creates its own
+certificate authority: install its root certificate on the clients (or pin
+the certificate's fingerprint). Because the reverse proxy forwards to
+`127.0.0.1` and rewrites the `Host` header, the proxy sees a local caller:
+require a key in the reverse proxy itself (for example with a `@nokey`
+matcher on the `x-cc-switch-key` header) or bind the proxy to `0.0.0.0` and
+point the reverse proxy at the LAN address instead, so inbound keys stay
+mandatory. nginx and Traefik work the same way.
+
 ## FAQ
 
 ### Q: The proxy fails to start because the port is in use?

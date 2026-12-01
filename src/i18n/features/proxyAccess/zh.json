@@ -5,7 +5,9 @@
       "otelDescription": "每个请求和每次上游尝试各生成一个 Span（含模型、Token 用量等 GenAI 属性与故障转移事件），发送到 OTLP/HTTP 收集器。",
       "otelEndpointDescription": "OTLP/HTTP 收集器（如 Jaeger、OpenTelemetry Collector）的基础地址，会自动追加 /v1/traces。",
       "otelEndpointInvalid": "请输入 http:// 或 https:// 地址",
-      "otelCaptureContentDescription": "在导出的 Span 中加入请求消息与系统提示词。关闭时绝不导出提示词。"
+      "otelCaptureContentDescription": "在导出的 Span 中加入请求消息与系统提示词。关闭时绝不导出提示词。",
+      "otelHeaders": "Collector 请求头",
+      "otelHeadersDescription": "托管 Collector 的认证请求头，格式为以逗号分隔的 name=value（例如 Authorization=Bearer …）。系统钥匙串可用时保存在其中。"
     },
     "inboundKeys": {
       "hint": "为每个工具或设备分配独立密钥，并将其作为该客户端的 API 密钥使用（或通过 x-cc-switch-key 发送）。路由服务监听网络地址时，其他机器必须携带密钥；用量按密钥归因。",
@@ -25,7 +27,32 @@
       "enabled": "启用密钥 {{name}}",
       "delete": "删除密钥 {{name}}",
       "deleteTitle": "删除入站密钥",
-      "deleteMessage": "使用“{{name}}”的客户端将被拒绝，其历史用量仍保留在日志中。"
+      "deleteMessage": "使用“{{name}}”的客户端将被拒绝，其历史用量仍保留在日志中。",
+      "rpm": "每分钟请求数（可选）",
+      "tpm": "每分钟 Token 数（可选）",
+      "concurrency": "并发请求数（可选）",
+      "expires": "过期日期",
+      "apps": "允许的应用（不选 = 全部）",
+      "rpmValue": "每分钟 {{value}} 次请求",
+      "tpmValue": "每分钟 {{value}} 个 Token",
+      "concurrencyValue": "同时 {{value}} 个",
+      "expired": "已过期",
+      "lastUsed": "最近使用：{{value}}",
+      "neverUsed": "从未使用",
+      "expiresValue": "{{value}} 过期",
+      "appsValue": "应用：{{apps}}",
+      "graceValue": "旧密钥在 {{value}} 前仍可使用",
+      "rotate": "轮换密钥 {{name}}",
+      "rotateTitle": "轮换入站密钥",
+      "rotateMessage": "“{{name}}”将获得新密钥（仅显示一次），请更新使用它的客户端。",
+      "rotateConfirm": "轮换",
+      "rotateGrace": "旧密钥继续有效 1 小时",
+      "gatewayTitle": "Claude Desktop 网关令牌",
+      "gatewayHint": "Claude Desktop 访问本地网关所用的令牌。监听网络地址时，其他电脑还需要提供入站密钥。",
+      "gatewayRotate": "轮换令牌",
+      "gatewayConfirm": "要替换网关令牌吗？如果 Claude Desktop 使用本地网关，CC Switch 会重写其配置；之后请重启 Claude Desktop。",
+      "gatewayRotated": "网关令牌已替换",
+      "gatewayRotatedApplied": "网关令牌已替换，Claude Desktop 配置已更新；请重启 Claude Desktop"
     }
   },
   "providerForm": {

@@ -468,6 +468,12 @@ pub struct AppSettings {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub proxy_otel_capture_content: bool,
+    /// Extra OTLP request headers, `name=value` pairs separated by commas
+    /// (collector authentication, CCS-913). Kept in the OS keychain when
+    /// available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub proxy_otel_headers: Option<String>,
     /// 是否启用 Claude 插件联动
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
@@ -817,6 +823,7 @@ impl Default for AppSettings {
             proxy_otel_enabled: false,
             proxy_otel_endpoint: None,
             proxy_otel_capture_content: false,
+            proxy_otel_headers: None,
             enable_claude_plugin_integration: false,
             skip_claude_onboarding: false,
             launch_on_startup: false,
@@ -1011,6 +1018,7 @@ impl AppSettings {
 
 const WEBDAV_PASSWORD_ACCOUNT: &str = "webdav-password";
 const S3_SECRET_ACCOUNT: &str = "s3-secret-access-key";
+const OTEL_HEADERS_ACCOUNT: &str = "otel-headers";
 
 fn sync_secret_store(account: &str) -> crate::auth::keychain::KeychainTokenStore {
     crate::auth::keychain::KeychainTokenStore::new(account)
@@ -1025,6 +1033,10 @@ fn has_plaintext_sync_secrets(settings: &AppSettings) -> bool {
             .s3_sync
             .as_ref()
             .is_some_and(|s| !s.secret_access_key.is_empty())
+        || settings
+            .proxy_otel_headers
+            .as_deref()
+            .is_some_and(|h| !h.is_empty())
 }
 
 /// Move one secret into the keychain. Returns the value to persist in
@@ -1081,6 +1093,11 @@ fn restore_sync_secrets_from_keychain(settings: &mut AppSettings) {
             }
         }
     }
+    // CCS-913: OTLP collector headers; an empty placeholder marks them as
+    // kept in the keychain.
+    if settings.proxy_otel_headers.as_deref() == Some("") {
+        settings.proxy_otel_headers = restore_secret(OTEL_HEADERS_ACCOUNT);
+    }
 }
 
 fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
@@ -1093,6 +1110,9 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
     }
     if let Some(s3) = normalized.s3_sync.as_mut() {
         s3.secret_access_key = stash_secret(S3_SECRET_ACCOUNT, &s3.secret_access_key);
+    }
+    if let Some(headers) = normalized.proxy_otel_headers.as_mut() {
+        *headers = stash_secret(OTEL_HEADERS_ACCOUNT, headers);
     }
     let Some(path) = AppSettings::settings_path() else {
         return Err(AppError::Config("无法获取用户主目录".to_string()));

@@ -5,7 +5,9 @@
       "otelDescription": "リクエストごと・上流への試行ごとに Span を 1 つ作成し（モデルやトークン使用量などの GenAI 属性とフェイルオーバーイベント付き）、OTLP/HTTP コレクターへ送信します。",
       "otelEndpointDescription": "Jaeger や OpenTelemetry Collector などの OTLP/HTTP コレクターのベース URL。/v1/traces が付加されます。",
       "otelEndpointInvalid": "http:// または https:// の URL を入力してください",
-      "otelCaptureContentDescription": "エクスポートする Span にリクエストメッセージとシステムプロンプトを含めます。オフの間はプロンプトを一切エクスポートしません。"
+      "otelCaptureContentDescription": "エクスポートする Span にリクエストメッセージとシステムプロンプトを含めます。オフの間はプロンプトを一切エクスポートしません。",
+      "otelHeaders": "コレクターのヘッダー",
+      "otelHeadersDescription": "ホスト型コレクターの認証ヘッダー。カンマ区切りの name=value 形式です（例：Authorization=Bearer …）。利用可能な場合はシステムのキーチェーンに保存されます。"
     },
     "inboundKeys": {
       "hint": "ツールやデバイスごとに専用のキーを発行し、そのクライアントの API キーとして使用します（または x-cc-switch-key で送信）。サーバーがネットワークアドレスで待ち受ける場合、他のマシンからはキーが必須です。使用量はキーごとに集計されます。",
@@ -25,7 +27,32 @@
       "enabled": "キー {{name}} を有効化",
       "delete": "キー {{name}} を削除",
       "deleteTitle": "受信キーを削除",
-      "deleteMessage": "「{{name}}」を使うクライアントは拒否されます。過去の使用量はログに残ります。"
+      "deleteMessage": "「{{name}}」を使うクライアントは拒否されます。過去の使用量はログに残ります。",
+      "rpm": "1 分あたりのリクエスト数（任意）",
+      "tpm": "1 分あたりのトークン数（任意）",
+      "concurrency": "同時リクエスト数（任意）",
+      "expires": "有効期限",
+      "apps": "許可するアプリ（未選択 = すべて）",
+      "rpmValue": "{{value}} リクエスト/分",
+      "tpmValue": "{{value}} トークン/分",
+      "concurrencyValue": "同時 {{value}} 件",
+      "expired": "期限切れ",
+      "lastUsed": "最終使用：{{value}}",
+      "neverUsed": "未使用",
+      "expiresValue": "{{value}} に期限切れ",
+      "appsValue": "アプリ：{{apps}}",
+      "graceValue": "以前のキーは {{value}} まで有効です",
+      "rotate": "キー {{name}} をローテーション",
+      "rotateTitle": "受信キーのローテーション",
+      "rotateMessage": "「{{name}}」に新しいキーを発行します（表示は一度だけ）。利用しているクライアントを更新してください。",
+      "rotateConfirm": "ローテーション",
+      "rotateGrace": "以前のキーを 1 時間有効にしておく",
+      "gatewayTitle": "Claude Desktop ゲートウェイトークン",
+      "gatewayHint": "Claude Desktop がローカルゲートウェイに使うトークンです。ネットワークアドレスで待ち受ける場合、他のコンピューターには受信キーも必要です。",
+      "gatewayRotate": "トークンを更新",
+      "gatewayConfirm": "ゲートウェイトークンを置き換えますか？Claude Desktop がローカルゲートウェイを使っている場合、CC Switch はそのプロファイルを書き換えます。その後 Claude Desktop を再起動してください。",
+      "gatewayRotated": "ゲートウェイトークンを置き換えました",
+      "gatewayRotatedApplied": "ゲートウェイトークンを置き換え、Claude Desktop のプロファイルを更新しました。Claude Desktop を再起動してください"
     }
   },
   "providerForm": {

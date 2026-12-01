@@ -238,7 +238,7 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         status_code,
         session_id,
         is_streaming,
-        inbound_key_id: inbound_key_id.clone(),
+        inbound_key_id,
         persist,
     };
     // CCS-701: the stored row feeds the spend counters (budget alerts).
@@ -258,7 +258,7 @@ async fn write(state: &ProxyState, record: UsageRecord) {
             use rust_decimal::prelude::ToPrimitive;
             let cost = cost.total_cost.to_f64().unwrap_or(0.0);
             crate::proxy::metrics::global().add_cost(app_type, &log.provider_id, &log.model, cost);
-            if let Some(key_id) = &inbound_key_id {
+            if let Some(key_id) = &log.inbound_key_id {
                 crate::proxy::inbound_keys::add_spend(key_id, cost);
             }
         }));
