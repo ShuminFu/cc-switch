@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Sync conflict dialog** (SYNC-F1): when another device uploaded since this device last synced, Upload (and the "auto-sync paused" notification) opens a comparison of both sides: device, time, schema version and provider / MCP / prompt / skill / project counts with the change per category. Choose Keep local (overwrite the remote), Take remote (a safety backup of this device is made first and named in the confirmation) or Cancel.
 - **Selective cloud sync** (SYNC-F2): Settings → Cloud sync → "What to sync" turns providers, MCP servers, prompts, skills, projects and proxy settings on or off per device. Categories that are off are not uploaded and are never overwritten by a download; a snapshot that leaves categories out is marked as partial, so older app versions refuse it instead of deleting the missing data.
 - **Backup browser upgrades** (DB-F1): database backups can be pinned (kept out of automatic cleanup) and given a note, and each one shows its schema version, a "Contains logs" badge and its provider / MCP counts. Before restoring, a table compares providers, MCP servers, prompts, skills and projects in the backup with what you have now.
 - **Storage panel upgrades** (DB-F2): Settings → Backup → Storage shows database and WAL size, backup size and count, request-log, connectivity-check and daily-summary row counts and the oldest request log, and a "Clean up now" button applies the retention settings immediately.

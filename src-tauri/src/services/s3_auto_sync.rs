@@ -118,7 +118,11 @@ async fn run_auto_sync_upload(
         }
         Err(err) => {
             persist_auto_sync_error(&mut sync_settings, &err);
-            emit_auto_sync_status_updated(app, "error", Some(&err.to_string()));
+            emit_auto_sync_status_updated(
+                app,
+                crate::services::sync_protocol::auto_sync_error_status(&err),
+                Some(&err.to_string()),
+            );
             Err(err)
         }
     }

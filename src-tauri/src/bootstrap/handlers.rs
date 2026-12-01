@@ -158,6 +158,7 @@ pub(crate) fn invoke_handler(
         crate::commands::s3_sync_download,
         crate::commands::s3_sync_save_settings,
         crate::commands::s3_sync_fetch_remote_info,
+        crate::commands::sync_check_conflict,
         crate::commands::save_file_dialog,
         crate::commands::open_file_dialog,
         crate::commands::open_zip_file_dialog,

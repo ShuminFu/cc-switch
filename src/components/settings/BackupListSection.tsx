@@ -660,7 +660,6 @@ export function BackupListSection({
               }}
               placeholder={t("settings.backupManager.notePlaceholder")}
               aria-label={t("settings.backupManager.editNote")}
-              autoFocus
             />
           </div>
           <DialogFooter>

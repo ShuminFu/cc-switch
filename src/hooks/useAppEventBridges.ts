@@ -6,6 +6,7 @@ import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { queryKeys } from "@/lib/query/keys";
 import type { SkillUpdateInfo } from "@/lib/api/skills";
+import { openSyncConflict } from "@/lib/syncConflict";
 
 interface SyncStatusUpdatedPayload {
   source?: string;
@@ -87,6 +88,20 @@ export function useAppEventBridges(
     async (payload) => {
       const statusPayload = payload ?? {};
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+      if (
+        statusPayload.source === "auto" &&
+        statusPayload.status === "conflict"
+      ) {
+        // 远端被其他设备更新，自动上传已停止（SYNC-F1）：提供解决入口
+        toast.warning(t("syncConflict.autoSyncStopped"), {
+          duration: 15000,
+          action: {
+            label: t("syncConflict.resolve"),
+            onClick: () => openSyncConflict({ transport: "webdav" }),
+          },
+        });
+        return;
+      }
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }
@@ -103,6 +118,20 @@ export function useAppEventBridges(
     async (payload) => {
       const statusPayload = payload ?? {};
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+      if (
+        statusPayload.source === "auto" &&
+        statusPayload.status === "conflict"
+      ) {
+        // 远端被其他设备更新，自动上传已停止（SYNC-F1）：提供解决入口
+        toast.warning(t("syncConflict.autoSyncStopped"), {
+          duration: 15000,
+          action: {
+            label: t("syncConflict.resolve"),
+            onClick: () => openSyncConflict({ transport: "s3" }),
+          },
+        });
+        return;
+      }
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }

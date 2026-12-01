@@ -34,6 +34,7 @@ mod sync_support;
 
 pub(crate) mod lightweight;
 pub(crate) mod s3_sync;
+pub(crate) mod sync_remote;
 pub(crate) mod usage;
 pub(crate) mod usage_insights;
 pub(crate) mod webdav_sync;
@@ -72,6 +73,7 @@ pub use subscription::*;
 
 pub use lightweight::*;
 pub use s3_sync::*;
+pub use sync_remote::*;
 pub use usage::*;
 pub use usage_insights::*;
 pub use webdav_sync::*;

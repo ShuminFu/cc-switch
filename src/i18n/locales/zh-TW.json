@@ -4024,5 +4024,28 @@
     "prompts": "提示詞",
     "skills": "技能",
     "profiles": "專案"
+  },
+  "syncConflict": {
+    "title": "遠端資料已變更",
+    "bothChanged": "自上次同步以來，本裝置與遠端都有修改。請選擇保留哪一邊。",
+    "remoteChanged": "本裝置上次同步後，其他裝置已上傳資料。現在上傳會覆寫它的修改。",
+    "local": "本裝置",
+    "remote": "遠端",
+    "device": "裝置",
+    "time": "時間",
+    "schema": "資料庫版本",
+    "noRemote": "遠端沒有快照",
+    "noRemoteCounts": "遠端快照由舊版本上傳，沒有項目數量資訊。",
+    "schemaTooNew": "遠端快照來自較新版本的 CC Switch，請先升級本機應用程式再下載。",
+    "takeRemoteHint": "使用遠端資料前會先為本裝置資料庫建立安全備份，可在「設定 → 備份」中還原。",
+    "keepLocal": "保留本機（覆寫遠端）",
+    "takeRemote": "使用遠端",
+    "keptLocal": "已將本裝置資料上傳到遠端",
+    "tookRemote": "已下載遠端資料",
+    "backupCreated": "安全備份：{{id}}",
+    "actionFailed": "同步失敗：{{error}}",
+    "checkFailed": "無法與遠端比較：{{error}}",
+    "autoSyncStopped": "自動同步已暫停：其他裝置修改了遠端資料。",
+    "resolve": "處理"
   }
 }

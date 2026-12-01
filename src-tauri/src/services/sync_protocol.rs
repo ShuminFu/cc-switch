@@ -95,6 +95,9 @@ pub(crate) struct SyncManifest {
     /// 部分快照包含的类别（SYNC-F2）；None = 完整快照
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub categories: Option<Vec<String>>,
+    /// 上传设备上的供应商 / MCP 等数量（SYNC-F1 冲突对比用）；旧快照没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<crate::database::content_summary::ContentSummary>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -218,6 +221,7 @@ pub(crate) fn build_local_snapshot_with(
         encryption: None,
         secrets: strip_secrets.then(|| SECRETS_STRIPPED.to_string()),
         categories: manifest_categories,
+        summary: db.content_summary().ok(),
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -231,6 +235,20 @@ pub(crate) fn build_local_snapshot_with(
         manifest_hash,
         snapshot_id: local_snapshot_id,
     })
+}
+
+/// 下载导入后本机数据的快照 ID（SYNC-F1）。导入会保留设备本地状态，结果与远端
+/// 快照 ID 不同；记录本机重算的 ID，冲突检查与自动同步才能判断“导入后是否又有修改”。
+/// 失败时返回 None，调用方退回远端 ID。
+pub(crate) fn local_snapshot_id_after_import(db: &crate::database::Database) -> Option<String> {
+    let strip = configured_sync_passphrase().is_none();
+    match build_local_snapshot(db, strip) {
+        Ok(snapshot) => Some(snapshot.snapshot_id),
+        Err(e) => {
+            log::debug!("[Sync] recompute local snapshot id after import failed: {e}");
+            None
+        }
+    }
 }
 
 // ─── Passphrase encryption (FEAT-12) ─────────────────────────
@@ -754,6 +772,15 @@ where
 
 // ─── Tests ───────────────────────────────────────────────────
 
+/// 自动同步失败时事件里的 status（SYNC-F1）：远端被其他设备更新导致的拒绝上传是
+/// `conflict`，前端据此提供“解决冲突”入口；其余失败为 `error`。
+pub(crate) fn auto_sync_error_status(err: &AppError) -> &'static str {
+    match err {
+        AppError::Localized { key, .. } if *key == "sync.conflict" => "conflict",
+        _ => "error",
+    }
+}
+
 /// 远端在本设备上次同步之后是否被修改过（SYNC-01）。
 ///
 /// - 远端不存在（无 ETag）：未冲突
@@ -805,6 +832,25 @@ mod tests {
         a2.insert("db.sql".to_string(), artifact("hash-b", 1));
 
         assert_ne!(compute_snapshot_id(&a1), compute_snapshot_id(&a2));
+    }
+
+    #[test]
+    fn auto_sync_conflict_errors_are_reported_as_conflict() {
+        let conflict = AppError::localized("sync.conflict", "冲突", "conflict");
+        assert_eq!(auto_sync_error_status(&conflict), "conflict");
+        let other = AppError::localized("sync.artifact_too_large", "x", "y");
+        assert_eq!(auto_sync_error_status(&other), "error");
+        assert_eq!(
+            auto_sync_error_status(&AppError::Config("boom".into())),
+            "error"
+        );
+    }
+
+    #[test]
+    fn manifest_summary_is_optional_for_old_snapshots() {
+        let old = r#"{"format":"cc-switch-webdav-sync","version":2,"deviceName":"A","createdAt":"2026-01-01T00:00:00Z","artifacts":{},"snapshotId":"s"}"#;
+        let parsed: SyncManifest = serde_json::from_str(old).unwrap();
+        assert!(parsed.summary.is_none());
     }
 
     #[test]

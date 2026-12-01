@@ -83,6 +83,9 @@ pub struct SyncTransferResultShape {
     source_layout: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_path: Option<String>,
+    /// Safety backup made before a download replaced the local data (SYNC-F1)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backup_id: Option<String>,
 }
 
 /// `{ success: true }`
@@ -751,6 +754,16 @@ mod tests {
                 crate::commands::usage_insights::get_quota_windows,
             ]),
             "usage_insights.ts",
+        );
+    }
+
+    #[test]
+    fn sync_remote_bindings_are_up_to_date() {
+        check(
+            Builder::<tauri::Wry>::new().commands(collect_commands![
+                crate::commands::sync_remote::sync_check_conflict,
+            ]),
+            "sync_remote.ts",
         );
     }
 

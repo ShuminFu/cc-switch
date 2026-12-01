@@ -36,6 +36,7 @@ pub mod speedtest;
 pub mod sql_helpers;
 pub mod subscription;
 pub mod sync_categories;
+pub(crate) mod sync_conflict;
 pub(crate) mod sync_crypto;
 pub mod sync_protocol;
 pub(crate) mod sync_secrets;

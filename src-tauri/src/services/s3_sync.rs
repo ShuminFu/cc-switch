@@ -191,15 +191,39 @@ pub async fn download(
     )?;
 
     // Apply snapshot（其写入不是用户修改，不触发自动上传，SYNC-09）
-    crate::services::webdav_auto_sync::as_sync_own_writes(|| {
+    let backup_id = crate::services::webdav_auto_sync::as_sync_own_writes(|| {
         apply_snapshot(db, &db_sql, &skills_zip, manifest.categories.as_deref())
     })?;
 
     let manifest_hash = sha256_hex(&manifest_bytes);
-    settings.status.last_snapshot_id = Some(manifest.snapshot_id.clone());
+    settings.status.last_snapshot_id = Some(
+        crate::services::sync_protocol::local_snapshot_id_after_import(db)
+            .unwrap_or_else(|| manifest.snapshot_id.clone()),
+    );
     let _persisted =
         persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
-    Ok(serde_json::json!({ "status": "downloaded" }))
+    Ok(serde_json::json!({ "status": "downloaded", "backupId": backup_id }))
+}
+
+/// 远端当前 manifest 与 ETag（SYNC-F1 冲突检查）；远端为空时返回 None
+pub(crate) async fn fetch_remote_head(
+    settings: &S3SyncSettings,
+) -> Result<Option<crate::services::sync_conflict::RemoteHead>, AppError> {
+    settings.validate()?;
+    let creds = creds_for(settings);
+    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+    let Some((bytes, etag)) = s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await?
+    else {
+        return Ok(None);
+    };
+    let manifest: SyncManifest = serde_json::from_slice(&bytes).map_err(|e| AppError::Json {
+        path: REMOTE_MANIFEST.to_string(),
+        source: e,
+    })?;
+    Ok(Some(crate::services::sync_conflict::RemoteHead {
+        manifest,
+        etag,
+    }))
 }
 
 /// Fetch remote manifest info without downloading artifacts.

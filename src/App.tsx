@@ -20,6 +20,7 @@ import { useWindowControls } from "@/hooks/useWindowControls";
 import { useEnvConflicts } from "@/hooks/useEnvConflicts";
 import { useMigrationNotices } from "@/hooks/useMigrationNotices";
 import { useAppEventBridges } from "@/hooks/useAppEventBridges";
+import { SyncConflictHost } from "@/components/settings/sync/SyncConflictHost";
 import { isWindows, isLinux } from "@/lib/platform";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { LiveExternalEditsBanner } from "@/components/liveConfig/LiveExternalEditsBanner";
@@ -292,6 +293,7 @@ function App() {
           onClose={() => void handleWindowClose()}
         />
       )}
+      <SyncConflictHost />
       {showEnvBanner && envConflicts.length > 0 && (
         <EnvWarningBanner
           conflicts={envConflicts}

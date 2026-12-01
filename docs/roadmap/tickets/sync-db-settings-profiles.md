@@ -225,8 +225,9 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 
 ## Feature tickets from this area
 
-### SYNC-F1 · Sync conflict UI
+### SYNC-F1 · ✅ Done · Sync conflict UI
 **P1 · M · depends on SYNC-01/02/06.** When local and remote have both changed, show the device, time, schema version, and the provider and MCP count deltas. Offer Keep local / Take remote (with an automatic backup) / Cancel.
+> Uploads now carry an optional `manifest.summary` (provider / MCP / prompt / skill / project counts; old clients ignore it). The new transport-generic command `sync_check_conflict(transport)` (`commands/sync_remote.rs`, `services/sync_conflict.rs`) reads the remote head, compares its ETag and snapshot id with this device's last sync and rebuilds the local snapshot id, and returns both sides (device, time, schema/app version, counts) plus `remoteChanged` / `localChanged` / `conflict`. Manual Upload runs it first and opens the conflict dialog instead of the overwrite dialog when the remote changed; auto-sync now reports a refused upload as status `conflict`, and the toast has a "Resolve" action. The dialog (one app-wide `SyncConflictHost`) shows a per-category diff and offers Keep local (forced upload) / Take remote (download; disabled when the remote schema is newer) / Cancel. Take remote reports the safety backup made before the import (`backupId` is now returned by both downloads). After a download the local snapshot id is recomputed and stored, so the next conflict check and the auto-sync "unchanged" skip see the imported state as synced. Tests: `sync_conflict` decision tests, `auto_sync_conflict_errors_are_reported_as_conflict`, `tests/components/SyncConflictHost.test.tsx`, and a new `WebdavSyncSection` case. Unverified against a real WebDAV/S3 server.
 
 ### SYNC-F2 · ✅ Done · Selective sync
 **P2 · M.** Per-category toggles (providers, MCP, prompts, skills, profiles, proxy settings), built by extending the skip/preserve lists (`backup.rs:~19–34`).

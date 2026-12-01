@@ -3,6 +3,7 @@ import { commands as importexportCommands } from "./bindings/import_export";
 import { commands as miscCommands } from "./bindings/misc";
 import { commands as pluginCommands } from "./bindings/plugin";
 import { commands as ssyncCommands } from "./bindings/s3_sync";
+import { commands as syncRemoteCommands } from "./bindings/sync_remote";
 import { commands as settingsCommands } from "./bindings/settings";
 import { commands as webdavsyncCommands } from "./bindings/webdav_sync";
 import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
@@ -309,6 +310,13 @@ export const settingsApi = {
     return await unwrap(
       ssyncCommands.s3SyncSaveSettings(settings, passwordTouched ?? null),
     );
+  },
+
+  /** 上传前比较本机与远端（SYNC-F1） */
+  async syncCheckConflict(
+    transport: import("./bindings/sync_remote").SyncTransport,
+  ): Promise<import("./bindings/sync_remote").SyncConflictInfo> {
+    return await unwrap(syncRemoteCommands.syncCheckConflict(transport));
   },
 
   async s3SyncFetchRemoteInfo(): Promise<

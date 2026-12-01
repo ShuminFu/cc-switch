@@ -79,7 +79,11 @@ export type SyncTestResult = { success: boolean; message?: string | null }
 /**
  * Result of a sync upload/download
  */
-export type SyncTransferResult = { status: string; warning?: string | null; sourceLayout?: string | null; sourcePath?: string | null }
+export type SyncTransferResult = { status: string; warning?: string | null; sourceLayout?: string | null; sourcePath?: string | null; 
+/**
+ * Safety backup made before a download replaced the local data (SYNC-F1)
+ */
+backupId?: string | null }
 /**
  * WebDAV 同步设置
  */

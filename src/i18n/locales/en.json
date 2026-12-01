@@ -4024,5 +4024,28 @@
     "prompts": "Prompts",
     "skills": "Skills",
     "profiles": "Projects"
+  },
+  "syncConflict": {
+    "title": "Remote data changed",
+    "bothChanged": "Both this device and the remote changed since the last sync. Choose which side to keep.",
+    "remoteChanged": "Another device uploaded since this device last synced. Uploading now would overwrite its changes.",
+    "local": "This device",
+    "remote": "Remote",
+    "device": "Device",
+    "time": "Time",
+    "schema": "Schema",
+    "noRemote": "No remote snapshot",
+    "noRemoteCounts": "The remote snapshot was uploaded by an older version and has no item counts.",
+    "schemaTooNew": "The remote snapshot comes from a newer CC Switch. Update this app before taking it.",
+    "takeRemoteHint": "Take remote makes a safety backup of this device's database first; you can restore it from Settings → Backup.",
+    "keepLocal": "Keep local (overwrite remote)",
+    "takeRemote": "Take remote",
+    "keptLocal": "Uploaded this device's data to the remote",
+    "tookRemote": "Downloaded the remote data",
+    "backupCreated": "Safety backup: {{id}}",
+    "actionFailed": "Sync failed: {{error}}",
+    "checkFailed": "Couldn't compare with the remote: {{error}}",
+    "autoSyncStopped": "Auto-sync paused: another device changed the remote data.",
+    "resolve": "Resolve"
   }
 }

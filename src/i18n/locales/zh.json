@@ -4024,5 +4024,28 @@
     "prompts": "提示词",
     "skills": "技能",
     "profiles": "项目"
+  },
+  "syncConflict": {
+    "title": "远端数据已变更",
+    "bothChanged": "自上次同步以来，本设备和远端都有修改。请选择保留哪一边。",
+    "remoteChanged": "本设备上次同步后，其他设备已上传数据。现在上传会覆盖它的修改。",
+    "local": "本设备",
+    "remote": "远端",
+    "device": "设备",
+    "time": "时间",
+    "schema": "数据库版本",
+    "noRemote": "远端没有快照",
+    "noRemoteCounts": "远端快照由旧版本上传，没有条目数量信息。",
+    "schemaTooNew": "远端快照来自更新版本的 CC Switch，请先升级本机应用再下载。",
+    "takeRemoteHint": "使用远端数据前会先为本设备数据库创建安全备份，可在“设置 → 备份”中恢复。",
+    "keepLocal": "保留本机（覆盖远端）",
+    "takeRemote": "使用远端",
+    "keptLocal": "已将本设备数据上传到远端",
+    "tookRemote": "已下载远端数据",
+    "backupCreated": "安全备份：{{id}}",
+    "actionFailed": "同步失败：{{error}}",
+    "checkFailed": "无法与远端比较：{{error}}",
+    "autoSyncStopped": "自动同步已暂停：其他设备修改了远端数据。",
+    "resolve": "处理"
   }
 }

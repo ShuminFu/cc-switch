@@ -328,6 +328,7 @@ permissions = [
   "allow-stop-proxy-with-restore",
   "allow-switch-provider",
   "allow-switch-proxy-provider",
+  "allow-sync-check-conflict",
   "allow-sync-current-providers-live",
   "allow-sync-session-usage",
   "allow-sync-universal-provider",

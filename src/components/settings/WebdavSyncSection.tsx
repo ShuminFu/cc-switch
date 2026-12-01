@@ -31,6 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { settingsApi } from "@/lib/api";
+import { openSyncConflict } from "@/lib/syncConflict";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type { S3SyncSettings, WebDavSyncSettings } from "@/types";
@@ -382,6 +383,15 @@ export function WebdavSyncSection({
     }
     dispatchFlow({ type: "start", action: "fetching_remote" });
     try {
+      // 远端被其他设备更新过：改为展示冲突对比（SYNC-F1）。检查失败不阻止上传
+      const conflict = await settingsApi
+        .syncCheckConflict("webdav")
+        .catch(() => null);
+      if (conflict?.conflict) {
+        openSyncConflict({ transport: "webdav", info: conflict });
+        dispatchFlow({ type: "finish" });
+        return;
+      }
       const info = await settingsApi.webdavSyncFetchRemoteInfo();
       dispatchFlow({
         type: "openDialog",
@@ -626,6 +636,15 @@ export function WebdavSyncSection({
     }
     dispatchS3Flow({ type: "start", action: "fetching_remote" });
     try {
+      // 远端被其他设备更新过：改为展示冲突对比（SYNC-F1）。检查失败不阻止上传
+      const conflict = await settingsApi
+        .syncCheckConflict("s3")
+        .catch(() => null);
+      if (conflict?.conflict) {
+        openSyncConflict({ transport: "s3", info: conflict });
+        dispatchS3Flow({ type: "finish" });
+        return;
+      }
       const info = await settingsApi.s3SyncFetchRemoteInfo();
       dispatchS3Flow({
         type: "openDialog",
