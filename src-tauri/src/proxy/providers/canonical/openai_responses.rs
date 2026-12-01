@@ -4,8 +4,8 @@
 //!
 //! Responses 的 `input` 是扁平的条目列表（消息、函数调用、调用结果、推理 …）。
 //! 解码时把它合并成规范化的“轮次”（[`Message`]）：连续的工具调用归入一条
-//! assistant 消息、推理归属到相邻的 assistant 轮次。合并规则在两条旧 Codex
-//! 桥接里不同，见 [`CodexBridge`]：
+//! assistant 消息、推理归属到相邻的 assistant 轮次。合并规则取决于上游协议，
+//! 见 [`CodexUpstream`]：
 //! - `Chat`：按 OpenAI Chat 的消息形态合并（工具调用一条 assistant 消息，
 //!   推理挂在 `reasoning`），保留空白文本、`type: "text"` 内容块与未完成的调用；
 //! - `Anthropic`：按 Anthropic 的轮次合并（同角色相邻内容块并入一条消息，
@@ -28,7 +28,7 @@ use super::openai_responses_upstream::{
     sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER,
 };
 use super::{
-    BlockDelta, BlockStart, CodexBridge, ContentPart, DocumentSource, ImageSource, Message,
+    BlockDelta, BlockStart, CodexUpstream, ContentPart, DocumentSource, ImageSource, Message,
     MessageContent, ProtocolCodec, Request, Response, Role, StopReason, StreamEvent, Tool,
     ToolChoice, ToolResultContent, Usage,
 };
@@ -46,7 +46,8 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
 pub(crate) struct OpenAiResponsesCodec {
-    bridge: CodexBridge,
+    /// Codex 请求要发往的上游协议（决定 `input` 的读法与条目 id 形态）
+    target: CodexUpstream,
     /// 原始 Responses 请求的工具上下文，用于把上游工具名还原成 Codex 形态
     tool_context: CodexToolContext,
     stream: StreamEncoder,
@@ -55,33 +56,34 @@ pub(crate) struct OpenAiResponsesCodec {
 }
 
 impl OpenAiResponsesCodec {
-    pub(crate) fn new(bridge: CodexBridge, tool_context: CodexToolContext) -> Self {
+    pub(crate) fn new(target: CodexUpstream, tool_context: CodexToolContext) -> Self {
         Self {
-            bridge,
+            target,
             tool_context,
             stream: StreamEncoder::default(),
             upstream: upstream::StreamDecoder::default(),
         }
     }
 
-    /// 作为上游（请求编码 / 响应与流解码）使用的 codec
+    /// 作为上游（Claude → Responses：请求编码 / 响应与流解码）使用的 codec；
+    /// 这些方向不读 [`CodexUpstream`]
     pub(crate) fn upstream() -> Self {
-        Self::new(CodexBridge::Chat, CodexToolContext::default())
+        Self::new(CodexUpstream::Chat, CodexToolContext::default())
     }
 
-    /// 文本 / 推理条目 id：Chat 桥接每条响应只有一条，不带序号；
-    /// Anthropic 桥接按块产生多条，带输出序号
     fn message_item_id(&self, response_id: &str, output_index: u32) -> String {
-        match self.bridge {
-            CodexBridge::Chat => format!("{response_id}_msg"),
-            CodexBridge::Anthropic => format!("{response_id}_msg_{output_index}"),
+        if self.target.indexed_item_ids() {
+            format!("{response_id}_msg_{output_index}")
+        } else {
+            format!("{response_id}_msg")
         }
     }
 
     fn reasoning_item_id(&self, response_id: &str, output_index: u32) -> String {
-        match self.bridge {
-            CodexBridge::Chat => format!("rs_{response_id}"),
-            CodexBridge::Anthropic => format!("rs_{response_id}_{output_index}"),
+        if self.target.indexed_item_ids() {
+            format!("rs_{response_id}_{output_index}")
+        } else {
+            format!("rs_{response_id}")
         }
     }
 }
@@ -122,9 +124,9 @@ impl ProtocolCodec for OpenAiResponsesCodec {
             ..Request::default()
         };
 
-        match self.bridge {
-            CodexBridge::Chat => chat_reading::decode_input(&body, &tool_context, &mut request),
-            CodexBridge::Anthropic => {
+        match self.target {
+            CodexUpstream::Chat => chat_reading::decode_input(&body, &tool_context, &mut request),
+            CodexUpstream::Anthropic => {
                 anthropic_reading::decode_input(&body, &tool_context, &mut request)?
             }
         }

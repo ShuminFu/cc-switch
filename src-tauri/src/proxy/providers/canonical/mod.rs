@@ -6,15 +6,15 @@
 //!
 //! 目前实现了 Anthropic Messages（[`anthropic`]）、OpenAI Chat Completions
 //! （[`openai_chat`]）、OpenAI Responses（[`openai_responses`]）与 Gemini Native
-//! （[`gemini`]）四个 codec 中 Claude→Chat、Claude→Gemini、Codex→Chat、
-//! Codex→Anthropic 四条桥接用到的方向；其余方向在 trait 上默认返回
-//! [`ProxyError::TransformError`]。Claude→Responses（`transform_responses.rs` /
-//! `streaming_responses.rs`）仍是手写的成对转换。
+//! （[`gemini`]）四个 codec 中 Claude→Chat、Claude→Gemini、Claude→Responses、
+//! Codex→Chat、Codex→Anthropic 五条桥接用到的方向；其余方向在 trait 上默认返回
+//! [`ProxyError::TransformError`]。
 //!
 //! 规范化类型刻意保留了旧桥接的“宽松”输入语义（例如采样参数原样透传、
-//! 非字符串 `tool_choice` 原样保留）：PR 2–4 删除手写转换前，两条路径逐字节一致，
+//! 非字符串 `tool_choice` 原样保留）：删除手写转换前，两条路径逐字节一致，
 //! 那时的输出被记成快照（`parity_tests` / `codex_parity_tests` /
-//! `gemini_parity_tests`，见 `snapshot.rs`）。
+//! `gemini_parity_tests` / `responses_parity_tests`，见 `snapshot.rs`）。之后只在
+//! 新输出按协议更正确时才更新快照，理由记在 `docs/roadmap/ref13-snapshot-review.md`。
 
 pub(crate) mod anthropic;
 pub(crate) mod anthropic_upstream;
@@ -45,19 +45,32 @@ use serde_json::{Map, Value};
 
 pub(crate) use super::stop_reason::StopReason;
 
-/// 要复现哪一条旧 Codex 桥接的行为。
+/// Codex 客户端（Responses）请求要发往的上游协议。
 ///
-/// 两条旧桥接对同一份 Responses 输入的解读（system 文本是否 trim、
-/// `type: "text"` 内容块、未完成的工具调用、函数参数解析是否严格、推理如何归属 …）
-/// 以及产出的 Responses 形态（条目 id 是否带序号、custom 工具是否补发 input delta …）
-/// 并不一致。为了与旧路径逐字节一致（快照固定了这些输出），Responses codec 按这里
-/// 选择行为。逐项选定一种行为会改变客户端可见的输出，留作后续（需重新生成快照）。
+/// Responses codec 读取 Codex 的扁平 `input` 时，按上游协议的约束合并轮次（见
+/// `openai_responses.rs` 的 `chat_reading` / `anthropic_reading`）：Anthropic 不接受
+/// 空白文本块、要求 tool_use / tool_result 严格成对、只能回放已签名的 thinking、
+/// 工具参数必须是对象；OpenAI 兼容上游需要 Chat 形态的消息与 `reasoning_content`。
+///
+/// 两条旧 Codex 桥接的输出差异中，与协议有关的已经统一（终止事件之后不再发事件、
+/// custom 工具的输入先发 delta，见 `docs/roadmap/ref13-snapshot-review.md`）。剩下的
+/// 唯一输出差异是文本 / 推理条目 id 的形态（[`CodexUpstream::indexed_item_ids`]）：
+/// 两种都合法，统一只会让一侧的输出“不同”而不是“更对”，所以保留。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CodexBridge {
+pub(crate) enum CodexUpstream {
     /// Codex ⇄ OpenAI Chat 上游（`openai_chat_codex.rs`）
     Chat,
     /// Codex ⇄ Anthropic 上游（`anthropic_upstream.rs`）
     Anthropic,
+}
+
+impl CodexUpstream {
+    /// 文本 / 推理条目 id 是否带输出序号：Chat 上游每条响应最多一个文本块和一个
+    /// 推理块（`{id}_msg` / `rs_{id}`），Anthropic 上游按块产生多条
+    /// （`{id}_msg_{n}` / `rs_{id}_{n}`）
+    pub(crate) fn indexed_item_ids(self) -> bool {
+        self == Self::Anthropic
+    }
 }
 
 /// 消息角色。旧桥接接受任意字符串角色并原样转发，`Other` 保留这一行为。
@@ -497,10 +510,10 @@ pub(crate) fn chat_stream_to_anthropic<E: std::error::Error + Send + 'static>(
 }
 
 fn responses_codec(
-    bridge: CodexBridge,
+    upstream: CodexUpstream,
     tool_context: CodexToolContext,
 ) -> openai_responses::OpenAiResponsesCodec {
-    openai_responses::OpenAiResponsesCodec::new(bridge, tool_context)
+    openai_responses::OpenAiResponsesCodec::new(upstream, tool_context)
 }
 
 /// Codex Responses 请求 → OpenAI Chat Completions 请求
@@ -509,7 +522,7 @@ pub(crate) fn responses_request_to_chat(
     reasoning_config: Option<&CodexChatReasoningConfig>,
 ) -> Result<Value, ProxyError> {
     let request =
-        responses_codec(CodexBridge::Chat, CodexToolContext::default()).decode_request(body)?;
+        responses_codec(CodexUpstream::Chat, CodexToolContext::default()).decode_request(body)?;
     openai_chat::OpenAiChatCodec::for_codex(reasoning_config.cloned()).encode_request(request)
 }
 
@@ -519,7 +532,7 @@ pub(crate) fn chat_response_to_responses(
     tool_context: &CodexToolContext,
 ) -> Result<Value, ProxyError> {
     let response = openai_chat::OpenAiChatCodec::for_codex(None).decode_response(body)?;
-    responses_codec(CodexBridge::Chat, tool_context.clone()).encode_response(response)
+    responses_codec(CodexUpstream::Chat, tool_context.clone()).encode_response(response)
 }
 
 /// OpenAI Chat SSE → Codex Responses SSE
@@ -530,7 +543,7 @@ pub(crate) fn chat_stream_to_responses<E: std::error::Error + Send + 'static>(
     stream::bridge_sse_block_stream(
         upstream,
         openai_chat::OpenAiChatCodec::for_codex(None),
-        responses_codec(CodexBridge::Chat, tool_context),
+        responses_codec(CodexUpstream::Chat, tool_context),
     )
 }
 
@@ -539,7 +552,7 @@ pub(crate) fn responses_request_to_anthropic(
     body: Value,
     default_max_tokens: u64,
 ) -> Result<Value, ProxyError> {
-    let request = responses_codec(CodexBridge::Anthropic, CodexToolContext::default())
+    let request = responses_codec(CodexUpstream::Anthropic, CodexToolContext::default())
         .decode_request(body)?;
     anthropic::AnthropicCodec::upstream(default_max_tokens).encode_request(request)
 }
@@ -550,7 +563,7 @@ pub(crate) fn anthropic_response_to_responses(
     tool_context: &CodexToolContext,
 ) -> Result<Value, ProxyError> {
     let response = anthropic::AnthropicCodec::default().decode_response(body)?;
-    responses_codec(CodexBridge::Anthropic, tool_context.clone()).encode_response(response)
+    responses_codec(CodexUpstream::Anthropic, tool_context.clone()).encode_response(response)
 }
 
 /// Anthropic Messages SSE → Codex Responses SSE
@@ -561,7 +574,7 @@ pub(crate) fn anthropic_stream_to_responses<E: std::error::Error + Send + 'stati
     stream::bridge_sse_block_stream(
         upstream,
         anthropic::AnthropicCodec::default(),
-        responses_codec(CodexBridge::Anthropic, tool_context),
+        responses_codec(CodexUpstream::Anthropic, tool_context),
     )
 }
 
@@ -573,7 +586,7 @@ pub(crate) fn anthropic_message_to_responses_sse(
 ) -> Vec<bytes::Bytes> {
     let events = anthropic::AnthropicCodec::default().decode_message_as_stream(body);
     stream::encode_all(
-        &mut responses_codec(CodexBridge::Anthropic, tool_context),
+        &mut responses_codec(CodexUpstream::Anthropic, tool_context),
         events,
     )
 }
