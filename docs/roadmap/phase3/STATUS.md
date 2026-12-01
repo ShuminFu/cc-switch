@@ -1,6 +1,6 @@
 # Phase 3 status
 
-All 90 tickets are implemented in this branch. 73 have every acceptance box ticked. The other 17 are done as far as the repository allows: what is left is a CI run that has not happened yet, a store or signing account, a human reviewer, or a tool that was not available in the build environment. [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md) lists those steps in order.
+All 90 tickets are implemented in this branch. 74 have every acceptance box ticked. The other 16 are done as far as the repository allows: what is left is a CI run that has not happened yet, a store or signing account, a human reviewer, or a tool that was not available in the build environment. [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md) lists those steps in order.
 
 The full gate (Rust fmt, clippy on Linux and the Windows target, `cargo test`; frontend typecheck, lint, size, format, i18n, unit tests and coverage) passes on the merged branch.
 
@@ -25,12 +25,11 @@ The full gate (Rust fmt, clippy on Linux and the Windows target, `cargo test`; f
 | CA-07 | Native-speaker review of de, fr, es, ko, pt-BR | Reviewers; packets via `scripts/i18n-review.mjs` |
 | CA-08 | VoiceOver and NVDA pass | Testers; script in `docs/dev/screen-reader/` |
 | CA-10 | Green `visual` job | First CI run (baselines were rendered in this container; fonts may differ) |
-| CA-11 | Green Desktop E2E with the 8 specs | First CI run; spec 05 was not re-run after the tray fix |
+| CA-11 | Green Desktop E2E with the 8 specs | First CI run; all 8 pass in a local tauri-driver run |
 | QA-01 | Rust coverage gate with a real floor | First main run; then set `RUST_LINE_FLOOR` in `scripts/check-rust-coverage.mjs` to that value minus 1 |
 | QA-03 | Nightly cargo-fuzz run of the 9 targets | The sanitizer build did not fit this environment; 1M mutated inputs per target ran locally without a crash |
 | CA-23 | Green `jetbrains.yml` run | JetBrains' servers were blocked here; the plugin module was never compiled. Bump `verifierIdeVersions` to the two latest IDEs |
 | MO-02 | `docker run` of the proxy image | No Docker in this environment; `proxy-image` CI job untested |
-| AX-02 | 150 % zoom spec in Desktop E2E | Needs tauri-driver in CI |
 | CL-05 | Bundle signature checked with the `minisign` CLI | `minisign` could not be installed here; the test runs when it is present |
 | AG-01 | Pin precedence checked against each CLI's docs | The docs sites were blocked here; the precedence section is written but unchecked |
 

@@ -106,6 +106,12 @@ describe("proxy takeover", () => {
     expect(seen.some((r) => r.url?.startsWith("/v1/messages"))).toBe(true);
 
     // Takeover off: the provider's URL comes back and the proxy stops.
+    // The "routing enabled" toasts sit over the header switch; wait until
+    // they have closed so the click reaches the switch.
+    await browser.waitUntil(
+      async () => (await $$("[data-sonner-toast]").length) === 0,
+      { timeout: 20_000, timeoutMsg: "toasts still cover the header" },
+    );
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-checked", "false");
     await waitForFile(

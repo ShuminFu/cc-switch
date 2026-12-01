@@ -349,7 +349,7 @@ _Code-side done (`docs/dev/screen-reader/script.json`, `scripts/a11y-manual.mjs`
 
 **Acceptance criteria**
 
-- [ ] ≥ 8 specs pass in `e2e-desktop.yml`; a flaky spec is quarantined, not retried silently.
+- [ ] ≥ 8 specs pass in `e2e-desktop.yml`; a flaky spec is quarantined, not retried silently. *All 8 specs pass in a local tauri-driver run under xvfb (spec 05 after waiting for toasts to close); the first `e2e-desktop.yml` run is still to come.*
 
 **Depends on:** CA-03
 
@@ -1964,7 +1964,7 @@ _Code-side done (`docs/dev/screen-reader/script.json`, `scripts/a11y-manual.mjs`
 
 **Acceptance criteria**
 
-- [ ] Main views have no horizontal scrolling at 150% (e2e screenshot check).
+- [x] Main views have no horizontal scrolling at 150% (e2e screenshot check). *`specs/04-zoom.e2e.ts` passed in a local tauri-driver run under xvfb.*
 
 **Depends on:** —
 
