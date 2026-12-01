@@ -12,6 +12,7 @@ pub mod prompts;
 pub mod providers;
 pub mod providers_seed;
 pub mod proxy;
+pub mod session_annotations;
 pub mod session_fts;
 pub mod session_index;
 pub mod settings;

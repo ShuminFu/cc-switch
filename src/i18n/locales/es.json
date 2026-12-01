@@ -1105,6 +1105,34 @@
       "launched": "Reanudando con {{name}} (el proveedor activo no cambia)",
       "failed": "No se pudo reanudar: {{error}}",
       "none": "No hay proveedores para esta aplicación"
+    },
+    "annotations": {
+      "pinned": "Fijada",
+      "pin": "Fijar",
+      "unpin": "Desfijar",
+      "tags": "Etiquetas",
+      "tagsPlaceholder": "Etiquetas separadas por comas (busca con #etiqueta)",
+      "note": "Nota",
+      "notePlaceholder": "Una nota para esta sesión"
+    },
+    "tools": {
+      "input": "Entrada",
+      "result": "Resultado de la herramienta",
+      "error": "Error de la herramienta"
+    },
+    "cleanup": {
+      "title": "Limpiar sesiones",
+      "description": "Busca sesiones antiguas o grandes y muévelas a la papelera. Las sesiones fijadas nunca se incluyen; se pueden restaurar durante 30 días.",
+      "olderThanDays": "Más antiguo que (días)",
+      "minSizeMb": "Al menos (MB)",
+      "project": "La carpeta del proyecto contiene",
+      "summary": "{{count}} sesiones seleccionadas · {{size}}",
+      "skippedPinned": "{{count}} fijadas omitidas",
+      "none": "Ninguna sesión coincide con estos filtros.",
+      "preview": "Vista previa",
+      "moveToTrash": "Mover a la papelera",
+      "done": "{{count}} sesiones ({{size}}) movidas a la papelera",
+      "failed": "No se pudieron mover {{count}} sesiones"
     }
   },
   "console": {
@@ -3558,7 +3586,8 @@
     "kindUniversalProvider": "Proveedor universal",
     "undoRestored": "Restaurado",
     "undoUnavailable": "No hay nada que restaurar: el elemento ya no está en la papelera.",
-    "undoFailed": "Error al restaurar: {{error}}"
+    "undoFailed": "Error al restaurar: {{error}}",
+    "kindSession": "Sesión ({{app}})"
   },
   "activity": {
     "title": "Actividad",

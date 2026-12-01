@@ -1105,6 +1105,34 @@
       "launched": "正在使用 {{name}} 恢復（目前供應商不變）",
       "failed": "無法恢復：{{error}}",
       "none": "此應用沒有供應商"
+    },
+    "annotations": {
+      "pinned": "已釘選",
+      "pin": "釘選",
+      "unpin": "取消釘選",
+      "tags": "標籤",
+      "tagsPlaceholder": "標籤，以逗號分隔（用 #標籤 搜尋）",
+      "note": "備註",
+      "notePlaceholder": "為此工作階段新增備註"
+    },
+    "tools": {
+      "input": "輸入",
+      "result": "工具結果",
+      "error": "工具錯誤"
+    },
+    "cleanup": {
+      "title": "清理工作階段",
+      "description": "尋找舊的或較大的工作階段並移到垃圾桶。釘選的工作階段不會被包含；30 天內可從垃圾桶還原。",
+      "olderThanDays": "早於（天）",
+      "minSizeMb": "至少（MB）",
+      "project": "專案目錄包含",
+      "summary": "已選擇 {{count}} 個工作階段 · {{size}}",
+      "skippedPinned": "略過 {{count}} 個釘選工作階段",
+      "none": "沒有符合條件的工作階段。",
+      "preview": "預覽",
+      "moveToTrash": "移到垃圾桶",
+      "done": "已將 {{count}} 個工作階段（{{size}}）移到垃圾桶",
+      "failed": "{{count}} 個工作階段無法移動"
     }
   },
   "console": {
@@ -3558,7 +3586,8 @@
     "kindUniversalProvider": "統一供應商",
     "undoRestored": "已還原",
     "undoUnavailable": "無可還原內容：該項目已不在資源回收筒中。",
-    "undoFailed": "還原失敗：{{error}}"
+    "undoFailed": "還原失敗：{{error}}",
+    "kindSession": "工作階段（{{app}}）"
   },
   "activity": {
     "title": "活動",

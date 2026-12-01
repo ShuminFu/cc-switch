@@ -1105,6 +1105,34 @@
       "launched": "Wird mit {{name}} fortgesetzt (der aktive Anbieter bleibt unverändert)",
       "failed": "Fortsetzen fehlgeschlagen: {{error}}",
       "none": "Keine Anbieter für diese App"
+    },
+    "annotations": {
+      "pinned": "Angeheftet",
+      "pin": "Anheften",
+      "unpin": "Lösen",
+      "tags": "Tags",
+      "tagsPlaceholder": "Tags, durch Kommas getrennt (Suche mit #tag)",
+      "note": "Notiz",
+      "notePlaceholder": "Eine Notiz zu dieser Sitzung"
+    },
+    "tools": {
+      "input": "Eingabe",
+      "result": "Tool-Ergebnis",
+      "error": "Tool-Fehler"
+    },
+    "cleanup": {
+      "title": "Sitzungen aufräumen",
+      "description": "Alte oder große Sitzungen finden und in den Papierkorb verschieben. Angeheftete Sitzungen sind nie dabei; 30 Tage lang aus dem Papierkorb wiederherstellbar.",
+      "olderThanDays": "Älter als (Tage)",
+      "minSizeMb": "Mindestens (MB)",
+      "project": "Projektordner enthält",
+      "summary": "{{count}} Sitzungen ausgewählt · {{size}}",
+      "skippedPinned": "{{count}} angeheftete übersprungen",
+      "none": "Keine Sitzungen passen zu diesen Filtern.",
+      "preview": "Vorschau",
+      "moveToTrash": "In den Papierkorb",
+      "done": "{{count}} Sitzungen ({{size}}) in den Papierkorb verschoben",
+      "failed": "{{count}} Sitzungen konnten nicht verschoben werden"
     }
   },
   "console": {
@@ -3558,7 +3586,8 @@
     "kindUniversalProvider": "Universeller Anbieter",
     "undoRestored": "Wiederhergestellt",
     "undoUnavailable": "Nichts wiederherzustellen: Das Element ist nicht mehr im Papierkorb.",
-    "undoFailed": "Wiederherstellen fehlgeschlagen: {{error}}"
+    "undoFailed": "Wiederherstellen fehlgeschlagen: {{error}}",
+    "kindSession": "Sitzung ({{app}})"
   },
   "activity": {
     "title": "Aktivität",

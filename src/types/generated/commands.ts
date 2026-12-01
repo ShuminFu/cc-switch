@@ -14,6 +14,10 @@ import type { BundlePreview } from "./BundlePreview";
 import type { CaptureSettings } from "./CaptureSettings";
 import type { CapturedBodies } from "./CapturedBodies";
 import type { CircuitBreakerStats } from "./CircuitBreakerStats";
+import type { CleanupFilter } from "./CleanupFilter";
+import type { CleanupPlan } from "./CleanupPlan";
+import type { CleanupResult } from "./CleanupResult";
+import type { CleanupTarget } from "./CleanupTarget";
 import type { CodexProfileEntry } from "./CodexProfileEntry";
 import type { ConflictSide } from "./ConflictSide";
 import type { CostForecast } from "./CostForecast";
@@ -79,6 +83,7 @@ import type { RoutingSimulationResult } from "./RoutingSimulationResult";
 import type { ScheduledBackupEntry } from "./ScheduledBackupEntry";
 import type { ScheduledBackupSettings } from "./ScheduledBackupSettings";
 import type { SecretScanSettings } from "./SecretScanSettings";
+import type { SessionAnnotation } from "./SessionAnnotation";
 import type { SessionCost } from "./SessionCost";
 import type { SessionSearchResult } from "./SessionSearchResult";
 import type { SessionSearchStatus } from "./SessionSearchStatus";
@@ -446,6 +451,10 @@ export const commands = {
   launchSessionTerminal: (args: { command: string; cwd?: string | null; customConfig?: string | null }) => invoke<boolean>("launch_session_terminal", args),
   launchSessionWithProvider: (args: { app: string; providerId: string; command: string; cwd?: string | null }) => invoke<boolean>("launch_session_with_provider", args),
   listSessions: <R = unknown>() => invoke<R>("list_sessions"),
+  listSessionAnnotations: () => invoke<SessionAnnotation[]>("list_session_annotations"),
+  setSessionAnnotation: (args: { annotation: SessionAnnotation }) => invoke<SessionAnnotation>("set_session_annotation", args),
+  planSessionCleanup: (args: { filter: CleanupFilter }) => invoke<CleanupPlan>("plan_session_cleanup", args),
+  runSessionCleanup: (args: { targets: CleanupTarget[] }) => invoke<CleanupResult>("run_session_cleanup", args),
   checkAppUpdate: <R = unknown>(args?: { locale?: string | null }) => invoke<R>("check_app_update", args),
   checkAppUpdateAvailable: () => invoke<string | null>("check_app_update_available"),
   getAppConfigDirOverride: () => invoke<string | null>("get_app_config_dir_override"),

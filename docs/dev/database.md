@@ -65,6 +65,13 @@ The table is the only source of truth. The legacy `enabled_<app>` columns on `mc
 * Secret scanning (RT-08) stores its mode as JSON in `settings` under `proxy_secret_scan.<app>`; no table.
 * Provider network settings (RT-07) and context windows (RT-04) live in the provider `meta` JSON (`outboundProxy`, `caBundle` — a path only — and `contextWindow`); no migration.
 
+## Session annotations and agent libraries (AG-06, AG-07, AG-11, v28)
+
+* `session_annotations(provider_id, session_id, pinned, note, tags JSON, updated_at)`: pins, notes and tags of sessions (`dao/session_annotations.rs`). Keyed by provider + session id, never by file path, so they survive a full re-index and moved session files. An annotation with no pin, note or tag is deleted. Local to the device (in `SYNC_SKIP_TABLES` / `SYNC_PRESERVE_TABLES`, like `session_index`).
+* `subagents(id, name, content, created_at, updated_at)` and `slash_commands(…)`: the subagent (AG-06) and slash-command (AG-07) libraries. `content` is the Markdown file byte for byte; per-app enablement is in `resource_app_enablement` with `resource_type` `agent` / `command`. Both are sync records (`agent:<id>`, `command:<id>`) and team-bundle items.
+* `library_versions(id, kind, item_id, content, source, created_at)`: edit history of both libraries (newest 50 per item, like `prompt_versions`).
+* The v28 migration only creates tables, so it is idempotent.
+
 ## Prices
 
 Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strings). `builtin_pricing_json_is_valid` checks ids are unique and prices are non-negative numbers.

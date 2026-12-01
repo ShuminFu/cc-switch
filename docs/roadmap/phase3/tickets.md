@@ -685,8 +685,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A fixture session with `Edit`, `Write` and `Bash` calls renders diffs and commands (component test).
-- [ ] Export (UX-12) includes the tool calls; the 5 MB export budget still holds.
+- [x] A fixture session with `Edit`, `Write` and `Bash` calls renders diffs and commands (component test).
+- [x] Export (UX-12) includes the tool calls; the 5 MB export budget still holds.
 
 **Depends on:** —
 
@@ -707,8 +707,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Annotations survive a full re-index and session file moves with the same id.
-- [ ] Migration follows `docs/dev/database.md` (version bump, idempotent, test).
+- [x] Annotations survive a full re-index and session file moves with the same id.
+- [x] Migration follows `docs/dev/database.md` (version bump, idempotent, test).
 
 **Depends on:** —
 
@@ -729,7 +729,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Dry run lists exactly the files that would be removed; restore from trash brings them back.
+- [x] Dry run lists exactly the files that would be removed; restore from trash brings them back.
 
 **Depends on:** AG-11 (pins)
 

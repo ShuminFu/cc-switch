@@ -492,3 +492,29 @@ fn migrate_to_v27_adds_routing_reason_idempotently() -> Result<(), AppError> {
     )?);
     Ok(())
 }
+
+#[test]
+fn migrate_to_v28_creates_annotation_and_library_tables_idempotently() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    Database::migrate_v27_to_v28(&conn)?;
+    conn.execute(
+        "INSERT INTO session_annotations (provider_id, session_id, pinned, note, tags, updated_at)
+         VALUES ('claude', 's1', 1, 'n', '[\"a\"]', 1)",
+        [],
+    )?;
+    // Running it again keeps the rows.
+    Database::migrate_v27_to_v28(&conn)?;
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM session_annotations", [], |r| r.get(0))?;
+    assert_eq!(n, 1);
+    for table in ["subagents", "slash_commands", "library_versions"] {
+        assert!(Database::table_exists(&conn, table)?, "{table}");
+    }
+
+    // From v27 the loop reaches the current version.
+    let conn = Connection::open_in_memory()?;
+    Database::set_user_version(&conn, 27)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert!(Database::table_exists(&conn, "session_annotations")?);
+    Ok(())
+}

@@ -174,6 +174,11 @@ impl Database {
                         Self::migrate_v26_to_v27(conn)?;
                         Self::set_user_version(conn, 27)?;
                     }
+                    27 => {
+                        log::info!("Migrating database -> v28 (AG-06/07/11)");
+                        Self::migrate_v27_to_v28(conn)?;
+                        Self::set_user_version(conn, 28)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1480,6 +1485,8 @@ pub(crate) const PROXY_LOG_V20_COLUMNS: [(&str, &str); 5] = [
     ("request_tag", "TEXT"),
     ("capture_id", "TEXT"),
 ];
+
+mod v28;
 
 #[cfg(test)]
 mod tests;

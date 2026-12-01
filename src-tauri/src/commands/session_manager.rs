@@ -1,7 +1,9 @@
 #![allow(non_snake_case)]
 
+use crate::database::dao::session_annotations::SessionAnnotation;
 use crate::error::AppError;
 use crate::session_manager;
+use crate::session_manager::cleanup;
 
 #[tauri::command]
 pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, AppError> {
@@ -226,4 +228,48 @@ pub async fn export_session<R: tauri::Runtime>(
     .await
     .map_err(|e| AppError::Message(e.to_string()))??;
     Ok(Some(path.display().to_string()))
+}
+
+/// AG-11: pins, notes and tags of sessions.
+#[tauri::command]
+pub async fn list_session_annotations(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<Vec<SessionAnnotation>, AppError> {
+    state.db.list_session_annotations()
+}
+
+#[tauri::command]
+pub async fn set_session_annotation(
+    state: tauri::State<'_, crate::store::AppState>,
+    annotation: SessionAnnotation,
+) -> Result<SessionAnnotation, AppError> {
+    state.db.save_session_annotation(&annotation)
+}
+
+/// AG-12: dry run of a cleanup (nothing is moved).
+#[tauri::command]
+pub async fn plan_session_cleanup(
+    state: tauri::State<'_, crate::store::AppState>,
+    filter: cleanup::CleanupFilter,
+) -> Result<cleanup::CleanupPlan, AppError> {
+    let annotations = state.db.list_session_annotations()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = session_manager::scan_sessions();
+        let now = chrono::Utc::now().timestamp_millis();
+        cleanup::plan(&sessions, &annotations, &filter, now)
+    })
+    .await
+    .map_err(|e| AppError::Message(e.to_string()))
+}
+
+/// AG-12: move the chosen sessions to the trash (pinned ones are refused).
+#[tauri::command]
+pub async fn run_session_cleanup(
+    state: tauri::State<'_, crate::store::AppState>,
+    targets: Vec<cleanup::CleanupTarget>,
+) -> Result<cleanup::CleanupResult, AppError> {
+    let annotations = state.db.list_session_annotations()?;
+    tauri::async_runtime::spawn_blocking(move || cleanup::execute(&annotations, &targets))
+        .await
+        .map_err(|e| AppError::Message(e.to_string()))
 }

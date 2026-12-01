@@ -1105,6 +1105,34 @@
       "launched": "Resuming with {{name}} (the active provider is unchanged)",
       "failed": "Could not resume: {{error}}",
       "none": "No providers for this app"
+    },
+    "annotations": {
+      "pinned": "Pinned",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "tags": "Tags",
+      "tagsPlaceholder": "Tags, comma separated (search with #tag)",
+      "note": "Note",
+      "notePlaceholder": "A note for this session"
+    },
+    "tools": {
+      "input": "Input",
+      "result": "Tool result",
+      "error": "Tool error"
+    },
+    "cleanup": {
+      "title": "Clean up sessions",
+      "description": "Find old or large sessions and move them to the trash. Pinned sessions are never included; restore them from the trash for 30 days.",
+      "olderThanDays": "Older than (days)",
+      "minSizeMb": "At least (MB)",
+      "project": "Project folder contains",
+      "summary": "{{count}} sessions selected · {{size}}",
+      "skippedPinned": "{{count}} pinned skipped",
+      "none": "No sessions match these filters.",
+      "preview": "Preview",
+      "moveToTrash": "Move to trash",
+      "done": "Moved {{count}} sessions ({{size}}) to the trash",
+      "failed": "{{count}} sessions could not be moved"
     }
   },
   "console": {
@@ -3558,7 +3586,8 @@
     "kindUniversalProvider": "Universal provider",
     "undoRestored": "Restored",
     "undoUnavailable": "Nothing to restore: the item is no longer in the trash.",
-    "undoFailed": "Restore failed: {{error}}"
+    "undoFailed": "Restore failed: {{error}}",
+    "kindSession": "Session ({{app}})"
   },
   "activity": {
     "title": "Activity",

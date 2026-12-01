@@ -1105,6 +1105,34 @@
       "launched": "正在使用 {{name}} 恢复（当前供应商不变）",
       "failed": "无法恢复：{{error}}",
       "none": "该应用没有供应商"
+    },
+    "annotations": {
+      "pinned": "已置顶",
+      "pin": "置顶",
+      "unpin": "取消置顶",
+      "tags": "标签",
+      "tagsPlaceholder": "标签，用逗号分隔（用 #标签 搜索）",
+      "note": "备注",
+      "notePlaceholder": "为该会话添加备注"
+    },
+    "tools": {
+      "input": "输入",
+      "result": "工具结果",
+      "error": "工具错误"
+    },
+    "cleanup": {
+      "title": "清理会话",
+      "description": "查找旧的或较大的会话并移到回收站。置顶会话不会被包含；30 天内可从回收站恢复。",
+      "olderThanDays": "早于（天）",
+      "minSizeMb": "至少（MB）",
+      "project": "项目目录包含",
+      "summary": "已选择 {{count}} 个会话 · {{size}}",
+      "skippedPinned": "跳过 {{count}} 个置顶会话",
+      "none": "没有符合条件的会话。",
+      "preview": "预览",
+      "moveToTrash": "移到回收站",
+      "done": "已将 {{count}} 个会话（{{size}}）移到回收站",
+      "failed": "{{count}} 个会话无法移动"
     }
   },
   "console": {
@@ -3558,7 +3586,8 @@
     "kindUniversalProvider": "统一供应商",
     "undoRestored": "已恢复",
     "undoUnavailable": "无可恢复内容：该项已不在回收站中。",
-    "undoFailed": "恢复失败：{{error}}"
+    "undoFailed": "恢复失败：{{error}}",
+    "kindSession": "会话（{{app}}）"
   },
   "activity": {
     "title": "活动",

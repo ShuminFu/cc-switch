@@ -432,6 +432,9 @@ impl Database {
         Self::add_session_attribution_columns(conn)?;
         // PL-14: prompt edit history.
         Self::create_prompt_versions_table(conn)?;
+        // AG-11 / AG-06 / AG-07 (v28): session annotations, agent + command libraries.
+        Self::create_session_annotations_table(conn)?;
+        Self::create_library_tables(conn)?;
 
         Ok(())
     }

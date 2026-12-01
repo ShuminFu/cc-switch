@@ -1105,6 +1105,34 @@
       "launched": "Reprise avec {{name}} (le fournisseur actif ne change pas)",
       "failed": "Reprise impossible : {{error}}",
       "none": "Aucun fournisseur pour cette application"
+    },
+    "annotations": {
+      "pinned": "Épinglée",
+      "pin": "Épingler",
+      "unpin": "Désépingler",
+      "tags": "Étiquettes",
+      "tagsPlaceholder": "Étiquettes séparées par des virgules (recherche avec #étiquette)",
+      "note": "Note",
+      "notePlaceholder": "Une note pour cette session"
+    },
+    "tools": {
+      "input": "Entrée",
+      "result": "Résultat de l'outil",
+      "error": "Erreur de l'outil"
+    },
+    "cleanup": {
+      "title": "Nettoyer les sessions",
+      "description": "Trouvez les sessions anciennes ou volumineuses et placez-les dans la corbeille. Les sessions épinglées ne sont jamais incluses ; restauration possible pendant 30 jours.",
+      "olderThanDays": "Plus ancien que (jours)",
+      "minSizeMb": "Au moins (Mo)",
+      "project": "Le dossier du projet contient",
+      "summary": "{{count}} sessions sélectionnées · {{size}}",
+      "skippedPinned": "{{count}} épinglées ignorées",
+      "none": "Aucune session ne correspond à ces filtres.",
+      "preview": "Aperçu",
+      "moveToTrash": "Mettre à la corbeille",
+      "done": "{{count}} sessions ({{size}}) placées dans la corbeille",
+      "failed": "{{count}} sessions n'ont pas pu être déplacées"
     }
   },
   "console": {
@@ -3558,7 +3586,8 @@
     "kindUniversalProvider": "Fournisseur universel",
     "undoRestored": "Restauré",
     "undoUnavailable": "Rien à restaurer : l'élément n'est plus dans la corbeille.",
-    "undoFailed": "Échec de la restauration : {{error}}"
+    "undoFailed": "Échec de la restauration : {{error}}",
+    "kindSession": "Session ({{app}})"
   },
   "activity": {
     "title": "Activité",

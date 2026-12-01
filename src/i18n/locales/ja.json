@@ -1105,6 +1105,34 @@
       "launched": "{{name}} で再開しています（有効なプロバイダーは変わりません）",
       "failed": "再開できませんでした: {{error}}",
       "none": "このアプリのプロバイダーがありません"
+    },
+    "annotations": {
+      "pinned": "ピン留め済み",
+      "pin": "ピン留め",
+      "unpin": "ピン留めを解除",
+      "tags": "タグ",
+      "tagsPlaceholder": "タグ（カンマ区切り、#タグ で検索）",
+      "note": "メモ",
+      "notePlaceholder": "このセッションのメモ"
+    },
+    "tools": {
+      "input": "入力",
+      "result": "ツールの結果",
+      "error": "ツールのエラー"
+    },
+    "cleanup": {
+      "title": "セッションを整理",
+      "description": "古いまたは大きなセッションを探してゴミ箱に移動します。ピン留めしたセッションは対象外です。30 日間はゴミ箱から復元できます。",
+      "olderThanDays": "経過日数以上",
+      "minSizeMb": "サイズ下限（MB）",
+      "project": "プロジェクトフォルダーに含む文字列",
+      "summary": "{{count}} 件のセッションを選択 · {{size}}",
+      "skippedPinned": "ピン留め {{count}} 件をスキップ",
+      "none": "条件に一致するセッションはありません。",
+      "preview": "プレビュー",
+      "moveToTrash": "ゴミ箱に移動",
+      "done": "{{count}} 件のセッション（{{size}}）をゴミ箱に移動しました",
+      "failed": "{{count}} 件のセッションを移動できませんでした"
     }
   },
   "console": {
@@ -3558,7 +3586,8 @@
     "kindUniversalProvider": "ユニバーサルプロバイダー",
     "undoRestored": "復元しました",
     "undoUnavailable": "復元できる項目がありません。ゴミ箱にもう存在しません。",
-    "undoFailed": "復元に失敗しました: {{error}}"
+    "undoFailed": "復元に失敗しました: {{error}}",
+    "kindSession": "セッション（{{app}}）"
   },
   "activity": {
     "title": "アクティビティ",

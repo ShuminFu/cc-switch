@@ -16,14 +16,18 @@ import {
   getRoleTone,
   highlightText,
 } from "./utils";
+import { SessionMessageParts, type ToolResult } from "./SessionToolParts";
 
 const COLLAPSE_THRESHOLD = 3000;
 const COLLAPSED_LENGTH = 1500;
+const EMPTY_RESULTS = new Map<string, ToolResult>();
 
 interface SessionMessageItemProps {
   message: SessionMessage;
   isActive: boolean;
   searchQuery?: string;
+  /** AG-10: tool results by call id (commands show their output). */
+  toolResults?: Map<string, ToolResult>;
   onCopy: (content: string) => void;
 }
 
@@ -31,6 +35,7 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   message,
   isActive,
   searchQuery,
+  toolResults,
   onCopy,
 }: SessionMessageItemProps) {
   const { t } = useTranslation();
@@ -83,12 +88,20 @@ export const SessionMessageItem = memo(function SessionMessageItem({
           </span>
         )}
       </div>
-      <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-sm leading-relaxed min-w-0">
-        {searchQuery
-          ? highlightText(displayContent, searchQuery)
-          : displayContent}
-      </div>
-      {isLong && !hasSearchMatch && (
+      {message.parts && message.parts.length > 0 ? (
+        <SessionMessageParts
+          parts={message.parts}
+          results={toolResults ?? EMPTY_RESULTS}
+          searchQuery={searchQuery}
+        />
+      ) : (
+        <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-sm leading-relaxed min-w-0">
+          {searchQuery
+            ? highlightText(displayContent, searchQuery)
+            : displayContent}
+        </div>
+      )}
+      {isLong && !hasSearchMatch && !message.parts?.length && (
         <button
           type="button"
           aria-expanded={expanded}

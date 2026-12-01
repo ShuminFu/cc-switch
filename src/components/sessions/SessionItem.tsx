@@ -1,4 +1,4 @@
-import { ChevronRight, Clock } from "lucide-react";
+import { ChevronRight, Clock, Pin } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -9,7 +9,11 @@ import {
 import { cn } from "@/lib/utils";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import type { SessionMeta } from "@/types";
-import type { SessionCost, SessionSearchHit } from "@/lib/api/sessions";
+import type {
+  SessionAnnotation,
+  SessionCost,
+  SessionSearchHit,
+} from "@/lib/api/sessions";
 import { SessionSearchSnippet } from "./SessionSearchSnippet";
 import {
   formatRelativeTime,
@@ -31,6 +35,8 @@ interface SessionItemProps {
   contentHit?: SessionSearchHit;
   /** UX-13: linked usage (cost) of this session. */
   cost?: SessionCost;
+  /** AG-11: pin, note and tags. */
+  annotation?: SessionAnnotation;
   onSelect: (key: string) => void;
   onToggleChecked: (checked: boolean) => void;
 }
@@ -44,6 +50,7 @@ export function SessionItem({
   searchQuery,
   contentHit,
   cost,
+  annotation,
   onSelect,
   onToggleChecked,
 }: SessionItemProps) {
@@ -91,6 +98,12 @@ export function SessionItem({
               {getProviderLabel(session.providerId, t)}
             </TooltipContent>
           </Tooltip>
+          {annotation?.pinned && (
+            <Pin
+              className="size-3 shrink-0 text-primary"
+              aria-label={t("sessionManager.annotations.pinned")}
+            />
+          )}
           <span className="text-sm font-medium line-clamp-2 flex-1">
             {searchQuery ? highlightText(title, searchQuery) : title}
           </span>
@@ -122,6 +135,18 @@ export function SessionItem({
           </span>
           {cost && <SessionCostBadge cost={cost} />}
         </div>
+        {annotation && annotation.tags.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {annotation.tags.map((tag) => (
+              <span
+                key={tag}
+                className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+              >
+                #{tag}
+              </span>
+            ))}
+          </div>
+        )}
       </button>
     </div>
   );

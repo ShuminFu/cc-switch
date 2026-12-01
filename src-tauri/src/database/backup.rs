@@ -23,6 +23,8 @@ const SYNC_SKIP_TABLES: &[&str] = &[
     "proxy_live_backup",
     "usage_daily_rollups",
     "session_index",
+    // AG-11: annotations of this device's session files.
+    "session_annotations",
     // TS-01: the change log describes *this* device's sync state.
     "sync_changelog",
 ];
@@ -35,6 +37,8 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "proxy_live_backup",
     "usage_daily_rollups",
     "session_index",
+    // AG-11: annotations of this device's session files.
+    "session_annotations",
     // TS-01: the change log describes *this* device's sync state.
     "sync_changelog",
 ];

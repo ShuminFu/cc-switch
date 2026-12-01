@@ -30,6 +30,7 @@ import {
   type SessionDirectoryGroup,
   type SessionProviderGroup,
 } from "./utils";
+import { annotationFor, type AnnotationMap } from "./annotations";
 
 type GroupSelectionState = {
   checked: boolean | "indeterminate";
@@ -55,6 +56,8 @@ interface SessionListProps {
   contentHits?: Map<string, SessionSearchHit>;
   /** UX-13: linked cost by session key. */
   costs?: Map<string, SessionCost>;
+  /** AG-11: pins and tags by provider + session id. */
+  annotations?: AnnotationMap;
   selectedSessionKeys: Set<string>;
   toggleSessionChecked: (session: SessionMeta, checked: boolean) => void;
   toggleSessionGroupChecked: (
@@ -79,6 +82,7 @@ export function SessionList({
   search,
   contentHits,
   costs,
+  annotations,
   selectedSessionKeys,
   toggleSessionChecked,
   toggleSessionGroupChecked,
@@ -120,6 +124,9 @@ export function SessionList({
         searchQuery={search}
         contentHit={contentHits?.get(sessionKey)}
         cost={costs?.get(sessionKey)}
+        annotation={
+          annotations ? annotationFor(annotations, session) : undefined
+        }
         isChecked={selectedSessionKeys.has(sessionKey)}
         isCheckDisabled={!session.sourcePath}
         onSelect={setSelectedKey}

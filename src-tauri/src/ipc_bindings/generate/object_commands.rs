@@ -368,6 +368,10 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("launch_session_terminal", vec![("command", s()), ("cwd?", opt(s())), ("customConfig?", opt(s()))], boolean()),
         cmd("launch_session_with_provider", vec![("app", s()), ("providerId", s()), ("command", s()), ("cwd?", opt(s()))], boolean()),
         cmd_untyped("list_sessions", vec![]),
+        cmd("list_session_annotations", vec![], array(ty::<crate::database::dao::session_annotations::SessionAnnotation>())),
+        cmd("set_session_annotation", vec![("annotation", ty::<crate::database::dao::session_annotations::SessionAnnotation>())], ty::<crate::database::dao::session_annotations::SessionAnnotation>()),
+        cmd("plan_session_cleanup", vec![("filter", ty::<crate::session_manager::cleanup::CleanupFilter>())], ty::<crate::session_manager::cleanup::CleanupPlan>()),
+        cmd("run_session_cleanup", vec![("targets", array(ty::<crate::session_manager::cleanup::CleanupTarget>()))], ty::<crate::session_manager::cleanup::CleanupResult>()),
         // commands/settings.rs
         cmd_untyped("check_app_update", vec![("locale?", opt(s()))]),
         cmd("check_app_update_available", vec![], opt(s())),

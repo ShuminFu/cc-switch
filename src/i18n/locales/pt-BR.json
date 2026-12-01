@@ -1105,6 +1105,34 @@
       "launched": "Retomando com {{name}} (o provedor ativo não muda)",
       "failed": "Não foi possível retomar: {{error}}",
       "none": "Nenhum provedor para este app"
+    },
+    "annotations": {
+      "pinned": "Fixada",
+      "pin": "Fixar",
+      "unpin": "Desafixar",
+      "tags": "Tags",
+      "tagsPlaceholder": "Tags separadas por vírgula (busque com #tag)",
+      "note": "Nota",
+      "notePlaceholder": "Uma nota para esta sessão"
+    },
+    "tools": {
+      "input": "Entrada",
+      "result": "Resultado da ferramenta",
+      "error": "Erro da ferramenta"
+    },
+    "cleanup": {
+      "title": "Limpar sessões",
+      "description": "Encontre sessões antigas ou grandes e mova-as para a lixeira. Sessões fixadas nunca são incluídas; restaure-as da lixeira por 30 dias.",
+      "olderThanDays": "Mais antigo que (dias)",
+      "minSizeMb": "Pelo menos (MB)",
+      "project": "A pasta do projeto contém",
+      "summary": "{{count}} sessões selecionadas · {{size}}",
+      "skippedPinned": "{{count}} fixadas ignoradas",
+      "none": "Nenhuma sessão corresponde a esses filtros.",
+      "preview": "Pré-visualizar",
+      "moveToTrash": "Mover para a lixeira",
+      "done": "{{count}} sessões ({{size}}) movidas para a lixeira",
+      "failed": "{{count}} sessões não puderam ser movidas"
     }
   },
   "console": {
@@ -3558,7 +3586,8 @@
     "kindUniversalProvider": "Provedor universal",
     "undoRestored": "Restaurado",
     "undoUnavailable": "Nada a restaurar: o item não está mais na lixeira.",
-    "undoFailed": "Falha ao restaurar: {{error}}"
+    "undoFailed": "Falha ao restaurar: {{error}}",
+    "kindSession": "Sessão ({{app}})"
   },
   "activity": {
     "title": "Atividade",

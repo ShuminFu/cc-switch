@@ -711,6 +711,11 @@ pub fn run() {
             commands::set_session_search_enabled,
             commands::launch_session_terminal,
             commands::launch_session_with_provider,
+            // AG-11 / AG-12: session annotations and cleanup
+            commands::list_session_annotations,
+            commands::set_session_annotation,
+            commands::plan_session_cleanup,
+            commands::run_session_cleanup,
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,
             commands::probe_tool_installations,
