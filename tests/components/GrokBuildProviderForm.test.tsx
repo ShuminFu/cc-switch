@@ -25,7 +25,7 @@ describe("GrokBuildProviderForm", () => {
   // English copy formerly supplied by defaultValue (CCS-734).
   useEnLocale(["grokBuild.invalidToml", "grokBuild.fixRawConfigFirst"]);
 
-  it("never rewrites a config.toml that does not parse (CCS-1029)", () => {
+  it("never rewrites a config.toml that does not parse (CCS-1029)", async () => {
     render(
       <GrokBuildProviderForm
         submitLabel="Save"
@@ -63,8 +63,9 @@ broken =
     });
     expect(apiKey).not.toBeDisabled();
     fireEvent.change(apiKey, { target: { value: "other-key" } });
+    // Structured edits reach config.toml after a short pause (CCS-1106).
+    await waitFor(() => expect(raw.value).toContain('api_key = "other-key"'));
     expect(raw.value).toContain("[my_custom_section]");
-    expect(raw.value).toContain('api_key = "other-key"');
   });
 
   it("offers Codex-compatible provider presets and applies one", async () => {

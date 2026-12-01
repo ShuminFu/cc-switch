@@ -34,13 +34,12 @@ import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import {
   buildGrokBuildConfig,
   parseGrokBuildConfig,
-  isGrokBuildConfigParseable,
-  updateGrokBuildConfig,
   validateGrokBuildConfig,
 } from "@/utils/grokBuildConfig";
 import { resolveProviderIcon } from "@/utils/providerIcon";
 import { formAdapters } from "./adapters";
 import { grokApiBackendFromApiFormat } from "./adapters/grokbuild";
+import { useGrokBuildRawConfig } from "./hooks/useGrokBuildRawConfig";
 
 type GrokBuildProviderFormProps = Omit<ProviderFormProps, "appId">;
 
@@ -86,9 +85,6 @@ export function GrokBuildProviderForm({
   const [apiBackend, setApiBackend] = useState(initialConfig.apiBackend);
   const [contextWindow, setContextWindow] = useState(
     String(initialConfig.contextWindow),
-  );
-  const [rawConfig, setRawConfig] = useState(
-    initialConfigText ?? buildGrokBuildConfig(initialConfig),
   );
   const [apiFormat, setApiFormat] = useState<CodexApiFormat>(
     (initialData?.meta?.apiFormat as CodexApiFormat | undefined) ??
@@ -137,6 +133,28 @@ export function GrokBuildProviderForm({
     [],
   );
 
+  // CCS-1106: structured values are the source of truth; the TOML text
+  // follows them after a short pause instead of on every keystroke.
+  const {
+    rawConfig,
+    setRawConfig,
+    syncStructured: syncStructuredConfig,
+    flush: flushRawConfig,
+    rawConfigError,
+    structuredLocked,
+  } = useGrokBuildRawConfig(
+    () => initialConfigText ?? buildGrokBuildConfig(initialConfig),
+    () => ({
+      model: profile,
+      upstreamModel,
+      baseUrl,
+      name: form.getValues("name") || initialConfig.name,
+      apiKey,
+      apiBackend,
+      contextWindow: Number.parseInt(contextWindow, 10),
+    }),
+  );
+
   const form = useForm<ProviderFormData>({
     resolver: zodResolver(providerSchema),
     defaultValues: {
@@ -182,27 +200,6 @@ export function GrokBuildProviderForm({
     draftCustomEndpoints.forEach(add);
     return Array.from(urls).map((url) => ({ url }));
   }, [baseUrl, draftCustomEndpoints, presetEndpoints]);
-
-  const syncStructuredConfig = (
-    overrides: Partial<ReturnType<typeof parseGrokBuildConfig>>,
-  ) => {
-    const next = {
-      model: profile,
-      upstreamModel,
-      baseUrl,
-      name: form.getValues("name") || initialConfig.name,
-      apiKey,
-      apiBackend,
-      contextWindow: Number.parseInt(contextWindow, 10),
-      ...overrides,
-    };
-    // An unparseable raw config is never rewritten (CCS-1029).
-    setRawConfig((current) =>
-      isGrokBuildConfigParseable(current)
-        ? updateGrokBuildConfig(current, next)
-        : current,
-    );
-  };
 
   const handlePresetChange = (presetId: string) => {
     setSelectedPresetId(presetId);
@@ -269,6 +266,7 @@ export function GrokBuildProviderForm({
   };
 
   const handleSubmit = async (values: ProviderFormData) => {
+    const rawConfig = flushRawConfig();
     const result = formAdapters.grokbuild.collectSubmitValues(
       {
         name: values.name,
@@ -318,10 +316,8 @@ export function GrokBuildProviderForm({
     await onSubmit(payload);
   };
 
-  const rawConfigError = validateGrokBuildConfig(rawConfig);
   // While config.toml does not parse, the structured fields are locked so
   // typing in them cannot discard the hand-edited text.
-  const structuredLocked = !isGrokBuildConfigParseable(rawConfig);
 
   return (
     <Form {...form}>
