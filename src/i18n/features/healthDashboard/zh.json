@@ -32,6 +32,18 @@
     "footnote": "延迟与首字耗时只统计成功请求；错误率按非 2xx/3xx 响应计算。限流的供应商在冷却结束前会被跳过；额度用完的供应商在重置前排在最后尝试。预算花费按本地时间的今天与本月统计。",
     "resetFor": "重置 {{name}}（{{app}}）的熔断器",
     "budgetMeter": "{{name}} 的预算：{{period}}",
-    "retry": "重试"
+    "retry": "重试",
+    "useProviderFor": "让 {{app}} 使用 {{name}}",
+    "switched": "{{app}} 已切换到 {{name}}",
+    "switchFailed": "切换失败：{{error}}",
+    "copyCsv": "复制为 CSV",
+    "csvCopied": "已复制 {{count}} 行 CSV",
+    "csvCopyFailed": "复制失败：{{error}}",
+    "filterState": "按状态筛选",
+    "stateFilter": {
+      "open": "熔断",
+      "half_open": "半开",
+      "cooldown": "冷却中"
+    }
   }
 }

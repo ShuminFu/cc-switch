@@ -32,6 +32,18 @@
     "footnote": "Latenz und TTFT beziehen sich auf erfolgreiche Anfragen; die Fehlerquote zählt Antworten außer 2xx/3xx. Anbieter mit Rate-Limit werden bis zum Ende des Cooldowns übersprungen; Anbieter mit aufgebrauchtem Kontingent werden bis zum Reset zuletzt versucht. Budgetausgaben zählen heute und den laufenden Monat in Ortszeit.",
     "resetFor": "Breaker für {{name}} ({{app}}) zurücksetzen",
     "budgetMeter": "Budget für {{name}}: {{period}}",
-    "retry": "Erneut versuchen"
+    "retry": "Erneut versuchen",
+    "useProviderFor": "{{name}} für {{app}} verwenden",
+    "switched": "{{app}} verwendet jetzt {{name}}",
+    "switchFailed": "Wechsel fehlgeschlagen: {{error}}",
+    "copyCsv": "Als CSV kopieren",
+    "csvCopied": "{{count}} Zeilen als CSV kopiert",
+    "csvCopyFailed": "Kopieren fehlgeschlagen: {{error}}",
+    "filterState": "Nach Zustand filtern",
+    "stateFilter": {
+      "open": "Offen",
+      "half_open": "Halboffen",
+      "cooldown": "Abkühlung"
+    }
   }
 }

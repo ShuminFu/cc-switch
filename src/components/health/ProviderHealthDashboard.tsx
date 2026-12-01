@@ -3,6 +3,9 @@
  * state and open reason, rate-limit cooldown (CCS-704) and quota demotion
  * (CCS-714), p50/p95 latency, time to first token, error rate, budget spend
  * vs. limit (CCS-701), a 24 h sparkline and a bulk endpoint speed test.
+ * CCS-1319: sortable latency / TTFT / error-rate columns (`aria-sort`,
+ * remembered per device), state filter chips, "use this provider" through
+ * the switch preview gate, and "Copy as CSV".
  *
  * The whole table is one query (`useProviderHealthDashboard`, one IPC call)
  * refreshed by the app-wide `provider-health-changed` /
@@ -11,20 +14,19 @@
  * are leaf components with their own timer counting to an absolute end, so
  * a tick re-renders one chip, never the table (CCS-1036).
  */
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { Gauge, Loader2, RotateCcw } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ClipboardCopy,
+  Gauge,
+  Loader2,
+} from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Meter } from "@/components/ui/meter";
-import { intlLocale } from "@/i18n/languages";
 import {
   Select,
   SelectContent,
@@ -35,350 +37,73 @@ import {
 import {
   Table,
   TableBody,
-  TableCell,
   TableHead,
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { logError } from "@/lib/log";
 import { useProviderHealthDashboard } from "@/lib/query/health";
 import { useResetCircuitBreaker } from "@/lib/query/failover";
 import { useSettingsQuery } from "@/lib/query/queries";
 import { queryKeys } from "@/lib/query/keys";
+import { useAppMutation } from "@/lib/query/useAppMutation";
+import { providersApi, type AppId } from "@/lib/api";
+import { systemApi } from "@/lib/api/system";
 import { vscodeApi, type EndpointLatencyResult } from "@/lib/api/vscode";
-import type {
-  DashboardBreakerState,
-  ProviderHealthRow,
-  RowBudget,
-} from "@/lib/api/health";
-import type { AppId } from "@/lib/api";
-import type { BudgetUsage } from "@/types/routing";
-import { HealthSparkline } from "./HealthSparkline";
-
-const STATE_STYLES: Record<DashboardBreakerState, string> = {
-  closed:
-    "border-emerald-300/70 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-950/40 dark:text-emerald-300",
-  open: "border-red-300/70 bg-red-50 text-red-700 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-300",
-  half_open:
-    "border-amber-300/70 bg-amber-50 text-amber-700 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-300",
-  unknown: "border-border bg-muted text-muted-foreground",
-};
+import type { ProviderHealthRow } from "@/lib/api/health";
+import { confirmSwitch } from "@/lib/switchPreviewGate";
+import { extractErrorMessage } from "@/utils/errorUtils";
+import { BudgetUsageLine, HealthRow, rowKey } from "./HealthRow";
+import {
+  HEALTH_STATE_FILTERS,
+  filterByState,
+  healthRowsToCsv,
+  loadHealthSort,
+  nextSort,
+  saveHealthSort,
+  sortHealthRows,
+  type HealthSort,
+  type HealthSortKey,
+  type HealthStateFilter,
+} from "./healthDashboardModel";
 
 const ALL = "all";
 
-export function formatMs(value: number | null | undefined): string {
-  if (value === null || value === undefined) return "—";
-  return value >= 1000 ? `${(value / 1000).toFixed(1)} s` : `${value} ms`;
-}
-
-export function formatRate(value: number | null | undefined): string {
-  if (value === null || value === undefined) return "—";
-  return `${(value * 100).toFixed(value > 0 && value < 0.01 ? 1 : 0)}%`;
-}
-
-/** `45 s`, `4 m 05 s`, `2 h 10 m`. */
-export function formatDuration(totalSecs: number): string {
-  const secs = Math.max(0, Math.round(totalSecs));
-  if (secs < 60) return `${secs} s`;
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  const s = secs % 60;
-  return h > 0
-    ? `${h} h ${String(m).padStart(2, "0")} m`
-    : `${m} m ${String(s).padStart(2, "0")} s`;
-}
-
-/** Reset time: the clock time today, date and time otherwise. */
-export function formatResetTime(
-  epochMs: number,
-  now: number,
-  locale?: string,
-): string {
-  const at = new Date(epochMs);
-  const sameDay = at.toDateString() === new Date(now).toDateString();
-  return sameDay
-    ? at.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
-    : at.toLocaleString(locale, {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-}
-
-const formatUsd = (value: number) => `$${value.toFixed(2)}`;
-
-const usageBarColor = (usage: BudgetUsage) =>
-  usage.percent >= 100
-    ? "bg-red-500"
-    : usage.percent >= 80
-      ? "bg-amber-500"
-      : "bg-emerald-500";
-
-/**
- * Re-renders itself (and nothing else) every second until `untilMs`
- * (CCS-1036); `children` gets the seconds left.
- */
-export function Countdown({
-  untilMs,
-  children,
+function SortableHead({
+  sortKey,
+  label,
+  sort,
+  onSort,
 }: {
-  untilMs: number;
-  children: (secondsLeft: number, now: number) => ReactNode;
+  sortKey: HealthSortKey;
+  label: string;
+  sort: HealthSort | null;
+  onSort: (key: HealthSortKey) => void;
 }) {
-  const [now, setNow] = useState(() => Date.now());
-  const left = Math.max(0, Math.ceil((untilMs - now) / 1000));
-  const running = left > 0;
-  useEffect(() => {
-    setNow(Date.now());
-    if (!running) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [untilMs, running]);
-  return <>{children(left, now)}</>;
-}
-
-function BudgetUsageLine({
-  usage,
-  owner,
-}: {
-  usage: BudgetUsage;
-  /** Whose budget it is, for the meter's accessible name. */
-  owner: string;
-}) {
-  const { t } = useTranslation();
-  const period = t(`routing.budget.period.${usage.period}`);
+  const active = sort?.key === sortKey;
+  const Icon = !active
+    ? ArrowUpDown
+    : sort.dir === "ascending"
+      ? ArrowUp
+      : ArrowDown;
   return (
-    <div className="flex min-w-[8rem] flex-col gap-0.5">
-      <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
-        <span className="text-muted-foreground">{period}</span>
-        <span className={cn(usage.percent >= 100 && "text-destructive")}>
-          {formatUsd(usage.spentUsd)}
-          <span className="text-muted-foreground">
-            {" / "}
-            {formatUsd(usage.limitUsd)}
-          </span>
-        </span>
-      </div>
-      <Meter
-        value={usage.percent}
-        label={t("healthDashboard.budgetMeter", { period, name: owner })}
-        indicatorClassName={usageBarColor(usage)}
-      />
-    </div>
-  );
-}
-
-function BudgetCell({
-  budget,
-  owner,
-}: {
-  budget: RowBudget | null;
-  owner: string;
-}) {
-  const { t } = useTranslation();
-  if (!budget || budget.usage.length === 0) {
-    return <span className="text-muted-foreground">—</span>;
-  }
-  const exhausted = budget.usage.some((u) => u.spentUsd >= u.limitUsd);
-  return (
-    <div className="flex flex-col gap-1">
-      {budget.usage.map((usage) => (
-        <BudgetUsageLine key={usage.period} usage={usage} owner={owner} />
-      ))}
-      {exhausted && (
-        <span className="text-xs text-destructive">
-          {t("healthDashboard.overBudget", {
-            action: t(`routing.budget.action.${budget.action}`),
-          })}
-        </span>
-      )}
-    </div>
-  );
-}
-
-const rowKey = (row: ProviderHealthRow) => `${row.appType}:${row.providerId}`;
-
-/**
- * One table row. Memoized: a row re-renders only when its data, its probe
- * result or the fetch time changes, never on a countdown tick (CCS-1036).
- */
-const HealthRow = memo(function HealthRow({
-  row,
-  probe,
-  fetchedAt,
-  onReset,
-}: {
-  row: ProviderHealthRow;
-  probe: EndpointLatencyResult | undefined;
-  /** When the dashboard was fetched; `nextRetryInSecs` counts from it. */
-  fetchedAt: number;
-  onReset: (row: ProviderHealthRow) => void;
-}) {
-  const { t, i18n } = useTranslation();
-  const appName = t(`apps.${row.appType}`);
-  return (
-    <TableRow data-testid={`health-row-${rowKey(row)}`}>
-      <TableCell className="font-medium">
-        <span className="flex items-center gap-2">
-          {row.providerName}
-          {row.isCurrent && (
-            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
-              {t("healthDashboard.current")}
-            </span>
-          )}
-        </span>
-      </TableCell>
-      <TableCell className="text-muted-foreground">{appName}</TableCell>
-      <TableCell>
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span
-            className={cn(
-              "rounded-full border px-2 py-0.5 font-medium",
-              STATE_STYLES[row.state],
-            )}
-          >
-            {row.state === "unknown"
-              ? t("healthDashboard.stateUnknown")
-              : t(`proxy.circuitState.${row.state}`)}
-          </span>
-          {row.state === "open" && row.openReason && (
-            <span
-              className="text-muted-foreground"
-              data-testid={`health-reason-${rowKey(row)}`}
-            >
-              {t(`proxy.circuitState.reason.${row.openReason}`)}
-            </span>
-          )}
-          {row.state === "open" && row.nextRetryInSecs !== null && (
-            <Countdown untilMs={fetchedAt + row.nextRetryInSecs * 1000}>
-              {(seconds) => (
-                <span
-                  className="text-muted-foreground"
-                  data-testid={`health-retry-${rowKey(row)}`}
-                >
-                  {t("proxy.circuitState.retryIn", { seconds })}
-                </span>
-              )}
-            </Countdown>
-          )}
-          {row.state !== "unknown" && row.state !== "closed" && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6"
-              title={t("healthDashboard.resetFor", {
-                name: row.providerName,
-                app: appName,
-              })}
-              aria-label={t("healthDashboard.resetFor", {
-                name: row.providerName,
-                app: appName,
-              })}
-              onClick={() => onReset(row)}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </Button>
-          )}
-          {row.cooldown && (
-            <Countdown untilMs={row.cooldown.untilEpochMs}>
-              {(left) =>
-                left > 0 &&
-                row.cooldown && (
-                  <span
-                    className="rounded-full border border-orange-300/70 bg-orange-50 px-2 py-0.5 text-orange-700 dark:border-orange-500/40 dark:bg-orange-950/40 dark:text-orange-300"
-                    title={t("healthDashboard.cooldownTitle", {
-                      source: row.cooldown.source,
-                    })}
-                    data-testid={`health-cooldown-${rowKey(row)}`}
-                  >
-                    {t("healthDashboard.cooldown", {
-                      remaining: formatDuration(left),
-                    })}
-                  </span>
-                )
-              }
-            </Countdown>
-          )}
-          {row.quotaDemotion && (
-            <Countdown untilMs={row.quotaDemotion.untilEpochMs}>
-              {(left, now) =>
-                left > 0 &&
-                row.quotaDemotion && (
-                  <span
-                    className="rounded-full border border-violet-300/70 bg-violet-50 px-2 py-0.5 text-violet-700 dark:border-violet-500/40 dark:bg-violet-950/40 dark:text-violet-300"
-                    title={t("healthDashboard.quotaDemotedTitle", {
-                      source: row.quotaDemotion.source,
-                    })}
-                    data-testid={`health-quota-${rowKey(row)}`}
-                  >
-                    {t("healthDashboard.quotaDemoted", {
-                      time: formatResetTime(
-                        row.quotaDemotion.untilEpochMs,
-                        now,
-                        intlLocale(i18n.language),
-                      ),
-                    })}
-                  </span>
-                )
-              }
-            </Countdown>
-          )}
-          {row.state === "unknown" && !row.isHealthy && (
-            <span
-              className="text-muted-foreground"
-              title={row.lastError ?? undefined}
-            >
-              {t("health.consecutiveFailures", {
-                count: row.consecutiveFailures,
-              })}
-            </span>
-          )}
-        </div>
-      </TableCell>
-      <TableCell className="whitespace-nowrap text-right tabular-nums">
-        {formatMs(row.stats.p50LatencyMs)}
-        <span className="text-muted-foreground">
-          {" / "}
-          {formatMs(row.stats.p95LatencyMs)}
-        </span>
-      </TableCell>
-      <TableCell className="whitespace-nowrap text-right tabular-nums">
-        {formatMs(row.stats.ttftP50Ms)}
-      </TableCell>
-      <TableCell
-        className="whitespace-nowrap text-right tabular-nums"
-        title={t("proxy.circuitState.requests", {
-          failed: row.stats.errors,
-          total: row.stats.requests,
-        })}
+    <TableHead
+      className="text-right"
+      aria-sort={active ? sort.dir : "none"}
+      data-testid={`health-sort-${sortKey}`}
+    >
+      <button
+        type="button"
+        className="inline-flex items-center gap-1 hover:text-foreground"
+        onClick={() => onSort(sortKey)}
       >
-        {formatRate(row.stats.errorRate)}
-      </TableCell>
-      <TableCell data-testid={`health-budget-${rowKey(row)}`}>
-        <BudgetCell budget={row.budget} owner={row.providerName} />
-      </TableCell>
-      <TableCell>
-        <HealthSparkline buckets={row.stats.sparkline} />
-      </TableCell>
-      <TableCell className="whitespace-nowrap text-right tabular-nums">
-        {!row.baseUrl ? (
-          "—"
-        ) : !probe ? (
-          ""
-        ) : probe.latency !== null ? (
-          formatMs(probe.latency)
-        ) : (
-          <span className="text-destructive" title={probe.error ?? undefined}>
-            {t("healthDashboard.unreachable")}
-          </span>
-        )}
-      </TableCell>
-    </TableRow>
+        {label}
+        <Icon className={cn("h-3 w-3", !active && "opacity-40")} aria-hidden />
+      </button>
+    </TableHead>
   );
-});
+}
 
 export function ProviderHealthDashboard() {
   const { t } = useTranslation();
@@ -388,10 +113,20 @@ export function ProviderHealthDashboard() {
   const { data: settings } = useSettingsQuery();
   const resetBreaker = useResetCircuitBreaker();
   const [appFilter, setAppFilter] = useState<string>(ALL);
+  const [stateFilters, setStateFilters] = useState<Set<HealthStateFilter>>(
+    () => new Set(),
+  );
+  const [sort, setSortState] = useState<HealthSort | null>(loadHealthSort);
   const [speed, setSpeed] = useState<Record<string, EndpointLatencyResult>>({});
   const [testing, setTesting] = useState(false);
 
-  const visibleRows = useMemo(() => {
+  const setSort = (key: HealthSortKey) => {
+    const next = nextSort(sort, key);
+    setSortState(next);
+    saveHealthSort(next);
+  };
+
+  const appRows = useMemo(() => {
     const visible = settings?.visibleApps;
     return (data?.rows ?? []).filter(
       (row) =>
@@ -399,6 +134,15 @@ export function ProviderHealthDashboard() {
         (appFilter === ALL || row.appType === appFilter),
     );
   }, [data, settings, appFilter]);
+
+  const visibleRows = useMemo(
+    () =>
+      sortHealthRows(
+        filterByState(appRows, stateFilters, dataUpdatedAt || Date.now()),
+        sort,
+      ),
+    [appRows, stateFilters, dataUpdatedAt, sort],
+  );
 
   const apps = useMemo(
     () => Array.from(new Set((data?.rows ?? []).map((r) => r.appType))),
@@ -441,6 +185,55 @@ export function ProviderHealthDashboard() {
     }
   };
 
+  const copyCsv = useAppMutation({
+    mutationFn: () =>
+      systemApi.copyTextToClipboard(healthRowsToCsv(visibleRows)),
+    onSuccess: () =>
+      toast.success(
+        t("healthDashboard.csvCopied", { count: visibleRows.length }),
+      ),
+    onError: (e) =>
+      toast.error(
+        t("healthDashboard.csvCopyFailed", { error: extractErrorMessage(e) }),
+      ),
+  });
+
+  // CCS-1319: through the switch preview gate, like any other switch.
+  const switchTo = useAppMutation({
+    mutationFn: async (row: ProviderHealthRow) => {
+      const app = row.appType as AppId;
+      const proceed = await confirmSwitch(
+        settings?.switchPreviewMode,
+        app,
+        row.providerId,
+        row.providerName,
+      );
+      if (!proceed) return false;
+      await providersApi.switch(row.providerId, app);
+      return true;
+    },
+    onSuccess: async (switched, row) => {
+      if (!switched) return;
+      toast.success(
+        t("healthDashboard.switched", {
+          name: row.providerName,
+          app: t(`apps.${row.appType}`),
+        }),
+      );
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.providers.list(row.appType),
+      });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.providerHealth.dashboard,
+      });
+    },
+    onError: (e) =>
+      toast.error(
+        t("healthDashboard.switchFailed", { error: extractErrorMessage(e) }),
+      ),
+  });
+  const { mutate: switchMutate, isPending: switching } = switchTo;
+
   const { mutate: resetMutate } = resetBreaker;
   const reset = useCallback(
     (row: ProviderHealthRow) =>
@@ -455,6 +248,14 @@ export function ProviderHealthDashboard() {
       ),
     [resetMutate, queryClient],
   );
+
+  const toggleStateFilter = (filter: HealthStateFilter) =>
+    setStateFilters((prev) => {
+      const next = new Set(prev);
+      if (next.has(filter)) next.delete(filter);
+      else next.add(filter);
+      return next;
+    });
 
   return (
     <div className="flex flex-col gap-4 px-6 pb-6 compact:px-4">
@@ -486,6 +287,15 @@ export function ProviderHealthDashboard() {
           <Button
             size="sm"
             variant="outline"
+            onClick={() => copyCsv.mutate()}
+            disabled={visibleRows.length === 0 || copyCsv.isPending}
+          >
+            <ClipboardCopy className="mr-1 h-4 w-4" />
+            {t("healthDashboard.copyCsv")}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
             onClick={() => void testAll()}
             disabled={testing || visibleRows.every((r) => !r.baseUrl)}
           >
@@ -497,6 +307,25 @@ export function ProviderHealthDashboard() {
             {t("healthDashboard.testAll")}
           </Button>
         </div>
+      </div>
+
+      <div
+        role="group"
+        aria-label={t("healthDashboard.filterState")}
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        {HEALTH_STATE_FILTERS.map((filter) => (
+          <Button
+            key={filter}
+            size="sm"
+            variant={stateFilters.has(filter) ? "secondary" : "ghost"}
+            className="h-7 rounded-full px-3 text-xs"
+            aria-pressed={stateFilters.has(filter)}
+            onClick={() => toggleStateFilter(filter)}
+          >
+            {t(`healthDashboard.stateFilter.${filter}`)}
+          </Button>
+        ))}
       </div>
 
       {sharedBudgets.length > 0 && (
@@ -558,15 +387,24 @@ export function ProviderHealthDashboard() {
                 <TableHead>{t("healthDashboard.colProvider")}</TableHead>
                 <TableHead>{t("healthDashboard.colApp")}</TableHead>
                 <TableHead>{t("healthDashboard.colState")}</TableHead>
-                <TableHead className="text-right">
-                  {t("healthDashboard.colLatency")}
-                </TableHead>
-                <TableHead className="text-right">
-                  {t("healthDashboard.colTtft")}
-                </TableHead>
-                <TableHead className="text-right">
-                  {t("healthDashboard.colErrorRate")}
-                </TableHead>
+                <SortableHead
+                  sortKey="latency"
+                  label={t("healthDashboard.colLatency")}
+                  sort={sort}
+                  onSort={setSort}
+                />
+                <SortableHead
+                  sortKey="ttft"
+                  label={t("healthDashboard.colTtft")}
+                  sort={sort}
+                  onSort={setSort}
+                />
+                <SortableHead
+                  sortKey="errorRate"
+                  label={t("healthDashboard.colErrorRate")}
+                  sort={sort}
+                  onSort={setSort}
+                />
                 <TableHead>{t("healthDashboard.colBudget")}</TableHead>
                 <TableHead>{t("healthDashboard.colTrend")}</TableHead>
                 <TableHead className="text-right">
@@ -582,6 +420,8 @@ export function ProviderHealthDashboard() {
                   probe={row.baseUrl ? speed[row.baseUrl] : undefined}
                   fetchedAt={dataUpdatedAt}
                   onReset={reset}
+                  onUse={switchMutate}
+                  switching={switching}
                 />
               ))}
             </TableBody>
