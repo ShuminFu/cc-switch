@@ -311,10 +311,38 @@ pub fn set_mcp_servers_map(
     servers: &std::collections::HashMap<String, Value>,
 ) -> Result<(), AppError> {
     let path = user_config_path();
+    let servers_value = Value::Object(claude_mcp_servers_object(servers, &path)?);
 
+    // ~/.claude.json 在 Claude Code 运行时会被频繁改写：比较并交换写入，
+    // 冲突时基于最新内容重新合并，避免覆盖它刚写入的会话/项目数据（LIVE-13）
+    crate::config::update_json_file_cas(&path, |root| {
+        let obj = root
+            .as_object_mut()
+            .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))?;
+        obj.insert("mcpServers".into(), servers_value.clone());
+        Ok(())
+    })
+}
+
+/// `mcpServers` exactly as [`set_mcp_servers_map`] would write it for
+/// `servers`. Callers compare against this to detect a no-op: on Windows
+/// `npx`-style commands are written wrapped in `cmd /c`, so comparing the
+/// unwrapped specs with what is on disk always looked like a change.
+pub fn normalized_mcp_servers_map(
+    servers: &std::collections::HashMap<String, Value>,
+) -> Result<std::collections::HashMap<String, Value>, AppError> {
+    Ok(claude_mcp_servers_object(servers, &user_config_path())?
+        .into_iter()
+        .collect())
+}
+
+fn claude_mcp_servers_object(
+    servers: &std::collections::HashMap<String, Value>,
+    path: &Path,
+) -> Result<Map<String, Value>, AppError> {
     // 构建 mcpServers 对象：移除 UI 辅助字段（enabled/source），仅保留实际 MCP 规范
     // 检测目标路径是否为 WSL，若是则跳过 cmd /c 包装
-    let is_wsl_target = is_wsl_path(&path);
+    let is_wsl_target = is_wsl_path(path);
     if is_wsl_target {
         log::info!("检测到 WSL 路径，跳过 cmd /c 包装: {}", path.display());
     }
@@ -351,17 +379,7 @@ pub fn set_mcp_servers_map(
 
         out.insert(id.clone(), Value::Object(obj));
     }
-
-    // ~/.claude.json 在 Claude Code 运行时会被频繁改写：比较并交换写入，
-    // 冲突时基于最新内容重新合并，避免覆盖它刚写入的会话/项目数据（LIVE-13）
-    let servers_value = Value::Object(out);
-    crate::config::update_json_file_cas(&path, |root| {
-        let obj = root
-            .as_object_mut()
-            .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))?;
-        obj.insert("mcpServers".into(), servers_value.clone());
-        Ok(())
-    })
+    Ok(out)
 }
 
 #[cfg(test)]

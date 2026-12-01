@@ -150,7 +150,7 @@ pub fn project_servers_to_claude(
     for (id, spec) in upserts {
         updated.insert((*id).to_string(), (*spec).clone());
     }
-    if updated == current {
+    if updated == current || crate::claude_mcp::normalized_mcp_servers_map(&updated)? == current {
         return Ok(());
     }
     crate::claude_mcp::set_mcp_servers_map(&updated)
