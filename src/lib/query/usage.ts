@@ -1,4 +1,9 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { usageApi } from "@/lib/api/usage";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type {
@@ -31,6 +36,7 @@ type RequestLogsKey = {
   providerName?: string;
   model?: string;
   statusCode?: number;
+  statusClass?: string;
 };
 
 // Query keys
@@ -319,6 +325,7 @@ export function useRequestLogs({
     providerName: filters.providerName,
     model: filters.model,
     statusCode: filters.statusCode,
+    statusClass: filters.statusClass,
   };
 
   return useQuery({
@@ -329,6 +336,8 @@ export function useRequestLogs({
     },
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS, // 每30秒自动刷新
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
+    // UX-06: keep the current page on screen while the next one loads
+    placeholderData: keepPreviousData,
   });
 }
 

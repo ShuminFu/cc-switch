@@ -15,6 +15,10 @@ import { healthApi, type HealthCheck } from "@/lib/api/health";
 import { proxyApi } from "@/lib/api/proxy";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
+import {
+  SecretVaultStatusLine,
+  useSecretVaultStatus,
+} from "./SecretVaultStatusLine";
 
 function StatusIcon({ status }: { status: HealthCheck["status"] }) {
   switch (status) {
@@ -64,9 +68,15 @@ export function HealthCheckPanel() {
     }
   };
 
+  // UX-04: vault / keychain state next to the backend checks
+  const { data: vault, refetch: refetchVault } = useSecretVaultStatus();
+  const vaultProblem =
+    vault !== undefined &&
+    (vault.mode === "keyUnavailable" || vault.unresolvedReferences > 0);
+
   const problems =
-    data?.checks.filter((c) => c.status === "warn" || c.status === "error")
-      .length ?? 0;
+    (data?.checks.filter((c) => c.status === "warn" || c.status === "error")
+      .length ?? 0) + (vaultProblem ? 1 : 0);
 
   return (
     <div className="space-y-3">
@@ -93,7 +103,10 @@ export function HealthCheckPanel() {
             variant="outline"
             size="sm"
             disabled={isFetching}
-            onClick={() => void refetch()}
+            onClick={() => {
+              void refetch();
+              void refetchVault();
+            }}
           >
             {isFetching ? (
               <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
@@ -132,6 +145,20 @@ export function HealthCheckPanel() {
             )}
           </li>
         ))}
+        {vault && (
+          <li
+            className="flex items-start gap-3 px-3 py-2"
+            data-testid="health-secret-vault"
+          >
+            <StatusIcon status={vaultProblem ? "warn" : "ok"} />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium">
+                {t("settings.health.checks.secretVault")}
+              </p>
+              <SecretVaultStatusLine status={vault} />
+            </div>
+          </li>
+        )}
       </ul>
     </div>
   );

@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 import type { AppId } from "@/lib/api";
 import { logger } from "@/lib/log";
+import { appLabel } from "@/config/appLabels";
 
 interface ProxyToggleProps {
   className?: string;
@@ -33,29 +34,20 @@ export function ProxyToggle({ className, activeApp }: ProxyToggleProps) {
 
   const takeoverEnabled = takeoverStatus?.[activeApp] || false;
 
-  const appLabel =
-    activeApp === "claude"
-      ? "Claude"
-      : activeApp === "codex"
-        ? "Codex"
-        : activeApp === "gemini"
-          ? "Gemini"
-          : activeApp === "grokbuild"
-            ? "Grok Build"
-            : "OpenCode";
+  const label = appLabel(activeApp);
 
   const tooltipText = takeoverEnabled
     ? isRunning
       ? t("proxy.takeover.tooltip.active", {
-          appLabel,
+          appLabel: label,
           address: status?.address,
           port: status?.port,
         })
       : t("proxy.takeover.tooltip.broken", {
-          appLabel,
+          appLabel: label,
         })
     : t("proxy.takeover.tooltip.inactive", {
-        appLabel,
+        appLabel: label,
       });
 
   return (

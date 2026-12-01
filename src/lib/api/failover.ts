@@ -24,6 +24,11 @@ export const failoverApi = {
   // ========== 熔断器 API ==========
 
   // 获取供应商健康状态
+  /** PERF-11: breaker health of all providers of an app in one call. */
+  async getProvidersHealth(appType: string): Promise<ProviderHealth[]> {
+    return invoke("get_providers_health", { appType });
+  },
+
   async getProviderHealth(
     providerId: string,
     appType: string,

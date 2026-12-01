@@ -50,11 +50,13 @@ const providerRequest = (
 });
 
 function renderDialog() {
+  const client = createTestQueryClient();
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={client}>
       <DeepLinkImportDialog />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 async function receive(request: DeepLinkImportRequest) {
@@ -159,27 +161,129 @@ describe("DeepLinkImportDialog", () => {
     expect(screen.getByText("claude-sonnet")).toBeInTheDocument();
   });
 
-  it("falls back to the raw request when merging the config fails", async () => {
+  it("asks before fetching a remote config, then fetches on consent (UX-09)", async () => {
+    const request = providerRequest({
+      configUrl: "https://cfg.example.com/relay.json",
+    });
+    const merged = providerRequest({
+      configUrl: "https://cfg.example.com/relay.json",
+      config: b64({ env: { ANTHROPIC_MODEL: "remote-model" } }),
+    });
+    deeplinkMock.mergeDeeplinkConfig.mockResolvedValue(merged);
+    deeplinkMock.importFromDeeplink.mockResolvedValue({ type: "provider" });
+    renderDialog();
+    await receive(request);
+
+    // nothing fetched yet; the host is named; import is blocked
+    expect(deeplinkMock.mergeDeeplinkConfig).not.toHaveBeenCalled();
+    expect(screen.getByText("deeplink.remoteFetchConsent")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "deeplink.import" }),
+    ).toBeDisabled();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "deeplink.fetchRemoteConfig" }),
+    );
+    expect(deeplinkMock.mergeDeeplinkConfig).toHaveBeenCalledWith(request);
+    expect(await screen.findByText("remote-model")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "deeplink.import" }));
+    await waitFor(() =>
+      expect(deeplinkMock.importFromDeeplink).toHaveBeenCalledWith(merged),
+    );
+  });
+
+  it("names the remote host in the consent message (UX-09)", async () => {
+    const { default: i18n } = await import("i18next");
+    const spy = vi.spyOn(i18n, "t");
+    renderDialog();
+    await receive(
+      providerRequest({ configUrl: "https://cfg.example.com:8443/a.json" }),
+    );
+    expect(
+      spy.mock.calls.some(
+        ([key, opts]) =>
+          key === "deeplink.remoteFetchConsent" &&
+          (opts as { host?: string })?.host === "cfg.example.com:8443",
+      ),
+    ).toBe(true);
+    spy.mockRestore();
+  });
+
+  it("blocks import when merging fails unless the user drops the config (UX-09)", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     deeplinkMock.mergeDeeplinkConfig.mockRejectedValue(new Error("bad url"));
+    deeplinkMock.importFromDeeplink.mockResolvedValue({ type: "provider" });
     renderDialog();
-    await receive(providerRequest({ configUrl: "https://cfg.example.com" }));
+    await receive(
+      providerRequest({ config: b64({ env: {} }), configFormat: "json" }),
+    );
 
-    expect(toastMock.error).toHaveBeenCalledWith("deeplink.configMergeError", {
-      description: "bad url",
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "deeplink.configMergeError",
+        { description: "bad url" },
+      ),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "deeplink.configMergeBlocked",
+    );
+    const importButton = screen.getByRole("button", {
+      name: "deeplink.import",
     });
-    expect(screen.getByText("Relay")).toBeInTheDocument();
+    expect(importButton).toBeDisabled();
+    fireEvent.click(importButton);
+    expect(deeplinkMock.importFromDeeplink).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "deeplink.importWithoutConfig" }),
+    );
+    await waitFor(() =>
+      expect(deeplinkMock.importFromDeeplink).toHaveBeenCalledTimes(1),
+    );
+    const imported = deeplinkMock.importFromDeeplink.mock.calls[0][0];
+    expect(imported.config).toBeUndefined();
+    expect(imported.configUrl).toBeUndefined();
+    expect(imported.name).toBe("Relay");
     error.mockRestore();
   });
 
-  it("broadcasts prompt imports for the prompt panel", async () => {
+  it("queues a second link instead of overwriting the open one (UX-09)", async () => {
+    deeplinkMock.importFromDeeplink.mockResolvedValue({ type: "provider" });
+    renderDialog();
+    await receive(providerRequest({ name: "First" }));
+    await receive(providerRequest({ name: "Second" }));
+    await receive(providerRequest({ name: "Second" })); // duplicate: ignored
+
+    expect(screen.getByText("First")).toBeInTheDocument();
+    expect(screen.queryByText("Second")).toBeNull();
+    expect(screen.getByTestId("deeplink-queue")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "deeplink.import" }));
+    await waitFor(() =>
+      expect(deeplinkMock.importFromDeeplink).toHaveBeenCalledWith(
+        providerRequest({ name: "First" }),
+      ),
+    );
+    expect(await screen.findByText("Second")).toBeInTheDocument();
+    expect(screen.queryByTestId("deeplink-queue")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Second")).not.toBeInTheDocument(),
+    );
+    expect(deeplinkMock.importFromDeeplink).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes the imported app's prompts through react-query (REF-27)", async () => {
     deeplinkMock.importFromDeeplink.mockResolvedValue({
       type: "prompt",
       id: "x",
     });
     const listener = vi.fn();
     window.addEventListener("prompt-imported", listener);
-    renderDialog();
+    const client = renderDialog();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
     await receive({
       version: "v1",
       resource: "prompt",
@@ -191,10 +295,13 @@ describe("DeepLinkImportDialog", () => {
     expect(screen.getByText("deeplink.importPrompt")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "deeplink.import" }));
 
-    await waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
-    expect((listener.mock.calls[0][0] as CustomEvent).detail).toEqual({
-      app: "codex",
-    });
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: ["prompts", "codex"],
+      }),
+    );
+    // no window CustomEvent any more
+    expect(listener).not.toHaveBeenCalled();
     window.removeEventListener("prompt-imported", listener);
   });
 

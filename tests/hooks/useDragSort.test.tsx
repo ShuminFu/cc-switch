@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach, afterAll } from "vitest";
 import type { Provider } from "@/types";
@@ -20,6 +20,7 @@ vi.mock("sonner", () => ({
 vi.mock("@/lib/api", () => ({
   providersApi: {
     updateSortOrder: (...args: unknown[]) => updateSortOrderMock(...args),
+    updateTrayMenu: () => Promise.resolve(true),
   },
 }));
 
@@ -114,8 +115,88 @@ describe("useDragSort", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: ["providers", "claude"],
     });
-    expect(toastSuccessMock).toHaveBeenCalledTimes(1);
+    // UX-10: no success toast on every drag
+    expect(toastSuccessMock).not.toHaveBeenCalled();
     expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("shows the new order immediately, before the save resolves (UX-10)", async () => {
+    let resolveSave!: () => void;
+    updateSortOrderMock.mockReturnValue(
+      new Promise<void>((r) => (resolveSave = r)),
+    );
+    const { wrapper, queryClient } = createWrapper();
+    queryClient.setQueryData(["providers", "claude"], {
+      providers: mockProviders,
+      currentProviderId: "a",
+    });
+
+    const { result } = renderHook(() => useDragSort(mockProviders, "claude"), {
+      wrapper,
+    });
+    expect(result.current.sortedProviders.map((p) => p.id)).toEqual([
+      "b",
+      "a",
+      "c",
+    ]);
+
+    let drag!: Promise<void>;
+    act(() => {
+      drag = result.current.handleDragEnd({
+        active: { id: "b" },
+        over: { id: "a" },
+      } as any);
+    });
+    await waitFor(() =>
+      expect(result.current.sortedProviders.map((p) => p.id)).toEqual([
+        "a",
+        "b",
+        "c",
+      ]),
+    );
+    expect(updateSortOrderMock).toHaveBeenCalledTimes(1);
+    // the cache already holds the new order (other views see it too)
+    const cached = queryClient.getQueryData<{
+      providers: Record<string, Provider>;
+    }>(["providers", "claude"]);
+    expect(cached?.providers.a.sortIndex).toBe(0);
+    expect(cached?.providers.b.sortIndex).toBe(1);
+
+    await act(async () => {
+      resolveSave();
+      await drag;
+    });
+    expect(result.current.sortedProviders.map((p) => p.id)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+  });
+
+  it("rolls the order back with an error toast when the save fails (UX-10)", async () => {
+    updateSortOrderMock.mockRejectedValue(new Error("disk full"));
+    const { wrapper, queryClient } = createWrapper();
+    const original = { providers: mockProviders, currentProviderId: "a" };
+    queryClient.setQueryData(["providers", "claude"], original);
+
+    const { result } = renderHook(() => useDragSort(mockProviders, "claude"), {
+      wrapper,
+    });
+    await act(async () => {
+      await result.current.handleDragEnd({
+        active: { id: "b" },
+        over: { id: "a" },
+      } as any);
+    });
+
+    expect(result.current.sortedProviders.map((p) => p.id)).toEqual([
+      "b",
+      "a",
+      "c",
+    ]);
+    expect(queryClient.getQueryData(["providers", "claude"])).toEqual(original);
+    expect(toastErrorMock).toHaveBeenCalledWith("provider.sortUpdateFailed");
+    expect(toastSuccessMock).not.toHaveBeenCalled();
   });
 
   it("should show error toast when drag operation fails", async () => {

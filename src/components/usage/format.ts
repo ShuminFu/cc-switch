@@ -81,12 +81,16 @@ export function formatTokensShort(
   const decimals = compactDecimals;
   const normalizedLang = normalizeLanguageTag(lang);
   if (isTraditionalChineseLanguage(normalizedLang)) {
+    // i18n-allow-cjk: CJK number units for the zh / zh-TW / ja locales
     if (value >= 1e8) return `${(value / 1e8).toFixed(2)} 億`;
+    // i18n-allow-cjk: CJK number units for the zh / zh-TW / ja locales
     if (value >= 1e4) return `${(value / 1e4).toFixed(decimals)} 萬`;
     return value.toLocaleString("zh-TW");
   }
   if (normalizedLang.startsWith("zh") || normalizedLang.startsWith("ja")) {
+    // i18n-allow-cjk: CJK number units for the zh / zh-TW / ja locales
     if (value >= 1e8) return `${(value / 1e8).toFixed(2)} 亿`;
+    // i18n-allow-cjk: CJK number units for the zh / zh-TW / ja locales
     if (value >= 1e4) return `${(value / 1e4).toFixed(decimals)} 万`;
     return value.toLocaleString();
   }

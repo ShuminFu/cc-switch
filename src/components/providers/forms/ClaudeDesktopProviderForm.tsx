@@ -69,6 +69,7 @@ import {
 } from "@/lib/api/providers";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { queryKeys } from "@/lib/query/keys";
+import { useRhfDirtyTracker } from "@/hooks/useFormDirtyTracker";
 
 export type ClaudeDesktopProviderFormValues = ProviderFormData & {
   presetId?: string;
@@ -92,6 +93,7 @@ export interface ClaudeDesktopProviderFormProps {
   onSubmit: (values: ClaudeDesktopProviderFormValues) => Promise<void> | void;
   onCancel: () => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   initialData?: {
     name?: string;
     websiteUrl?: string;
@@ -253,6 +255,7 @@ export function ClaudeDesktopProviderForm({
   onSubmit,
   onCancel,
   onSubmittingChange,
+  onDirtyChange,
   initialData,
   showButtons = true,
 }: ClaudeDesktopProviderFormProps) {
@@ -351,6 +354,18 @@ export function ClaudeDesktopProviderForm({
   useEffect(() => {
     onSubmittingChange?.(form.formState.isSubmitting || isFetchingModels);
   }, [form.formState.isSubmitting, isFetchingModels, onSubmittingChange]);
+
+  const dirtyTrackerProps = useRhfDirtyTracker(form, onDirtyChange, {
+    mode,
+    apiFormat,
+    baseUrl,
+    apiKey,
+    apiKeyField,
+    selectedGitHubAccountId,
+    selectedCodexAccountId,
+    codexFastMode,
+    routes,
+  });
 
   const presetEntries = useMemo<PresetEntry[]>(
     () =>
@@ -713,6 +728,7 @@ export function ClaudeDesktopProviderForm({
     <Form {...form}>
       <form
         id="provider-form"
+        {...dirtyTrackerProps}
         onSubmit={form.handleSubmit(handleSubmit)}
         className="space-y-6"
       >

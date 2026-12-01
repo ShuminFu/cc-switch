@@ -18,6 +18,7 @@ import {
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
 import { deepClone } from "@/utils/deepClone";
+import { useValuesDirtyTracker } from "@/hooks/useFormDirtyTracker";
 
 interface UniversalProviderFormModalProps {
   isOpen: boolean;
@@ -320,9 +321,25 @@ requires_openai_auth = true`;
     onClose();
   }, [pendingProvider, onSaveAndSync, onClose]);
 
-  const footer = (
+  const { isDirty, trackerProps } = useValuesDirtyTracker(
+    {
+      selectedPreset: selectedPreset?.providerType ?? null,
+      name,
+      baseUrl,
+      apiKey,
+      websiteUrl,
+      notes,
+      claudeEnabled,
+      codexEnabled,
+      geminiEnabled,
+      models,
+    },
+    isOpen,
+  );
+
+  const footer = ({ requestClose }: { requestClose: () => void }) => (
     <>
-      <Button variant="outline" onClick={onClose}>
+      <Button variant="outline" onClick={requestClose}>
         {t("common.cancel")}
       </Button>
       {isEditMode && onSaveAndSync ? (
@@ -351,9 +368,10 @@ requires_openai_auth = true`;
         isEditMode ? t("universalProvider.edit") : t("universalProvider.add")
       }
       onClose={onClose}
+      isDirty={isDirty}
       footer={footer}
     >
-      <div className="space-y-6">
+      <div className="space-y-6" {...trackerProps}>
         {/* 预设选择（仅新建模式） */}
         {!isEditMode && (
           <div className="space-y-3">

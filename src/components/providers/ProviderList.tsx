@@ -6,7 +6,10 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import {
+  memo,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -42,12 +45,14 @@ import {
   useCurrentOmoProviderId,
   useCurrentOmoSlimProviderId,
 } from "@/lib/query/omo";
-import { useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { queryKeys } from "@/lib/query/keys";
 import { getAppTraits, type AppTraits } from "@/config/appTraits";
+import { providerDeleteScope, usePendingDeletes } from "@/lib/undoableDelete";
+import { useAppProvidersHealth } from "@/lib/query/failover";
+import type { ProviderHealth } from "@/types/proxy";
 
 /** "Import current config" per `importSource` trait; resolves whether anything was imported. */
 const IMPORTERS: Record<
@@ -108,8 +113,37 @@ export function ProviderList({
   const { t } = useTranslation();
   const traits = getAppTraits(appId);
   const { checkProvider, isChecking } = useStreamCheck(appId);
+  // PERF-11: one batched health query per app, only while the proxy is
+  // running and this app is taken over (no health IPC otherwise).
+  const { data: healthById } = useAppProvidersHealth(
+    appId,
+    isProxyRunning && isProxyTakeover,
+  );
+  // Parent callbacks are often inline; keep the identities the memoized
+  // cards see stable so a poll re-renders only cards whose data changed.
+  const stableOnSwitch = useStableCallback(onSwitch);
+  const stableOnEdit = useStableCallback(onEdit);
+  const stableOnDelete = useStableCallback(onDelete);
+  const stableOnDuplicate = useStableCallback(onDuplicate);
+  const stableOnOpenWebsite = useStableCallback(onOpenWebsite);
+  const stableOnRemoveFromConfig =
+    useOptionalStableCallback(onRemoveFromConfig);
+  const stableOnDisableOmo = useOptionalStableCallback(onDisableOmo);
+  const stableOnDisableOmoSlim = useOptionalStableCallback(onDisableOmoSlim);
+  const stableOnConfigureUsage = useOptionalStableCallback(onConfigureUsage);
+  const stableOnOpenTerminal = useOptionalStableCallback(onOpenTerminal);
+  const stableOnSetAsDefault = useOptionalStableCallback(onSetAsDefault);
+
+  // UX-05: providers in their undo window are hidden
+  const pendingDeletes = usePendingDeletes(providerDeleteScope(appId));
+  const visibleProviders = useMemo(() => {
+    if (pendingDeletes.size === 0) return providers;
+    return Object.fromEntries(
+      Object.entries(providers).filter(([id]) => !pendingDeletes.has(id)),
+    );
+  }, [providers, pendingDeletes]);
   const { sortedProviders, sensors, handleDragEnd } = useDragSort(
-    providers,
+    visibleProviders,
     appId,
   );
 
@@ -224,6 +258,10 @@ export function ProviderList({
     [checkProvider],
   );
 
+  // PERF-11: mutation results change identity on every render
+  const stableOnToggleFailover = useStableCallback(handleToggleFailover);
+  const stableOnTest = useStableCallback(handleTest);
+
   // Import current live config as default provider
   const queryClient = useQueryClient();
   const importMutation = useMutation({
@@ -291,6 +329,11 @@ export function ProviderList({
       );
     });
   }, [searchTerm, sortedProviders]);
+  // PERF-11: a new items array re-renders every useSortable consumer
+  const sortableIds = useMemo(
+    () => filteredProviders.map((provider) => provider.id),
+    [filteredProviders],
+  );
 
   const claudeDesktopStatusMessages = useMemo(() => {
     if (!traits.claudeDesktopBridge || !claudeDesktopStatus) return [];
@@ -358,7 +401,7 @@ export function ProviderList({
       onDragEnd={handleDragEnd}
     >
       <SortableContext
-        items={filteredProviders.map((provider) => provider.id)}
+        items={sortableIds}
         strategy={verticalListSortingStrategy}
       >
         <div className="space-y-3">
@@ -387,36 +430,33 @@ export function ProviderList({
                 isInConfig={isProviderInConfig(provider.id)}
                 isOmo={isOmo}
                 isOmoSlim={isOmoSlim}
-                onSwitch={onSwitch}
-                onEdit={onEdit}
-                onDelete={onDelete}
-                onRemoveFromConfig={onRemoveFromConfig}
-                onDisableOmo={onDisableOmo}
-                onDisableOmoSlim={onDisableOmoSlim}
-                onDuplicate={onDuplicate}
-                onConfigureUsage={onConfigureUsage}
-                onOpenWebsite={onOpenWebsite}
-                onOpenTerminal={onOpenTerminal}
-                onTest={handleTest}
+                onSwitch={stableOnSwitch}
+                onEdit={stableOnEdit}
+                onDelete={stableOnDelete}
+                onRemoveFromConfig={stableOnRemoveFromConfig}
+                onDisableOmo={stableOnDisableOmo}
+                onDisableOmoSlim={stableOnDisableOmoSlim}
+                onDuplicate={stableOnDuplicate}
+                onConfigureUsage={stableOnConfigureUsage}
+                onOpenWebsite={stableOnOpenWebsite}
+                onOpenTerminal={stableOnOpenTerminal}
+                onTest={stableOnTest}
                 isTesting={isChecking(provider.id)}
                 isProxyRunning={isProxyRunning}
                 isProxyTakeover={isProxyTakeover}
                 isAutoFailoverEnabled={isFailoverModeActive}
                 failoverPriority={getFailoverPriority(provider.id)}
                 isInFailoverQueue={isInFailoverQueue(provider.id)}
-                onToggleFailover={(enabled) =>
-                  handleToggleFailover(provider.id, enabled)
-                }
+                onToggleFailover={stableOnToggleFailover}
                 activeProviderId={activeProviderId}
+                health={healthById?.[provider.id]}
                 // OpenClaw: default model / Hermes: model.provider === provider.id
                 isDefaultModel={
                   usesModelProvider
                     ? isHermesCurrent
                     : isProviderDefaultModel(provider.id)
                 }
-                onSetAsDefault={
-                  onSetAsDefault ? () => onSetAsDefault(provider) : undefined
-                }
+                onSetAsDefault={stableOnSetAsDefault}
               />
             );
           })}
@@ -525,14 +565,16 @@ interface SortableProviderCardProps {
   isAutoFailoverEnabled: boolean;
   failoverPriority?: number;
   isInFailoverQueue: boolean;
-  onToggleFailover: (enabled: boolean) => void;
+  onToggleFailover: (providerId: string, enabled: boolean) => void;
   activeProviderId?: string;
+  health?: ProviderHealth;
   // OpenClaw: default model
   isDefaultModel?: boolean;
-  onSetAsDefault?: () => void;
+  onSetAsDefault?: (provider: Provider) => void;
 }
 
-function SortableProviderCard({
+/** PERF-11: memoized; per-card closures are built here, not in the list. */
+const SortableProviderCard = memo(function SortableProviderCard({
   provider,
   isCurrent,
   appId,
@@ -558,9 +600,22 @@ function SortableProviderCard({
   isInFailoverQueue,
   onToggleFailover,
   activeProviderId,
+  health,
   isDefaultModel,
   onSetAsDefault,
 }: SortableProviderCardProps) {
+  const handleToggleFailover = useCallback(
+    (enabled: boolean) => onToggleFailover(provider.id, enabled),
+    [onToggleFailover, provider.id],
+  );
+  const handleSetAsDefault = useMemo(
+    () => (onSetAsDefault ? () => onSetAsDefault(provider) : undefined),
+    [onSetAsDefault, provider],
+  );
+  const handleConfigureUsage = useMemo(
+    () => onConfigureUsage ?? (() => undefined),
+    [onConfigureUsage],
+  );
   const {
     setNodeRef,
     attributes,
@@ -591,9 +646,7 @@ function SortableProviderCard({
         onDisableOmo={onDisableOmo}
         onDisableOmoSlim={onDisableOmoSlim}
         onDuplicate={onDuplicate}
-        onConfigureUsage={
-          onConfigureUsage ? (item) => onConfigureUsage(item) : () => undefined
-        }
+        onConfigureUsage={handleConfigureUsage}
         onOpenWebsite={onOpenWebsite}
         onOpenTerminal={onOpenTerminal}
         onTest={onTest}
@@ -608,12 +661,32 @@ function SortableProviderCard({
         isAutoFailoverEnabled={isAutoFailoverEnabled}
         failoverPriority={failoverPriority}
         isInFailoverQueue={isInFailoverQueue}
-        onToggleFailover={onToggleFailover}
+        onToggleFailover={handleToggleFailover}
         activeProviderId={activeProviderId}
+        health={health}
         // OpenClaw: default model
         isDefaultModel={isDefaultModel}
-        onSetAsDefault={onSetAsDefault}
+        onSetAsDefault={handleSetAsDefault}
       />
     </div>
   );
+});
+
+/** A callback with a stable identity that always calls the latest `fn`. */
+function useStableCallback<A extends unknown[], R>(
+  fn: (...args: A) => R,
+): (...args: A) => R {
+  const ref = useRef(fn);
+  useLayoutEffect(() => {
+    ref.current = fn;
+  });
+  return useCallback((...args: A) => ref.current(...args), []);
+}
+
+/** `useStableCallback` that stays undefined while `fn` is undefined. */
+function useOptionalStableCallback<A extends unknown[], R>(
+  fn: ((...args: A) => R) | undefined,
+): ((...args: A) => R) | undefined {
+  const stable = useStableCallback((...args: A) => fn?.(...args) as R);
+  return fn ? stable : undefined;
 }

@@ -8,6 +8,8 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
+import { proxyStatusQueryOptions } from "@/lib/query/proxy";
+import { appLabel, PROXY_TAKEOVER_APP_IDS } from "@/config/appLabels";
 
 /**
  * 代理服务状态管理
@@ -18,10 +20,8 @@ export function useProxyStatus() {
 
   // 查询状态（自动轮询）
   const { data: status, isLoading } = useQuery({
-    queryKey: queryKeys.proxy.status,
-    queryFn: () => proxyApi.getProxyStatus(),
-    // 仅在服务运行时轮询
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    // PERF-11: one shared definition (仅在服务运行时轮询)
+    ...proxyStatusQueryOptions,
     // 保持之前的数据，避免闪烁
     placeholderData: (previousData) => previousData,
   });
@@ -107,24 +107,15 @@ export function useProxyStatus() {
     mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
       proxyApi.setProxyTakeoverForApp(appType, enabled),
     onSuccess: (_data, variables) => {
-      const appLabel =
-        variables.appType === "claude"
-          ? "Claude"
-          : variables.appType === "codex"
-            ? "Codex"
-            : variables.appType === "gemini"
-              ? "Gemini"
-              : variables.appType === "grokbuild"
-                ? "Grok Build"
-                : "OpenCode";
+      const label = appLabel(variables.appType);
 
       toast.success(
         variables.enabled
           ? t("proxy.takeover.enabled", {
-              app: appLabel,
+              app: label,
             })
           : t("proxy.takeover.disabled", {
-              app: appLabel,
+              app: label,
             }),
         { closeButton: true },
       );
@@ -189,12 +180,9 @@ export function useProxyStatus() {
     isLoading,
     isRunning: status?.running || false,
     takeoverStatus,
-    isTakeoverActive:
-      takeoverStatus?.claude ||
-      takeoverStatus?.codex ||
-      takeoverStatus?.gemini ||
-      takeoverStatus?.grokbuild ||
-      false,
+    isTakeoverActive: PROXY_TAKEOVER_APP_IDS.some(
+      (id) => takeoverStatus?.[id as keyof typeof takeoverStatus] === true,
+    ),
 
     // 启动/停止（总开关）
     startProxyServer: startProxyServerMutation.mutateAsync,

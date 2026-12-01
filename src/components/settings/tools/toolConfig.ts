@@ -1,4 +1,5 @@
 import type { AppId } from "@/lib/api/types";
+import { APP_PRODUCT_NAMES } from "@/config/appLabels";
 
 export interface ToolVersion {
   name: string;
@@ -59,14 +60,15 @@ export const ENV_BADGE_CONFIG: Record<
   },
 };
 
+// REF-27: names come from the app registry; only the Gemini CLI differs.
 export const TOOL_DISPLAY_NAMES: Record<ToolName, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
+  claude: APP_PRODUCT_NAMES.claude,
+  codex: APP_PRODUCT_NAMES.codex,
   gemini: "Gemini CLI",
-  grok: "Grok Build",
-  opencode: "OpenCode",
-  openclaw: "OpenClaw",
-  hermes: "Hermes",
+  grok: APP_PRODUCT_NAMES.grokbuild,
+  opencode: APP_PRODUCT_NAMES.opencode,
+  openclaw: APP_PRODUCT_NAMES.openclaw,
+  hermes: APP_PRODUCT_NAMES.hermes,
 };
 
 // 后端返回的 tool 是 string；这里收敛唯一的 ToolName 断言与兜底，供升级确认

@@ -36,6 +36,7 @@ import type {
   ProviderFormValues,
 } from "./adapters/types";
 import { logger } from "@/lib/log";
+import { useRhfDirtyTracker } from "@/hooks/useFormDirtyTracker";
 
 type LocalProxyRequestOverridesBuildResult = ReturnType<
   typeof buildLocalProxyRequestOverrides
@@ -50,6 +51,7 @@ export interface ProviderFormShellProps {
   onUniversalPresetSelect?: (preset: UniversalProviderPreset) => void;
   onManageUniversalProviders?: () => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   initialData?: ProviderFormInitialData;
   showButtons?: boolean;
   isProxyTakeover?: boolean;
@@ -76,6 +78,7 @@ export function ProviderFormShell({
   onUniversalPresetSelect,
   onManageUniversalProviders,
   onSubmittingChange,
+  onDirtyChange,
   initialData,
   showButtons = true,
   isProxyTakeover = false,
@@ -162,6 +165,12 @@ export function ProviderFormShell({
   useEffect(() => {
     onSubmittingChange?.(isSubmitting || isConfirmSubmitting);
   }, [isSubmitting, isConfirmSubmitting, onSubmittingChange]);
+
+  const dirtyTrackerProps = useRhfDirtyTracker(
+    form,
+    onDirtyChange,
+    draftCustomEndpoints,
+  );
 
   const adapter = useAdapter({
     form,
@@ -317,6 +326,7 @@ export function ProviderFormShell({
       <Form {...form}>
         <form
           id="provider-form"
+          {...dirtyTrackerProps}
           onSubmit={form.handleSubmit(handleSubmit, handleInvalid)}
           className="space-y-6 glass rounded-xl p-6 border border-white/10"
         >

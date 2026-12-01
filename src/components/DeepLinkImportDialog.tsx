@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import {
@@ -25,12 +25,87 @@ interface DeeplinkError {
   error: string;
 }
 
+/** UX-09: one incoming link, waiting in the queue. */
+interface QueuedLink {
+  id: number;
+  raw: DeepLinkImportRequest;
+}
+
+/**
+ * UX-09: state of the link's config file.
+ * - none: no config (or it was dropped by "import without remote config")
+ * - needsConsent: a remote `configUrl` the user has not agreed to fetch yet
+ * - merging: fetching / merging the config
+ * - merged: merged into the request (shown for review)
+ * - failed: merging failed; import is blocked unless the user chooses to
+ *   import without the config
+ */
+type ConfigState = "none" | "needsConsent" | "merging" | "merged" | "failed";
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
+}
+
 export function DeepLinkImportDialog() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  // UX-09: links arriving while one is open are queued, never overwrite it
+  const [queue, setQueue] = useState<QueuedLink[]>([]);
+  const current = queue[0] ?? null;
+  const currentIdRef = useRef<number | null>(null);
+  currentIdRef.current = current?.id ?? null;
+  const nextIdRef = useRef(1);
   const [request, setRequest] = useState<DeepLinkImportRequest | null>(null);
+  const [configState, setConfigState] = useState<ConfigState>("none");
+  const [mergeError, setMergeError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
-  const [isOpen, setIsOpen] = useState(false);
+
+  const mergeConfig = useCallback(
+    async (entry: QueuedLink) => {
+      setConfigState("merging");
+      setMergeError(null);
+      try {
+        const merged = await deeplinkApi.mergeDeeplinkConfig(entry.raw);
+        if (currentIdRef.current !== entry.id) return;
+        setRequest(merged);
+        setConfigState("merged");
+      } catch (error) {
+        if (currentIdRef.current !== entry.id) return;
+        logger.error("Failed to merge config:", error);
+        const message = error instanceof Error ? error.message : String(error);
+        setMergeError(message);
+        setConfigState("failed");
+        toast.error(t("deeplink.configMergeError"), { description: message });
+      }
+    },
+    [t],
+  );
+
+  // A new head of the queue: show it; inline (base64) configs are merged
+  // right away (no network), remote ones wait for the user's consent.
+  useEffect(() => {
+    if (!current) {
+      setRequest(null);
+      setConfigState("none");
+      setMergeError(null);
+      return;
+    }
+    setRequest(current.raw);
+    setMergeError(null);
+    if (current.raw.config) {
+      void mergeConfig(current);
+    } else if (current.raw.configUrl) {
+      setConfigState("needsConsent");
+    } else {
+      setConfigState("none");
+    }
+  }, [current, mergeConfig]);
+
+  const advanceQueue = () => setQueue((q) => q.slice(1));
 
   // 容错判断：MCP 导入结果可能缺少 type 字段
   const isMcpImportResult = (
@@ -51,26 +126,14 @@ export function DeepLinkImportDialog() {
   };
 
   useEffect(() => {
-    // Listen for deep link import events
-    const showRequest = async (payload: DeepLinkImportRequest) => {
-      // If config is present, merge it to get the complete configuration
-      if (payload.config || payload.configUrl) {
-        try {
-          const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(payload);
-          setRequest(mergedRequest);
-        } catch (error) {
-          logger.error("Failed to merge config:", error);
-          toast.error(t("deeplink.configMergeError"), {
-            description: error instanceof Error ? error.message : String(error),
-          });
-          // Fall back to original request
-          setRequest(payload);
-        }
-      } else {
-        setRequest(payload);
-      }
-
-      setIsOpen(true);
+    // Listen for deep link import events (UX-09: queued, de-duplicated)
+    const showRequest = (payload: DeepLinkImportRequest) => {
+      const key = JSON.stringify(payload);
+      setQueue((q) =>
+        q.some((entry) => JSON.stringify(entry.raw) === key)
+          ? q
+          : [...q, { id: nextIdRef.current++, raw: payload }],
+      );
     };
 
     const unlistenImport = listen<DeepLinkImportRequest>(
@@ -106,13 +169,26 @@ export function DeepLinkImportDialog() {
     };
   }, [t]);
 
-  const handleImport = async () => {
+  const handleImport = async (withoutConfig = false) => {
     if (!request) return;
+    // UX-09: never import a payload whose config could not be merged, unless
+    // the user explicitly chose to import it without the config.
+    if (!withoutConfig && configState !== "none" && configState !== "merged") {
+      return;
+    }
+    const payload: DeepLinkImportRequest = withoutConfig
+      ? {
+          ...request,
+          config: undefined,
+          configUrl: undefined,
+          configFormat: undefined,
+        }
+      : request;
 
     setIsImporting(true);
 
     try {
-      const result = await deeplinkApi.importFromDeeplink(request);
+      const result = await deeplinkApi.importFromDeeplink(payload);
       const refreshMcp = async (summary: {
         importedCount: number;
         importedIds: string[];
@@ -166,12 +242,12 @@ export function DeepLinkImportDialog() {
             closeButton: true,
           });
         } else if (result.type === "prompt") {
-          // Prompts don't use React Query, trigger a custom event for refresh
-          window.dispatchEvent(
-            new CustomEvent("prompt-imported", {
-              detail: { app: request.app },
-            }),
-          );
+          // REF-27: prompts are react-query data; refresh the imported app's list
+          await queryClient.invalidateQueries({
+            queryKey: request.app
+              ? queryKeys.prompts.byApp(request.app)
+              : queryKeys.prompts.all,
+          });
           toast.success(t("deeplink.promptImportSuccess"), {
             description: t("deeplink.promptImportSuccessDescription", {
               name: request.name,
@@ -213,8 +289,8 @@ export function DeepLinkImportDialog() {
         });
       }
 
-      // Close dialog after all refreshes complete
-      setIsOpen(false);
+      // Close (or show the next queued link) after all refreshes complete
+      advanceQueue();
     } catch (error) {
       logger.error("Failed to import from deep link:", error);
       toast.error(t("deeplink.importError"), {
@@ -226,7 +302,8 @@ export function DeepLinkImportDialog() {
   };
 
   const handleCancel = () => {
-    setIsOpen(false);
+    if (isImporting) return;
+    advanceQueue();
   };
 
   // Mask API key for display (show first 4 chars + ***)
@@ -237,6 +314,10 @@ export function DeepLinkImportDialog() {
 
   // Check if config file is present
   const hasConfigFile = !!(request?.config || request?.configUrl);
+  const configBlocksImport =
+    configState === "needsConsent" ||
+    configState === "merging" ||
+    configState === "failed";
   const configSource = request?.config
     ? "base64"
     : request?.configUrl
@@ -341,7 +422,12 @@ export function DeepLinkImportDialog() {
   };
 
   return (
-    <Dialog open={isOpen && !!request} onOpenChange={setIsOpen}>
+    <Dialog
+      open={!!current && !!request}
+      onOpenChange={(open) => {
+        if (!open) handleCancel();
+      }}
+    >
       <DialogContent className="sm:max-w-[500px]" zIndex="top">
         {request && (
           <>
@@ -349,10 +435,58 @@ export function DeepLinkImportDialog() {
             <DialogHeader className="text-left sm:text-left">
               <DialogTitle>{getTitle()}</DialogTitle>
               <DialogDescription>{getDescription()}</DialogDescription>
+              {queue.length > 1 && (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="deeplink-queue"
+                >
+                  {t("deeplink.queuePosition", {
+                    count: queue.length - 1,
+                  })}
+                </p>
+              )}
             </DialogHeader>
 
             {/* 主体内容整体右移，略大于标题内边距，让内容看起来不贴边 */}
             <div className="space-y-4 px-8 py-4 max-h-[60vh] overflow-y-auto [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar]:block [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-gray-200 dark:[&::-webkit-scrollbar-thumb]:bg-gray-700">
+              {/* UX-09: remote config is fetched only with consent */}
+              {configState === "needsConsent" && request.configUrl && (
+                <div
+                  role="status"
+                  className="space-y-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-900/40 dark:bg-blue-900/20 dark:text-blue-100"
+                >
+                  <p>
+                    {t("deeplink.remoteFetchConsent", {
+                      host: hostOf(request.configUrl),
+                    })}
+                  </p>
+                  <Button
+                    size="sm"
+                    onClick={() => current && void mergeConfig(current)}
+                  >
+                    {t("deeplink.fetchRemoteConfig")}
+                  </Button>
+                </div>
+              )}
+              {configState === "merging" && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {t("deeplink.fetchingConfig")}
+                </p>
+              )}
+              {configState === "failed" && (
+                <div
+                  role="alert"
+                  className="space-y-1 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-200"
+                >
+                  <p className="font-medium">
+                    {t("deeplink.configMergeBlocked")}
+                  </p>
+                  {mergeError && (
+                    <p className="break-words text-xs">{mergeError}</p>
+                  )}
+                </div>
+              )}
+
               {request.resource === "prompt" && (
                 <PromptConfirmation request={request} />
               )}
@@ -733,7 +867,19 @@ export function DeepLinkImportDialog() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button onClick={handleImport} disabled={isImporting}>
+              {(configState === "failed" || configState === "needsConsent") && (
+                <Button
+                  variant="outline"
+                  onClick={() => void handleImport(true)}
+                  disabled={isImporting}
+                >
+                  {t("deeplink.importWithoutConfig")}
+                </Button>
+              )}
+              <Button
+                onClick={() => void handleImport()}
+                disabled={isImporting || configBlocksImport}
+              >
                 {isImporting ? t("deeplink.importing") : t("deeplink.import")}
               </Button>
             </DialogFooter>

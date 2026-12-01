@@ -40,7 +40,16 @@
     "deleting": "刪除中...",
     "auto": "自動",
     "enabled": "已啟用",
-    "notSet": "未設定"
+    "notSet": "未設定",
+    "discardChangesTitle": "放棄未儲存的變更？",
+    "discardChangesMessage": "有尚未儲存的變更，現在離開將會遺失。",
+    "discardChanges": "放棄變更",
+    "keepEditing": "繼續編輯",
+    "loadFailed": "資料載入失敗",
+    "retry": "重試",
+    "backgroundRefreshFailed": "重新整理資料失敗，目前顯示的是上次載入的資料",
+    "deletedWithUndo": "已刪除「{{name}}」",
+    "undo": "復原"
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",
@@ -478,7 +487,8 @@
       "deleteSuccess": "備份已刪除",
       "deleteFailed": "刪除失敗",
       "deleteConfirmTitle": "確認刪除備份",
-      "deleteConfirmMessage": "此備份將被永久刪除，此操作無法復原。"
+      "deleteConfirmMessage": "此備份將被永久刪除，此操作無法復原。",
+      "restoreUnresolvedSecrets": "此備份包含 {{count}} 個本機鑰匙圈金鑰庫無法解析的 API 金鑰參照。還原後這些金鑰將為空，需重新填寫。"
     },
     "webdavSync": {
       "title": "WebDAV 雲端同步",
@@ -981,7 +991,8 @@
           "opencode": "OpenCode CLI 版本",
           "openclaw": "OpenClaw CLI 版本",
           "hermes": "Hermes CLI 版本"
-        }
+        },
+        "secretVault": "API 金鑰儲存"
       }
     },
     "syncEndpointChanges": {
@@ -998,7 +1009,12 @@
       "statusUnavailable": "無法使用：找不到系統憑證儲存區，Key 仍儲存在資料庫中",
       "statusOff": "已關閉",
       "enabledToast": "已將 API Key 移至鑰匙圈（{{count}} 處）",
-      "disabledToast": "已將 API Key 寫回資料庫（{{count}} 處）"
+      "disabledToast": "已將 API Key 寫回資料庫（{{count}} 處）",
+      "modeKeychain": "API 金鑰已使用系統鑰匙圈中的金鑰加密",
+      "modeDatabase": "API 金鑰儲存在資料庫中（未啟用鑰匙圈儲存）",
+      "modeKeyUnavailable": "金鑰無法使用：無法使用系統鑰匙圈，API 金鑰仍儲存在資料庫中",
+      "unresolved": "有 {{count}} 個已儲存的 API 金鑰指向本機無法開啟的金鑰庫，讀取時將為空。",
+      "recovery": "復原方式：從原本的電腦還原鑰匙圈項目，或在供應商設定中重新填寫這些金鑰。"
     }
   },
   "apps": {
@@ -1728,7 +1744,17 @@
     "cacheCreationCostPerMillion": "快取寫入成本（每百萬 tokens，USD）",
     "unpriced": "未定價",
     "requestDetailDescription": "此請求的耗時、Token 用量和費用",
-    "requestDetailLoading": "正在載入請求詳情"
+    "requestDetailLoading": "正在載入請求詳情",
+    "statusClassFilter": "依狀態類別篩選",
+    "statusClass2xx": "2xx 成功",
+    "statusClass4xx": "4xx 用戶端錯誤",
+    "statusClass5xx": "5xx 伺服器錯誤",
+    "statusClassError": "僅錯誤",
+    "statusCodePlaceholder": "狀態碼",
+    "exportAs": "將篩選後的記錄匯出為 {{format}}",
+    "exportDone": "已匯出 {{count}} 筆請求記錄",
+    "exportFailed": "匯出失敗",
+    "openRequestDetail": "檢視 {{model}} 請求的詳細資料"
   },
   "usageScript": {
     "title": "設定用量查詢",
@@ -2587,7 +2613,13 @@
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查詢位址",
     "usageAutoInterval": "自動查詢",
-    "usageAutoIntervalValue": "每 {{minutes}} 分鐘"
+    "usageAutoIntervalValue": "每 {{minutes}} 分鐘",
+    "queuePosition": "此後還有 {{count}} 個連結等待處理",
+    "remoteFetchConsent": "此連結將從 {{host}} 下載設定。在你允許之前不會發出任何請求。",
+    "fetchRemoteConfig": "取得設定",
+    "fetchingConfig": "正在取得設定…",
+    "configMergeBlocked": "無法載入設定，因此不能按原樣匯入此連結。",
+    "importWithoutConfig": "不含遠端設定匯入"
   },
   "iconPicker": {
     "search": "搜尋圖示",
@@ -3180,6 +3212,35 @@
     "refresh": "重新整理",
     "copy": "複製",
     "showSecret": "顯示",
-    "hideSecret": "隱藏"
+    "hideSecret": "隱藏",
+    "fullScreenPanelDescription": "按 Esc 或返回按鈕即可返回。"
+  },
+  "validation": {
+    "commandRequired": "stdio 類型需填寫 command",
+    "commonConfigApplyFailed": "設定 JSON 解析失敗，無法套用通用設定",
+    "configMustBeObject": "需為單一物件設定",
+    "configRequired": "請填寫設定內容",
+    "fieldCommonSnippet": "通用設定片段",
+    "fieldConfig": "設定",
+    "fieldExtractedConfig": "擷取的設定",
+    "fieldJsonInvalid": "{{field}}：JSON 格式錯誤，請檢查語法",
+    "fieldMustBeObject": "{{field}}必須是 JSON 物件",
+    "jsonInvalid": "JSON 格式錯誤",
+    "jsonInvalidAtLine": "JSON 格式錯誤：第 {{line}} 行，第 {{column}} 欄",
+    "jsonInvalidAtPosition": "JSON 格式錯誤：{{detail}}（位置：{{position}}）",
+    "jsonInvalidDetail": "JSON 格式錯誤：{{detail}}",
+    "pathRequired": "路徑不能為空",
+    "serverIdRequired": "請輸入伺服器 ID",
+    "serverMustBeObject": "伺服器設定必須是物件",
+    "stdioNeedsCommand": "stdio 類型的 MCP 伺服器必須包含 command 欄位",
+    "tomlEmpty": "TOML 內容不能為空",
+    "tomlFormatError": "TOML 格式錯誤",
+    "tomlInvalid": "TOML 無效：{{detail}}",
+    "tomlParseFailed": "TOML 解析失敗",
+    "tomlUnrecognized": "無法辨識的 TOML 格式。請提供單一 MCP 伺服器設定，或使用 [mcp_servers.<id>] 格式",
+    "typeNeedsUrl": "{{type}} 類型的 MCP 伺服器必須包含 url 欄位",
+    "unsupportedServerType": "不支援的 MCP 伺服器類型：{{type}}",
+    "urlInvalid": "請輸入有效的網址",
+    "urlRequiredForType": "{{type}} 類型需填寫 url"
   }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -49,6 +49,10 @@ export function AddProviderDialog({
   const [selectedUniversalPreset, setSelectedUniversalPreset] =
     useState<UniversalProviderPreset | null>(null);
   const [isFormSubmitting, setIsFormSubmitting] = useState(false);
+  const [isFormDirty, setIsFormDirty] = useState(false);
+  useEffect(() => {
+    if (!open) setIsFormDirty(false);
+  }, [open]);
 
   const handleUniversalProviderSave = useCallback(
     async (provider: UniversalProvider) => {
@@ -130,7 +134,7 @@ export function AddProviderDialog({
     [appId, onSubmit, onOpenChange],
   );
 
-  const footer =
+  const footer = ({ requestClose }: { requestClose: () => void }) =>
     !showUniversalTab || activeTab === "app-specific" ? (
       <>
         <span className="mr-auto min-w-0 text-xs text-muted-foreground truncate">
@@ -138,7 +142,7 @@ export function AddProviderDialog({
         </span>
         <Button
           variant="outline"
-          onClick={() => onOpenChange(false)}
+          onClick={requestClose}
           className="border-border/20 hover:bg-accent hover:text-accent-foreground"
         >
           {t("common.cancel")}
@@ -157,7 +161,7 @@ export function AddProviderDialog({
       <>
         <Button
           variant="outline"
-          onClick={() => onOpenChange(false)}
+          onClick={requestClose}
           className="border-border/20 hover:bg-accent hover:text-accent-foreground"
         >
           {t("common.cancel")}
@@ -177,6 +181,7 @@ export function AddProviderDialog({
       isOpen={open}
       title={t("provider.addNewProvider")}
       onClose={() => onOpenChange(false)}
+      isDirty={isFormDirty}
       footer={footer}
       contentClassName="pt-3"
     >
@@ -201,6 +206,7 @@ export function AddProviderDialog({
               onSubmit={handleSubmit}
               onCancel={() => onOpenChange(false)}
               onSubmittingChange={setIsFormSubmitting}
+              onDirtyChange={setIsFormDirty}
               showButtons={false}
             />
           </TabsContent>
@@ -217,6 +223,7 @@ export function AddProviderDialog({
           onSubmit={handleSubmit}
           onCancel={() => onOpenChange(false)}
           onSubmittingChange={setIsFormSubmitting}
+          onDirtyChange={setIsFormDirty}
           showButtons={false}
         />
       )}

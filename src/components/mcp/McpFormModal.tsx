@@ -21,6 +21,7 @@ import { parseSmartMcpJson } from "@/utils/formatters";
 import { useMcpValidation } from "./useMcpValidation";
 import { useUpsertMcpServer } from "@/hooks/useMcp";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { useValuesDirtyTracker } from "@/hooks/useFormDirtyTracker";
 
 interface McpFormModalProps {
   editingId?: string;
@@ -413,6 +414,17 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
     }
   };
 
+  const { isDirty, trackerProps } = useValuesDirtyTracker({
+    formId,
+    formName,
+    formDescription,
+    formHomepage,
+    formDocs,
+    formTags,
+    enabledApps,
+    formConfig,
+  });
+
   const getFormTitle = () => {
     return isEditing ? t("mcp.editServer") : t("mcp.addServer");
   };
@@ -423,6 +435,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         isOpen={true}
         title={getFormTitle()}
         onClose={onClose}
+        isDirty={isDirty}
         footer={
           <Button
             type="button"
@@ -439,7 +452,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
           </Button>
         }
       >
-        <div className="flex flex-col h-full gap-6">
+        <div className="flex flex-col h-full gap-6" {...trackerProps}>
           {/* 上半部分：表单字段 */}
           <div className="glass rounded-xl p-6 border border-white/10 space-y-6 shrink-0">
             {/* 预设选择（仅新增时展示） */}

@@ -40,7 +40,16 @@
     "deleting": "删除中...",
     "auto": "自动",
     "enabled": "已开启",
-    "notSet": "未设置"
+    "notSet": "未设置",
+    "discardChangesTitle": "放弃未保存的修改？",
+    "discardChangesMessage": "有尚未保存的修改，现在离开将会丢失。",
+    "discardChanges": "放弃修改",
+    "keepEditing": "继续编辑",
+    "loadFailed": "数据加载失败",
+    "retry": "重试",
+    "backgroundRefreshFailed": "刷新数据失败，当前显示的是上次加载的数据",
+    "deletedWithUndo": "已删除「{{name}}」",
+    "undo": "撤销"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",
@@ -478,7 +487,8 @@
       "deleteSuccess": "备份已删除",
       "deleteFailed": "删除失败",
       "deleteConfirmTitle": "确认删除备份",
-      "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。"
+      "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。",
+      "restoreUnresolvedSecrets": "此备份包含 {{count}} 个本机钥匙串密钥库无法解析的 API 密钥引用。恢复后这些密钥将为空，需重新填写。"
     },
     "webdavSync": {
       "title": "WebDAV 云同步",
@@ -981,7 +991,8 @@
           "opencode": "OpenCode CLI 版本",
           "openclaw": "OpenClaw CLI 版本",
           "hermes": "Hermes CLI 版本"
-        }
+        },
+        "secretVault": "API 密钥存储"
       }
     },
     "syncEndpointChanges": {
@@ -998,7 +1009,12 @@
       "statusUnavailable": "不可用：未找到系统凭据存储，Key 仍保存在数据库中",
       "statusOff": "已关闭",
       "enabledToast": "已将 API Key 迁移到钥匙串（{{count}} 处）",
-      "disabledToast": "已将 API Key 写回数据库（{{count}} 处）"
+      "disabledToast": "已将 API Key 写回数据库（{{count}} 处）",
+      "modeKeychain": "API 密钥已使用系统钥匙串中的密钥加密",
+      "modeDatabase": "API 密钥保存在数据库中（未启用钥匙串存储）",
+      "modeKeyUnavailable": "密钥不可用：无法使用系统钥匙串，API 密钥仍保存在数据库中",
+      "unresolved": "有 {{count}} 个已保存的 API 密钥指向本机无法打开的密钥库，读取时将为空。",
+      "recovery": "恢复方法：从原机器恢复钥匙串条目，或在供应商设置中重新填写这些密钥。"
     }
   },
   "apps": {
@@ -1728,7 +1744,17 @@
     "cacheCreationCostPerMillion": "缓存写入成本 (每百万 tokens, USD)",
     "unpriced": "未定价",
     "requestDetailDescription": "此请求的耗时、Token 用量和费用",
-    "requestDetailLoading": "正在加载请求详情"
+    "requestDetailLoading": "正在加载请求详情",
+    "statusClassFilter": "按状态类别筛选",
+    "statusClass2xx": "2xx 成功",
+    "statusClass4xx": "4xx 客户端错误",
+    "statusClass5xx": "5xx 服务端错误",
+    "statusClassError": "仅错误",
+    "statusCodePlaceholder": "状态码",
+    "exportAs": "将筛选后的日志导出为 {{format}}",
+    "exportDone": "已导出 {{count}} 条请求日志",
+    "exportFailed": "导出失败",
+    "openRequestDetail": "查看 {{model}} 请求的详情"
   },
   "usageScript": {
     "title": "配置用量查询",
@@ -2587,7 +2613,13 @@
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查询地址",
     "usageAutoInterval": "自动查询",
-    "usageAutoIntervalValue": "每 {{minutes}} 分钟"
+    "usageAutoIntervalValue": "每 {{minutes}} 分钟",
+    "queuePosition": "此后还有 {{count}} 个链接等待处理",
+    "remoteFetchConsent": "此链接将从 {{host}} 下载配置。在你允许之前不会发起任何请求。",
+    "fetchRemoteConfig": "获取配置",
+    "fetchingConfig": "正在获取配置…",
+    "configMergeBlocked": "无法加载配置，因此不能按原样导入此链接。",
+    "importWithoutConfig": "不含远程配置导入"
   },
   "iconPicker": {
     "search": "搜索图标",
@@ -3180,6 +3212,35 @@
     "refresh": "刷新",
     "copy": "复制",
     "showSecret": "显示",
-    "hideSecret": "隐藏"
+    "hideSecret": "隐藏",
+    "fullScreenPanelDescription": "按 Esc 或返回按钮即可返回。"
+  },
+  "validation": {
+    "commandRequired": "stdio 类型需填写 command",
+    "commonConfigApplyFailed": "配置 JSON 解析失败，无法应用通用配置",
+    "configMustBeObject": "需为单个对象配置",
+    "configRequired": "请填写配置内容",
+    "fieldCommonSnippet": "通用配置片段",
+    "fieldConfig": "配置",
+    "fieldExtractedConfig": "提取的配置",
+    "fieldJsonInvalid": "{{field}}：JSON 格式错误，请检查语法",
+    "fieldMustBeObject": "{{field}}必须是 JSON 对象",
+    "jsonInvalid": "JSON 格式错误",
+    "jsonInvalidAtLine": "JSON 格式错误：第 {{line}} 行，第 {{column}} 列",
+    "jsonInvalidAtPosition": "JSON 格式错误：{{detail}}（位置：{{position}}）",
+    "jsonInvalidDetail": "JSON 格式错误：{{detail}}",
+    "pathRequired": "路径不能为空",
+    "serverIdRequired": "请输入服务器 ID",
+    "serverMustBeObject": "服务器配置必须是对象",
+    "stdioNeedsCommand": "stdio 类型的 MCP 服务器必须包含 command 字段",
+    "tomlEmpty": "TOML 内容不能为空",
+    "tomlFormatError": "TOML 格式错误",
+    "tomlInvalid": "TOML 无效：{{detail}}",
+    "tomlParseFailed": "TOML 解析失败",
+    "tomlUnrecognized": "无法识别的 TOML 格式。请提供单个 MCP 服务器配置，或使用 [mcp_servers.<id>] 格式",
+    "typeNeedsUrl": "{{type}} 类型的 MCP 服务器必须包含 url 字段",
+    "unsupportedServerType": "不支持的 MCP 服务器类型：{{type}}",
+    "urlInvalid": "请输入有效的网址",
+    "urlRequiredForType": "{{type}} 类型需填写 url"
   }
 }

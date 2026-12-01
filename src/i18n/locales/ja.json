@@ -40,7 +40,16 @@
     "deleting": "削除中...",
     "auto": "自動",
     "enabled": "有効",
-    "notSet": "未設定"
+    "notSet": "未設定",
+    "discardChangesTitle": "保存していない変更を破棄しますか？",
+    "discardChangesMessage": "保存されていない編集があります。今離れると失われます。",
+    "discardChanges": "破棄",
+    "keepEditing": "編集を続ける",
+    "loadFailed": "データを読み込めませんでした",
+    "retry": "再試行",
+    "backgroundRefreshFailed": "データの更新に失敗しました。前回読み込んだ値を表示しています",
+    "deletedWithUndo": "「{{name}}」を削除しました",
+    "undo": "元に戻す"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -478,7 +487,8 @@
       "deleteSuccess": "バックアップを削除しました",
       "deleteFailed": "削除に失敗しました",
       "deleteConfirmTitle": "バックアップの削除を確認",
-      "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。"
+      "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。",
+      "restoreUnresolvedSecrets": "このバックアップには、このマシンのキーチェーン保管庫で解決できない API キー参照が {{count}} 件含まれています。復元後、これらのキーは入力し直すまで空になります。"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
@@ -981,7 +991,8 @@
           "opencode": "OpenCode CLI のバージョン",
           "openclaw": "OpenClaw CLI のバージョン",
           "hermes": "Hermes CLI のバージョン"
-        }
+        },
+        "secretVault": "API キーの保管"
       }
     },
     "syncEndpointChanges": {
@@ -998,7 +1009,12 @@
       "statusUnavailable": "利用不可：システムの資格情報ストアが見つからないため、キーはデータベースに保存されたままです",
       "statusOff": "オフ",
       "enabledToast": "API キーをキーチェーンに移しました（{{count}} 件）",
-      "disabledToast": "API キーをデータベースに戻しました（{{count}} 件）"
+      "disabledToast": "API キーをデータベースに戻しました（{{count}} 件）",
+      "modeKeychain": "API キーはシステムのキーチェーンに保管された鍵で暗号化されています",
+      "modeDatabase": "API キーはデータベースに保存されています（キーチェーン保管はオフ）",
+      "modeKeyUnavailable": "鍵を利用できません：システムのキーチェーンが使えないため、API キーはデータベースに残ります",
+      "unresolved": "保存された API キーのうち {{count}} 件が、このマシンで開けない保管庫を参照しているため空として読み込まれます。",
+      "recovery": "復旧するには、元のマシンからキーチェーン項目を復元するか、プロバイダー設定でキーを入力し直してください。"
     }
   },
   "apps": {
@@ -1728,7 +1744,17 @@
     "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
     "unpriced": "価格未設定",
     "requestDetailDescription": "このリクエストの所要時間、トークン使用量、コスト",
-    "requestDetailLoading": "リクエストの詳細を読み込んでいます"
+    "requestDetailLoading": "リクエストの詳細を読み込んでいます",
+    "statusClassFilter": "ステータス種別で絞り込み",
+    "statusClass2xx": "2xx 成功",
+    "statusClass4xx": "4xx クライアントエラー",
+    "statusClass5xx": "5xx サーバーエラー",
+    "statusClassError": "エラーのみ",
+    "statusCodePlaceholder": "コード",
+    "exportAs": "絞り込んだログを {{format}} でエクスポート",
+    "exportDone": "{{count}} 件のリクエストログをエクスポートしました",
+    "exportFailed": "エクスポートに失敗しました",
+    "openRequestDetail": "{{model}} リクエストの詳細を表示"
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -2587,7 +2613,13 @@
     "usageApiKey": "使用量 API キー",
     "usageBaseUrl": "使用量クエリ URL",
     "usageAutoInterval": "自動クエリ",
-    "usageAutoIntervalValue": "{{minutes}} 分ごと"
+    "usageAutoIntervalValue": "{{minutes}} 分ごと",
+    "queuePosition": "このあと {{count}} 件のリンクが待機中です",
+    "remoteFetchConsent": "このリンクは {{host}} から設定をダウンロードします。許可するまで取得は行われません。",
+    "fetchRemoteConfig": "設定を取得",
+    "fetchingConfig": "設定を取得しています…",
+    "configMergeBlocked": "設定を読み込めなかったため、このリンクはそのままではインポートできません。",
+    "importWithoutConfig": "リモート設定なしでインポート"
   },
   "iconPicker": {
     "search": "アイコンを検索",
@@ -3180,6 +3212,35 @@
     "refresh": "更新",
     "copy": "コピー",
     "showSecret": "表示",
-    "hideSecret": "非表示"
+    "hideSecret": "非表示",
+    "fullScreenPanelDescription": "Esc キーまたは戻るボタンで戻ります。"
+  },
+  "validation": {
+    "commandRequired": "stdio タイプには command が必要です",
+    "commonConfigApplyFailed": "設定 JSON を解析できないため、共通設定を適用できません",
+    "configMustBeObject": "設定は単一の JSON オブジェクトである必要があります",
+    "configRequired": "設定内容を入力してください",
+    "fieldCommonSnippet": "共通設定スニペット",
+    "fieldConfig": "設定",
+    "fieldExtractedConfig": "抽出した設定",
+    "fieldJsonInvalid": "{{field}}：JSON の形式が正しくありません。構文を確認してください",
+    "fieldMustBeObject": "{{field}}は JSON オブジェクトである必要があります",
+    "jsonInvalid": "JSON の形式が正しくありません",
+    "jsonInvalidAtLine": "JSON の形式が正しくありません：{{line}} 行目 {{column}} 列",
+    "jsonInvalidAtPosition": "JSON の形式が正しくありません：{{detail}}（位置：{{position}}）",
+    "jsonInvalidDetail": "JSON の形式が正しくありません：{{detail}}",
+    "pathRequired": "パスを入力してください",
+    "serverIdRequired": "サーバー ID を入力してください",
+    "serverMustBeObject": "サーバー設定はオブジェクトである必要があります",
+    "stdioNeedsCommand": "stdio タイプの MCP サーバーには command フィールドが必要です",
+    "tomlEmpty": "TOML の内容が空です",
+    "tomlFormatError": "TOML の形式が正しくありません",
+    "tomlInvalid": "TOML が無効です：{{detail}}",
+    "tomlParseFailed": "TOML を解析できませんでした",
+    "tomlUnrecognized": "認識できない TOML 形式です。単一の MCP サーバー設定を指定するか、[mcp_servers.<id>] 形式を使用してください",
+    "typeNeedsUrl": "{{type}} タイプの MCP サーバーには url フィールドが必要です",
+    "unsupportedServerType": "サポートされていない MCP サーバータイプ：{{type}}",
+    "urlInvalid": "有効な URL を入力してください",
+    "urlRequiredForType": "{{type}} タイプには URL が必要です"
   }
 }

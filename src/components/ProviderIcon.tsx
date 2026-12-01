@@ -1,11 +1,11 @@
-import React, { memo, useMemo } from "react";
+import React, { memo, useEffect, useMemo, useState } from "react";
 import {
-  getIcon,
+  getLoadedIconIndex,
   hasIcon,
-  getIconMetadata,
-  getIconUrl,
   isUrlIcon,
-} from "@/icons/extracted";
+  loadIconIndex,
+} from "@/icons/extracted/lazy";
+import { getIconMetadata } from "@/icons/extracted/metadata";
 import { cn } from "@/lib/utils";
 
 interface ProviderIconProps {
@@ -25,13 +25,28 @@ const ProviderIconImpl: React.FC<ProviderIconProps> = ({
   className,
   showFallback = true,
 }) => {
+  // PERF-12: the SVG strings / asset URLs live in a lazily loaded chunk;
+  // existence is known up front, so no fallback flashes while it loads.
+  const knownIcon = !!icon && hasIcon(icon);
+  const [iconIndex, setIconIndex] = useState(getLoadedIconIndex);
+  useEffect(() => {
+    if (!knownIcon || iconIndex) return;
+    let active = true;
+    void loadIconIndex().then((mod) => {
+      if (active) setIconIndex(mod);
+    });
+    return () => {
+      active = false;
+    };
+  }, [knownIcon, iconIndex]);
+
   // 获取内联 SVG 字符串
   const iconSvg = useMemo(() => {
-    if (icon && !isUrlIcon(icon) && hasIcon(icon)) {
-      return getIcon(icon);
+    if (icon && iconIndex && !isUrlIcon(icon) && hasIcon(icon)) {
+      return iconIndex.getIcon(icon);
     }
     return "";
-  }, [icon]);
+  }, [icon, iconIndex]);
   // React compares dangerouslySetInnerHTML by object identity: a fresh
   // { __html } on every render re-parses the SVG into the DOM on every commit
   // (dozens of icons per re-render in the provider forms' preset list).
@@ -39,11 +54,11 @@ const ProviderIconImpl: React.FC<ProviderIconProps> = ({
 
   // 获取图标 URL（URL_ICONS 列表中的 SVG / 光栅图片）
   const iconUrl = useMemo(() => {
-    if (icon && isUrlIcon(icon)) {
-      return getIconUrl(icon);
+    if (icon && iconIndex && isUrlIcon(icon)) {
+      return iconIndex.getIconUrl(icon);
     }
     return "";
-  }, [icon]);
+  }, [icon, iconIndex]);
 
   // 计算尺寸样式
   const sizeStyle = useMemo(() => {
@@ -98,6 +113,19 @@ const ProviderIconImpl: React.FC<ProviderIconProps> = ({
         )}
         style={{ width: sizeStyle.width, height: sizeStyle.height }}
         loading="lazy"
+      />
+    );
+  }
+
+  // Known icon still loading: keep its box, no initials flash
+  if (knownIcon) {
+    return (
+      <span
+        className={cn("inline-flex shrink-0", className)}
+        title={name}
+        style={sizeStyle}
+        aria-hidden="true"
+        data-icon-loading=""
       />
     );
   }

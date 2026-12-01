@@ -1,5 +1,4 @@
 import { useState, useEffect } from "react";
-import { getAppCapabilities } from "@/config/appCapabilities";
 import {
   Activity,
   Clock,
@@ -18,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { toast } from "sonner";
-import { useFailoverQueue } from "@/lib/query/failover";
+import { failoverQueueQueryOptions } from "@/lib/query/failover";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
 import { useProviderHealth } from "@/lib/query/failover";
 import {
@@ -33,6 +32,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ProxyAccessTokens } from "@/components/proxy/ProxyAccessTokens";
+import { useQueries } from "@tanstack/react-query";
+import { appLabel, PROXY_TAKEOVER_APP_IDS } from "@/config/appLabels";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
@@ -42,10 +43,8 @@ interface ProxyPanelProps {
 }
 
 /** 判断监听地址是否只对本机开放 */
-/** Apps the proxy can take over (REF-01: from the app capability table). */
-const TAKEOVER_APPS = (
-  ["claude", "codex", "gemini", "grokbuild"] as const
-).filter((app) => getAppCapabilities(app).proxyTakeover);
+/** Apps the proxy can take over (REF-01/REF-27: from the app registry). */
+const TAKEOVER_APPS = PROXY_TAKEOVER_APP_IDS;
 
 export function isLoopbackAddress(address: string): boolean {
   const a = address
@@ -92,10 +91,13 @@ export function ProxyPanel({
 
   // 获取所有三个应用类型的故障转移队列
   // 启用自动故障转移后，将按队列优先级（P1→P2→...）选择供应商
-  const { data: claudeQueue = [] } = useFailoverQueue("claude");
-  const { data: codexQueue = [] } = useFailoverQueue("codex");
-  const { data: geminiQueue = [] } = useFailoverQueue("gemini");
-  const { data: grokQueue = [] } = useFailoverQueue("grokbuild");
+  const queues = useQueries({
+    queries: TAKEOVER_APPS.map((appType) => failoverQueueQueryOptions(appType)),
+  }).map((result, i) => ({
+    appType: TAKEOVER_APPS[i],
+    items: result.data ?? [],
+  }));
+  const hasAnyQueue = queues.some((queue) => queue.items.length > 0);
 
   const handleTakeoverChange = async (appType: string, enabled: boolean) => {
     try {
@@ -287,7 +289,7 @@ export function ProxyPanel({
                         className="flex items-center justify-between rounded-md border border-primary/20 bg-background/60 px-3 py-2"
                       >
                         <span className="text-sm font-medium capitalize">
-                          {appType === "grokbuild" ? "Grok Build" : appType}
+                          {appLabel(appType)}
                         </span>
                         <Switch
                           checked={isEnabled}
@@ -398,10 +400,7 @@ export function ProxyPanel({
               </div>
 
               {/* [6] Provider queues */}
-              {(claudeQueue.length > 0 ||
-                codexQueue.length > 0 ||
-                geminiQueue.length > 0 ||
-                grokQueue.length > 0) && (
+              {hasAnyQueue && (
                 <div className="pt-3 border-t border-border space-y-3">
                   <div className="flex items-center gap-2">
                     <ListOrdered className="h-3.5 w-3.5 text-muted-foreground" />
@@ -410,52 +409,20 @@ export function ProxyPanel({
                     </p>
                   </div>
 
-                  {claudeQueue.length > 0 && (
-                    <ProviderQueueGroup
-                      appType="claude"
-                      appLabel="Claude"
-                      targets={claudeQueue.map((item) => ({
-                        id: item.providerId,
-                        name: item.providerName,
-                      }))}
-                      status={status}
-                    />
-                  )}
-
-                  {codexQueue.length > 0 && (
-                    <ProviderQueueGroup
-                      appType="codex"
-                      appLabel="Codex"
-                      targets={codexQueue.map((item) => ({
-                        id: item.providerId,
-                        name: item.providerName,
-                      }))}
-                      status={status}
-                    />
-                  )}
-
-                  {geminiQueue.length > 0 && (
-                    <ProviderQueueGroup
-                      appType="gemini"
-                      appLabel="Gemini"
-                      targets={geminiQueue.map((item) => ({
-                        id: item.providerId,
-                        name: item.providerName,
-                      }))}
-                      status={status}
-                    />
-                  )}
-
-                  {grokQueue.length > 0 && (
-                    <ProviderQueueGroup
-                      appType="grokbuild"
-                      appLabel="Grok Build"
-                      targets={grokQueue.map((item) => ({
-                        id: item.providerId,
-                        name: item.providerName,
-                      }))}
-                      status={status}
-                    />
+                  {queues.map(
+                    ({ appType, items }) =>
+                      items.length > 0 && (
+                        <ProviderQueueGroup
+                          key={appType}
+                          appType={appType}
+                          appLabel={appLabel(appType)}
+                          targets={items.map((item) => ({
+                            id: item.providerId,
+                            name: item.providerName,
+                          }))}
+                          status={status}
+                        />
+                      ),
                   )}
                 </div>
               )}

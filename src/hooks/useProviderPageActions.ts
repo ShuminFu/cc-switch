@@ -14,6 +14,10 @@ import { hermesKeys } from "@/hooks/useHermes";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { deepClone } from "@/utils/deepClone";
 import { logger } from "@/lib/log";
+import {
+  providerDeleteScope,
+  scheduleUndoableDelete,
+} from "@/lib/undoableDelete";
 
 export type ProviderConfirmAction = {
   provider: Provider;
@@ -135,7 +139,13 @@ export function useProviderPageActions({
           closeButton: true,
         });
       } else {
-        await deleteProvider(provider.id);
+        // UX-05: soft delete — hidden now, committed after the undo window
+        scheduleUndoableDelete({
+          scope: providerDeleteScope(activeApp),
+          id: provider.id,
+          name: provider.name,
+          commit: () => deleteProvider(provider.id),
+        });
       }
       setConfirmAction(null);
     } catch (error) {

@@ -264,10 +264,8 @@ export const useDeleteProviderMutation = (appId: AppId) => {
           trayError,
         );
       }
-
-      toast.success(t("notifications.deleteSuccess"), {
-        closeButton: true,
-      });
+      // UX-05: the undo toast shown when the delete was scheduled already
+      // confirmed it; no second "deleted" toast when it is committed.
     },
     onError: (error: Error) => {
       const detail = extractErrorMessage(error) || t("common.unknown");

@@ -14,6 +14,7 @@ import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 import type { AppId } from "@/lib/api";
+import { appLabel } from "@/config/appLabels";
 
 interface FailoverToggleProps {
   className?: string;
@@ -33,25 +34,18 @@ export function FailoverToggle({ className, activeApp }: FailoverToggleProps) {
     setEnabled.mutate({ appType: activeApp, enabled: checked });
   };
 
-  const appLabel =
-    activeApp === "claude"
-      ? "Claude"
-      : activeApp === "codex"
-        ? "Codex"
-        : activeApp === "grokbuild"
-          ? "Grok Build"
-          : "Gemini";
+  const label = appLabel(activeApp);
 
   const tooltipText = !takeoverEnabled
     ? t("failover.tooltip.takeoverRequired", {
-        app: appLabel,
+        app: label,
       })
     : isEnabled
       ? t("failover.tooltip.enabled", {
-          app: appLabel,
+          app: label,
         })
       : t("failover.tooltip.disabled", {
-          app: appLabel,
+          app: label,
         });
 
   return (

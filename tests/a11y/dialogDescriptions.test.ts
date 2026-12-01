@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   findDialogProblems,
@@ -26,6 +27,29 @@ describe("dialog descriptions (A11Y-02)", () => {
     const src = `<DialogContent onEscapeKeyDown={() => x > 1}>
       <DialogDescription className="sr-only">d</DialogDescription>
     </DialogContent>`;
+    expect(findDialogProblems(src)).toEqual([]);
+  });
+
+  it("flags a raw DialogPrimitive.Content without a description (A11Y-03)", () => {
+    const src = `<DialogPrimitive.Content forceMount asChild>
+      <div><DialogPrimitive.Title>t</DialogPrimitive.Title></div>
+    </DialogPrimitive.Content>`;
+    expect(findDialogProblems(src)).toEqual([
+      { line: 1, reason: "no <DialogPrimitive.Description>" },
+    ]);
+    const ok = src.replace(
+      "</div>",
+      `<DialogPrimitive.Description className="sr-only">d</DialogPrimitive.Description></div>`,
+    );
+    expect(findDialogProblems(ok)).toEqual([]);
+  });
+
+  it("covers FullScreenPanel (A11Y-03)", () => {
+    const src = fs.readFileSync(
+      "src/components/common/FullScreenPanel.tsx",
+      "utf8",
+    );
+    expect(src).toMatch(/<DialogPrimitive\.Content\b/);
     expect(findDialogProblems(src)).toEqual([]);
   });
 

@@ -14,11 +14,13 @@ import { SessionDetail } from "./SessionDetail";
 import { useSessionListState } from "./useSessionListState";
 import { useSessionSelection } from "./useSessionSelection";
 import { formatSessionTitle, getSessionKey } from "./utils";
+import { hasBlockingError } from "@/components/common/QueryState";
 
 export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, isLoading, refetch } = useSessionsQuery();
+  const sessionsQuery = useSessionsQuery();
+  const { data, isLoading, refetch } = sessionsQuery;
   const sessions = useMemo(() => data ?? [], [data]);
   const [deleteTargets, setDeleteTargets] = useState<SessionMeta[] | null>(
     null,
@@ -161,6 +163,11 @@ export function SessionManagerPage({ appId }: { appId: string }) {
               list={list}
               selection={selection}
               isLoading={isLoading}
+              loadError={
+                hasBlockingError(sessionsQuery)
+                  ? sessionsQuery.error
+                  : undefined
+              }
               isDeleting={isDeleting}
               isBatchDeleting={isBatchDeleting}
               onRefresh={() => void refetch()}

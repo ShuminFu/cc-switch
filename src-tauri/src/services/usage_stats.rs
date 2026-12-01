@@ -107,8 +107,23 @@ pub struct LogFilters {
     pub provider_name: Option<String>,
     pub model: Option<String>,
     pub status_code: Option<u16>,
+    /// UX-06: status class — "2xx", "3xx", "4xx", "5xx" or "error" (>= 400).
+    pub status_class: Option<String>,
     pub start_date: Option<i64>,
     pub end_date: Option<i64>,
+}
+
+/// SQL condition for a `LogFilters::status_class` value (None: unknown class).
+pub(crate) fn status_class_condition(column: &str, class: &str) -> Option<String> {
+    let (lo, hi) = match class {
+        "2xx" => (200, 299),
+        "3xx" => (300, 399),
+        "4xx" => (400, 499),
+        "5xx" => (500, 599),
+        "error" => return Some(format!("{column} >= 400")),
+        _ => return None,
+    };
+    Some(format!("{column} BETWEEN {lo} AND {hi}"))
 }
 
 /// 分页请求日志响应

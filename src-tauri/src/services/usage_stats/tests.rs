@@ -1874,3 +1874,56 @@ fn test_model_pricing_matching() -> Result<(), AppError> {
 
     Ok(())
 }
+
+#[test]
+fn test_request_logs_status_class_filter_and_stable_order() -> Result<(), AppError> {
+    // UX-06: class filters (2xx / 4xx / 5xx / errors only) and a stable
+    // order for rows sharing a timestamp, so pages never repeat or skip rows.
+    let db = Database::memory()?;
+    {
+        let conn = lock_conn!(db.conn);
+        for (id, status) in [
+            ("ok-1", 200),
+            ("ok-2", 201),
+            ("redirect", 302),
+            ("bad", 400),
+            ("limited", 429),
+            ("down", 503),
+        ] {
+            insert_usage_log(
+                &conn, id, "claude", "p1", "m", "proxy", 1_000, 1, 1, 0, 0, status, "0",
+            )?;
+        }
+    }
+    let ids = |class: Option<&str>| -> Result<Vec<String>, AppError> {
+        let logs = db.get_request_logs(
+            &LogFilters {
+                status_class: class.map(str::to_string),
+                ..Default::default()
+            },
+            0,
+            50,
+        )?;
+        let mut ids: Vec<String> = logs.data.into_iter().map(|l| l.request_id).collect();
+        ids.sort();
+        Ok(ids)
+    };
+    assert_eq!(ids(Some("2xx"))?, vec!["ok-1", "ok-2"]);
+    assert_eq!(ids(Some("4xx"))?, vec!["bad", "limited"]);
+    assert_eq!(ids(Some("5xx"))?, vec!["down"]);
+    assert_eq!(ids(Some("error"))?, vec!["bad", "down", "limited"]);
+    assert_eq!(ids(Some("bogus"))?.len(), 6, "unknown class is ignored");
+
+    // all six share created_at: paging by 2 must visit every row exactly once
+    let mut seen = Vec::new();
+    for page in 0..3 {
+        let logs = db.get_request_logs(&LogFilters::default(), page, 2)?;
+        seen.extend(logs.data.into_iter().map(|l| l.request_id));
+    }
+    let mut unique = seen.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(seen.len(), 6);
+    assert_eq!(unique.len(), 6);
+    Ok(())
+}

@@ -70,6 +70,7 @@
   "common.parseConfigFailed": "解析配置失败: {e}",
   "common.pickDirFailed": "弹出目录选择器失败: {e}",
   "common.resolvePickedDirFailed": "解析选择的目录失败: {e}",
+  "common.resolvePickedFileFailed": "解析选择的文件失败: {e}",
   "common.serializeConfigFailed": "序列化配置失败: {e}",
   "common.unknownAppType": "未知的应用类型: {app_type}",
   "common.unknownError": "未知错误",

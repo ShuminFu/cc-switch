@@ -16,6 +16,13 @@ import { emitTauriEvent } from "../msw/tauriMocks";
 const actions = vi.hoisted(() => ({
   prompts: {} as Record<string, Prompt>,
   loading: false,
+  query: { isLoading: false, isError: false, refetch: () => undefined } as {
+    isLoading: boolean;
+    isError: boolean;
+    error?: unknown;
+    data?: unknown;
+    refetch: () => unknown;
+  },
   reload: vi.fn(),
   savePrompt: vi.fn(),
   deletePrompt: vi.fn(),
@@ -150,21 +157,6 @@ describe("PromptPanel", () => {
     fireEvent.click(screen.getByTitle("common.delete"));
     fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
     expect(actions.deletePrompt).not.toHaveBeenCalled();
-  });
-
-  it("reloads on deep-link imports for this app only", () => {
-    renderPanel({ appId: "codex" });
-    actions.reload.mockClear();
-
-    window.dispatchEvent(
-      new CustomEvent("prompt-imported", { detail: { app: "claude" } }),
-    );
-    expect(actions.reload).not.toHaveBeenCalled();
-
-    window.dispatchEvent(
-      new CustomEvent("prompt-imported", { detail: { app: "codex" } }),
-    );
-    expect(actions.reload).toHaveBeenCalledTimes(1);
   });
 
   it("reloads when a project profile is applied", async () => {

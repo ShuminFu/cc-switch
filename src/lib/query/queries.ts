@@ -108,7 +108,44 @@ export interface UseUsageQueryOptions {
 export interface UsageLikeResult {
   success: boolean;
   error?: string | null;
+  /**
+   * I18N-04: machine-readable failure class. When the backend sends it, it
+   * decides transience instead of matching (localized) error text.
+   */
+  errorCode?: UsageErrorCode | null;
 }
+
+export type UsageErrorCode =
+  | "network"
+  | "http_transient"
+  | "http_client"
+  | "script"
+  | (string & {});
+
+const TRANSIENT_ERROR_CODES = new Set(["network", "http_transient"]);
+
+/**
+ * Prefixes of the backend's network-failure messages in every UI language
+ * (src-tauri/locales: usageScript.requestFailed / readResponseFailed and the
+ * native "Network error"), for results that carry no `errorCode` yet.
+ */
+const NETWORK_ERROR_MARKERS = [
+  "network error",
+  "request failed",
+  "failed to read response",
+  // i18n-allow-cjk: zh / zh-TW / ja backend catalog prefixes
+  "请求失败",
+  // i18n-allow-cjk: zh / zh-TW / ja backend catalog prefixes
+  "读取响应失败",
+  // i18n-allow-cjk: zh / zh-TW / ja backend catalog prefixes
+  "請求失敗",
+  // i18n-allow-cjk: zh / zh-TW / ja backend catalog prefixes
+  "讀取回應失敗",
+  // i18n-allow-cjk: zh / zh-TW / ja backend catalog prefixes
+  "リクエストに失敗しました",
+  // i18n-allow-cjk: zh / zh-TW / ja backend catalog prefixes
+  "レスポンスの読み込みに失敗しました",
+];
 
 /** 最近一次成功的结果快照（keep-last-good 用）。 */
 export interface LastGoodSnapshot<T> {
@@ -144,17 +181,13 @@ export const KEEP_LAST_GOOD_MS = 10 * 60 * 1000; // 10 分钟
  */
 export function isTransientUsageError(result: UsageLikeResult): boolean {
   if (result.success) return false;
+  // I18N-04: an error code, when present, wins over text matching
+  if (result.errorCode) return TRANSIENT_ERROR_CODES.has(result.errorCode);
   const e = result.error?.toLowerCase() ?? "";
   if (!e) return false;
 
-  // 网络类（send 失败/超时/读取响应失败）
-  if (
-    e.includes("network error") || // 原生路径
-    e.includes("request failed") || // JS 脚本 (en)
-    e.includes("请求失败") || // JS 脚本 (zh)
-    e.includes("failed to read response") || // JS 脚本 (en)
-    e.includes("读取响应失败") // JS 脚本 (zh)
-  ) {
+  // 网络类（send 失败/超时/读取响应失败）, in every backend language
+  if (NETWORK_ERROR_MARKERS.some((marker) => e.includes(marker))) {
     return true;
   }
 

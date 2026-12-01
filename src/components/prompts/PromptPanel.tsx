@@ -7,6 +7,7 @@ import { useTauriEvent } from "@/hooks/useTauriEvent";
 import PromptListItem from "./PromptListItem";
 import PromptFormPanel from "./PromptFormPanel";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { QueryError, hasBlockingError } from "@/components/common/QueryState";
 
 interface PromptPanelProps {
   open: boolean;
@@ -34,33 +35,20 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
     const {
       prompts,
       loading,
+      query: promptsQuery,
       reload,
       savePrompt,
       deletePrompt,
       toggleEnabled,
-    } = usePromptActions(appId);
+    } = usePromptActions(appId, open);
 
+    // Opening the panel shows fresh data (the file may have been edited)
     useEffect(() => {
       if (open) void reload();
     }, [open, reload]);
 
-    // Listen for prompt import events from deep link
-    useEffect(() => {
-      const handlePromptImported = (event: Event) => {
-        const customEvent = event as CustomEvent;
-        // Reload if the import is for this app
-        if (customEvent.detail?.app === appId) {
-          void reload();
-        }
-      };
-
-      window.addEventListener("prompt-imported", handlePromptImported);
-      return () => {
-        window.removeEventListener("prompt-imported", handlePromptImported);
-      };
-    }, [appId, reload]);
-
-    // 应用项目 Profile 会切换激活的 prompt（prompts 非 react-query，需主动 reload）
+    // 应用项目 Profile 会切换激活的 prompt；deep-link 导入则直接 invalidate
+    // queryKeys.prompts（REF-27：不再使用 window CustomEvent）
     useTauriEvent("profile-applied", reload);
 
     const handleAdd = () => {
@@ -111,7 +99,12 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
         </div>
 
         <div className="flex-1 overflow-y-auto pb-16">
-          {loading ? (
+          {hasBlockingError(promptsQuery) ? (
+            <QueryError
+              error={promptsQuery.error}
+              onRetry={promptsQuery.refetch}
+            />
+          ) : loading ? (
             <div className="text-center py-12 text-muted-foreground">
               {t("prompts.loading")}
             </div>

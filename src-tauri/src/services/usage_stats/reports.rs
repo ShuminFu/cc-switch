@@ -677,6 +677,13 @@ impl Database {
             conditions.push("l.status_code = ?".to_string());
             params.push(Box::new(status as i64));
         }
+        if let Some(cond) = filters
+            .status_class
+            .as_deref()
+            .and_then(|class| status_class_condition("l.status_code", class))
+        {
+            conditions.push(cond);
+        }
         if let Some(start) = filters.start_date {
             conditions.push("l.created_at >= ?".to_string());
             params.push(Box::new(start));
@@ -720,7 +727,7 @@ impl Database {
              FROM proxy_request_logs l
              LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
              {where_clause}
-             ORDER BY l.created_at DESC
+             ORDER BY l.created_at DESC, l.rowid DESC
              LIMIT ? OFFSET ?"
         );
 

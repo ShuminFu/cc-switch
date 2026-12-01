@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
+import type { ProviderHealth } from "@/types/proxy";
+import { appLabel } from "@/config/appLabels";
 
 // ========== 熔断器 Hooks ==========
 
@@ -17,6 +19,29 @@ export function useProviderHealth(providerId: string, appType: string) {
     enabled: !!providerId && !!appType,
     refetchInterval: 5000, // 每 5 秒刷新一次
     retry: false,
+  });
+}
+
+/**
+ * PERF-11: breaker health of every provider of an app, as one query polled
+ * every 5 s — only while `enabled` (proxy running and the app taken over);
+ * otherwise no health IPC at all. Returns health by provider id; providers
+ * without a record are healthy. Structural sharing keeps unchanged entries
+ * referentially stable, so memoized cards skip re-rendering on each poll.
+ */
+export function useAppProvidersHealth(appType: string, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.failover.appHealth(appType),
+    queryFn: () => failoverApi.getProvidersHealth(appType),
+    enabled: enabled && !!appType,
+    refetchInterval: enabled ? 5000 : false,
+    retry: false,
+    meta: { silentBackgroundError: true },
+    select: (rows: ProviderHealth[]) =>
+      Object.fromEntries(rows.map((row) => [row.provider_id, row])) as Record<
+        string,
+        ProviderHealth
+      >,
   });
 }
 
@@ -100,12 +125,16 @@ export function useCircuitBreakerStats(providerId: string, appType: string) {
 /**
  * 获取故障转移队列
  */
-export function useFailoverQueue(appType: string) {
-  return useQuery({
+export function failoverQueueQueryOptions(appType: string) {
+  return {
     queryKey: queryKeys.failover.queue(appType),
     queryFn: () => failoverApi.getFailoverQueue(appType),
     enabled: !!appType,
-  });
+  };
+}
+
+export function useFailoverQueue(appType: string) {
+  return useQuery(failoverQueueQueryOptions(appType));
 }
 
 /**
@@ -232,22 +261,15 @@ export function useSetAutoFailoverEnabled() {
     },
 
     onSuccess: (_data, variables) => {
-      const appLabel =
-        variables.appType === "claude"
-          ? "Claude"
-          : variables.appType === "codex"
-            ? "Codex"
-            : variables.appType === "grokbuild"
-              ? "Grok Build"
-              : "Gemini";
+      const label = appLabel(variables.appType);
 
       toast.success(
         variables.enabled
           ? t("failover.enabled", {
-              app: appLabel,
+              app: label,
             })
           : t("failover.disabled", {
-              app: appLabel,
+              app: label,
             }),
         { closeButton: true },
       );

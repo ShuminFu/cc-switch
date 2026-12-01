@@ -1,147 +1,139 @@
-import { useState, useCallback } from "react";
+import { useCallback } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { promptsApi, type Prompt, type AppId } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 
-export function usePromptActions(appId: AppId) {
+/**
+ * REF-27: prompts live in react-query (`queryKeys.prompts.byApp`) like every
+ * other resource, so deep-link imports and profile switches refresh them by
+ * invalidating the key instead of a window CustomEvent.
+ */
+export function usePromptActions(appId: AppId, enabled = true) {
   const { t } = useTranslation();
-  const [prompts, setPrompts] = useState<Record<string, Prompt>>({});
-  const [loading, setLoading] = useState(false);
-  const [currentFileContent, setCurrentFileContent] = useState<string | null>(
-    null,
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: queryKeys.prompts.byApp(appId),
+    queryFn: () => promptsApi.getPrompts(appId),
+    enabled,
+  });
+  const prompts = query.data ?? {};
+
+  const reload = useCallback(
+    () =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.prompts.byApp(appId),
+      }),
+    [queryClient, appId],
   );
 
-  const reload = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await promptsApi.getPrompts(appId);
-      setPrompts(data);
-
-      // 同时加载当前文件内容
+  const run = useCallback(
+    async <T>(
+      action: () => Promise<T>,
+      successKey: string,
+      failureKey: string,
+    ): Promise<T> => {
       try {
-        const content = await promptsApi.getCurrentFileContent(appId);
-        setCurrentFileContent(content);
-      } catch (error) {
-        setCurrentFileContent(null);
-      }
-    } catch (error) {
-      toast.error(t("prompts.loadFailed"));
-    } finally {
-      setLoading(false);
-    }
-  }, [appId, t]);
-
-  const savePrompt = useCallback(
-    async (id: string, prompt: Prompt) => {
-      try {
-        await promptsApi.upsertPrompt(appId, id, prompt);
+        const result = await action();
         await reload();
-        toast.success(t("prompts.saveSuccess"), { closeButton: true });
+        toast.success(t(successKey), { closeButton: true });
+        return result;
       } catch (error) {
-        toast.error(t("prompts.saveFailed"));
+        toast.error(t(failureKey));
         throw error;
       }
     },
-    [appId, reload, t],
+    [reload, t],
+  );
+
+  const savePrompt = useCallback(
+    (id: string, prompt: Prompt) =>
+      run(
+        () => promptsApi.upsertPrompt(appId, id, prompt),
+        "prompts.saveSuccess",
+        "prompts.saveFailed",
+      ),
+    [appId, run],
   );
 
   const deletePrompt = useCallback(
-    async (id: string) => {
-      try {
-        await promptsApi.deletePrompt(appId, id);
-        await reload();
-        toast.success(t("prompts.deleteSuccess"), { closeButton: true });
-      } catch (error) {
-        toast.error(t("prompts.deleteFailed"));
-        throw error;
-      }
-    },
-    [appId, reload, t],
+    (id: string) =>
+      run(
+        () => promptsApi.deletePrompt(appId, id),
+        "prompts.deleteSuccess",
+        "prompts.deleteFailed",
+      ),
+    [appId, run],
   );
 
   const enablePrompt = useCallback(
-    async (id: string) => {
-      try {
-        await promptsApi.enablePrompt(appId, id);
-        await reload();
-        toast.success(t("prompts.enableSuccess"), { closeButton: true });
-      } catch (error) {
-        toast.error(t("prompts.enableFailed"));
-        throw error;
-      }
-    },
-    [appId, reload, t],
+    (id: string) =>
+      run(
+        () => promptsApi.enablePrompt(appId, id),
+        "prompts.enableSuccess",
+        "prompts.enableFailed",
+      ),
+    [appId, run],
   );
 
   const toggleEnabled = useCallback(
     async (id: string, enabled: boolean) => {
-      // Optimistic update
-      const previousPrompts = prompts;
-
-      // 如果要启用当前提示词，先禁用其他所有提示词
-      if (enabled) {
-        const updatedPrompts = Object.keys(prompts).reduce(
-          (acc, key) => {
-            acc[key] = {
-              ...prompts[key],
-              enabled: key === id,
-            };
-            return acc;
-          },
-          {} as Record<string, Prompt>,
-        );
-        setPrompts(updatedPrompts);
-      } else {
-        setPrompts((prev) => ({
-          ...prev,
-          [id]: {
-            ...prev[id],
-            enabled: false,
-          },
-        }));
-      }
-
+      const key = queryKeys.prompts.byApp(appId);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous =
+        queryClient.getQueryData<Record<string, Prompt>>(key) ?? {};
+      // Optimistic update: enabling one prompt disables all others
+      queryClient.setQueryData<Record<string, Prompt>>(key, (old = {}) =>
+        Object.fromEntries(
+          Object.entries(old).map(([k, p]) => [
+            k,
+            enabled
+              ? { ...p, enabled: k === id }
+              : k === id
+                ? { ...p, enabled: false }
+                : p,
+          ]),
+        ),
+      );
       try {
         if (enabled) {
           await promptsApi.enablePrompt(appId, id);
           toast.success(t("prompts.enableSuccess"), { closeButton: true });
         } else {
-          // 禁用提示词 - 需要后端支持
           await promptsApi.upsertPrompt(appId, id, {
-            ...prompts[id],
+            ...previous[id],
             enabled: false,
           });
           toast.success(t("prompts.disableSuccess"), { closeButton: true });
         }
         await reload();
       } catch (error) {
-        // Rollback on failure
-        setPrompts(previousPrompts);
+        queryClient.setQueryData(key, previous);
         toast.error(
           enabled ? t("prompts.enableFailed") : t("prompts.disableFailed"),
         );
         throw error;
       }
     },
-    [appId, prompts, reload, t],
+    [appId, queryClient, reload, t],
   );
 
-  const importFromFile = useCallback(async () => {
-    try {
-      const id = await promptsApi.importFromFile(appId);
-      await reload();
-      toast.success(t("prompts.importSuccess"), { closeButton: true });
-      return id;
-    } catch (error) {
-      toast.error(t("prompts.importFailed"));
-      throw error;
-    }
-  }, [appId, reload, t]);
+  const importFromFile = useCallback(
+    () =>
+      run(
+        () => promptsApi.importFromFile(appId),
+        "prompts.importSuccess",
+        "prompts.importFailed",
+      ),
+    [appId, run],
+  );
 
   return {
     prompts,
-    loading,
-    currentFileContent,
+    loading: query.isLoading,
+    /** UX-01: set when the list failed to load (render it, not "empty"). */
+    query,
     reload,
     savePrompt,
     deletePrompt,

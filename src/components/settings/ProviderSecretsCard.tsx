@@ -8,6 +8,10 @@ import { Switch } from "@/components/ui/switch";
 import { settingsApi } from "@/lib/api/settings";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
+import {
+  SecretVaultStatusLine,
+  useSecretVaultStatus,
+} from "./SecretVaultStatusLine";
 
 const KEY = queryKeys.providerSecretsVault;
 
@@ -23,6 +27,8 @@ export function ProviderSecretsCard() {
     queryKey: KEY,
     queryFn: () => settingsApi.getProviderSecretsVaultStatus(),
   });
+
+  const vaultStatus = useSecretVaultStatus();
 
   const toggle = async (enabled: boolean) => {
     setBusy(true);
@@ -73,6 +79,7 @@ export function ProviderSecretsCard() {
       <p className="text-xs text-muted-foreground" data-testid="vault-status">
         {statusText}
       </p>
+      {vaultStatus.data && <SecretVaultStatusLine status={vaultStatus.data} />}
       <p className="text-xs text-muted-foreground">
         {t("settings.providerSecrets.description")}
       </p>

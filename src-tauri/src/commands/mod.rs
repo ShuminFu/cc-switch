@@ -26,6 +26,7 @@ mod provider;
 mod proxy;
 #[cfg(test)]
 mod proxy_command_tests;
+mod secret_status;
 mod session_manager;
 mod settings;
 pub mod skill;
@@ -113,6 +114,7 @@ pub(crate) fn all_domain_handlers() -> Vec<DomainHandlers> {
         config::handlers(),
         misc::handlers(),
         settings::handlers(),
+        secret_status::handlers(),
         plugin::handlers(),
         mcp::handlers(),
         subscription::handlers(),
@@ -178,7 +180,9 @@ mod handler_tests {
         }
         // FEAT-06 removed five unused commands; REF-16 added get_one_click_install_commands.
         // + take_pending_deeplink (cold-start deep links).
-        assert_eq!(seen.len(), 300);
+        // + Phase 3 batch D: save_request_log_export, get_providers_health,
+        // get_secret_vault_status, check_backup_secret_references.
+        assert_eq!(seen.len(), 304);
         for name in [
             "switch_provider",
             "get_settings",
