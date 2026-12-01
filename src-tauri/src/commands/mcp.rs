@@ -31,9 +31,10 @@ pub async fn read_claude_mcp_config() -> Result<Option<String>, AppError> {
 #[specta::specta]
 pub async fn upsert_claude_mcp_server(
     id: String,
-    spec: serde_json::Value,
+    spec: crate::bindings::Shaped<crate::app_config::McpServerSpecShape>,
 ) -> Result<bool, AppError> {
-    (claude_mcp::upsert_mcp_server(&id, spec).map_err(|e| e.to_string())).map_err(AppError::from)
+    (claude_mcp::upsert_mcp_server(&id, spec.into_inner()).map_err(|e| e.to_string()))
+        .map_err(AppError::from)
 }
 
 /// 删除一个 MCP 服务器条目
@@ -54,6 +55,8 @@ pub async fn validate_mcp_command(cmd: String) -> Result<bool, AppError> {
 #[serde(rename_all = "camelCase")]
 pub struct McpConfigResponse {
     pub config_path: String,
+    /// 启用于该应用的服务器规格（`McpServer.server`），不是完整的 `McpServer`（REF-02）
+    #[specta(type = HashMap<String, crate::app_config::McpServerSpecShape>)]
     pub servers: HashMap<String, serde_json::Value>,
 }
 

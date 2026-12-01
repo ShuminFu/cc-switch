@@ -31,7 +31,7 @@ async readClaudeMcpConfig() : Promise<Result<string | null, CommandErrorPayload>
 /**
  * 新增或更新一个 MCP 服务器条目
  */
-async upsertClaudeMcpServer(id: string, spec: JsonValue) : Promise<Result<boolean, CommandErrorPayload>> {
+async upsertClaudeMcpServer(id: string, spec: McpServerSpec) : Promise<Result<boolean, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("upsert_claude_mcp_server", { id, spec }) };
 } catch (e) {
@@ -250,7 +250,11 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | Partial
  * MCP 服务器应用状态（标记应用到哪些客户端）
  */
 export type McpApps = { claude: boolean; codex: boolean; gemini: boolean; grokbuild: boolean; opencode: boolean; hermes: boolean }
-export type McpConfigResponse = { configPath: string; servers: Partial<{ [key in string]: JsonValue }> }
+export type McpConfigResponse = { configPath: string; 
+/**
+ * 启用于该应用的服务器规格（`McpServer.server`），不是完整的 `McpServer`（REF-02）
+ */
+servers: Partial<{ [key in string]: McpServerSpec }> }
 export type McpHealthReport = { status: McpHealthStatus; 
 /**
  * `stdio` | `http` | `sse`

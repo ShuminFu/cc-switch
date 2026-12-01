@@ -26,11 +26,8 @@ export const mcpApi = {
     return await unwrap(mcpCommands.readClaudeMcpConfig());
   },
 
-  async upsertServer(
-    id: string,
-    spec: McpServerSpec | Record<string, unknown>,
-  ): Promise<boolean> {
-    return await unwrap(mcpCommands.upsertClaudeMcpServer(id, trustArg(spec)));
+  async upsertServer(id: string, spec: McpServerSpec): Promise<boolean> {
+    return await unwrap(mcpCommands.upsertClaudeMcpServer(id, spec));
   },
 
   async deleteServer(id: string): Promise<boolean> {
@@ -45,7 +42,7 @@ export const mcpApi = {
    * @deprecated 使用 getAllServers() 代替（v3.7.0+）
    */
   async getConfig(app: AppId = "claude"): Promise<McpConfigResponse> {
-    return await unwrapAs(mcpCommands.getMcpConfig(app));
+    return await unwrap(mcpCommands.getMcpConfig(app));
   },
 
   /**

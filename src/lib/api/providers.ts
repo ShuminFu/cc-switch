@@ -3,7 +3,7 @@ import { commands as providerCommands } from "./bindings/provider";
 import { commands as hermesCommands } from "./bindings/hermes";
 import { commands as miscCommands } from "./bindings/misc";
 import { commands as openclawCommands } from "./bindings/openclaw";
-import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
+import { unwrap, unwrapAs } from "@/lib/api/invoke";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Provider,
@@ -71,11 +71,7 @@ export const providersApi = {
     addToLive?: boolean,
   ): Promise<boolean> {
     return await unwrap(
-      providerCommands.addProvider(
-        appId,
-        trustArg(provider),
-        addToLive ?? null,
-      ),
+      providerCommands.addProvider(appId, provider, addToLive ?? null),
     );
   },
 
@@ -85,11 +81,7 @@ export const providersApi = {
     originalId?: string,
   ): Promise<boolean> {
     return await unwrap(
-      providerCommands.updateProvider(
-        appId,
-        trustArg(provider),
-        originalId ?? null,
-      ),
+      providerCommands.updateProvider(appId, provider, originalId ?? null),
     );
   },
 
@@ -247,9 +239,7 @@ export const universalProvidersApi = {
    * 添加或更新统一供应商
    */
   async upsert(provider: UniversalProvider): Promise<boolean> {
-    return await unwrap(
-      providerCommands.upsertUniversalProvider(trustArg(provider)),
-    );
+    return await unwrap(providerCommands.upsertUniversalProvider(provider));
   },
 
   /**

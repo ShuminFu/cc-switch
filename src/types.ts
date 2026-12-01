@@ -514,11 +514,10 @@ export interface McpStatus {
   serverCount: number;
 }
 
-// 新：来自 config.json 的 MCP 列表响应
-export interface McpConfigResponse {
-  configPath: string;
-  servers: Record<string, McpServer>;
-}
+/** 来自 config.json 的 MCP 列表响应：值是启用于该应用的服务器规格（`McpServer.server`），
+ * 由 Rust 生成（REF-02） */
+export type McpConfigResponse =
+  import("./lib/api/bindings/mcp").McpConfigResponse;
 
 // ============================================================================
 // 统一供应商（Universal Provider）- 跨应用共享配置

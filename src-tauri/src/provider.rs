@@ -11,7 +11,9 @@ use std::collections::HashMap;
 pub struct Provider {
     pub id: String,
     pub name: String,
+    /// 形状取决于所属应用，生成的 TS 中是不透明的 JSON 对象（REF-24）
     #[serde(rename = "settingsConfig")]
+    #[specta(type = crate::bindings::ExtraFields)]
     pub settings_config: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "websiteUrl")]
@@ -378,9 +380,11 @@ pub struct CodexChatReasoningConfig {
 /// Local proxy request overrides applied after route/protocol transforms.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct LocalProxyRequestOverrides {
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(skip_serializing_if = "HashMap::is_empty", default)]
     pub headers: HashMap<String, String>,
+    /// 只接受 JSON 对象（非对象在转发时被忽略），生成的 TS 中为对象（REF-02）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<crate::bindings::ExtraFields>)]
     pub body: Option<serde_json::Value>,
 }
 
@@ -394,7 +398,8 @@ impl LocalProxyRequestOverrides {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
 pub struct ProviderMeta {
     /// 自定义端点列表（按 URL 去重存储）
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    // `default` 放在最后：specta 按顺序解析，才会导出为可选字段（REF-02）
+    #[serde(skip_serializing_if = "HashMap::is_empty", default)]
     pub custom_endpoints: HashMap<String, crate::settings::CustomEndpoint>,
     /// 是否在写入 live 时应用通用配置片段
     #[serde(
@@ -407,9 +412,9 @@ pub struct ProviderMeta {
     pub claude_desktop_mode: Option<ClaudeDesktopMode>,
     /// Claude Desktop proxy 模式的模型路由映射：Claude-safe route -> upstream model。
     #[serde(
-        default,
         rename = "claudeDesktopModelRoutes",
-        skip_serializing_if = "HashMap::is_empty"
+        skip_serializing_if = "HashMap::is_empty",
+        default
     )]
     pub claude_desktop_model_routes: HashMap<String, ClaudeDesktopModelRoute>,
     /// 用量查询脚本配置
@@ -1060,6 +1065,23 @@ mod tests {
         let overrides = decoded.local_proxy_request_overrides.unwrap();
         assert_eq!(overrides.headers.get("X-Test"), Some(&"yes".to_string()));
         assert_eq!(overrides.body.unwrap()["temperature"], 0.2);
+    }
+
+    /// 调整 serde 属性顺序（`default` 放最后，供 specta 导出可选字段）不改变线上格式（REF-02）
+    #[test]
+    fn meta_map_fields_stay_omitted_and_defaulted() {
+        let decoded: ProviderMeta = serde_json::from_value(json!({})).unwrap();
+        assert!(decoded.custom_endpoints.is_empty());
+        assert!(decoded.claude_desktop_model_routes.is_empty());
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), json!({}));
+
+        let overrides: LocalProxyRequestOverrides =
+            serde_json::from_value(json!({"body": {"a": 1}})).unwrap();
+        assert!(overrides.headers.is_empty());
+        assert_eq!(
+            serde_json::to_string(&overrides).unwrap(),
+            r#"{"body":{"a":1}}"#
+        );
     }
 
     #[test]

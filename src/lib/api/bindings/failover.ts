@@ -204,11 +204,14 @@ export type CustomEndpoint = { url: string; addedAt: number; lastUsed?: number |
  * 故障转移队列条目（简化版，用于前端展示）
  */
 export type FailoverQueueItem = { providerId: string; providerName: string; sortIndex: number | null; providerNotes?: string | null }
-export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
  * Local proxy request overrides applied after route/protocol transforms.
  */
-export type LocalProxyRequestOverrides = { headers: Partial<{ [key in string]: string }>; body?: JsonValue | null }
+export type LocalProxyRequestOverrides = { headers?: Partial<{ [key in string]: string }>; 
+/**
+ * 只接受 JSON 对象（非对象在转发时被忽略），生成的 TS 中为对象（REF-02）
+ */
+body?: Partial<{ [key in string]: unknown }> | null }
 /**
  * One ordered routing rule.
  */
@@ -238,7 +241,11 @@ stripOneM?: boolean; enabled?: boolean }
 /**
  * 供应商结构体
  */
-export type Provider = { id: string; name: string; settingsConfig: JsonValue; websiteUrl?: string | null; category?: string | null; createdAt?: number | null; sortIndex?: number | null; 
+export type Provider = { id: string; name: string; 
+/**
+ * 形状取决于所属应用，生成的 TS 中是不透明的 JSON 对象（REF-24）
+ */
+settingsConfig: Partial<{ [key in string]: unknown }>; websiteUrl?: string | null; category?: string | null; createdAt?: number | null; sortIndex?: number | null; 
 /**
  * 备注信息
  */
@@ -266,7 +273,7 @@ export type ProviderMeta = {
 /**
  * 自定义端点列表（按 URL 去重存储）
  */
-custom_endpoints: Partial<{ [key in string]: CustomEndpoint }>; 
+custom_endpoints?: Partial<{ [key in string]: CustomEndpoint }>; 
 /**
  * 是否在写入 live 时应用通用配置片段
  */
@@ -278,7 +285,7 @@ claudeDesktopMode?: ClaudeDesktopMode | null;
 /**
  * Claude Desktop proxy 模式的模型路由映射：Claude-safe route -> upstream model。
  */
-claudeDesktopModelRoutes: Partial<{ [key in string]: ClaudeDesktopModelRoute }>; 
+claudeDesktopModelRoutes?: Partial<{ [key in string]: ClaudeDesktopModelRoute }>; 
 /**
  * 用量查询脚本配置
  */

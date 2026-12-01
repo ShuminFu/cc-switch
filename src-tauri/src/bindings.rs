@@ -23,6 +23,20 @@ impl<T> serde::Serialize for Shaped<T> {
     }
 }
 
+/// Accepts any JSON value unchanged, so `Shaped<T>` also works as a command
+/// argument whose Rust side stays untyped (REF-02).
+impl<'de, T> serde::Deserialize<'de> for Shaped<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde_json::Value::deserialize(deserializer).map(Self::new)
+    }
+}
+
+impl<T> Shaped<T> {
+    pub fn into_inner(self) -> serde_json::Value {
+        self.0
+    }
+}
+
 impl<T: specta::Type> specta::Type for Shaped<T> {
     fn inline(
         type_map: &mut specta::TypeCollection,
@@ -142,6 +156,21 @@ pub struct ConfigTransferShape {
     backup_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+}
+
+#[cfg(test)]
+mod shaped_tests {
+    use super::Shaped;
+
+    /// `Shaped` 作为入参/返回值都原样传递 JSON（REF-02）
+    #[test]
+    fn shaped_round_trips_any_json_unchanged() {
+        let raw = r#"{"type":"stdio","command":"npx","x":[1,null]}"#;
+        let shaped: Shaped<crate::app_config::McpServerSpecShape> =
+            serde_json::from_str(raw).unwrap();
+        assert_eq!(serde_json::to_string(&shaped).unwrap(), raw);
+        assert_eq!(shaped.into_inner()["command"], "npx");
+    }
 }
 
 #[cfg(test)]
