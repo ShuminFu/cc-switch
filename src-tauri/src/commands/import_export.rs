@@ -199,6 +199,44 @@ pub async fn compact_database(
     .map_err(AppError::from)
 }
 
+// ─── Provider keys in the OS keychain (FEAT-12) ──────────────
+
+/// Where provider API keys are stored on this device
+#[tauri::command]
+#[specta::specta]
+pub async fn get_secret_storage_status(
+    state: State<'_, AppState>,
+) -> Result<crate::database::SecretStorageStatus, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.secret_storage_status())
+        .await
+        .map_err(|e| AppError::Message(format!("Secret storage status failed: {e}")))?
+}
+
+/// Opt in: move provider API keys into the OS keychain (refuses if unavailable)
+#[tauri::command]
+#[specta::specta]
+pub async fn migrate_secrets_to_keychain(
+    state: State<'_, AppState>,
+) -> Result<crate::database::SecretMigrationReport, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.migrate_secrets_to_keychain())
+        .await
+        .map_err(|e| AppError::Message(format!("Keychain migration failed: {e}")))?
+}
+
+/// Opt out: move provider API keys from the OS keychain back into the database
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_secrets_from_keychain(
+    state: State<'_, AppState>,
+) -> Result<crate::database::SecretMigrationReport, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.restore_secrets_from_keychain())
+        .await
+        .map_err(|e| AppError::Message(format!("Keychain restore failed: {e}")))?
+}
+
 /// Manually create a database backup
 #[tauri::command]
 #[specta::specta]

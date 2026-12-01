@@ -929,6 +929,16 @@
       "placeholder": "Optional — leave empty to upload unencrypted",
       "hint": "When set, the database and skills uploaded to WebDAV/S3 are encrypted (XChaCha20-Poly1305). Other devices need the same passphrase to download. It is stored only on this device; if you lose it, encrypted snapshots cannot be recovered.",
       "secretsStrippedHint": "No passphrase is set, so API keys and other secrets are left out of uploads. Other devices keep their own keys for providers they already have; set a passphrase to sync keys too."
+    },
+    "keychainSecrets": {
+      "label": "Store provider API keys in the system keychain",
+      "hint": "Moves API keys out of the local database into macOS Keychain, Windows Credential Manager or the Secret Service (Linux). The database then only holds secret:// references. Turning it off moves the keys back. Local SQL exports and backups keep the references, so they only restore on this device; use sync with a passphrase to move keys to another device.",
+      "status": "{{keychain}} key(s) in the keychain, {{database}} in the database",
+      "migrated": "Moved {{count}} key(s) into the system keychain",
+      "restored": "Moved {{count}} key(s) back into the database",
+      "partial": "{{count}} provider(s) were left unchanged: {{names}}",
+      "migrateFailed": "Could not move keys into the system keychain",
+      "restoreFailed": "Could not move keys back into the database"
     }
   },
   "apps": {

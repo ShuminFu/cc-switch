@@ -47,6 +47,7 @@ import { BackupListSection } from "@/components/settings/BackupListSection";
 import { StorageSection } from "@/components/settings/StorageSection";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { SyncPassphraseField } from "@/components/settings/SyncPassphraseField";
+import { KeychainSecretsField } from "@/components/settings/KeychainSecretsField";
 import { AboutSection } from "@/components/settings/AboutSection";
 import { ProxyTabContent } from "@/components/settings/ProxyTabContent";
 import { ConnectivityCheckConfigPanel } from "@/components/usage/ConnectivityCheckConfigPanel";
@@ -484,6 +485,7 @@ export function SettingsPage({
                               })
                             }
                           />
+                          <KeychainSecretsField />
                         </AccordionContent>
                       </AccordionItem>
 

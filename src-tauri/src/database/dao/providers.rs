@@ -105,6 +105,13 @@ impl Database {
             providers.insert(id, provider);
         }
 
+        // 释放数据库锁后再解析钥匙串引用：缓存未命中时会访问系统钥匙串（FEAT-12）
+        drop(stmt);
+        drop(conn);
+        for provider in providers.values_mut() {
+            self.secrets.resolve_value(&mut provider.settings_config);
+        }
+
         Ok(providers)
     }
 
@@ -170,14 +177,21 @@ impl Database {
             },
         );
 
+        drop(conn);
         match result {
-            Ok(provider) => Ok(Some(provider)),
+            Ok(mut provider) => {
+                self.secrets.resolve_value(&mut provider.settings_config);
+                Ok(Some(provider))
+            }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AppError::Database(e.to_string())),
         }
     }
 
     pub fn save_provider(&self, app_type: &str, provider: &Provider) -> Result<(), AppError> {
+        // 开启钥匙串存储时先把密钥写入钥匙串（在拿数据库锁之前，FEAT-12）
+        let settings_json =
+            self.encode_settings_config(app_type, &provider.id, &provider.settings_config)?;
         let mut conn = lock_conn!(self.conn);
         let tx = conn
             .transaction()
@@ -216,9 +230,7 @@ impl Database {
                 WHERE id = ?13 AND app_type = ?14",
                 params![
                     provider.name,
-                    serde_json::to_string(&provider.settings_config).map_err(|e| {
-                        AppError::Database(format!("Failed to serialize settings_config: {e}"))
-                    })?,
+                    settings_json,
                     provider.website_url,
                     provider.category,
                     provider.created_at,
@@ -246,8 +258,7 @@ impl Database {
                     provider.id,
                     app_type,
                     provider.name,
-                    serde_json::to_string(&provider.settings_config)
-                        .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?,
+                    settings_json,
                     provider.website_url,
                     provider.category,
                     provider.created_at,
@@ -315,16 +326,11 @@ impl Database {
         provider_id: &str,
         settings_config: &serde_json::Value,
     ) -> Result<(), AppError> {
+        let settings_json = self.encode_settings_config(app_type, provider_id, settings_config)?;
         let conn = lock_conn!(self.conn);
         conn.execute(
             "UPDATE providers SET settings_config = ?1 WHERE id = ?2 AND app_type = ?3",
-            params![
-                serde_json::to_string(settings_config).map_err(|e| AppError::Database(format!(
-                    "Failed to serialize settings_config: {e}"
-                )))?,
-                provider_id,
-                app_type
-            ],
+            params![settings_json, provider_id, app_type],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(())
@@ -464,6 +470,7 @@ impl Database {
             },
         );
 
+        drop(conn);
         let (id, name, settings_config_str, _row_category, created_at, sort_index, notes, meta_str) =
             match row_data {
                 Ok(v) => v,
@@ -471,11 +478,12 @@ impl Database {
                 Err(e) => return Err(AppError::Database(e.to_string())),
             };
 
-        let settings_config = serde_json::from_str(&settings_config_str).map_err(|e| {
+        let mut settings_config = serde_json::from_str(&settings_config_str).map_err(|e| {
             AppError::Database(format!(
                 "Failed to parse {category} provider settings_config (provider_id={id}): {e}"
             ))
         })?;
+        self.secrets.resolve_value(&mut settings_config);
         let meta: crate::provider::ProviderMeta = if meta_str.trim().is_empty() {
             crate::provider::ProviderMeta::default()
         } else {

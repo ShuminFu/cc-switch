@@ -93,6 +93,10 @@ specta = { version = "=2.0.0-rc.22", features = ["derive", "serde_json", "indexm
 specta-typescript = "=0.0.9"
 chacha20poly1305 = "0.10"
 argon2 = "0.5"
+# OS keychain for provider API keys (FEAT-12). Pure-Rust backends only: zbus-based
+# Secret Service on Linux (no libdbus C headers), Keychain on macOS, Credential
+# Manager on Windows.
+keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"

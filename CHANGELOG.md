@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Provider API keys in the OS keychain** (FEAT-12): opt in under Settings → Cloud sync to move provider API keys out of the SQLite database into macOS Keychain, Windows Credential Manager or the Secret Service (Linux); the database keeps only `secret://` references, resolved in memory. Each provider is moved only after its keys read back from the keychain, and turning the option off moves them back. If no keychain is available the option refuses and nothing changes. Encrypted sync uploads carry the real keys; local SQL exports keep the references (same-device restore).
 - **Unencrypted cloud sync no longer uploads API keys** (FEAT-12): without a sync passphrase, keys and tokens in providers, MCP servers and universal providers are replaced by a placeholder before upload; importing keeps each device's own keys. Older app versions refuse these snapshots instead of importing placeholders. Set a passphrase to sync keys (encrypted).
 - **Encrypted cloud sync** (FEAT-12): set a sync passphrase and WebDAV/S3 uploads are encrypted with XChaCha20-Poly1305 (Argon2id key); other devices need the same passphrase to download.
 - **Command allowlist for the webview** (PLAT-14): all 310 backend commands are declared to Tauri's ACL and granted explicitly to the main window, with process-launching, external-link and arbitrary-request commands in a separate high-risk permission set. A test fails CI if a registered command is not granted.

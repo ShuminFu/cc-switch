@@ -75,6 +75,8 @@ const SYNC_DEVICE_LOCAL_SETTING_PREFIXES: &[&str] = &[
     "current_profile_id_",
     "usage_rollup_last_cutoff",
     "proxy_lan_access_token",
+    // 本机是否把供应商密钥存入系统钥匙串：钥匙串是设备本地的（FEAT-12）
+    "secrets_in_keychain",
 ];
 
 /// 同步导入时保留本机值的 proxy_config 运行时列
@@ -142,6 +144,12 @@ impl Database {
 
 impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
+    ///
+    /// FEAT-12：开启系统钥匙串后，供应商密钥在导出中保持 `secret://` 引用，不会被
+    /// 解析为明文。这是有意的：本地 SQL 备份 / 导出文件与数据库一样不应含明文密钥，
+    /// 在同一台机器（同一钥匙串）上导入时引用照常解析。迁移到另一台机器请使用带
+    /// 口令的同步（导出前会解析为真实值），或先在设置中把密钥移回数据库再导出；
+    /// 在别的机器上导入时无法解析的引用会原样保留并记录日志，而不是被清空。
     pub fn export_sql_string(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
         Self::dump_sql(&snapshot, &[])
@@ -152,7 +160,19 @@ impl Database {
     /// DB-03：同步导出跳过的正是体积最大的日志表，因此直接在主连接上的只读
     /// 事务里导出同步表，而不是先把整个库（含日志）备份进内存再导出——
     /// 持锁时间与内存都只与同步表大小相关。
+    ///
+    /// FEAT-12：仅在设置了同步口令时使用（上传前整体加密）。若有供应商密钥存放在
+    /// 本机钥匙串中，则在内存副本里把 `secret://` 引用解析为真实值后再导出，否则
+    /// 其他设备只会拿到无法解析的引用。
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
+        if self.has_provider_secret_refs()? {
+            let copy = self.snapshot_to_memory()?;
+            let unresolved = self.resolve_provider_secrets_on_conn(&copy)?;
+            if unresolved > 0 {
+                log::warn!("同步导出：{unresolved} 个钥匙串引用无法解析，已原样导出");
+            }
+            return Self::dump_sql(&copy, SYNC_SKIP_TABLES);
+        }
         let conn = lock_conn!(self.conn);
         conn.execute_batch("BEGIN DEFERRED;")
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -213,6 +233,8 @@ impl Database {
     ) -> Result<String, AppError> {
         let sql_content = sql_raw.trim_start_matches('\u{feff}');
         Self::validate_cc_switch_sql_export(sql_content)?;
+        // 钥匙串开关属于本机：导入后恢复，并在开启时把导入的明文密钥移入钥匙串（FEAT-12）
+        let keychain_on = self.secrets_in_keychain_enabled();
 
         // 导入前备份现有数据库
         let backup_path = self.safety_backup_database_file()?;
@@ -267,6 +289,7 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         self.invalidate_settings_cache();
+        self.reapply_secret_storage_after_replace(keychain_on);
 
         let backup_id = backup_path
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -939,6 +962,8 @@ impl Database {
             )));
         }
 
+        let keychain_on = self.secrets_in_keychain_enabled();
+
         // Step 1: Create safety backup of current database
         let safety_backup = self.safety_backup_database_file()?;
         let safety_id = safety_backup
@@ -1002,6 +1027,8 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         self.invalidate_settings_cache();
+        // 与 SQL 导入一致：保留本机钥匙串开关并重新外置密钥（FEAT-12）
+        self.reapply_secret_storage_after_replace(keychain_on);
         self.ensure_model_pricing_seeded()?;
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");

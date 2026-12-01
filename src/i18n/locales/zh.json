@@ -929,6 +929,16 @@
       "placeholder": "可选，留空则不加密上传",
       "hint": "设置后，上传到 WebDAV/S3 的数据库与 Skills 会加密（XChaCha20-Poly1305），其他设备需填写相同口令才能下载。口令只保存在本机，遗失后已加密的快照无法恢复。",
       "secretsStrippedHint": "未设置口令：上传时不包含 API Key 等密钥。其他设备上已有的供应商会保留各自的密钥；设置口令后才会同步密钥。"
+    },
+    "keychainSecrets": {
+      "label": "将供应商 API Key 存入系统钥匙串",
+      "hint": "把 API Key 从本地数据库移到 macOS 钥匙串、Windows 凭据管理器或 Secret Service（Linux），数据库中只保留 secret:// 引用；关闭后会把密钥移回数据库。本地 SQL 导出和备份保留引用，只能在本机恢复；如需把密钥带到其他设备，请使用设置了口令的同步。",
+      "status": "钥匙串中 {{keychain}} 个密钥，数据库中 {{database}} 个",
+      "migrated": "已将 {{count}} 个密钥移入系统钥匙串",
+      "restored": "已将 {{count}} 个密钥移回数据库",
+      "partial": "{{count}} 个供应商未改动：{{names}}",
+      "migrateFailed": "无法将密钥移入系统钥匙串",
+      "restoreFailed": "无法将密钥移回数据库"
     }
   },
   "apps": {

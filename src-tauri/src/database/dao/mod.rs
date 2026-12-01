@@ -6,6 +6,7 @@ pub mod failover;
 pub mod mcp;
 pub mod profiles;
 pub mod prompts;
+pub mod provider_secrets;
 pub mod providers;
 pub mod providers_seed;
 pub mod proxy;
@@ -20,4 +21,5 @@ pub mod usage_rollup;
 // 导出 FailoverQueueItem / Profile 供外部使用
 pub use failover::FailoverQueueItem;
 pub use profiles::Profile;
+pub use provider_secrets::{SecretMigrationReport, SecretStorageStatus};
 pub use session_annotations::SessionAnnotation;

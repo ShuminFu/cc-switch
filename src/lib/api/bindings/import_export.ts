@@ -92,6 +92,39 @@ async compactDatabase() : Promise<Result<StorageStats, CommandErrorPayload>> {
 }
 },
 /**
+ * Where provider API keys are stored on this device
+ */
+async getSecretStorageStatus() : Promise<Result<SecretStorageStatus, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_secret_storage_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Opt in: move provider API keys into the OS keychain (refuses if unavailable)
+ */
+async migrateSecretsToKeychain() : Promise<Result<SecretMigrationReport, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("migrate_secrets_to_keychain") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Opt out: move provider API keys from the OS keychain back into the database
+ */
+async restoreSecretsFromKeychain() : Promise<Result<SecretMigrationReport, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("restore_secrets_from_keychain") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Manually create a database backup
  */
 async createDbBackup() : Promise<Result<string, CommandErrorPayload>> {
@@ -171,6 +204,39 @@ export type CommandErrorPayload = { code: string; message: string; key: string |
  */
 export type ConfigTransferResult = { success: boolean; message: string; filePath?: string | null; backupId?: string | null; warning?: string | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+export type SecretMigrationFailure = { appType: string; providerId: string; providerName: string; error: string }
+/**
+ * Outcome of moving keys into or out of the keychain.
+ */
+export type SecretMigrationReport = { 
+/**
+ * Providers whose row was rewritten.
+ */
+providers: number; 
+/**
+ * Secret fields moved.
+ */
+secrets: number; 
+/**
+ * Providers left untouched because of an error.
+ */
+failures: SecretMigrationFailure[] }
+/**
+ * Current keychain state for the settings page.
+ */
+export type SecretStorageStatus = { 
+/**
+ * New and edited provider keys go to the keychain.
+ */
+enabled: boolean; 
+/**
+ * Provider secrets stored as keychain references.
+ */
+keychainSecrets: number; 
+/**
+ * Provider secrets still stored in plaintext in the database.
+ */
+databaseSecrets: number }
 /**
  * 数据库存储占用（DB-05）
  */

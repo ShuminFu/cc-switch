@@ -32,6 +32,14 @@ export interface StorageStats {
   streamCheckRows: number;
 }
 
+/** 由 Rust 生成（FEAT-12） */
+export type SecretStorageStatus =
+  import("./bindings/import_export").SecretStorageStatus;
+
+/** 由 Rust 生成（FEAT-12） */
+export type SecretMigrationReport =
+  import("./bindings/import_export").SecretMigrationReport;
+
 export const settingsApi = {
   async get(): Promise<Settings> {
     return await unwrapAs(settingsCommands.getSettings());
@@ -143,6 +151,21 @@ export const settingsApi = {
   /** VACUUM 数据库并截断 WAL，返回压缩后的占用（DB-05） */
   async compactDatabase(): Promise<StorageStats> {
     return await unwrap(importexportCommands.compactDatabase());
+  },
+
+  /** 供应商密钥存放位置：系统钥匙串 / 数据库（FEAT-12） */
+  async getSecretStorageStatus(): Promise<SecretStorageStatus> {
+    return await unwrap(importexportCommands.getSecretStorageStatus());
+  },
+
+  /** 把供应商密钥移入系统钥匙串；钥匙串不可用时报错且不做任何改动（FEAT-12） */
+  async migrateSecretsToKeychain(): Promise<SecretMigrationReport> {
+    return await unwrap(importexportCommands.migrateSecretsToKeychain());
+  },
+
+  /** 把供应商密钥从系统钥匙串移回数据库（FEAT-12） */
+  async restoreSecretsFromKeychain(): Promise<SecretMigrationReport> {
+    return await unwrap(importexportCommands.restoreSecretsFromKeychain());
   },
 
   /** 上次运行崩溃时返回摘要并清除标记（只提示一次，PLAT-07） */

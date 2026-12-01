@@ -44,6 +44,7 @@ pub use dao::usage_rollup::RollupTimezoneInfo;
 pub use dao::FailoverQueueItem;
 pub use dao::Profile;
 pub use dao::SessionAnnotation;
+pub use dao::{SecretMigrationReport, SecretStorageStatus};
 
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
@@ -86,6 +87,8 @@ pub struct Database {
     /// 任意写入时递增，Backup API 整库写回时由调用方手动递增。
     settings_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     settings_cache: Mutex<(u64, std::collections::HashMap<String, Option<String>>)>,
+    /// 供应商密钥的系统钥匙串存储与解析缓存（FEAT-12）
+    pub(crate) secrets: crate::services::secret_store::SecretVault,
 }
 
 /// 文件数据库的连接参数（REF-04 第一步）。
@@ -194,6 +197,7 @@ impl Database {
             conn: Mutex::new(conn),
             settings_generation,
             settings_cache: Mutex::new((0, Default::default())),
+            secrets: crate::services::secret_store::SecretVault::keyring(),
         };
         db.create_tables()?;
 
@@ -254,6 +258,15 @@ impl Database {
 
     /// 创建内存数据库（用于测试）
     pub fn memory() -> Result<Self, AppError> {
+        Self::memory_with_secret_store(std::sync::Arc::new(
+            crate::services::secret_store::MemoryStore::default(),
+        ))
+    }
+
+    /// 内存数据库 + 指定的密钥存储（测试注入内存钥匙串，FEAT-12）
+    pub(crate) fn memory_with_secret_store(
+        store: std::sync::Arc<dyn crate::services::secret_store::SecretStore>,
+    ) -> Result<Self, AppError> {
         let mut conn =
             Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -269,6 +282,7 @@ impl Database {
             conn: Mutex::new(conn),
             settings_generation,
             settings_cache: Mutex::new((0, Default::default())),
+            secrets: crate::services::secret_store::SecretVault::new(store),
         };
         db.create_tables()?;
         db.ensure_model_pricing_seeded()?;
