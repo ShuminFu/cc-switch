@@ -7,7 +7,7 @@
     "tools_other": "{{count}} tools",
     "latency": "{{ms}} ms",
     "approve": "Approve",
-    "unapprovedHint": "Imported via link: approve it before cc-switch starts this server for a health check.",
+    "unapprovedHint": "Imported via link or team bundle: it is not written to any app's config, and cc-switch does not start it, until you approve it.",
     "status": {
       "healthy": "Healthy",
       "unhealthy": "Failing",
