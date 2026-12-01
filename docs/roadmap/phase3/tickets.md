@@ -1117,8 +1117,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] e2e: the request that crosses a $1 session budget passes, the next one in that session is blocked, another session is not.
-- [ ] Budgets of the new scopes show progress in the Budgets panel and the tray.
+- [x] e2e: the request that crosses a $1 session budget passes, the next one in that session is blocked, another session is not.
+- [x] Budgets of the new scopes show progress in the Budgets panel and the tray.
 
 **Depends on:** —
 
@@ -1139,7 +1139,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Unit tests for window boundaries across DST changes; a rolling budget frees up as old requests leave the window.
+- [x] Unit tests for window boundaries across DST changes; a rolling budget frees up as old requests leave the window.
 
 **Depends on:** —
 
@@ -1160,8 +1160,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Output in < 50 ms with the app closed (bench on a 100k-row database).
-- [ ] Installing/removing the status line round-trips `settings.json`.
+- [x] Output in < 50 ms with the app closed (bench on a 100k-row database).
+- [x] Installing/removing the status line round-trips `settings.json`.
 
 **Depends on:** OB-01 (budget display)
 
@@ -1203,7 +1203,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Unit tests on pricing fixtures; the figure is in CSV/JSON exports (CO-03).
+- [x] Unit tests on pricing fixtures; the figure is in CSV/JSON exports (CO-03).
 
 **Depends on:** —
 
@@ -1224,7 +1224,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A fixture with one unpriced model shows its token count and the action; adding the price backfills and the warning disappears.
+- [x] A fixture with one unpriced model shows its token count and the action; adding the price backfills and the warning disappears.
 
 **Depends on:** —
 

@@ -50,6 +50,19 @@ Budget: scanning a 1 MB prompt adds < **5 ms**. Bench: `src-tauri/benches/secret
 
 With scanning off (the default) the body is not walked at all.
 
+## Status line and latency percentiles (OB-03, OB-04)
+
+Bench: `src-tauri/benches/usage_queries.rs` (`cargo bench --features bench --bench usage_queries`). The database is seeded by `bench_api::seed_usage_database` (30 days of proxied requests over 8 providers, 6 models, 500 sessions and three budgets).
+
+| | budget | measured |
+|---|---|---|
+| `statusline/100k_rows`: open read-only + provider, session cost, today, nearest budget | < 50 ms | 2.4 ms |
+| `latency_percentiles/1m_rows`: p50 / p95 latency and first token per provider and model, 30 days | < 200 ms | 583 ms (over budget, see below) |
+
+The latency query is over its budget: on this VM SQLite alone needs ~350 ms to scan 1M wide rows through the `created_at` index (~220 ms as a full table scan, ~155 ms with a narrow covering index), before grouping. Exact percentiles need every value in the range, so reaching < 200 ms needs either a dedicated covering index (write cost on every logged request) or per-day latency histograms (approximate). Neither is in place yet; ranges of a few days (the common case) are proportionally faster. Rust-side work uses O(n) selection (`select_percentiles`) instead of sorting.
+
+The status line never runs `Database::init` (no migrations, no keychain); it opens the file read-only and runs indexed queries. Percentiles are exact (nearest rank) over one scan of the range, grouped in Rust without allocating per row.
+
 ## Request memory (NX-01)
 
 Budget: proxying a large request costs less than **2×** the body in proxy heap, for one attempt and for three failover attempts alike.

@@ -65,6 +65,12 @@ The table is the only source of truth. The legacy `enabled_<app>` columns on `mc
 * Secret scanning (RT-08) stores its mode as JSON in `settings` under `proxy_secret_scan.<app>`; no table.
 * Provider network settings (RT-07) and context windows (RT-04) live in the provider `meta` JSON (`outboundProxy`, `caBundle` — a path only — and `contextWindow`); no migration.
 
+## Cost & observability (OB-01..OB-06, v29)
+
+* `proxy_request_logs.saved_cost_usd TEXT` (v29): for response-cache hits (`request_tag = 'cache_hit'`), the cost the hit avoided — the cached response's usage priced like a real request. The hit row itself keeps no tokens and cost 0. The v28 arm of the migration loop is a placeholder for a parallel change.
+* Budgets stay JSON in `settings.usage_budgets`; the new scopes (`session`, `project` with `projectId`), periods (`weekly` with `weekStart`, `rolling` with `rollingHours`) and `unpricedUsdPerMtok` are optional fields, so older budget lists still parse. Session spend uses `idx_request_logs_session`; rolling windows use the `(provider_id, app_type, created_at)` / `created_at` indexes.
+* The Claude Code status line (OB-03) is recorded in `live-overlay.json` (`claudeStatusLine`), not in the database.
+
 ## Prices
 
 Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strings). `builtin_pricing_json_is_valid` checks ids are unique and prices are non-negative numbers.
