@@ -376,4 +376,129 @@ describe("DeepLinkImportDialog", () => {
     });
     error.mockRestore();
   });
+
+  // REF-26: behaviour pinned before the dialog was split into a state hook
+  // and presentational parts.
+  it("shows the Claude model fields, notes and usage script details", async () => {
+    renderDialog();
+    await receive(
+      providerRequest({
+        haikuModel: "haiku-x",
+        sonnetModel: "sonnet-x",
+        opusModel: "opus-x",
+        model: "multi-x",
+        notes: "team relay",
+        usageScript: btoa("return 1"),
+        usageEnabled: false,
+        usageApiKey: "usage-key-123",
+        usageBaseUrl: "https://usage.example.com",
+        usageAutoInterval: 15,
+      }),
+    );
+
+    for (const text of [
+      "deeplink.haikuModel",
+      "haiku-x",
+      "deeplink.sonnetModel",
+      "sonnet-x",
+      "deeplink.opusModel",
+      "opus-x",
+      "deeplink.multiModel",
+      "multi-x",
+      "team relay",
+      "deeplink.usageScriptDisabled",
+      `usag${"*".repeat(12)}`,
+      "https://usage.example.com",
+      "deeplink.usageAutoIntervalValue",
+    ]) {
+      expect(screen.getByText(text)).toBeInTheDocument();
+    }
+  });
+
+  it("shows a Codex config preview with masked auth and the TOML", async () => {
+    const config = b64({
+      auth: { OPENAI_API_KEY: "sk-codex-secret-999" },
+      config: 'model = "gpt-x"',
+    });
+    const request = providerRequest({ app: "codex", config, model: "gpt-x" });
+    deeplinkMock.mergeDeeplinkConfig.mockResolvedValue(request);
+    renderDialog();
+    await receive(request);
+
+    expect(screen.getByText("deeplink.model")).toBeInTheDocument();
+    expect(screen.getByText(`sk-codex${"*".repeat(12)}`)).toBeInTheDocument();
+    expect(screen.getByText('model = "gpt-x"')).toBeInTheDocument();
+    expect(screen.queryByText("sk-codex-secret-999")).not.toBeInTheDocument();
+  });
+
+  it("shows a Gemini config preview with masked keys", async () => {
+    const config = b64({
+      GEMINI_API_KEY: "gm-secret-key-0001",
+      GEMINI_MODEL: "gemini-x",
+    });
+    const request = providerRequest({ app: "gemini", config });
+    deeplinkMock.mergeDeeplinkConfig.mockResolvedValue(request);
+    renderDialog();
+    await receive(request);
+
+    expect(screen.getByText(`gm-secre${"*".repeat(12)}`)).toBeInTheDocument();
+    expect(screen.getByText("gemini-x")).toBeInTheDocument();
+  });
+
+  it("imports a skill and refreshes the skills list", async () => {
+    deeplinkMock.importFromDeeplink.mockResolvedValue({
+      type: "skill",
+      key: "owner/repo:skill",
+    });
+    const client = renderDialog();
+    const refetch = vi.spyOn(client, "refetchQueries");
+    await receive({
+      version: "v1",
+      resource: "skill",
+      repo: "owner/repo",
+      directory: "skills/x",
+      branch: "main",
+    });
+
+    expect(screen.getByText("deeplink.importSkill")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "deeplink.import" }));
+
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "deeplink.skillImportSuccess",
+        expect.objectContaining({ closeButton: true }),
+      ),
+    );
+    expect(refetch).toHaveBeenCalledWith({
+      queryKey: ["skills"],
+      type: "all",
+    });
+  });
+
+  it("reports a fully successful MCP import", async () => {
+    deeplinkMock.importFromDeeplink.mockResolvedValue({
+      type: "mcp",
+      importedCount: 2,
+      importedIds: ["a", "b"],
+      failed: [],
+    });
+    renderDialog();
+    await receive({
+      version: "v1",
+      resource: "mcp",
+      apps: "claude,codex",
+      config: b64({ mcpServers: { a: {}, b: {} } }),
+    });
+
+    expect(screen.getByText("deeplink.importMcp")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "deeplink.import" }));
+
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "deeplink.mcpImportSuccess",
+        expect.objectContaining({ closeButton: true }),
+      ),
+    );
+    expect(toastMock.warning).not.toHaveBeenCalled();
+  });
 });
