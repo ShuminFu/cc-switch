@@ -52,6 +52,95 @@ export function missingGuideTranslations(files) {
   return problems;
 }
 
+const CONTRIBUTING_SPLIT = "\n---\n\n# 贡献指南";
+
+/** `a/{b,c}.json` -> [`a/b.json`, `a/c.json`] (one level). */
+function expandBraces(text) {
+  const m = /\{([^{}]+)\}/.exec(text);
+  if (!m) return [text];
+  return m[1]
+    .split(",")
+    .map(
+      (part) =>
+        text.slice(0, m.index) + part + text.slice(m.index + m[0].length),
+    );
+}
+
+/** Repository paths written in backticks or relative links. */
+export function mentionedPaths(markdown) {
+  const out = new Set();
+  for (const m of markdown.matchAll(/`([^`\s]+)`/g)) {
+    const token = m[1].replace(/[.,:;]+$/, "");
+    if (/^[a-z]+:\/\//i.test(token) || token.startsWith("--")) continue;
+    // Path-like: a directory separator or a file name with an extension we
+    // keep in the repository; package.json#field counts as package.json.
+    const file = token.split("#")[0];
+    if (
+      file.includes("/") ||
+      /^[\w.-]+\.(md|json|toml|ya?ml|mjs|ts|tsx|rs|sh)$/.test(file) ||
+      /^\.[\w-]+$/.test(file)
+    ) {
+      if (/[*]/.test(file) || /^[A-Z_]+=/.test(file)) continue;
+      for (const expanded of expandBraces(file)) out.add(expanded);
+    }
+  }
+  for (const m of markdown.matchAll(/\]\(\.\/([^)#\s]+)/g)) out.add(m[1]);
+  return [...out];
+}
+
+/** Mentioned paths of CONTRIBUTING that do not exist (CCS-1423). */
+export function missingContributingPaths(markdown, exists) {
+  return mentionedPaths(markdown).filter((p) => {
+    // `<feature>/<lng>.json`: the directory before the placeholder must exist.
+    const concrete = p.includes("<") ? p.slice(0, p.indexOf("<")) : p;
+    return !exists(concrete.replace(/\/$/, "") || ".");
+  });
+}
+
+/**
+ * The English and Chinese halves of CONTRIBUTING describe the same things:
+ * same headings structure, commands, paths, code blocks and checklist.
+ */
+export function contributingSectionDiffs(markdown) {
+  const at = markdown.indexOf(CONTRIBUTING_SPLIT);
+  if (at < 0) return ["CONTRIBUTING.md: no Chinese section (# 贡献指南)"];
+  const halves = [markdown.slice(0, at), markdown.slice(at)];
+  const shape = (text) => ({
+    headings: (text.match(/^#{2,3} /gm) ?? []).length,
+    tableRows: (text.match(/^\| `/gm) ?? []).length,
+    checklist: (text.match(/^- \[ \]/gm) ?? []).length,
+    // Comment lines inside code blocks are translated.
+    codeBlocks: (text.match(/^```[\s\S]*?^```/gm) ?? [])
+      .join("\n")
+      .split("\n")
+      .filter((line) => !line.startsWith("#"))
+      .join("\n"),
+    code: [...new Set([...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]))]
+      .sort()
+      .join("\n"),
+  });
+  const [en, zh] = halves.map(shape);
+  const diffs = [];
+  for (const key of Object.keys(en)) {
+    if (en[key] !== zh[key]) {
+      if (key === "code") {
+        const a = new Set(en.code.split("\n"));
+        const b = new Set(zh.code.split("\n"));
+        const onlyEn = [...a].filter((x) => !b.has(x));
+        const onlyZh = [...b].filter((x) => !a.has(x));
+        diffs.push(
+          `CONTRIBUTING.md: inline code differs between English and Chinese (only English: ${onlyEn.join(", ") || "-"}; only Chinese: ${onlyZh.join(", ") || "-"})`,
+        );
+      } else {
+        diffs.push(
+          `CONTRIBUTING.md: ${key} differ between English and Chinese`,
+        );
+      }
+    }
+  }
+  return diffs;
+}
+
 function listFiles(dir, base = dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -85,6 +174,17 @@ function main() {
       if (!sets.en.has(f)) problems.push(`docs/user-manual/en/${f} is missing`);
     }
   }
+
+  const contributing = fs.readFileSync(
+    path.join(root, "CONTRIBUTING.md"),
+    "utf8",
+  );
+  for (const p of missingContributingPaths(contributing, (rel) =>
+    fs.existsSync(path.join(root, rel)),
+  )) {
+    problems.push(`CONTRIBUTING.md mentions ${p}, which does not exist`);
+  }
+  problems.push(...contributingSectionDiffs(contributing));
 
   for (const f of fs.readdirSync(root)) {
     if (f.endsWith(".md") && !ROOT_DOCS.has(f)) {

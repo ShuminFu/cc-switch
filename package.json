@@ -30,7 +30,8 @@
     "gen:ipc-types": "node scripts/ipc-types.mjs",
     "check:ipc-types": "node scripts/ipc-types.mjs --check",
     "release:notes": "node scripts/release-notes.mjs",
-    "test:e2e": "node --test --test-reporter=spec e2e/smoke.test.mjs"
+    "test:e2e": "node --test --test-reporter=spec e2e/smoke.test.mjs",
+    "gate": "node scripts/gate.mjs"
   },
   "keywords": [],
   "author": "Jason Young",
