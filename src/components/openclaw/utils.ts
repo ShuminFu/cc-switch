@@ -41,7 +41,9 @@ export function isOpenClawToolsProfile(
   );
 }
 
-export function getOpenClawToolsProfileSelectValue(profile?: string): string {
+export function getOpenClawToolsProfileSelectValue(
+  profile?: string | null,
+): string {
   if (!profile) {
     return OPENCLAW_UNSET_PROFILE;
   }
@@ -50,7 +52,9 @@ export function getOpenClawToolsProfileSelectValue(profile?: string): string {
     : OPENCLAW_UNSUPPORTED_PROFILE;
 }
 
-export function getOpenClawUnsupportedProfile(profile?: string): string | null {
+export function getOpenClawUnsupportedProfile(
+  profile?: string | null,
+): string | null {
   if (!profile || isOpenClawToolsProfile(profile)) {
     return null;
   }

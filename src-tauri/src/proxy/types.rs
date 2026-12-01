@@ -358,7 +358,21 @@ pub struct LogConfig {
     /// 总开关：是否启用日志
     pub enabled: bool,
     /// 日志级别: error, warn, info, debug, trace
+    #[specta(type = LogLevelShape)]
     pub level: String,
+}
+
+/// `LogConfig.level` 在生成的 TS 中的取值（REF-02）。运行时仍存为字符串，
+/// 未知值由 `to_level_filter` 回落为 `info`。
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "LogLevel", rename_all = "lowercase")]
+#[allow(dead_code)]
+pub enum LogLevelShape {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
 }
 
 impl Default for LogConfig {

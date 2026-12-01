@@ -133,9 +133,11 @@ pub struct OpenClawModelCost {
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct OpenClawDefaultModel {
     pub primary: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    // `default` 放在最后：specta 按顺序解析，才会导出为可选字段（REF-02）
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub fallbacks: Vec<String>,
     #[serde(flatten)]
+    #[specta(type = crate::bindings::ExtraFields)]
     pub extra: HashMap<String, Value>,
 }
 
@@ -145,6 +147,7 @@ pub struct OpenClawModelCatalogEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
     #[serde(flatten)]
+    #[specta(type = crate::bindings::ExtraFields)]
     pub extra: HashMap<String, Value>,
 }
 
@@ -156,6 +159,7 @@ pub struct OpenClawAgentsDefaults {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<HashMap<String, OpenClawModelCatalogEntry>>,
     #[serde(flatten)]
+    #[specta(type = crate::bindings::ExtraFields)]
     pub extra: HashMap<String, Value>,
 }
 
@@ -173,6 +177,7 @@ pub struct OpenClawAgents {
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct OpenClawEnvConfig {
     #[serde(flatten)]
+    #[specta(type = crate::bindings::ExtraFields)]
     pub vars: HashMap<String, Value>,
 }
 
@@ -181,11 +186,14 @@ pub struct OpenClawEnvConfig {
 pub struct OpenClawToolsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    // `default` 放在最后：specta 按顺序解析，才会导出为可选字段（REF-02）
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub allow: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    // `default` 放在最后：specta 按顺序解析，才会导出为可选字段（REF-02）
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub deny: Vec<String>,
     #[serde(flatten)]
+    #[specta(type = crate::bindings::ExtraFields)]
     pub extra: HashMap<String, Value>,
 }
 
@@ -1246,5 +1254,26 @@ mod tests {
             let written = fs::read_to_string(get_openclaw_config_path()).unwrap();
             assert!(written.contains("\"providers\": {}"));
         });
+    }
+
+    /// 调整 serde 属性顺序（为生成可选的 TS 字段）不改变线上格式（REF-02）
+    #[test]
+    fn section_types_round_trip_unchanged() {
+        let tools = serde_json::json!({"profile": "coding", "allow": ["a"], "x": {"y": 1}});
+        let parsed: super::OpenClawToolsConfig = serde_json::from_value(tools.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), tools);
+
+        let bare = serde_json::json!({"profile": "full"});
+        let parsed: super::OpenClawToolsConfig = serde_json::from_value(bare.clone()).unwrap();
+        assert!(parsed.allow.is_empty() && parsed.deny.is_empty());
+        assert_eq!(
+            serde_json::to_string(&parsed).unwrap(),
+            r#"{"profile":"full"}"#
+        );
+
+        let model = serde_json::json!({"primary": "p", "extra": true});
+        let parsed: super::OpenClawDefaultModel = serde_json::from_value(model.clone()).unwrap();
+        assert!(parsed.fallbacks.is_empty());
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), model);
     }
 }

@@ -1,6 +1,6 @@
 import { commands as providerCommands } from "./bindings/provider";
 import { commands as usageCommands } from "./bindings/usage";
-import { unwrap, trustArg } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 import type {
   UsageSummary,
   UsageSummaryByApp,
@@ -153,9 +153,7 @@ export const usageApi = {
     page: number = 0,
     pageSize: number = 20,
   ): Promise<PaginatedLogs> => {
-    return unwrap(
-      usageCommands.getRequestLogs(trustArg(filters), page, pageSize),
-    );
+    return unwrap(usageCommands.getRequestLogs(filters, page, pageSize));
   },
 
   getRequestDetail: async (requestId: string): Promise<RequestLog | null> => {
@@ -183,7 +181,7 @@ export const usageApi = {
         outputCost,
         cacheReadCost,
         cacheCreationCost,
-        trustArg(tiers ?? null),
+        tiers ?? null,
       ),
     );
   },

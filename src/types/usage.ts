@@ -41,13 +41,9 @@ export interface ModelPricing {
   cacheCreation1hCostPerMillion?: string | null;
 }
 
-/** 编辑器提交的分档定价；空字符串表示使用内置默认 */
-export interface PricingTiersInput {
-  longContextThreshold?: number | null;
-  longContextInputCost?: string;
-  longContextOutputCost?: string;
-  cacheCreation1hCost?: string;
-}
+/** 编辑器提交的分档定价；空字符串表示使用内置默认。由 Rust 生成（REF-02） */
+export type PricingTiersInput =
+  import("@/lib/api/bindings/usage").PricingTiersInput;
 
 export interface UsageSummary {
   totalRequests: number;
@@ -104,14 +100,8 @@ export interface ModelStats {
   unpricedRequestCount?: number;
 }
 
-export interface LogFilters {
-  appType?: string;
-  providerName?: string;
-  model?: string;
-  statusCode?: number;
-  startDate?: number;
-  endDate?: number;
-}
+/** 请求日志过滤器，由 Rust 生成（REF-02） */
+export type LogFilters = import("@/lib/api/bindings/usage").LogFilters;
 
 /**
  * Dashboard 顶栏的全局筛选维度，作用于 Hero / 趋势图 / 三个统计 Tab。

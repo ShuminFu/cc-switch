@@ -505,9 +505,15 @@ pub struct ModelPricingInfo {
 #[derive(Debug, Clone, Default, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PricingTiersInput {
+    #[specta(optional)]
     pub long_context_threshold: Option<i64>,
+    #[specta(optional)]
     pub long_context_input_cost: Option<String>,
+    #[specta(optional)]
     pub long_context_output_cost: Option<String>,
+    // specta 会把 `1h` 转成 `1H`，与 serde 的 camelCase 不一致；显式命名让两者一致
+    #[serde(rename = "cacheCreation1hCost")]
+    #[specta(optional)]
     pub cache_creation_1h_cost: Option<String>,
 }
 
@@ -548,6 +554,26 @@ impl PricingTiersInput {
 #[cfg(test)]
 mod pricing_tiers_input_tests {
     use super::PricingTiersInput;
+
+    /// 显式的 `cacheCreation1hCost` 与原先 serde camelCase 推导出的键一致，
+    /// 缺省字段仍为 None（REF-02：生成的 TS 现在与线上格式一致）
+    #[test]
+    fn wire_keys_match_serde_camel_case() {
+        let t: PricingTiersInput = serde_json::from_value(serde_json::json!({
+            "longContextThreshold": 1,
+            "longContextInputCost": "2",
+            "longContextOutputCost": "3",
+            "cacheCreation1hCost": "4"
+        }))
+        .unwrap();
+        assert_eq!(t.long_context_threshold, Some(1));
+        assert_eq!(t.long_context_input_cost.as_deref(), Some("2"));
+        assert_eq!(t.long_context_output_cost.as_deref(), Some("3"));
+        assert_eq!(t.cache_creation_1h_cost.as_deref(), Some("4"));
+
+        let empty: PricingTiersInput = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(empty.long_context_threshold.is_none() && empty.cache_creation_1h_cost.is_none());
+    }
 
     #[test]
     fn blanks_become_null_and_invalid_values_are_rejected() {

@@ -438,7 +438,7 @@ export const settingsApi = {
   },
 
   async getLogConfig(): Promise<LogConfig> {
-    return await unwrapAs(settingsCommands.getLogConfig());
+    return await unwrap(settingsCommands.getLogConfig());
   },
 
   async setLogConfig(config: LogConfig): Promise<boolean> {
@@ -469,13 +469,8 @@ export interface ToolInstallationReport {
 // 由 Rust 生成（REF-02）
 export type RectifierConfig = import("./bindings/settings").RectifierConfig;
 export type OptimizerConfig = import("./bindings/settings").OptimizerConfig;
-export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
-export type LogConfig = Omit<
-  import("./bindings/settings").LogConfig,
-  "level"
-> & {
-  level: LogLevel;
-};
+export type LogLevel = import("./bindings/settings").LogLevel;
+export type LogConfig = import("./bindings/settings").LogConfig;
 
 /** 由 Rust 生成（DB-F1：含固定、备注、schema 版本、日志标记与数量） */
 export type BackupEntry = import("./bindings/import_export").BackupEntry;

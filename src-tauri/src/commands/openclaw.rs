@@ -36,8 +36,11 @@ pub fn get_openclaw_live_provider_ids() -> Result<Vec<String>, AppError> {
 #[specta::specta]
 pub fn get_openclaw_live_provider(
     #[allow(non_snake_case)] providerId: String,
-) -> Result<Option<serde_json::Value>, AppError> {
-    (openclaw_config::get_provider(&providerId).map_err(|e| e.to_string())).map_err(AppError::from)
+) -> Result<Option<crate::bindings::Shaped<crate::bindings::ExtraFields>>, AppError> {
+    // 原样返回 live JSON 对象，仅在生成的 TS 中声明为对象（REF-02）
+    openclaw_config::get_provider(&providerId)
+        .map(|provider| provider.map(crate::bindings::Shaped::new))
+        .map_err(|e| AppError::from(e.to_string()))
 }
 
 /// Scan openclaw.json for known configuration hazards.

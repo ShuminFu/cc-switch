@@ -612,16 +612,13 @@ export interface OpenCodeMcpServerSpec {
 export type OpenClawModel =
   import("./lib/api/bindings/provider_settings").OpenClawModel;
 
-// OpenClaw 默认模型配置（agents.defaults.model）
-export interface OpenClawDefaultModel {
-  primary: string;
-  fallbacks?: string[];
-}
+/** OpenClaw 默认模型配置（agents.defaults.model），由 Rust 生成（REF-02） */
+export type OpenClawDefaultModel =
+  import("./lib/api/bindings/openclaw").OpenClawDefaultModel;
 
-// OpenClaw 模型目录条目（agents.defaults.models 中的值）
-export interface OpenClawModelCatalogEntry {
-  alias?: string;
-}
+/** OpenClaw 模型目录条目（agents.defaults.models 中的值），由 Rust 生成（REF-02） */
+export type OpenClawModelCatalogEntry =
+  import("./lib/api/bindings/openclaw").OpenClawModelCatalogEntry;
 
 /** 由 Rust 生成（REF-02） */
 export type OpenClawHealthWarning =
@@ -635,27 +632,17 @@ export type OpenClawToolsProfile = "minimal" | "coding" | "messaging" | "full";
 export type OpenClawProviderConfig =
   import("./lib/api/bindings/provider_settings").OpenClawProviderConfig;
 
-// OpenClaw agents.defaults 完整配置
-export interface OpenClawAgentsDefaults {
-  model?: OpenClawDefaultModel;
-  models?: Record<string, OpenClawModelCatalogEntry>;
-  timeoutSeconds?: number;
-  timeout?: number;
-  [key: string]: unknown; // preserve unknown fields
-}
+/** OpenClaw agents.defaults 完整配置（未知字段原样保留），由 Rust 生成（REF-02） */
+export type OpenClawAgentsDefaults =
+  import("./lib/api/bindings/openclaw").OpenClawAgentsDefaults;
 
-// OpenClaw env 配置（openclaw.json 的 env 节点）
-export interface OpenClawEnvConfig {
-  [key: string]: unknown;
-}
+/** OpenClaw env 配置（openclaw.json 的 env 节点），由 Rust 生成（REF-02） */
+export type OpenClawEnvConfig =
+  import("./lib/api/bindings/openclaw").OpenClawEnvConfig;
 
-// OpenClaw tools 配置（openclaw.json 的 tools 节点）
-export interface OpenClawToolsConfig {
-  profile?: OpenClawToolsProfile | string;
-  allow?: string[];
-  deny?: string[];
-  [key: string]: unknown; // preserve unknown fields
-}
+/** OpenClaw tools 配置（openclaw.json 的 tools 节点），由 Rust 生成（REF-02） */
+export type OpenClawToolsConfig =
+  import("./lib/api/bindings/openclaw").OpenClawToolsConfig;
 
 // ============================================================================
 // Hermes Agent 专属配置

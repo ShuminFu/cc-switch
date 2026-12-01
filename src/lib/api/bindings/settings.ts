@@ -547,7 +547,12 @@ enabled: boolean;
 /**
  * 日志级别: error, warn, info, debug, trace
  */
-level: string }
+level: LogLevel }
+/**
+ * `LogConfig.level` 在生成的 TS 中的取值（REF-02）。运行时仍存为字符串，
+ * 未知值由 `to_level_filter` 回落为 `info`。
+ */
+export type LogLevel = "error" | "warn" | "info" | "debug" | "trace"
 /**
  * 请求优化器配置
  * 

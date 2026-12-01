@@ -130,11 +130,17 @@ pub struct ModelStats {
 #[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LogFilters {
+    #[specta(optional)]
     pub app_type: Option<String>,
+    #[specta(optional)]
     pub provider_name: Option<String>,
+    #[specta(optional)]
     pub model: Option<String>,
+    #[specta(optional)]
     pub status_code: Option<u16>,
+    #[specta(optional)]
     pub start_date: Option<i64>,
+    #[specta(optional)]
     pub end_date: Option<i64>,
 }
 

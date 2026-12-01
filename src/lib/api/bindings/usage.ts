@@ -202,7 +202,7 @@ export type DataSourceSummary = { dataSource: string; requestCount: number; tota
 /**
  * 请求日志过滤器
  */
-export type LogFilters = { appType: string | null; providerName: string | null; model: string | null; statusCode: number | null; startDate: number | null; endDate: number | null }
+export type LogFilters = { appType?: string | null; providerName?: string | null; model?: string | null; statusCode?: number | null; startDate?: number | null; endDate?: number | null }
 /**
  * 模型定价信息
  */
@@ -234,7 +234,7 @@ export type PaginatedLogs = { data: RequestLogDetail[]; total: number; page: num
 /**
  * 编辑器提交的分档定价（USE-11）。空字符串表示"使用内置默认"（存为 NULL）。
  */
-export type PricingTiersInput = { longContextThreshold: number | null; longContextInputCost: string | null; longContextOutputCost: string | null; cacheCreation1HCost: string | null }
+export type PricingTiersInput = { longContextThreshold?: number | null; longContextInputCost?: string | null; longContextOutputCost?: string | null; cacheCreation1hCost?: string | null }
 /**
  * Provider 限额状态
  */

@@ -34,7 +34,7 @@ async getOpenclawLiveProviderIds() : Promise<Result<string[], CommandErrorPayloa
 /**
  * Get a single OpenClaw provider fragment from live config.
  */
-async getOpenclawLiveProvider(providerId: string) : Promise<Result<JsonValue | null, CommandErrorPayload>> {
+async getOpenclawLiveProvider(providerId: string) : Promise<Result<Partial<{ [key in string]: unknown }> | null, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_openclaw_live_provider", { providerId }) };
 } catch (e) {
@@ -183,19 +183,18 @@ export type CommandErrorPayload = { code: string; message: string; key: string |
  * 子类别：目前为 SQLite 错误类别（`DATABASE` 错误）
  */
 detail: string | null }
-export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
  * OpenClaw agents.defaults 配置
  */
-export type OpenClawAgentsDefaults = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { model?: OpenClawDefaultModel | null; models?: Partial<{ [key in string]: OpenClawModelCatalogEntry }> | null }
+export type OpenClawAgentsDefaults = (Partial<{ [key in string]: unknown }>) & { model?: OpenClawDefaultModel | null; models?: Partial<{ [key in string]: OpenClawModelCatalogEntry }> | null }
 /**
  * OpenClaw 默认模型配置（agents.defaults.model）
  */
-export type OpenClawDefaultModel = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { primary: string; fallbacks: string[] }
+export type OpenClawDefaultModel = (Partial<{ [key in string]: unknown }>) & { primary: string; fallbacks?: string[] }
 /**
  * OpenClaw env 配置（openclaw.json 的 env 节点）
  */
-export type OpenClawEnvConfig = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>)
+export type OpenClawEnvConfig = (Partial<{ [key in string]: unknown }>)
 /**
  * OpenClaw 健康检查警告
  */
@@ -203,11 +202,11 @@ export type OpenClawHealthWarning = { code: string; message: string; path?: stri
 /**
  * OpenClaw 模型目录条目（agents.defaults.models 中的值）
  */
-export type OpenClawModelCatalogEntry = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { alias?: string | null }
+export type OpenClawModelCatalogEntry = (Partial<{ [key in string]: unknown }>) & { alias?: string | null }
 /**
  * OpenClaw tools 配置（openclaw.json 的 tools 节点）
  */
-export type OpenClawToolsConfig = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { profile?: string | null; allow: string[]; deny: string[] }
+export type OpenClawToolsConfig = (Partial<{ [key in string]: unknown }>) & { profile?: string | null; allow?: string[]; deny?: string[] }
 /**
  * OpenClaw 写入结果
  */
