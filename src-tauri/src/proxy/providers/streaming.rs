@@ -145,8 +145,19 @@ fn build_message_delta_event(stop_reason: Option<String>, usage_json: Option<Val
     })
 }
 
-/// 创建 Anthropic SSE 流
+/// 创建 Anthropic SSE 流（OpenAI Chat SSE → Anthropic SSE）
 pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
+    stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+    if super::canonical::CANONICAL_CHAT_BRIDGE {
+        futures::future::Either::Left(super::canonical::chat_stream_to_anthropic(stream))
+    } else {
+        futures::future::Either::Right(legacy_create_anthropic_sse_stream(stream))
+    }
+}
+
+/// 旧的直接转换实现（REF-13：规范化路径的对照基线，见 `canonical::parity_tests`）
+pub(crate) fn legacy_create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {

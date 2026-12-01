@@ -14,6 +14,7 @@
 mod adapter;
 pub(crate) mod additive;
 mod auth;
+pub(crate) mod canonical;
 mod claude;
 mod codex;
 pub(crate) mod codex_chat_common;

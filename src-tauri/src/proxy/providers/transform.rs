@@ -129,6 +129,18 @@ pub fn anthropic_to_openai_with_reasoning_content(
     body: Value,
     preserve_reasoning_content: bool,
 ) -> Result<Value, ProxyError> {
+    if super::canonical::CANONICAL_CHAT_BRIDGE {
+        super::canonical::anthropic_request_to_chat(body, preserve_reasoning_content)
+    } else {
+        legacy_anthropic_to_openai(body, preserve_reasoning_content)
+    }
+}
+
+/// 旧的直接转换实现（REF-13：规范化路径的对照基线，见 `canonical::parity_tests`）
+pub(crate) fn legacy_anthropic_to_openai(
+    body: Value,
+    preserve_reasoning_content: bool,
+) -> Result<Value, ProxyError> {
     let mut result = json!({});
 
     // NOTE: 模型映射由上游统一处理（proxy::model_mapper），格式转换层只做结构转换。
@@ -526,6 +538,15 @@ fn clean_schema_inner(mut schema: Value, is_root: bool) -> Value {
 
 /// OpenAI 响应 → Anthropic 响应
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
+    if super::canonical::CANONICAL_CHAT_BRIDGE {
+        super::canonical::chat_response_to_anthropic(body)
+    } else {
+        legacy_openai_to_anthropic(body)
+    }
+}
+
+/// 旧的直接转换实现（REF-13：规范化路径的对照基线，见 `canonical::parity_tests`）
+pub(crate) fn legacy_openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     let choices = body
         .get("choices")
         .and_then(|c| c.as_array())

@@ -119,9 +119,71 @@ pub(crate) fn append_utf8_safe(buffer: &mut String, remainder: &mut Vec<u8>, new
     }
 }
 
+/// 一个 SSE 事件：可选的 `event:` 名与一行 `data:` 负载（REF-13 codec 的流式单位）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SseEvent {
+    pub event: Option<String>,
+    pub data: String,
+}
+
+impl SseEvent {
+    pub(crate) fn named(event: &str, data: String) -> Self {
+        Self {
+            event: Some(event.to_string()),
+            data,
+        }
+    }
+
+    /// 把一个 SSE 块拆成事件：块内每一行 `data:` 各算一个事件（与既有桥接逐行
+    /// 处理 `data:` 的行为一致），共享块里的 `event:` 名。
+    pub(crate) fn parse_block(block: &str) -> Vec<Self> {
+        let event = block
+            .lines()
+            .find_map(|line| strip_sse_field(line, "event"))
+            .map(str::to_string);
+        block
+            .lines()
+            .filter_map(|line| strip_sse_field(line, "data"))
+            .map(|data| Self {
+                event: event.clone(),
+                data: data.to_string(),
+            })
+            .collect()
+    }
+
+    /// 序列化为线格式（`event: …\ndata: …\n\n`）
+    pub(crate) fn to_wire(&self) -> String {
+        match &self.event {
+            Some(event) => format!("event: {event}\ndata: {}\n\n", self.data),
+            None => format!("data: {}\n\n", self.data),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{append_utf8_safe, strip_sse_field, take_sse_block, take_sse_block_resume};
+    use super::{
+        append_utf8_safe, strip_sse_field, take_sse_block, take_sse_block_resume, SseEvent,
+    };
+
+    #[test]
+    fn sse_event_block_round_trip() {
+        let events = SseEvent::parse_block("event: ping\ndata: {\"a\":1}\ndata:[DONE]");
+        assert_eq!(
+            events,
+            vec![
+                SseEvent::named("ping", "{\"a\":1}".into()),
+                SseEvent::named("ping", "[DONE]".into()),
+            ]
+        );
+        assert_eq!(events[0].to_wire(), "event: ping\ndata: {\"a\":1}\n\n");
+        let bare = SseEvent {
+            event: None,
+            data: "x".into(),
+        };
+        assert_eq!(bare.to_wire(), "data: x\n\n");
+        assert!(SseEvent::parse_block(": comment").is_empty());
+    }
 
     #[test]
     fn strip_sse_field_accepts_optional_space() {
