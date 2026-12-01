@@ -149,7 +149,7 @@ describe("undoable deletes (UX-05)", () => {
     act(() => lastUndoAction().onClick());
     expect(result.current.pending.has("p1")).toBe(false);
     await act(async () => {
-      vi.advanceTimersByTime(UNDO_WINDOW_MS + 100);
+      await vi.advanceTimersByTimeAsync(UNDO_WINDOW_MS + 100);
     });
     expect(deleteProvider).not.toHaveBeenCalled();
   });
@@ -163,11 +163,13 @@ describe("undoable deletes (UX-05)", () => {
     await act(() => result.current.actions.handleConfirmAction());
 
     await act(async () => {
-      vi.advanceTimersByTime(UNDO_WINDOW_MS - 1);
+      await vi.advanceTimersByTimeAsync(UNDO_WINDOW_MS - 1);
     });
     expect(deleteProvider).not.toHaveBeenCalled();
+    // The async variant also settles the commit's promise chain, so the
+    // assertions below don't race it under a loaded test run.
     await act(async () => {
-      vi.advanceTimersByTime(2);
+      await vi.advanceTimersByTimeAsync(2);
     });
     expect(deleteProvider).toHaveBeenCalledWith("p1");
     expect(result.current.pending.has("p1")).toBe(false);
@@ -186,7 +188,7 @@ describe("undoable deletes (UX-05)", () => {
     );
     expect(result.current.has("fetch")).toBe(true);
     await act(async () => {
-      vi.advanceTimersByTime(UNDO_WINDOW_MS + 1);
+      await vi.advanceTimersByTimeAsync(UNDO_WINDOW_MS + 1);
     });
     expect(commit).toHaveBeenCalledTimes(1);
     expect(result.current.has("fetch")).toBe(false);
