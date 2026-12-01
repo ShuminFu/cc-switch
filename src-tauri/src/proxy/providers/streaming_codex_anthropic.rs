@@ -20,7 +20,7 @@ use super::transform_codex_anthropic::{
 use super::transform_codex_chat::CodexToolContext;
 use super::transform_responses::sanitize_anthropic_tool_use_input_json;
 use crate::proxy::json_canonical::canonicalize_tool_arguments_str;
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use crate::proxy::sse::{strip_sse_field, Codec};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Map, Value};
@@ -561,11 +561,11 @@ pub(crate) struct DecodedAnthropicSse {
 /// trailing blank line is processed, and an unterminated stream finalizes
 /// (or fails) exactly as at the end of a live stream.
 pub(crate) fn decode_anthropic_sse_body(body: &str) -> DecodedAnthropicSse {
-    let mut buffer = body.to_string();
+    let mut codec = Codec::from_text(body);
     let mut decoder = AnthropicStreamDecoder::default();
     let mut events = Vec::new();
     let mut failed = false;
-    while let Some(block) = take_sse_block(&mut buffer) {
+    while let Some(block) = codec.next_block() {
         let (decoded, block_failed) = decoder.process_sse_block(&block);
         events.extend(decoded);
         if block_failed {
@@ -573,8 +573,8 @@ pub(crate) fn decode_anthropic_sse_body(body: &str) -> DecodedAnthropicSse {
             break;
         }
     }
-    if !failed && !buffer.trim().is_empty() && !decoder.completed {
-        let (decoded, block_failed) = decoder.process_sse_block(&buffer);
+    if !failed && !codec.pending().trim().is_empty() && !decoder.completed {
+        let (decoded, block_failed) = decoder.process_sse_block(codec.pending());
         events.extend(decoded);
         failed = block_failed;
     }
@@ -602,8 +602,8 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
     tool_context: CodexToolContext,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
-        let mut buffer = String::new();
-        let mut utf8_remainder: Vec<u8> = Vec::new();
+        // PERF-06: linear, capped SSE framing.
+        let mut codec = Codec::default();
         let mut decoder = AnthropicStreamDecoder::default();
         let mut encoder = new_encoder(tool_context);
         let mut stream_failed = false;
@@ -613,13 +613,13 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
         while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
-                    crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                    codec.push(&bytes);
 
                     // A few compatible gateways ignore stream:true and return one
                     // JSON document. Hold that body intact (including pretty-printed
                     // blank lines) until EOF instead of discarding it as SSE blocks.
-                    if json_document_candidate(&buffer).is_none() {
-                        while let Some(block) = take_sse_block(&mut buffer) {
+                    if json_document_candidate(codec.pending()).is_none() {
+                        while let Some(block) = codec.next_block() {
                             let (events, failed) = decoder.process_sse_block(&block);
                             for bytes in encode_all(&mut encoder, &events) {
                                 yield Ok(bytes);
@@ -652,9 +652,9 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
         // Process a final event even when the upstream omitted the trailing blank
         // line. This is common with buffering reverse proxies and must not discard
         // the last delta or terminal message_stop.
-        if !stream_failed && !buffer.trim().is_empty() {
+        if !stream_failed && !codec.pending().trim().is_empty() {
             if !decoder.started {
-                if let Some(candidate) = json_document_candidate(&buffer) {
+                if let Some(candidate) = json_document_candidate(codec.pending()) {
                     if let Ok(body) = serde_json::from_str::<Value>(candidate) {
                         let tool_context = encoder.tool_context().clone();
                         for bytes in responses_sse_events_from_anthropic_message(&body, tool_context) {
@@ -665,7 +665,7 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
                 }
             }
             if !decoder.completed {
-                let (events, failed) = decoder.process_sse_block(&buffer);
+                let (events, failed) = decoder.process_sse_block(codec.pending());
                 for bytes in encode_all(&mut encoder, &events) {
                     yield Ok(bytes);
                 }
