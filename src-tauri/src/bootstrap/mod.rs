@@ -456,6 +456,10 @@ pub(crate) fn spawn_startup_recovery(app_handle: tauri::AppHandle) {
                 "OpenCode usage initial sync",
                 crate::services::session_usage_opencode::sync_opencode_usage(db),
             );
+            run_step(
+                "Grok Build usage initial sync",
+                crate::services::session_usage_grok::sync_grok_usage(db),
+            );
 
             // 定期同步；会话目录监听器运行时（SESS-08）由文件变更驱动，轮询降为 5 分钟兜底
             // （OpenCode 的 SQLite 存储不在监听范围内，靠兜底轮询）（USE-06）
@@ -494,6 +498,10 @@ pub(crate) fn spawn_startup_recovery(app_handle: tauri::AppHandle) {
                 run_step(
                     "OpenCode usage periodic sync",
                     crate::services::session_usage_opencode::sync_opencode_usage(db),
+                );
+                run_step(
+                    "Grok Build usage periodic sync",
+                    crate::services::session_usage_grok::sync_grok_usage(db),
                 );
             }
         });

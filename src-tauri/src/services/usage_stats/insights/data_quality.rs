@@ -51,7 +51,7 @@ pub struct DataQualityReport {
     pub last_proxy_request_at: Option<i64>,
 }
 
-pub(crate) const SYNC_SOURCES: [&str; 4] = ["claude", "codex", "gemini", "opencode"];
+pub(crate) const SYNC_SOURCES: [&str; 5] = ["claude", "codex", "gemini", "opencode", "grokbuild"];
 
 /// Which session source a `session_log_sync.file_path` key belongs to.
 pub(crate) fn classify_sync_key(key: &str) -> &'static str {
@@ -62,6 +62,8 @@ pub(crate) fn classify_sync_key(key: &str) -> &'static str {
         "codex"
     } else if lower.contains("/.gemini/") {
         "gemini"
+    } else if lower.contains("/.grok/") || lower.ends_with("/updates.jsonl") {
+        "grokbuild"
     } else {
         "claude"
     }
@@ -278,6 +280,10 @@ mod tests {
             "gemini"
         );
         assert_eq!(classify_sync_key("/x/opencode.db"), "opencode");
+        assert_eq!(
+            classify_sync_key("C:\\Users\\a\\.grok\\sessions\\p\\s\\updates.jsonl"),
+            "grokbuild"
+        );
         assert_eq!(
             classify_sync_key("/home/u/.claude/projects/p/s.jsonl"),
             "claude"
