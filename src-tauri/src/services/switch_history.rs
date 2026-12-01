@@ -30,6 +30,16 @@ pub const DEFAULT_RETAIN: usize = 50;
 const MAX_RETAIN: usize = 1000;
 const INDEX_FILE: &str = "history.json";
 const BLOB_EXT: &str = "blob";
+/// `history.json.corrupt-<ts>`: an index that could not be parsed (CCS-1014).
+const CORRUPT_SUFFIX: &str = ".corrupt-";
+
+/// The stored index (see [`SwitchHistory::load`]).
+#[derive(Default)]
+struct LoadedIndex {
+    raw: Vec<serde_json::Value>,
+    /// The index did not parse and was set aside.
+    recovered: bool,
+}
 
 static HISTORY_LOCK: Mutex<()> = Mutex::new(());
 
@@ -50,6 +60,9 @@ pub struct SwitchHistoryFile {
 pub enum SwitchHistoryKind {
     Switch,
     Revert,
+    /// A kind written by a newer version (CCS-1014): listed, never reverted.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -125,14 +138,58 @@ impl SwitchHistory {
         self.dir.join(INDEX_FILE)
     }
 
-    fn load(&self) -> Vec<SwitchHistoryEntry> {
-        std::fs::read_to_string(self.index_path())
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+    /// The index as stored, one JSON value per entry (CCS-1014). Entries are
+    /// kept as raw values so fields and kinds of a newer version survive a
+    /// rewrite. A missing index is empty; an unreadable one is an error
+    /// (nothing may overwrite it); an index that does not parse is renamed to
+    /// `history.json.corrupt-<ts>` and reported as `recovered`.
+    fn load(&self) -> Result<LoadedIndex, AppError> {
+        let path = self.index_path();
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(LoadedIndex::default())
+            }
+            Err(err) => return Err(AppError::io(&path, err)),
+        };
+        match serde_json::from_slice::<Vec<serde_json::Value>>(&text) {
+            Ok(raw) => Ok(LoadedIndex {
+                raw,
+                recovered: false,
+            }),
+            Err(parse_err) => {
+                let ts = chrono::Local::now().format("%Y%m%d_%H%M%S%3f");
+                let corrupt = path.with_file_name(format!("{INDEX_FILE}{CORRUPT_SUFFIX}{ts}"));
+                std::fs::rename(&path, &corrupt).map_err(|e| AppError::io(&path, e))?;
+                log::error!(
+                    "Switch history index could not be parsed ({parse_err}); kept as {}",
+                    corrupt.display()
+                );
+                Ok(LoadedIndex {
+                    raw: Vec::new(),
+                    recovered: true,
+                })
+            }
+        }
     }
 
-    fn save(&self, entries: &[SwitchHistoryEntry]) -> Result<(), AppError> {
+    /// Parsed entries, oldest first. Entries that do not parse are skipped
+    /// here but stay in the index.
+    fn entries(&self) -> Vec<SwitchHistoryEntry> {
+        match self.load() {
+            Ok(index) => index
+                .raw
+                .into_iter()
+                .filter_map(|value| serde_json::from_value(value).ok())
+                .collect(),
+            Err(err) => {
+                log::warn!("Failed to read the switch history: {err}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn save(&self, entries: &[serde_json::Value]) -> Result<(), AppError> {
         crate::database::private_fs::create_private_dir_all(&self.dir)?;
         let json = serde_json::to_vec_pretty(entries)
             .map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -160,14 +217,14 @@ impl SwitchHistory {
 
     /// Entries, newest first, optionally of one app.
     pub fn list(&self, app: Option<&str>) -> Vec<SwitchHistoryEntry> {
-        let mut entries = self.load();
+        let mut entries = self.entries();
         entries.reverse();
         entries.retain(|e| app.is_none_or(|a| e.app == a));
         entries
     }
 
     pub fn get(&self, id: &str) -> Option<SwitchHistoryEntry> {
-        self.load().into_iter().find(|e| e.id == id)
+        self.entries().into_iter().find(|e| e.id == id)
     }
 
     /// Records the change from `before` to `after` (same paths, same order).
@@ -214,25 +271,51 @@ impl SwitchHistory {
             to_name: to.1,
             files,
         };
-        let mut entries = self.load();
-        entries.push(entry.clone());
+        let LoadedIndex {
+            raw: mut entries,
+            recovered,
+        } = self.load()?;
+        entries
+            .push(serde_json::to_value(&entry).map_err(|e| AppError::JsonSerialize { source: e })?);
         let retain = retain.clamp(1, MAX_RETAIN);
         if entries.len() > retain {
             let excess = entries.len() - retain;
             entries.drain(..excess);
         }
         self.save(&entries)?;
-        self.collect_garbage(&entries);
+        // The entries of a corrupt index are unknown: keep every blob.
+        if !recovered {
+            self.collect_garbage(&entries);
+        }
         Ok(Some(entry))
     }
 
-    /// Deletes blobs no entry references any more.
-    fn collect_garbage(&self, entries: &[SwitchHistoryEntry]) {
-        let referenced: BTreeSet<&str> = entries
+    /// Deletes blobs no entry references any more. Blobs named in a
+    /// preserved corrupt index are kept, so it can still be repaired by hand.
+    fn collect_garbage(&self, entries: &[serde_json::Value]) {
+        let mut referenced: BTreeSet<&str> = BTreeSet::new();
+        for file in entries
             .iter()
-            .flat_map(|e| e.files.iter())
-            .flat_map(|f| [f.before_id.as_deref(), f.after_id.as_deref()])
+            .filter_map(|e| e.get("files").and_then(serde_json::Value::as_array))
             .flatten()
+        {
+            for key in ["beforeId", "afterId"] {
+                if let Some(id) = file.get(key).and_then(serde_json::Value::as_str) {
+                    referenced.insert(id);
+                }
+            }
+        }
+        let corrupt_indexes: Vec<String> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{INDEX_FILE}{CORRUPT_SUFFIX}"))
+            })
+            .filter_map(|e| std::fs::read(e.path()).ok())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .collect();
         let Ok(read) = std::fs::read_dir(self.dir.join("blobs")) else {
             return;
@@ -242,7 +325,10 @@ impl SwitchHistory {
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
         {
-            if name.ends_with(&format!(".{BLOB_EXT}")) && !referenced.contains(name.as_str()) {
+            if name.ends_with(&format!(".{BLOB_EXT}"))
+                && !referenced.contains(name.as_str())
+                && !corrupt_indexes.iter().any(|text| text.contains(&name))
+            {
                 if let Err(err) = store.remove(&name) {
                     log::warn!("Failed to delete switch-history blob {name}: {err}");
                 }
@@ -396,6 +482,13 @@ pub async fn revert(
 ) -> Result<SwitchHistoryEntry, AppError> {
     let history = SwitchHistory::default_store();
     let entry = history.get(id).ok_or_else(|| not_found(id))?;
+    if entry.kind == SwitchHistoryKind::Unknown {
+        return Err(AppError::localized(
+            "switch_history.read_only",
+            "该记录由更新版本的 CC Switch 写入，只能查看，不能恢复。",
+            "This entry was written by a newer version of CC Switch; it can be viewed but not reverted.",
+        ));
+    }
     let app: AppType = entry.app.parse()?;
     let _switch_guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
 
@@ -568,6 +661,106 @@ mod tests {
             .count();
         // Entries p3..p5 reference the contents "2".."5".
         assert_eq!(blobs, 4);
+    }
+
+    fn blob_names(dir: &Path) -> BTreeSet<String> {
+        std::fs::read_dir(dir.join("blobs"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".blob"))
+            .collect()
+    }
+
+    fn record_change(history: &SwitchHistory, file: &Path, content: &str, retain: usize) {
+        let paths = vec![file.to_path_buf()];
+        let before = FilesState::capture(&paths);
+        write(file, content);
+        let after = FilesState::capture(&paths);
+        history
+            .record(
+                "claude",
+                SwitchHistoryKind::Switch,
+                (None, None),
+                (Some(content.into()), None),
+                &before,
+                &after,
+                retain,
+            )
+            .unwrap()
+            .unwrap();
+    }
+
+    /// CCS-1014: a corrupt index is set aside, not replaced, and its blobs
+    /// survive the next switches.
+    #[test]
+    fn corrupt_index_keeps_old_blobs_and_the_corrupt_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("history");
+        let file = tmp.path().join("settings.json");
+        let history = SwitchHistory::at(&dir);
+        record_change(&history, &file, "one", 10);
+        record_change(&history, &file, "two", 10);
+        let old_blobs = blob_names(&dir);
+        assert_eq!(old_blobs.len(), 2);
+
+        let index = dir.join(INDEX_FILE);
+        let corrupt_text = format!("{}\n<<garbage", std::fs::read_to_string(&index).unwrap());
+        std::fs::write(&index, &corrupt_text).unwrap();
+
+        record_change(&history, &file, "three", 10);
+        // A later switch collects garbage again; the old blobs stay.
+        record_change(&history, &file, "four", 1);
+        let blobs = blob_names(&dir);
+        for blob in &old_blobs {
+            assert!(blobs.contains(blob), "{blob} was deleted");
+        }
+        let corrupt: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("history.json.corrupt-"))
+            .collect();
+        assert_eq!(corrupt.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&corrupt[0])).unwrap(),
+            corrupt_text
+        );
+        assert_eq!(history.list(None).len(), 1, "retain 1 after recovery");
+    }
+
+    /// CCS-1014: an index with a kind from a newer version loads, and the
+    /// unknown entry survives a rewrite unchanged.
+    #[test]
+    fn index_with_an_unknown_kind_loads_and_round_trips() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("history");
+        std::fs::create_dir_all(&dir).unwrap();
+        let future = serde_json::json!({
+            "id": "1-future",
+            "app": "claude",
+            "at": 1,
+            "kind": "teleport",
+            "fromId": null,
+            "fromName": null,
+            "toId": "p",
+            "toName": "P",
+            "files": [],
+            "source": "somethingNew"
+        });
+        std::fs::write(
+            dir.join(INDEX_FILE),
+            serde_json::to_vec(&vec![future.clone()]).unwrap(),
+        )
+        .unwrap();
+        let history = SwitchHistory::at(&dir);
+        let entries = history.list(None);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, SwitchHistoryKind::Unknown);
+
+        record_change(&history, &tmp.path().join("a.json"), "x", 10);
+        assert_eq!(history.list(None).len(), 2);
+        let stored: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(dir.join(INDEX_FILE)).unwrap()).unwrap();
+        assert_eq!(stored[0], future, "unknown kind and fields are kept");
     }
 
     #[test]

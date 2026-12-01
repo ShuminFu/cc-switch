@@ -1494,7 +1494,7 @@ export type SwitchHistoryFileDiff = {
   after: string | null,
   diff: string,
 };
-export type SwitchHistoryKind = "switch" | "revert";
+export type SwitchHistoryKind = "switch" | "revert" | "unknown";
 export type SwitchPreview = {
   app: string,
   providerId: string,

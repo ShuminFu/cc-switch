@@ -7,7 +7,7 @@
     "tools_other": "ツール {{count}} 個",
     "latency": "{{ms}} ミリ秒",
     "approve": "承認",
-    "unapprovedHint": "リンクからインポートされました。承認するまで cc-switch はヘルスチェックのためにこのサーバーを起動しません。",
+    "unapprovedHint": "リンクまたはチームバンドルからインポートされました。承認するまで、どのアプリの設定にも書き込まれず、cc-switch もこのサーバーを起動しません。",
     "status": {
       "healthy": "正常",
       "unhealthy": "異常",
