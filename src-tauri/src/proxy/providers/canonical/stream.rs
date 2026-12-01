@@ -137,6 +137,10 @@ where
                 Err(e) => {
                     log::error!("Stream error: {e}");
                     failed = true;
+                    if decoder.propagate_transport_error() {
+                        yield Err(std::io::Error::other(e.to_string()));
+                        break;
+                    }
                     let event = StreamEvent::Error {
                         kind: "stream_error".to_string(),
                         message: format!("Stream error: {e}"),

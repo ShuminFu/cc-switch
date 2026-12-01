@@ -1,20 +1,24 @@
-//! 协议无关的规范化中间表示（REF-13 PR 2）。
+//! 协议无关的规范化中间表示（REF-13）。
 //!
 //! 每个协议实现一个 [`ProtocolCodec`]：把自己的请求 / 响应 / 流事件解码成这里的
 //! 规范化类型，或从规范化类型编码回去。任意 A→B 桥接于是变成
 //! `A.decode → canonical → B.encode`，新增协议只需要一个 codec。
 //!
 //! 目前实现了 Anthropic Messages（[`anthropic`]）、OpenAI Chat Completions
-//! （[`openai_chat`]）与 OpenAI Responses（[`openai_responses`]）三个 codec 中
-//! Claude→Chat、Codex→Chat、Codex→Anthropic 三条桥接用到的方向；其余方向在
-//! trait 上默认返回 [`ProxyError::TransformError`]，Gemini 由 PR 4 补齐。
+//! （[`openai_chat`]）、OpenAI Responses（[`openai_responses`]）与 Gemini Native
+//! （[`gemini`]）四个 codec 中 Claude→Chat、Claude→Gemini、Codex→Chat、
+//! Codex→Anthropic 四条桥接用到的方向；其余方向在 trait 上默认返回
+//! [`ProxyError::TransformError`]。Claude→Responses（`transform_responses.rs` /
+//! `streaming_responses.rs`）仍是手写的成对转换。
 //!
 //! 规范化类型刻意保留了旧桥接的“宽松”输入语义（例如采样参数原样透传、
-//! 非字符串 `tool_choice` 原样保留），这样新旧路径能逐字节一致（见 `parity_tests`
-//! 与 `codex_parity_tests`）。
+//! 非字符串 `tool_choice` 原样保留）：PR 2–4 删除手写转换前，两条路径逐字节一致，
+//! 那时的输出被记成快照（`parity_tests` / `codex_parity_tests` /
+//! `gemini_parity_tests`，见 `snapshot.rs`）。
 
 pub(crate) mod anthropic;
 mod anthropic_upstream;
+pub(crate) mod gemini;
 pub(crate) mod openai_chat;
 mod openai_chat_codex;
 pub(crate) mod openai_responses;
@@ -23,7 +27,11 @@ pub(crate) mod stream;
 #[cfg(test)]
 mod codex_parity_tests;
 #[cfg(test)]
+mod gemini_parity_tests;
+#[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod snapshot;
 
 use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::error::ProxyError;
@@ -33,34 +41,13 @@ use serde_json::{Map, Value};
 
 pub(crate) use super::stop_reason::StopReason;
 
-/// Claude 客户端 ⇄ OpenAI Chat 上游桥接是否走规范化路径
-/// （`Anthropic.decode → canonical → Chat.encode`，响应与流反向）。
-///
-/// `false` 时走 `transform.rs` / `streaming.rs` 中的旧实现。
-/// 两条路径的输出由 `parity_tests` 逐字节比对。
-pub(crate) const CANONICAL_CHAT_BRIDGE: bool = true;
-
-/// Codex 客户端 ⇄ OpenAI Chat 上游桥接是否走规范化路径
-/// （`Responses.decode → canonical → Chat.encode`，响应与流反向）。
-///
-/// `false` 时走 `transform_codex_chat.rs` / `streaming_codex_chat.rs` 中的旧实现。
-/// 两条路径的输出由 `codex_parity_tests` 逐字节比对。
-pub(crate) const CANONICAL_CODEX_CHAT_BRIDGE: bool = true;
-
-/// Codex 客户端 ⇄ Anthropic 上游桥接是否走规范化路径
-/// （`Responses.decode → canonical → Anthropic.encode`，响应与流反向）。
-///
-/// `false` 时走 `transform_codex_anthropic.rs` / `streaming_codex_anthropic.rs`
-/// 中的旧实现。两条路径的输出由 `codex_parity_tests` 逐字节比对。
-pub(crate) const CANONICAL_CODEX_ANTHROPIC_BRIDGE: bool = true;
-
 /// 要复现哪一条旧 Codex 桥接的行为。
 ///
 /// 两条旧桥接对同一份 Responses 输入的解读（system 文本是否 trim、
 /// `type: "text"` 内容块、未完成的工具调用、函数参数解析是否严格、推理如何归属 …）
 /// 以及产出的 Responses 形态（条目 id 是否带序号、custom 工具是否补发 input delta …）
-/// 并不一致。为了与旧路径逐字节一致，Responses codec 按这里选择行为；
-/// PR 4 删除旧路径时逐项选定一种，这个枚举随之消失。
+/// 并不一致。为了与旧路径逐字节一致（快照固定了这些输出），Responses codec 按这里
+/// 选择行为。逐项选定一种行为会改变客户端可见的输出，留作后续（需重新生成快照）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CodexBridge {
     /// Codex ⇄ OpenAI Chat 上游（`transform_codex_chat.rs`）
@@ -444,6 +431,12 @@ pub(crate) trait ProtocolCodec {
         false
     }
 
+    /// 块语义驱动：上游传输出错时返回 `true` 则把错误原样交给客户端（`Err`），
+    /// 否则发一个 `stream_error` 事件
+    fn propagate_transport_error(&self) -> bool {
+        false
+    }
+
     /// 块语义驱动：返回 `true` 时暂不从缓冲里切 SSE 块（缓冲看起来是一份 JSON 文档）
     fn hold_stream_buffer(&self, _buffer: &str) -> bool {
         false
@@ -563,5 +556,83 @@ pub(crate) fn anthropic_message_to_responses_sse(
     stream::encode_all(
         &mut responses_codec(CodexBridge::Anthropic, tool_context),
         events,
+    )
+}
+
+fn gemini_shadow_session<'a>(
+    store: Option<gemini::ShadowStoreRef<'a>>,
+    provider_id: Option<&str>,
+    session_id: Option<&str>,
+) -> Option<gemini::ShadowSession<'a>> {
+    match (store, provider_id, session_id) {
+        (Some(store), Some(provider_id), Some(session_id)) => Some(gemini::ShadowSession {
+            store,
+            provider_id: provider_id.to_string(),
+            session_id: session_id.to_string(),
+        }),
+        _ => None,
+    }
+}
+
+/// Anthropic Messages 请求 → Gemini `generateContent` 请求（按会话回放影子存储）
+pub(crate) fn anthropic_request_to_gemini(
+    body: Value,
+    shadow_store: Option<&crate::proxy::providers::gemini_shadow::GeminiShadowStore>,
+    provider_id: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<Value, ProxyError> {
+    // Gemini 桥接拒绝非字符串 / 数组的 system（其它桥接忽略它）
+    if body
+        .get("system")
+        .is_some_and(|system| !system.is_string() && !system.is_array())
+    {
+        return Err(ProxyError::TransformError(
+            "Anthropic system must be a string or an array".to_string(),
+        ));
+    }
+    let request = anthropic::AnthropicCodec::default().decode_request(body)?;
+    let shadow = gemini_shadow_session(
+        shadow_store.map(gemini::ShadowStoreRef::Borrowed),
+        provider_id,
+        session_id,
+    );
+    gemini::GeminiCodec::new(shadow, None).encode_request(request)
+}
+
+/// Gemini `GenerateContentResponse` → Anthropic Messages 响应（记录影子轮次）
+pub(crate) fn gemini_response_to_anthropic(
+    body: Value,
+    shadow_store: Option<&crate::proxy::providers::gemini_shadow::GeminiShadowStore>,
+    provider_id: Option<&str>,
+    session_id: Option<&str>,
+    tool_schema_hints: Option<&crate::proxy::providers::transform_gemini::AnthropicToolSchemaHints>,
+) -> Result<Value, ProxyError> {
+    let shadow = gemini_shadow_session(
+        shadow_store.map(gemini::ShadowStoreRef::Borrowed),
+        provider_id,
+        session_id,
+    );
+    let codec = gemini::GeminiCodec::new(shadow, tool_schema_hints.map(std::borrow::Cow::Borrowed));
+    let response = codec.decode_response(body)?;
+    anthropic::AnthropicCodec::default().encode_response(response)
+}
+
+/// Gemini `streamGenerateContent?alt=sse` → Anthropic SSE（流结束时记录影子轮次）
+pub(crate) fn gemini_stream_to_anthropic<E: std::error::Error + Send + 'static>(
+    upstream: impl futures::Stream<Item = Result<bytes::Bytes, E>> + Send + 'static,
+    shadow_store: Option<std::sync::Arc<crate::proxy::providers::gemini_shadow::GeminiShadowStore>>,
+    provider_id: Option<String>,
+    session_id: Option<String>,
+    tool_schema_hints: Option<crate::proxy::providers::transform_gemini::AnthropicToolSchemaHints>,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send {
+    let shadow = gemini_shadow_session(
+        shadow_store.map(gemini::ShadowStoreRef::Shared),
+        provider_id.as_deref(),
+        session_id.as_deref(),
+    );
+    stream::bridge_sse_block_stream(
+        upstream,
+        gemini::GeminiCodec::new(shadow, tool_schema_hints.map(std::borrow::Cow::Owned)),
+        anthropic::AnthropicCodec::default(),
     )
 }

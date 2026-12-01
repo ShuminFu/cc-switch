@@ -1,0 +1,11 @@
+{
+  "image_input.json": "71840b7d8d08a4604c212a6397c5e67509d65adca12f785018279fbcc69b732f",
+  "parallel_tool_results.json": "5416c0093d4fce8e31a4dbb7c825627a3cb23d81816d0d999ffec998e02baade",
+  "schema_without_type.json": "6c1e70e5c51b8910728e7169444358b48a6252d4c81756618968aaf72fd4f278",
+  "simple.json": "9c82c09f23962bfa47ef6c6916add71f97d9e4cba42c0e8bed790c6462504a4d",
+  "stream_thinking_cache.json": "82501f12f660e5824cb76e2ce11b75d0c3e2eb71a48f3b195ded138d591febce",
+  "system_blocks_cache_control.json": "e101c8e00d8a6d424ecd43fa94054ef858914d29c78b5c13fc5faaf6735eddc0",
+  "tool_choice_any.json": "96af3d556ff45fbe4278af911c4f03b8dd37f7121a261f1525c2e2106744cb06",
+  "tool_choice_specific.json": "feaf415372a32b5dbd94e868a5bc7fa583878343cae50368c2c9432c4f78b6b6",
+  "tools_round_trip.json": "9ad34aed630151acec83d77bc8b0f499a1529a77a25bd40c2b2f04918d7fd64d"
+}

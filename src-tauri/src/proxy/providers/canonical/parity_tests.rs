@@ -1,13 +1,11 @@
-//! 新旧路径对照测试（REF-13 PR 2 的 golden parity 要求）。
+//! Claude ⇄ OpenAI Chat 桥接的输出快照（REF-13 PR 2 的 golden parity 语料）。
 //!
-//! 对每个输入同时运行旧实现（`transform::legacy_*` / `streaming::legacy_*`）与
-//! 规范化路径（`Anthropic.decode → canonical → Chat.encode` 及反向），比较
-//! **序列化后的字节**（`serde_json` 开启了 `preserve_order`，键顺序也必须一致）。
-//! 流式比较的是逐 chunk 的输出。
+//! PR 2 在这里逐字节比较旧实现（`transform::legacy_*` / `streaming::legacy_*`）与
+//! 规范化路径（`Anthropic.decode → canonical → Chat.encode` 及反向）。PR 4 删除旧实现
+//! 前，在两者一致时把规范化输出记成快照（见 `snapshot.rs`）；之后这里与快照比较。
+//! 流式记录的是逐 chunk 的输出。
 
 use super::{anthropic_request_to_chat, chat_response_to_anthropic, chat_stream_to_anthropic};
-use crate::proxy::providers::streaming::legacy_create_anthropic_sse_stream;
-use crate::proxy::providers::transform::{legacy_anthropic_to_openai, legacy_openai_to_anthropic};
 use bytes::Bytes;
 use futures::stream::{self, StreamExt};
 use serde_json::{json, Value};
@@ -20,21 +18,16 @@ fn outcome(result: Result<Value, crate::proxy::error::ProxyError>) -> String {
     }
 }
 
-fn assert_request_parity(label: &str, input: &Value) {
+fn record_request(label: &str, input: &Value) {
     for preserve in [false, true] {
-        let legacy = outcome(legacy_anthropic_to_openai(input.clone(), preserve));
         let canonical = outcome(anthropic_request_to_chat(input.clone(), preserve));
-        assert_eq!(
-            legacy, canonical,
-            "request parity mismatch for {label} (preserve_reasoning_content={preserve})"
-        );
+        super::snapshot::record(label, &format!("{canonical:?}"));
     }
 }
 
-fn assert_response_parity(label: &str, input: &Value) {
-    let legacy = outcome(legacy_openai_to_anthropic(input.clone()));
+fn record_response(label: &str, input: &Value) {
     let canonical = outcome(chat_response_to_anthropic(input.clone()));
-    assert_eq!(legacy, canonical, "response parity mismatch for {label}");
+    super::snapshot::record(label, &format!("{canonical:?}"));
 }
 
 fn golden_inputs(bridge: &str) -> Vec<(String, Value)> {
@@ -59,11 +52,13 @@ fn golden_inputs(bridge: &str) -> Vec<(String, Value)> {
 }
 
 #[test]
-fn golden_anthropic_to_openai_fixtures_match_legacy() {
+fn golden_anthropic_to_openai_fixtures_match_snapshot() {
+    let _snapshot =
+        super::snapshot::Guard::begin("chat__golden_anthropic_to_openai_fixtures_match_snapshot");
     let inputs = golden_inputs("anthropic_to_openai");
     assert!(inputs.len() >= 9, "INFRA-09 Claude→Chat fixtures missing");
     for (label, input) in &inputs {
-        assert_request_parity(label, input);
+        record_request(label, input);
     }
 }
 
@@ -199,9 +194,10 @@ fn request_corpus() -> Vec<Value> {
 }
 
 #[test]
-fn request_edge_cases_match_legacy() {
+fn request_edge_cases_match_snapshot() {
+    let _snapshot = super::snapshot::Guard::begin("chat__request_edge_cases_match_snapshot");
     for (i, input) in request_corpus().iter().enumerate() {
-        assert_request_parity(&format!("request corpus #{i}"), input);
+        record_request(&format!("request corpus #{i}"), input);
     }
 }
 
@@ -264,9 +260,10 @@ fn response_corpus() -> Vec<Value> {
 }
 
 #[test]
-fn response_corpus_matches_legacy() {
+fn response_corpus_matches_snapshot() {
+    let _snapshot = super::snapshot::Guard::begin("chat__response_corpus_matches_snapshot");
     for (i, input) in response_corpus().iter().enumerate() {
-        assert_response_parity(&format!("response corpus #{i}"), input);
+        record_response(&format!("response corpus #{i}"), input);
     }
 }
 
@@ -378,26 +375,18 @@ fn stream_corpus() -> Vec<&'static str> {
 }
 
 #[tokio::test]
-async fn stream_corpus_matches_legacy() {
+async fn stream_corpus_matches_snapshot() {
+    let _snapshot = super::snapshot::Guard::begin("chat__stream_corpus_matches_snapshot");
     for (i, input) in stream_corpus().into_iter().enumerate() {
         for size in [usize::MAX, 1, 3, 17] {
             for error_at_end in [false, true] {
-                let legacy = collect(legacy_create_anthropic_sse_stream(stream::iter(chunked(
-                    input,
-                    size,
-                    error_at_end,
-                ))))
-                .await;
                 let canonical = collect(chat_stream_to_anthropic(stream::iter(chunked(
                     input,
                     size,
                     error_at_end,
                 ))))
                 .await;
-                assert_eq!(
-                    legacy, canonical,
-                    "stream parity mismatch for corpus #{i} (chunk size {size}, error_at_end={error_at_end})"
-                );
+                super::snapshot::record(&format!("corpus #{i}"), &format!("{canonical:?}"));
             }
         }
     }

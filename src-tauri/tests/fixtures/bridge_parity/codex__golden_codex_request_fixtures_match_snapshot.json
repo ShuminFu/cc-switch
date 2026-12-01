@@ -1,0 +1,12 @@
+{
+  "function_call_output.json": "00536a37d4f7ff6c98c9d55987fca7640994d3e8fb87960c353e2d2dbdf52670",
+  "instructions_and_reasoning.json": "e8bb9be093007c479faafddb93e79df91c926590ab046baea28b830772bc2db1",
+  "parallel_tool_results.json": "56db3d754defebc21526d3c740387d17674848a39b7b014492a1d15dfa65e9be",
+  "schema_without_type.json": "7c2c32a8633ab2e372e94d4ce559414af3cef6669a9f08a403ad0240f0245a9c",
+  "simple.json": "0ff28781c4a64ae65fd829b6fe32cb64e44a773de308610309236727d4e2c44e",
+  "stream_thinking_cache.json": "89bea8c2000e58696c79a8ea00de30fa624e3ec148943dd6541c831d8ba01bc8",
+  "thinking_history.json": "290a2f9d39181d4a3f3845779fcc8134c0db0742d9311dffef2c2b24794a0469",
+  "tool_choice_required.json": "aeb1e4a12577d91398b392c7ad03e9829af2e57c1b4beb5713eac9adac2a1baf",
+  "tool_choice_specific.json": "a31fd09301cf74c670de18031fe9ac7669d53e55782e1f9722c1b9f855ff5c5c",
+  "tools_round_trip.json": "8accd7ae6d910181a5b1183a6f65e8a9e57792c593c13c19241d472b333a91c1"
+}

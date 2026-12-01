@@ -1,4 +1,4 @@
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 const THINK_OPEN_TAG: &str = "<think>";
 const THINK_CLOSE_TAG: &str = "</think>";
@@ -100,27 +100,6 @@ pub(crate) fn extract_reasoning_summary_text(value: &Value) -> Option<String> {
         .join("\n\n");
 
     (!text.is_empty()).then_some(text)
-}
-
-pub(crate) fn append_reasoning_content(message: &mut Map<String, Value>, reasoning: &str) -> bool {
-    let reasoning = reasoning.trim();
-    if reasoning.is_empty() {
-        return false;
-    }
-
-    match message.get_mut("reasoning_content") {
-        Some(Value::String(existing)) if !existing.is_empty() => {
-            existing.push_str("\n\n");
-            existing.push_str(reasoning);
-        }
-        _ => {
-            message.insert(
-                "reasoning_content".to_string(),
-                Value::String(reasoning.to_string()),
-            );
-        }
-    }
-    true
 }
 
 pub(crate) fn attach_reasoning_content_field(item: &mut Value, reasoning: &str) -> bool {

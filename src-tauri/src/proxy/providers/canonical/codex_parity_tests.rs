@@ -1,8 +1,8 @@
-//! Codex 两条桥接的新旧路径对照测试（REF-13 PR 3 的 golden parity 要求）。
+//! Codex 两条桥接的输出快照（REF-13 PR 3 的 golden parity 语料）。
 //!
-//! 对每个输入同时运行旧实现（`transform_codex_* / streaming_codex_*::legacy_*`）与
-//! 规范化路径（`Responses.decode → canonical → Chat / Anthropic.encode` 及反向），比较
-//! **序列化后的字节**（`serde_json` 开启了 `preserve_order`，键顺序也必须一致）。
+//! PR 3 在这里逐字节比较旧实现（`transform_codex_* / streaming_codex_*::legacy_*`）与
+//! 规范化路径（`Responses.decode → canonical → Chat / Anthropic.encode` 及反向）。
+//! PR 4 删除旧实现前，在两者一致时把规范化输出记成快照（见 `snapshot.rs`）。
 //! 流式比较逐 chunk 的输出；每条流整体输入一次，再按 1 / 3 / 17 字节切块输入，
 //! 并分别在末尾追加一次传输错误。
 
@@ -13,18 +13,9 @@ use super::{
 };
 use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::error::ProxyError;
-use crate::proxy::providers::streaming_codex_anthropic::{
-    legacy_create_responses_sse_stream_from_anthropic_with_context,
-    legacy_responses_sse_events_from_anthropic_message,
-};
-use crate::proxy::providers::streaming_codex_chat::legacy_create_responses_sse_stream_from_chat_with_context;
-use crate::proxy::providers::transform_codex_anthropic::{
-    encode_anthropic_thinking_block, legacy_anthropic_response_to_responses_with_context,
-    legacy_responses_request_to_anthropic,
-};
+use crate::proxy::providers::transform_codex_anthropic::encode_anthropic_thinking_block;
 use crate::proxy::providers::transform_codex_chat::{
-    build_codex_tool_context_from_request, legacy_chat_completion_to_response_with_context,
-    legacy_responses_to_chat_completions_with_reasoning, CodexToolContext,
+    build_codex_tool_context_from_request, CodexToolContext,
 };
 use bytes::Bytes;
 use futures::stream::{self, StreamExt};
@@ -82,40 +73,26 @@ fn reasoning_configs() -> Vec<Option<CodexChatReasoningConfig>> {
     ]
 }
 
-fn assert_chat_request_parity(label: &str, input: &Value) {
+fn record_chat_request(label: &str, input: &Value) {
     for config in reasoning_configs() {
-        let legacy = outcome(legacy_responses_to_chat_completions_with_reasoning(
-            input.clone(),
-            config.as_ref(),
-        ));
         let canonical = outcome(responses_request_to_chat(input.clone(), config.as_ref()));
-        assert_eq!(
-            legacy, canonical,
-            "Codex→Chat request parity mismatch for {label} (config {config:?})"
-        );
+        super::snapshot::record(label, &format!("{canonical:?}"));
     }
 }
 
-fn assert_anthropic_request_parity(label: &str, input: &Value) {
+fn record_anthropic_request(label: &str, input: &Value) {
     for default_max_tokens in [8192, 1500] {
-        let legacy = outcome(legacy_responses_request_to_anthropic(
-            input.clone(),
-            default_max_tokens,
-        ));
         let canonical = outcome(responses_request_to_anthropic(
             input.clone(),
             default_max_tokens,
         ));
-        assert_eq!(
-            legacy, canonical,
-            "Codex→Anthropic request parity mismatch for {label} (default max {default_max_tokens})"
-        );
+        super::snapshot::record(label, &format!("{canonical:?}"));
     }
 }
 
-fn assert_request_parity(label: &str, input: &Value) {
-    assert_chat_request_parity(label, input);
-    assert_anthropic_request_parity(label, input);
+fn record_request(label: &str, input: &Value) {
+    record_chat_request(label, input);
+    record_anthropic_request(label, input);
 }
 
 fn golden_inputs(bridge: &str) -> Vec<(String, Value)> {
@@ -466,7 +443,9 @@ fn request_corpus() -> Vec<Value> {
 }
 
 #[test]
-fn golden_codex_request_fixtures_match_legacy() {
+fn golden_codex_request_fixtures_match_snapshot() {
+    let _snapshot =
+        super::snapshot::Guard::begin("codex__golden_codex_request_fixtures_match_snapshot");
     let chat = golden_inputs("responses_to_chat_completions");
     let anthropic = golden_inputs("responses_request_to_anthropic");
     assert!(
@@ -476,19 +455,20 @@ fn golden_codex_request_fixtures_match_legacy() {
     // 每份 Responses 请求两条桥接都跑一遍；anthropic_to_responses 的期望输出也是
     // Responses 请求，一并当作语料
     for (label, fixture) in chat.iter().chain(anthropic.iter()) {
-        assert_request_parity(label, &fixture["input"]);
+        record_request(label, &fixture["input"]);
     }
     for (label, fixture) in golden_inputs("anthropic_to_responses") {
-        assert_request_parity(&label, &fixture["expected"]);
+        record_request(&label, &fixture["expected"]);
     }
 }
 
 #[test]
-fn request_corpus_matches_legacy() {
+fn request_corpus_matches_snapshot() {
+    let _snapshot = super::snapshot::Guard::begin("codex__request_corpus_matches_snapshot");
     let corpus = request_corpus();
     assert!(corpus.len() > 100);
     for (i, input) in corpus.iter().enumerate() {
-        assert_request_parity(&format!("corpus #{i}"), input);
+        record_request(&format!("corpus #{i}"), input);
     }
 }
 
@@ -562,7 +542,9 @@ fn anthropic_response_corpus() -> Vec<Value> {
 }
 
 #[test]
-fn golden_codex_response_fixtures_match_legacy() {
+fn golden_codex_response_fixtures_match_snapshot() {
+    let _snapshot =
+        super::snapshot::Guard::begin("codex__golden_codex_response_fixtures_match_snapshot");
     let chat = golden_inputs("chat_completion_to_response");
     let anthropic = golden_inputs("anthropic_response_to_responses");
     assert!(
@@ -571,53 +553,36 @@ fn golden_codex_response_fixtures_match_legacy() {
     );
     for context in tool_contexts() {
         for (label, fixture) in &chat {
-            assert_chat_response_parity(label, &fixture["input"], &context);
+            record_chat_response(label, &fixture["input"], &context);
         }
         for (label, fixture) in &anthropic {
-            assert_anthropic_response_parity(label, &fixture["input"], &context);
+            record_anthropic_response(label, &fixture["input"], &context);
         }
     }
 }
 
-fn assert_chat_response_parity(label: &str, input: &Value, context: &CodexToolContext) {
-    let legacy = outcome(legacy_chat_completion_to_response_with_context(
-        input.clone(),
-        context,
-    ));
+fn record_chat_response(label: &str, input: &Value, context: &CodexToolContext) {
     let canonical = outcome(chat_response_to_responses(input.clone(), context));
-    assert_eq!(
-        legacy, canonical,
-        "Chat→Responses parity mismatch for {label}"
-    );
+    super::snapshot::record(label, &format!("{canonical:?}"));
 }
 
-fn assert_anthropic_response_parity(label: &str, input: &Value, context: &CodexToolContext) {
-    let legacy = outcome(legacy_anthropic_response_to_responses_with_context(
-        input.clone(),
-        context,
-    ));
+fn record_anthropic_response(label: &str, input: &Value, context: &CodexToolContext) {
     let canonical = outcome(anthropic_response_to_responses(input.clone(), context));
-    assert_eq!(
-        legacy, canonical,
-        "Anthropic→Responses parity mismatch for {label}"
-    );
+    super::snapshot::record(label, &format!("{canonical:?}"));
     // 上游无视 stream:true 返回整份 JSON 时的 SSE 重放
-    let legacy = legacy_responses_sse_events_from_anthropic_message(input, context.clone());
     let canonical = anthropic_message_to_responses_sse(input, context.clone());
-    assert_eq!(
-        legacy, canonical,
-        "Anthropic message→Responses SSE parity mismatch for {label}"
-    );
+    super::snapshot::record(label, &format!("{canonical:?}"));
 }
 
 #[test]
-fn response_corpus_matches_legacy() {
+fn response_corpus_matches_snapshot() {
+    let _snapshot = super::snapshot::Guard::begin("codex__response_corpus_matches_snapshot");
     for context in tool_contexts() {
         for (i, input) in chat_response_corpus().iter().enumerate() {
-            assert_chat_response_parity(&format!("chat response #{i}"), input, &context);
+            record_chat_response(&format!("chat response #{i}"), input, &context);
         }
         for (i, input) in anthropic_response_corpus().iter().enumerate() {
-            assert_anthropic_response_parity(&format!("anthropic response #{i}"), input, &context);
+            record_anthropic_response(&format!("anthropic response #{i}"), input, &context);
         }
     }
 }
@@ -854,26 +819,18 @@ fn anthropic_stream_corpus() -> Vec<String> {
 }
 
 #[tokio::test]
-async fn chat_stream_corpus_matches_legacy() {
+async fn chat_stream_corpus_matches_snapshot() {
+    let _snapshot = super::snapshot::Guard::begin("codex__chat_stream_corpus_matches_snapshot");
     for context in tool_contexts() {
         for (i, input) in chat_stream_corpus().into_iter().enumerate() {
             for size in [usize::MAX, 1, 3, 17] {
                 for error_at_end in [false, true] {
-                    let legacy =
-                        collect(legacy_create_responses_sse_stream_from_chat_with_context(
-                            stream::iter(chunked(input, size, error_at_end)),
-                            context.clone(),
-                        ))
-                        .await;
                     let canonical = collect(chat_stream_to_responses(
                         stream::iter(chunked(input, size, error_at_end)),
                         context.clone(),
                     ))
                     .await;
-                    assert_eq!(
-                        legacy, canonical,
-                        "Chat→Responses stream parity mismatch for corpus #{i} (chunk size {size}, error_at_end={error_at_end})"
-                    );
+                    super::snapshot::record(&format!("corpus #{i}"), &format!("{canonical:?}"));
                 }
             }
         }
@@ -881,27 +838,19 @@ async fn chat_stream_corpus_matches_legacy() {
 }
 
 #[tokio::test]
-async fn anthropic_stream_corpus_matches_legacy() {
+async fn anthropic_stream_corpus_matches_snapshot() {
+    let _snapshot =
+        super::snapshot::Guard::begin("codex__anthropic_stream_corpus_matches_snapshot");
     for context in tool_contexts() {
         for (i, input) in anthropic_stream_corpus().iter().enumerate() {
             for size in [usize::MAX, 1, 3, 17] {
                 for error_at_end in [false, true] {
-                    let legacy = collect(
-                        legacy_create_responses_sse_stream_from_anthropic_with_context(
-                            stream::iter(chunked(input, size, error_at_end)),
-                            context.clone(),
-                        ),
-                    )
-                    .await;
                     let canonical = collect(anthropic_stream_to_responses(
                         stream::iter(chunked(input, size, error_at_end)),
                         context.clone(),
                     ))
                     .await;
-                    assert_eq!(
-                        legacy, canonical,
-                        "Anthropic→Responses stream parity mismatch for corpus #{i} (chunk size {size}, error_at_end={error_at_end})"
-                    );
+                    super::snapshot::record(&format!("corpus #{i}"), &format!("{canonical:?}"));
                 }
             }
         }
