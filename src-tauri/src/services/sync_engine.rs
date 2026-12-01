@@ -267,6 +267,9 @@ fn artifact_path(manifest: &SyncManifest, name: &str) -> Result<String, AppError
 pub(crate) struct UploadOutcome {
     pub manifest_hash: String,
     pub etag: Option<String>,
+    /// Another device's rows were merged into the local database before the
+    /// upload (CCS-1018): the caller re-syncs the live files and the UI.
+    pub merged_remote: bool,
 }
 
 /// Options of [`upload_with`].
@@ -361,6 +364,7 @@ pub(crate) async fn upload_with<T: SyncTransport>(
             Some((bytes, etag)) => (Some(bytes), etag),
             None => (None, None),
         };
+    let mut merged_remote = false;
     if !options.force && !options.reinitialize {
         if let Err(conflict) =
             detect_upload_conflict(remote_bytes.as_deref(), options.last_known_remote_hash)
@@ -398,6 +402,7 @@ pub(crate) async fn upload_with<T: SyncTransport>(
                 "[{}] Merged remote changes from another device before uploading",
                 transport.name()
             );
+            merged_remote = true;
         }
     }
     let remote_manifest = remote_bytes
@@ -548,6 +553,7 @@ pub(crate) async fn upload_with<T: SyncTransport>(
     Ok(UploadOutcome {
         manifest_hash: snapshot.manifest_hash,
         etag,
+        merged_remote,
     })
 }
 

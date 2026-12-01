@@ -77,6 +77,16 @@ impl OmoService {
             .collect()
     }
 
+    /// Every file an OMO / OMO Slim switch may write or delete, for the
+    /// switch history (CCS-1016).
+    pub fn tracked_config_paths() -> Vec<PathBuf> {
+        let base_dir = get_opencode_dir();
+        [&STANDARD, &SLIM]
+            .into_iter()
+            .flat_map(|v| Self::config_candidates(v, &base_dir))
+            .collect()
+    }
+
     fn find_existing_config_path(v: &OmoVariant, base_dir: &Path) -> Option<PathBuf> {
         Self::config_candidates(v, base_dir)
             .into_iter()

@@ -37,11 +37,29 @@
     "revertAfter": "還原到此時",
     "revertBefore": "復原此次切換",
     "confirmTitle": "還原設定檔？",
-    "confirmAfter": "將把 {{count}} 個檔案還原為此次切換剛完成時的內容。還原操作會被記錄，可再次復原。",
-    "confirmBefore": "將把 {{count}} 個檔案還原為此次切換之前的內容。還原操作會被記錄，可再次復原。",
+    "confirmAfter": "{{count}} 個檔案將回到此次切換剛完成時的狀態：若之後未變更則逐位元組還原，否則還原當時的供應商。還原會被記錄，可再次復原。",
+    "confirmBefore": "{{count}} 個檔案將回到此次切換之前的狀態：若之後未變更則逐位元組還原，否則還原當時的供應商。還原會被記錄，可再次復原。",
     "confirm": "還原",
     "reverted": "設定檔已還原",
-    "revertFailed": "還原失敗：{{error}}"
+    "revertFailed": "還原失敗：{{error}}",
+    "source": {
+      "manual": "應用程式",
+      "tray": "系統匣",
+      "cli": "命令列",
+      "autoSwitch": "自動切換",
+      "failover": "故障轉移",
+      "profile": "專案",
+      "revert": "還原",
+      "syncApply": "同步",
+      "import": "匯入",
+      "edit": "編輯"
+    },
+    "groupHint": "與其他紀錄由同一操作寫入",
+    "groupCount": "{{count}} 個應用程式",
+    "revertGroup": "復原整個操作",
+    "confirmGroup": "將依從新到舊的順序復原此操作的全部 {{count}} 筆紀錄。還原會被記錄，可再次復原。",
+    "readOnly": "唯讀（較新版本寫入）",
+    "providerRestored": "設定檔在該時間點之後有過變更，已改為還原當時的供應商，而非逐位元組還原檔案"
   },
   "projectBindings": {
     "mode": "模式",

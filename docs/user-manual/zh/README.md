@@ -12,7 +12,9 @@
 │   ├── 1.2 安装指南
 │   ├── 1.3 界面概览
 │   ├── 1.4 快速上手
-│   └── 1.5 个性化配置
+│   ├── 1.5 个性化配置
+│   ├── 1.6 命令行工具
+│   └── 1.7 快速操作：托盘、快捷键与命令面板
 │
 ├── 2. 供应商管理
 │   ├── 2.1 添加供应商
@@ -20,21 +22,28 @@
 │   ├── 2.3 编辑供应商
 │   ├── 2.4 排序与复制
 │   ├── 2.5 用量查询
-│   └── 2.6 Claude Desktop
+│   ├── 2.6 Claude Desktop
+│   └── 2.7 按项目的供应商与自动切换
 │
 ├── 3. 扩展功能
 │   ├── 3.1 MCP 服务器管理
 │   ├── 3.2 Prompts 提示词管理
 │   ├── 3.3 Skills 技能管理
 │   ├── 3.4 会话管理器
-│   └── 3.5 工作区文件与每日记忆
+│   ├── 3.5 工作区文件与每日记忆
+│   ├── 3.6 团队配置包与预设包
+│   └── 3.7 会话回收站与导出
 │
 ├── 4. 代理与高可用
 │   ├── 4.1 代理服务
 │   ├── 4.2 应用接管
 │   ├── 4.3 故障转移
 │   ├── 4.4 用量统计
-│   └── 4.5 模型检查
+│   ├── 4.5 模型检查
+│   ├── 4.6 路由规则、负载均衡与限额
+│   ├── 4.7 预算与额度
+│   ├── 4.8 入站 API 密钥与局域网共享
+│   └── 4.9 指标与 OpenTelemetry
 │
 └── 5. 常见问题
     ├── 5.1 配置文件说明
@@ -54,6 +63,8 @@
 | [1.3-interface.md](./1-getting-started/1.3-interface.md) | 界面布局、导航栏、供应商卡片说明 |
 | [1.4-quickstart.md](./1-getting-started/1.4-quickstart.md) | 5 分钟快速上手教程 |
 | [1.5-settings.md](./1-getting-started/1.5-settings.md) | 语言、主题、目录、云同步配置 |
+| [1.6-cli.md](./1-getting-started/1.6-cli.md) | `cc-switch` 命令：list、use、status、proxy、项目配置、补全 |
+| [1.7-quick-access.md](./1-getting-started/1.7-quick-access.md) | 命令面板、快速切换快捷键、托盘快速切换 |
 
 ### 2. 供应商管理
 
@@ -65,6 +76,7 @@
 | [2.4-sort-duplicate.md](./2-providers/2.4-sort-duplicate.md) | 拖拽排序、复制供应商、删除 |
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | 用量查询、剩余额度、多套餐显示 |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop 第三方供应商、直连与模型映射 |
+| [2.7-project-providers.md](./2-providers/2.7-project-providers.md) | 目录绑定供应商、项目本地配置、自动切换 |
 
 ### 3. 扩展功能
 
@@ -75,6 +87,8 @@
 | [3.3-skills.md](./3-extensions/3.3-skills.md) | 发现技能、安装卸载、仓库管理 |
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | 会话浏览、搜索过滤、恢复与删除 |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | OpenClaw 工作区文件、每日记忆 |
+| [3.6-team-bundles.md](./3-extensions/3.6-team-bundles.md) | 签名团队配置包、预设包、受信任的签名者与供应商密钥 |
+| [3.7-session-trash.md](./3-extensions/3.7-session-trash.md) | 会话回收站与恢复、会话导出 |
 
 ### 4. 代理与高可用
 
@@ -85,6 +99,10 @@
 | [4.3-failover.md](./4-proxy/4.3-failover.md) | 故障转移队列、熔断器、健康状态 |
 | [4.4-usage.md](./4-proxy/4.4-usage.md) | 用量统计、趋势图表、定价配置 |
 | [4.5-model-test.md](./4-proxy/4.5-model-test.md) | 模型检查、健康检测、延迟测试 |
+| [4.6-routing-rules.md](./4-proxy/4.6-routing-rules.md) | 路由规则与别名、负载均衡、冷却、限额、重试、影子路由 |
+| [4.7-budgets.md](./4-proxy/4.7-budgets.md) | 按供应商、应用和全局的花费预算；上游额度 |
+| [4.8-inbound-keys.md](./4-proxy/4.8-inbound-keys.md) | 入站 API 密钥、按密钥的限额与预算、局域网共享 |
+| [4.9-observability.md](./4-proxy/4.9-observability.md) | Prometheus 指标端点、OpenTelemetry 链路追踪导出 |
 
 ### 5. 常见问题
 

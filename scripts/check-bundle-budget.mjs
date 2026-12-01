@@ -58,7 +58,10 @@ export function parseForbidArgs(argv) {
 const mb = (n) => `${(n / 1024 / 1024).toFixed(2)} MB`;
 
 function main() {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  // CHECK_ROOT points the check at a fixture tree (tests/scripts, CCS-1420).
+  const root = process.env.CHECK_ROOT
+    ? path.resolve(process.env.CHECK_ROOT)
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const reportPath = path.join(root, "dist", "bundle-report.json");
 
   if (!fs.existsSync(reportPath)) {

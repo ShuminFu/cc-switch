@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  checkNodePnpmVersions,
   checkRustVersions,
   checkWorkflow,
   runBodyLines,
@@ -157,6 +158,44 @@ describe("checkRustVersions (CCS-1417)", () => {
     ).toEqual([
       expect.stringContaining("rust-version (1.85.0)"),
       expect.stringContaining('README.md: says "Rust 1.85+"'),
+    ]);
+  });
+});
+
+describe("checkNodePnpmVersions (CCS-1424)", () => {
+  const base = { enginesNode: ">=22.12.0", pnpmMajor: "10" };
+
+  it("accepts READMEs that match package.json", () => {
+    expect(
+      checkNodePnpmVersions({
+        ...base,
+        docs: { "README.md": "- Node.js 22.12+\n- pnpm 10+\n" },
+      }),
+    ).toEqual([]);
+  });
+
+  it("rejects a stale Node or pnpm version", () => {
+    expect(
+      checkNodePnpmVersions({
+        ...base,
+        docs: { "README_JA.md": "- Node.js 18+\n- pnpm 8+\n" },
+      }),
+    ).toEqual([
+      expect.stringContaining('README_JA.md: says "Node.js 18+"'),
+      expect.stringContaining('README_JA.md: says "pnpm 8+"'),
+    ]);
+  });
+
+  it("requires every README to state both", () => {
+    expect(
+      checkNodePnpmVersions({
+        ...base,
+        docs: { "README_DE.md": "no versions" },
+      }),
+    ).toEqual([
+      expect.stringContaining(
+        "README_DE.md: state the Node.js and pnpm versions",
+      ),
     ]);
   });
 });

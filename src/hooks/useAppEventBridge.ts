@@ -130,6 +130,12 @@ export function useAppEventBridge() {
     },
   );
 
+  // CCS-1018: an upload merged another device's rows into the database and
+  // re-synced the live files; everything shown may be stale.
+  useTauriEvent("sync-remote-merged", async () => {
+    await queryClient.invalidateQueries();
+  });
+
   // Tray switches have no window to report into (CCS-524).
   useTauriEvent<{ appType: string; providerId: string; error: string }>(
     "tray-switch-failed",

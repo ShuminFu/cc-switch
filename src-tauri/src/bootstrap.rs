@@ -54,9 +54,11 @@ pub(crate) fn init_runtime(app: &mut tauri::App) -> StepResult {
             eprintln!("创建日志目录失败: {e}");
         }
 
-        // 启动时删除旧日志文件，实现单文件覆盖效果
-        let log_file_path = log_dir.join("cc-switch.log");
-        let _ = std::fs::remove_file(&log_file_path);
+        // CCS-1045: keep the last session's log as cc-switch.prev.log so
+        // "it broke, I restarted" still leaves the evidence.
+        if let Err(e) = panic_hook::keep_previous_session_log(&log_dir) {
+            eprintln!("Failed to keep the previous session's log: {e}");
+        }
 
         app.handle().plugin(
             tauri_plugin_log::Builder::default()
@@ -66,15 +68,15 @@ pub(crate) fn init_runtime(app: &mut tauri::App) -> StepResult {
                     Target::new(TargetKind::Stdout),
                     Target::new(TargetKind::Folder {
                         path: log_dir,
-                        file_name: Some("cc-switch".into()),
+                        file_name: Some(panic_hook::LOG_FILE_STEM.into()),
                     }),
                 ])
-                // 单文件模式：启动时删除旧文件，达到大小时轮转
-                // 注意：KeepSome(n) 内部会做 n-2 运算，n=1 会导致 usize 下溢
-                // KeepSome(2) 是最小安全值，表示不保留轮转文件
+                // Rotates at the cap and keeps two dated archives; with the
+                // active and previous-session logs that bounds the directory
+                // at four files of LOG_FILE_MAX_BYTES.
+                // KeepSome(n) subtracts 2 internally, so n must be >= 2.
                 .rotation_strategy(RotationStrategy::KeepSome(2))
-                // 单文件大小限制 1GB
-                .max_file_size(1024 * 1024 * 1024)
+                .max_file_size(u128::from(panic_hook::LOG_FILE_MAX_BYTES))
                 .timezone_strategy(TimezoneStrategy::UseLocal)
                 // 代理请求期间的日志附带 trace ID，便于与请求日志/客户端响应头关联
                 .format(|out, message, record| {

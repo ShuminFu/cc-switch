@@ -148,8 +148,13 @@ impl StateHandler {
                     ));
                 }
                 let (id, name) = resolve_provider(state, &app, &provider)?;
-                let outcome = crate::tray::switch_provider_from_tray(state, &app, &id)
-                    .map_err(|e| e.to_string())?;
+                let outcome = crate::tray::switch_provider_from_tray(
+                    state,
+                    &app,
+                    &id,
+                    crate::services::switch_history::SwitchSource::Cli,
+                )
+                .map_err(|e| e.to_string())?;
                 self.notifier
                     .provider_switched(&app, &id, outcome.proxy_enabled);
                 Ok(json!({

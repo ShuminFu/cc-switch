@@ -3,6 +3,7 @@ pub mod balance;
 pub mod codex_oauth_models;
 pub mod coding_plan;
 pub mod config;
+pub mod diagnostics;
 pub mod env_checker;
 pub mod env_manager;
 pub mod failover;
@@ -21,6 +22,8 @@ pub mod quick_switch;
 pub(crate) mod quota;
 pub mod s3;
 pub mod s3_sync;
+#[cfg(test)]
+mod seams_tests;
 pub mod session_usage;
 pub mod session_usage_codex;
 pub mod session_usage_gemini;

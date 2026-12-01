@@ -1,0 +1,10 @@
+{
+  "diagnostics": {
+    "title": "Diagnosepaket",
+    "description": "Speichert aktuelle Protokolle, das Absturzprotokoll, Versionsangaben, Einstellungen, den Proxy-Status und die letzten Wechsel als ZIP für einen Fehlerbericht. API-Schlüssel, Tokens und Passwörter werden vorher entfernt.",
+    "export": "Diagnose exportieren",
+    "exporting": "Wird exportiert…",
+    "exported": "{{files}} Dateien unter {{path}} gespeichert",
+    "exportFailed": "Diagnose konnte nicht exportiert werden: {{error}}"
+  }
+}

@@ -442,10 +442,12 @@ paru -S cc-switch-bin
 
 ### 环境要求
 
-- Node.js 18+
-- pnpm 8+
+- Node.js 22.12+
+- pnpm 10+
 - Rust 1.95+
 - Tauri CLI 2.8+
+
+完整的环境搭建、全部检查和 `pnpm gate`：见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 
 ### 开发命令
 

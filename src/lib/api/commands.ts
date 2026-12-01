@@ -14,6 +14,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { recordIpcCall } from "@/lib/diagnostics";
 import type {
+  DiagnosticsExport,
   ProviderKeyMigration,
   ProviderKeyStorageStatus,
 } from "@/types/generated/ipc";
@@ -70,6 +71,7 @@ import type {
   SwitchPreview,
   SwitchHistoryEntry,
   SwitchHistoryFileDiff,
+  SwitchRevertResult,
   SwitchRevertTarget,
   ProjectBinding,
   ProjectBindingMode,
@@ -446,6 +448,10 @@ export interface Commands {
   ensure_codex_official_provider: {
     args: void;
     result: boolean;
+  };
+  export_diagnostics: {
+    args: void;
+    result: DiagnosticsExport | null;
   };
   export_config_to_file: {
     args: { filePath: string };
@@ -1643,7 +1649,11 @@ export interface Commands {
   };
   revert_switch_history: {
     args: { id: string; target: SwitchRevertTarget };
-    result: SwitchHistoryEntry;
+    result: SwitchRevertResult;
+  };
+  revert_switch_history_group: {
+    args: { groupId: string; target: SwitchRevertTarget };
+    result: SwitchRevertResult;
   };
   switch_proxy_provider: {
     args: { appType: string; providerId: string };
@@ -1901,6 +1911,7 @@ export const COMMAND_NAMES = [
   "ensure_claude_desktop_official_provider",
   "ensure_codex_official_provider",
   "export_config_to_file",
+  "export_diagnostics",
   "extract_common_config_snippet",
   "fetch_models_for_config",
   "get_app_config_dir_override",
