@@ -372,7 +372,7 @@ mod tests {
         assert!(last_probe.contains_key(&BreakerKey::from("claude:p1")));
         assert!(!last_probe.contains_key(&BreakerKey::from("claude:deleted")));
 
-        state.provider_router.remove_provider_breakers("p1").await;
+        state.provider_router.forget_provider("claude", "p1").await;
         super::probe_once(&state, &mut last_probe).await;
         assert!(last_probe.is_empty());
     }

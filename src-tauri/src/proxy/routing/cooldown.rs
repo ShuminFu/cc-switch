@@ -144,8 +144,9 @@ impl CooldownRegistry {
         out
     }
 
-    pub fn remove_provider(&self, provider_id: &str) {
-        self.lock().retain(|k, _| k.provider != provider_id);
+    /// Drops `app`'s cooldown of a deleted provider (CCS-1003).
+    pub fn forget(&self, app: &str, provider_id: &str) {
+        self.lock().remove(&BreakerKey::new(app, provider_id));
     }
 }
 

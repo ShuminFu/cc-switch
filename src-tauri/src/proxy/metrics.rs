@@ -221,6 +221,19 @@ impl ProxyMetrics {
         labelled.series.entry(key).or_default().cost_usd += cost_usd;
     }
 
+    /// Drops the series of a deleted provider (CCS-1003). Model labels only
+    /// that provider used free their slot.
+    pub fn forget_provider(&self, app: &str, provider: &str) {
+        let Ok(mut labelled) = self.labelled.lock() else {
+            return;
+        };
+        labelled
+            .series
+            .retain(|k, _| k.app != app || k.provider != provider);
+        let in_use: HashSet<String> = labelled.series.keys().map(|k| k.model.clone()).collect();
+        labelled.models.retain(|m| in_use.contains(m));
+    }
+
     /// Copy of the labelled series, sorted by key.
     pub fn labelled_series(&self) -> Vec<(SeriesKey, SeriesStats)> {
         let Ok(labelled) = self.labelled.lock() else {

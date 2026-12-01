@@ -1264,17 +1264,29 @@ impl ProviderRouter {
             .await
     }
 
-    /// 删除供应商后移除其熔断器，避免内存中残留陈旧状态
-    pub async fn remove_provider_breakers(&self, provider_id: &str) {
-        self.circuit_breakers
-            .write()
-            .await
-            .retain(|key, _| key.provider != provider_id);
-        self.cooldowns.remove_provider(provider_id);
+    /// Clears every piece of in-memory routing state of a deleted provider
+    /// (CCS-1003): breaker, written health, rate-limit headers, cooldown and
+    /// quota demotion, round-robin rotation, latency samples, limit state,
+    /// spend counters and alert marks, shadow report and metric series.
+    pub async fn forget_provider(&self, app_type: &str, provider_id: &str) {
+        let key = BreakerKey::new(app_type, provider_id);
+        self.circuit_breakers.write().await.remove(&key);
         self.written_health
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|key, _| key.provider != provider_id);
+            .remove(&key);
+        self.rate_limit_headers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        self.cooldowns.forget(app_type, provider_id);
+        self.quotas.clear(app_type, provider_id);
+        self.round_robin.forget(app_type, provider_id);
+        self.latency.forget(app_type, provider_id);
+        self.limits.forget(&key);
+        self.spend.forget(app_type, provider_id);
+        crate::proxy::routing::shadow::store().forget(app_type, provider_id);
+        crate::proxy::metrics::global().forget_provider(app_type, provider_id);
     }
 
     /// 该应用是否开启了自动故障转移
@@ -2408,5 +2420,144 @@ mod tests {
         let selection = router.select("claude", &request(500_000)).await.unwrap();
         assert_eq!(ids(&selection), ["small", "large"], "fail open");
         assert_eq!(selection.decision.notes[0].action, NoteAction::Noted);
+    }
+
+    /// CCS-1003 AC: state for provider X in every registry is gone once X
+    /// is forgotten; provider Y and the app totals are untouched.
+    #[tokio::test]
+    #[serial]
+    async fn forgetting_a_provider_clears_every_registry() {
+        use crate::proxy::routing::limits::ProviderLimits;
+        use crate::proxy::routing::shadow::{store, ShadowSample};
+        let _home = TempHome::new();
+        let (_db, router) = failover_router(&["x", "y"]).await;
+        let key = BreakerKey::new("claude", "x");
+        let today = budget::today();
+
+        router.breaker_for("x", "claude").await;
+        let mut headers = http::HeaderMap::new();
+        headers.insert("retry-after", "30".parse().unwrap());
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        router.record_rate_limit("x", "claude", &headers).await;
+        router.observe_quota_headers("x", "claude", &headers).await;
+        router.quotas.insert_for_test(
+            "claude",
+            "x",
+            chrono::Utc::now().timestamp_millis() + 60_000,
+        );
+        router
+            .round_robin
+            .pick("claude:default", &["x", "y"], |_| 1);
+        router.latency.record("claude", "x", 120);
+        let limits = ProviderLimits {
+            tpm: Some(10_000),
+            ..Default::default()
+        };
+        let permit = router.limits.try_acquire(&key, &limits, 100, None).unwrap();
+        router.spend.add("claude", "x", 2.0, today);
+        router.spend.add("claude", "y", 1.0, today);
+        let usages = router.spend.usage(
+            &BudgetScope::Provider {
+                app: "claude".into(),
+                provider_id: "x".into(),
+            },
+            &BudgetLimits::new(Some(1.0), None),
+            today,
+        );
+        assert_eq!(router.spend.take_alerts(&usages, today).len(), 1);
+        store().record(
+            "claude",
+            "x",
+            ShadowSample {
+                at: 0,
+                primary_provider_id: "y".into(),
+                primary_latency_ms: 1,
+                shadow_latency_ms: 1,
+                status: Some(200),
+                error: None,
+                primary_cost_usd: None,
+                shadow_cost_usd: None,
+                similarity: None,
+            },
+        );
+        let metrics = crate::proxy::metrics::global();
+        metrics.observe_request(&crate::proxy::metrics::RequestObservation {
+            app: "claude",
+            provider: "x",
+            model: "forget-model",
+            status_code: 200,
+            ..Default::default()
+        });
+
+        // Everything mentions X before.
+        assert!(!router.list_cooldowns("claude").is_empty());
+        assert!(!router.rate_limit_headers("claude").is_empty());
+        assert!(router
+            .limits
+            .usage("claude")
+            .iter()
+            .any(|u| u.provider_id == "x"));
+        assert!(store()
+            .report("claude")
+            .iter()
+            .any(|r| r.provider_id == "x"));
+        assert!(router.round_robin.mentions("x"));
+        assert!(router.spend.mentions("x"));
+
+        router.forget_provider("claude", "x").await;
+
+        let mentions_x = |ids: Vec<String>| ids.iter().any(|id| id == "x");
+        assert!(router.list_cooldowns("claude").is_empty());
+        assert!(router.quotas.active("claude", "x").is_none());
+        assert!(!mentions_x(
+            router
+                .rate_limit_headers("claude")
+                .into_iter()
+                .map(|s| s.provider_id)
+                .collect()
+        ));
+        assert!(!mentions_x(
+            router
+                .limits
+                .usage("claude")
+                .into_iter()
+                .map(|u| u.provider_id)
+                .collect()
+        ));
+        assert!(!mentions_x(
+            store()
+                .report("claude")
+                .into_iter()
+                .map(|r| r.provider_id)
+                .collect()
+        ));
+        assert!(!metrics
+            .labelled_series()
+            .iter()
+            .any(|(k, _)| k.app == "claude" && k.provider == "x"));
+        assert!(router
+            .list_circuit_breaker_stats("claude")
+            .await
+            .iter()
+            .all(|(id, _)| id != "x"));
+        assert!(!router.round_robin.mentions("x"));
+        assert!(router.latency.get("claude", "x").is_none());
+        assert!(!router.spend.mentions("x"));
+        assert!(!router.written_health.lock().unwrap().contains_key(&key));
+        // The app total keeps X's past spend; Y keeps its own.
+        assert_eq!(
+            router.spend.spent(
+                &BudgetScope::App {
+                    app: "claude".into()
+                },
+                budget::BudgetPeriod::Daily,
+                today
+            ),
+            3.0
+        );
+        assert!(router.spend.mentions("y"));
+        // The permit still held releases into nothing.
+        drop(permit);
+        assert!(router.limits.usage("claude").is_empty());
     }
 }

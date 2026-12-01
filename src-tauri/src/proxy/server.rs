@@ -521,11 +521,11 @@ impl ProxyServer {
             .await
     }
 
-    /// 供应商被删除后移除其熔断器
-    pub async fn remove_provider_breakers(&self, provider_id: &str) {
+    /// Clears the in-memory routing state of a deleted provider (CCS-1003).
+    pub async fn forget_provider(&self, app_type: &str, provider_id: &str) {
         self.state
             .provider_router
-            .remove_provider_breakers(provider_id)
+            .forget_provider(app_type, provider_id)
             .await;
     }
 }

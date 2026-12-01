@@ -246,6 +246,11 @@ impl ShadowStore {
     pub fn clear(&self, app: &str) {
         self.acc().retain(|(a, _), _| a != app);
     }
+
+    /// Drops the report of a deleted candidate (CCS-1003).
+    pub fn forget(&self, app: &str, candidate: &str) {
+        self.acc().retain(|(a, c), _| a != app || c != candidate);
+    }
 }
 
 /// The process-wide store.

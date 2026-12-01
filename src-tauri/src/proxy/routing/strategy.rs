@@ -100,6 +100,29 @@ impl RoundRobin {
         }
         best
     }
+
+    /// Drops a deleted provider from every rotation of `app` (CCS-1003);
+    /// scopes are `"{app}:{scope}"`.
+    pub fn forget(&self, app: &str, provider: &str) {
+        let prefix = format!("{app}:");
+        let mut all = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        for (scope, current) in all.iter_mut() {
+            if scope.starts_with(&prefix) {
+                current.remove(provider);
+            }
+        }
+        all.retain(|_, current| !current.is_empty());
+    }
+
+    /// Whether any rotation still holds `provider`.
+    #[cfg(test)]
+    pub fn mentions(&self, provider: &str) -> bool {
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|current| current.contains_key(provider))
+    }
 }
 
 /// EWMA of time-to-first-token per (app, provider).
@@ -132,6 +155,14 @@ impl LatencyTracker {
             .unwrap_or_else(|e| e.into_inner())
             .get(&(app.to_string(), provider.to_string()))
             .copied()
+    }
+
+    /// Drops a deleted provider's samples (CCS-1003).
+    pub fn forget(&self, app: &str, provider: &str) {
+        self.values
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(app.to_string(), provider.to_string()));
     }
 }
 

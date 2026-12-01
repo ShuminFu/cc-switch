@@ -299,6 +299,33 @@ impl SpendCounters {
         }
         out
     }
+
+    /// Drops a deleted provider's counters and alert marks (CCS-1003). Its
+    /// past spend stays in the app and global totals.
+    pub fn forget(&self, app: &str, provider: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let key = BreakerKey::new(app, provider);
+        state.providers.day.remove(&key);
+        state.providers.month.remove(&key);
+        state.alerted.retain(|(scope, _, _)| {
+            !matches!(scope, BudgetScope::Provider { app: a, provider_id } if a == app && provider_id == provider)
+        });
+    }
+
+    /// Whether any counter or alert mark still names `provider`.
+    #[cfg(test)]
+    pub fn mentions(&self, provider: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .providers
+            .day
+            .keys()
+            .chain(state.providers.month.keys())
+            .any(|k| k.provider == provider)
+            || state.alerted.iter().any(|(scope, _, _)| {
+                matches!(scope, BudgetScope::Provider { provider_id, .. } if provider_id == provider)
+            })
+    }
 }
 
 /// Today in local time (budgets follow the user's calendar, like the
