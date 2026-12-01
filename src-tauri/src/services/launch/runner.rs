@@ -17,6 +17,7 @@ use crate::error::AppError;
 pub enum RunOutcome {
     Exited(i32),
     /// Unix: the CLI was terminated by this signal.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Signaled(i32),
 }
 
