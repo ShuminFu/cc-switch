@@ -203,7 +203,7 @@ export const skillsApi = {
 
   /** PL-13: updates found by the last background or manual check (no network). */
   async getCachedUpdates(): Promise<SkillUpdateInfo[]> {
-    return await invoke("get_cached_skill_updates");
+    return await commands.getCachedSkillUpdates<SkillUpdateInfo[]>();
   },
 
   /** 更新单个 Skill */

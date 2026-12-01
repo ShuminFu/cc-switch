@@ -282,6 +282,10 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("enable_prompt", vec![("app", s()), ("id", s())], void()),
         cmd("get_current_prompt_file_content", vec![("app", s())], opt(s())),
         cmd_untyped("get_prompts", vec![("app", s())]),
+        cmd_untyped(
+            "restore_prompt_version",
+            vec![("app", s()), ("promptId", s()), ("versionId", num())],
+        ),
         cmd("import_prompt_from_file", vec![("app", s())], s()),
         cmd("upsert_prompt", vec![("app", s()), ("id", s()), ("prompt", unknown())], void()),
         // commands/provider.rs
@@ -363,6 +367,7 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd_untyped("check_skill_updates", vec![]),
         cmd("delete_skill_backup", vec![("backupId", s())], boolean()),
         cmd_untyped("discover_available_skills", vec![]),
+        cmd_untyped("get_cached_skill_updates", vec![]),
         cmd_untyped("get_installed_skills", vec![]),
         cmd_untyped("get_skill_backups", vec![]),
         cmd_untyped("get_skill_repos", vec![]),

@@ -1,4 +1,3 @@
-import { invoke } from "@/lib/tauri";
 import { commands } from "@/types/generated/commands";
 import type { PromptVersion } from "@/types/generated/PromptVersion";
 import type { AppId } from "./types";
@@ -47,7 +46,7 @@ export const promptsApi = {
     promptId: string,
     versionId: number,
   ): Promise<Prompt> {
-    return await invoke("restore_prompt_version", {
+    return await commands.restorePromptVersion<Prompt>({
       app,
       promptId,
       versionId,
