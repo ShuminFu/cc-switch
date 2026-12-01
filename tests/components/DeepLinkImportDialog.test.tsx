@@ -17,7 +17,7 @@ vi.mock("@/lib/api/deeplink", () => ({
   },
 }));
 
-import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
+import { DeepLinkImportHost } from "@/components/DeepLinkImportHost";
 
 describe("DeepLinkImportDialog (CCS-125)", () => {
   it("keeps the newest request when an older merge resolves later", async () => {
@@ -35,7 +35,7 @@ describe("DeepLinkImportDialog (CCS-125)", () => {
 
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <DeepLinkImportDialog />
+        <DeepLinkImportHost />
       </QueryClientProvider>,
     );
 
@@ -84,7 +84,7 @@ describe("DeepLinkImportDialog (CCS-125)", () => {
 
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <DeepLinkImportDialog />
+        <DeepLinkImportHost />
       </QueryClientProvider>,
     );
     await act(async () => {

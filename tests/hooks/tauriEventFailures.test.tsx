@@ -8,7 +8,7 @@ vi.mock("@/lib/api/mcp", () => ({
   mcpApi: { getHealth: vi.fn().mockResolvedValue({}) },
 }));
 
-import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
+import { DeepLinkImportHost } from "@/components/DeepLinkImportHost";
 import { McpHealthBadge } from "@/components/mcp/McpHealth";
 import { useUsageEventBridge } from "@/hooks/useUsageEventBridge";
 import { useProxyEvents } from "@/hooks/useProxyEvents";
@@ -20,7 +20,7 @@ function Subscribers() {
   useTauriEvent("plain-event", () => undefined);
   return (
     <>
-      <DeepLinkImportDialog />
+      <DeepLinkImportHost />
       <McpHealthBadge serverId="s1" />
     </>
   );

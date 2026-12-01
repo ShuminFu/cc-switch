@@ -55,7 +55,7 @@ import type {
   SkillsPageSource,
 } from "@/components/skills/SkillsPage";
 import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
-import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
+import { DeepLinkImportHost } from "@/components/DeepLinkImportHost";
 import { SwitchPreviewHost } from "@/components/providers/SwitchPreviewHost";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 
@@ -670,7 +670,7 @@ function App() {
       )}
 
       <LiveAnnouncer />
-      <DeepLinkImportDialog />
+      <DeepLinkImportHost />
       <SwitchPreviewHost />
       {showOnboarding && (
         <Suspense fallback={null}>

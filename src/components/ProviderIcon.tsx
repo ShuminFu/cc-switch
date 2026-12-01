@@ -1,5 +1,4 @@
 import React, { useMemo } from "react";
-import { getIconMetadata } from "@/icons/extracted/metadata";
 import { useIconModule } from "@/icons/lazyIcons";
 import { cn } from "@/lib/utils";
 
@@ -60,14 +59,15 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
     if (color && typeof color === "string" && color.trim() !== "") {
       return color;
     }
-    if (icon) {
-      const metadata = getIconMetadata(icon);
+    // The metadata comes with the lazily loaded icon set (CCS-1104).
+    if (icon && icons) {
+      const metadata = icons.getIconMetadata(icon);
       if (metadata?.defaultColor && metadata.defaultColor !== "currentColor") {
         return metadata.defaultColor;
       }
     }
     return undefined;
-  }, [color, icon]);
+  }, [color, icon, icons]);
 
   if (iconsPending) {
     return (

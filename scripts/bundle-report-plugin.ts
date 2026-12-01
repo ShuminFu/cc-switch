@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Plugin } from "vite";
 
 /**
@@ -5,11 +6,29 @@ import type { Plugin } from "vite";
  * build output with, per JS chunk, its size, whether it is loaded at startup
  * (entry + its static imports) and its largest modules. CI uploads it as an
  * artifact; `pnpm build:renderer` prints the initial-JS total.
+ *
+ * `initialModules` lists every module of the startup chunks, as a package
+ * path (`cmdk/dist/index.mjs`) or a project path (`src/App.tsx`), for the
+ * forbidden-module check in scripts/check-bundle-budget.mjs (CCS-1104).
  */
 export function bundleReport(): Plugin {
+  let projectRoot = process.cwd();
+  const moduleId = (id: string) => {
+    const pkg = id.replace(
+      /^.*node_modules\/(\.pnpm\/[^/]+\/node_modules\/)?/,
+      "",
+    );
+    if (pkg !== id) return pkg;
+    const rel = path.relative(projectRoot, id.split("?")[0]);
+    return rel.startsWith("..") ? id : rel.split(path.sep).join("/");
+  };
   return {
     name: "cc-switch-bundle-report",
     apply: "build",
+    configResolved(config) {
+      // Vite's root is ./src; module ids are reported relative to its parent.
+      projectRoot = path.dirname(config.root);
+    },
     generateBundle(_options, bundle) {
       const chunks = Object.values(bundle).filter(
         (c): c is Extract<typeof c, { type: "chunk" }> => c.type === "chunk",
@@ -30,10 +49,7 @@ export function bundleReport(): Plugin {
           initial: initial.has(c.fileName),
           topModules: Object.entries(c.modules)
             .map(([id, m]) => ({
-              id: id.replace(
-                /^.*node_modules\/(\.pnpm\/[^/]+\/node_modules\/)?/,
-                "",
-              ),
+              id: moduleId(id),
               bytes: m.renderedLength,
             }))
             .sort((a, b) => b.bytes - a.bytes)
@@ -60,6 +76,14 @@ export function bundleReport(): Plugin {
         [string | null, number]
       >((best, [k, v]) => (v > best[1] ? [k, v] : best), [null, 0]);
       const startupBytes = initialBytes + largestLocaleBytes;
+      const initialModules = chunks
+        .filter((c) => initial.has(c.fileName))
+        .flatMap((c) =>
+          Object.entries(c.modules)
+            .filter(([, m]) => m.renderedLength > 0)
+            .map(([id]) => moduleId(id)),
+        )
+        .sort();
 
       this.emitFile({
         type: "asset",
@@ -70,6 +94,7 @@ export function bundleReport(): Plugin {
             startupBytes,
             largestLocale,
             largestLocaleBytes,
+            initialModules,
             chunks: report,
           },
           null,
