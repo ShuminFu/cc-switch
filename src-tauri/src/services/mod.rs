@@ -6,6 +6,8 @@ pub mod doctor;
 pub mod env_checker;
 pub mod env_manager;
 pub(crate) mod http_retry;
+pub mod live_config;
+pub mod live_diff;
 pub mod mcp;
 pub(crate) mod mcp_target;
 pub mod model_fetch;

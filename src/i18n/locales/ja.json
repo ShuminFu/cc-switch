@@ -3550,6 +3550,90 @@
     "failoverOn": "{{app}} のフェイルオーバーをオン",
     "failoverOff": "{{app}} のフェイルオーバーをオフ",
     "addProvider": "{{app}} のプロバイダーを追加",
-    "applyProject": "プロジェクトを適用：{{name}}"
+    "applyProject": "プロジェクトを適用：{{name}}",
+    "showHelp": "このヘルプを表示"
+  },
+  "liveConfig": {
+    "noChanges": "変更なし",
+    "diffTruncated": "差分が長すぎるため切り詰めました。",
+    "status": {
+      "created": "新規ファイル",
+      "modified": "変更",
+      "deleted": "削除",
+      "unchanged": "変更なし"
+    },
+    "preview": {
+      "title": "{{name}} に切り替えますか？",
+      "description": "切り替えによって live 設定ファイルに書き込まれる変更です。キーとトークンは伏せ字になっています。",
+      "loading": "変更を計算中…",
+      "failed": "プレビューを作成できませんでした：{{error}}",
+      "externalEdits": "CC Switch の最後の書き込み以降に外部で編集されています：{{files}}。Claude・Codex・Gemini では、切り替え前に現在のファイルを現在のプロバイダーに取り込みます。",
+      "dryRunError": "この切り替えは失敗する可能性が高いです：{{error}}",
+      "takeover": "プロキシ引き継ぎが有効です：live ファイルはローカルプロキシを指したままで、プロキシの転送先だけが変わります。",
+      "unsupported": "この種類のプロバイダーはプレビューできません。",
+      "noFileChanges": "live 設定ファイルは変更されません。",
+      "confirm": "切り替え"
+    },
+    "external": {
+      "title": "CC Switch の外部で変更されました",
+      "description": "CC Switch の最後の書き込み以降に変更：{{files}}",
+      "viewDiff": "差分を表示",
+      "import": "取り込む",
+      "keep": "そのまま",
+      "discard": "破棄",
+      "imported": "外部の変更を現在のプロバイダーに取り込みました",
+      "kept": "外部の変更をそのまま残しました",
+      "discarded": "現在のプロバイダーから live 設定を書き直しました",
+      "diffTitle": "CC Switch の外部で行われた変更",
+      "diffDescription": "CC Switch が最後に書き込んだ内容と現在のディスク上の内容の差分です。キーとトークンは伏せ字になっています。",
+      "discardTitle": "外部の変更を破棄しますか？",
+      "discardMessage": "{{files}} を現在のプロバイダーから書き直します。現在のファイルはバックアップされ、「設定 → 詳細」から復元できます。"
+    },
+    "settings": {
+      "title": "Live 設定の保護",
+      "description": "切り替え前のプレビューと、CLI 設定ファイルの以前のバージョンの復元",
+      "previewToggle": "切り替え前に変更をプレビュー",
+      "previewToggleDescription": "切り替え時に live 設定ファイルへ書き込まれる内容を表示し、確認してから適用します"
+    },
+    "backups": {
+      "title": "Live 設定のバックアップ",
+      "description": "CC Switch が live 設定ファイルを上書きする前にスナップショットを保存します。",
+      "app": "アプリ",
+      "missingFile": "（ファイルなし）",
+      "none": "バックアップはまだありません",
+      "viewDiff": "差分",
+      "restore": "復元",
+      "restored": "{{file}} を復元しました",
+      "diffTitle": "復元によって行われる変更",
+      "restoreTitle": "バックアップを復元しますか？",
+      "restoreMessage": "{{file}} を {{time}} のバックアップで置き換えます。現在の内容は先にバックアップされます。"
+    },
+    "activity": {
+      "title": "アクティビティログ",
+      "subtitle": "最近の設定変更と、各変更前への復元",
+      "description": "このデバイスで CC Switch から行った切り替え、プロバイダー編集、プロキシ引き継ぎ、プロジェクト適用、MCP の切り替え。",
+      "empty": "アクティビティはまだありません",
+      "revert": "元に戻す",
+      "revertTitle": "この変更を元に戻しますか？",
+      "revertMessage": "「{{action}}」の前の設定に戻します。通常の書き込み処理を通るため、この操作自体も元に戻せます。",
+      "conflictTitle": "その後ファイルが変更されています",
+      "conflictMessage": "{{files}} はこの操作の後に変更されています。元に戻すとその後の変更は上書きされます（バックアップは残ります）。",
+      "revertAnyway": "それでも元に戻す",
+      "reverted": "変更を元に戻しました",
+      "revertedPartially": "元に戻しました。復元されなかったファイル（操作で作成された、またはスナップショットがない）：{{files}}",
+      "revertedTag": "元に戻し済み",
+      "actions": {
+        "switch": "プロバイダー切り替え",
+        "providerAdd": "プロバイダー追加",
+        "providerEdit": "プロバイダー編集",
+        "providerDelete": "プロバイダー削除",
+        "takeover": "プロキシ引き継ぎ",
+        "profileApply": "プロジェクト適用",
+        "mcpToggle": "MCP 切り替え",
+        "backupRestore": "バックアップ復元",
+        "externalDiscard": "外部の変更を破棄",
+        "revert": "元に戻す"
+      }
+    }
   }
 }

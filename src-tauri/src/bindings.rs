@@ -790,6 +790,23 @@ mod tests {
     }
 
     #[test]
+    fn live_config_bindings_are_up_to_date() {
+        check(
+            Builder::<tauri::Wry>::new().commands(collect_commands![
+                crate::commands::live_config::preview_provider_switch,
+                crate::commands::live_config::check_live_external_edits,
+                crate::commands::live_config::keep_live_external_edits,
+                crate::commands::live_config::import_live_external_edits,
+                crate::commands::live_config::discard_live_external_edits,
+                crate::commands::live_config::list_live_backups,
+                crate::commands::live_config::diff_live_backup,
+                crate::commands::live_config::restore_live_backup,
+            ]),
+            "live_config.ts",
+        );
+    }
+
+    #[test]
     fn app_bindings_are_up_to_date() {
         check(
             Builder::<tauri::Wry>::new().commands(collect_commands![crate::update_tray_menu]),

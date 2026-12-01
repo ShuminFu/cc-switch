@@ -505,6 +505,9 @@ pub struct AppSettings {
     /// debug，也不会把对话内容写进日志文件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_proxy_bodies: Option<bool>,
+    /// 切换供应商前先预览将写入 live 配置的改动（LIVE-F1），默认关闭
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_live_changes: Option<bool>,
 
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
@@ -582,6 +585,7 @@ impl Default for AppSettings {
             backup_interval_hours: None,
             backup_retain_count: None,
             log_proxy_bodies: None,
+            preview_live_changes: None,
             request_log_retain_days: None,
             stream_check_retain_days: None,
             rollup_retain_months: None,

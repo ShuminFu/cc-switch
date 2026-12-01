@@ -22,6 +22,7 @@ import { useMigrationNotices } from "@/hooks/useMigrationNotices";
 import { useAppEventBridges } from "@/hooks/useAppEventBridges";
 import { isWindows, isLinux } from "@/lib/platform";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
+import { useSwitchWithPreview } from "@/components/liveConfig/useSwitchWithPreview";
 import type {
   SkillsPageHandle,
   SkillsPageSource,
@@ -179,6 +180,13 @@ function App() {
     isProxyRunning && isCurrentAppTakeoverActive,
   );
 
+  // LIVE-F1: optional dry-run preview before switching
+  const { handleSwitch, dialog: switchPreviewDialog } = useSwitchWithPreview(
+    activeApp,
+    settingsData?.previewLiveChanges ?? false,
+    switchProvider,
+  );
+
   const {
     disableOmo: handleDisableOmo,
     disableOmoSlim: handleDisableOmoSlim,
@@ -251,7 +259,7 @@ function App() {
       isProxyRunning={isProxyRunning}
       isProxyTakeover={isProxyRunning && isCurrentAppTakeoverActive}
       activeProviderId={activeProviderId}
-      onSwitch={switchProvider}
+      onSwitch={handleSwitch}
       onEdit={setEditingProvider}
       onDelete={(provider) => setConfirmAction({ provider, action: "delete" })}
       onRemoveFromConfig={(provider) =>
@@ -367,6 +375,8 @@ function App() {
           />
         </Suspense>
       </main>
+
+      {switchPreviewDialog}
 
       <ProviderDialogs
         appId={activeApp}

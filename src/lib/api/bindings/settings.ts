@@ -423,6 +423,10 @@ backupMaxTotalMb?: number | null;
  */
 logProxyBodies?: boolean | null; 
 /**
+ * 切换供应商前先预览将写入 live 配置的改动（LIVE-F1），默认关闭
+ */
+previewLiveChanges?: boolean | null; 
+/**
  * 首选终端应用（可选，默认使用系统默认终端）
  * - macOS: "terminal" | "iterm2" | "warp" | "alacritty" | "kitty" | "ghostty" | "wezterm" | "kaku"
  * - Windows: "cmd" | "powershell" | "wt" (Windows Terminal)

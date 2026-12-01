@@ -54,6 +54,7 @@ import { ProxyTabContent } from "@/components/settings/ProxyTabContent";
 import { ConnectivityCheckConfigPanel } from "@/components/usage/ConnectivityCheckConfigPanel";
 import { UsageDashboard } from "@/components/usage/UsageDashboard";
 import { LogConfigPanel } from "@/components/settings/LogConfigPanel";
+import { LiveConfigSettingsSections } from "@/components/liveConfig/LiveConfigSettingsSections";
 import { AuthCenterPanel } from "@/components/settings/AuthCenterPanel";
 import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
 import { useInstalledSkills } from "@/hooks/useSkills";
@@ -454,6 +455,15 @@ export function SettingsPage({
                           </div>
                         </AccordionContent>
                       </AccordionItem>
+
+                      <LiveConfigSettingsSections
+                        previewLiveChanges={
+                          settings.previewLiveChanges ?? false
+                        }
+                        onPreviewLiveChangesChange={(value) =>
+                          handleAutoSave({ previewLiveChanges: value })
+                        }
+                      />
 
                       <AccordionItem
                         value="cloudSync"

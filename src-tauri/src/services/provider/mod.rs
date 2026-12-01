@@ -944,6 +944,46 @@ impl ProviderService {
         Ok(result)
     }
 
+    /// Copies the current live config back into the current provider (LIVE-F2
+    /// "import external edits"); the same backfill a switch performs before
+    /// leaving a provider. Returns `false` when there is nothing to backfill.
+    pub fn backfill_current_from_live(
+        state: &AppState,
+        app_type: &AppType,
+    ) -> Result<bool, AppError> {
+        if app_type.is_additive_mode() || matches!(app_type, AppType::ClaudeDesktop) {
+            return Ok(false);
+        }
+        let Some(current_id) =
+            crate::settings::get_effective_current_provider(&state.db, app_type)?
+        else {
+            return Ok(false);
+        };
+        let providers = state.db.get_all_providers(app_type.as_str())?;
+        let Some(mut current_provider) = providers.get(&current_id).cloned() else {
+            return Ok(false);
+        };
+        let live_config = read_live_settings(app_type.clone())?;
+        let mut result = SwitchResult::default();
+        Self::sync_common_config_snippet_from_live(
+            state,
+            app_type,
+            &current_provider,
+            &live_config,
+            &mut result,
+        );
+        current_provider.settings_config = strip_common_config_from_live_settings(
+            state.db.as_ref(),
+            app_type,
+            &current_provider,
+            live_config,
+        );
+        state
+            .db
+            .save_provider(app_type.as_str(), &current_provider)?;
+        Ok(true)
+    }
+
     /// Sync current provider to live configuration (re-export)
     pub async fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
         sync_current_to_live(state).await

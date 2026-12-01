@@ -438,6 +438,8 @@ export interface Settings {
   syncEncryptionPassphrase?: string;
   // 在 debug 日志中记录代理请求体 / SSE 内容（默认关闭，PRX-07）
   logProxyBodies?: boolean;
+  // 切换供应商前预览 live 配置改动（LIVE-F1，默认关闭）
+  previewLiveChanges?: boolean;
 
   // ===== 终端设置 =====
   // 会话恢复命令模板：CLI → 模板（`{id}` 为会话 ID，FEAT-04）

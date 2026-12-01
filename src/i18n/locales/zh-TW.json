@@ -3550,6 +3550,90 @@
     "failoverOn": "開啟 {{app}} 的故障轉移",
     "failoverOff": "關閉 {{app}} 的故障轉移",
     "addProvider": "新增 {{app}} 供應商",
-    "applyProject": "套用專案：{{name}}"
+    "applyProject": "套用專案：{{name}}",
+    "showHelp": "顯示此說明"
+  },
+  "liveConfig": {
+    "noChanges": "無變更",
+    "diffTruncated": "差異過長，已截斷。",
+    "status": {
+      "created": "新檔案",
+      "modified": "已修改",
+      "deleted": "已刪除",
+      "unchanged": "無變化"
+    },
+    "preview": {
+      "title": "切換到 {{name}}？",
+      "description": "以下是本次切換將寫入 live 設定檔的變更，金鑰與權杖已隱藏。",
+      "loading": "正在計算變更…",
+      "failed": "無法產生預覽：{{error}}",
+      "externalEdits": "以下檔案在 CC Switch 上次寫入後被外部修改：{{files}}。對於 Claude、Codex 和 Gemini，切換前會先把目前檔案回填到目前供應商。",
+      "dryRunError": "本次切換很可能會失敗：{{error}}",
+      "takeover": "代理接管已開啟：live 檔案仍指向本機代理，只會切換代理的目標供應商。",
+      "unsupported": "此類供應商不支援預覽。",
+      "noFileChanges": "live 設定檔不會發生變化。",
+      "confirm": "切換"
+    },
+    "external": {
+      "title": "設定已在 CC Switch 之外被修改",
+      "description": "自 CC Switch 上次寫入後已變化：{{files}}",
+      "viewDiff": "檢視差異",
+      "import": "匯入",
+      "keep": "保留",
+      "discard": "捨棄",
+      "imported": "外部修改已匯入目前供應商",
+      "kept": "已保留外部修改",
+      "discarded": "已依目前供應商重寫 live 設定",
+      "diffTitle": "在 CC Switch 之外做出的修改",
+      "diffDescription": "比較 CC Switch 上次寫入的內容與磁碟上的目前內容，金鑰與權杖已隱藏。",
+      "discardTitle": "捨棄外部修改？",
+      "discardMessage": "{{files}} 將依目前供應商重寫。目前檔案會先備份，可在「設定 → 進階」中還原。"
+    },
+    "settings": {
+      "title": "Live 設定保護",
+      "description": "切換前預覽變更，還原 CLI 設定檔的歷史版本",
+      "previewToggle": "切換前預覽變更",
+      "previewToggleDescription": "切換供應商前顯示將寫入 live 設定檔的內容，確認後再套用"
+    },
+    "backups": {
+      "title": "Live 設定備份",
+      "description": "CC Switch 每次覆寫 live 設定檔前都會保存一份快照。",
+      "app": "應用",
+      "missingFile": "（檔案不存在）",
+      "none": "尚無備份",
+      "viewDiff": "差異",
+      "restore": "還原",
+      "restored": "已還原 {{file}}",
+      "diffTitle": "還原後將產生的變更",
+      "restoreTitle": "還原備份？",
+      "restoreMessage": "{{file}} 將被替換為 {{time}} 的備份，目前內容會先備份。"
+    },
+    "activity": {
+      "title": "活動紀錄",
+      "subtitle": "最近的設定變更，可還原到每次變更之前",
+      "description": "本機上透過 CC Switch 進行的切換、供應商編輯、代理接管、專案套用和 MCP 開關。",
+      "empty": "尚無活動",
+      "revert": "復原",
+      "revertTitle": "復原此變更？",
+      "revertMessage": "將設定還原到「{{action}}」之前。復原走正常的寫入流程，本身也可以再復原。",
+      "conflictTitle": "檔案已被變更",
+      "conflictMessage": "{{files}} 在此操作之後又被修改過，復原會覆寫這些後續修改（會保留備份）。",
+      "revertAnyway": "仍然復原",
+      "reverted": "已復原變更",
+      "revertedPartially": "已復原；以下檔案未還原（由該操作新建或快照已不存在）：{{files}}",
+      "revertedTag": "已復原",
+      "actions": {
+        "switch": "切換供應商",
+        "providerAdd": "新增供應商",
+        "providerEdit": "編輯供應商",
+        "providerDelete": "刪除供應商",
+        "takeover": "代理接管",
+        "profileApply": "套用專案",
+        "mcpToggle": "MCP 開關",
+        "backupRestore": "還原備份",
+        "externalDiscard": "捨棄外部修改",
+        "revert": "復原"
+      }
+    }
   }
 }

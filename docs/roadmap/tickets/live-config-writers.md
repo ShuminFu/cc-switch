@@ -209,8 +209,9 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
 
 ## Feature tickets from this area
 
-### LIVE-F1 · Diff preview before switching
+### LIVE-F1 · Diff preview before switching · ✅ Done
 **P2 · M.** The `prepare_*` functions already compute the full next text. Add a dry-run command that returns a per-file unified diff, with key values masked, and show it in a confirm dialog behind the setting "Preview changes before switching".
+> status: `live_write::dry_run` captures every file write (and delete) on the current thread instead of performing it, and capture-aware reads (`live_write::read*`, used by the CAS helpers, Codex `config.toml` merge, Grok MCP and Hermes) see the captured content, so multi-step writers preview what they would really produce. `preview_provider_switch` runs `write_live_with_common_config` + Hermes model defaults + the MCP re-projection inside a dry run and returns per-file unified diffs (`services::live_diff`, own LCS diff) of the redacted texts: values of key/token/secret/password/auth-like keys, `sk-`/`ghp_`/`AIza`/JWT-shaped strings, Bearer/Basic credentials, URL user:pass and key-like query parameters are masked with a 4-hex fingerprint so a changed key still shows as a changed line. Takeover mode and OMO providers report `takeover` / `unsupported` instead of a diff. UI: setting "Preview changes before switching" (Settings → Advanced → Live config safety, default off) opens a confirm dialog with the diffs, the dry-run error if any, and the files edited outside CC Switch. Claude Desktop switches are not previewed.
 
 ### LIVE-F2 · External-edit detection
 **P2 · M · depends on LIVE-13.** Store each live file's hash and mtime after every write. When the app gains focus, or before a switch, compare them. If they differ, show the banner "Modified outside CC Switch" with Backfill / Discard / View diff.
