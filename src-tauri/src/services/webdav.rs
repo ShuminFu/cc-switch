@@ -246,21 +246,62 @@ pub async fn put_bytes(
     bytes: Vec<u8>,
     content_type: &str,
 ) -> Result<(), AppError> {
+    match put_bytes_if(url, auth, bytes, content_type, &PutPrecondition::None).await? {
+        PutOutcome::Written => Ok(()),
+        PutOutcome::PreconditionFailed => Err(webdav_status_error(
+            "PUT",
+            StatusCode::PRECONDITION_FAILED,
+            url,
+        )),
+    }
+}
+
+/// FIX-24: precondition of a conditional PUT.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PutPrecondition {
+    None,
+    /// Only replace the resource if it still has this ETag.
+    IfMatch(String),
+    /// Only create the resource if it does not exist yet.
+    IfNoneMatchAny,
+}
+
+/// FIX-24: result of a conditional PUT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PutOutcome {
+    Written,
+    /// 412: someone else changed the resource since it was read.
+    PreconditionFailed,
+}
+
+/// PUT with an `If-Match` / `If-None-Match` precondition (FIX-24).
+pub async fn put_bytes_if(
+    url: &str,
+    auth: &WebDavAuth,
+    bytes: Vec<u8>,
+    content_type: &str,
+    precondition: &PutPrecondition,
+) -> Result<PutOutcome, AppError> {
     let client = http_client::get();
-    let resp = apply_auth(
-        client
-            .put(url)
-            .header("Content-Type", content_type)
-            .body(bytes)
-            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)),
-        auth,
-    )
-    .send()
-    .await
-    .map_err(|e| webdav_transport_error("webdav.put_failed", &crate::tr!("net.op.put"), url, &e))?;
+    let mut req = client
+        .put(url)
+        .header("Content-Type", content_type)
+        .body(bytes)
+        .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS));
+    match precondition {
+        PutPrecondition::None => {}
+        PutPrecondition::IfMatch(etag) => req = req.header("If-Match", etag),
+        PutPrecondition::IfNoneMatchAny => req = req.header("If-None-Match", "*"),
+    }
+    let resp = apply_auth(req, auth).send().await.map_err(|e| {
+        webdav_transport_error("webdav.put_failed", &crate::tr!("net.op.put"), url, &e)
+    })?;
 
     if resp.status().is_success() {
-        return Ok(());
+        return Ok(PutOutcome::Written);
+    }
+    if resp.status() == StatusCode::PRECONDITION_FAILED {
+        return Ok(PutOutcome::PreconditionFailed);
     }
     Err(webdav_status_error("PUT", resp.status(), url))
 }

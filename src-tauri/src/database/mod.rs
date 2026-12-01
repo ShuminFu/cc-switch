@@ -110,8 +110,7 @@ fn register_db_change_hook(
                 if ROUTING_TABLES.contains(&table) {
                     routing_generation.fetch_add(1, std::sync::atomic::Ordering::Release);
                 }
-                crate::services::webdav_auto_sync::notify_db_changed(table);
-                crate::services::s3_auto_sync::notify_db_changed(table);
+                crate::services::auto_sync::notify_db_changed(table);
             }
             _ => {}
         },

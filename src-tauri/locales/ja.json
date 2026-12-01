@@ -515,6 +515,7 @@
   "sync.artifactHashMismatch": "artifact {artifact_name} の SHA256 検証に失敗しました（期待値: {expected}...、実際: {actual}...）",
   "sync.artifactSizeMismatch": "artifact {artifact_name} のサイズが一致しません（期待値: {size}、実際: {actual}）",
   "sync.artifactTooLarge": "artifact {artifact_name} がダウンロード上限（{max_mb} MB）を超えています",
+  "sync.conflict": "同期の競合：このデバイスが最後に同期した後、リモートのスナップショットが「{device}」によって変更されました（{time}）。アップロードは行われていません。ローカルのデータを保持するか、リモートのスナップショットを採用してください。",
   "sync.crypto.emptyPassphrase": "同期の暗号化パスワードを空にすることはできません",
   "sync.crypto.notEncrypted": "リモートのデータは暗号化形式ではありません",
   "sync.crypto.passphraseRequired": "リモートのデータは暗号化されています。先に同期設定で暗号化パスワードを入力してください",

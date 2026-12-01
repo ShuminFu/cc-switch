@@ -47,6 +47,9 @@ impl Database {
 
     /// 设置值
     pub fn set_setting(&self, key: &str, value: &str) -> Result<(), AppError> {
+        // FIX-33: machine-local keys never trigger an auto-sync upload.
+        let _local = crate::services::auto_sync::is_local_only_setting(key)
+            .then(crate::services::auto_sync::LocalOnlyWriteGuard::new);
         let conn = lock_conn!(self.conn);
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
@@ -58,6 +61,8 @@ impl Database {
 
     /// 删除设置项（不存在时视为成功）
     pub fn delete_setting(&self, key: &str) -> Result<(), AppError> {
+        let _local = crate::services::auto_sync::is_local_only_setting(key)
+            .then(crate::services::auto_sync::LocalOnlyWriteGuard::new);
         let conn = lock_conn!(self.conn);
         conn.execute("DELETE FROM settings WHERE key = ?1", params![key])
             .map_err(|e| AppError::Database(e.to_string()))?;

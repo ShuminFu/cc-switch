@@ -5,6 +5,7 @@
 //! The sync protocol logic lives in the upcoming `s3_sync` module.
 #![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
+use crate::services::webdav::{PutOutcome, PutPrecondition};
 use reqwest::StatusCode;
 use std::time::Duration;
 use url::Url;
@@ -20,6 +21,7 @@ const TRANSFER_TIMEOUT_SECS: u64 = 300;
 // ─── Credentials ─────────────────────────────────────────────
 
 /// S3-compatible storage credentials.
+#[derive(Clone)]
 pub(crate) struct S3Credentials {
     pub access_key_id: String,
     pub secret_access_key: String,
@@ -360,6 +362,26 @@ pub(crate) async fn put_object(
     bytes: Vec<u8>,
     content_type: &str,
 ) -> Result<(), AppError> {
+    match put_object_if(creds, key, bytes, content_type, &PutPrecondition::None).await? {
+        PutOutcome::Written => Ok(()),
+        PutOutcome::PreconditionFailed => Err(s3_status_error(
+            "PUT",
+            StatusCode::PRECONDITION_FAILED,
+            &build_object_url(creds, key),
+        )),
+    }
+}
+
+/// FIX-24: conditional PUT (`If-Match` / `If-None-Match: *`, supported by
+/// AWS S3, R2 and MinIO; providers without support ignore the header and
+/// fall back to the HEAD comparison done before the upload).
+pub(crate) async fn put_object_if(
+    creds: &S3Credentials,
+    key: &str,
+    bytes: Vec<u8>,
+    content_type: &str,
+    precondition: &PutPrecondition,
+) -> Result<PutOutcome, AppError> {
     let url_str = build_object_url(creds, key);
     let url = Url::parse(&url_str)
         .map_err(|e| AppError::localized("s3.url.invalid", crate::tr!("s3.urlInvalid", e)))?;
@@ -368,6 +390,15 @@ pub(crate) async fn put_object(
     let body_hash = sha256_hex(&bytes);
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert("content-type", header_value(content_type)?);
+    match precondition {
+        PutPrecondition::None => {}
+        PutPrecondition::IfMatch(etag) => {
+            headers.insert("if-match", header_value(etag)?);
+        }
+        PutPrecondition::IfNoneMatchAny => {
+            headers.insert("if-none-match", header_value("*")?);
+        }
+    }
     sign_request(
         "PUT",
         &url,
@@ -387,7 +418,10 @@ pub(crate) async fn put_object(
         .map_err(|e| s3_transport_error("s3.put_failed", &crate::tr!("net.op.put"), &e))?;
 
     if resp.status().is_success() {
-        return Ok(());
+        return Ok(PutOutcome::Written);
+    }
+    if resp.status() == StatusCode::PRECONDITION_FAILED {
+        return Ok(PutOutcome::PreconditionFailed);
     }
     Err(s3_status_error("PUT", resp.status(), &url_str))
 }

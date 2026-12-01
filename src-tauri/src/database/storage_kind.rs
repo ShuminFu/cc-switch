@@ -96,6 +96,10 @@ fn network_filesystem(dir: &Path) -> Option<String> {
     REMOTE.contains(&name.as_str()).then_some(name)
 }
 
+/// `DRIVE_REMOTE` (WindowsProgramming in windows-sys; not worth a feature).
+#[cfg(target_os = "windows")]
+const DRIVE_REMOTE: u32 = 4;
+
 #[cfg(target_os = "windows")]
 fn network_filesystem(dir: &Path) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
@@ -120,8 +124,7 @@ fn network_filesystem(dir: &Path) -> Option<String> {
         .collect();
     // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
     let kind = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) };
-    (kind == windows_sys::Win32::Storage::FileSystem::DRIVE_REMOTE)
-        .then(|| "network drive".to_string())
+    (kind == DRIVE_REMOTE).then(|| "network drive".to_string())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]

@@ -3189,6 +3189,7 @@ mod tests {
         assert!(!copied.contains("PRIVATE KEY") && !copied.contains("ROTATED"));
     }
 
+    #[cfg(unix)]
     fn walkdir_files(dir: &Path) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for entry in std::fs::read_dir(dir).unwrap().flatten() {

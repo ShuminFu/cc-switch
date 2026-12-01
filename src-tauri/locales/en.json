@@ -515,6 +515,7 @@
   "sync.artifactHashMismatch": "Artifact {artifact_name} SHA256 verification failed (expected: {expected}..., got: {actual}...)",
   "sync.artifactSizeMismatch": "Artifact {artifact_name} size mismatch (expected: {size}, got: {actual})",
   "sync.artifactTooLarge": "Artifact {artifact_name} exceeds download limit ({max_mb} MB)",
+  "sync.conflict": "Sync conflict: the remote snapshot was changed by \"{device}\" ({time}) after this device last synced. Nothing was uploaded — keep the local data or take the remote snapshot.",
   "sync.crypto.emptyPassphrase": "The sync encryption passphrase must not be empty",
   "sync.crypto.notEncrypted": "Remote data is not in the encrypted format",
   "sync.crypto.passphraseRequired": "The remote data is encrypted. Enter the sync encryption passphrase in sync settings first.",

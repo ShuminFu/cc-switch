@@ -14,11 +14,14 @@ use crate::error::AppError;
 use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
+use crate::services::webdav::{PutOutcome, PutPrecondition};
+
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort, sha256_hex,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    RemoteLayout, SnapshotOutcome, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
-    MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_snapshot, build_local_snapshot, conflict_json, is_upload_conflict, localized,
+    mark_conflict, persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
+    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SnapshotOutcome,
+    SyncManifest, UploadGuard, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
+    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -46,12 +49,38 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
 }
 
 /// Upload local snapshot (db + skills) to remote S3.
+///
+/// FIX-24: refused (status `conflict`) when the remote manifest is not one
+/// `guard` allows overwriting; the manifest PUT carries an ETag precondition
+/// for providers that honour it.
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
+    guard: &UploadGuard,
 ) -> Result<Value, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
+
+    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+    let remote = fetch_remote_manifest(&creds, &manifest_key).await?;
+    if is_upload_conflict(
+        guard,
+        remote.as_ref().map(|(bytes, m, _)| (bytes.as_slice(), m)),
+        settings.status.last_remote_manifest_hash.as_deref(),
+    ) {
+        return Ok(record_conflict(
+            settings,
+            remote.as_ref().map(|(_, m, _)| m),
+        ));
+    }
+    let precondition = match (guard, &remote) {
+        (UploadGuard::Force, _) => PutPrecondition::None,
+        (_, None) => PutPrecondition::IfNoneMatchAny,
+        (_, Some((_, _, etag))) => etag
+            .clone()
+            .map(PutPrecondition::IfMatch)
+            .unwrap_or(PutPrecondition::None),
+    };
 
     let snapshot = build_local_snapshot(db)?;
 
@@ -62,14 +91,24 @@ pub async fn upload(
     let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
     s3::put_object(&creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
 
-    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
-    s3::put_object(
+    let outcome = s3::put_object_if(
         &creds,
         &manifest_key,
         snapshot.manifest_bytes,
         "application/json",
+        &precondition,
     )
     .await?;
+    if outcome == PutOutcome::PreconditionFailed {
+        let latest = fetch_remote_manifest(&creds, &manifest_key)
+            .await
+            .ok()
+            .flatten();
+        return Ok(record_conflict(
+            settings,
+            latest.as_ref().map(|(_, m, _)| m),
+        ));
+    }
 
     // Fetch etag (best-effort, don't fail the upload)
     let etag = match s3::head_object(&creds, &manifest_key).await {
@@ -162,6 +201,38 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
 }
 
 // ─── Sync status persistence ─────────────────────────────────
+
+type RemoteManifest = (Vec<u8>, SyncManifest, Option<String>);
+
+/// The remote manifest (raw bytes, parsed, ETag), or `None` when empty.
+async fn fetch_remote_manifest(
+    creds: &S3Credentials,
+    manifest_key: &str,
+) -> Result<Option<RemoteManifest>, AppError> {
+    let Some((bytes, etag)) = s3::get_object(creds, manifest_key, MAX_MANIFEST_BYTES).await? else {
+        return Ok(None);
+    };
+    let manifest: SyncManifest = serde_json::from_slice(&bytes).map_err(|e| AppError::Json {
+        path: REMOTE_MANIFEST.to_string(),
+        source: e,
+    })?;
+    Ok(Some((bytes, manifest, etag)))
+}
+
+/// FIX-24: persist the conflict state and build the `conflict` result.
+fn record_conflict(settings: &mut S3SyncSettings, remote: Option<&SyncManifest>) -> Value {
+    log::warn!("[S3] upload refused: the remote snapshot changed since the last sync");
+    match remote {
+        Some(manifest) => {
+            mark_conflict(&mut settings.status, manifest);
+            if let Err(e) = update_s3_sync_status(settings.status.clone()) {
+                log::warn!("[S3] failed to persist the conflict state: {e}");
+            }
+            conflict_json(manifest)
+        }
+        None => serde_json::json!({ "status": "conflict" }),
+    }
+}
 
 fn persist_sync_success(
     settings: &mut S3SyncSettings,
@@ -311,5 +382,230 @@ mod tests {
         assert_eq!(creds.region, "us-west-2");
         assert_eq!(creds.bucket, "my-bucket");
         assert_eq!(creds.endpoint, "minio.local:9000");
+    }
+
+    // ─── Against an in-process S3 mock (FIX-24) ──────────────────
+
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    type Store = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+
+    fn mock_etag(bytes: &[u8]) -> String {
+        format!("\"{}\"", &sha256_hex(bytes)[..16])
+    }
+
+    /// Path-style S3: HEAD bucket succeeds; PUT stores (412 when an
+    /// `If-Match` / `If-None-Match: *` precondition fails); GET/HEAD object
+    /// serve what was stored. Signatures are not checked.
+    async fn mock_s3() -> (String, Store) {
+        use axum::body::Bytes;
+        use axum::http::{HeaderMap, Method, StatusCode, Uri};
+        use axum::response::IntoResponse;
+
+        let store: Store = Arc::new(Mutex::new(HashMap::new()));
+        let handler_store = store.clone();
+        let app = axum::Router::new().fallback(
+            move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+                let store = handler_store.clone();
+                async move {
+                    let path = uri.path().to_string();
+                    let header = |name: &str| {
+                        headers
+                            .get(name)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string)
+                    };
+                    match method.as_str() {
+                        "PUT" => {
+                            let mut store = store.lock().unwrap();
+                            let current = store.get(&path).map(|b| mock_etag(b));
+                            if let Some(expected) = header("if-match") {
+                                if current.as_deref() != Some(expected.as_str()) {
+                                    return StatusCode::PRECONDITION_FAILED.into_response();
+                                }
+                            }
+                            if header("if-none-match").as_deref() == Some("*") && current.is_some()
+                            {
+                                return StatusCode::PRECONDITION_FAILED.into_response();
+                            }
+                            let etag = mock_etag(&body);
+                            store.insert(path, body.to_vec());
+                            ([("etag", etag)], StatusCode::OK).into_response()
+                        }
+                        "GET" | "HEAD" => match store.lock().unwrap().get(&path) {
+                            Some(bytes) => (
+                                [("etag", mock_etag(bytes))],
+                                if method == Method::HEAD {
+                                    Vec::new()
+                                } else {
+                                    bytes.clone()
+                                },
+                            )
+                                .into_response(),
+                            None if path.trim_end_matches('/').matches('/').count() <= 1 => {
+                                StatusCode::OK.into_response()
+                            }
+                            None => StatusCode::NOT_FOUND.into_response(),
+                        },
+                        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                    }
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), store)
+    }
+
+    struct TestHome {
+        _dir: tempfile::TempDir,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut saved = Vec::new();
+            for key in ["HOME", "USERPROFILE", "CC_SWITCH_TEST_HOME"] {
+                saved.push((key, std::env::var_os(key)));
+                std::env::set_var(key, dir.path());
+            }
+            Self { _dir: dir, saved }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..) {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    fn mock_settings(endpoint: &str) -> S3SyncSettings {
+        S3SyncSettings {
+            enabled: true,
+            access_key_id: "AKID".into(),
+            secret_access_key: "SECRET".into(),
+            region: "us-east-1".into(),
+            bucket: "bucket".into(),
+            endpoint: endpoint.into(),
+            remote_root: "cc-switch-sync".into(),
+            profile: "default".into(),
+            ..S3SyncSettings::default()
+        }
+    }
+
+    fn db_with_provider(id: &str) -> crate::database::Database {
+        let db = crate::database::Database::memory().unwrap();
+        let provider = crate::provider::Provider::with_id(
+            id.to_string(),
+            id.to_uppercase(),
+            serde_json::json!({"env": {"ANTHROPIC_BASE_URL": "https://api.example.com"}}),
+            None,
+        );
+        db.save_provider("claude", &provider).unwrap();
+        db
+    }
+
+    fn remote_manifest(store: &Store) -> SyncManifest {
+        let store = store.lock().unwrap();
+        let key = store
+            .keys()
+            .find(|k| k.ends_with(REMOTE_MANIFEST))
+            .cloned()
+            .unwrap();
+        serde_json::from_slice(&store[&key]).unwrap()
+    }
+
+    /// FIX-24 AC (S3): a stale device's upload is refused and reported, and
+    /// the remote keeps the other device's snapshot; "keep local" overwrites.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn stale_device_upload_is_refused_and_reported() {
+        let _home = TestHome::new();
+        let (endpoint, store) = mock_s3().await;
+        let mut device_a = mock_settings(&endpoint);
+        let mut device_b = mock_settings(&endpoint);
+        let db_a = db_with_provider("p1");
+        let db_b = db_with_provider("p1");
+
+        let first = upload(&db_a, &mut device_a, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        assert_eq!(first["status"], "uploaded");
+
+        let pulled = download(&db_b, &mut device_b, None).await.unwrap();
+        assert_eq!(pulled["status"], "downloaded", "{pulled}");
+        db_b.set_setting("rectifier_config", "{}").unwrap();
+        let b_upload = upload(&db_b, &mut device_b, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        assert_eq!(b_upload["status"], "uploaded");
+        let b_snapshot = remote_manifest(&store).snapshot_id;
+
+        let result = upload(&db_a, &mut device_a, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        assert_eq!(result["status"], "conflict", "{result}");
+        assert_eq!(result["remote"]["snapshotId"], b_snapshot.as_str());
+        assert_eq!(remote_manifest(&store).snapshot_id, b_snapshot);
+        assert_eq!(
+            device_a.status.last_error_source.as_deref(),
+            Some("conflict")
+        );
+
+        let forced = upload(&db_a, &mut device_a, &UploadGuard::Force)
+            .await
+            .unwrap();
+        assert_eq!(forced["status"], "uploaded");
+        assert_ne!(remote_manifest(&store).snapshot_id, b_snapshot);
+    }
+
+    /// FIX-24 (S3): the manifest PUT carries the ETag precondition, so a
+    /// write that lands between the check and the PUT is detected.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn conditional_put_detects_a_concurrent_writer() {
+        use crate::services::webdav::{PutOutcome, PutPrecondition};
+        let (endpoint, _store) = mock_s3().await;
+        let creds = creds_for(&mock_settings(&endpoint));
+        let put = |pre: PutPrecondition, body: &'static [u8]| {
+            let creds = creds.clone();
+            async move {
+                s3::put_object_if(
+                    &creds,
+                    "k/manifest.json",
+                    body.to_vec(),
+                    "application/json",
+                    &pre,
+                )
+                .await
+            }
+        };
+        assert_eq!(
+            put(PutPrecondition::IfNoneMatchAny, b"a").await.unwrap(),
+            PutOutcome::Written
+        );
+        assert_eq!(
+            put(PutPrecondition::IfNoneMatchAny, b"b").await.unwrap(),
+            PutOutcome::PreconditionFailed
+        );
+        assert_eq!(
+            put(PutPrecondition::None, b"c").await.unwrap(),
+            PutOutcome::Written
+        );
+        assert_eq!(
+            put(PutPrecondition::IfMatch(mock_etag(b"a")), b"d")
+                .await
+                .unwrap(),
+            PutOutcome::PreconditionFailed
+        );
     }
 }

@@ -1,4 +1,5 @@
 pub(crate) mod app_registry;
+pub mod auto_sync;
 pub mod balance;
 pub mod codex_oauth_models;
 pub mod coding_plan;
@@ -18,7 +19,6 @@ pub mod provider;
 #[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 pub mod proxy;
 pub mod s3;
-pub mod s3_auto_sync;
 pub mod s3_sync;
 pub mod safe_zip;
 pub mod session_usage;
@@ -36,7 +36,6 @@ pub mod terminal;
 pub mod usage_cache;
 pub mod usage_stats;
 pub mod webdav;
-pub mod webdav_auto_sync;
 pub mod webdav_sync;
 
 pub use config::ConfigService;

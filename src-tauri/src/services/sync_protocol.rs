@@ -272,6 +272,76 @@ pub(crate) fn verify_artifact(
     Ok(())
 }
 
+// ─── Upload conflicts (FIX-24) ───────────────────────────────
+
+/// FIX-24: what an upload may overwrite on the remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UploadGuard {
+    /// Auto-sync and plain uploads: only the snapshot this device last
+    /// synced (or an empty remote). Anything else was written by another
+    /// device since, and overwriting it would silently drop its changes.
+    LastSynced,
+    /// A manual upload the user confirmed after being shown this remote
+    /// snapshot (by id); a different snapshot appearing since is a conflict.
+    ExpectSnapshot(String),
+    /// "Keep local" after a conflict: overwrite whatever is there.
+    Force,
+}
+
+impl UploadGuard {
+    pub(crate) fn from_request(force: bool, expected_snapshot_id: Option<String>) -> Self {
+        match (force, expected_snapshot_id) {
+            (true, _) => UploadGuard::Force,
+            (false, Some(id)) if !id.trim().is_empty() => UploadGuard::ExpectSnapshot(id),
+            _ => UploadGuard::LastSynced,
+        }
+    }
+}
+
+/// FIX-24: whether uploading over `remote` (raw manifest bytes + parsed
+/// manifest, `None` when the remote is empty) would discard another
+/// device's snapshot.
+pub(crate) fn is_upload_conflict(
+    guard: &UploadGuard,
+    remote: Option<(&[u8], &SyncManifest)>,
+    last_remote_manifest_hash: Option<&str>,
+) -> bool {
+    let Some((bytes, manifest)) = remote else {
+        return false;
+    };
+    match guard {
+        UploadGuard::Force => false,
+        UploadGuard::ExpectSnapshot(id) => manifest.snapshot_id != *id,
+        UploadGuard::LastSynced => last_remote_manifest_hash != Some(sha256_hex(bytes).as_str()),
+    }
+}
+
+/// FIX-24: the result body of an upload refused because of a conflict.
+pub(crate) fn conflict_json(remote: &SyncManifest) -> serde_json::Value {
+    serde_json::json!({
+        "status": "conflict",
+        "remote": {
+            "deviceName": remote.device_name,
+            "createdAt": remote.created_at,
+            "snapshotId": remote.snapshot_id,
+        },
+    })
+}
+
+/// FIX-24: record the conflict in the sync status (shown by the sync card
+/// until the user keeps local or takes remote).
+pub(crate) fn mark_conflict(status: &mut crate::settings::WebDavSyncStatus, remote: &SyncManifest) {
+    status.last_error = Some(crate::tr!(
+        "sync.conflict",
+        device = remote.device_name,
+        time = remote.created_at
+    ));
+    status.last_error_source = Some(CONFLICT_ERROR_SOURCE.to_string());
+}
+
+/// `last_error_source` of a sync conflict (the UI keys its banner on it).
+pub(crate) const CONFLICT_ERROR_SOURCE: &str = "conflict";
+
 // ─── Snapshot application ────────────────────────────────────
 
 /// Result of applying a downloaded snapshot.

@@ -515,6 +515,7 @@
   "sync.artifactHashMismatch": "artifact {artifact_name} SHA256 驗證失敗（預期：{expected}...，實際：{actual}...）",
   "sync.artifactSizeMismatch": "artifact {artifact_name} 大小不符（預期：{size}，實際：{actual}）",
   "sync.artifactTooLarge": "artifact {artifact_name} 超過下載上限（{max_mb} MB）",
+  "sync.conflict": "同步衝突：在本裝置上次同步之後，遠端快照已被「{device}」修改（{time}）。本次未上傳——請選擇保留本機資料或採用遠端快照。",
   "sync.crypto.emptyPassphrase": "同步加密密碼不能為空",
   "sync.crypto.notEncrypted": "遠端資料不是加密格式",
   "sync.crypto.passphraseRequired": "遠端資料已加密，請先在同步設定中填寫加密密碼",
