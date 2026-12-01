@@ -24,6 +24,8 @@ pub(crate) const REMOTE_USAGE_JSON: &str = "usage.json";
 const BUNDLE_VERSION: u32 = 1;
 const DEVICE_ID_FILE: &str = "device-id";
 const SIDECAR_FILE: &str = "usage-devices.json";
+/// Fingerprint of the totals this device last shared (SYNC-F4 refresh check).
+const SHARED_FINGERPRINT_FILE: &str = "usage-shared-fingerprint";
 /// Days of history each device shares (keeps the artifact small).
 const SHARED_DAYS: i64 = 400;
 
@@ -146,6 +148,37 @@ pub(crate) fn local_daily_usage(db: &Database) -> Result<Vec<UsageDay>, AppError
         .map_err(|e| AppError::Database(e.to_string()))
 }
 
+/// Stable fingerprint of this device's shareable totals.
+pub(crate) fn usage_fingerprint(days: &[UsageDay]) -> String {
+    let bytes = serde_json::to_vec(days).unwrap_or_default();
+    crate::services::sync_protocol::sha256_hex(&bytes)
+}
+
+fn fingerprint_path() -> PathBuf {
+    crate::config::get_app_config_dir().join(SHARED_FINGERPRINT_FILE)
+}
+
+/// Remember what this device last uploaded, after the upload succeeded.
+pub(crate) fn record_shared_usage(fingerprint: &str) {
+    if let Err(e) = crate::config::atomic_write(&fingerprint_path(), fingerprint.as_bytes()) {
+        log::debug!("[UsageSync] failed to store shared usage fingerprint: {e}");
+    }
+}
+
+/// Usage sharing is on and this device's totals changed since they were last
+/// uploaded. Auto-sync then uploads even when the config snapshot is
+/// unchanged, so other devices see fresh totals (SYNC-F4).
+pub(crate) fn shared_usage_stale(db: &Database) -> bool {
+    if !crate::settings::effective_sync_categories().usage {
+        return false;
+    }
+    let Ok(days) = local_daily_usage(db) else {
+        return false;
+    };
+    let last = std::fs::read_to_string(fingerprint_path()).unwrap_or_default();
+    last.trim() != usage_fingerprint(&days)
+}
+
 /// Replace this device's entry in `remote` (other devices are kept).
 pub(crate) fn merge_device(
     remote: Option<UsageBundle>,
@@ -198,12 +231,15 @@ pub(crate) fn upload_needs_remote_usage(previous: Option<&SyncManifest>) -> bool
 /// totals into the previous remote bundle (`previous_usage`, still encrypted
 /// if the remote is). Sharing off: keep the remote bundle untouched so other
 /// devices' totals survive, when it can be reused as is.
+///
+/// Returns the fingerprint of the totals attached (sharing on), to pass to
+/// [`record_shared_usage`] once the upload succeeded.
 pub(crate) fn attach_to_snapshot(
     db: &Database,
     snapshot: &mut LocalSnapshot,
     previous: Option<&SyncManifest>,
     previous_usage: Option<Vec<u8>>,
-) -> Result<(), AppError> {
+) -> Result<Option<String>, AppError> {
     let passphrase = crate::services::sync_protocol::configured_sync_passphrase();
     if crate::settings::effective_sync_categories().usage {
         let remote = match (previous, previous_usage) {
@@ -225,20 +261,23 @@ pub(crate) fn attach_to_snapshot(
             _ => None,
         };
         let name = snapshot.manifest.device_name.clone();
-        let merged = merge_device(remote, &device_id(), &name, local_daily_usage(db)?);
+        let days = local_daily_usage(db)?;
+        let fingerprint = usage_fingerprint(&days);
+        let merged = merge_device(remote, &device_id(), &name, days);
         save_remote_bundle(&merged);
-        return snapshot.attach_usage(merged.to_bytes()?, passphrase.as_deref());
+        snapshot.attach_usage(merged.to_bytes()?, passphrase.as_deref())?;
+        return Ok(Some(fingerprint));
     }
     if let Some(prev) = previous {
         if let Some(meta) = prev.artifacts.get(REMOTE_USAGE_JSON) {
             // Reusable only when it sits under a content-addressed name and
             // matches this upload's encryption
             if meta.path.is_some() && prev.encryption == snapshot.manifest.encryption {
-                return snapshot.carry_usage(meta.clone());
+                snapshot.carry_usage(meta.clone())?;
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Store a downloaded usage.json for the dashboard (best effort).
@@ -394,6 +433,17 @@ mod tests {
             cost_usd: cost,
             ..UsageDay::default()
         }
+    }
+
+    #[test]
+    fn fingerprint_follows_the_shared_totals() {
+        let a = vec![day("2026-11-01", 3, 1.0)];
+        assert_eq!(usage_fingerprint(&a), usage_fingerprint(&a.clone()));
+        assert_ne!(
+            usage_fingerprint(&a),
+            usage_fingerprint(&[day("2026-11-01", 4, 1.0)]),
+            "a new request changes the fingerprint, so auto-sync refreshes the totals"
+        );
     }
 
     #[test]

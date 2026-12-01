@@ -82,8 +82,10 @@ pub async fn upload_with_conflict_check(
     let mut snapshot = crate::services::sync_protocol::build_upload_snapshot(db)?;
 
     // 自动同步：内容与上次成功同步的快照相同则不上传（只改了时间戳的写入、来回切换的开关等）
+    // 例外：共享用量开启且本机用量变了，仍要上传以刷新其他设备看到的汇总（SYNC-F4）
     if check_conflict
         && settings.status.last_snapshot_id.as_deref() == Some(snapshot.snapshot_id.as_str())
+        && !crate::services::usage_sync::shared_usage_stale(db)
     {
         return Ok(serde_json::json!({ "status": "unchanged" }));
     }
@@ -119,7 +121,12 @@ pub async fn upload_with_conflict_check(
         }
         _ => None,
     };
-    crate::services::usage_sync::attach_to_snapshot(db, &mut snapshot, prev_manifest, prev_usage)?;
+    let usage_fingerprint = crate::services::usage_sync::attach_to_snapshot(
+        db,
+        &mut snapshot,
+        prev_manifest,
+        prev_usage,
+    )?;
 
     // 保留历史快照（SYNC-F3）：上一份 manifest 归档后才写新 manifest
     let plan = snapshot.plan_upload_with_history(
@@ -180,6 +187,9 @@ pub async fn upload_with_conflict_check(
     settings.status.last_snapshot_id = Some(uploaded_snapshot_id);
     if let Err(e) = update_s3_sync_status(settings.status.clone()) {
         log::debug!("persist last snapshot id failed: {e}");
+    }
+    if let Some(fingerprint) = usage_fingerprint {
+        crate::services::usage_sync::record_shared_usage(&fingerprint);
     }
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
