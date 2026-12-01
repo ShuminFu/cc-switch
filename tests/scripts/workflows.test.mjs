@@ -1,7 +1,8 @@
 // Phase-3 CI/release invariants that can only run on GitHub, checked on the
 // workflow files themselves (CCS-923, 924, 925, 926, 1040, 1041, 1043, 1109,
-// 1412, 1413, 1414, 1415, 1416, 1427). actionlint and zizmor validate the
-// syntax in CI; these tests pin the behaviour the tickets asked for.
+// 1214, 1408, 1412, 1413, 1414, 1415, 1416, 1427). actionlint and zizmor
+// validate the syntax in CI; these tests pin the behaviour the tickets asked
+// for.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -9,6 +10,11 @@ import { describe, expect, it } from "vitest";
 const root = path.resolve(__dirname, "../..");
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 const wf = (name) => read(`.github/workflows/${name}`);
+const action = (name) => read(`.github/actions/${name}/action.yml`);
+const workflowFiles = () =>
+  fs
+    .readdirSync(path.join(root, ".github/workflows"))
+    .filter((f) => /\.ya?ml$/.test(f));
 
 /** Top-level jobs of a workflow: name -> text of its block. */
 function jobs(text) {
@@ -168,13 +174,20 @@ describe("required checks aggregate every job (CCS-1413)", () => {
 
 describe("caches (CCS-1414)", () => {
   it("one pnpm key format everywhere", () => {
-    for (const file of fs.readdirSync(path.join(root, ".github/workflows"))) {
-      for (const m of wf(file).matchAll(/key: (.*pnpm-store.*)/g)) {
-        expect(m[1], file).toBe(
+    const texts = [
+      ...fs.readdirSync(path.join(root, ".github/workflows")).map(wf),
+      action("setup-node-pnpm"),
+    ];
+    let keys = 0;
+    for (const text of texts) {
+      for (const m of text.matchAll(/key: (.*pnpm-store.*)/g)) {
+        keys += 1;
+        expect(m[1]).toBe(
           "${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}",
         );
       }
     }
+    expect(keys).toBeGreaterThan(0);
   });
 
   it("e2e caches cargo with rust-cache saved on main only", () => {
@@ -328,6 +341,164 @@ describe("nightly advisories (CCS-922)", () => {
     expect(wf("ci.yml")).toContain("node scripts/check-npm-deps.mjs licenses");
     expect(wf("ci.yml")).not.toContain(
       "continue-on-error: true\n        run: pnpm audit",
+    );
+  });
+});
+
+describe("composite actions (CCS-1214)", () => {
+  const names = ["setup-linux-deps", "setup-node-pnpm", "prepare-tauri-key"];
+
+  it("pin every action they use by full SHA and follow the toolchain rules", async () => {
+    const { checkWorkflow } = await import("../../scripts/check-toolchain.mjs");
+    for (const name of names) {
+      const text = action(name);
+      expect(text, name).toMatch(/^ {2}using: composite$/m);
+      expect(checkWorkflow(name, text), name).toEqual([]);
+      for (const m of text.matchAll(/uses:\s*(\S+)/g)) {
+        expect(m[1], `${name}: ${m[1]}`).toMatch(/@[0-9a-f]{40}$/);
+      }
+    }
+  });
+
+  it("each apt package list exists once", () => {
+    const deps = action("setup-linux-deps");
+    for (const file of workflowFiles()) {
+      expect(wf(file), file).not.toContain("apt-get install");
+      expect(wf(file), file).not.toContain("libayatana-appindicator3-dev");
+    }
+    for (const pkg of [
+      "build-essential",
+      "libgtk-3-dev",
+      "libayatana-appindicator3-dev",
+      "webkit2gtk-driver",
+      "flatpak-builder",
+      "gnome-terminal",
+    ]) {
+      expect(deps.split(pkg).length - 1, pkg).toBe(1);
+    }
+    // The 4.0 / 2.4 fallbacks now apply to every Linux job.
+    expect(deps).toContain(
+      "|| sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev",
+    );
+    expect(deps).toContain(
+      "|| sudo apt-get install -y --no-install-recommends libsoup2.4-dev",
+    );
+    const sets = /declare -A sets=\(([\s\S]*?)\n {8}\)/.exec(deps)[1];
+    expect([...sets.matchAll(/\[(\w+)\]/g)].map((m) => m[1]).sort()).toEqual([
+      "bundle",
+      "terminals",
+      "webdriver",
+    ]);
+  });
+
+  it("every Linux build job installs its packages through the action", () => {
+    const uses = (text) =>
+      text.match(/uses: \.\/\.github\/actions\/setup-linux-deps/g)?.length ?? 0;
+    expect(uses(wf("ci.yml"))).toBe(2);
+    expect(uses(wf("e2e.yml"))).toBe(2);
+    expect(uses(wf("nightly.yml"))).toBe(5);
+    expect(uses(wf("release.yml"))).toBe(1);
+    expect(uses(wf("release-dryrun.yml"))).toBe(1);
+    expect(jobs(wf("e2e.yml")).linux).toContain("extras: webdriver");
+    expect(jobs(wf("e2e.yml")).terminals).toContain("extras: terminals");
+    expect(jobs(wf("release.yml")).release).toContain("extras: bundle");
+  });
+
+  it("pnpm is set up only by the action; release builds never write the cache", () => {
+    for (const file of workflowFiles()) {
+      expect(wf(file), file).not.toContain("pnpm/action-setup@");
+      expect(wf(file), file).not.toContain("pnpm store path");
+    }
+    const setup = action("setup-node-pnpm");
+    expect(setup).toContain("node-version-file: .nvmrc");
+    expect(setup).toContain("corepack install");
+    expect(setup).toContain("runner.arch != 'ARM64'");
+    const release = wf("release.yml");
+    expect(release).not.toContain("cache: save-on-main");
+    expect(release).not.toContain("actions/cache/save@");
+    expect(wf("release-dryrun.yml")).not.toContain("cache: save-on-main");
+    for (const file of ["ci.yml", "e2e.yml"]) {
+      expect(wf(file), file).toContain("cache: save-on-main");
+    }
+  });
+
+  it("the updater key is checked before the release build and generated for the dry run", () => {
+    const build = jobs(wf("release.yml")).release;
+    const check = build.indexOf("uses: ./.github/actions/prepare-tauri-key");
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(
+      build.indexOf("- name: Build Tauri App (macOS)"),
+    );
+    expect(build).toContain(
+      "signing-key: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}",
+    );
+    const key = action("prepare-tauri-key");
+    expect(key).toContain(
+      'node scripts/tauri-signing-key.mjs exec -- pnpm tauri signer sign "$probe"',
+    );
+    const dry = jobs(wf("release-dryrun.yml")).build;
+    expect(dry).toContain('throwaway: "true"');
+    expect(dry).toContain("steps.updater-key.outputs.key-file");
+    expect(dry).not.toContain("pnpm tauri signer generate");
+  });
+
+  it("local actions carry the repository's zizmor annotation", () => {
+    for (const file of workflowFiles()) {
+      for (const line of wf(file).split("\n")) {
+        if (!/uses: \.\/\.github\/actions\//.test(line)) continue;
+        expect(line, file).toContain("# zizmor: ignore[self-repository]");
+      }
+    }
+  });
+});
+
+describe("e2e isolation and release smoke tests (CCS-1408)", () => {
+  const cjk = /[㐀-鿿]/;
+
+  it("the app start check waits for CC_SWITCH_READY, with no CJK matching", () => {
+    const e2e = wf("e2e.yml");
+    expect(e2e).toContain("grep -q '^CC_SWITCH_READY {' app.log");
+    expect(e2e).toContain(`grep -q '"window":"shown"'`);
+    expect(e2e).not.toMatch(cjk);
+    for (const dir of ["e2e", "e2e/lib"]) {
+      for (const file of fs.readdirSync(path.join(root, dir))) {
+        if (!file.endsWith(".mjs")) continue;
+        expect(read(`${dir}/${file}`), file).not.toMatch(cjk);
+      }
+    }
+  });
+
+  it("each release leg and the dry run run their built artifact in CLI mode", () => {
+    const smoke = "node scripts/smoke-artifact.mjs";
+    const build = jobs(wf("release.yml")).release;
+    const at = build.indexOf(smoke);
+    expect(at).toBeGreaterThan(
+      build.indexOf("- name: Build Tauri App (Linux)"),
+    );
+    expect(at).toBeGreaterThan(
+      build.indexOf("- name: Notarize and staple the app"),
+    );
+    expect(at).toBeLessThan(build.indexOf("- name: Prepare macOS Assets"));
+    // One step for every leg: no `if:` restricting it to an OS.
+    const step = build.slice(build.lastIndexOf("- name:", at), at);
+    expect(step).not.toMatch(/^\s+if:/m);
+    expect(build.slice(at, build.indexOf("\n", at))).toContain(
+      "src-tauri/target/*/release/bundle",
+    );
+    const dry = jobs(wf("release-dryrun.yml")).build;
+    expect(dry.indexOf(smoke)).toBeGreaterThan(
+      dry.indexOf("- name: Build with the throw-away updater key"),
+    );
+  });
+
+  it("failure dumps of the e2e suites are uploaded", () => {
+    const e2e = jobs(wf("e2e.yml"));
+    for (const job of ["linux", "windows"]) {
+      expect(e2e[job], job).toContain("path: e2e-artifacts/");
+      expect(e2e[job], job).toContain("if: ${{ !cancelled() }}");
+    }
+    expect(read("e2e/lib/app.mjs")).toContain(
+      'path.join(ARTIFACTS, "failures")',
     );
   });
 });

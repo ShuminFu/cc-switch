@@ -561,4 +561,203 @@ mod tests {
         reg.clear(&key);
         assert!(reg.get(&key).is_none());
     }
+
+    /// Property tests of the header parsers (CCS-1403). `PROPTEST_CASES`
+    /// raises the case count, as in `crate::property_tests`.
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        const NOW: u64 = 1_704_067_200;
+
+        fn config() -> ProptestConfig {
+            ProptestConfig {
+                cases: std::env::var("PROPTEST_CASES")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(256),
+                ..ProptestConfig::default()
+            }
+        }
+
+        /// How a reset `secs` from now is written.
+        #[derive(Debug, Clone, Copy)]
+        enum Encoding {
+            Seconds,
+            GoDuration,
+            EpochSeconds,
+            EpochMillis,
+            Rfc3339,
+            Past,
+        }
+
+        fn encode(secs: u64, encoding: Encoding) -> String {
+            match encoding {
+                Encoding::Seconds => secs.to_string(),
+                Encoding::GoDuration => {
+                    format!("{}h{}m{}s", secs / 3600, secs % 3600 / 60, secs % 60)
+                }
+                Encoding::EpochSeconds => (NOW + secs).to_string(),
+                Encoding::EpochMillis => ((NOW + secs) * 1000).to_string(),
+                Encoding::Rfc3339 => chrono::DateTime::from_timestamp((NOW + secs) as i64, 0)
+                    .unwrap()
+                    .to_rfc3339(),
+                // Still an epoch (> 1e9), but `secs` in the past.
+                Encoding::Past => (NOW - secs).to_string(),
+            }
+        }
+
+        /// The duration a parser must read from `encode(secs, encoding)`.
+        fn expected(secs: u64, encoding: Encoding) -> Duration {
+            match encoding {
+                Encoding::Past => Duration::ZERO,
+                _ => Duration::from_secs(secs).min(MAX_COOLDOWN),
+            }
+        }
+
+        fn encoding() -> impl Strategy<Value = Encoding> {
+            prop_oneof![
+                Just(Encoding::Seconds),
+                Just(Encoding::GoDuration),
+                Just(Encoding::EpochSeconds),
+                Just(Encoding::EpochMillis),
+                Just(Encoding::Rfc3339),
+                Just(Encoding::Past),
+            ]
+        }
+
+        /// One rate-limit family's headers: the reset (seconds, encoding)
+        /// and the remaining count (`None`: header absent).
+        type Family = Option<(u64, Encoding, Option<u32>)>;
+
+        fn families() -> impl Strategy<Value = Vec<Family>> {
+            prop::collection::vec(
+                prop::option::of((
+                    0u64..200_000,
+                    encoding(),
+                    prop::option::of(prop_oneof![Just(0u32), 1u32..1_000]),
+                )),
+                RESET_HEADERS.len(),
+            )
+        }
+
+        fn to_headers(families: &[Family]) -> HeaderMap {
+            let mut h = HeaderMap::new();
+            for ((reset, remaining), family) in RESET_HEADERS.iter().zip(families) {
+                if let Some((secs, encoding, left)) = family {
+                    h.insert(*reset, encode(*secs, *encoding).parse().unwrap());
+                    if let Some(left) = left {
+                        h.insert(*remaining, left.to_string().parse().unwrap());
+                    }
+                }
+            }
+            h
+        }
+
+        fn longest(items: impl Iterator<Item = Duration>) -> Option<Duration> {
+            items.max()
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            /// Without retry headers the cooldown is the longest reset of
+            /// an exhausted window, else the longest reset, else the
+            /// default; `exhausted_window` is the longest non-zero reset of
+            /// an exhausted window.
+            #[test]
+            fn reset_headers_follow_the_model(families in families()) {
+                let h = to_headers(&families);
+                let all: Vec<(Duration, bool)> = families
+                    .iter()
+                    .flatten()
+                    .map(|(secs, enc, left)| (expected(*secs, *enc), *left == Some(0)))
+                    .collect();
+                let exhausted = longest(all.iter().filter(|(_, x)| *x).map(|(d, _)| *d));
+                let any = longest(all.iter().map(|(d, _)| *d));
+                let (d, source) = rate_limit_cooldown(&h, at(NOW));
+                prop_assert_eq!(d, exhausted.or(any).unwrap_or(DEFAULT_RATE_LIMIT_COOLDOWN));
+                if all.is_empty() {
+                    prop_assert_eq!(source, "429 without reset header");
+                } else {
+                    prop_assert!(source.contains("reset"), "{}", source);
+                }
+                let window = exhausted_window(&h, at(NOW)).map(|(d, _)| d);
+                let nonzero = longest(
+                    all.iter().filter(|(d, x)| *x && !d.is_zero()).map(|(d, _)| *d),
+                );
+                prop_assert_eq!(window, nonzero);
+            }
+
+            /// `retry-after-ms` wins over `retry-after`, which wins over
+            /// every reset header.
+            #[test]
+            fn retry_after_wins(
+                families in families(),
+                secs in 0u64..200_000,
+                ms in prop::option::of(0u64..100_000_000),
+            ) {
+                let mut h = to_headers(&families);
+                h.insert("retry-after", secs.to_string().parse().unwrap());
+                if let Some(ms) = ms {
+                    h.insert("retry-after-ms", ms.to_string().parse().unwrap());
+                }
+                let (d, source) = rate_limit_cooldown(&h, at(NOW));
+                match ms {
+                    Some(ms) => {
+                        let want = Duration::from_millis(ms).min(MAX_COOLDOWN);
+                        prop_assert!(d.abs_diff(want) < Duration::from_micros(1), "{:?} {:?}", d, want);
+                        prop_assert_eq!(source, format!("retry-after-ms: {ms}"));
+                    }
+                    None => {
+                        prop_assert_eq!(d, Duration::from_secs(secs).min(MAX_COOLDOWN));
+                        prop_assert_eq!(source, format!("retry-after: {secs}"));
+                    }
+                }
+            }
+
+            /// Header names are case-insensitive and values are trimmed.
+            #[test]
+            fn names_and_padding_do_not_matter(secs in 1u64..86_400, pad in "[ \t]{0,3}") {
+                let value = format!("{pad}{secs}s{pad}");
+                let mut h = HeaderMap::new();
+                h.insert(
+                    http::HeaderName::from_bytes(b"X-RateLimit-Reset-Tokens").unwrap(),
+                    value.parse().unwrap(),
+                );
+                h.insert(
+                    http::HeaderName::from_bytes(b"X-RATELIMIT-REMAINING-TOKENS").unwrap(),
+                    "0".parse().unwrap(),
+                );
+                let want = Duration::from_secs(secs);
+                prop_assert_eq!(rate_limit_cooldown(&h, at(NOW)).0, want);
+                prop_assert_eq!(exhausted_window(&h, at(NOW)).map(|w| w.0), Some(want));
+            }
+
+            /// Arbitrary values never panic and stay within `MAX_COOLDOWN`,
+            /// and an exhausted window read on success is the cooldown a
+            /// 429 with the same headers would set.
+            #[test]
+            fn arbitrary_values_are_bounded_and_consistent(
+                values in prop::collection::vec(
+                    (0..RESET_HEADERS.len(), any::<bool>(), "\\PC{0,24}"),
+                    0..6,
+                ),
+            ) {
+                let mut h = HeaderMap::new();
+                for (i, exhausted, value) in &values {
+                    let Ok(v) = http::HeaderValue::from_str(value) else { continue };
+                    let (reset, remaining) = RESET_HEADERS[*i];
+                    h.insert(reset, v);
+                    h.insert(remaining, if *exhausted { "0" } else { "7" }.parse().unwrap());
+                }
+                let (d, _) = rate_limit_cooldown(&h, at(NOW));
+                prop_assert!(d <= MAX_COOLDOWN);
+                if let Some((w, source)) = exhausted_window(&h, at(NOW)) {
+                    prop_assert!(!w.is_zero() && w <= MAX_COOLDOWN);
+                    prop_assert_eq!(w, d, "{}", source);
+                }
+            }
+        }
+    }
 }

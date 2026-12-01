@@ -1,0 +1,74 @@
+name: Node.js and pnpm
+description: >-
+  Node.js from .nvmrc, pnpm from package.json#packageManager (corepack on
+  Windows ARM64, where pnpm/action-setup has no binary), the pnpm store cache
+  under the one key format of CCS-1414, and the frozen-lockfile install
+  (CCS-1214).
+
+inputs:
+  cache:
+    description: >-
+      `restore` (default: read the store cache, never write it, as release
+      builds must), `save-on-main` (also write it after a miss on main) or
+      `none`.
+    required: false
+    default: restore
+  install:
+    description: Run `pnpm install --frozen-lockfile`.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      with:
+        node-version-file: .nvmrc
+        package-manager-cache: false
+
+    - name: Setup pnpm
+      if: runner.os != 'Windows' || runner.arch != 'ARM64'
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        run_install: false
+
+    - name: Setup pnpm (corepack, Windows ARM64)
+      if: runner.os == 'Windows' && runner.arch == 'ARM64'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        corepack enable
+        corepack install
+        node --version
+        pnpm --version
+
+    - name: Get pnpm store directory
+      id: pnpm-store
+      if: inputs.cache != 'none' && (runner.os != 'Windows' || runner.arch != 'ARM64')
+      shell: bash
+      run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the pnpm store
+      id: pnpm-cache
+      if: steps.pnpm-store.outputs.path != ''
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+        restore-keys: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-
+
+    - name: Install dependencies
+      if: inputs.install == 'true'
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    - name: Save the pnpm store
+      if: >-
+        inputs.cache == 'save-on-main' && inputs.install == 'true' &&
+        steps.pnpm-store.outputs.path != '' &&
+        steps.pnpm-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}

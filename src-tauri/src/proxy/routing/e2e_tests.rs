@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod combinations;
+
 /// A JSON upstream that answers after `delay`, counting requests and the
 /// most requests it held at once.
 struct SlowUpstream {

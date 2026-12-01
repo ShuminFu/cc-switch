@@ -32,18 +32,12 @@ jobs:
           manifest-path: src-tauri/Cargo.toml
           command: check advisories
 
-      - name: Setup pnpm
+      - name: Setup Node.js and pnpm
         if: ${{ !cancelled() }}
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        uses: ./.github/actions/setup-node-pnpm # zizmor: ignore[self-repository]
         with:
-          run_install: false
-
-      - name: Setup Node.js
-        if: ${{ !cancelled() }}
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
+          cache: none
+          install: "false"
 
       - name: npm advisories (production dependencies)
         if: ${{ !cancelled() }}

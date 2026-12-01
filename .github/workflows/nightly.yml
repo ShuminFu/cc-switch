@@ -67,12 +67,7 @@ jobs:
           rustc -V
 
       - name: Install Linux system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev \
-            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
-            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+        uses: ./.github/actions/setup-linux-deps # zizmor: ignore[self-repository]
 
       - name: Start MinIO
         env:
@@ -118,12 +113,7 @@ jobs:
           rustc -V
 
       - name: Install Linux system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev \
-            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
-            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+        uses: ./.github/actions/setup-linux-deps # zizmor: ignore[self-repository]
 
       - name: Create frontend dist placeholder
         run: mkdir -p dist
@@ -162,12 +152,7 @@ jobs:
           cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
 
       - name: Install Linux system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev \
-            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
-            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+        uses: ./.github/actions/setup-linux-deps # zizmor: ignore[self-repository]
 
       - name: Restore the stored corpus
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -225,19 +210,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          run_install: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Setup Node.js and pnpm, install dependencies
+        uses: ./.github/actions/setup-node-pnpm # zizmor: ignore[self-repository]
 
       - name: Property tests
         env:
@@ -254,16 +228,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          run_install: false
+      - name: Setup Node.js and pnpm, install dependencies
+        uses: ./.github/actions/setup-node-pnpm # zizmor: ignore[self-repository]
 
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: |
@@ -271,19 +237,12 @@ jobs:
           rustc -V
 
       - name: Install Linux system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev \
-            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
-            libwebkit2gtk-4.1-dev libsoup-3.0-dev \
-            webkit2gtk-driver xvfb
+        uses: ./.github/actions/setup-linux-deps # zizmor: ignore[self-repository]
+        with:
+          extras: webdriver
 
       - name: Install tauri-driver
         run: cargo install tauri-driver --locked --version "$TAURI_DRIVER_VERSION"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Build app (bundled frontend, debug profile)
         env:
@@ -327,12 +286,7 @@ jobs:
           rustc -V
 
       - name: Install Linux system deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev \
-            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
-            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+        uses: ./.github/actions/setup-linux-deps # zizmor: ignore[self-repository]
 
       - name: Install cargo-mutants
         run: cargo install cargo-mutants --locked --version "$CARGO_MUTANTS_VERSION"
