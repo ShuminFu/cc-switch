@@ -9,10 +9,8 @@ import {
 import userEvent from "@testing-library/user-event";
 import { parse as parseToml } from "smol-toml";
 import { describe, expect, it, vi } from "vitest";
-import {
-  GROK_BUILD_TOML_SYNC_DELAY_MS,
-  GrokBuildProviderForm,
-} from "@/components/providers/forms/GrokBuildProviderForm";
+import { GrokBuildProviderForm } from "@/components/providers/forms/GrokBuildProviderForm";
+import { GROK_BUILD_TOML_SYNC_DELAY_MS } from "@/components/providers/forms/useGrokBuildFormState";
 import { updateGrokBuildConfig } from "@/utils/grokBuildConfig";
 
 // Counts how often the raw TOML editor re-renders (the real one is memoized

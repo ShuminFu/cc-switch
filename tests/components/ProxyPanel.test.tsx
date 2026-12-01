@@ -9,7 +9,8 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import type { GlobalProxyConfig, ProxyStatus } from "@/types/proxy";
-import { isLoopbackAddress, ProxyPanel } from "@/components/proxy/ProxyPanel";
+import { ProxyPanel } from "@/components/proxy/ProxyPanel";
+import { isLoopbackAddress } from "@/components/proxy/useProxyPanelState";
 import { APP_LABELS, PROXY_TAKEOVER_APP_IDS } from "@/config/appLabels";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
