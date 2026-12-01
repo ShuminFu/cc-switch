@@ -1,8 +1,6 @@
 import React, { Suspense, lazy, memo } from "react";
 import type { JsonEditorProps } from "./JsonEditorImpl";
 
-export type { JsonEditorProps };
-
 // PERF-01: CodeMirror is only downloaded when an editor is first rendered.
 const JsonEditorImpl = lazy(() => import("./JsonEditorImpl"));
 

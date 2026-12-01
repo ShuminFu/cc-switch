@@ -114,7 +114,6 @@ export const providerFormSchema = providerSchema.extend({
   formMeta: providerFormMetaSchema,
 });
 
-export type PricingFormValues = z.infer<typeof pricingFormSchema>;
 export type ProxyRequestFormValues = z.infer<typeof proxyRequestFormSchema>;
 export type ClaudeFormMeta = z.infer<typeof claudeFormMetaSchema>;
 export type CodexFormMeta = z.infer<typeof codexFormMetaSchema>;

@@ -42,39 +42,6 @@ export interface CodexProviderPreset {
   promptCacheRouting?: PromptCacheRoutingMode;
 }
 
-/**
- * 生成第三方供应商的 auth.json
- */
-export function generateThirdPartyAuth(apiKey: string): {
-  OPENAI_API_KEY: string;
-} {
-  return {
-    OPENAI_API_KEY: apiKey || "",
-  };
-}
-
-/**
- * 生成第三方供应商的 config.toml
- */
-export function generateThirdPartyConfig(
-  providerName: string,
-  baseUrl: string,
-  modelName = "gpt-5.5",
-): string {
-  const tomlString = (value: string) => JSON.stringify(value);
-
-  return `model_provider = "custom"
-model = ${tomlString(modelName)}
-model_reasoning_effort = "high"
-disable_response_storage = true
-
-[model_providers.custom]
-name = ${tomlString(providerName)}
-base_url = ${tomlString(baseUrl)}
-wire_api = "responses"
-requires_openai_auth = true`;
-}
-
 export const codexProviderPresets: CodexProviderPreset[] =
   buildPresets<CodexProviderPreset>("codex", [
     [

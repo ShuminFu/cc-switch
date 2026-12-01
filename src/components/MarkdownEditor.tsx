@@ -1,8 +1,6 @@
 import React, { Suspense, lazy } from "react";
 import type { MarkdownEditorProps } from "./MarkdownEditorImpl";
 
-export type { MarkdownEditorProps };
-
 // PERF-01: CodeMirror is only downloaded when an editor is first rendered.
 const MarkdownEditorImpl = lazy(() => import("./MarkdownEditorImpl"));
 

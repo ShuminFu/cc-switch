@@ -56,6 +56,7 @@ pnpm check:all
 | `pnpm check:i18n` | Locale key parity, no inline fallbacks, backend message catalogs, zh-TW wording |
 | `pnpm check:a11y` | Icon-only buttons have a name, every dialog has a description |
 | `pnpm check:test-sleeps` | No test sleeps longer than 100 ms |
+| `pnpm check:knip` | No unused files, exports or dependencies (knip, config in `knip.jsonc`) |
 | `pnpm test:unit` | Unit tests (Vitest) |
 | `pnpm test:coverage` | Unit tests with a coverage report (`coverage/`) |
 | `pnpm test:e2e:smoke` | End-to-end smoke test of a built app through tauri-driver (see `tests/e2e/`) |
@@ -312,6 +313,7 @@ pnpm check:all
 | `pnpm check:i18n` | 语言文件键一致、无内联兜底文案、后端消息目录、繁体中文用词 |
 | `pnpm check:a11y` | 纯图标按钮必须有名称，每个对话框必须有描述 |
 | `pnpm check:test-sleeps` | 测试中不得休眠超过 100 ms |
+| `pnpm check:knip` | 不得存在未使用的文件、导出或依赖（knip，配置见 `knip.jsonc`） |
 | `pnpm test:unit` | 单元测试（Vitest） |
 | `pnpm test:coverage` | 带覆盖率报告的单元测试（`coverage/`） |
 | `pnpm test:e2e:smoke` | 通过 tauri-driver 对构建出的应用做端到端冒烟测试（见 `tests/e2e/`） |

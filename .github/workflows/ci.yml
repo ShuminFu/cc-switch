@@ -62,6 +62,9 @@ jobs:
       - name: No test sleeps over 100 ms (QA-12)
         run: pnpm check:test-sleeps
 
+      - name: No unused files, exports or dependencies (REF-24, knip)
+        run: pnpm check:knip
+
       - name: Unit tests (with coverage report and JUnit timings)
         run: pnpm test:coverage --reporter=default --reporter=junit --outputFile.junit=reports/vitest-junit.xml
 

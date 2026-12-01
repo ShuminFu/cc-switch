@@ -1,6 +1,5 @@
-import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertCircle, Loader2, RotateCw } from "lucide-react";
+import { AlertCircle, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -71,58 +70,4 @@ export function QueryError({
       </Button>
     </div>
   );
-}
-
-interface QueryStateProps {
-  query: QueryLike;
-  /** Whether the loaded data is empty (only consulted on success). */
-  isEmpty?: boolean;
-  loading?: ReactNode;
-  empty?: ReactNode;
-  children: ReactNode;
-  errorClassName?: string;
-  compact?: boolean;
-}
-
-/**
- * UX-01: loading / error + retry / empty / content, in that order, so a
- * rejected query can never be mistaken for "no data".
- */
-export function QueryState({
-  query,
-  isEmpty = false,
-  loading,
-  empty,
-  children,
-  errorClassName,
-  compact,
-}: QueryStateProps) {
-  const { t } = useTranslation();
-  if (hasBlockingError(query)) {
-    return (
-      <QueryError
-        error={query.error}
-        onRetry={query.refetch}
-        className={errorClassName}
-        compact={compact}
-      />
-    );
-  }
-  if (query.isLoading) {
-    return (
-      <>
-        {loading ?? (
-          <div
-            className="flex items-center justify-center py-10"
-            role="status"
-            aria-label={t("a11y.loading")}
-          >
-            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-          </div>
-        )}
-      </>
-    );
-  }
-  if (isEmpty) return <>{empty}</>;
-  return <>{children}</>;
 }
