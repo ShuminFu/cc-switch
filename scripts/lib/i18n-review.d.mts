@@ -76,7 +76,10 @@ export declare function toCsv(
   rows: Partial<SheetRow>[] | Record<string, string>[],
   columns?: string[],
 ): string;
-export declare function parseCsv(text: string): Record<string, string>[];
+export declare function parseCsv(
+  text: string,
+  required?: string[],
+): Record<string, string>[];
 export declare function applySheet(options: {
   rows: Record<string, string>[];
   enFlat: Flat;

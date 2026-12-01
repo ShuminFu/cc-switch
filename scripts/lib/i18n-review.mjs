@@ -213,7 +213,10 @@ export function toCsv(rows, columns = COLUMNS) {
   );
 }
 
-export function parseCsv(text) {
+export function parseCsv(
+  text,
+  required = ["key", "translation", "verdict", "correction"],
+) {
   const s = text.replace(/^﻿/, "");
   const records = [];
   let row = [];
@@ -246,7 +249,7 @@ export function parseCsv(text) {
   const [header, ...body] = records.filter((r) => r.some((f) => f !== ""));
   if (!header) return [];
   const cols = header.map((h) => h.trim().toLowerCase());
-  for (const need of ["key", "translation", "verdict", "correction"]) {
+  for (const need of required) {
     if (!cols.includes(need)) throw new Error(`sheet has no "${need}" column`);
   }
   return body.map((r) =>
