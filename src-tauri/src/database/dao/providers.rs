@@ -361,7 +361,7 @@ impl Database {
     pub fn clear_current_provider(&self, app_type: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
         conn.execute(
-            "UPDATE providers SET is_current = 0 WHERE app_type = ?1",
+            "UPDATE providers SET is_current = 0 WHERE app_type = ?1 AND is_current != 0",
             params![app_type],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
@@ -374,14 +374,16 @@ impl Database {
             .transaction()
             .map_err(|e| AppError::Database(e.to_string()))?;
 
+        // Only rows whose flag changes are written (CCS-905): fewer update
+        // hooks, and the sync triggers ignore `is_current` anyway.
         tx.execute(
-            "UPDATE providers SET is_current = 0 WHERE app_type = ?1",
-            params![app_type],
+            "UPDATE providers SET is_current = 0 WHERE app_type = ?1 AND is_current != 0 AND id != ?2",
+            params![app_type, id],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
         tx.execute(
-            "UPDATE providers SET is_current = 1 WHERE id = ?1 AND app_type = ?2",
+            "UPDATE providers SET is_current = 1 WHERE id = ?1 AND app_type = ?2 AND is_current = 0",
             params![id, app_type],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;

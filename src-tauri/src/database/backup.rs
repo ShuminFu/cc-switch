@@ -135,6 +135,8 @@ impl Database {
         if resolve_provider_keys {
             self.resolve_provider_keys_on_conn(&snapshot)?;
         }
+        // CCS-909: device-local settings never leave the device.
+        super::sync_tables::strip_device_local_rows(&snapshot)?;
         Ok(snapshot)
     }
 
