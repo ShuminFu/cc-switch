@@ -1522,7 +1522,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A skill created in the editor installs, appears in the target CLI's folder and exports as a zip that `install_skills_from_zip` accepts.
+- [x] A skill created in the editor installs, appears in the target CLI's folder and exports as a zip that `install_skills_from_zip` accepts.
 
 **Depends on:** —
 

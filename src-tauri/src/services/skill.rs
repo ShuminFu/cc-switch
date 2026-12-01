@@ -1235,6 +1235,9 @@ mod sync;
 
 mod maintenance;
 
+mod authoring;
+pub use authoring::{check_skill_md, SkillMdCheck};
+
 pub mod update_check;
 
 #[cfg(test)]

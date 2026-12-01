@@ -23,13 +23,15 @@ import {
 } from "@/hooks/useSkills";
 import type { AppId } from "@/lib/api/types";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { skillsApi } from "@/lib/api";
+import { settingsApi, skillsApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { undoDeleteAction, UNDO_TOAST_DURATION } from "@/lib/trashUndo";
 import { SKILLS_APP_IDS } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
 import { InstalledSkillListItem } from "./InstalledSkillListItem";
 import { ImportSkillsDialog, RestoreSkillsDialog } from "./SkillDialogs";
+import { SkillEditorDialog } from "./SkillEditorDialog";
+import { SkillProjectDialog } from "./SkillProjectDialog";
 
 interface UnifiedSkillsPanelProps {
   onOpenDiscovery: () => void;
@@ -42,6 +44,8 @@ export interface UnifiedSkillsPanelHandle {
   openInstallFromZip: () => void;
   openRestoreFromBackup: () => void;
   checkUpdates: () => void;
+  /** EX-09: open the SKILL.md editor for a new skill. */
+  openCreate: () => void;
 }
 
 const UnifiedSkillsPanel = React.forwardRef<
@@ -181,6 +185,20 @@ const UnifiedSkillsPanel = React.forwardRef<
       });
     } catch (error) {
       toast.error(t("common.error"), { description: String(error) });
+    }
+  };
+
+  // EX-09: editor (`undefined` = closed, `null` = new skill), project copy.
+  const [editing, setEditing] = useState<string | null | undefined>(undefined);
+  const [projectSkill, setProjectSkill] = useState<InstalledSkill | null>(null);
+  const handleExport = async (skill: InstalledSkill) => {
+    try {
+      const path = await settingsApi.saveFileDialog(`${skill.directory}.zip`);
+      if (!path) return;
+      await skillsApi.exportSkillZip(skill.id, path);
+      toast.success(t("skills.exported", { path }));
+    } catch (e) {
+      toast.error(t("skills.exportFailed"), { error: e });
     }
   };
 
@@ -331,6 +349,7 @@ const UnifiedSkillsPanel = React.forwardRef<
     openInstallFromZip: handleInstallFromZip,
     openRestoreFromBackup: handleOpenRestoreFromBackup,
     checkUpdates: handleCheckUpdates,
+    openCreate: () => setEditing(null),
   }));
 
   return (
@@ -420,6 +439,9 @@ const UnifiedSkillsPanel = React.forwardRef<
                   onToggleApp={handleToggleApp}
                   onUninstall={() => handleUninstall(skill)}
                   onUpdate={() => handleUpdateSkill(skill)}
+                  onEdit={() => setEditing(skill.id)}
+                  onExport={() => void handleExport(skill)}
+                  onAddToProject={() => setProjectSkill(skill)}
                   isLast={index === skills.length - 1}
                 />
               ))}
@@ -427,6 +449,20 @@ const UnifiedSkillsPanel = React.forwardRef<
           </TooltipProvider>
         )}
       </div>
+
+      {editing !== undefined && (
+        <SkillEditorDialog
+          skillId={editing}
+          currentApp={currentApp}
+          onClose={() => setEditing(undefined)}
+        />
+      )}
+      {projectSkill && (
+        <SkillProjectDialog
+          skill={projectSkill}
+          onClose={() => setProjectSkill(null)}
+        />
+      )}
 
       {confirmDialog && (
         <ConfirmDialog

@@ -8,9 +8,9 @@ use crate::app_config::{AppType, InstalledSkill, UnmanagedSkill};
 use crate::error::format_skill_error;
 use crate::error::AppError;
 use crate::services::skill::{
-    DiscoverableSkill, ImportSkillSelection, MigrationResult, Skill, SkillBackupEntry, SkillRepo,
-    SkillService, SkillStorageLocation, SkillUninstallResult, SkillUpdateInfo,
-    SkillsShSearchResult,
+    check_skill_md, DiscoverableSkill, ImportSkillSelection, MigrationResult, Skill,
+    SkillBackupEntry, SkillMdCheck, SkillRepo, SkillService, SkillStorageLocation,
+    SkillUninstallResult, SkillUpdateInfo, SkillsShSearchResult,
 };
 use crate::store::AppState;
 use std::str::FromStr;
@@ -336,4 +336,65 @@ pub fn install_skills_from_zip(
 
     SkillService::install_from_zip(&app_state.db, path, &app_type)
         .map_err(|e| AppError::Message(e.to_string()))
+}
+
+// ========== EX-09: skill editor and project skills ==========
+
+/// Check `SKILL.md` text (front matter rules of the editor).
+#[tauri::command]
+pub fn validate_skill_md(content: String) -> Result<SkillMdCheck, AppError> {
+    Ok(check_skill_md(&content))
+}
+
+/// Create a skill from `SKILL.md` text and enable it for `apps`.
+#[tauri::command]
+pub fn create_skill(
+    content: String,
+    apps: Vec<String>,
+    app_state: State<'_, AppState>,
+) -> Result<InstalledSkill, AppError> {
+    let apps = apps
+        .iter()
+        .map(|a| parse_app_type(a))
+        .collect::<Result<Vec<_>, _>>()?;
+    SkillService::create_skill(&app_state.db, &content, &apps)
+}
+
+/// The `SKILL.md` text of an installed skill.
+#[tauri::command]
+pub fn get_skill_content(id: String, app_state: State<'_, AppState>) -> Result<String, AppError> {
+    SkillService::read_skill_md(&app_state.db, &id)
+}
+
+/// Replace an installed skill's `SKILL.md` and re-sync its apps.
+#[tauri::command]
+pub fn update_skill_content(
+    id: String,
+    content: String,
+    app_state: State<'_, AppState>,
+) -> Result<InstalledSkill, AppError> {
+    SkillService::update_skill_md(&app_state.db, &id, &content)
+}
+
+/// Export a skill as a zip that `install_skills_from_zip` accepts.
+#[tauri::command]
+pub fn export_skill_zip(
+    id: String,
+    file_path: String,
+    app_state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    SkillService::export_skill_zip(&app_state.db, &id, std::path::Path::new(&file_path))
+}
+
+/// Copy a skill into a project's skills folder for `app`; returns the path.
+#[tauri::command]
+pub fn install_skill_to_project(
+    id: String,
+    project_dir: String,
+    app: String,
+    overwrite: bool,
+    app_state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    let app = parse_app_type(&app)?;
+    SkillService::install_skill_to_project(&app_state.db, &id, &project_dir, &app, overwrite)
 }

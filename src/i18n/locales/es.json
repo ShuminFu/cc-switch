@@ -2760,6 +2760,40 @@
       "successSingle": "Skill {{name}} instalado",
       "successMultiple": "Se instalaron {{count}} skills",
       "noSkillsFound": "No se encontraron skills en el archivo ZIP (se requiere un archivo SKILL.md)"
+    },
+    "editor": {
+      "new": "Nueva habilidad",
+      "edit": "Editar SKILL.md",
+      "title": "Nueva habilidad",
+      "editTitle": "Editar habilidad",
+      "description": "Escribe el SKILL.md de la habilidad. El bloque de cabecera necesita un name (minúsculas, dígitos y guiones) y una description de lo que hace la habilidad y cuándo usarla.",
+      "content": "Contenido de SKILL.md",
+      "enableFor": "Activar para:",
+      "saved": "Habilidad guardada",
+      "saveFailed": "No se pudo guardar la habilidad",
+      "loadFailed": "No se pudo leer SKILL.md",
+      "errors": {
+        "frontMatterMissing": "Empieza el archivo con un bloque de cabecera entre líneas ---.",
+        "frontMatterInvalid": "El bloque de cabecera no es un mapa YAML.",
+        "nameMissing": "El bloque de cabecera necesita un name.",
+        "nameInvalid": "El name solo puede usar minúsculas, dígitos y guiones (64 caracteres como máximo).",
+        "nameReserved": "El name no puede contener las palabras reservadas \"anthropic\" o \"claude\".",
+        "descriptionMissing": "El bloque de cabecera necesita una description.",
+        "descriptionTooLong": "La description supera los 1024 caracteres.",
+        "descriptionXml": "La description no puede contener etiquetas XML."
+      }
+    },
+    "export": "Exportar como ZIP",
+    "exported": "Exportado a {{path}}",
+    "exportFailed": "Error al exportar",
+    "project": {
+      "open": "Añadir a un proyecto",
+      "title": "Añadir «{{name}}» a un proyecto",
+      "description": "Copia la habilidad en la carpeta skills del proyecto (por ejemplo .claude/skills) para que pueda confirmarse con el repositorio.",
+      "overwrite": "Reemplazar una carpeta de habilidad con el mismo nombre",
+      "install": "Añadir al proyecto",
+      "installed": "Añadida en {{path}}",
+      "failed": "No se pudo añadir la habilidad al proyecto"
     }
   },
   "deeplink": {

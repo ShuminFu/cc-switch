@@ -383,6 +383,13 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("install_skill_for_app", vec![("app", s()), ("directory", s())], boolean()),
         cmd_untyped("install_skill_unified", vec![("skill", unknown()), ("currentApp", s())]),
         cmd_untyped("install_skills_from_zip", vec![("filePath", s()), ("currentApp", s())]),
+        // EX-09: skill editor and project skills
+        cmd("validate_skill_md", vec![("content", s())], ty::<crate::services::skill::SkillMdCheck>()),
+        cmd_untyped("create_skill", vec![("content", s()), ("apps", array(s()))]),
+        cmd("get_skill_content", vec![("id", s())], s()),
+        cmd_untyped("update_skill_content", vec![("id", s()), ("content", s())]),
+        cmd("export_skill_zip", vec![("id", s()), ("filePath", s())], void()),
+        cmd("install_skill_to_project", vec![("id", s()), ("projectDir", s()), ("app", s()), ("overwrite", boolean())], s()),
         cmd_untyped("migrate_skill_storage", vec![("target", ty::<crate::services::skill::SkillStorageLocation>())]),
         cmd("remove_skill_repo", vec![("owner", s()), ("name", s())], boolean()),
         cmd_untyped("restore_skill_backup", vec![("backupId", s()), ("currentApp", s())]),

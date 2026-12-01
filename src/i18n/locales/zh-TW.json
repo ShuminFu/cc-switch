@@ -2760,6 +2760,40 @@
       "successSingle": "技能 {{name}} 已安裝",
       "successMultiple": "成功安裝 {{count}} 個技能",
       "noSkillsFound": "ZIP 檔案中未找到技能（需包含 SKILL.md 檔案）"
+    },
+    "editor": {
+      "new": "新增 Skill",
+      "edit": "編輯 SKILL.md",
+      "title": "新增 Skill",
+      "editTitle": "編輯 Skill",
+      "description": "撰寫 Skill 的 SKILL.md。前置中繼資料需要 name（小寫字母、數字與連字號）以及說明此 Skill 用途與使用時機的 description。",
+      "content": "SKILL.md 內容",
+      "enableFor": "啟用於：",
+      "saved": "Skill 已儲存",
+      "saveFailed": "無法儲存 Skill",
+      "loadFailed": "無法讀取 SKILL.md",
+      "errors": {
+        "frontMatterMissing": "檔案需以兩行 --- 之間的前置中繼資料開頭。",
+        "frontMatterInvalid": "前置中繼資料不是 YAML 對應。",
+        "nameMissing": "前置中繼資料需要 name。",
+        "nameInvalid": "name 只能使用小寫字母、數字與連字號（最多 64 個字元）。",
+        "nameReserved": "name 不可包含保留字 \"anthropic\" 或 \"claude\"。",
+        "descriptionMissing": "前置中繼資料需要 description。",
+        "descriptionTooLong": "description 超過 1024 個字元。",
+        "descriptionXml": "description 不可包含 XML 標籤。"
+      }
+    },
+    "export": "匯出為 ZIP",
+    "exported": "已匯出至 {{path}}",
+    "exportFailed": "匯出失敗",
+    "project": {
+      "open": "加入專案",
+      "title": "將「{{name}}」加入專案",
+      "description": "將 Skill 複製到專案的 skills 資料夾（例如 .claude/skills），以便隨儲存庫一起提交。",
+      "overwrite": "取代同名的 Skill 資料夾",
+      "install": "加入專案",
+      "installed": "已加入 {{path}}",
+      "failed": "無法將 Skill 加入專案"
     }
   },
   "deeplink": {

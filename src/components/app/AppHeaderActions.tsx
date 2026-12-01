@@ -7,6 +7,7 @@ import {
   Brain,
   Cpu,
   Download,
+  FilePlus2,
   FolderArchive,
   FolderGit2,
   FolderOpen,
@@ -166,6 +167,11 @@ export function AppHeaderActions(props: AppHeaderActionsProps) {
             icon={icon(History)}
             label={t("skills.restoreFromBackup.button")}
             onClick={() => refs.unifiedSkills.current?.openRestoreFromBackup()}
+          />
+          <ActionButton
+            icon={icon(FilePlus2)}
+            label={t("skills.editor.new")}
+            onClick={() => refs.unifiedSkills.current?.openCreate()}
           />
           <ActionButton
             icon={icon(FolderArchive)}

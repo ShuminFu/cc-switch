@@ -2760,6 +2760,40 @@
       "successSingle": "Skill {{name}} instalado",
       "successMultiple": "{{count}} skills instalados",
       "noSkillsFound": "Nenhum skill encontrado no arquivo ZIP (é necessário um arquivo SKILL.md)"
+    },
+    "editor": {
+      "new": "Nova skill",
+      "edit": "Editar SKILL.md",
+      "title": "Nova skill",
+      "editTitle": "Editar skill",
+      "description": "Escreva o SKILL.md da skill. O cabeçalho precisa de um name (letras minúsculas, dígitos e hífens) e de uma description do que a skill faz e quando usá-la.",
+      "content": "Conteúdo do SKILL.md",
+      "enableFor": "Ativar para:",
+      "saved": "Skill salva",
+      "saveFailed": "Não foi possível salvar a skill",
+      "loadFailed": "Não foi possível ler o SKILL.md",
+      "errors": {
+        "frontMatterMissing": "Comece o arquivo com um bloco de cabeçalho entre linhas ---.",
+        "frontMatterInvalid": "O cabeçalho não é um mapeamento YAML.",
+        "nameMissing": "O cabeçalho precisa de um name.",
+        "nameInvalid": "O name só pode usar letras minúsculas, dígitos e hífens (no máximo 64 caracteres).",
+        "nameReserved": "O name não pode conter as palavras reservadas \"anthropic\" ou \"claude\".",
+        "descriptionMissing": "O cabeçalho precisa de uma description.",
+        "descriptionTooLong": "A description passa de 1024 caracteres.",
+        "descriptionXml": "A description não pode conter tags XML."
+      }
+    },
+    "export": "Exportar como ZIP",
+    "exported": "Exportado para {{path}}",
+    "exportFailed": "Falha ao exportar",
+    "project": {
+      "open": "Adicionar a um projeto",
+      "title": "Adicionar \"{{name}}\" a um projeto",
+      "description": "Copia a skill para a pasta skills do projeto (por exemplo .claude/skills) para que possa ser versionada com o repositório.",
+      "overwrite": "Substituir uma pasta de skill com o mesmo nome",
+      "install": "Adicionar ao projeto",
+      "installed": "Adicionada em {{path}}",
+      "failed": "Não foi possível adicionar a skill ao projeto"
     }
   },
   "deeplink": {

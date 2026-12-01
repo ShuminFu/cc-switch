@@ -519,6 +519,12 @@ pub fn run() {
             commands::add_skill_repo,
             commands::remove_skill_repo,
             commands::install_skills_from_zip,
+            commands::validate_skill_md,
+            commands::create_skill,
+            commands::get_skill_content,
+            commands::update_skill_content,
+            commands::export_skill_zip,
+            commands::install_skill_to_project,
             // Auto launch
             commands::set_auto_launch,
             commands::get_auto_launch_status,

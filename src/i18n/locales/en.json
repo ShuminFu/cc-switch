@@ -2760,6 +2760,40 @@
       "successSingle": "Skill {{name}} installed",
       "successMultiple": "Successfully installed {{count}} skills",
       "noSkillsFound": "No skills found in ZIP file (requires SKILL.md file)"
+    },
+    "editor": {
+      "new": "New skill",
+      "edit": "Edit SKILL.md",
+      "title": "New skill",
+      "editTitle": "Edit skill",
+      "description": "Write the skill's SKILL.md. The front matter needs a name (lowercase letters, digits and hyphens) and a description of what the skill does and when to use it.",
+      "content": "SKILL.md content",
+      "enableFor": "Enable for:",
+      "saved": "Skill saved",
+      "saveFailed": "Could not save the skill",
+      "loadFailed": "Could not read SKILL.md",
+      "errors": {
+        "frontMatterMissing": "Start the file with a front matter block between --- lines.",
+        "frontMatterInvalid": "The front matter is not a YAML mapping.",
+        "nameMissing": "The front matter needs a name.",
+        "nameInvalid": "The name may only use lowercase letters, digits and hyphens (at most 64 characters).",
+        "nameReserved": "The name must not contain the reserved words \"anthropic\" or \"claude\".",
+        "descriptionMissing": "The front matter needs a description.",
+        "descriptionTooLong": "The description is longer than 1024 characters.",
+        "descriptionXml": "The description must not contain XML tags."
+      }
+    },
+    "export": "Export as ZIP",
+    "exported": "Exported to {{path}}",
+    "exportFailed": "Export failed",
+    "project": {
+      "open": "Add to a project",
+      "title": "Add \"{{name}}\" to a project",
+      "description": "Copies the skill into the project's skills folder (for example .claude/skills) so it can be committed with the repository.",
+      "overwrite": "Replace a skill folder with the same name",
+      "install": "Add to project",
+      "installed": "Added to {{path}}",
+      "failed": "Could not add the skill to the project"
     }
   },
   "deeplink": {
