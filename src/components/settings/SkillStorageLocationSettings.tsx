@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { cn } from "@/lib/utils";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { skillsApi, type MigrationResult } from "@/lib/api/skills";
 import type { SkillStorageLocation } from "@/types";
 
@@ -27,6 +27,7 @@ export function SkillStorageLocationSettings({
   onMigrated,
 }: SkillStorageLocationSettingsProps) {
   const { t } = useTranslation();
+  const titleId = useId();
   const [pendingTarget, setPendingTarget] =
     useState<SkillStorageLocation | null>(null);
   const [isMigrating, setIsMigrating] = useState(false);
@@ -70,32 +71,33 @@ export function SkillStorageLocationSettings({
   return (
     <section className="space-y-2" data-settings-anchor="skillStorage">
       <header className="space-y-1">
-        <h3 className="text-sm font-medium">
+        <h3 id={titleId} className="text-sm font-medium">
           {t("settings.skillStorage.title")}
         </h3>
         <p className="text-xs text-muted-foreground">
           {t("settings.skillStorage.description")}
         </p>
       </header>
-      <div className="inline-flex gap-1 rounded-md border border-border-default bg-background p-1">
-        <StorageButton
-          active={value === "cc_switch"}
-          disabled={isMigrating}
-          onClick={() => handleSelect("cc_switch")}
-        >
-          {t("settings.skillStorage.ccSwitch")}
-        </StorageButton>
-        <StorageButton
-          active={value === "unified"}
-          disabled={isMigrating}
-          onClick={() => handleSelect("unified")}
-        >
-          {isMigrating && value !== "unified" ? (
-            <Loader2 size={14} className="mr-1 animate-spin" />
-          ) : null}
-          {t("settings.skillStorage.unified")}
-        </StorageButton>
-      </div>
+      <SegmentedControl
+        labelledBy={titleId}
+        value={value}
+        disabled={isMigrating}
+        onChange={handleSelect}
+        options={[
+          { value: "cc_switch", label: t("settings.skillStorage.ccSwitch") },
+          {
+            value: "unified",
+            label: (
+              <>
+                {isMigrating && value !== "unified" ? (
+                  <Loader2 size={14} className="mr-1 animate-spin" />
+                ) : null}
+                {t("settings.skillStorage.unified")}
+              </>
+            ),
+          },
+        ]}
+      />
       <p className="text-xs text-muted-foreground">
         {value === "unified"
           ? t("settings.skillStorage.unifiedHint")
@@ -129,37 +131,5 @@ export function SkillStorageLocationSettings({
         </DialogContent>
       </Dialog>
     </section>
-  );
-}
-
-interface StorageButtonProps {
-  active: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}
-
-function StorageButton({
-  active,
-  disabled,
-  onClick,
-  children,
-}: StorageButtonProps) {
-  return (
-    <Button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      size="sm"
-      variant={active ? "default" : "ghost"}
-      className={cn(
-        "min-w-[96px]",
-        active
-          ? "shadow-sm"
-          : "text-muted-foreground hover:text-foreground hover:bg-muted",
-      )}
-    >
-      {children}
-    </Button>
   );
 }

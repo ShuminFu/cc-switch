@@ -1,8 +1,9 @@
+import { useId } from "react";
 import { Contrast, Monitor, Moon, Rows3, Rows4, Sun } from "lucide-react";
 import { ColorPicker } from "@/components/ColorPicker";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useTranslation } from "react-i18next";
 import {
   FONT_SCALES,
@@ -32,63 +33,61 @@ export function ThemeSettings() {
   const { t } = useTranslation();
   const { theme, setTheme, density, setDensity, appearance, setAppearance } =
     useTheme();
+  const themeId = useId();
+  const densityId = useId();
 
   return (
     <div className="space-y-6">
       <section className="space-y-2" data-settings-anchor="theme">
         <header className="space-y-1">
-          <h3 className="text-sm font-medium">{t("settings.theme")}</h3>
+          <h3 id={themeId} className="text-sm font-medium">
+            {t("settings.theme")}
+          </h3>
           <p className="text-xs text-muted-foreground">
             {t("settings.themeHint")}
           </p>
         </header>
-        <div className="inline-flex gap-1 rounded-md border border-border-default bg-background p-1">
-          <ThemeButton
-            active={theme === "light"}
-            onClick={() => setTheme("light")}
-            icon={Sun}
-          >
-            {t("settings.themeLight")}
-          </ThemeButton>
-          <ThemeButton
-            active={theme === "dark"}
-            onClick={() => setTheme("dark")}
-            icon={Moon}
-          >
-            {t("settings.themeDark")}
-          </ThemeButton>
-          <ThemeButton
-            active={theme === "system"}
-            onClick={() => setTheme("system")}
-            icon={Monitor}
-          >
-            {t("settings.themeSystem")}
-          </ThemeButton>
-        </div>
+        <SegmentedControl
+          labelledBy={themeId}
+          value={theme}
+          onChange={setTheme}
+          options={[
+            { value: "light", label: t("settings.themeLight"), icon: Sun },
+            { value: "dark", label: t("settings.themeDark"), icon: Moon },
+            {
+              value: "system",
+              label: t("settings.themeSystem"),
+              icon: Monitor,
+            },
+          ]}
+        />
       </section>
       <section className="space-y-2" data-settings-anchor="density">
         <header className="space-y-1">
-          <h3 className="text-sm font-medium">{t("settings.density")}</h3>
+          <h3 id={densityId} className="text-sm font-medium">
+            {t("settings.density")}
+          </h3>
           <p className="text-xs text-muted-foreground">
             {t("settings.densityHint")}
           </p>
         </header>
-        <div className="inline-flex gap-1 rounded-md border border-border-default bg-background p-1">
-          <ThemeButton
-            active={density === "comfortable"}
-            onClick={() => setDensity("comfortable")}
-            icon={Rows3}
-          >
-            {t("settings.densityComfortable")}
-          </ThemeButton>
-          <ThemeButton
-            active={density === "compact"}
-            onClick={() => setDensity("compact")}
-            icon={Rows4}
-          >
-            {t("settings.densityCompact")}
-          </ThemeButton>
-        </div>
+        <SegmentedControl
+          labelledBy={densityId}
+          value={density}
+          onChange={setDensity}
+          options={[
+            {
+              value: "comfortable",
+              label: t("settings.densityComfortable"),
+              icon: Rows3,
+            },
+            {
+              value: "compact",
+              label: t("settings.densityCompact"),
+              icon: Rows4,
+            },
+          ]}
+        />
       </section>
       <section className="space-y-2" data-settings-anchor="accent">
         <header className="space-y-1">
@@ -130,25 +129,16 @@ export function ThemeSettings() {
             {t("settings.fontScaleHint")}
           </p>
         </header>
-        <div
-          className="inline-flex gap-1 rounded-md border border-border-default bg-background p-1"
-          role="group"
-          aria-label={t("settings.fontScale")}
-        >
-          {FONT_SCALES.map((scale) => (
-            <Button
-              key={scale}
-              type="button"
-              size="sm"
-              variant={appearance.fontScale === scale ? "default" : "ghost"}
-              aria-pressed={appearance.fontScale === scale}
-              onClick={() => setAppearance({ fontScale: scale })}
-              className="min-w-[64px]"
-            >
-              {`${Math.round(scale * 100)}%`}
-            </Button>
-          ))}
-        </div>
+        <SegmentedControl
+          label={t("settings.fontScale")}
+          value={appearance.fontScale}
+          onChange={(fontScale) => setAppearance({ fontScale })}
+          itemClassName="min-w-[64px]"
+          options={FONT_SCALES.map((scale) => ({
+            value: scale,
+            label: `${Math.round(scale * 100)}%`,
+          }))}
+        />
       </section>
       <section className="space-y-2" data-settings-anchor="reducedMotion">
         <header className="space-y-1">
@@ -157,60 +147,16 @@ export function ThemeSettings() {
             {t("settings.reducedMotionHint")}
           </p>
         </header>
-        <div
-          className="inline-flex gap-1 rounded-md border border-border-default bg-background p-1"
-          role="group"
-          aria-label={t("settings.reducedMotion")}
-        >
-          {REDUCED_MOTION_OPTIONS.map((option) => (
-            <Button
-              key={option}
-              type="button"
-              size="sm"
-              variant={
-                appearance.reducedMotion === option ? "default" : "ghost"
-              }
-              aria-pressed={appearance.reducedMotion === option}
-              onClick={() => setAppearance({ reducedMotion: option })}
-              className="min-w-[96px]"
-            >
-              {t(`settings.reducedMotionOptions.${option}`)}
-            </Button>
-          ))}
-        </div>
+        <SegmentedControl
+          label={t("settings.reducedMotion")}
+          value={appearance.reducedMotion}
+          onChange={(reducedMotion) => setAppearance({ reducedMotion })}
+          options={REDUCED_MOTION_OPTIONS.map((option) => ({
+            value: option,
+            label: t(`settings.reducedMotionOptions.${option}`),
+          }))}
+        />
       </section>
     </div>
-  );
-}
-
-interface ThemeButtonProps {
-  active: boolean;
-  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
-  icon: React.ComponentType<{ className?: string }>;
-  children: React.ReactNode;
-}
-
-function ThemeButton({
-  active,
-  onClick,
-  icon: Icon,
-  children,
-}: ThemeButtonProps) {
-  return (
-    <Button
-      type="button"
-      onClick={onClick}
-      size="sm"
-      variant={active ? "default" : "ghost"}
-      className={cn(
-        "min-w-[96px] gap-1.5",
-        active
-          ? "shadow-sm"
-          : "text-muted-foreground hover:text-foreground hover:bg-muted",
-      )}
-    >
-      <Icon className="h-3.5 w-3.5" />
-      {children}
-    </Button>
   );
 }

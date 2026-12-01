@@ -66,9 +66,9 @@ describe("theming (CCS-732)", () => {
   it("scales the root font size", async () => {
     const user = userEvent.setup();
     renderSettings();
-    await user.click(screen.getByRole("button", { name: "125%" }));
+    await user.click(screen.getByRole("radio", { name: "125%" }));
     expect(root.style.fontSize).toBe("125%");
-    await user.click(screen.getByRole("button", { name: "100%" }));
+    await user.click(screen.getByRole("radio", { name: "100%" }));
     expect(root.style.fontSize).toBe("");
   });
 
@@ -77,14 +77,14 @@ describe("theming (CCS-732)", () => {
     renderSettings();
     expect(root.dataset.reducedMotion).toBe("system");
     await user.click(
-      screen.getByRole("button", {
+      screen.getByRole("radio", {
         name: "settings.reducedMotionOptions.always",
       }),
     );
     expect(root.dataset.reducedMotion).toBe("always");
     expect(screen.getByTestId("motion")).toHaveTextContent("true");
     await user.click(
-      screen.getByRole("button", {
+      screen.getByRole("radio", {
         name: "settings.reducedMotionOptions.never",
       }),
     );
