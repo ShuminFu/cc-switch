@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Everything merged since v3.17.0. The database schema moves from v13 to v21: the app backs the database up before migrating (`~/.cc-switch/backups/`), and an older release refuses to open a migrated database, so keep that backup if you may go back. The release notes of the next version are drafted from this section and the commit log (`pnpm release:notes --scaffold`).
+Everything merged since v3.17.0. The database schema moves from v13 to v22: the app backs the database up before migrating (`~/.cc-switch/backups/`), and an older release refuses to open a migrated database, so keep that backup if you may go back. The release notes of the next version are drafted from this section and the commit log (`pnpm release:notes --scaffold`).
 
 ### Added
 
