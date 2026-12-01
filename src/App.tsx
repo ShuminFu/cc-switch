@@ -7,8 +7,6 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { m, AnimatePresence } from "framer-motion";
-import { toast } from "sonner";
 import type { Provider, VisibleApps } from "@/types";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
 import type { AppId } from "@/lib/api";
@@ -18,8 +16,6 @@ import {
   useProviderBindings,
 } from "@/hooks/useProviderBindings";
 import { useOpenClawHealth } from "@/hooks/useOpenClaw";
-import { useOpenHermesWebUI } from "@/hooks/useHermes";
-import { hermesApi } from "@/lib/api/hermes";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useProxyEvents } from "@/hooks/useProxyEvents";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
@@ -28,22 +24,29 @@ import { useAppEventBridge } from "@/hooks/useAppEventBridge";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
 import { useProviderListHandlers } from "@/hooks/useProviderListHandlers";
-import { extractErrorMessage } from "@/utils/errorUtils";
 import { isWindows, isLinux } from "@/lib/platform";
-import { ProviderList } from "@/components/providers/ProviderList";
+import {
+  ALL_APPS_VISIBLE,
+  APP_ORDER,
+  appHas,
+  featureAppOf,
+  isAppId,
+} from "@/config/appRegistry";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { TitleBar } from "@/components/TitleBar";
 import { LiveAnnouncer } from "@/components/LiveAnnouncer";
 import { useShellAnnouncements } from "@/components/app/useShellAnnouncements";
 import { useAppearance } from "@/components/theme-provider";
-import {
-  getSettingsEntry,
-  parseSettingsHash,
-} from "@/components/settings/settingsIndex";
 import { AppHeader, type AppHeaderProps } from "@/components/app/AppHeader";
 import { AppViewRouter } from "@/components/app/AppViewRouter";
-import { usePanelActionRunner } from "@/components/app/usePanelActionRunner";
+import { ProviderListView } from "@/components/app/ProviderListView";
+import { useHermesLaunch } from "@/components/app/useHermesLaunch";
+import { useSettingsNavigation } from "@/components/app/useSettingsNavigation";
+import {
+  createPanelRefs,
+  usePanelActionRunner,
+} from "@/components/app/usePanelActionRunner";
 import type { PaletteHost, PaletteMode } from "@/components/palette/types";
 import {
   getHeaderHeight,
@@ -51,14 +54,7 @@ import {
   getInitialView,
   type View,
 } from "@/components/app/types";
-import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
-import { createQueuedHandleRef } from "@/lib/queuedHandleRef";
-import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
-import type {
-  SkillsPageHandle,
-  SkillsPageSource,
-} from "@/components/skills/SkillsPage";
-import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
+import type { SkillsPageSource } from "@/components/skills/SkillsPage";
 import { DeepLinkImportHost } from "@/components/DeepLinkImportHost";
 import { SwitchPreviewHost } from "@/components/providers/SwitchPreviewHost";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
@@ -93,45 +89,10 @@ const OnboardingWizard = lazy(
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
 
 const STORAGE_KEY = "cc-switch-last-app";
-const VALID_APPS: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
 
 const getInitialApp = (): AppId => {
-  const saved = localStorage.getItem(STORAGE_KEY) as AppId | null;
-  if (saved && VALID_APPS.includes(saved)) {
-    return saved;
-  }
-  return "claude";
-};
-
-const APP_ORDER: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
-
-const ALL_APPS_VISIBLE: VisibleApps = {
-  claude: true,
-  "claude-desktop": true,
-  codex: true,
-  gemini: true,
-  grokbuild: true,
-  opencode: true,
-  openclaw: true,
-  hermes: true,
+  const saved = localStorage.getItem(STORAGE_KEY);
+  return isAppId(saved) ? saved : "claude";
 };
 
 const getFirstVisibleApp = (visibleApps: VisibleApps): AppId =>
@@ -141,12 +102,10 @@ function App() {
   const { t } = useTranslation();
 
   const [activeApp, setActiveApp] = useState<AppId>(getInitialApp);
-  const sharedFeatureApp: AppId =
-    activeApp === "claude-desktop" ? "claude" : activeApp;
+  const sharedFeatureApp = featureAppOf(activeApp);
   const [currentView, setCurrentView] = useState<View>(getInitialView);
   const [skillsDiscoverySource, setSkillsDiscoverySource] =
     useState<SkillsPageSource>("repos");
-  const [settingsDefaultTab, setSettingsDefaultTab] = useState("general");
   const [isAddOpen, setAddOpenState] = useState(false);
   // The app a provider form was opened for (CCS-1038): saving goes to it
   // even if the active app changes while the form is open.
@@ -162,6 +121,12 @@ function App() {
   useEffect(() => {
     localStorage.setItem(VIEW_STORAGE_KEY, currentView);
   }, [currentView]);
+  const {
+    settingsDefaultTab,
+    setSettingsDefaultTab,
+    settingsAnchor,
+    openSettings,
+  } = useSettingsNavigation(setCurrentView);
 
   const { data: settingsData } = useSettingsQuery();
   const useAppWindowControls =
@@ -177,22 +142,6 @@ function App() {
       setActiveApp(getFirstVisibleApp(visibleApps));
     }
   }, [visibleApps, activeApp]);
-
-  // Fallback from sessions view when switching to an app without session support
-  useEffect(() => {
-    if (
-      currentView === "sessions" &&
-      sharedFeatureApp !== "claude" &&
-      sharedFeatureApp !== "codex" &&
-      sharedFeatureApp !== "grokbuild" &&
-      sharedFeatureApp !== "opencode" &&
-      sharedFeatureApp !== "openclaw" &&
-      sharedFeatureApp !== "gemini" &&
-      sharedFeatureApp !== "hermes"
-    ) {
-      setCurrentView("providers");
-    }
-  }, [sharedFeatureApp, currentView]);
 
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
   const [usageProvider, setUsageProvider] = useState<Provider | null>(null);
@@ -213,26 +162,7 @@ function App() {
 
   // Lazily loaded panels: header actions clicked while a panel's chunk is
   // still loading are replayed once it mounts instead of being dropped.
-  const [
-    { promptPanelRef, mcpPanelRef, skillsPageRef, unifiedSkillsPanelRef },
-  ] = useState(() => ({
-    promptPanelRef: createQueuedHandleRef<PromptPanelHandle>(["openAdd"]),
-    mcpPanelRef: createQueuedHandleRef<UnifiedMcpPanelHandle>([
-      "openAdd",
-      "openImport",
-    ]),
-    skillsPageRef: createQueuedHandleRef<SkillsPageHandle>([
-      "refresh",
-      "openRepoManager",
-    ]),
-    unifiedSkillsPanelRef: createQueuedHandleRef<UnifiedSkillsPanelHandle>([
-      "openDiscovery",
-      "openImport",
-      "openInstallFromZip",
-      "openRestoreFromBackup",
-      "checkUpdates",
-    ]),
-  }));
+  const [panelRefs] = useState(createPanelRefs);
 
   // Backend proxy/health events → query invalidation (CCS-527)
   useProxyEvents();
@@ -275,15 +205,8 @@ function App() {
       currentView === "openclawAgents");
   const { data: openclawHealthWarnings = [] } =
     useOpenClawHealth(isOpenClawView);
-  const hasSkillsSupport = sharedFeatureApp !== "openclaw";
-  const hasSessionSupport =
-    sharedFeatureApp === "claude" ||
-    sharedFeatureApp === "codex" ||
-    sharedFeatureApp === "grokbuild" ||
-    sharedFeatureApp === "opencode" ||
-    sharedFeatureApp === "openclaw" ||
-    sharedFeatureApp === "gemini" ||
-    sharedFeatureApp === "hermes";
+  const hasSkillsSupport = appHas(sharedFeatureApp, "skills");
+  const hasSessionSupport = appHas(sharedFeatureApp, "sessions");
 
   const {
     addProvider,
@@ -333,10 +256,7 @@ function App() {
   );
   useAppShortcuts(currentView, setCurrentView, shortcutHandlers);
 
-  const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
-  const openHermesWebUI = useOpenHermesWebUI(() =>
-    setLaunchDashboardOpen(true),
-  );
+  const { openHermesWebUI, dialog: hermesLaunchDialog } = useHermesLaunch();
 
   const handleEditProvider = async ({
     provider,
@@ -376,42 +296,7 @@ function App() {
     setCurrentView("skillsDiscovery");
   };
 
-  const panelRefs = useMemo(
-    () => ({
-      promptPanelRef,
-      mcpPanelRef,
-      skillsPageRef,
-      unifiedSkillsPanelRef,
-    }),
-    [promptPanelRef, mcpPanelRef, skillsPageRef, unifiedSkillsPanelRef],
-  );
   const runPanelAction = usePanelActionRunner(panelRefs, setCurrentView);
-
-  const [settingsAnchor, setSettingsAnchor] = useState<{
-    id: string;
-    request: number;
-  } | null>(null);
-  const openSettings = useCallback((tab: string, anchor?: string) => {
-    setSettingsDefaultTab(tab);
-    setSettingsAnchor(
-      anchor
-        ? (prev) => ({ id: anchor, request: (prev?.request ?? 0) + 1 })
-        : null,
-    );
-    setCurrentView("settings");
-  }, []);
-
-  // Deep links to a setting: #settings/<id> (CCS-736).
-  useEffect(() => {
-    const openFromHash = () => {
-      const id = parseSettingsHash(window.location.hash);
-      const entry = id ? getSettingsEntry(id) : undefined;
-      if (entry) openSettings(entry.tab, entry.id);
-    };
-    openFromHash();
-    window.addEventListener("hashchange", openFromHash);
-    return () => window.removeEventListener("hashchange", openFromHash);
-  }, [openSettings]);
 
   const paletteHost: PaletteHost = {
     activeApp,
@@ -431,8 +316,8 @@ function App() {
     openCheatSheet: () => setCheatSheetOpen(true),
     openOnboarding: () => setOnboardingOpen(true),
     openSession: (sessionKey, sessionProviderId) => {
-      const app = sessionProviderId as AppId;
-      if (VALID_APPS.includes(app) && visibleApps[app]) {
+      const app = sessionProviderId;
+      if (isAppId(app) && visibleApps[app]) {
         setActiveApp(app);
       }
       setFocusSessionKey(sessionKey);
@@ -441,70 +326,29 @@ function App() {
   };
 
   const providerListView = (
-    <div className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden">
-      <div className="flex-1 overflow-y-auto overflow-x-hidden pb-12 px-1">
-        <AnimatePresence mode="wait">
-          <m.div
-            key={activeApp}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            className="space-y-4 compact:space-y-2"
-          >
-            <ProviderList
-              providers={providers}
-              currentProviderId={currentProviderId}
-              appId={activeApp}
-              isLoading={isLoading}
-              isProxyRunning={isProxyRunning}
-              isProxyTakeover={isProxyRunning && isCurrentAppTakeoverActive}
-              activeProviderId={activeProviderId}
-              onSwitch={switchProvider}
-              onEdit={(provider) => {
-                setFormApp(activeApp);
-                setEditingProvider(provider);
-              }}
-              onDelete={(provider) =>
-                setConfirmAction({ provider, action: "delete" })
-              }
-              onRemoveFromConfig={
-                activeApp === "opencode" ||
-                activeApp === "openclaw" ||
-                activeApp === "hermes"
-                  ? (provider) =>
-                      setConfirmAction({ provider, action: "remove" })
-                  : undefined
-              }
-              onDisableOmo={
-                activeApp === "opencode" ? handleDisableOmo : undefined
-              }
-              onDisableOmoSlim={
-                activeApp === "opencode" ? handleDisableOmoSlim : undefined
-              }
-              onDuplicate={handleDuplicateProvider}
-              onConfigureUsage={setUsageProvider}
-              onOpenWebsite={handleOpenWebsite}
-              onOpenTerminal={
-                activeApp === "claude" ||
-                activeApp === "codex" ||
-                activeApp === "gemini"
-                  ? handleOpenTerminal
-                  : undefined
-              }
-              onCreate={() => setIsAddOpen(true)}
-              onSetAsDefault={
-                activeApp === "openclaw"
-                  ? setAsDefaultModel
-                  : activeApp === "hermes"
-                    ? switchProvider
-                    : undefined
-              }
-            />
-          </m.div>
-        </AnimatePresence>
-      </div>
-    </div>
+    <ProviderListView
+      activeApp={activeApp}
+      providers={providers}
+      currentProviderId={currentProviderId}
+      isLoading={isLoading}
+      isProxyRunning={isProxyRunning}
+      isProxyTakeover={isProxyRunning && isCurrentAppTakeoverActive}
+      activeProviderId={activeProviderId}
+      onSwitch={switchProvider}
+      onEdit={(provider) => {
+        setFormApp(activeApp);
+        setEditingProvider(provider);
+      }}
+      onConfirm={(provider, action) => setConfirmAction({ provider, action })}
+      onDisableOmo={handleDisableOmo}
+      onDisableOmoSlim={handleDisableOmoSlim}
+      onDuplicate={handleDuplicateProvider}
+      onConfigureUsage={setUsageProvider}
+      onOpenWebsite={handleOpenWebsite}
+      onOpenTerminal={handleOpenTerminal}
+      onCreate={() => setIsAddOpen(true)}
+      onSetAsDefaultModel={setAsDefaultModel}
+    />
   );
 
   const headerProps: AppHeaderProps = {
@@ -568,7 +412,7 @@ function App() {
           setCurrentView={setCurrentView}
           sharedFeatureApp={sharedFeatureApp}
           settingsDefaultTab={settingsDefaultTab}
-          settingsAnchor={settingsAnchor ?? undefined}
+          settingsAnchor={settingsAnchor}
           focusSessionKey={focusSessionKey}
           panelRefs={headerProps.panelRefs}
           handleImportSuccess={handleImportSuccess}
@@ -641,27 +485,7 @@ function App() {
         onCancel={() => setConfirmAction(null)}
       />
 
-      <ConfirmDialog
-        isOpen={launchDashboardOpen}
-        title={t("hermes.webui.launchConfirmTitle")}
-        message={t("hermes.webui.launchConfirmMessage")}
-        confirmText={t("hermes.webui.launchConfirmAction")}
-        variant="info"
-        onConfirm={() => {
-          setLaunchDashboardOpen(false);
-          void (async () => {
-            try {
-              await hermesApi.launchDashboard();
-              toast.success(t("hermes.webui.launching"));
-            } catch (error) {
-              toast.error(t("hermes.webui.launchFailed"), {
-                description: extractErrorMessage(error) || undefined,
-              });
-            }
-          })();
-        }}
-        onCancel={() => setLaunchDashboardOpen(false)}
-      />
+      {hermesLaunchDialog}
 
       {paletteOpen && (
         <Suspense fallback={null}>

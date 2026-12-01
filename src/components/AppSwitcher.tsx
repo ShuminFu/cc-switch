@@ -2,6 +2,7 @@ import type { AppId } from "@/lib/api";
 import type { VisibleApps } from "@/types";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { cn } from "@/lib/utils";
+import { APP_ORDER, APP_REGISTRY } from "@/config/appRegistry";
 import { Monitor, Terminal } from "lucide-react";
 
 const APP_BADGE_ICON: Partial<
@@ -18,16 +19,6 @@ interface AppSwitcherProps {
   compact?: boolean;
 }
 
-const ALL_APPS: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
 const STORAGE_KEY = "cc-switch-last-app";
 
 export function AppSwitcher({
@@ -42,29 +33,8 @@ export function AppSwitcher({
     onSwitch(app);
   };
   const iconSize = 20;
-  const appIconName: Record<AppId, string> = {
-    claude: "claude",
-    "claude-desktop": "claude",
-    codex: "openai",
-    gemini: "gemini",
-    grokbuild: "grok",
-    opencode: "opencode",
-    openclaw: "openclaw",
-    hermes: "hermes",
-  };
-  const appDisplayName: Record<AppId, string> = {
-    claude: "Claude Code",
-    "claude-desktop": "Claude Desktop",
-    codex: "Codex",
-    gemini: "Gemini",
-    grokbuild: "Grok Build",
-    opencode: "OpenCode",
-    openclaw: "OpenClaw",
-    hermes: "Hermes",
-  };
-
   // Filter apps based on visibility settings (default all visible)
-  const appsToShow = ALL_APPS.filter((app) => {
+  const appsToShow = APP_ORDER.filter((app) => {
     if (!visibleApps) return true;
     return visibleApps[app];
   });
@@ -81,7 +51,7 @@ export function AppSwitcher({
             type="button"
             onClick={() => handleSwitch(app)}
             aria-pressed={isActive}
-            title={compact ? appDisplayName[app] : undefined}
+            title={compact ? APP_REGISTRY[app].label : undefined}
             className={cn(
               "group inline-flex items-center px-3 h-8 rounded-md text-sm font-medium transition-all duration-200",
               isActive
@@ -91,8 +61,8 @@ export function AppSwitcher({
           >
             <span className="relative inline-flex shrink-0">
               <ProviderIcon
-                icon={appIconName[app]}
-                name={appDisplayName[app]}
+                icon={APP_REGISTRY[app].iconName}
+                name={APP_REGISTRY[app].label}
                 size={iconSize}
               />
               {BadgeIcon && (
@@ -125,7 +95,7 @@ export function AppSwitcher({
                   : "max-w-[120px] opacity-100 ml-2",
               )}
             >
-              {appDisplayName[app]}
+              {APP_REGISTRY[app].label}
             </span>
           </button>
         );

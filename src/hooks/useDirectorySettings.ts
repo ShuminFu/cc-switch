@@ -2,62 +2,46 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { homeDir, join } from "@tauri-apps/api/path";
-import { settingsApi, type AppId } from "@/lib/api";
+import { settingsApi } from "@/lib/api";
+import {
+  APP_REGISTRY,
+  DIRECTORY_APPS,
+  type AppSettingsDirField,
+  type DirectoryAppId,
+} from "@/config/appRegistry";
 import type { SettingsFormState } from "./useSettingsForm";
 
-export type DirectoryAppId = Exclude<AppId, "claude-desktop">;
-export type AppDirectoryKey =
-  | "claude"
-  | "codex"
-  | "gemini"
-  | "grokbuild"
-  | "opencode"
-  | "openclaw"
-  | "hermes";
+// Every registry directory field is a settings form field.
+type _DirFieldsAreSettings = AppSettingsDirField extends keyof SettingsFormState
+  ? true
+  : never;
+export const DIRECTORY_FIELDS_CHECKED: _DirFieldsAreSettings = true;
+
+export type { DirectoryAppId };
+export type AppDirectoryKey = DirectoryAppId;
 type DirectoryKey = "appConfig" | AppDirectoryKey;
 
-export interface ResolvedDirectories {
-  appConfig: string;
-  claude: string;
-  codex: string;
-  gemini: string;
-  grokbuild: string;
-  opencode: string;
-  openclaw: string;
-  hermes: string;
-}
-
-// Single source of truth for per-app directory metadata.
-const APP_DIRECTORY_META: Record<
-  DirectoryAppId,
-  { key: AppDirectoryKey; defaultFolder: string }
-> = {
-  claude: { key: "claude", defaultFolder: ".claude" },
-  codex: { key: "codex", defaultFolder: ".codex" },
-  gemini: { key: "gemini", defaultFolder: ".gemini" },
-  grokbuild: { key: "grokbuild", defaultFolder: ".grok" },
-  opencode: { key: "opencode", defaultFolder: ".config/opencode" },
-  openclaw: { key: "openclaw", defaultFolder: ".openclaw" },
-  hermes: { key: "hermes", defaultFolder: ".hermes" },
-};
+export type ResolvedDirectories = { appConfig: string } & Record<
+  AppDirectoryKey,
+  string
+>;
 
 /**
- * The settings field of every app directory override. Sanitizing, change
- * detection and reset in useSettings iterate this map (CCS-1027), so a new
- * app directory is handled everywhere once it is listed here.
+ * The settings field of every app directory override, from the app
+ * registry (CCS-1210). Sanitizing, change detection and reset in
+ * useSettings iterate this map (CCS-1027).
  */
-export const DIRECTORY_KEY_TO_SETTINGS_FIELD = {
-  claude: "claudeConfigDir",
-  codex: "codexConfigDir",
-  gemini: "geminiConfigDir",
-  grokbuild: "grokConfigDir",
-  opencode: "opencodeConfigDir",
-  openclaw: "openclawConfigDir",
-  hermes: "hermesConfigDir",
-} as const satisfies Record<AppDirectoryKey, keyof SettingsFormState>;
+export const DIRECTORY_KEY_TO_SETTINGS_FIELD = Object.fromEntries(
+  DIRECTORY_APPS.map((app) => [app, APP_REGISTRY[app].settingsDirField]),
+) as Record<AppDirectoryKey, AppSettingsDirField>;
 
-export type DirectorySettingsField =
-  (typeof DIRECTORY_KEY_TO_SETTINGS_FIELD)[AppDirectoryKey];
+const emptyDirectories = (): ResolvedDirectories =>
+  ({
+    appConfig: "",
+    ...Object.fromEntries(DIRECTORY_APPS.map((app) => [app, ""])),
+  }) as ResolvedDirectories;
+
+export type DirectorySettingsField = AppSettingsDirField;
 
 const sanitizeDir = (value?: string | null): string | undefined => {
   if (!value) return undefined;
@@ -83,7 +67,7 @@ const computeDefaultConfigDir = async (
 ): Promise<string | undefined> => {
   try {
     const home = await homeDir();
-    return await join(home, APP_DIRECTORY_META[app].defaultFolder);
+    return await join(home, APP_REGISTRY[app].defaultDir ?? "");
   } catch (error) {
     console.error(
       "[useDirectorySettings] Failed to resolve default config dir",
@@ -134,28 +118,11 @@ export function useDirectorySettings({
   const [appConfigDir, setAppConfigDir] = useState<string | undefined>(
     undefined,
   );
-  const [resolvedDirs, setResolvedDirs] = useState<ResolvedDirectories>({
-    appConfig: "",
-    claude: "",
-    codex: "",
-    gemini: "",
-    grokbuild: "",
-    opencode: "",
-    openclaw: "",
-    hermes: "",
-  });
+  const [resolvedDirs, setResolvedDirs] =
+    useState<ResolvedDirectories>(emptyDirectories);
   const [isLoading, setIsLoading] = useState(true);
 
-  const defaultsRef = useRef<ResolvedDirectories>({
-    appConfig: "",
-    claude: "",
-    codex: "",
-    gemini: "",
-    grokbuild: "",
-    opencode: "",
-    openclaw: "",
-    hermes: "",
-  });
+  const defaultsRef = useRef<ResolvedDirectories>(emptyDirectories());
   const initialAppConfigDirRef = useRef<string | undefined>(undefined);
 
   // 加载目录信息
@@ -165,70 +132,33 @@ export function useDirectorySettings({
 
     const load = async () => {
       try {
-        const [
-          overrideRaw,
-          claudeDir,
-          codexDir,
-          geminiDir,
-          grokDir,
-          opencodeDir,
-          openclawDir,
-          hermesDir,
-          defaultAppConfig,
-          defaultClaudeDir,
-          defaultCodexDir,
-          defaultGeminiDir,
-          defaultGrokDir,
-          defaultOpencodeDir,
-          defaultOpenclawDir,
-          defaultHermesDir,
-        ] = await Promise.all([
-          settingsApi.getAppConfigDirOverride(),
-          settingsApi.getConfigDir("claude"),
-          settingsApi.getConfigDir("codex"),
-          settingsApi.getConfigDir("gemini"),
-          settingsApi.getConfigDir("grokbuild"),
-          settingsApi.getConfigDir("opencode"),
-          settingsApi.getConfigDir("openclaw"),
-          settingsApi.getConfigDir("hermes"),
-          computeDefaultAppConfigDir(),
-          computeDefaultConfigDir("claude"),
-          computeDefaultConfigDir("codex"),
-          computeDefaultConfigDir("gemini"),
-          computeDefaultConfigDir("grokbuild"),
-          computeDefaultConfigDir("opencode"),
-          computeDefaultConfigDir("openclaw"),
-          computeDefaultConfigDir("hermes"),
-        ]);
+        const [overrideRaw, defaultAppConfig, current, defaults] =
+          await Promise.all([
+            settingsApi.getAppConfigDirOverride(),
+            computeDefaultAppConfigDir(),
+            Promise.all(
+              DIRECTORY_APPS.map((app) => settingsApi.getConfigDir(app)),
+            ),
+            Promise.all(DIRECTORY_APPS.map(computeDefaultConfigDir)),
+          ]);
 
         if (!active) return;
 
         const normalizedOverride = sanitizeDir(overrideRaw ?? undefined);
 
-        defaultsRef.current = {
-          appConfig: defaultAppConfig ?? "",
-          claude: defaultClaudeDir ?? "",
-          codex: defaultCodexDir ?? "",
-          gemini: defaultGeminiDir ?? "",
-          grokbuild: defaultGrokDir ?? "",
-          opencode: defaultOpencodeDir ?? "",
-          openclaw: defaultOpenclawDir ?? "",
-          hermes: defaultHermesDir ?? "",
-        };
+        const nextDefaults = emptyDirectories();
+        nextDefaults.appConfig = defaultAppConfig ?? "";
+        const resolved = emptyDirectories();
+        resolved.appConfig = normalizedOverride ?? nextDefaults.appConfig;
+        DIRECTORY_APPS.forEach((app, index) => {
+          nextDefaults[app] = defaults[index] ?? "";
+          resolved[app] = current[index] || nextDefaults[app];
+        });
+        defaultsRef.current = nextDefaults;
 
         setAppConfigDir(normalizedOverride);
         initialAppConfigDirRef.current = normalizedOverride;
-
-        setResolvedDirs({
-          appConfig: normalizedOverride ?? defaultsRef.current.appConfig,
-          claude: claudeDir || defaultsRef.current.claude,
-          codex: codexDir || defaultsRef.current.codex,
-          gemini: geminiDir || defaultsRef.current.gemini,
-          grokbuild: grokDir || defaultsRef.current.grokbuild,
-          opencode: opencodeDir || defaultsRef.current.opencode,
-          openclaw: openclawDir || defaultsRef.current.openclaw,
-          hermes: hermesDir || defaultsRef.current.hermes,
-        });
+        setResolvedDirs(resolved);
       } catch (error) {
         console.error(
           "[useDirectorySettings] Failed to load directory info",
@@ -278,14 +208,14 @@ export function useDirectorySettings({
 
   const updateDirectory = useCallback(
     (app: DirectoryAppId, value?: string) => {
-      updateDirectoryState(APP_DIRECTORY_META[app].key, value);
+      updateDirectoryState(app, value);
     },
     [updateDirectoryState],
   );
 
   const browseDirectory = useCallback(
     async (app: DirectoryAppId) => {
-      const key = APP_DIRECTORY_META[app].key;
+      const key = app;
       const settingsField = DIRECTORY_KEY_TO_SETTINGS_FIELD[key];
       const currentValue =
         (settings?.[settingsField] as string | undefined) ?? resolvedDirs[key];
@@ -321,7 +251,7 @@ export function useDirectorySettings({
 
   const resetDirectory = useCallback(
     async (app: DirectoryAppId) => {
-      const key = APP_DIRECTORY_META[app].key;
+      const key = app;
       if (!defaultsRef.current[key]) {
         const fallback = await computeDefaultConfigDir(app);
         if (fallback) {
@@ -352,17 +282,13 @@ export function useDirectorySettings({
   const resetAllDirectories = useCallback(
     (overrides?: ResolvedAppDirectoryOverrides) => {
       setAppConfigDir(initialAppConfigDirRef.current);
-      setResolvedDirs({
-        appConfig:
-          initialAppConfigDirRef.current ?? defaultsRef.current.appConfig,
-        claude: overrides?.claude ?? defaultsRef.current.claude,
-        codex: overrides?.codex ?? defaultsRef.current.codex,
-        gemini: overrides?.gemini ?? defaultsRef.current.gemini,
-        grokbuild: overrides?.grokbuild ?? defaultsRef.current.grokbuild,
-        opencode: overrides?.opencode ?? defaultsRef.current.opencode,
-        openclaw: overrides?.openclaw ?? defaultsRef.current.openclaw,
-        hermes: overrides?.hermes ?? defaultsRef.current.hermes,
-      });
+      const next = emptyDirectories();
+      next.appConfig =
+        initialAppConfigDirRef.current ?? defaultsRef.current.appConfig;
+      for (const app of DIRECTORY_APPS) {
+        next[app] = overrides?.[app] ?? defaultsRef.current[app];
+      }
+      setResolvedDirs(next);
     },
     [],
   );

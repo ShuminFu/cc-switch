@@ -1,5 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
+import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
+import type { SkillsPageHandle } from "@/components/skills/SkillsPage";
+import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
+import { createQueuedHandleRef } from "@/lib/queuedHandleRef";
 import type { AppPanelRefs, View } from "./types";
+
+/**
+ * Refs of the lazily loaded panels: actions called while a panel's chunk
+ * is still loading are queued and replayed once it mounts.
+ */
+export function createPanelRefs(): AppPanelRefs {
+  return {
+    promptPanelRef: createQueuedHandleRef<PromptPanelHandle>(["openAdd"]),
+    mcpPanelRef: createQueuedHandleRef<UnifiedMcpPanelHandle>([
+      "openAdd",
+      "openImport",
+    ]),
+    skillsPageRef: createQueuedHandleRef<SkillsPageHandle>([
+      "refresh",
+      "openRepoManager",
+    ]),
+    unifiedSkillsPanelRef: createQueuedHandleRef<UnifiedSkillsPanelHandle>([
+      "openDiscovery",
+      "openImport",
+      "openInstallFromZip",
+      "openRestoreFromBackup",
+      "checkUpdates",
+    ]),
+  };
+}
 
 const READY_TIMEOUT_MS = 5000;
 const POLL_MS = 50;

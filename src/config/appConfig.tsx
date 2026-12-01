@@ -7,6 +7,7 @@ import {
   OpenClawIcon,
 } from "@/components/BrandIcons";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { APP_ORDER, appsWith, featureAppOf } from "@/config/appRegistry";
 
 export interface AppConfig {
   label: string;
@@ -15,29 +16,17 @@ export interface AppConfig {
   badgeClass: string;
 }
 
-export const APP_IDS: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
+export const APP_IDS: AppId[] = APP_ORDER;
 
 /** App IDs shown in Skills panels (excludes OpenClaw — it doesn't support Skills) */
-export const SKILLS_APP_IDS: AppId[] = [
-  "claude",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "hermes",
-];
+export const SKILLS_APP_IDS: AppId[] = appsWith("skills").filter(
+  (app) => featureAppOf(app) === app,
+);
 
 /** App IDs shown in MCP panels (excludes OpenClaw) */
-export const MCP_APP_IDS: AppId[] = [...SKILLS_APP_IDS];
+export const MCP_APP_IDS: AppId[] = appsWith("mcp").filter(
+  (app) => featureAppOf(app) === app,
+);
 
 export const APP_ICON_MAP: Record<AppId, AppConfig> = {
   claude: {
