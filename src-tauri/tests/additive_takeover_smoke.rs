@@ -222,8 +222,9 @@ fn hermes_takeover_smoke() {
     let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();
     let home = ensure_test_home().to_path_buf();
-    std::env::remove_var("HERMES_HOME");
+    // The platform default differs (%LOCALAPPDATA%\hermes on Windows); pin it.
     let hermes_dir = home.join(".hermes");
+    std::env::set_var("HERMES_HOME", &hermes_dir);
     let config_path = hermes_dir.join("config.yaml");
 
     let rt = tokio::runtime::Runtime::new().expect("runtime");

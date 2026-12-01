@@ -206,7 +206,9 @@ fn profile_snapshot_apply_roundtrip_restores_configuration() {
         .expect("switch to p2");
     // Desktop 现在有自己的项目分组；Claude 分组 apply 不应再影响 Desktop
     #[cfg(any(target_os = "macos", windows))]
-    ProviderService::switch(&state, AppType::ClaudeDesktop, "d2").expect("switch desktop to d2");
+    ProviderService::switch(&state, AppType::ClaudeDesktop, "d2")
+        .wait()
+        .expect("switch desktop to d2");
     McpService::toggle_app(&state, "m1", AppType::Claude, false).expect("disable m1");
     McpService::toggle_app(&state, "m2", AppType::Claude, true).expect("enable m2");
     SkillService::toggle_app(&state.db, "local:test-skill", &AppType::Claude, false)
@@ -805,10 +807,13 @@ fn claude_desktop_profile_scope_is_independent() {
     assert_eq!(payload.providers.codex, None, "codex slot untouched");
 
     // 切到 d2
-    ProviderService::switch(&state, AppType::ClaudeDesktop, "d2").expect("switch desktop to d2");
+    ProviderService::switch(&state, AppType::ClaudeDesktop, "d2")
+        .wait()
+        .expect("switch desktop to d2");
 
     // 应用 Desktop 项目：恢复 d1
     let (warnings, _) = ProfileService::apply(&state, &project.id, ProfileScope::ClaudeDesktop)
+        .wait()
         .expect("apply desktop profile");
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
 
@@ -982,7 +987,8 @@ fn profile_bundle_export_strips_secrets_and_import_recreates_profile() {
     assert!(!json.contains("sk-secret-1"), "secret leaked into bundle");
     assert_eq!(bundle.providers.len(), 1);
 
-    // 在一个全新的环境里导入
+    // 在一个全新的环境里导入（先关闭数据库：Windows 上无法删除仍打开的文件）
+    drop(state);
     reset_test_fs();
     let fresh = create_test_state().expect("create fresh state");
     let result = profile_bundle::import_bundle(&fresh, bundle).expect("import bundle");
