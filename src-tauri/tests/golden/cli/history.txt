@@ -1,0 +1,4 @@
+$ cc-switch history --app claude
+<ENTRY>  <TIME>  claude         Alpha (alpha) -> Beta Relay (beta)  [cli]
+<ENTRY>  <TIME>  claude         - -> Alpha (alpha)  [manual]
+[exit 0]

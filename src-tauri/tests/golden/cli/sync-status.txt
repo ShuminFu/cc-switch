@@ -1,0 +1,4 @@
+$ cc-switch sync status
+webdav   not configured
+s3       not configured
+[exit 0]

@@ -1,0 +1,3 @@
+$ cc-switch bind <HOME>/proj --provider Beta Relay --mode auto
+Bound <HOME>/proj for claude to beta (auto-switch)
+[exit 0]

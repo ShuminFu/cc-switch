@@ -1,0 +1,25 @@
+$ cc-switch use beta --dry-run
+Dry run: switching claude to Beta Relay (beta) would write:
+  update <HOME>/.claude/settings.json
+  create <HOME>/.claude.json
+
+--- a/<HOME>/.claude/settings.json
++++ b/<HOME>/.claude/settings.json
+@@ -1,6 +1,6 @@
+ {
+   "env": {
+     "ANTHROPIC_AUTH_TOKEN": "••••",
+-    "ANTHROPIC_BASE_URL": "https://alpha.example"
++    "ANTHROPIC_BASE_URL": "https://beta.example"
+   }
+ }
+\ No newline at end of file
+
+--- a/<HOME>/.claude.json
++++ b/<HOME>/.claude.json
+@@ -0,0 +1,3 @@
++{
++  "mcpServers": {}
++}
+\ No newline at end of file
+[exit 0]

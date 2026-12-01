@@ -1,0 +1,3 @@
+$ cc-switch mcp health
+Imported Server (imported) unapproved
+[exit 0]
