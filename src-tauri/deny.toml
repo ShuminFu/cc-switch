@@ -7,11 +7,14 @@ all-features = false
 # direct dependencies, since transitive ones are outside our control.
 unmaintained = "workspace"
 yanked = "warn"
+# Every ignore needs "review by YYYY-MM-DD" in its reason; CI fails once the
+# date has passed (CCS-922, scripts/check-npm-deps.mjs review-dates). The
+# `[licenses] allow` list below also gates npm packages.
 ignore = [
     # chrono is flagged unmaintained with no replacement release yet; it is
     # used pervasively (and transitively by tauri). Revisit when a maintained
     # successor or fork is published.
-    { id = "RUSTSEC-2026-0543", reason = "no safe upgrade available; tracked for replacement" },
+    { id = "RUSTSEC-2026-0543", reason = "no safe upgrade available; tracked for replacement; review by 2027-03-01" },
 ]
 
 [licenses]
