@@ -82,12 +82,15 @@ interface SettingsDialogProps {
   onOpenChange: (open: boolean) => void;
   onImportSuccess?: () => void | Promise<void>;
   defaultTab?: string;
+  /** FEAT-14: a section to open and scroll to (settings search id). */
+  defaultSection?: string;
 }
 
 export function SettingsPage({
   open,
   onImportSuccess,
   defaultTab = "general",
+  defaultSection,
 }: SettingsDialogProps) {
   const { t } = useTranslation();
   const {
@@ -134,6 +137,14 @@ export function SettingsPage({
       resetStatus();
     }
   }, [open, resetStatus, defaultTab]);
+
+  useEffect(() => {
+    if (!open || !defaultSection) return;
+    const frame = requestAnimationFrame(() =>
+      revealSettingsSection(defaultSection),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [open, defaultSection, isLoading]);
 
   useEffect(() => {
     if (requiresRestart) {

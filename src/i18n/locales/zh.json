@@ -143,9 +143,9 @@
     "removeFromClaudePlugin": "从 Claude 插件移除",
     "dragToReorder": "拖拽以重新排序",
     "dragHandle": "拖拽排序",
-    "searchPlaceholder": "按名称/备注/网址搜索供应商...",
+    "searchPlaceholder": "搜索名称、备注、URL 或模型...",
     "searchAriaLabel": "搜索供应商",
-    "searchScopeHint": "根据名称、备注和官网链接匹配结果。",
+    "searchScopeHint": "匹配供应商名称、备注、网址、Base URL 和模型。",
     "searchCloseHint": "按 Esc 关闭",
     "searchCloseAriaLabel": "关闭供应商搜索",
     "noSearchResults": "没有符合搜索条件的供应商。",
@@ -184,7 +184,21 @@
       }
     },
     "duplicateName": "{{name}} 副本",
-    "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试"
+    "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试",
+    "share": {
+      "button": "分享 / 复制到其他应用",
+      "title": "分享“{{name}}”",
+      "description": "把此链接发给他人即可在另一个 CC Switch 中导入该供应商，也可以在这里复制到其他应用。",
+      "includeSecrets": "包含 API Key 等密钥",
+      "secretsWarning": "拿到此链接的任何人都能使用你的 Key，请只通过可信渠道发送。",
+      "linkLabel": "分享链接",
+      "copyLink": "复制链接",
+      "copied": "已复制分享链接",
+      "failed": "无法生成分享链接：{{error}}",
+      "copyTo": "复制到其他应用",
+      "copiedTo": "已将“{{name}}”复制到 {{app}}",
+      "copyToFailed": "复制失败：{{error}}"
+    }
   },
   "claudeCode": {
     "needsRouting": "需要路由",
@@ -1051,7 +1065,9 @@
       "label": "搜索设置",
       "placeholder": "搜索设置…",
       "noResults": "没有匹配的设置"
-    }
+    },
+    "autoCheckUpdates": "自动检查更新",
+    "autoCheckUpdatesDescription": "启动后不久向 GitHub 查询新版本。关闭后仅在点击“检查更新”时检查。CC Switch 不发送任何遥测数据。"
   },
   "apps": {
     "claude": "Claude",
@@ -1151,7 +1167,23 @@
     "conversationHistory": "对话记录",
     "expandContent": "展开完整内容",
     "collapseContent": "收起",
-    "tocDescription": "跳转到此会话中的某条消息"
+    "tocDescription": "跳转到此会话中的某条消息",
+    "find": {
+      "label": "在会话中查找",
+      "placeholder": "在此会话中查找…",
+      "position": "第 {{current}} / {{total}} 处",
+      "noMatches": "无匹配",
+      "previous": "上一处",
+      "next": "下一处",
+      "close": "关闭查找"
+    },
+    "export": {
+      "button": "导出",
+      "markdown": "Markdown（.md）",
+      "json": "JSON（.json）",
+      "done": "会话已导出到 {{path}}（密钥已脱敏）",
+      "failed": "导出失败：{{error}}"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
@@ -3300,5 +3332,51 @@
     "unsupportedServerType": "不支持的 MCP 服务器类型：{{type}}",
     "urlInvalid": "请输入有效的网址",
     "urlRequiredForType": "{{type}} 类型需填写 url"
+  },
+  "list": {
+    "selectAll": "全选",
+    "selectItem": "选择 {{name}}",
+    "bulkActions": "批量操作",
+    "selectedCount_other": "已选 {{count}} 项",
+    "clearSelection": "清除选择",
+    "enableIn": "启用于",
+    "disableIn": "停用于",
+    "disableSelected": "停用",
+    "deleteSelected": "删除",
+    "bulkDone_other": "已更新 {{count}} 项",
+    "bulkFailed": "{{total}} 项中有 {{failed}} 项更新失败",
+    "noMatches": "没有匹配的项目",
+    "searchMcp": "搜索 MCP 服务器",
+    "searchMcpPlaceholder": "搜索名称、描述、命令或 URL…",
+    "searchSkills": "搜索已安装技能",
+    "searchSkillsPlaceholder": "搜索名称、描述或仓库…",
+    "searchPrompts": "搜索提示词",
+    "searchPromptsPlaceholder": "搜索名称、描述或内容…",
+    "confirmBulkDeleteTitle": "删除所选项目",
+    "confirmBulkDelete_other": "确定删除所选的 {{count}} 项？"
+  },
+  "palette": {
+    "title": "命令面板",
+    "description": "输入以切换供应商或应用、打开设置或执行操作。",
+    "placeholder": "切换供应商、应用，打开设置…",
+    "empty": "没有匹配的命令",
+    "providers": "{{app}} 供应商",
+    "current": "当前",
+    "apps": "应用",
+    "appShortcut": "{{mod}} {{n}}",
+    "actions": "操作",
+    "runHealthCheck": "运行健康检查",
+    "settings": "设置"
+  },
+  "shortcuts": {
+    "title": "键盘快捷键",
+    "description": "在 CC Switch 任意位置可用的快捷键。",
+    "palette": "打开命令面板",
+    "sheet": "显示此列表",
+    "switchApp": "切换到第 1…9 个应用",
+    "settings": "打开设置",
+    "find": "搜索供应商 / 在会话中查找",
+    "lightweight": "进入轻量模式",
+    "back": "返回 / 关闭"
   }
 }

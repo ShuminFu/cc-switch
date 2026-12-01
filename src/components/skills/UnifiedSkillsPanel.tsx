@@ -37,6 +37,26 @@ import { AppCountBar } from "@/components/common/AppCountBar";
 import { AppToggleGroup } from "@/components/common/AppToggleGroup";
 import { ListItemRow } from "@/components/common/ListItemRow";
 import {
+  BulkAppToggleMenu,
+  ListToolbar,
+} from "@/components/common/ListToolbar";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useListControls } from "@/hooks/useListControls";
+
+const EMPTY_SKILLS: InstalledSkill[] = [];
+const skillId = (skill: InstalledSkill) => skill.id;
+/** Text an installed skill is found by (UX-07). */
+const skillSearchFields = (skill: InstalledSkill) => [
+  skill.name,
+  skill.description,
+  skill.directory,
+  skill.repoOwner,
+  skill.repoName,
+  skill.repoOwner && skill.repoName
+    ? `${skill.repoOwner}/${skill.repoName}`
+    : undefined,
+];
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -134,6 +154,21 @@ const UnifiedSkillsPanel = React.forwardRef<
     });
     return counts;
   }, [skills]);
+
+  // UX-07: search + bulk enable/disable per app
+  const list = useListControls(
+    skills ?? EMPTY_SKILLS,
+    skillId,
+    skillSearchFields,
+  );
+  const handleBulkToggle = (app: AppId, enabled: boolean) =>
+    list.runBulk(
+      list.selection.selectedIds.filter(
+        (id) =>
+          Boolean(skills?.find((s) => s.id === id)?.apps[app]) !== enabled,
+      ),
+      (id) => toggleAppMutation.mutateAsync({ id, app, enabled }),
+    );
 
   const handleToggleApp = async (id: string, app: AppId, enabled: boolean) => {
     try {
@@ -436,6 +471,23 @@ const UnifiedSkillsPanel = React.forwardRef<
         </div>
       </div>
 
+      {skills && skills.length > 0 && (
+        <ListToolbar
+          query={list.query}
+          onQueryChange={list.setQuery}
+          placeholder={t("list.searchSkillsPlaceholder")}
+          searchLabel={t("list.searchSkills")}
+          selection={list.selection}
+          bulkActions={
+            <BulkAppToggleMenu
+              appIds={SKILLS_APP_IDS}
+              onApply={(app, enabled) => void handleBulkToggle(app, enabled)}
+              disabled={list.isBulkBusy}
+            />
+          }
+        />
+      )}
+
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-24">
         {isLoading ? (
           <div className="text-center py-12 text-muted-foreground">
@@ -453,10 +505,14 @@ const UnifiedSkillsPanel = React.forwardRef<
               {t("skills.noInstalledDescription")}
             </p>
           </div>
+        ) : list.visible.length === 0 ? (
+          <div className="text-center py-12 text-sm text-muted-foreground">
+            {t("list.noMatches")}
+          </div>
         ) : (
           <TooltipProvider delayDuration={300}>
             <div className="rounded-xl border border-border-default overflow-hidden">
-              {skills.map((skill, index) => (
+              {list.visible.map((skill, index) => (
                 <InstalledSkillListItem
                   key={skill.id}
                   skill={skill}
@@ -468,7 +524,9 @@ const UnifiedSkillsPanel = React.forwardRef<
                   onToggleApp={handleToggleApp}
                   onUninstall={() => handleUninstall(skill)}
                   onUpdate={() => handleUpdateSkill(skill)}
-                  isLast={index === skills.length - 1}
+                  isLast={index === list.visible.length - 1}
+                  selected={list.selection.isSelected(skill.id)}
+                  onSelectedChange={() => list.selection.toggle(skill.id)}
                 />
               ))}
             </div>
@@ -522,6 +580,8 @@ interface InstalledSkillListItemProps {
   onUninstall: () => void;
   onUpdate?: () => void;
   isLast?: boolean;
+  selected?: boolean;
+  onSelectedChange?: () => void;
 }
 
 const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
@@ -532,6 +592,8 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
   onUninstall,
   onUpdate,
   isLast,
+  selected,
+  onSelectedChange,
 }) => {
   const { t } = useTranslation();
 
@@ -549,6 +611,13 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
 
   return (
     <ListItemRow isLast={isLast}>
+      {onSelectedChange && (
+        <Checkbox
+          aria-label={t("list.selectItem", { name: skill.name })}
+          checked={selected ?? false}
+          onCheckedChange={onSelectedChange}
+        />
+      )}
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5">
           <span className="font-medium text-sm text-foreground truncate">

@@ -48,6 +48,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { matchesSearch, providerConfigSearchFields } from "@/lib/listSearch";
 import { queryKeys } from "@/lib/query/keys";
 import { getAppTraits, type AppTraits } from "@/config/appTraits";
 import { providerDeleteScope, usePendingDeletes } from "@/lib/undoableDelete";
@@ -319,15 +320,20 @@ export function ProviderList({
     }
   }, [isSearchOpen]);
 
+  // UX-07: also matches base URLs and model ids from the provider's config
   const filteredProviders = useMemo(() => {
-    const keyword = searchTerm.trim().toLowerCase();
-    if (!keyword) return sortedProviders;
-    return sortedProviders.filter((provider) => {
-      const fields = [provider.name, provider.notes, provider.websiteUrl];
-      return fields.some((field) =>
-        field?.toString().toLowerCase().includes(keyword),
-      );
-    });
+    if (!searchTerm.trim()) return sortedProviders;
+    return sortedProviders.filter((provider) =>
+      matchesSearch(
+        [
+          provider.name,
+          provider.notes,
+          provider.websiteUrl,
+          ...providerConfigSearchFields(provider.settingsConfig),
+        ],
+        searchTerm,
+      ),
+    );
   }, [searchTerm, sortedProviders]);
   // PERF-11: a new items array re-renders every useSortable consumer
   const sortableIds = useMemo(
@@ -478,6 +484,21 @@ export function ProviderList({
               <li key={message}>{message}</li>
             ))}
           </ul>
+        </div>
+      )}
+      {!isSearchOpen && (
+        <div className="flex justify-end -mb-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1 text-xs text-muted-foreground"
+            onClick={() => setIsSearchOpen(true)}
+            aria-keyshortcuts="Control+F Meta+F"
+          >
+            <Search className="h-3.5 w-3.5" />
+            {t("provider.searchAriaLabel")}
+          </Button>
         </div>
       )}
       <AnimatePresence>

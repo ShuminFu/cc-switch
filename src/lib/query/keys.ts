@@ -9,6 +9,9 @@ export const queryKeys = {
   settings: ["settings"] as const,
   profiles: ["profiles"] as const,
   sessions: ["sessions"] as const,
+  /** UX-07: backend full-text search over session messages. */
+  sessionContentSearch: (query: string) =>
+    ["sessions", "contentSearch", query] as const,
   providers: {
     all: ["providers"] as const,
     byApp: (app: string | undefined) => ["providers", app] as const,

@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { createRef } from "react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import UnifiedMcpPanel, {
   type UnifiedMcpPanelHandle,
@@ -229,5 +230,58 @@ describe("UnifiedMcpPanel", () => {
     renderPanel();
     fireEvent.click(screen.getByTitle("mcp.presets.docs"));
     expect(openExternalMock).toHaveBeenCalledWith("https://docs.example.com");
+  });
+
+  it("searches name, description and command (UX-07)", () => {
+    mcp.servers = {
+      fetch: server("fetch", {}, { description: "Fetch web pages" }),
+      git: server("git", {}, {
+        server: { type: "stdio", command: "uvx", args: ["mcp-server-git"] },
+      } as Partial<McpServer>),
+    };
+    renderPanel();
+    const search = screen.getByRole("searchbox", { name: "list.searchMcp" });
+    fireEvent.change(search, { target: { value: "web pages" } });
+    expect(screen.getByText("fetch")).toBeInTheDocument();
+    expect(screen.queryByText("git")).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "mcp-server-git" } });
+    expect(screen.getByText("git")).toBeInTheDocument();
+    expect(screen.queryByText("fetch")).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "nothing-like-this" } });
+    expect(screen.getByText("list.noMatches")).toBeInTheDocument();
+  });
+
+  it("bulk-enables the selected servers for one app (UX-07)", async () => {
+    mcp.servers = {
+      a: server("a", { claude: false }),
+      b: server("b", { claude: true }),
+      c: server("c", { claude: false }),
+    };
+    mcp.toggle.mockResolvedValue(undefined);
+    renderPanel();
+    // select all, then deselect c
+    fireEvent.click(screen.getByRole("checkbox", { name: "list.selectAll" }));
+    const items = screen.getAllByRole("checkbox", { name: "list.selectItem" });
+    fireEvent.click(items[2]);
+    expect(screen.getByText("list.selectedCount")).toBeInTheDocument();
+
+    const trigger = screen.getByRole("button", { name: /list\.enableIn/ });
+    await userEvent.setup().click(trigger);
+    const items2 = await screen.findAllByRole("menuitem");
+    fireEvent.click(items2[0]);
+
+    await waitFor(() => expect(mcp.toggle).toHaveBeenCalledTimes(1));
+    // b is already enabled; c is not selected
+    expect(mcp.toggle).toHaveBeenCalledWith({
+      serverId: "a",
+      app: "claude",
+      enabled: true,
+    });
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "list.bulkDone",
+        expect.anything(),
+      ),
+    );
   });
 });

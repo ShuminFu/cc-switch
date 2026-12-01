@@ -117,6 +117,7 @@ CC Switch User Manual
 | [6.6-deeplink-safety.md](./6-security/6.6-deeplink-safety.md) | Remote config fetch limits, MCP command preview, untrusted usage scripts |
 | [6.7-capture-mode.md](./6-security/6.7-capture-mode.md) | Opt-in capture of bridged traffic for bug reports |
 | [6.8-other-additions.md](./6-security/6.8-other-additions.md) | Lightweight-mode shortcut, Copilot optimizer, Hermes live config |
+| [6.9-privacy.md](./6-security/6.9-privacy.md) | No telemetry; every host CC Switch contacts and when; turning off the update check |
 
 ## Quick Links
 

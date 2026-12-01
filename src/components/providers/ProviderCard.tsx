@@ -10,6 +10,7 @@ import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ProviderActions } from "@/components/providers/ProviderActions";
+import { ProviderShareDialog } from "@/components/providers/ProviderShareDialog";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import UsageFooter from "@/components/UsageFooter";
 import SubscriptionQuotaFooter from "@/components/SubscriptionQuotaFooter";
@@ -258,6 +259,7 @@ function ProviderCardImpl({
     usage?.success && usage.data && usage.data.length > 1 && !isTokenPlan;
 
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isShareOpen, setIsShareOpen] = useState(false);
 
   useEffect(() => {
     if (hasMultiplePlans) {
@@ -546,6 +548,7 @@ function ProviderCardImpl({
               onSwitch={() => onSwitch(provider)}
               onEdit={() => onEdit(provider)}
               onDuplicate={() => onDuplicate(provider)}
+              onShare={() => setIsShareOpen(true)}
               onTest={
                 // 连通检测对第三方/自定义/Copilot/Codex-OAuth 供应商开放（这些正是旧的
                 // 真实请求探测会误报、而可达性探测能正确处理的对象）。官方供应商
@@ -580,6 +583,14 @@ function ProviderCardImpl({
               isDefaultModel={isDefaultModel}
               onSetAsDefault={onSetAsDefault}
             />
+            {isShareOpen && (
+              <ProviderShareDialog
+                open={isShareOpen}
+                onOpenChange={setIsShareOpen}
+                appId={appId}
+                provider={provider}
+              />
+            )}
           </div>
         </div>
       </div>

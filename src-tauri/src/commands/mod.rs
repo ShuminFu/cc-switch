@@ -185,7 +185,7 @@ mod handler_tests {
         // + Phase 3 batch D: save_request_log_export, get_providers_health,
         // get_secret_vault_status, check_backup_secret_references;
         // batch C: export_diagnostics (FEAT-12), preview_tool_lifecycle_command (SEC-11).
-        assert_eq!(seen.len(), 306);
+        assert_eq!(seen.len(), 310);
         for name in [
             "switch_provider",
             "get_settings",

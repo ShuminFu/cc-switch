@@ -143,9 +143,9 @@
     "removeFromClaudePlugin": "Claude プラグインから解除",
     "dragToReorder": "ドラッグで並べ替え",
     "dragHandle": "ドラッグで並べ替え",
-    "searchPlaceholder": "名前・メモ・URLで検索...",
+    "searchPlaceholder": "名前・メモ・URL・モデルで検索...",
     "searchAriaLabel": "プロバイダーを検索",
-    "searchScopeHint": "名前・メモ・URL を対象に検索します。",
+    "searchScopeHint": "名前・メモ・サイト・Base URL・モデルを対象に検索します。",
     "searchCloseHint": "Esc で閉じる",
     "searchCloseAriaLabel": "検索を閉じる",
     "noSearchResults": "一致するプロバイダーがありません。",
@@ -184,7 +184,21 @@
       }
     },
     "duplicateName": "{{name}} のコピー",
-    "duplicateLiveIdsLoadFailed": "設定ファイルからプロバイダーキーを読み取れませんでした。設定を修正してから再試行してください。"
+    "duplicateLiveIdsLoadFailed": "設定ファイルからプロバイダーキーを読み取れませんでした。設定を修正してから再試行してください。",
+    "share": {
+      "button": "共有／他のアプリへコピー",
+      "title": "「{{name}}」を共有",
+      "description": "このリンクを送ると別の CC Switch でプロバイダーをインポートできます。ここから別のアプリにコピーすることもできます。",
+      "includeSecrets": "API キーなどのシークレットを含める",
+      "secretsWarning": "このリンクを持つ人は誰でもあなたのキーを使えます。信頼できる経路でのみ送ってください。",
+      "linkLabel": "共有リンク",
+      "copyLink": "リンクをコピー",
+      "copied": "共有リンクをコピーしました",
+      "failed": "共有リンクを作成できませんでした：{{error}}",
+      "copyTo": "別のアプリにコピー",
+      "copiedTo": "「{{name}}」を {{app}} にコピーしました",
+      "copyToFailed": "コピーに失敗しました：{{error}}"
+    }
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
@@ -1051,7 +1065,9 @@
       "label": "設定を検索",
       "placeholder": "設定を検索…",
       "noResults": "一致する設定はありません"
-    }
+    },
+    "autoCheckUpdates": "アップデートを自動確認",
+    "autoCheckUpdatesDescription": "起動直後に GitHub へ新しいリリースを問い合わせます。オフにすると「アップデートを確認」を押したときだけ確認します。CC Switch はテレメトリを送信しません。"
   },
   "apps": {
     "claude": "Claude",
@@ -1151,7 +1167,23 @@
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
-    "tocDescription": "このセッション内のメッセージに移動します"
+    "tocDescription": "このセッション内のメッセージに移動します",
+    "find": {
+      "label": "セッション内を検索",
+      "placeholder": "このセッション内を検索…",
+      "position": "{{total}} 件中 {{current}} 件目",
+      "noMatches": "一致なし",
+      "previous": "前の一致",
+      "next": "次の一致",
+      "close": "検索を閉じる"
+    },
+    "export": {
+      "button": "エクスポート",
+      "markdown": "Markdown（.md）",
+      "json": "JSON（.json）",
+      "done": "セッションを {{path}} にエクスポートしました（シークレットはマスク済み）",
+      "failed": "エクスポートに失敗しました：{{error}}"
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -3300,5 +3332,51 @@
     "unsupportedServerType": "サポートされていない MCP サーバータイプ：{{type}}",
     "urlInvalid": "有効な URL を入力してください",
     "urlRequiredForType": "{{type}} タイプには URL が必要です"
+  },
+  "list": {
+    "selectAll": "すべて選択",
+    "selectItem": "{{name}} を選択",
+    "bulkActions": "一括操作",
+    "selectedCount_other": "{{count}} 件選択中",
+    "clearSelection": "選択を解除",
+    "enableIn": "有効にする",
+    "disableIn": "無効にする",
+    "disableSelected": "無効化",
+    "deleteSelected": "削除",
+    "bulkDone_other": "{{count}} 件を更新しました",
+    "bulkFailed": "{{total}} 件中 {{failed}} 件の更新に失敗しました",
+    "noMatches": "検索に一致する項目はありません",
+    "searchMcp": "MCP サーバーを検索",
+    "searchMcpPlaceholder": "名前・説明・コマンド・URL で検索…",
+    "searchSkills": "インストール済みスキルを検索",
+    "searchSkillsPlaceholder": "名前・説明・リポジトリで検索…",
+    "searchPrompts": "プロンプトを検索",
+    "searchPromptsPlaceholder": "名前・説明・内容で検索…",
+    "confirmBulkDeleteTitle": "選択した項目を削除",
+    "confirmBulkDelete_other": "選択した {{count}} 件を削除しますか？"
+  },
+  "palette": {
+    "title": "コマンドパレット",
+    "description": "入力してプロバイダーやアプリを切り替え、設定を開き、操作を実行します。",
+    "placeholder": "プロバイダー・アプリの切り替え、設定を開く…",
+    "empty": "一致するコマンドはありません",
+    "providers": "{{app}} のプロバイダー",
+    "current": "使用中",
+    "apps": "アプリ",
+    "appShortcut": "{{mod}} {{n}}",
+    "actions": "操作",
+    "runHealthCheck": "ヘルスチェックを実行",
+    "settings": "設定"
+  },
+  "shortcuts": {
+    "title": "キーボードショートカット",
+    "description": "CC Switch のどこでも使えるショートカットです。",
+    "palette": "コマンドパレットを開く",
+    "sheet": "この一覧を表示",
+    "switchApp": "1〜9 番目のアプリに切り替え",
+    "settings": "設定を開く",
+    "find": "プロバイダー検索／セッション内検索",
+    "lightweight": "軽量モードに入る",
+    "back": "戻る／閉じる"
   }
 }

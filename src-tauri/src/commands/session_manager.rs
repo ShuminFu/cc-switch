@@ -24,6 +24,63 @@ pub async fn get_session_messages(
     .map_err(|e| format!("Failed to load session messages: {e}"))?
 }
 
+/// UX-07: full-text search over session message content.
+#[tauri::command]
+pub async fn search_session_contents(
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<crate::services::session_search::SessionSearchHit>, String> {
+    let limit = limit.unwrap_or(200).min(1000);
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = session_manager::scan_sessions();
+        crate::services::session_search::search_sessions(
+            &sessions,
+            &query,
+            limit,
+            session_manager::load_messages,
+            crate::services::session_search::read_raw_source,
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed to search sessions: {e}"))
+}
+
+/// FEAT-16: export a session (redacted) as Markdown or JSON via a save dialog.
+/// Returns the written path, or `None` when the dialog was cancelled.
+#[tauri::command]
+pub async fn export_session_to_file<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    meta: crate::services::session_export::SessionExportMeta,
+    sourcePath: String,
+    format: crate::services::session_export::SessionExportFormat,
+) -> Result<Option<String>, String> {
+    use crate::services::session_export;
+    use tauri_plugin_dialog::DialogExt;
+
+    let file_name = session_export::default_file_name(&meta, format);
+    let ext = format.extension();
+    let Some(path) = app
+        .dialog()
+        .file()
+        .add_filter(ext.to_uppercase(), &[ext])
+        .set_file_name(&file_name)
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = path.to_string();
+    let out_path = path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let messages = session_manager::load_messages(&meta.provider_id, &sourcePath)?;
+        let text = session_export::render(&meta, &messages, format);
+        crate::config::write_text_file(std::path::Path::new(&out_path), &text)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Failed to export session: {e}"))??;
+    Ok(Some(path))
+}
+
 #[tauri::command]
 pub async fn launch_session_terminal(
     app_handle: tauri::AppHandle,
@@ -100,6 +157,8 @@ pub(super) fn handlers() -> super::DomainHandlers {
     super::domain_handlers![
         list_sessions,
         get_session_messages,
+        search_session_contents,
+        export_session_to_file,
         delete_session,
         delete_sessions,
         launch_session_terminal,

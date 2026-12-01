@@ -117,6 +117,7 @@ CC Switch ユーザーマニュアル
 | [6.6-deeplink-safety.md](./6-security/6.6-deeplink-safety.md) | リモート設定の取得制限、MCP コマンドのプレビュー、未信頼の使用量スクリプト |
 | [6.7-capture-mode.md](./6-security/6.7-capture-mode.md) | 不具合報告向けのブリッジ通信キャプチャ（明示的に有効化） |
 | [6.8-other-additions.md](./6-security/6.8-other-additions.md) | 軽量モードのショートカット、Copilot オプティマイザー、Hermes のライブ設定 |
+| [6.9-privacy.md](./6-security/6.9-privacy.md) | テレメトリなし、CC Switch が接続するホストとタイミング、アップデート自動確認のオフ |
 
 ## クイックリンク
 

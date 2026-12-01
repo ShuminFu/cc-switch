@@ -77,6 +77,28 @@ export type PendingDeepLink =
   | { kind: "error"; url: string; error: string };
 
 export const deeplinkApi = {
+  /** FEAT-13: `ccswitch://` link for a provider; secrets only when asked. */
+  buildProviderShareLink: async (
+    app: string,
+    providerId: string,
+    includeSecrets: boolean,
+  ): Promise<string> => {
+    return invoke("build_provider_share_link", {
+      app,
+      providerId,
+      includeSecrets,
+    });
+  },
+
+  /** FEAT-13: copy a provider to another app; returns the new provider id. */
+  copyProviderToApp: async (
+    fromApp: string,
+    providerId: string,
+    toApp: string,
+  ): Promise<string> => {
+    return invoke("copy_provider_to_app", { fromApp, providerId, toApp });
+  },
+
   /**
    * Take the deep link the app was launched with, if any (cold start). The
    * backend hands it out once; later links arrive as `deeplink-import` events.

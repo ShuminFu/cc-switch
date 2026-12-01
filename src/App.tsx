@@ -39,6 +39,11 @@ import type {
 } from "@/components/skills/SkillsPage";
 import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
+import { CommandPalette } from "@/components/app/CommandPalette";
+import { ShortcutSheet } from "@/components/app/ShortcutSheet";
+import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
+import { APP_ORDER } from "@/config/appLabels";
+import type { SettingsSearchEntry } from "@/components/settings/settingsSearchIndex";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { SIMPLE_VIEWS, UsageScriptModal } from "@/components/app/simpleViews";
@@ -78,6 +83,12 @@ function App() {
   const [skillsDiscoverySource, setSkillsDiscoverySource] =
     useState<SkillsPageSource>("repos");
   const [settingsDefaultTab, setSettingsDefaultTab] = useState("general");
+  const [settingsDefaultSection, setSettingsDefaultSection] = useState<
+    string | undefined
+  >();
+  // FEAT-14: command palette and shortcut sheet
+  const [isPaletteOpen, setIsPaletteOpen] = useState(false);
+  const [isShortcutSheetOpen, setIsShortcutSheetOpen] = useState(false);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
   // PERF-01: the provider dialogs (forms + editors) load on first open.
@@ -175,9 +186,40 @@ function App() {
     setCurrentView("skillsDiscovery");
   };
 
-  const handleOpenSettings = (tab: string) => {
+  const handleOpenSettings = (tab: string, section?: string) => {
     setSettingsDefaultTab(tab);
+    setSettingsDefaultSection(section);
     setCurrentView("settings");
+  };
+
+  const shownApps = useMemo(
+    () => APP_ORDER.filter((app) => visibleApps[app]),
+    [visibleApps],
+  );
+  const paletteProviders = useMemo(
+    () =>
+      Object.values(providers)
+        .sort(
+          (a, b) =>
+            (a.sortIndex ?? Number.MAX_SAFE_INTEGER) -
+            (b.sortIndex ?? Number.MAX_SAFE_INTEGER),
+        )
+        .map((p) => ({ id: p.id, name: p.name })),
+    [providers],
+  );
+  useGlobalShortcuts({
+    onTogglePalette: () => setIsPaletteOpen((open) => !open),
+    onShowShortcuts: () => setIsShortcutSheetOpen(true),
+    onSwitchAppIndex: (index) => {
+      const app = shownApps[index];
+      if (app) setActiveApp(app);
+    },
+  });
+  const handlePaletteSwitchProvider = (id: string) => {
+    const provider = providers[id];
+    if (!provider) return;
+    setCurrentView("providers");
+    void switchProvider(provider);
   };
 
   const skillsApp =
@@ -192,6 +234,7 @@ function App() {
         onOpenChange={() => setCurrentView("providers")}
         onImportSuccess={pageActions.handleImportSuccess}
         defaultTab={settingsDefaultTab}
+        defaultSection={settingsDefaultSection}
       />
     ),
     prompts: () => (
@@ -372,6 +415,26 @@ function App() {
       <HermesDashboardLaunchDialog
         open={launchDashboardOpen}
         onOpenChange={setLaunchDashboardOpen}
+      />
+
+      <CommandPalette
+        open={isPaletteOpen}
+        onOpenChange={setIsPaletteOpen}
+        apps={shownApps}
+        activeApp={activeApp}
+        providers={paletteProviders}
+        currentProviderId={currentProviderId}
+        onSwitchApp={setActiveApp}
+        onSwitchProvider={handlePaletteSwitchProvider}
+        onOpenSettings={(entry: SettingsSearchEntry) =>
+          handleOpenSettings(entry.tab, entry.id)
+        }
+        onRunHealthCheck={() => handleOpenSettings("advanced", "healthCheck")}
+        onShowShortcuts={() => setIsShortcutSheetOpen(true)}
+      />
+      <ShortcutSheet
+        open={isShortcutSheetOpen}
+        onOpenChange={setIsShortcutSheetOpen}
       />
 
       <DeepLinkImportDialog />

@@ -305,4 +305,60 @@ describe("ProviderList Component", () => {
     expect(screen.queryByTestId("provider-card-beta")).not.toBeInTheDocument();
     expect(screen.getByText("provider.noSearchResults")).toBeInTheDocument();
   });
+
+  it("search matches base URL and model, and opens from a button (UX-07)", () => {
+    const relay = createProvider({
+      id: "relay",
+      name: "Relay",
+      settingsConfig: {
+        env: {
+          ANTHROPIC_BASE_URL: "https://relay.example.com/anthropic",
+          ANTHROPIC_MODEL: "deepseek-v4-pro",
+        },
+      },
+    });
+    const codex = createProvider({
+      id: "codex",
+      name: "Codexish",
+      settingsConfig: {
+        config: 'model = "gpt-5-codex"\nbase_url = "https://gw.internal/v1"\n',
+      },
+    });
+    useDragSortMock.mockReturnValue({
+      sortedProviders: [relay, codex],
+      sensors: [],
+      handleDragEnd: vi.fn(),
+    });
+    renderWithQueryClient(
+      <ProviderList
+        providers={{ relay, codex }}
+        currentProviderId=""
+        appId="claude"
+        onSwitch={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onDuplicate={vi.fn()}
+        onOpenWebsite={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "provider.searchAriaLabel" }),
+    );
+    const input = screen.getByPlaceholderText("provider.searchPlaceholder");
+
+    fireEvent.change(input, { target: { value: "relay.example" } });
+    expect(screen.getByTestId("provider-card-relay")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-card-codex")).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "deepseek" } });
+    expect(screen.getByTestId("provider-card-relay")).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "gpt-5-codex" } });
+    expect(screen.getByTestId("provider-card-codex")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-card-relay")).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "gw.internal" } });
+    expect(screen.getByTestId("provider-card-codex")).toBeInTheDocument();
+  });
 });

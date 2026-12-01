@@ -69,6 +69,12 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchEntry[] = [
     extraKeys: ["settings.launchOnStartupDescription"],
   },
   {
+    id: "autoCheckUpdates",
+    tab: "general",
+    titleKey: "settings.autoCheckUpdates",
+    extraKeys: ["settings.autoCheckUpdatesDescription"],
+  },
+  {
     id: "minimizeToTray",
     tab: "general",
     titleKey: "settings.minimizeToTray",

@@ -34,6 +34,7 @@ section, in each language (`en/`, `zh/`, `ja/`, same file names):
 | FEAT-08 Config health | [6.5 config health](./en/6-security/6.5-health-check.md) |
 | FEAT-09 Untrusted usage scripts | [6.6 deep-link safety](./en/6-security/6.6-deeplink-safety.md#usage-scripts) |
 | FEAT-10 Directory rules, `cc-switch profile apply` | [6.4 projects & CLI](./en/6-security/6.4-projects-cli.md) |
+| FEAT-15 Update-check setting, privacy statement | [6.9 privacy](./en/6-security/6.9-privacy.md) |
 | Bridge capture mode (REF-04 / QA-14) | [6.7 capture mode](./en/6-security/6.7-capture-mode.md) |
 
 ## Links

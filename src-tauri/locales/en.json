@@ -128,6 +128,7 @@
   "deeplink.remote.resolveFailedEmpty": "Failed to resolve host",
   "deeplink.remote.resolvesToPrivate": "Host resolves to a private or local address ({addr}); refused",
   "deeplink.remote.tooLarge": "Remote config exceeds the {kb} KB limit",
+  "deeplink.share.providerNotFound": "Provider '{id}' was not found.",
   "env.backupFileFailed": "Failed to back up file {backup}: {e}",
   "env.cannotRestoreType": "Cannot restore environment variables of type {source_type}",
   "env.createBackupDirFailed": "Failed to create the backup directory: {e}",

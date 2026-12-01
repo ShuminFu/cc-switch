@@ -105,6 +105,7 @@ export function SessionList({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const {
     search,
+    snippetFor,
     setSearch,
     providerFilter,
     setProviderFilter,
@@ -329,6 +330,7 @@ export function SessionList({
         isSelected={isSelected}
         selectionMode={selectionMode}
         searchQuery={search}
+        snippet={search ? snippetFor(session) : undefined}
         isChecked={selectedSessionKeys.has(sessionKey)}
         isCheckDisabled={!session.sourcePath}
         onSelect={setSelectedKey}

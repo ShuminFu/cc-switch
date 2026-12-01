@@ -67,6 +67,12 @@ export function usePromptActions(appId: AppId, enabled = true) {
     [appId, run],
   );
 
+  /** UX-07 bulk delete: no per-item toast; one reload at the end. */
+  const deletePromptQuiet = useCallback(
+    (id: string) => promptsApi.deletePrompt(appId, id),
+    [appId],
+  );
+
   const enablePrompt = useCallback(
     (id: string) =>
       run(
@@ -137,6 +143,7 @@ export function usePromptActions(appId: AppId, enabled = true) {
     reload,
     savePrompt,
     deletePrompt,
+    deletePromptQuiet,
     enablePrompt,
     toggleEnabled,
     importFromFile,

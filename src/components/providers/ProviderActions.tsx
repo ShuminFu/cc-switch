@@ -8,6 +8,7 @@ import {
   Minus,
   Play,
   Plus,
+  Share2,
   Terminal,
   Trash2,
   Zap,
@@ -35,6 +36,8 @@ interface ProviderActionsProps {
   onRemoveFromConfig?: () => void;
   onDisableOmo?: () => void;
   onOpenTerminal?: () => void;
+  /** FEAT-13: share as a link / copy to another app */
+  onShare?: () => void;
   isAutoFailoverEnabled?: boolean;
   isInFailoverQueue?: boolean;
   onToggleFailover?: (enabled: boolean) => void;
@@ -74,6 +77,7 @@ export function ProviderActions({
   onRemoveFromConfig,
   onDisableOmo,
   onOpenTerminal,
+  onShare,
   isAutoFailoverEnabled = false,
   isInFailoverQueue = false,
   onToggleFailover,
@@ -338,6 +342,19 @@ export function ProviderActions({
         >
           <BarChart3 className="h-4 w-4" />
         </Button>
+
+        {onShare && (
+          <Button
+            size="icon"
+            variant="ghost"
+            onClick={onShare}
+            title={t("provider.share.button")}
+            aria-label={t("provider.share.button")}
+            className={iconButtonClass}
+          >
+            <Share2 className="h-4 w-4" />
+          </Button>
+        )}
 
         {onOpenTerminal && (
           <Button

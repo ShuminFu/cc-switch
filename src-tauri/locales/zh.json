@@ -128,6 +128,7 @@
   "deeplink.remote.resolveFailedEmpty": "解析主机失败",
   "deeplink.remote.resolvesToPrivate": "主机解析到内网 / 本机地址 {addr}，已拒绝",
   "deeplink.remote.tooLarge": "远程配置超过 {kb} KB 上限",
+  "deeplink.share.providerNotFound": "未找到供应商“{id}”。",
   "env.backupFileFailed": "备份文件失败 {backup}: {e}",
   "env.cannotRestoreType": "无法恢复类型为 {source_type} 的环境变量",
   "env.createBackupDirFailed": "创建备份目录失败: {e}",

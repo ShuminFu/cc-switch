@@ -382,6 +382,9 @@ pub struct AppSettings {
     /// 是否开机自启
     #[serde(default)]
     pub launch_on_startup: bool,
+    /// FEAT-15: check GitHub for updates at startup (None = on)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_check_updates: Option<bool>,
     /// 静默启动（程序启动时不显示主窗口，仅托盘运行）
     #[serde(default)]
     pub silent_startup: bool,
@@ -531,6 +534,7 @@ impl Default for AppSettings {
             enable_claude_plugin_integration: false,
             skip_claude_onboarding: false,
             launch_on_startup: false,
+            auto_check_updates: None,
             silent_startup: false,
             enable_local_proxy: false,
             proxy_confirmed: None,

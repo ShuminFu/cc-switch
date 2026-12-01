@@ -26,6 +26,7 @@ const actions = vi.hoisted(() => ({
   reload: vi.fn(),
   savePrompt: vi.fn(),
   deletePrompt: vi.fn(),
+  deletePromptQuiet: vi.fn(),
   toggleEnabled: vi.fn(),
 }));
 vi.mock("@/hooks/usePromptActions", () => ({
@@ -79,6 +80,7 @@ beforeEach(() => {
   actions.reload = vi.fn().mockResolvedValue(undefined);
   actions.deletePrompt = vi.fn().mockResolvedValue(undefined);
   actions.toggleEnabled = vi.fn();
+  actions.deletePromptQuiet = vi.fn().mockResolvedValue(undefined);
 });
 
 describe("PromptPanel", () => {
@@ -166,5 +168,57 @@ describe("PromptPanel", () => {
     await new Promise((r) => setTimeout(r, 0));
     act(() => emitTauriEvent("profile-applied", {}));
     await waitFor(() => expect(actions.reload).toHaveBeenCalled());
+  });
+
+  it("searches name, description and content (UX-07)", () => {
+    actions.prompts = {
+      a: { ...prompt("a", "Alpha"), content: "Always answer in haiku" },
+      b: prompt("b", "Beta"),
+    };
+    renderPanel();
+    const search = screen.getByRole("searchbox", {
+      name: "list.searchPrompts",
+    });
+    fireEvent.change(search, { target: { value: "haiku" } });
+    expect(screen.getByText("Alpha")).toBeInTheDocument();
+    expect(screen.queryByText("Beta")).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "beta description" } });
+    expect(screen.getByText("Beta")).toBeInTheDocument();
+    expect(screen.queryByText("Alpha")).not.toBeInTheDocument();
+  });
+
+  it("bulk-disables the active prompt and bulk-deletes after confirming (UX-07)", async () => {
+    actions.prompts = {
+      a: prompt("a", "Alpha", true),
+      b: prompt("b", "Beta"),
+      c: prompt("c", "Gamma"),
+    };
+    actions.toggleEnabled = vi.fn().mockResolvedValue(undefined);
+    renderPanel();
+    const boxes = screen.getAllByRole("checkbox", { name: "list.selectItem" });
+    fireEvent.click(boxes[0]);
+    fireEvent.click(boxes[1]);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "list.disableSelected" }),
+    );
+    await waitFor(() =>
+      expect(actions.toggleEnabled).toHaveBeenCalledWith("a", false),
+    );
+    expect(actions.toggleEnabled).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "list.deleteSelected" }),
+    );
+    expect(screen.getByText("list.confirmBulkDeleteTitle")).toBeInTheDocument();
+    expect(actions.deletePromptQuiet).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
+    await waitFor(() =>
+      expect(actions.deletePromptQuiet).toHaveBeenCalledTimes(2),
+    );
+    expect(actions.deletePromptQuiet.mock.calls.map((c) => c[0])).toEqual([
+      "a",
+      "b",
+    ]);
   });
 });
