@@ -21,6 +21,7 @@ use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+mod done_item_fill;
 mod output_items;
 
 #[inline]
@@ -548,6 +549,9 @@ impl ResponsesToAnthropicStream {
 pub(crate) struct ResponsesSseDecoder {
     codec: Codec,
     state: ResponsesToAnthropicStream,
+    /// Aggregation only: fill items sent without deltas from their done
+    /// snapshot (see `done_item_fill`).
+    fill: Option<done_item_fill::DoneItemFill>,
 }
 
 impl ResponsesSseDecoder {
@@ -555,6 +559,17 @@ impl ResponsesSseDecoder {
         Self {
             codec: Codec::default(),
             state: ResponsesToAnthropicStream::new(),
+            fill: None,
+        }
+    }
+
+    /// A decoder for aggregating a buffered body into one response: an
+    /// output item that arrives without deltas keeps the text / arguments
+    /// of its done snapshot.
+    pub(crate) fn for_aggregation() -> Self {
+        Self {
+            fill: Some(done_item_fill::DoneItemFill::default()),
+            ..Self::new()
         }
     }
 
@@ -639,7 +654,16 @@ impl ResponsesSseDecoder {
                 continue;
             }
 
-            state.handle_event(event_name, &data, &mut out);
+            match self.fill.as_mut() {
+                Some(fill) => {
+                    for (name, data) in fill.expand(event_name, &data) {
+                        if !state.terminated {
+                            state.handle_event(&name, &data, &mut out);
+                        }
+                    }
+                }
+                None => state.handle_event(event_name, &data, &mut out),
+            }
         }
         out
     }

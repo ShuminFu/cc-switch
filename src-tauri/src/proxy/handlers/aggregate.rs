@@ -55,9 +55,12 @@ pub(crate) fn anthropic_sse_to_ir(body: &str) -> Result<ir::Response, ProxyError
 /// `stream:false`) aggregated into one IR response. The body runs through
 /// the streaming converter's decoder ([`ResponsesSseDecoder`]) and the
 /// decoded events are folded ([`StreamFold`]); a stream that never reached
-/// a terminal event is an error, not a partial response.
+/// a terminal event is an error, not a partial response. An output item sent
+/// without deltas (only `output_item.done` / inside `response.completed`)
+/// keeps its text and arguments from that snapshot; items with deltas use
+/// the deltas.
 pub(crate) fn responses_sse_to_ir(body: &str) -> Result<ir::Response, ProxyError> {
-    let mut decoder = ResponsesSseDecoder::new();
+    let mut decoder = ResponsesSseDecoder::for_aggregation();
     let mut events = decoder.push(body.trim_start_matches('\u{feff}').as_bytes(), false);
     events.extend(decoder.push(&[], true));
     let mut fold = StreamFold::default();
@@ -190,6 +193,14 @@ pub(crate) fn sse_block_parts(block: &str) -> Option<(String, String)> {
 /// reasoning / reasoning_details）经 codex_chat_common 公共提取器并入同一累加器；
 /// finish_reason 首个非 null 即锁定（kimi-k2.6 会在 tool_use 后再发带
 /// finish_reason 的尾块，见 streaming.rs）。
+///
+/// REF-20: deliberately not on the IR stream decoders (unlike the Responses
+/// and Anthropic aggregators above). Its non-streaming fixes (C1–C18:
+/// refusals, message snapshots, legacy function_call, error chunks, the
+/// truncation / no-choice guards, ...) have no counterpart in the Chat stream
+/// decoders, and adding them there would change streaming output. The
+/// chat.completion it builds still goes through the IR codec
+/// (`openai_chat::decode_response`).
 pub(crate) fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
     // 剥 BOM：嗅探器接受 BOM 开头，但 strip_sse_field 按行首精确匹配，
     // 不剥会让首个 data 行静默丢失

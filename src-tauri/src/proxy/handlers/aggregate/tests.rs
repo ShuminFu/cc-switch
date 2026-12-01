@@ -221,3 +221,92 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
 
     assert!(responses_message(sse).is_err());
 }
+
+#[test]
+fn responses_sse_done_only_message_keeps_its_text() {
+    // Gateways that send only the done snapshot (no deltas): the text comes
+    // from the item, as the legacy aggregator took it.
+    let sse = r#"event: response.output_item.done
+data: {"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","model":"gpt-5.4","output":[],"usage":{"input_tokens":10,"output_tokens":2}}}
+
+"#;
+
+    let response = responses_message(sse).unwrap();
+
+    assert_eq!(response["id"], "resp_1");
+    assert_eq!(response["content"][0]["type"], "text");
+    assert_eq!(response["content"][0]["text"], "hello");
+}
+
+#[test]
+fn responses_sse_done_only_with_crlf_delimiters() {
+    let sse = "event: response.output_item.done\r\n\
+data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}\r\n\
+\r\n\
+event: response.completed\r\n\
+data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_crlf\",\"status\":\"completed\",\"model\":\"gpt-5.4\",\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\r\n\
+\r\n";
+
+    let response = responses_message(sse).unwrap();
+
+    assert_eq!(response["id"], "resp_crlf");
+    assert_eq!(response["content"][0]["type"], "text");
+    assert_eq!(response["content"][0]["text"], "hi");
+}
+
+#[test]
+fn responses_sse_done_only_function_call_keeps_its_arguments() {
+    let sse = r#"event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_fc","status":"completed","model":"gpt-5.4","output":[]}}
+
+"#;
+
+    let response = responses_message(sse).unwrap();
+
+    assert_eq!(response["content"][0]["type"], "tool_use");
+    assert_eq!(response["content"][0]["id"], "call_1");
+    assert_eq!(response["content"][0]["name"], "get_weather");
+    assert_eq!(response["content"][0]["input"]["city"], "Paris");
+    assert_eq!(response["stop_reason"], "tool_use");
+}
+
+#[test]
+fn responses_sse_completed_only_output_is_kept() {
+    // No item events at all: the items inside response.completed are used.
+    let sse = r#"event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_c","status":"completed","model":"gpt-5.4","output":[{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"only here"}]}]}}
+
+"#;
+
+    let response = responses_message(sse).unwrap();
+
+    assert_eq!(response["content"][0]["text"], "only here");
+}
+
+#[test]
+fn responses_sse_prefers_deltas_over_the_done_snapshot() {
+    let sse = r#"event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"streamed"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"snapshot"}]}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_d","status":"completed","model":"gpt-5.4","output":[]}}
+
+"#;
+
+    let response = responses_message(sse).unwrap();
+
+    assert_eq!(response["content"].as_array().unwrap().len(), 1);
+    assert_eq!(response["content"][0]["text"], "streamed");
+}
