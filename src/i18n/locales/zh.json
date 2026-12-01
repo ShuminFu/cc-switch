@@ -2070,6 +2070,12 @@
       "transport": "传输",
       "tools": "工具",
       "truncated": "列表已截断"
+    },
+    "secrets": {
+      "show": "显示密钥",
+      "hide": "隐藏密钥",
+      "fixConfigFirst": "请先修正配置，再显示或隐藏密钥",
+      "missingOriginal": "以下掩码值没有对应的原始值：{{keys}}。请显示密钥后重新填写。"
     }
   },
   "prompts": {

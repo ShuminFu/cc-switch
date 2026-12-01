@@ -231,7 +231,9 @@ This is the same root cause as LIVE-21; the two tickets should be fixed together
 
 **P2 · M.** For stdio servers, spawn the process with a timeout; for HTTP servers, POST `initialize`. Show status, latency and the tool list per server. Builds on `validate_command_in_path` (`claude_mcp.rs:~289`).
 
-### MCP-F2 · Secrets vault for MCP env and headers
+### MCP-F2 · Secrets vault for MCP env and headers · ✅ Done (via FEAT-12, different reference format)
+> Covered by FEAT-12: with "Store API keys and tokens in the system keychain" on (Settings → Cloud sync), secret-looking MCP env values and headers are moved to the OS keychain and the DB keeps `secret://mcp/<server id>/<json path>` references (`services/secret_store.rs`, `database/dao/provider_secrets.rs`); deleting a server removes its entries. References are resolved at the DAO read boundary (so live-config writers get real values byte for byte); unencrypted sync uploads replace the values with a placeholder (`services/sync_secrets.rs`), local SQL exports keep the references. The references are per field, not user-named `${secret:NAME}` tokens, so one secret cannot yet be shared by several servers. The remaining gap was the editor: the MCP form now shows secret env values and headers as `••••••••` when editing a saved server, with a "Show secrets" / "Hide secrets" toggle; masks are swapped back for the real values on save, and a mask with no original (renamed key) blocks the save with a message (`src/utils/mcpSecretMask.ts`, uses the same key rule as the backend).
+
 **P1 · L · part of FEAT-12.** Store values in the OS keychain, keep `${secret:NAME}` references in the DB and in exports, and resolve them only when writing the live configs.
 
 ### MCP-F3 · MCP marketplace and registry search

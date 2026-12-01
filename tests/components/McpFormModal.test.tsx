@@ -411,6 +411,46 @@ type = "stdio"
     expect(onSave).toHaveBeenCalledWith();
   });
 
+  it("masks secret env values while editing and saves the real ones (MCP-F2)", async () => {
+    const initialData = {
+      id: "gh",
+      name: "GitHub",
+      server: {
+        type: "stdio",
+        command: "npx",
+        env: { GITHUB_TOKEN: "ghp_secret", DEBUG: "1" },
+      },
+      apps: {
+        claude: true,
+        codex: false,
+        gemini: false,
+        grokbuild: false,
+        opencode: false,
+        hermes: false,
+      },
+    } as McpServer;
+    renderForm({ editingId: "gh", initialData });
+
+    const configTextarea = screen.getByPlaceholderText(
+      "mcp.form.jsonPlaceholder",
+    ) as HTMLTextAreaElement;
+    expect(configTextarea.value).not.toContain("ghp_secret");
+    expect(configTextarea.value).toContain('"DEBUG": "1"');
+
+    fireEvent.click(screen.getByText("mcp.secrets.show"));
+    expect(configTextarea.value).toContain("ghp_secret");
+    fireEvent.click(screen.getByText("mcp.secrets.hide"));
+    expect(configTextarea.value).not.toContain("ghp_secret");
+
+    fireEvent.click(screen.getByText("common.save"));
+    await waitFor(() => expect(upsertMock).toHaveBeenCalledTimes(1));
+    const [entry] = upsertMock.mock.calls.at(-1) ?? [];
+    expect(entry.server.env).toEqual({
+      GITHUB_TOKEN: "ghp_secret",
+      DEBUG: "1",
+    });
+  });
+
   it("允许未选择任何应用保存配置，并保持 apps 全 false", async () => {
     const { onSave } = renderForm();
 

@@ -2070,6 +2070,12 @@
       "transport": "傳輸",
       "tools": "工具",
       "truncated": "清單已截斷"
+    },
+    "secrets": {
+      "show": "顯示金鑰",
+      "hide": "隱藏金鑰",
+      "fixConfigFirst": "請先修正設定，再顯示或隱藏金鑰",
+      "missingOriginal": "以下遮罩值沒有對應的原始值：{{keys}}。請顯示金鑰後重新填寫。"
     }
   },
   "prompts": {

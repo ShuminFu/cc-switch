@@ -1,7 +1,15 @@
 import React, { useMemo, useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Save, Plus, AlertCircle, ChevronDown, ChevronUp } from "lucide-react";
+import {
+  Save,
+  Plus,
+  AlertCircle,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  EyeOff,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -22,6 +30,11 @@ import {
 import { normalizeTomlText } from "@/utils/textNormalization";
 import { parseSmartMcpJson } from "@/utils/formatters";
 import { useMcpValidation } from "./useMcpValidation";
+import {
+  maskSpecSecrets,
+  unmaskSpecSecrets,
+  type SecretOriginals,
+} from "@/utils/mcpSecretMask";
 import { useUpsertMcpServer } from "@/hooks/useMcp";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 
@@ -98,13 +111,24 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
     return defaultFormat === "toml";
   }, [defaultFormat, initialData]);
 
+  // 编辑已有服务器时，密钥类 env / header 值默认以掩码显示（MCP-F2）
+  const [initialMask] = useState(() =>
+    initialData?.server ? maskSpecSecrets(initialData.server) : null,
+  );
+  const secretOriginalsRef = useRef<SecretOriginals>(
+    initialMask?.originals ?? {},
+  );
+  const [secretsHidden, setSecretsHidden] = useState(
+    () => Object.keys(initialMask?.originals ?? {}).length > 0,
+  );
+
+  const specToText = (spec: McpServerSpec) =>
+    useTomlFormat ? mcpServerToToml(spec) : JSON.stringify(spec, null, 2);
+
   const [formConfig, setFormConfig] = useState(() => {
-    const spec = initialData?.server;
+    const spec = secretsHidden ? initialMask?.spec : initialData?.server;
     if (!spec) return "";
-    if (useTomlFormat) {
-      return mcpServerToToml(spec);
-    }
-    return JSON.stringify(spec, null, 2);
+    return specToText(spec);
   });
 
   const [configError, setConfigError] = useState("");
@@ -170,6 +194,44 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
   const [selectedPreset, setSelectedPreset] = useState<number | null>(
     isEditing ? null : -1,
   );
+
+  /** 解析编辑器当前内容；无法解析时返回 null */
+  const parseEditorSpec = (): McpServerSpec | null => {
+    if (!formConfig.trim()) return null;
+    try {
+      if (useToml) return tomlToMcpServer(formConfig);
+      const parsed = parseSmartMcpJson(formConfig).config;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as McpServerSpec)
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const toggleSecretsHidden = () => {
+    const spec = parseEditorSpec();
+    if (!spec) {
+      showConfigError(t("mcp.secrets.fixConfigFirst"));
+      return;
+    }
+    if (secretsHidden) {
+      const { spec: revealed } = unmaskSpecSecrets(
+        spec,
+        secretOriginalsRef.current,
+      );
+      setFormConfig(specToText(revealed));
+      setSecretsHidden(false);
+    } else {
+      const { spec: masked, originals } = maskSpecSecrets(spec);
+      secretOriginalsRef.current = {
+        ...secretOriginalsRef.current,
+        ...originals,
+      };
+      setFormConfig(specToText(masked));
+      setSecretsHidden(true);
+    }
+  };
 
   const handleIdChange = (value: string) => {
     setFormId(value);
@@ -353,6 +415,16 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         }
       }
     }
+
+    // 掩码换回真实值（MCP-F2）
+    const unmasked = unmaskSpecSecrets(serverSpec, secretOriginalsRef.current);
+    if (unmasked.missing.length > 0) {
+      showConfigError(
+        t("mcp.secrets.missingOriginal", { keys: unmasked.missing.join(", ") }),
+      );
+      return;
+    }
+    serverSpec = unmasked.spec;
 
     const effectiveType =
       serverSpec?.type ??
@@ -721,15 +793,30 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
               <label className="text-sm font-medium text-foreground">
                 {useToml ? t("mcp.form.tomlConfig") : t("mcp.form.jsonConfig")}
               </label>
-              {(isEditing || selectedPreset === -1) && (
-                <button
-                  type="button"
-                  onClick={() => setIsWizardOpen(true)}
-                  className="text-sm text-blue-500 dark:text-blue-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors"
-                >
-                  {t("mcp.form.useWizard")}
-                </button>
-              )}
+              <div className="flex items-center gap-3">
+                {(secretsHidden ||
+                  Object.keys(secretOriginalsRef.current).length > 0) && (
+                  <button
+                    type="button"
+                    onClick={toggleSecretsHidden}
+                    className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    {secretsHidden ? <Eye size={14} /> : <EyeOff size={14} />}
+                    {secretsHidden
+                      ? t("mcp.secrets.show")
+                      : t("mcp.secrets.hide")}
+                  </button>
+                )}
+                {(isEditing || selectedPreset === -1) && (
+                  <button
+                    type="button"
+                    onClick={() => setIsWizardOpen(true)}
+                    className="text-sm text-blue-500 dark:text-blue-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors"
+                  >
+                    {t("mcp.form.useWizard")}
+                  </button>
+                )}
+              </div>
             </div>
             <div className="flex-1 min-h-0 flex flex-col">
               <div className="flex-1 min-h-0">

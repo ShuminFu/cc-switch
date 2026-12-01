@@ -2070,6 +2070,12 @@
       "transport": "Transport",
       "tools": "Tools",
       "truncated": "List truncated"
+    },
+    "secrets": {
+      "show": "Show secrets",
+      "hide": "Hide secrets",
+      "fixConfigFirst": "Fix the configuration before showing or hiding secrets",
+      "missingOriginal": "Masked value has no saved original: {{keys}}. Show secrets and enter the value again."
     }
   },
   "prompts": {
