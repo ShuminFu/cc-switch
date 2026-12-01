@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import type { SyncEndpointChange } from "@/lib/api/settings";
+import type {
+  SyncConflictRemote,
+  SyncEndpointChange,
+  SyncMcpChange,
+  SyncUploadOptions,
+} from "@/lib/api/settings";
 import type { RemoteSnapshotInfo } from "@/types";
 import {
   errorMessage,
@@ -21,11 +26,16 @@ export interface SyncBackendApi<TSettings> {
   ): Promise<unknown>;
   saveSettings(settings: TSettings, secretTouched: boolean): Promise<unknown>;
   fetchRemoteInfo(): Promise<RemoteSnapshotInfo | { empty: true }>;
-  upload(): Promise<unknown>;
-  /** `fingerprint` approves a previously reported set of endpoint changes. */
+  /** FIX-24: resolves with `status: "conflict"` when the remote changed. */
+  upload(options?: SyncUploadOptions): Promise<{
+    status?: string;
+    remote?: SyncConflictRemote;
+  }>;
+  /** `fingerprint` approves a previously reported set of changes. */
   download(fingerprint?: string): Promise<{
     status?: string;
     endpointChanges?: SyncEndpointChange[];
+    mcpChanges?: SyncMcpChange[];
     fingerprint?: string;
   }>;
 }
@@ -74,8 +84,12 @@ export function useSyncBackend<TSettings>(
   const [remoteInfo, setRemoteInfo] = useState<RemoteSnapshotInfo | null>(null);
   const [endpointReview, setEndpointReview] = useState<{
     changes: SyncEndpointChange[];
+    mcpChanges: SyncMcpChange[];
     fingerprint: string;
   } | null>(null);
+  /** FIX-24: the remote snapshot an upload refused to overwrite. */
+  const [conflictRemote, setConflictRemote] =
+    useState<SyncConflictRemote | null>(null);
 
   // Cleanup justSaved timer on unmount
   useEffect(() => {
@@ -192,24 +206,46 @@ export function useSyncBackend<TSettings>(
     setActionState("idle");
   }, [dirty, prefix, t]);
 
+  /**
+   * Upload. FIX-24: the backend refuses (status `conflict`) when the remote
+   * holds a snapshot this upload may not overwrite; the conflict dialog then
+   * offers "keep local" / "take remote".
+   */
+  const runUpload = useCallback(
+    async (options: SyncUploadOptions) => {
+      closeDialog();
+      setActionState("uploading");
+      try {
+        const result = await optionsRef.current.api.upload(options);
+        if (result?.status === "conflict") {
+          setConflictRemote(result.remote ?? {});
+          setDialogType("conflict");
+          await queryClient.invalidateQueries();
+          return;
+        }
+        setConflictRemote(null);
+        toast.success(t(`${prefix}.uploadSuccess`));
+        await queryClient.invalidateQueries();
+      } catch (error) {
+        toast.error(
+          t(`${prefix}.uploadFailed`, { error: errorMessage(error) }),
+        );
+      } finally {
+        setActionState("idle");
+      }
+    },
+    [closeDialog, prefix, queryClient, t],
+  );
+
   /** Actually perform the upload after user confirms. */
   const handleUploadConfirm = useCallback(async () => {
     if (dirty) {
       toast.error(t(`${prefix}.unsavedChanges`));
       return;
     }
-    closeDialog();
-    setActionState("uploading");
-    try {
-      await optionsRef.current.api.upload();
-      toast.success(t(`${prefix}.uploadSuccess`));
-      await queryClient.invalidateQueries();
-    } catch (error) {
-      toast.error(t(`${prefix}.uploadFailed`, { error: errorMessage(error) }));
-    } finally {
-      setActionState("idle");
-    }
-  }, [closeDialog, dirty, prefix, queryClient, t]);
+    // Overwrite only the remote snapshot the dialog showed (FIX-24).
+    await runUpload({ expectedSnapshotId: remoteInfo?.snapshotId });
+  }, [dirty, prefix, remoteInfo, runUpload, t]);
 
   /** Fetch remote info, then open download confirmation dialog. */
   const handleDownloadClick = useCallback(async () => {
@@ -256,12 +292,14 @@ export function useSyncBackend<TSettings>(
         if (result.status === "confirmation_required" && result.fingerprint) {
           setEndpointReview({
             changes: result.endpointChanges ?? [],
+            mcpChanges: result.mcpChanges ?? [],
             fingerprint: result.fingerprint,
           });
           setDialogType("endpoint_review");
           return;
         }
         setEndpointReview(null);
+        setConflictRemote(null);
         toast.success(t(`${prefix}.downloadSuccess`));
         warnEndpointChanges(result.endpointChanges, t);
         await queryClient.invalidateQueries();
@@ -297,6 +335,34 @@ export function useSyncBackend<TSettings>(
     await runDownload();
   }, [dirty, prefix, runDownload, t]);
 
+  /** FIX-24: open the conflict dialog (e.g. from the sync card banner). */
+  const openConflict = useCallback((remote?: SyncConflictRemote | null) => {
+    setConflictRemote(remote ?? {});
+    setDialogType("conflict");
+  }, []);
+
+  /** FIX-24 "keep local": overwrite the remote snapshot on purpose. */
+  const handleConflictKeepLocal = useCallback(async () => {
+    if (dirty) {
+      toast.error(t(`${prefix}.unsavedChanges`));
+      return;
+    }
+    await runUpload({ force: true });
+  }, [dirty, prefix, runUpload, t]);
+
+  /** FIX-24 "take remote": download (with the SEC-02/07 review). */
+  const handleConflictTakeRemote = useCallback(async () => {
+    if (dirty) {
+      toast.error(t(`${prefix}.unsavedChanges`));
+      return;
+    }
+    await runDownload();
+  }, [dirty, prefix, runDownload, t]);
+
+  const handleConflictCancel = useCallback(() => {
+    closeDialog();
+  }, [closeDialog]);
+
   return {
     prefix,
     actionState,
@@ -317,6 +383,11 @@ export function useSyncBackend<TSettings>(
     endpointReview,
     handleEndpointReviewConfirm,
     handleEndpointReviewCancel,
+    conflictRemote,
+    openConflict,
+    handleConflictKeepLocal,
+    handleConflictTakeRemote,
+    handleConflictCancel,
   };
 }
 

@@ -1,5 +1,6 @@
 //! Claude MCP 同步和导入模块
 
+use indexmap::IndexMap;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -15,9 +16,11 @@ fn should_sync_claude_mcp() -> bool {
 }
 
 /// 返回已启用的 MCP 服务器（过滤 enabled==true）
-fn collect_enabled_servers(cfg: &McpConfig) -> HashMap<String, Value> {
-    let mut out = HashMap::new();
-    for (id, entry) in cfg.servers.iter() {
+fn collect_enabled_servers(cfg: &McpConfig) -> IndexMap<String, Value> {
+    let mut out = IndexMap::new();
+    let mut entries: Vec<_> = cfg.servers.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    for (id, entry) in entries {
         let enabled = entry
             .get("enabled")
             .and_then(|v| v.as_bool())
@@ -134,6 +137,37 @@ pub fn sync_single_server_to_claude(
     crate::claude_mcp::set_mcp_servers_map(&updated)
 }
 
+/// FIX-34: project a whole set of servers into `~/.claude.json` with one
+/// read and at most one write. `Some(spec)` upserts a server (in place, so the
+/// file's order is kept; new servers are appended), `None` removes it. The
+/// file is not rewritten when nothing changes.
+pub fn apply_servers_to_claude(updates: &[(String, Option<Value>)]) -> Result<(), AppError> {
+    if !should_sync_claude_mcp() {
+        return Ok(());
+    }
+    let mut current = crate::claude_mcp::read_mcp_servers_map()?;
+    let mut changed = false;
+    for (id, spec) in updates {
+        match spec {
+            Some(spec) => {
+                if current.get(id) != Some(spec) {
+                    current.insert(id.clone(), spec.clone());
+                    changed = true;
+                }
+            }
+            None => {
+                if current.shift_remove(id).is_some() {
+                    changed = true;
+                }
+            }
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    crate::claude_mcp::set_mcp_servers_map(&current)
+}
+
 /// 从 Claude live 配置中移除单个 MCP 服务器
 pub fn remove_server_from_claude(id: &str) -> Result<(), AppError> {
     if !should_sync_claude_mcp() {
@@ -143,7 +177,7 @@ pub fn remove_server_from_claude(id: &str) -> Result<(), AppError> {
     let mut current = crate::claude_mcp::read_mcp_servers_map()?;
 
     // 移除指定服务器
-    current.remove(id);
+    current.shift_remove(id);
 
     // 写回
     crate::claude_mcp::set_mcp_servers_map(&current)

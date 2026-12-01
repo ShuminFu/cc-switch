@@ -55,6 +55,9 @@ pub struct LivePaths {
     pub files: Vec<PathBuf>,
 }
 
+/// FIX-34: batched projection — `(id, Some(spec))` upserts, `(id, None)` removes.
+pub(crate) type McpBatchFn = fn(&[(String, Option<Value>)]) -> Result<(), AppError>;
+
 /// How MCP servers are projected into an app's live config.
 #[derive(Clone, Copy)]
 pub(crate) struct McpProjection {
@@ -64,6 +67,10 @@ pub(crate) struct McpProjection {
     pub remove_server: fn(&str) -> Result<(), AppError>,
     /// Import the servers configured in the app into a scratch config.
     pub import: fn(&mut MultiAppConfig) -> Result<usize, AppError>,
+    /// FIX-34: project many servers at once (`Some` = upsert, `None` =
+    /// remove) with a single read and write of the live file. Apps without it
+    /// fall back to `sync_server` / `remove_server` per server.
+    pub apply_batch: Option<McpBatchFn>,
 }
 
 /// The single per-app interface.

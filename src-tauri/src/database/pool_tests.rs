@@ -51,6 +51,57 @@ fn file_database_gets_reader_pool_and_background_writer() {
     assert!(matches!(db.read_conn().unwrap(), ReadConn::Pooled(_)));
 }
 
+/// PERF-08: a local directory gets WAL (and with it the reader pool) even
+/// when it is a custom config directory; only network / file-sync
+/// directories keep the rollback journal.
+#[test]
+#[serial_test::serial]
+fn local_custom_config_dir_keeps_wal() {
+    let dir = TempDir::new().expect("tempdir");
+    let custom = dir.path().join("my-custom-cc-switch");
+    let db = Database::init_at(&custom.join("cc-switch.db")).expect("init db");
+    let mode: String = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode.to_ascii_lowercase(), "wal");
+    assert!(db.has_reader_pool());
+    let limit: i64 = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(limit, crate::database::WAL_SIZE_LIMIT_BYTES);
+}
+
+/// PERF-08: maintenance ends with a TRUNCATE checkpoint, so the WAL does not
+/// stay at its high-water mark.
+#[test]
+fn maintenance_truncates_the_wal() {
+    let (dir, db) = file_db();
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch("PRAGMA wal_autocheckpoint = 0;")
+            .unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        for i in 0..2000 {
+            tx.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                rusqlite::params![format!("k{i}"), "x".repeat(2048)],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let wal = dir.path().join("cc-switch.db-wal");
+    assert!(std::fs::metadata(&wal).unwrap().len() > 1024 * 1024);
+    db.periodic_maintenance();
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+}
+
 #[test]
 fn memory_database_keeps_single_connection_and_sync_inserts() {
     let db = Database::memory().unwrap();

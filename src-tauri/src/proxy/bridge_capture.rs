@@ -46,6 +46,11 @@ pub const CAPTURE_FILE_NAME: &str = "bridge_capture.jsonl";
 pub const REDACTED: &str = "[REDACTED]";
 /// Streams larger than this are not captured (the buffer is released).
 const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+/// SEC-14: the capture file is rotated to [`CAPTURE_ROTATED_FILE_NAME`] once
+/// it would grow past this, so capture never uses more than twice this much.
+pub const MAX_CAPTURE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// The one rotated capture file kept (the previous one is replaced).
+pub const CAPTURE_ROTATED_FILE_NAME: &str = "bridge_capture.1.jsonl";
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -77,17 +82,47 @@ pub fn capture_with(kind: &str, input: impl FnOnce() -> Value) {
 }
 
 /// Append one sanitized corpus line for `kind` / `input` to `dir`.
+///
+/// SEC-14: the file is created owner-only (0600 on Unix, and tightened if an
+/// older build left it world-readable) and rotated once it reaches
+/// [`MAX_CAPTURE_FILE_BYTES`], keeping one previous file.
 pub fn write_case(dir: &Path, kind: &str, input: Value) -> std::io::Result<()> {
     let line = serde_json::to_string(&build_line(kind, input)).map_err(std::io::Error::other)?;
+    append_line_capped(dir, &format!("{line}\n"), MAX_CAPTURE_FILE_BYTES)
+}
+
+/// Append `line` to the capture file in `dir`, rotating first when the file
+/// would grow past `cap` bytes.
+fn append_line_capped(dir: &Path, line: &str, cap: u64) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let _guard = WRITE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(CAPTURE_FILE_NAME))?;
-    file.write_all(format!("{line}\n").as_bytes())
+    let path = dir.join(CAPTURE_FILE_NAME);
+    let current = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if current > 0 && current + line.len() as u64 > cap {
+        std::fs::rename(&path, dir.join(CAPTURE_ROTATED_FILE_NAME))?;
+    }
+    let mut file = open_private_append(&path)?;
+    file.write_all(line.as_bytes())
+}
+
+/// Open `path` for appending, owner-only.
+fn open_private_append(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        let file = options.open(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        options.open(path)
+    }
 }
 
 /// The corpus line for `kind` / `input`, with the input sanitized.
@@ -543,6 +578,34 @@ mod tests {
         };
         let _ = tap.collect::<Vec<_>>().await;
         assert!(!dir.path().join(CAPTURE_FILE_NAME).exists());
+    }
+
+    /// SEC-14: capture files are owner-only and the total stays under twice
+    /// the cap (one current file plus one rotated file).
+    #[test]
+    fn capture_files_are_private_and_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = format!("{}\n", "x".repeat(99));
+        for _ in 0..50 {
+            append_line_capped(dir.path(), &line, 1000).unwrap();
+        }
+        let current = dir.path().join(CAPTURE_FILE_NAME);
+        let rotated = dir.path().join(CAPTURE_ROTATED_FILE_NAME);
+        let size = |p: &Path| std::fs::metadata(p).unwrap().len();
+        assert!(size(&current) <= 1000);
+        assert!(size(&rotated) <= 1000);
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, 2, "only the current and one rotated file are kept");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for p in [&current, &rotated] {
+                assert_eq!(
+                    std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        }
     }
 
     #[test]

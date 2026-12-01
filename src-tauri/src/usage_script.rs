@@ -14,6 +14,7 @@ use crate::error::AppError;
 /// `request` 配置，等待 HTTP 响应后再调用 `extractor`。模板变量不再拼接进
 /// 源码，而是以冻结的全局对象 `vars` 提供（`{{apiKey}}` 等占位符被替换成
 /// 不含任何值的随机令牌，eval 之后才在 request 配置的字符串里换成真实值）。
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_usage_script(
     script_code: &str,
     api_key: &str,
@@ -22,6 +23,7 @@ pub async fn execute_usage_script(
     access_token: Option<&str>,
     user_id: Option<&str>,
     template_type: Option<&str>,
+    allow_private_network: bool,
 ) -> Result<Value, AppError> {
     // 检测是否为自定义模板模式
     // 优先使用前端传递的 template_type
@@ -84,8 +86,25 @@ pub async fn execute_usage_script(
         return Err(e);
     }
 
-    // 6. 发送 HTTP 请求
-    let response_data = match send_http_request(&request, timeout_secs).await {
+    // 6. SEC-10: custom templates skip the same-origin check, so their
+    //    target must not be the LAN / link-local / cloud-metadata range
+    //    unless the user allowed it; the connection is pinned to the checked
+    //    address (no second DNS lookup) and redirects are refused.
+    let client = if is_custom_template {
+        match custom_template_client(&request.url, allow_private_network).await {
+            Ok(c) => c,
+            Err(e) => {
+                drop(response_tx);
+                let _ = session.await;
+                return Err(e);
+            }
+        }
+    } else {
+        crate::proxy::http_client::get()
+    };
+
+    // 7. 发送 HTTP 请求
+    let response_data = match send_http_request(&client, &request, timeout_secs).await {
         Ok(d) => d,
         Err(e) => {
             drop(response_tx);
@@ -94,14 +113,14 @@ pub async fn execute_usage_script(
         }
     };
 
-    // 7. 交给同一个 JS 上下文执行 extractor（不再重新 eval 脚本）
+    // 8. 交给同一个 JS 上下文执行 extractor（不再重新 eval 脚本）
     if response_tx.send(response_data).is_err() {
         // 会话线程已退出：返回它的错误
         return join_session(session).await;
     }
     let result = join_session(session).await?;
 
-    // 8. 验证返回值格式
+    // 9. 验证返回值格式
     validate_result(&result)?;
 
     Ok(result)
@@ -491,10 +510,92 @@ struct RequestConfig {
     body: Option<String>,
 }
 
+/// SEC-10: the most a usage query may download.
+pub(crate) const MAX_USAGE_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// SEC-10: where a custom-template request may connect.
+///
+/// Loopback stays allowed (local development, as for the HTTPS rule). Any
+/// other host must resolve only to public addresses unless
+/// `allow_private_network` is set; the returned address is the one the
+/// request is pinned to.
+pub(crate) async fn custom_request_target(
+    raw_url: &str,
+    allow_private_network: bool,
+) -> Result<Option<(String, std::net::SocketAddr)>, AppError> {
+    let url = Url::parse(raw_url).map_err(|e| {
+        AppError::localized(
+            "usage_script.request_url_invalid",
+            crate::tr!("usageScript.requestUrlInvalid", e),
+        )
+    })?;
+    if allow_private_network || is_loopback_host(&url) {
+        return Ok(None);
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| {
+            AppError::localized(
+                "usage_script.base_url_hostname_missing",
+                crate::tr!("usageScript.baseUrlHostMissing"),
+            )
+        })?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|e| {
+            AppError::localized(
+                "usage_script.request_failed",
+                crate::tr!("usageScript.requestFailed", e),
+            )
+        })?
+        .collect();
+    let first = *addrs.first().ok_or_else(|| {
+        AppError::localized(
+            "usage_script.request_failed",
+            crate::tr!("usageScript.requestFailed", e = host),
+        )
+    })?;
+    if let Some(bad) = addrs
+        .iter()
+        .find(|a| !crate::deeplink::remote_config::is_public_ip(&a.ip()))
+    {
+        return Err(AppError::localized(
+            "usage_script.private_network_denied",
+            crate::tr!("usageScript.privateNetworkDenied", addr = bad.ip()),
+        ));
+    }
+    Ok(Some((host, first)))
+}
+
+/// SEC-10: client for a custom-template request — no redirects; pinned to the
+/// validated public address unless private targets are allowed.
+async fn custom_template_client(
+    raw_url: &str,
+    allow_private_network: bool,
+) -> Result<reqwest::Client, AppError> {
+    let target = custom_request_target(raw_url, allow_private_network).await?;
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if let Some((host, addr)) = target {
+        builder = builder.no_proxy().resolve(&host, addr);
+    }
+    builder.build().map_err(|e| {
+        AppError::localized(
+            "usage_script.request_failed",
+            crate::tr!("usageScript.requestFailed", e),
+        )
+    })
+}
+
 /// 发送 HTTP 请求
-async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<String, AppError> {
-    // 使用全局 HTTP 客户端（已包含代理配置）
-    let client = crate::proxy::http_client::get();
+async fn send_http_request(
+    client: &reqwest::Client,
+    config: &RequestConfig,
+    timeout_secs: u64,
+) -> Result<String, AppError> {
     // 约束超时范围，防止异常配置导致长时间阻塞（最小 2 秒，最大 30 秒）
     let request_timeout = std::time::Duration::from_secs(timeout_secs.clamp(2, 30));
 
@@ -529,12 +630,42 @@ async fn send_http_request(config: &RequestConfig, timeout_secs: u64) -> Result<
     })?;
 
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| {
+    if status.is_redirection() {
+        return Err(AppError::localized(
+            "usage_script.http_error",
+            crate::tr!("usageScript.httpError", status, preview = ""),
+        ));
+    }
+    // SEC-10: cap the body (declared length and streamed bytes).
+    let too_large = || {
+        AppError::localized(
+            "usage_script.response_too_large",
+            crate::tr!(
+                "usageScript.responseTooLarge",
+                kb = MAX_USAGE_RESPONSE_BYTES / 1024
+            ),
+        )
+    };
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_USAGE_RESPONSE_BYTES as u64)
+    {
+        return Err(too_large());
+    }
+    let mut resp = resp;
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
         AppError::localized(
             "usage_script.read_response_failed",
             crate::tr!("usageScript.readResponseFailed", e),
         )
-    })?;
+    })? {
+        if body.len() + chunk.len() > MAX_USAGE_RESPONSE_BYTES {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8_lossy(&body).into_owned();
 
     if !status.is_success() {
         let preview = if text.len() > 200 {
@@ -1061,5 +1192,100 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// SEC-10: custom templates may not reach link-local / cloud-metadata or
+    /// LAN addresses unless the script allows the private network.
+    #[tokio::test]
+    async fn custom_template_refuses_metadata_and_lan_by_default() {
+        for url in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://10.0.0.8/api/usage",
+            "https://192.168.1.10/api/usage",
+            "https://[fd00::1]/api/usage",
+        ] {
+            let err = custom_request_target(url, false)
+                .await
+                .expect_err("private target must be refused");
+            assert!(
+                matches!(&err, AppError::Localized { key, .. } if *key == "usage_script.private_network_denied"),
+                "{url}: {err}"
+            );
+        }
+        // Explicit opt-in, and loopback for local development, are allowed.
+        assert!(custom_request_target("http://169.254.169.254/x", true)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(custom_request_target("http://127.0.0.1:8080/x", false)
+            .await
+            .unwrap()
+            .is_none());
+        // A public literal address is pinned.
+        let (host, addr) = custom_request_target("https://1.1.1.1/x", false)
+            .await
+            .unwrap()
+            .expect("pinned");
+        assert_eq!(host, "1.1.1.1");
+        assert_eq!(addr.port(), 443);
+    }
+
+    async fn serve_body(body: Vec<u8>, chunked: bool) -> String {
+        use axum::response::IntoResponse;
+        let app = axum::Router::new().fallback(move || {
+            let body = body.clone();
+            async move {
+                if chunked {
+                    let stream = futures::stream::iter(
+                        body.chunks(64 * 1024)
+                            .map(|c| Ok::<_, std::io::Error>(c.to_vec()))
+                            .collect::<Vec<_>>(),
+                    );
+                    axum::body::Body::from_stream(stream).into_response()
+                } else {
+                    body.into_response()
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}/usage")
+    }
+
+    /// SEC-10: responses over 1 MB fail cleanly, whether the size is declared
+    /// or only discovered while streaming; smaller ones are read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn oversize_usage_responses_fail_cleanly() {
+        let client = reqwest::Client::new();
+        for chunked in [false, true] {
+            let url = serve_body(vec![b'x'; MAX_USAGE_RESPONSE_BYTES + 1], chunked).await;
+            let config = RequestConfig {
+                url,
+                method: "GET".into(),
+                headers: HashMap::new(),
+                body: None,
+            };
+            let err = send_http_request(&client, &config, 5)
+                .await
+                .expect_err("oversize body");
+            assert!(
+                matches!(&err, AppError::Localized { key, .. } if *key == "usage_script.response_too_large"),
+                "chunked={chunked}: {err}"
+            );
+        }
+        let url = serve_body(b"{\"ok\":true}".to_vec(), true).await;
+        let config = RequestConfig {
+            url,
+            method: "GET".into(),
+            headers: HashMap::new(),
+            body: None,
+        };
+        assert_eq!(
+            send_http_request(&client, &config, 5).await.unwrap(),
+            "{\"ok\":true}"
+        );
     }
 }

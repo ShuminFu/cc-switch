@@ -113,17 +113,19 @@ pub async fn stream_check_all_providers(
 
 /// 获取连通性检查配置
 #[tauri::command]
-pub fn get_stream_check_config(state: State<'_, AppState>) -> Result<StreamCheckConfig, AppError> {
-    state.db.get_stream_check_config()
+pub async fn get_stream_check_config(
+    state: State<'_, AppState>,
+) -> Result<StreamCheckConfig, AppError> {
+    super::run_blocking(|| state.db.get_stream_check_config())
 }
 
 /// 保存连通性检查配置
 #[tauri::command]
-pub fn save_stream_check_config(
+pub async fn save_stream_check_config(
     state: State<'_, AppState>,
     config: StreamCheckConfig,
 ) -> Result<(), AppError> {
-    state.db.save_stream_check_config(&config)
+    super::run_blocking(|| state.db.save_stream_check_config(&config))
 }
 
 /// Copilot 供应商的 base_url 需要从 OAuth 管理器动态解析（按账号或默认端点）。

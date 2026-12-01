@@ -20,6 +20,7 @@ import { useS3SyncState } from "./sync/useS3SyncState";
 import { WebdavForm } from "./sync/WebdavForm";
 import { S3Form } from "./sync/S3Form";
 import {
+  SyncConflictDialog,
   SyncDownloadDialog,
   SyncEndpointReviewDialog,
   SyncUploadDialog,
@@ -182,6 +183,7 @@ export function WebdavSyncSection({
       />
       <SyncDownloadDialog backend={webdav.backend} detailed />
       <SyncEndpointReviewDialog backend={webdav.backend} />
+      <SyncConflictDialog backend={webdav.backend} />
       <SyncUploadDialog
         backend={s3.backend}
         detailed={false}
@@ -189,6 +191,7 @@ export function WebdavSyncSection({
       />
       <SyncDownloadDialog backend={s3.backend} detailed={false} />
       <SyncEndpointReviewDialog backend={s3.backend} />
+      <SyncConflictDialog backend={s3.backend} />
 
       {/* ─── Mutual exclusion confirmation dialog ────────── */}
       <SyncWarningDialog

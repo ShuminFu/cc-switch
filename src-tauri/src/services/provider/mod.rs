@@ -219,6 +219,7 @@ impl ProviderService {
         access_token: Option<&str>,
         user_id: Option<&str>,
         template_type: Option<&str>,
+        allow_private_network: bool,
     ) -> Result<UsageResult, AppError> {
         usage::test_usage_script(
             state,
@@ -231,6 +232,7 @@ impl ProviderService {
             access_token,
             user_id,
             template_type,
+            allow_private_network,
         )
         .await
     }

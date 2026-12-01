@@ -131,6 +131,7 @@ export function WebdavForm({ state }: { state: WebdavSyncState }) {
         backend={backend}
         lastSyncDisplay={state.lastSyncDisplay}
         showAutoSyncError={state.showAutoSyncError}
+        showConflict={state.showConflict}
         lastError={state.lastError}
       />
 

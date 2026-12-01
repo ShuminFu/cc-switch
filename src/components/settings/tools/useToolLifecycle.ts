@@ -5,6 +5,7 @@ import { settingsApi } from "@/lib/api";
 import type {
   ToolInstallation,
   ToolInstallationReport,
+  ToolLifecyclePreview,
 } from "@/lib/api/settings";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { isUpdateAvailable } from "@/lib/version";
@@ -63,6 +64,13 @@ export function useToolLifecycle() {
   const [pendingUpgrade, setPendingUpgrade] = useState<{
     toolNames: ToolName[];
     plans: ToolInstallationReport[];
+  } | null>(null);
+  // SEC-11: the exact command (and the hosts it downloads from) waiting for
+  // the user's go-ahead before an install, or an update that runs a script.
+  const [pendingCommand, setPendingCommand] = useState<{
+    toolNames: ToolName[];
+    action: ToolLifecycleAction;
+    preview: ToolLifecyclePreview;
   } | null>(null);
   // 升级 preflight(probe 阶段)的 in-flight 工具集合。
   // probeToolInstallations 是个 1-3 秒级别的跨进程探测(对每个工具跑 --version + canonicalize),
@@ -450,9 +458,36 @@ export function useToolLifecycle() {
         toolNames.forEach((name) => next.add(name));
         return next;
       });
+      // SEC-11: show the exact command before an install (or an update that
+      // downloads an installer script) runs.
+      const confirmOrRun = async () => {
+        let preview: ToolLifecyclePreview;
+        try {
+          preview = await settingsApi.previewToolLifecycleCommand(
+            toolNames,
+            action,
+            wslShellByTool,
+          );
+        } catch (error) {
+          logger.error(
+            "[ToolManager] previewToolLifecycleCommand failed",
+            error,
+          );
+          toast.error(t("settings.toolInstallConfirm.previewFailed"), {
+            description: extractErrorMessage(error) || undefined,
+            closeButton: true,
+          });
+          return;
+        }
+        if (action === "install" || preview.sources.length > 0) {
+          setPendingCommand({ toolNames, action, preview });
+          return;
+        }
+        await executeRun(toolNames, action);
+      };
       try {
         if (action === "install") {
-          await executeRun(toolNames, action);
+          await confirmOrRun();
           return;
         }
         let reports: ToolInstallationReport[];
@@ -461,12 +496,12 @@ export function useToolLifecycle() {
         } catch (error) {
           // 探测失败不应阻断升级：退回直接执行（等同旧行为）。
           logger.error("[ToolManager] probeToolInstallations failed", error);
-          await executeRun(toolNames, action);
+          await confirmOrRun();
           return;
         }
         const needConfirm = reports.filter((r) => r.needs_confirmation);
         if (needConfirm.length === 0) {
-          await executeRun(toolNames, action);
+          await confirmOrRun();
           return;
         }
         setPendingUpgrade({ toolNames, plans: needConfirm });
@@ -478,8 +513,17 @@ export function useToolLifecycle() {
         });
       }
     },
-    [executeRun, preflightTools, toolActions],
+    [executeRun, preflightTools, t, toolActions, wslShellByTool],
   );
+
+  const handleConfirmCommand = useCallback(() => {
+    if (pendingCommand) {
+      void executeRun(pendingCommand.toolNames, pendingCommand.action);
+    }
+    setPendingCommand(null);
+  }, [pendingCommand, executeRun]);
+
+  const handleCancelCommand = useCallback(() => setPendingCommand(null), []);
 
   const handleConfirmUpgrade = useCallback(() => {
     if (pendingUpgrade) {
@@ -518,5 +562,8 @@ export function useToolLifecycle() {
     handleRunToolAction,
     handleConfirmUpgrade,
     handleCancelUpgrade,
+    pendingCommand,
+    handleConfirmCommand,
+    handleCancelCommand,
   };
 }

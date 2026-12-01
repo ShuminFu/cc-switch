@@ -2,6 +2,8 @@
 
 mod auth;
 mod balance;
+mod blocking;
+pub(crate) use blocking::run_blocking;
 mod codex_oauth;
 mod codex_toml;
 mod coding_plan;
@@ -181,8 +183,9 @@ mod handler_tests {
         // FEAT-06 removed five unused commands; REF-16 added get_one_click_install_commands.
         // + take_pending_deeplink (cold-start deep links).
         // + Phase 3 batch D: save_request_log_export, get_providers_health,
-        // get_secret_vault_status, check_backup_secret_references.
-        assert_eq!(seen.len(), 304);
+        // get_secret_vault_status, check_backup_secret_references;
+        // batch C: export_diagnostics (FEAT-12), preview_tool_lifecycle_command (SEC-11).
+        assert_eq!(seen.len(), 306);
         for name in [
             "switch_provider",
             "get_settings",

@@ -27,4 +27,8 @@ export const healthApi = {
   fixPermissions(): Promise<number> {
     return invoke("fix_secret_file_permissions");
   },
+  /** FEAT-12: save a redacted diagnostics zip; `null` when cancelled */
+  exportDiagnostics(): Promise<string | null> {
+    return invoke("export_diagnostics");
+  },
 };

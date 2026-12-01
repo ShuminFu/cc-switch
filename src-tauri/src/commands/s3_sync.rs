@@ -89,11 +89,21 @@ pub async fn s3_test_connection(
 }
 
 #[tauri::command]
-pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn s3_sync_upload(
+    state: State<'_, AppState>,
+    force: Option<bool>,
+    expected_snapshot_id: Option<String>,
+) -> Result<Value, String> {
     let db = state.db.clone();
+    // FIX-24: `force` = "keep local" after a conflict; `expected_snapshot_id`
+    // = the remote snapshot the user confirmed overwriting.
+    let guard = crate::services::sync_protocol::UploadGuard::from_request(
+        force.unwrap_or(false),
+        expected_snapshot_id,
+    );
     let mut settings = require_enabled_s3_settings()?;
 
-    let result = run_with_s3_lock(s3_sync_service::upload(&db, &mut settings)).await;
+    let result = run_with_s3_lock(s3_sync_service::upload(&db, &mut settings, &guard)).await;
     map_sync_result(result, |error| {
         persist_sync_error(&mut settings, error, "manual")
     })
@@ -107,7 +117,8 @@ pub async fn s3_sync_download(
     let db = state.db.clone();
     let db_for_sync = db.clone();
     let mut settings = require_enabled_s3_settings()?;
-    let _auto_sync_suppression = crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new();
+    // FIX-33: suppresses auto-upload on every backend, not only S3.
+    let _auto_sync_suppression = crate::services::auto_sync::DownloadSuppressionGuard::new();
 
     let sync_result = run_with_s3_lock(s3_sync_service::download(
         &db,

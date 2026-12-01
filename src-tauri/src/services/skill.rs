@@ -451,6 +451,12 @@ impl Default for SkillService {
     }
 }
 
+/// FIX-36: an entry of a skill directory walk (see `walk_skill_tree`).
+enum SkillTreeEntry {
+    Dir(PathBuf),
+    File { rel: PathBuf, source: PathBuf },
+}
+
 impl SkillService {
     pub fn new() -> Self {
         Self
@@ -795,14 +801,20 @@ impl SkillService {
     pub fn compute_dir_hash(dir: &Path) -> Result<String> {
         use sha2::{Digest, Sha256};
 
-        let mut files: Vec<PathBuf> = Vec::new();
-        Self::collect_files_for_hash(dir, dir, &mut files)?;
+        // FIX-36: walk without following links out of the skill (or in loops).
+        let mut files: Vec<(String, PathBuf)> = Self::walk_skill_tree(dir, true)?
+            .into_iter()
+            .filter_map(|entry| match entry {
+                SkillTreeEntry::File { rel, source } => {
+                    Some((rel.to_string_lossy().replace('\\', "/"), source))
+                }
+                SkillTreeEntry::Dir(_) => None,
+            })
+            .collect();
         files.sort();
 
         let mut hasher = Sha256::new();
-        for file_path in &files {
-            let relative = file_path.strip_prefix(dir).unwrap_or(file_path);
-            let rel_str = relative.to_string_lossy().replace('\\', "/");
+        for (rel_str, file_path) in &files {
             hasher.update(rel_str.as_bytes());
             hasher.update(b"\0");
             let content = fs::read(file_path).with_context(|| {
@@ -815,22 +827,101 @@ impl SkillService {
         Ok(format!("{:x}", hasher.finalize()))
     }
 
-    /// 递归收集目录下所有非隐藏文件
-    #[allow(clippy::only_used_in_recursion)]
-    fn collect_files_for_hash(base: &Path, current: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-        let entries = fs::read_dir(current)
-            .with_context(|| crate::tr!("skill.readDirFailed", current = current.display()))?;
+    /// FIX-36: list a skill directory without trusting symlinks.
+    ///
+    /// Entries are inspected with `symlink_metadata`. A link is followed only
+    /// when its resolved target stays inside the skill root (the same rule
+    /// `safe_zip` applies to archives); a link that leaves the root (e.g. to
+    /// `~/.ssh`), a dangling link, or a directory link that would revisit a
+    /// directory already walked (a loop) is skipped with a warning. Hidden
+    /// entries are skipped when `skip_hidden` is set. Paths in the result are
+    /// relative to `root`; `source` is the file to read.
+    fn walk_skill_tree(root: &Path, skip_hidden: bool) -> Result<Vec<SkillTreeEntry>> {
+        let canonical_root = fs::canonicalize(root)
+            .with_context(|| crate::tr!("skill.readDirFailed", current = root.display()))?;
+        let mut visited = HashSet::new();
+        visited.insert(canonical_root.clone());
+        let mut out = Vec::new();
+        Self::walk_skill_dir(
+            &canonical_root,
+            &canonical_root,
+            Path::new(""),
+            skip_hidden,
+            &mut visited,
+            &mut out,
+        )?;
+        Ok(out)
+    }
+
+    fn walk_skill_dir(
+        canonical_root: &Path,
+        dir: &Path,
+        rel: &Path,
+        skip_hidden: bool,
+        visited: &mut HashSet<PathBuf>,
+        out: &mut Vec<SkillTreeEntry>,
+    ) -> Result<()> {
+        let entries = fs::read_dir(dir)
+            .with_context(|| crate::tr!("skill.readDirFailed", current = dir.display()))?;
         for entry in entries {
             let entry = entry?;
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') {
+            let name = entry.file_name();
+            if skip_hidden && name.to_string_lossy().starts_with('.') {
                 continue;
             }
             let path = entry.path();
-            if path.is_dir() {
-                Self::collect_files_for_hash(base, &path, files)?;
-            } else {
-                files.push(path);
+            let rel_child = rel.join(&name);
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                let target = match fs::canonicalize(&path) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        log::warn!("[Skills] skipping dangling symlink {}: {e}", path.display());
+                        continue;
+                    }
+                };
+                if !target.starts_with(canonical_root) {
+                    log::warn!(
+                        "[Skills] skipping symlink {} -> {}: it leaves the skill directory",
+                        path.display(),
+                        target.display()
+                    );
+                    continue;
+                }
+                let target_meta = fs::metadata(&target)?;
+                if target_meta.is_dir() {
+                    if !visited.insert(target.clone()) {
+                        log::warn!(
+                            "[Skills] skipping symlink {} -> {}: directory loop",
+                            path.display(),
+                            target.display()
+                        );
+                        continue;
+                    }
+                    out.push(SkillTreeEntry::Dir(rel_child.clone()));
+                    Self::walk_skill_dir(
+                        canonical_root,
+                        &target,
+                        &rel_child,
+                        skip_hidden,
+                        visited,
+                        out,
+                    )?;
+                } else if target_meta.is_file() {
+                    out.push(SkillTreeEntry::File {
+                        rel: rel_child,
+                        source: target,
+                    });
+                }
+            } else if meta.is_dir() {
+                visited.insert(path.clone());
+                out.push(SkillTreeEntry::Dir(rel_child.clone()));
+                Self::walk_skill_dir(canonical_root, &path, &rel_child, skip_hidden, visited, out)?;
+            } else if meta.is_file() {
+                out.push(SkillTreeEntry::File {
+                    rel: rel_child,
+                    source: path,
+                });
             }
         }
         Ok(())
@@ -2314,21 +2405,23 @@ impl SkillService {
     }
 
     /// 递归复制目录
+    ///
+    /// FIX-36: symlinks are never copied as links nor followed out of `src`
+    /// (see [`Self::walk_skill_tree`]); links inside it are materialised.
     fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
         fs::create_dir_all(dest)?;
-
-        for entry in fs::read_dir(src)? {
-            let entry = entry?;
-            let path = entry.path();
-            let dest_path = dest.join(entry.file_name());
-
-            if path.is_dir() {
-                Self::copy_dir_recursive(&path, &dest_path)?;
-            } else {
-                fs::copy(&path, &dest_path)?;
+        for entry in Self::walk_skill_tree(src, false)? {
+            match entry {
+                SkillTreeEntry::Dir(rel) => fs::create_dir_all(dest.join(rel))?,
+                SkillTreeEntry::File { rel, source } => {
+                    let dest_path = dest.join(rel);
+                    if let Some(parent) = dest_path.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    fs::copy(&source, &dest_path)?;
+                }
             }
         }
-
         Ok(())
     }
 
@@ -3046,6 +3139,68 @@ mod tests {
             "skills dir must live under the overridden test home, got {}",
             dir.display()
         );
+    }
+
+    /// FIX-36: a directory symlink back to an ancestor (a loop) and a link
+    /// that escapes the skill root are skipped: hashing terminates, the
+    /// outside file is neither hashed nor copied, and links that stay inside
+    /// the skill are materialised.
+    #[cfg(unix)]
+    #[test]
+    fn symlink_loops_and_escaping_links_are_skipped() {
+        use std::os::unix::fs::symlink;
+        let temp = tempdir().expect("tempdir");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("id_rsa"), "PRIVATE KEY").unwrap();
+
+        let skill = temp.path().join("skill");
+        write_skill(&skill, "Linky");
+        std::fs::create_dir_all(skill.join("docs")).unwrap();
+        std::fs::write(skill.join("docs/guide.md"), "guide").unwrap();
+        symlink(&skill, skill.join("docs/loop")).unwrap(); // loop to the root
+        symlink("..", skill.join("docs/up")).unwrap(); // loop to the parent
+        symlink(&outside, skill.join("ssh")).unwrap(); // escapes as a dir
+        symlink(outside.join("id_rsa"), skill.join("key")).unwrap(); // escapes as a file
+        symlink("docs/guide.md", skill.join("guide-link.md")).unwrap(); // stays inside
+
+        let hash = SkillService::compute_dir_hash(&skill).expect("hash terminates");
+
+        // The escaping file does not influence the hash.
+        std::fs::write(outside.join("id_rsa"), "ROTATED KEY").unwrap();
+        assert_eq!(SkillService::compute_dir_hash(&skill).unwrap(), hash);
+
+        let copy = temp.path().join("copy");
+        SkillService::copy_dir_recursive(&skill, &copy).expect("copy terminates");
+        assert!(copy.join("SKILL.md").is_file());
+        assert_eq!(
+            std::fs::read_to_string(copy.join("guide-link.md")).unwrap(),
+            "guide"
+        );
+        assert!(!copy.join("guide-link.md").is_symlink());
+        assert!(!copy.join("ssh").exists());
+        assert!(!copy.join("key").exists());
+        assert!(!copy.join("docs/loop").exists());
+        assert!(!copy.join("docs/up").exists());
+        let mut copied = String::new();
+        for e in walkdir_files(&copy) {
+            copied.push_str(&std::fs::read_to_string(e).unwrap_or_default());
+        }
+        assert!(!copied.contains("PRIVATE KEY") && !copied.contains("ROTATED"));
+    }
+
+    #[cfg(unix)]
+    fn walkdir_files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(walkdir_files(&path));
+            } else {
+                out.push(path);
+            }
+        }
+        out
     }
 
     #[test]

@@ -178,6 +178,22 @@ impl McpService {
             return Ok(());
         }
 
+        // FIX-34: one read + one write of the live file for the whole set
+        // (`~/.claude.json` can be several MB) instead of one per server.
+        if let Some(apply_batch) = crate::services::app_registry::get(app)
+            .mcp()
+            .and_then(|m| m.apply_batch)
+        {
+            let updates: Vec<(String, Option<serde_json::Value>)> = servers
+                .values()
+                .map(|s| {
+                    let spec = s.apps.is_enabled_for(app).then(|| s.server.clone());
+                    (s.id.clone(), spec)
+                })
+                .collect();
+            return apply_batch(&updates);
+        }
+
         for server in servers.values() {
             if server.apps.is_enabled_for(app) {
                 Self::sync_server_to_app(state, server, app)?;
@@ -379,6 +395,53 @@ mod tests {
             docs: None,
             tags: Vec::new(),
         }
+    }
+
+    /// FIX-34: projecting 20 servers into `~/.claude.json` reads and writes
+    /// the file once, keeps the order of the servers already in it (and of
+    /// the other top-level keys), and a second projection with nothing to
+    /// change does not rewrite it at all.
+    #[test]
+    #[serial]
+    fn claude_projection_writes_once_and_keeps_order() {
+        let fx = Fixture::new();
+        std::fs::create_dir_all(fx.dir.path().join(".claude")).unwrap();
+        let claude_json = crate::config::get_claude_mcp_path();
+        std::fs::write(
+            &claude_json,
+            r#"{"zeta": 1, "mcpServers": {"zz-old": {"command": "a"}, "aa-old": {"command": "b"}}, "alpha": 2}"#,
+        )
+        .unwrap();
+        for i in 0..20 {
+            let mut server = codex_server(&format!("srv-{i:02}"), false);
+            server.apps.claude = true;
+            fx.state.db.save_mcp_server(&server).unwrap();
+        }
+
+        crate::claude_mcp::MCP_MAP_WRITES.with(|w| w.set(0));
+        McpService::sync_enabled_for_app(&fx.state, &AppType::Claude).unwrap();
+        assert_eq!(crate::claude_mcp::MCP_MAP_WRITES.with(|w| w.get()), 1);
+
+        let root: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&claude_json).unwrap()).unwrap();
+        let top: Vec<&String> = root.as_object().unwrap().keys().collect();
+        assert_eq!(top, ["zeta", "mcpServers", "alpha"]);
+        let ids: Vec<&String> = root["mcpServers"].as_object().unwrap().keys().collect();
+        assert_eq!(ids.len(), 22);
+        assert_eq!(ids[0], "zz-old");
+        assert_eq!(ids[1], "aa-old");
+        let mut expected: Vec<String> = McpService::get_all_servers(&fx.state)
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        expected.retain(|id| id.starts_with("srv-"));
+        let projected: Vec<String> = ids[2..].iter().map(|s| s.to_string()).collect();
+        assert_eq!(projected, expected);
+
+        crate::claude_mcp::MCP_MAP_WRITES.with(|w| w.set(0));
+        McpService::sync_enabled_for_app(&fx.state, &AppType::Claude).unwrap();
+        assert_eq!(crate::claude_mcp::MCP_MAP_WRITES.with(|w| w.get()), 0);
     }
 
     #[test]

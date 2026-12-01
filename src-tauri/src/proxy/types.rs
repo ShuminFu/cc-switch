@@ -89,6 +89,10 @@ pub struct ProxyStatus {
     /// 当前活跃的代理目标列表
     #[serde(default)]
     pub active_targets: Vec<ActiveTarget>,
+    /// SEC-14: traffic capture (`CC_SWITCH_BRIDGE_CAPTURE_DIR`) is on, so
+    /// request bodies are being written to disk; the UI keeps this visible.
+    #[serde(default)]
+    pub capture_active: bool,
 }
 
 /// 活跃的代理目标信息

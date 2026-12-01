@@ -264,6 +264,7 @@ fn build_provider_meta(request: &DeepLinkImportRequest) -> Result<Option<Provide
         team_project_id: None,
         // FEAT-09：深链接导入的脚本在用户审阅保存前不自动定时执行
         untrusted: Some(true),
+        allow_private_network: None,
     };
 
     Ok(Some(ProviderMeta {

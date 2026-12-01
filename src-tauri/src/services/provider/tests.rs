@@ -164,6 +164,7 @@ fn usage_script_with_credentials(
         team_organization_id: None,
         team_project_id: None,
         untrusted: None,
+        allow_private_network: None,
     }
 }
 

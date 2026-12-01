@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import type { Provider, UsageScript } from "@/types";
 import { TEMPLATE_TYPES } from "@/config/constants";
@@ -141,6 +142,29 @@ export function UsageTemplateSection({
                 </span>
               )}
             </div>
+          </div>
+
+          {/* SEC-10: custom scripts may not reach LAN / link-local hosts unless allowed */}
+          <div className="flex items-start justify-between gap-3 pt-2">
+            <div className="space-y-0.5">
+              <Label
+                htmlFor="usage-allow-private-network"
+                className="text-sm font-medium"
+              >
+                {t("usageScript.allowPrivateNetwork")}
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                {t("usageScript.allowPrivateNetworkHint")}
+              </p>
+            </div>
+            <Switch
+              id="usage-allow-private-network"
+              checked={script.allowPrivateNetwork === true}
+              onCheckedChange={(checked) =>
+                setScript({ ...script, allowPrivateNetwork: checked })
+              }
+              aria-label={t("usageScript.allowPrivateNetwork")}
+            />
           </div>
         </div>
       )}

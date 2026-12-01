@@ -194,6 +194,14 @@ pub struct UsageScript {
     /// 为 true 时不会自动定时执行，直到用户打开并保存一次。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub untrusted: Option<bool>,
+    /// SEC-10：自定义模板默认不允许访问私有 / 链路本地地址（如云元数据
+    /// 169.254.169.254）；用户显式开启后才放行。
+    #[serde(
+        default,
+        rename = "allowPrivateNetwork",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub allow_private_network: Option<bool>,
 }
 
 /// 用量数据

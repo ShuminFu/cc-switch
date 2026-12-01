@@ -307,6 +307,7 @@ impl ProxyServer {
                 provider_name: provider_name.clone(),
             })
             .collect();
+        status.capture_active = crate::proxy::bridge_capture::enabled();
 
         status
     }

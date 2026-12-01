@@ -12,7 +12,7 @@ const WEBDAV_API: SyncBackendApi<WebDavSyncSettings> = {
   saveSettings: (settings, passwordTouched) =>
     settingsApi.webdavSyncSaveSettings(settings, passwordTouched),
   fetchRemoteInfo: () => settingsApi.webdavSyncFetchRemoteInfo(),
-  upload: () => settingsApi.webdavSyncUpload(),
+  upload: (options) => settingsApi.webdavSyncUpload(options),
   download: (fingerprint) => settingsApi.webdavSyncDownload(fingerprint),
 };
 
@@ -236,6 +236,8 @@ export function useWebdavSyncState({
     lastError,
     showAutoSyncError:
       !!lastError && config?.status?.lastErrorSource === "auto",
+    /** FIX-24: the last upload was refused because the remote changed. */
+    showConflict: config?.status?.lastErrorSource === "conflict",
     remotePath: `/${form.remoteRoot.trim() || "cc-switch-sync"}/v2/db-v6/${form.profile.trim() || "default"}`,
   };
 }

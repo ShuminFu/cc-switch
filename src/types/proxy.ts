@@ -27,6 +27,8 @@ export interface ProxyStatus {
   last_error: string | null;
   failover_count: number;
   active_targets?: ActiveTarget[];
+  /** SEC-14: traffic capture is writing request bodies to disk */
+  capture_active?: boolean;
 }
 
 export interface ActiveTarget {

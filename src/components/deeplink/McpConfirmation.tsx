@@ -49,7 +49,7 @@ export function maskEnvValue(value: string): string {
 }
 
 /** FEAT-05: env vars with values; secret-looking values masked until revealed. */
-function EnvVarList({ env }: { env: Record<string, unknown> }) {
+export function EnvVarList({ env }: { env: Record<string, unknown> }) {
   const { t } = useTranslation();
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const entries = Object.entries(env);

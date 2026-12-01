@@ -84,6 +84,11 @@ export function useAppEventBridge(
     async (payload) => {
       const statusPayload = payload ?? {};
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+      // FIX-24: auto-sync paused on a conflict; the sync card offers the fix.
+      if (statusPayload.status === "conflict") {
+        toast.warning(t("settings.syncConflict.bannerTitle"));
+        return;
+      }
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }
@@ -100,6 +105,11 @@ export function useAppEventBridge(
     async (payload) => {
       const statusPayload = payload ?? {};
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+      // FIX-24: auto-sync paused on a conflict; the sync card offers the fix.
+      if (statusPayload.status === "conflict") {
+        toast.warning(t("settings.syncConflict.bannerTitle"));
+        return;
+      }
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }

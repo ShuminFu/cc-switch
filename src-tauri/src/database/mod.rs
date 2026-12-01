@@ -29,6 +29,7 @@ pub(crate) mod maintenance;
 mod migration;
 pub(crate) mod pool;
 mod schema;
+mod storage_kind;
 
 #[cfg(test)]
 mod startup_bench;
@@ -108,8 +109,7 @@ fn register_db_change_hook(
                 if ROUTING_TABLES.contains(&table) {
                     routing_generation.fetch_add(1, std::sync::atomic::Ordering::Release);
                 }
-                crate::services::webdav_auto_sync::notify_db_changed(table);
-                crate::services::s3_auto_sync::notify_db_changed(table);
+                crate::services::auto_sync::notify_db_changed(table);
             }
             _ => {}
         },
@@ -118,6 +118,10 @@ fn register_db_change_hook(
         log::warn!("注册数据库变更钩子失败（自动同步与路由缓存失效将不可用）: {e}");
     }
 }
+
+/// PERF-08: `journal_size_limit` — after a checkpoint the WAL is truncated
+/// back to at most this many bytes.
+pub(crate) const WAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 
 /// FIX-11: delay before startup maintenance runs, so it never competes with
 /// window creation and the first queries.
@@ -150,7 +154,7 @@ impl Database {
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        let wal = Self::configure_connection_concurrency(&conn);
+        let wal = Self::configure_connection_concurrency(&conn, &db_path);
         if !db_exists {
             // For a brand-new database, configure incremental auto-vacuum
             // before creating any tables so no rebuild is needed later.
@@ -296,20 +300,29 @@ impl Database {
     /// - `busy_timeout`：其他连接（备份、同步导入、外部工具）持锁时等待而不是立刻报 SQLITE_BUSY
     /// - WAL：读写互不阻塞；仅在默认配置目录启用——自定义目录可能位于云同步盘 / 网络文件系统，
     ///   WAL 的 -wal/-shm 文件在这些位置不安全
-    fn configure_connection_concurrency(conn: &Connection) -> bool {
+    fn configure_connection_concurrency(conn: &Connection, db_path: &std::path::Path) -> bool {
         if let Err(e) = conn.busy_timeout(std::time::Duration::from_secs(5)) {
             log::warn!("设置 busy_timeout 失败: {e}");
         }
-        if crate::app_store::get_app_config_dir_override().is_some() {
-            log::info!("使用自定义配置目录，保持 SQLite 默认 rollback journal 模式");
+        // PERF-08: keep the rollback journal only where WAL is unsafe (network
+        // filesystems, file-sync folders), not for every custom directory.
+        let dir = db_path.parent().unwrap_or(db_path);
+        if let Some(reason) = storage_kind::wal_unsafe_reason(dir) {
+            log::info!(
+                "Database directory {} is {reason}; keeping SQLite's rollback journal",
+                dir.display()
+            );
             return false;
         }
         match conn.query_row("PRAGMA journal_mode = WAL;", [], |row| {
             row.get::<_, String>(0)
         }) {
             Ok(mode) if mode.eq_ignore_ascii_case("wal") => {
-                if let Err(e) = conn.execute_batch("PRAGMA synchronous = NORMAL;") {
-                    log::warn!("设置 synchronous=NORMAL 失败: {e}");
+                // PERF-08: a checkpoint truncates the WAL back to this size.
+                if let Err(e) = conn.execute_batch(&format!(
+                    "PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES};"
+                )) {
+                    log::warn!("设置 synchronous/journal_size_limit 失败: {e}");
                 }
                 true
             }

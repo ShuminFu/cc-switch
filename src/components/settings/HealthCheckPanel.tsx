@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Copy,
+  FileArchive,
   Loader2,
   MinusCircle,
   RefreshCw,
@@ -74,6 +75,18 @@ export function HealthCheckPanel() {
     vault !== undefined &&
     (vault.mode === "keyUnavailable" || vault.unresolvedReferences > 0);
 
+  /** FEAT-12: redacted health report + log tails + crash summary, zipped. */
+  const exportDiagnostics = async () => {
+    try {
+      const path = await healthApi.exportDiagnostics();
+      if (path) {
+        toast.success(t("settings.health.diagnosticsSaved", { path }));
+      }
+    } catch (error) {
+      toast.error(extractErrorMessage(error));
+    }
+  };
+
   const problems =
     (data?.checks.filter((c) => c.status === "warn" || c.status === "error")
       .length ?? 0) + (vaultProblem ? 1 : 0);
@@ -97,6 +110,15 @@ export function HealthCheckPanel() {
           >
             <Copy className="mr-1 h-3.5 w-3.5" />
             {t("settings.health.copyReport")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void exportDiagnostics()}
+          >
+            <FileArchive className="mr-1 h-3.5 w-3.5" />
+            {t("settings.health.exportDiagnostics")}
           </Button>
           <Button
             type="button"

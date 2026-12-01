@@ -25,6 +25,7 @@ import {
 import { APP_ICON_MAP } from "@/config/appConfig";
 import { isUpdateAvailable } from "@/lib/version";
 import { ToolUpgradeConfirmDialog } from "../ToolUpgradeConfirmDialog";
+import { ToolCommandConfirmDialog } from "../ToolCommandConfirmDialog";
 import { ToolInstallRow } from "../ToolInstallRow";
 import {
   ENV_BADGE_CONFIG,
@@ -76,6 +77,9 @@ export function ToolManager() {
     handleRunToolAction,
     handleConfirmUpgrade,
     handleCancelUpgrade,
+    pendingCommand,
+    handleConfirmCommand,
+    handleCancelCommand,
   } = useToolLifecycle();
 
   const handleCopyInstallCommands = useCallback(async () => {
@@ -406,6 +410,13 @@ export function ToolManager() {
         displayName={toolDisplayName}
         onConfirm={handleConfirmUpgrade}
         onCancel={handleCancelUpgrade}
+      />
+      <ToolCommandConfirmDialog
+        isOpen={pendingCommand !== null}
+        preview={pendingCommand?.preview ?? null}
+        toolLabels={(pendingCommand?.toolNames ?? []).map(toolDisplayName)}
+        onConfirm={handleConfirmCommand}
+        onCancel={handleCancelCommand}
       />
     </>
   );

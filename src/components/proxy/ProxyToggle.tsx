@@ -75,6 +75,17 @@ export function ProxyToggle({ className, activeApp }: ProxyToggleProps) {
         onCheckedChange={handleToggle}
         disabled={isPending}
       />
+      {status?.capture_active && (
+        // SEC-14: traffic capture writes request bodies to disk; keep it visible.
+        <span
+          role="status"
+          data-testid="proxy-capture-indicator"
+          title={t("proxy.captureActive.tooltip")}
+          className="ml-1 rounded-sm bg-red-500/15 px-1 text-[10px] font-semibold text-red-600 dark:text-red-400"
+        >
+          {t("proxy.captureActive.badge")}
+        </span>
+      )}
     </div>
   );
 }
