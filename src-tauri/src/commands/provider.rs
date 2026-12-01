@@ -63,12 +63,13 @@ pub fn delete_provider(
     app: AppType,
     id: String,
 ) -> Result<bool, String> {
-    let app_type = app;
-    ProviderService::delete(state.inner(), app_type, &id).map_err(|e| e.to_string())?;
-    // 清理运行中代理里该供应商的熔断器状态（同步命令线程，异步执行）
+    let app_str = app.as_str().to_string();
+    ProviderService::delete(state.inner(), app, &id).map_err(|e| e.to_string())?;
+    // CCS-1003: clear all of the provider's in-memory routing state in the
+    // running proxy (sync command thread, done asynchronously).
     let proxy_service = state.proxy_service.clone();
     tauri::async_runtime::spawn(async move {
-        proxy_service.remove_provider_breakers(&id).await;
+        proxy_service.forget_provider(&app_str, &id).await;
     });
     Ok(true)
 }

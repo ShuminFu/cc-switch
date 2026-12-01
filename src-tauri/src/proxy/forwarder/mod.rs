@@ -207,7 +207,7 @@ pub struct RouteOverrides {
 
 impl RequestForwarder {
     /// One attempt against `provider`, outside the failover loop: no retry,
-    /// no breaker or status bookkeeping. For auxiliary calls whose failure
+    /// no breaker, cooldown or quota bookkeeping. For auxiliary calls whose failure
     /// must not count against the provider, such as
     /// `/v1/messages/count_tokens` (CCS-709). The request goes through the
     /// same mapping, URL, header and auth handling as a normal attempt.
@@ -223,7 +223,7 @@ impl RequestForwarder {
         extensions: &Extensions,
     ) -> Result<ProxyResponse, ProxyError> {
         let adapter = get_adapter(app_type);
-        self.forward(
+        self.forward_with(
             app_type,
             &method,
             provider,
@@ -233,6 +233,8 @@ impl RequestForwarder {
             extensions,
             adapter.as_ref(),
             // A one-off body: not worth keeping in the prepared-body cache.
+            false,
+            // CCS-1001: no cooldown or quota updates either.
             false,
         )
         .await

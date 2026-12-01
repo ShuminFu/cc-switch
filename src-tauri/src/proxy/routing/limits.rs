@@ -255,6 +255,13 @@ impl LimitRegistry {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Drops a deleted provider's state (CCS-1003). A permit still held
+    /// releases into nothing.
+    pub fn forget(&self, key: &BreakerKey) {
+        self.lock().remove(key);
+        self.released.notify_waiters();
+    }
+
     fn release(&self, key: &BreakerKey) {
         if let Some(state) = self.lock().get_mut(key) {
             state.in_flight = state.in_flight.saturating_sub(1);

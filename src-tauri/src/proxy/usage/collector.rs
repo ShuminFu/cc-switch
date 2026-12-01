@@ -147,7 +147,9 @@ impl Drop for UsageCollector {
 }
 
 /// Usage collector for a stream of `config`'s protocol answering `ctx`'s
-/// request; `None` when usage logging is disabled (no per-event parsing).
+/// request. It is built even with usage logging off: budgets, key budgets,
+/// TPM correction and latency stats account every request (CCS-902); only
+/// storing the row depends on logging.
 ///
 /// A stream without usage still yields a row (`usage_missing = 1`).
 pub(crate) fn stream_usage_collector(
@@ -156,9 +158,6 @@ pub(crate) fn stream_usage_collector(
     status_code: u16,
     config: &UsageParserConfig,
 ) -> Option<UsageCollector> {
-    if !super::recorder::logging_enabled(state) {
-        return None;
-    }
     let state = state.clone();
     let template = UsageRecord::for_request(
         ctx,

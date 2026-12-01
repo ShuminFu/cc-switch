@@ -89,6 +89,16 @@ impl Harness {
     /// The proxy in front of `providers` (failover queue in this order when
     /// `failover`), with `policy` as the Claude routing policy.
     async fn start(providers: Vec<Provider>, failover: bool, policy: AppPolicy) -> Self {
+        Self::start_logging(providers, failover, policy, true).await
+    }
+
+    /// [`Self::start`] with usage logging on or off.
+    async fn start_logging(
+        providers: Vec<Provider>,
+        failover: bool,
+        policy: AppPolicy,
+        enable_logging: bool,
+    ) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let home = tempfile::tempdir().unwrap();
         std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
@@ -122,6 +132,7 @@ impl Harness {
             ProxyConfig {
                 listen_address: "127.0.0.1".to_string(),
                 listen_port: 0,
+                enable_logging,
                 ..ProxyConfig::default()
             },
             db.clone(),
@@ -139,11 +150,16 @@ impl Harness {
 
     /// A non-streaming request; returns status, body and client latency.
     async fn post(&self) -> (u16, String, Duration) {
+        self.post_as("client-key").await
+    }
+
+    /// [`Self::post`] with `api_key` as the client key.
+    async fn post_as(&self, api_key: &str) -> (u16, String, Duration) {
         let started = Instant::now();
         let resp = self
             .client
             .post(format!("{}/v1/messages", self.base))
-            .header("x-api-key", "client-key")
+            .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
             .json(&json!({
                 "model": "model-a",
@@ -403,5 +419,157 @@ async fn live_split_routes_its_share_to_the_candidate() {
     }
     assert_eq!(a.hits.load(Ordering::SeqCst), 0);
     assert_eq!(b.hits.load(Ordering::SeqCst), 3);
+    harness.stop().await;
+}
+
+/// CCS-1006 AC (through the proxy): while snapshot rebuilds fail, requests
+/// are served from the last good snapshot and one warning is logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn requests_are_served_from_the_last_snapshot_while_rebuilds_fail() {
+    let a = slow_upstream(Duration::from_millis(1), "from a").await;
+    let harness = Harness::start(vec![provider("a", &a.url)], false, AppPolicy::default()).await;
+    let (status, body, _) = harness.post().await;
+    assert_eq!(status, 200, "{body}");
+
+    let router = harness.server.provider_router();
+    router.snapshot_store().fail_next_builds(u64::MAX);
+    // A settings write bumps the routing generation; the rebuild now fails.
+    harness
+        .db
+        .save_provider("claude", &provider("late", &a.url))
+        .unwrap();
+    for _ in 0..5 {
+        let (status, body, _) = harness.post().await;
+        assert_eq!(status, 200, "served from the stale snapshot: {body}");
+        assert_eq!(body_text(&body), "from a");
+    }
+    assert_eq!(router.snapshot_store().rebuild_warnings(), 1);
+    router.snapshot_store().fail_next_builds(0);
+    harness.stop().await;
+}
+
+/// Cost metric of `provider` (all models), as exported.
+fn exported_cost(provider: &str) -> f64 {
+    crate::proxy::metrics::global()
+        .labelled_series()
+        .iter()
+        .filter(|(k, _)| k.app == "claude" && k.provider == provider)
+        .map(|(_, s)| s.cost_usd)
+        .sum()
+}
+
+/// CCS-902 AC: with `enable_logging = false` a request is still priced and
+/// accounted in memory: the provider over its daily budget is skipped, the
+/// inbound key over budget is refused, the TPM estimate ratio moves off 1.0
+/// and the cost metric grows, while no request-log row is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn accounting_works_with_request_logging_off() {
+    use crate::proxy::routing::budget::{BudgetAction, BudgetLimits};
+    use crate::proxy::routing::policy::ProviderBudget;
+
+    let a = slow_upstream(Duration::from_millis(1), "from a").await;
+    let b = slow_upstream(Duration::from_millis(1), "from b").await;
+    let policy = AppPolicy {
+        provider_budgets: [(
+            "a".to_string(),
+            ProviderBudget {
+                limits: BudgetLimits::new(Some(0.01), None),
+                action: BudgetAction::Block,
+            },
+        )]
+        .into(),
+        provider_limits: [(
+            "a".to_string(),
+            ProviderLimits {
+                tpm: Some(1_000_000),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let harness = Harness::start_logging(
+        vec![provider("a", &a.url), provider("b", &b.url)],
+        true,
+        policy,
+        false,
+    )
+    .await;
+    // 10 input + 5 output tokens at $1000 / M: $0.015 per request.
+    harness
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO model_pricing (model_id, display_name,
+                 input_cost_per_million, output_cost_per_million,
+                 cache_read_cost_per_million, cache_creation_cost_per_million)
+             VALUES ('model-a', 'A', '1000', '1000', '0', '0')",
+            [],
+        )
+        .unwrap();
+    let key = crate::proxy::inbound_keys::create(
+        &harness.db,
+        &crate::proxy::inbound_keys::InboundKeyInput {
+            name: "Budgeted".into(),
+            daily_budget_usd: Some(0.01),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cost_before = exported_cost("a");
+
+    let (status, body, _) = harness.post_as(&key.secret).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body_text(&body), "from a");
+
+    // The accounting hooks run on the writer thread after the response.
+    let router = harness.server.provider_router();
+    let mut ratio = 1.0;
+    for _ in 0..100 {
+        ratio = router
+            .limits()
+            .usage("claude")
+            .iter()
+            .find(|u| u.provider_id == "a")
+            .map(|u| u.estimate_ratio)
+            .unwrap_or(1.0);
+        if ratio != 1.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_ne!(ratio, 1.0, "TPM charge corrected with the reported usage");
+    assert!(
+        exported_cost("a") - cost_before > 0.0,
+        "ccswitch_cost_usd_total grows with logging off"
+    );
+
+    let (status, body, _) = harness.post_as(&key.secret).await;
+    assert_eq!(status, 403, "inbound key over budget is refused: {body}");
+    assert!(body.contains("budget"), "{body}");
+
+    let (status, body, _) = harness.post().await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body_text(&body),
+        "from b",
+        "provider A over budget is skipped"
+    );
+    assert_eq!(a.hits.load(Ordering::SeqCst), 1);
+
+    router.writer().flush().await;
+    let rows: i64 = harness
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "logging off: nothing is persisted");
+    crate::proxy::inbound_keys::delete(&harness.db, &key.key.id).unwrap();
     harness.stop().await;
 }

@@ -98,6 +98,32 @@ impl RequestContext {
         tag: &'static str,
         app_type_str: &'static str,
     ) -> Result<Self, ProxyError> {
+        Self::build(state, body, headers, app_type, tag, app_type_str, false).await
+    }
+
+    /// [`Self::new`] for an auxiliary request (`count_tokens`, CCS-1001):
+    /// routing runs as a dry run, so round robin does not advance and the
+    /// live A/B split is not rolled.
+    pub async fn new_dry_run(
+        state: &ProxyState,
+        body: &serde_json::Value,
+        headers: &HeaderMap,
+        app_type: AppType,
+        tag: &'static str,
+        app_type_str: &'static str,
+    ) -> Result<Self, ProxyError> {
+        Self::build(state, body, headers, app_type, tag, app_type_str, true).await
+    }
+
+    async fn build(
+        state: &ProxyState,
+        body: &serde_json::Value,
+        headers: &HeaderMap,
+        app_type: AppType,
+        tag: &'static str,
+        app_type_str: &'static str,
+        dry_run: bool,
+    ) -> Result<Self, ProxyError> {
         let start_time = Instant::now();
 
         // CCS-512: per-app config and rectifier/optimizer settings come from
@@ -137,7 +163,7 @@ impl RequestContext {
 
         // 使用共享的 ProviderRouter 选择 Provider（熔断器状态跨请求保持）
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
-        let route_request = crate::proxy::provider_router::RouteRequest::from_body(
+        let mut route_request = crate::proxy::provider_router::RouteRequest::from_body(
             &request_model,
             if session_result.client_provided {
                 &session_id
@@ -146,6 +172,7 @@ impl RequestContext {
             },
             body,
         );
+        route_request.dry_run = dry_run;
         let selection = state
             .provider_router
             .select(app_type_str, &route_request)

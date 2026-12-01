@@ -144,8 +144,9 @@ impl CooldownRegistry {
         out
     }
 
-    pub fn remove_provider(&self, provider_id: &str) {
-        self.lock().retain(|k, _| k.provider != provider_id);
+    /// Drops `app`'s cooldown of a deleted provider (CCS-1003).
+    pub fn forget(&self, app: &str, provider_id: &str) {
+        self.lock().remove(&BreakerKey::new(app, provider_id));
     }
 }
 
@@ -161,10 +162,24 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .filter(|v| !v.is_empty())
 }
 
+/// Seconds from a header as a [`Duration`], clamped to [`MAX_COOLDOWN`]
+/// (CCS-901). NaN and negative values are rejected; `inf` or an overflowing
+/// value such as `1e400` clamps instead of panicking in
+/// `Duration::from_secs_f64`.
+fn secs_to_duration(secs: f64) -> Option<Duration> {
+    if secs.is_nan() || secs < 0.0 {
+        return None;
+    }
+    if secs >= MAX_COOLDOWN.as_secs_f64() {
+        return Some(MAX_COOLDOWN);
+    }
+    Duration::try_from_secs_f64(secs).ok()
+}
+
 /// `retry-after`: delta seconds or an HTTP date.
 fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     if let Ok(secs) = value.parse::<f64>() {
-        return (secs >= 0.0).then(|| Duration::from_secs_f64(secs));
+        return secs_to_duration(secs);
     }
     let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
     until_epoch_ms(date.timestamp_millis(), now)
@@ -172,9 +187,8 @@ fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
 
 fn until_epoch_ms(target_ms: i64, now: SystemTime) -> Option<Duration> {
     let now_ms = now.duration_since(UNIX_EPOCH).ok()?.as_millis() as i64;
-    Some(Duration::from_millis(
-        target_ms.saturating_sub(now_ms).max(0) as u64,
-    ))
+    let ms = target_ms.saturating_sub(now_ms).max(0) as u64;
+    Some(Duration::from_millis(ms).min(MAX_COOLDOWN))
 }
 
 /// Go-style duration (`1s`, `6m0s`, `20ms`, `1h2m3.5s`) as OpenAI sends in
@@ -195,6 +209,8 @@ pub fn parse_go_duration(value: &str) -> Option<Duration> {
         }
         let n: f64 = num.parse().ok()?;
         num.clear();
+        // A huge component makes `total` infinite, which `secs_to_duration`
+        // clamps (CCS-901).
         total += match unit.as_str() {
             "h" => n * 3600.0,
             "m" => n * 60.0,
@@ -209,7 +225,10 @@ pub fn parse_go_duration(value: &str) -> Option<Duration> {
         total += num.parse::<f64>().ok()?;
         matched = true;
     }
-    matched.then(|| Duration::from_secs_f64(total.max(0.0)))
+    if !matched {
+        return None;
+    }
+    secs_to_duration(total.max(0.0))
 }
 
 /// `x-ratelimit-reset` / `*-reset` values: RFC 3339 time, Go duration,
@@ -219,14 +238,19 @@ fn parse_reset_value(value: &str, now: SystemTime) -> Option<Duration> {
         return until_epoch_ms(t.timestamp_millis(), now);
     }
     if let Ok(n) = value.parse::<f64>() {
+        if n.is_nan() {
+            return None;
+        }
         let n = n.max(0.0);
-        return Some(if n > 1e12 {
-            until_epoch_ms(n as i64, now)?
+        // `as i64` saturates, so infinity becomes a far-future epoch that
+        // `until_epoch_ms` clamps.
+        return if n > 1e12 {
+            until_epoch_ms(n as i64, now)
         } else if n > 1e9 {
-            until_epoch_ms((n * 1000.0) as i64, now)?
+            until_epoch_ms((n * 1000.0) as i64, now)
         } else {
-            Duration::from_secs_f64(n)
-        });
+            secs_to_duration(n)
+        };
     }
     parse_go_duration(value)
 }
@@ -269,10 +293,9 @@ fn is_zero(value: Option<&str>) -> bool {
 /// [`DEFAULT_RATE_LIMIT_COOLDOWN`].
 pub fn rate_limit_cooldown(headers: &HeaderMap, now: SystemTime) -> (Duration, String) {
     if let Some(ms) = header(headers, "retry-after-ms").and_then(|v| v.parse::<f64>().ok()) {
-        return (
-            Duration::from_secs_f64((ms / 1000.0).max(0.0)),
-            format!("retry-after-ms: {ms}"),
-        );
+        if let Some(d) = secs_to_duration((ms / 1000.0).max(0.0)) {
+            return (d, format!("retry-after-ms: {ms}"));
+        }
     }
     if let Some(v) = header(headers, "retry-after") {
         if let Some(d) = parse_retry_after(v, now) {
@@ -385,6 +408,105 @@ mod tests {
             ("x-ratelimit-reset-requests", "12s"),
         ]);
         assert_eq!(rate_limit_cooldown(&h, at(0)).0, Duration::from_secs(12));
+    }
+
+    #[test]
+    fn non_finite_and_huge_values_clamp_instead_of_panicking() {
+        for v in ["inf", "+inf", "infinity", "1e400"] {
+            let (d, _) = rate_limit_cooldown(&headers(&[("retry-after", v)]), at(0));
+            assert_eq!(d, MAX_COOLDOWN, "retry-after: {v}");
+        }
+        let (d, _) = rate_limit_cooldown(&headers(&[("retry-after-ms", "inf")]), at(0));
+        assert_eq!(d, MAX_COOLDOWN);
+        // NaN is ignored and falls through to the default.
+        let (d, _) = rate_limit_cooldown(&headers(&[("retry-after", "NaN")]), at(0));
+        assert_eq!(d, DEFAULT_RATE_LIMIT_COOLDOWN);
+        assert_eq!(
+            parse_go_duration("99999999999999999999h"),
+            Some(MAX_COOLDOWN)
+        );
+        let out = headers(&[
+            ("x-ratelimit-remaining-tokens", "0"),
+            ("x-ratelimit-reset-tokens", "1e400"),
+        ]);
+        assert_eq!(exhausted_window(&out, at(0)).unwrap().0, MAX_COOLDOWN);
+        let out = headers(&[
+            ("x-ratelimit-remaining", "0"),
+            ("x-ratelimit-reset", "99999999999999999999h"),
+        ]);
+        assert_eq!(exhausted_window(&out, at(0)).unwrap().0, MAX_COOLDOWN);
+    }
+
+    /// Deterministic xorshift64* so the property test is reproducible.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+            items[(self.next() % items.len() as u64) as usize]
+        }
+    }
+
+    /// CCS-901 property: no header value, however hostile, panics the
+    /// parsers, and every duration they produce is within `MAX_COOLDOWN`.
+    #[test]
+    fn random_header_values_never_panic() {
+        const PIECES: &[&str] = &[
+            "0",
+            "1",
+            "9",
+            ".",
+            "-",
+            "+",
+            "e",
+            "E",
+            "400",
+            "inf",
+            "nan",
+            "h",
+            "m",
+            "s",
+            "ms",
+            "us",
+            " ",
+            "T",
+            ":",
+            "Z",
+            "99999999999999999999",
+            "1e308",
+            "-0",
+            "Wed, 21 Oct",
+            "2024-01-01T00:00:00Z",
+            "\u{00e9}",
+        ];
+        const NAMES: &[&str] = &[
+            "retry-after",
+            "retry-after-ms",
+            "x-ratelimit-reset-tokens",
+            "anthropic-ratelimit-tokens-reset",
+        ];
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..20_000 {
+            let len = 1 + rng.next() % 6;
+            let value: String = (0..len).map(|_| rng.pick(PIECES)).collect();
+            assert!(parse_go_duration(&value).is_none_or(|d| d <= MAX_COOLDOWN));
+            let Ok(hv) = http::HeaderValue::from_str(&value) else {
+                continue;
+            };
+            let mut h = HeaderMap::new();
+            h.insert(rng.pick(NAMES), hv.clone());
+            h.insert("x-ratelimit-remaining", "0".parse().unwrap());
+            h.insert("x-ratelimit-reset", hv);
+            let (d, _) = rate_limit_cooldown(&h, at(1_704_067_200));
+            assert!(d <= MAX_COOLDOWN, "{value}");
+            if let Some((d, _)) = exhausted_window(&h, at(1_704_067_200)) {
+                assert!(d <= MAX_COOLDOWN, "{value}");
+            }
+        }
     }
 
     #[test]

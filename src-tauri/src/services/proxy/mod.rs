@@ -1224,10 +1224,10 @@ impl ProxyService {
             .map(|server| server.provider_router())
     }
 
-    /// 供应商被删除后清理运行中代理里的熔断器
-    pub async fn remove_provider_breakers(&self, provider_id: &str) {
+    /// Clears the running proxy's in-memory state of a deleted provider (CCS-1003).
+    pub async fn forget_provider(&self, app_type: &str, provider_id: &str) {
         if let Some(server) = self.server.read().await.as_ref() {
-            server.remove_provider_breakers(provider_id).await;
+            server.forget_provider(app_type, provider_id).await;
         }
     }
 }
