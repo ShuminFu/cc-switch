@@ -1,6 +1,7 @@
 //! Transport abstraction for the merge sync, background polling, device
 //! list and passphrase rotation (TS-01/02/05): a remote folder of named
-//! files. Implemented for WebDAV, S3 and (tests) memory.
+//! files. Implemented for WebDAV, S3, a local/cloud-drive folder (CL-06,
+//! `sync_folder.rs`) and (tests) memory.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -17,6 +18,10 @@ pub(crate) type BoxFut<'a, T> = Pin<Box<dyn Future<Output = Result<T, AppError>>
 /// `(bytes, etag)` of a remote file.
 pub(crate) type RemoteFile = Option<(Vec<u8>, Option<String>)>;
 
+/// A guard held for the duration of one merge (released on drop), or
+/// `None` for backends without a lock.
+pub(crate) type TransportLock = Option<Box<dyn Send>>;
+
 pub(crate) trait SyncTransport: Send + Sync {
     /// "WebDAV" / "S3" (activity payloads, logs).
     fn label(&self) -> &'static str;
@@ -25,6 +30,10 @@ pub(crate) trait SyncTransport: Send + Sync {
     /// Create remote folders if the backend needs them.
     fn prepare(&self) -> BoxFut<'_, ()> {
         Box::pin(async { Ok(()) })
+    }
+    /// Exclusive access for one merge (CL-06 folder lock file).
+    fn lock(&self) -> BoxFut<'_, TransportLock> {
+        Box::pin(async { Ok(None) })
     }
 }
 
@@ -152,6 +161,8 @@ impl SyncTransport for S3Transport {
 pub(crate) enum TransportKind {
     WebDav,
     S3,
+    /// CL-06: a folder kept in step by a cloud client or network share.
+    Folder,
 }
 
 pub(crate) struct ActiveTransport {
@@ -161,7 +172,7 @@ pub(crate) struct ActiveTransport {
     pub auto_sync: bool,
 }
 
-/// The enabled sync backend (WebDAV wins when both are enabled).
+/// The enabled sync backend (WebDAV wins over S3, S3 over a folder).
 pub(crate) fn active() -> Option<ActiveTransport> {
     if let Some(w) = crate::settings::get_webdav_sync_settings().filter(|w| w.enabled) {
         if w.validate().is_ok() {
@@ -183,6 +194,14 @@ pub(crate) fn active() -> Option<ActiveTransport> {
             });
         }
     }
+    if let Some((transport, cfg)) = super::sync_folder::configured() {
+        return Some(ActiveTransport {
+            kind: TransportKind::Folder,
+            status: cfg.status,
+            auto_sync: cfg.auto_sync,
+            transport: Box::new(transport),
+        });
+    }
     None
 }
 
@@ -191,6 +210,7 @@ pub(crate) fn mutex_for(kind: TransportKind) -> &'static tokio::sync::Mutex<()> 
     match kind {
         TransportKind::WebDav => super::webdav_sync::sync_mutex(),
         TransportKind::S3 => super::s3_sync::sync_mutex(),
+        TransportKind::Folder => super::sync_folder::sync_mutex(),
     }
 }
 
@@ -211,6 +231,7 @@ pub(crate) fn persist_success(
     match kind {
         TransportKind::WebDav => crate::settings::update_webdav_sync_status(status),
         TransportKind::S3 => crate::settings::update_s3_sync_status(status),
+        TransportKind::Folder => super::sync_folder::update_status(status),
     }
 }
 
@@ -226,6 +247,7 @@ pub(crate) fn persist_error(
     let _ = match kind {
         TransportKind::WebDav => crate::settings::update_webdav_sync_status(status),
         TransportKind::S3 => crate::settings::update_s3_sync_status(status),
+        TransportKind::Folder => super::sync_folder::update_status(status),
     };
 }
 

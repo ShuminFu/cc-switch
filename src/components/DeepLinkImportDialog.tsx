@@ -54,6 +54,8 @@ export function DeepLinkImportDialog() {
     const unlistenImport = listen<DeepLinkImportRequest>(
       "deeplink-import",
       async (event) => {
+        // CL-04: team join links open TeamJoinDialog instead.
+        if (event.payload.resource === "team") return;
         // If config is present, merge it to get the complete configuration
         if (
           event.payload.resource !== "profile" &&

@@ -12,7 +12,10 @@ import {
   type BundlePreview,
   type TeamSubscription,
 } from "@/lib/api/teamSync";
+import { collabApi } from "@/lib/api/collab";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { TeamPolicySection } from "./TeamPolicySection";
+import { TeamSigningSection } from "./TeamSigningSection";
 import {
   BundlePreviewDialog,
   type BundleApplyRequest,
@@ -102,10 +105,23 @@ export function TeamBundlesSection() {
     }
   };
 
+  const checkAll = async () => {
+    setBusy("all");
+    try {
+      queryClient.setQueryData(KEY, await collabApi.checkUpdates());
+      toast.success(t("teamSync.team.checkedAll"));
+    } catch (error) {
+      toast.error(extractErrorMessage(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const remove = async (sub: TeamSubscription) => {
     try {
       await teamSyncApi.unsubscribe(sub.id);
-      await queryClient.invalidateQueries({ queryKey: KEY });
+      // CL-02: unsubscribing unlocks the team's policy items.
+      await queryClient.invalidateQueries();
     } catch (error) {
       toast.error(extractErrorMessage(error));
     }
@@ -151,6 +167,21 @@ export function TeamBundlesSection() {
                   ? t("teamSync.team.version", { version: sub.bundleVersion })
                   : t("teamSync.team.notApplied")}
               </p>
+              {sub.availableVersion != null && (
+                <p
+                  className="text-xs font-medium text-blue-600 dark:text-blue-400"
+                  data-testid="team-update-available"
+                >
+                  {t("teamSync.team.updateAvailable", {
+                    version: sub.availableVersion,
+                  })}
+                </p>
+              )}
+              {sub.policy && (
+                <p className="text-xs text-violet-600 dark:text-violet-400">
+                  {t("teamSync.policy.active")}
+                </p>
+              )}
             </div>
             <Button
               size="sm"
@@ -169,6 +200,18 @@ export function TeamBundlesSection() {
           </li>
         ))}
       </ul>
+      {(subs ?? []).length > 0 && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy !== null}
+          onClick={() => void checkAll()}
+        >
+          {t("teamSync.team.checkAll")}
+        </Button>
+      )}
+
+      <TeamPolicySection />
 
       <form
         className="space-y-2 rounded-lg border border-border/60 p-3"
@@ -245,6 +288,8 @@ export function TeamBundlesSection() {
           </Button>
         </div>
       </div>
+
+      <TeamSigningSection />
 
       <BundlePreviewDialog
         preview={preview?.preview ?? null}

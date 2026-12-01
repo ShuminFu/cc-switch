@@ -75,8 +75,17 @@ fn dir_for(kind: &str) -> &'static str {
         "prompt" => "prompts",
         "profile" => "profiles",
         "skill_repo" => "skill-repos",
+        // CL-01
+        "routing_rule" => "routing-rules",
+        "provider_hook" => "provider-hooks",
+        "prompt_version" => "prompt-versions",
         _ => "settings",
     }
+}
+
+/// Kinds keyed by `(app, id)`: one sub-folder per app.
+fn per_app(kind: &str) -> bool {
+    matches!(kind, "provider" | "prompt" | "provider_hook")
 }
 
 const KIND_DIRS: &[&str] = &[
@@ -86,6 +95,9 @@ const KIND_DIRS: &[&str] = &[
     "prompts",
     "profiles",
     "skill-repos",
+    "routing-rules",
+    "provider-hooks",
+    "prompt-versions",
     "settings",
 ];
 
@@ -115,12 +127,12 @@ pub(crate) fn file_for(rec: &Record) -> PathBuf {
     let parts: Vec<&str> = raw.split('/').collect();
     let mut path = PathBuf::from(dir_for(rec.kind));
     let (dirs, last) = parts.split_at(parts.len().saturating_sub(1));
-    if rec.kind == "provider" || rec.kind == "prompt" {
+    if per_app(rec.kind) {
         for d in dirs {
             path.push(sanitize(d));
         }
     }
-    let name = if rec.kind == "provider" || rec.kind == "prompt" {
+    let name = if per_app(rec.kind) {
         last.first().copied().unwrap_or("_").to_string()
     } else {
         raw.to_string()

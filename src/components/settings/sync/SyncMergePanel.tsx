@@ -150,32 +150,20 @@ export function SyncMergePanel() {
   };
 
   if (!prefs) return null;
-  const merge = prefs.syncMode === "merge";
 
   return (
     <section
       className="mt-6 space-y-3 rounded-lg border border-border/60 p-4"
       aria-labelledby="sync-merge-title"
     >
-      <header className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <GitMerge className="size-4 text-blue-500" />
-          <h4 id="sync-merge-title" className="text-sm font-medium">
-            {t("teamSync.merge.title")}
-          </h4>
-        </div>
-        <Switch
-          aria-label={t("teamSync.merge.title")}
-          checked={merge}
-          onCheckedChange={(on) =>
-            savePrefs.mutate({ ...prefs, syncMode: on ? "merge" : "snapshot" })
-          }
-        />
+      <header className="flex items-center gap-2">
+        <GitMerge className="size-4 text-blue-500" />
+        <h4 id="sync-merge-title" className="text-sm font-medium">
+          {t("teamSync.merge.title")}
+        </h4>
       </header>
       <p className="text-xs text-muted-foreground">
-        {merge
-          ? t("teamSync.merge.descriptionOn")
-          : t("teamSync.merge.descriptionOff")}
+        {t("teamSync.merge.descriptionOn")}
       </p>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -213,11 +201,7 @@ export function SyncMergePanel() {
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          disabled={syncing || !merge}
-          onClick={() => void runSync()}
-        >
+        <Button size="sm" disabled={syncing} onClick={() => void runSync()}>
           <RefreshCw
             className={syncing ? "size-3.5 animate-spin" : "size-3.5"}
           />

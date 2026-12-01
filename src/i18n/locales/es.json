@@ -1829,7 +1829,8 @@
       "unpricedRatePlaceholder": "No se cuenta",
       "unpricedNote": "uso sin precio a {{rate}} / 1 M tokens",
       "latestSession": "última sesión {{id}}",
-      "noSession": "ninguna sesión en este periodo"
+      "noSession": "ninguna sesión en este periodo",
+      "lockedByTeam": "Bloqueado por el equipo {{team}}"
     },
     "forecast": {
       "title": "Previsión de fin de mes",
@@ -3691,7 +3692,9 @@
       "key_rotated": "Clave API renovada en {{providers}} proveedores",
       "apply_rolled_back": "{{app}}: falló la escritura de la configuración para {{provider}} en {{file}}; se restauraron todos los archivos ({{error}})",
       "skill_updates_available": "Hay actualizaciones para {{count}} skills: {{skills}}",
-      "secret_detected": "{{app}}: un prompt contenía un posible secreto ({{kinds}})"
+      "secret_detected": "{{app}}: un prompt contenía un posible secreto ({{kinds}})",
+      "team_bundle_update": "El equipo «{{service}}» publicó la versión {{to}} del paquete",
+      "team_bundle_invalid": "El paquete del equipo «{{service}}» no superó la verificación de firma: {{error}}"
     },
     "notifyTitle": "Mostrar también una notificación del sistema para",
     "kindLabels": {
@@ -3711,7 +3714,9 @@
       "key_rotated": "Renovaciones de clave API",
       "apply_rolled_back": "Escrituras de configuración revertidas",
       "skill_updates_available": "Actualizaciones de skills",
-      "secret_detected": "Secretos en prompts"
+      "secret_detected": "Secretos en prompts",
+      "team_bundle_update": "Actualizaciones de paquetes de equipo",
+      "team_bundle_invalid": "Paquetes de equipo no válidos"
     },
     "openInspector": "Abrir en el inspector",
     "digestUptime": "{{name}} ({{app}}): {{pct}} % de disponibilidad, {{requests}} solicitudes"
@@ -4018,8 +4023,7 @@
     },
     "merge": {
       "title": "Fusionar cambios elemento a elemento",
-      "descriptionOn": "Proveedores, servidores MCP, skills, prompts y perfiles se fusionan uno a uno, así que se conservan los cambios hechos en distintos dispositivos. Si el mismo elemento cambió en ambos dispositivos, tú eliges qué versión gana.",
-      "descriptionOff": "Modo heredado: la subida y la descarga reemplazan toda la configuración. Los cambios simultáneos en dos dispositivos pueden perderse. Esta opción se eliminará en una versión futura."
+      "descriptionOn": "Proveedores, servidores MCP, skills, prompts y perfiles se fusionan uno a uno, así que se conservan los cambios hechos en distintos dispositivos. Si el mismo elemento cambió en ambos dispositivos, tú eliges qué versión gana."
     },
     "background": {
       "title": "Buscar en segundo plano cambios de otros dispositivos",
@@ -4036,7 +4040,10 @@
       "skill_repo": "Repositorio de skills",
       "setting": "Ajuste",
       "agent": "Subagente",
-      "command": "Comando de barra"
+      "command": "Comando de barra",
+      "routing_rule": "Regla de enrutamiento",
+      "provider_hook": "Hook del proveedor",
+      "prompt_version": "Versión del prompt"
     },
     "conflicts": {
       "title": "Resolver conflictos de sincronización",
@@ -4115,7 +4122,10 @@
       "keepLocal": "Mantener mi versión",
       "secretFor": "Tu clave para {{field}}",
       "unchangedCount": "{{count}} elementos no cambian.",
-      "apply": "Aplicar selección"
+      "apply": "Aplicar selección",
+      "updateAvailable": "La versión {{version}} está disponible: revísala con «Buscar actualizaciones»",
+      "checkAll": "Comprobar todos los equipos ahora",
+      "checkedAll": "Paquetes de equipo comprobados"
     },
     "git": {
       "title": "Repositorio Git",
@@ -4163,6 +4173,64 @@
       "rotate": "Reemplazar clave",
       "done": "Clave reemplazada en {{count}} proveedores",
       "partial": "Clave reemplazada en {{count}} proveedores; algunos fallaron: {{errors}}"
+    },
+    "folder": {
+      "title": "Sincronizar mediante una carpeta",
+      "description": "Usa una carpeta que iCloud Drive, Dropbox, OneDrive o un recurso compartido de red mantienen sincronizada entre tus equipos. Los cambios se combinan elemento a elemento y se cifran con la frase de sincronización. Se usa cuando no hay sincronización WebDAV o S3 activa.",
+      "enabled": "Activar la sincronización por carpeta",
+      "path": "Carpeta de sincronización",
+      "browse": "Elegir carpeta",
+      "autoSync": "Sincronizar automáticamente tras los cambios",
+      "saved": "Ajustes de sincronización por carpeta guardados",
+      "lastSync": "Última sincronización: {{time}}",
+      "conflictCopies": "El cliente en la nube dejó {{count}} copias en conflicto en la carpeta. CC Switch las ignora; elimínalas cuando ambos equipos se hayan sincronizado."
+    },
+    "policy": {
+      "title": "Políticas del equipo",
+      "description": "Los presupuestos, reglas de enrutamiento y ajustes de proxy que exige un equipo quedan bloqueados mientras estés suscrito. Todo lo que no cumpla una política se muestra aquí; no se cambia nada por ti.",
+      "active": "Política del equipo activa",
+      "lockedCounts": "Bloqueados: {{budgets}} presupuestos, {{rules}} reglas de enrutamiento, {{proxy}} ajustes de proxy",
+      "compliant": "Tu configuración cumple todas las políticas del equipo.",
+      "violations": "Incumplimientos de la política",
+      "violation": {
+        "base_url": "{{team}}: el proveedor {{detail}} usa una URL base que el equipo no permite",
+        "budget": "{{team}}: el presupuesto «{{detail}}» falta o difiere de la política",
+        "routing_rule": "{{team}}: la regla de enrutamiento «{{detail}}» falta o difiere de la política",
+        "proxy": "{{team}}: el ajuste de proxy {{item}} es {{detail}}, la política exige otro valor"
+      },
+      "summaryTitle": "Este paquete incluye una política del equipo",
+      "allowedBaseUrls": "URL base permitidas",
+      "budgets": "Presupuestos obligatorios",
+      "routingRules": "Reglas de enrutamiento",
+      "proxy": "Ajustes de proxy",
+      "listenAddress": "Dirección de escucha",
+      "listenPort": "Puerto",
+      "enableLogging": "Registro",
+      "autoFailover": "Conmutación automática ({{app}})",
+      "lockNote": "Permanecen bloqueados mientras estés suscrito; al cancelar la suscripción se desbloquean."
+    },
+    "signing": {
+      "title": "Clave de firma del equipo (administradores)",
+      "description": "Crea un par de claves para firmar paquetes aquí en lugar de con minisign. La clave secreta se cifra con tu frase y se guarda en el llavero del sistema; comparte solo la clave pública o un enlace de unión.",
+      "passphrase": "Frase de la clave de firma (al menos 8 caracteres)",
+      "keyId": "ID de clave: {{id}}",
+      "publicKey": "Clave pública del equipo",
+      "copyPublicKey": "Copiar clave pública",
+      "replace": "Reemplazar clave",
+      "generate": "Crear clave de firma",
+      "generated": "Clave de firma del equipo creada",
+      "exportSigned": "Exportar y firmar paquete",
+      "exported": "Paquete escrito en {{path}} y firma en {{sig}}",
+      "signFile": "Firmar un archivo de paquete…",
+      "signed": "Firma escrita en {{sig}}",
+      "bundleUrl": "URL del paquete publicado (para el enlace de unión)",
+      "copyJoinLink": "Copiar enlace de unión",
+      "copied": "Copiado"
+    },
+    "join": {
+      "failed": "No se pudo abrir el paquete del equipo: {{error}}",
+      "joined": "Te uniste a {{team}} y se aplicaron {{count}} elementos",
+      "confirm": "Unirse al equipo y aplicar lo seleccionado"
     }
   },
   "dbIntegrity": {

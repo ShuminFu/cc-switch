@@ -573,3 +573,44 @@ fn migrate_v27_to_v30_creates_provider_uptime_idempotently() -> Result<(), AppEr
     assert_eq!(rows, 1);
     Ok(())
 }
+
+#[test]
+fn migrate_v30_to_v31_gives_prompt_versions_stable_ids() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    // A v30 history table: no uid column.
+    conn.execute_batch(
+        "CREATE TABLE prompt_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, app_type TEXT NOT NULL,
+            prompt_id TEXT NOT NULL, name TEXT NOT NULL, content TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'edit', created_at INTEGER NOT NULL);
+         INSERT INTO prompt_versions (app_type, prompt_id, name, content, source, created_at)
+         VALUES ('claude', 'p1', 'Main', 'v1', 'edit', 10),
+                ('claude', 'p1', 'Main', 'v2', 'edit', 20),
+                ('claude', 'p1', 'Main', 'v2', 'edit', 20);",
+    )?;
+    Database::set_user_version(&conn, 30)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    let uids: Vec<String> = conn
+        .prepare("SELECT uid FROM prompt_versions ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(uids.len(), 3);
+    // Content-derived: the same on every device.
+    assert_eq!(
+        uids[0],
+        crate::database::dao::prompt_versions::prompt_version_uid(
+            "claude", "p1", "Main", "v1", "edit", 10
+        )
+    );
+    // Identical rows still get distinct ids (unique index).
+    assert_ne!(uids[1], uids[2]);
+    // Idempotent.
+    Database::migrate_v30_to_v31(&conn)?;
+    let again: Vec<String> = conn
+        .prepare("SELECT uid FROM prompt_versions ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(again, uids);
+    Ok(())
+}

@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { BundlePreview } from "@/lib/api/teamSync";
+import { PolicySummary } from "./PolicySummary";
 
 export interface BundleApplyRequest {
   selected: string[];
@@ -24,6 +25,8 @@ interface BundlePreviewDialogProps {
   preview: BundlePreview | null;
   overrides: string[];
   busy?: boolean;
+  /** CL-04: the join dialog subscribes and applies in one step. */
+  confirmLabel?: string;
   onApply: (request: BundleApplyRequest) => void;
   onCancel: () => void;
 }
@@ -45,6 +48,7 @@ export function BundlePreviewDialog({
   preview,
   overrides: initialOverrides,
   busy,
+  confirmLabel,
   onApply,
   onCancel,
 }: BundlePreviewDialogProps) {
@@ -194,6 +198,11 @@ export function BundlePreviewDialog({
             );
           })}
         </ul>
+        {preview?.policy && (
+          <div className="px-6">
+            <PolicySummary policy={preview.policy} />
+          </div>
+        )}
         {unchanged > 0 && (
           <p className="px-6 text-xs text-muted-foreground">
             {t("teamSync.team.unchangedCount", { count: unchanged })}
@@ -213,7 +222,7 @@ export function BundlePreviewDialog({
               })
             }
           >
-            {t("teamSync.team.apply")}
+            {confirmLabel ?? t("teamSync.team.apply")}
           </Button>
         </DialogFooter>
       </DialogContent>

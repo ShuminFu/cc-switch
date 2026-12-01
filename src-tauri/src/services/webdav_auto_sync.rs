@@ -3,13 +3,11 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 
 use crate::error::AppError;
-use crate::services::webdav_sync as webdav_sync_service;
 use crate::settings::{self, WebDavSyncSettings};
 
 const AUTO_SYNC_DEBOUNCE_MS: u64 = 1000;
@@ -52,6 +50,10 @@ pub fn should_trigger_for_table(table: &str) -> bool {
             | "skill_repos"
             | "settings"
             | "proxy_config"
+            // CL-01: routing rules, provider hooks and prompt history sync.
+            | "routing_rules"
+            | "provider_hooks"
+            | "prompt_versions"
     )
 }
 
@@ -79,81 +81,17 @@ fn should_run_auto_sync(settings: Option<&WebDavSyncSettings>) -> bool {
     sync.enabled && sync.auto_sync
 }
 
-fn persist_auto_sync_error(settings: &mut WebDavSyncSettings, error: &AppError) {
-    settings.status.last_error = Some(error.to_string());
-    settings.status.last_error_source = Some("auto".to_string());
-    let _ = settings::update_webdav_sync_status(settings.status.clone());
-}
-
-fn emit_auto_sync_status_updated(app: &AppHandle, status: &str, error: Option<&str>) {
-    let payload = match error {
-        Some(message) => json!({
-            "source": "auto",
-            "status": status,
-            "error": message,
-        }),
-        None => json!({
-            "source": "auto",
-            "status": status,
-        }),
-    };
-
-    if let Err(err) = app.emit("webdav-sync-status-updated", payload) {
-        log::debug!("[WebDAV] failed to emit sync status update event: {err}");
-    }
-}
-
 async fn run_auto_sync_upload(
     db: &Arc<crate::database::Database>,
     app: &AppHandle,
 ) -> Result<(), AppError> {
-    let mut settings = settings::get_webdav_sync_settings();
+    let settings = settings::get_webdav_sync_settings();
     if !should_run_auto_sync(settings.as_ref()) {
         return Ok(());
     }
-    // TS-01: in merge mode a local change is merged, never blindly uploaded
-    // over another device's changes.
-    if crate::services::sync_local::sync_mode() == crate::services::sync_local::SyncMode::Merge {
-        return crate::services::sync_poll::auto_merge(db, app).await;
-    }
-
-    let mut sync_settings = match settings.take() {
-        Some(value) => value,
-        None => return Ok(()),
-    };
-    let had_error = sync_settings.status.last_error.is_some();
-
-    let result = webdav_sync_service::run_with_sync_lock(webdav_sync_service::upload(
-        db,
-        &mut sync_settings,
-    ))
-    .await;
-    match result {
-        Ok(_) => {
-            emit_auto_sync_status_updated(app, "success", None);
-            // FEAT-15: auto sync runs often; only report a recovery.
-            if had_error {
-                crate::services::activity::record(
-                    db,
-                    crate::services::activity::ActivityKind::SyncDone,
-                    None,
-                    serde_json::json!({ "service": "WebDAV" }),
-                );
-            }
-            Ok(())
-        }
-        Err(err) => {
-            persist_auto_sync_error(&mut sync_settings, &err);
-            emit_auto_sync_status_updated(app, "error", Some(&err.to_string()));
-            crate::services::activity::record(
-                db,
-                crate::services::activity::ActivityKind::SyncFailed,
-                None,
-                serde_json::json!({ "service": "WebDAV", "error": err.to_string() }),
-            );
-            Err(err)
-        }
-    }
+    // TS-01 / CA-12: a local change is merged, never blindly uploaded over
+    // another device's changes.
+    crate::services::sync_poll::auto_merge(db, app).await
 }
 
 pub fn notify_db_changed(table: &str) {

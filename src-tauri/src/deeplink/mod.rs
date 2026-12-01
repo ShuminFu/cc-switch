@@ -14,6 +14,7 @@ mod prompt;
 mod provider;
 pub mod signature;
 mod skill;
+mod team;
 pub(crate) mod utils;
 
 #[cfg(test)]
@@ -40,7 +41,8 @@ pub(crate) use utils::redact_url_for_log;
 pub struct DeepLinkImportRequest {
     /// Protocol version (e.g., "v1")
     pub version: String,
-    /// Resource type to import: "provider" | "prompt" | "mcp" | "skill"
+    /// Resource type to import: "provider" | "prompt" | "mcp" | "skill" |
+    /// "profile" | "team" (CL-04 join link, path `/team`)
     pub resource: String,
 
     // ============ Common fields ============
@@ -148,6 +150,14 @@ pub struct DeepLinkImportRequest {
     /// Auto query interval in minutes (0 to disable)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_auto_interval: Option<u64>,
+
+    // ============ Team join link (CL-04) ============
+    /// Bundle URL of the team to join.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team_url: Option<String>,
+    /// The team's minisign public key (base64 of the key file).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
 
     // ============ Signature (SR-03) ============
     /// Set by the parser: `verified`, `unsigned` or `unknown_key`. Links whose

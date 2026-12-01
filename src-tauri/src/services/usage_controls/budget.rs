@@ -572,7 +572,16 @@ pub fn list_budgets(db: &Database) -> Vec<Budget> {
     load_json(db, BUDGETS_KEY)
 }
 
+/// Replace the budget list. Budgets locked by a team policy (CL-02) must be
+/// kept unchanged; used by the UI and the local API.
 pub fn save_budgets(db: &Database, budgets: &[Budget]) -> Result<(), AppError> {
+    crate::services::team_bundle::policy::check_budgets(db, budgets)?;
+    store_budgets(db, budgets)
+}
+
+/// Validate and store the budget list without the policy check (installing
+/// a team policy).
+pub(crate) fn store_budgets(db: &Database, budgets: &[Budget]) -> Result<(), AppError> {
     let mut seen = std::collections::HashSet::new();
     for b in budgets {
         b.validate()?;

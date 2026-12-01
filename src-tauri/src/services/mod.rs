@@ -55,9 +55,12 @@ pub mod statusline;
 pub mod stream_check;
 pub mod subscription;
 pub mod sync_crypto;
+pub mod sync_folder;
 pub mod sync_local;
 pub mod sync_merge;
 pub mod sync_poll;
+#[cfg(test)]
+mod sync_props_tests;
 pub mod sync_protocol;
 pub mod sync_records;
 pub mod sync_transport;

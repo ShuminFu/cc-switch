@@ -15,7 +15,6 @@ import type { ScheduledBackupEntry } from "@/types/generated/ScheduledBackupEntr
 import type { ScheduledBackupSettings } from "@/types/generated/ScheduledBackupSettings";
 import type { SyncConflict } from "@/types/generated/SyncConflict";
 import type { SyncDevice } from "@/types/generated/SyncDevice";
-import type { SyncMode } from "@/types/generated/SyncMode";
 import type { SyncOutcome } from "@/types/generated/SyncOutcome";
 import type { SyncOutcomeStatus } from "@/types/generated/SyncOutcomeStatus";
 import type { SyncPreferences } from "@/types/generated/SyncPreferences";
@@ -38,7 +37,6 @@ export type {
   ScheduledBackupSettings,
   SyncConflict,
   SyncDevice,
-  SyncMode,
   SyncOutcome,
   SyncOutcomeStatus,
   SyncPreferences,

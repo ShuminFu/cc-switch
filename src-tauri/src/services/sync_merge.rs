@@ -436,6 +436,8 @@ pub(crate) async fn merge_sync(
     t: &dyn SyncTransport,
     ctx: &MergeContext<'_>,
 ) -> Result<SyncOutcome, AppError> {
+    // CL-06: one machine at a time on a shared folder.
+    let _lock = t.lock().await?;
     let out = merge_sync_inner(t, ctx).await?;
     // TS-05: remember this device (not on every idle background poll).
     if !ctx.pull_only || out.applied_remote > 0 {
@@ -1085,6 +1087,83 @@ mod tests {
         let devices = list_devices(&t, "dev-b").await.unwrap();
         assert_eq!(devices.len(), 2);
         assert!(devices.iter().any(|d| d.device_id == "dev-b" && d.current));
+    }
+
+    fn hook(script: &str) -> crate::proxy::hooks::ProviderHook {
+        crate::proxy::hooks::ProviderHook {
+            app_type: "claude".into(),
+            provider_id: "p1".into(),
+            enabled: true,
+            script: script.into(),
+            updated_at: 0,
+        }
+    }
+
+    fn rule(id: &str, name: &str) -> crate::proxy::routing::RoutingRule {
+        crate::proxy::routing::RoutingRule {
+            id: id.into(),
+            name: name.into(),
+            enabled: true,
+            conditions: Default::default(),
+            target_provider_id: "p1".into(),
+            model_rewrite: None,
+        }
+    }
+
+    /// CL-01: routing rules, provider hooks and prompt history are records.
+    #[tokio::test]
+    #[serial]
+    async fn routing_rules_hooks_and_prompt_versions_merge_across_devices() {
+        use crate::proxy::{hooks, routing};
+        let _h = home();
+        let t = MemoryTransport::default();
+        let mut a = Device::new("dev-a");
+        let mut b = Device::new("dev-b");
+        add_provider(&a.db, "claude", "p1", "One", "sk-1");
+        hooks::save_hook(&a.db, &hook("function onRequest(r) { return r; }")).unwrap();
+        a.db.add_prompt_version("claude", "pr1", "Main", "v1", "edit")
+            .unwrap();
+        a.sync(&t).await;
+        b.sync(&t).await;
+        assert!(hooks::active_hook(&b.db, "claude", "p1").is_some());
+
+        // A creates a routing rule while B edits the hook.
+        routing::save_rules(&a.db, "claude", &[rule("r1", "Long context")]).unwrap();
+        hooks::save_hook(&b.db, &hook("function onRequest(r) { r.headers.x = '1'; }")).unwrap();
+        b.db.add_prompt_version("claude", "pr1", "Main", "v2 from B", "edit")
+            .unwrap();
+        assert_eq!(a.sync(&t).await.status, SyncOutcomeStatus::Uploaded);
+        let merged = b.sync(&t).await;
+        assert_eq!(merged.status, SyncOutcomeStatus::Merged);
+        a.sync(&t).await;
+        for d in [&a, &b] {
+            let rules = routing::list_rules(&d.db, "claude").unwrap();
+            assert_eq!(rules.len(), 1, "{}", d.id);
+            assert_eq!(rules[0].name, "Long context");
+            let h = hooks::active_hook(&d.db, "claude", "p1").unwrap();
+            assert!(h.script.contains("r.headers.x"), "{}", d.id);
+            let versions = d.db.list_prompt_versions("claude", "pr1").unwrap();
+            assert_eq!(versions.len(), 2, "{}", d.id);
+            assert_eq!(versions[0].content, "v2 from B");
+        }
+
+        // Saving the rules again unchanged is not a change.
+        routing::save_rules(&b.db, "claude", &[rule("r1", "Long context")]).unwrap();
+        assert_eq!(
+            crate::services::sync_records::unsynced_changes(&b.db, "dev-b").unwrap(),
+            0
+        );
+
+        // Both edit the same rule: the conflict reaches the dialog.
+        routing::save_rules(&a.db, "claude", &[rule("r1", "A's rule")]).unwrap();
+        routing::save_rules(&b.db, "claude", &[rule("r1", "B's rule")]).unwrap();
+        a.sync(&t).await;
+        let out = b.sync(&t).await;
+        assert_eq!(out.status, SyncOutcomeStatus::Conflicts);
+        assert_eq!(out.conflicts.len(), 1);
+        assert_eq!(out.conflicts[0].key, "routing_rule:r1");
+        assert_eq!(out.conflicts[0].kind, "routing_rule");
+        assert_eq!(out.conflicts[0].label, "B's rule");
     }
 
     #[test]

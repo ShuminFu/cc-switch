@@ -11,6 +11,11 @@
 //! | `profiles.activate` | `profile` (id or name), `scope`?, `cwd`? | mutation |
 //! | `proxy.status` | – | read |
 //! | `usage.today` | `app`? | read |
+//! | `budgets.list` | – | read |
+//! | `budgets.save` | `budgets` (the whole list) | mutation |
+//!
+//! Budgets locked by a team policy (CL-02) cannot be changed or removed
+//! through `budgets.save` (`team.policy_locked`), exactly as in the UI.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -34,6 +39,8 @@ pub const METHODS: &[(&str, bool)] = &[
     ("profiles.activate", true),
     ("proxy.status", false),
     ("usage.today", false),
+    ("budgets.list", false),
+    ("budgets.save", true),
 ];
 
 #[derive(Clone)]
@@ -100,9 +107,41 @@ pub async fn dispatch(ctx: &ApiContext, method: &str, params: Value) -> Result<V
         "profiles.activate" => activate_profile(ctx, params).await,
         "proxy.status" => proxy_status(&ctx.state).await,
         "usage.today" => blocking(ctx, move |c| usage_today(&c.state, &params)).await,
+        "budgets.list" => blocking(ctx, |c| list_budgets(&c.state)).await,
+        "budgets.save" => blocking(ctx, move |c| save_budgets(&c, &params)).await,
         _ => return Err(MethodError::NotFound),
     };
     result.map_err(MethodError::App)
+}
+
+fn list_budgets(state: &AppState) -> Result<Value, AppError> {
+    use crate::services::usage_controls::budget;
+    let locked = crate::services::team_bundle::policy::locks(&state.db).budget_ids;
+    let list: Vec<Value> = budget::list_budgets(&state.db)
+        .into_iter()
+        .map(|b| {
+            let mut v = serde_json::to_value(&b).unwrap_or(Value::Null);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("lockedByTeam".into(), json!(locked.contains(&b.id)));
+            }
+            v
+        })
+        .collect();
+    Ok(Value::Array(list))
+}
+
+fn save_budgets(ctx: &ApiContext, params: &Value) -> Result<Value, AppError> {
+    use crate::services::usage_controls::budget::{self, Budget};
+    let raw = params
+        .get("budgets")
+        .cloned()
+        .ok_or_else(|| AppError::InvalidInput("missing parameter: budgets".into()))?;
+    let budgets: Vec<Budget> = serde_json::from_value(raw)
+        .map_err(|e| AppError::InvalidInput(format!("invalid budgets: {e}")))?;
+    budget::save_budgets(&ctx.state.db, &budgets)?;
+    ctx.state.proxy_service.invalidate_limit_cache();
+    ctx.events.refresh_tray();
+    list_budgets(&ctx.state)
 }
 
 fn list_providers(state: &AppState, params: &Value) -> Result<Value, AppError> {

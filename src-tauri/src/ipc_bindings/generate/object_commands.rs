@@ -137,6 +137,17 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd_untyped("get_codex_oauth_quota", vec![("accountId?", opt(s()))]),
         // commands/coding_plan.rs
         cmd_untyped("get_coding_plan_quota", vec![("baseUrl", s()), ("apiKey", s()), ("accessKeyId?", opt(s())), ("secretAccessKey?", opt(s())), ("codingPlanProvider?", opt(s())), ("teamOrganizationId?", opt(s())), ("teamProjectId?", opt(s()))]),
+        // commands/collab.rs
+        cmd("check_team_bundle_updates", vec![], array(ty::<crate::services::team_bundle::TeamSubscription>())),
+        cmd("delete_team_signing_key", vec![], void()),
+        cmd("export_signed_team_bundle", vec![("team", s()), ("bundleVersion", num()), ("path", s()), ("passphrase", s())], s()),
+        cmd("generate_team_signing_key", vec![("passphrase", s()), ("replace", boolean())], ty::<crate::services::team_bundle::signing::TeamSigningKey>()),
+        cmd("get_folder_sync_settings", vec![], ty::<crate::services::sync_folder::FolderSyncSettings>()),
+        cmd("get_team_policy_status", vec![], ty::<crate::commands::TeamPolicyStatus>()),
+        cmd("get_team_signing_key", vec![], opt(ty::<crate::services::team_bundle::signing::TeamSigningKey>())),
+        cmd("preview_team_join", vec![("url", s()), ("publicKey", s())], ty::<crate::services::team_bundle::BundlePreview>()),
+        cmd("set_folder_sync_settings", vec![("enabled", boolean()), ("path", s()), ("autoSync", boolean())], ty::<crate::services::sync_folder::FolderSyncSettings>()),
+        cmd("sign_team_bundle_file", vec![("path", s()), ("passphrase", s())], s()),
         // commands/config.rs
         cmd("extract_common_config_snippet", vec![("appType", s()), ("settingsConfig?", opt(s()))], s()),
         cmd("get_app_config_path", vec![], s()),

@@ -91,7 +91,8 @@ impl Database {
                 name TEXT NOT NULL,
                 content TEXT NOT NULL,
                 source TEXT NOT NULL DEFAULT 'edit',
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                uid TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_prompt_versions_prompt
             ON prompt_versions(app_type, prompt_id, id);",

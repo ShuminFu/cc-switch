@@ -1,0 +1,69 @@
+[
+  {
+    "name": "edits to different items on both devices",
+    "resolve": "remote",
+    "ops": [
+      { "op": "edit", "dev": 0, "item": 0, "value": 0 },
+      { "op": "edit", "dev": 0, "item": 1, "value": 0 },
+      { "op": "sync", "dev": 0 },
+      { "op": "sync", "dev": 1 },
+      { "op": "edit", "dev": 0, "item": 0, "value": 1 },
+      { "op": "edit", "dev": 1, "item": 1, "value": 2 },
+      { "op": "sync", "dev": 0 },
+      { "op": "sync", "dev": 1 }
+    ]
+  },
+  {
+    "name": "same item edited on both, user keeps local",
+    "resolve": "local",
+    "ops": [
+      { "op": "edit", "dev": 0, "item": 2, "value": 0 },
+      { "op": "sync", "dev": 0 },
+      { "op": "sync", "dev": 1 },
+      { "op": "edit", "dev": 0, "item": 2, "value": 1 },
+      { "op": "edit", "dev": 1, "item": 2, "value": 3 },
+      { "op": "sync", "dev": 0 },
+      { "op": "sync", "dev": 1 }
+    ]
+  },
+  {
+    "name": "delete on one device, edit on the other",
+    "resolve": "remote",
+    "ops": [
+      { "op": "edit", "dev": 1, "item": 0, "value": 2 },
+      { "op": "edit", "dev": 1, "item": 3, "value": 2 },
+      { "op": "sync", "dev": 1 },
+      { "op": "sync", "dev": 0 },
+      { "op": "delete", "dev": 0, "item": 0 },
+      { "op": "edit", "dev": 1, "item": 0, "value": 1 },
+      { "op": "delete", "dev": 1, "item": 3 },
+      { "op": "sync", "dev": 1 }
+    ]
+  },
+  {
+    "name": "both devices create the same item before the first sync",
+    "resolve": "local",
+    "ops": [
+      { "op": "edit", "dev": 0, "item": 1, "value": 1 },
+      { "op": "edit", "dev": 1, "item": 1, "value": 2 },
+      { "op": "edit", "dev": 1, "item": 2, "value": 0 },
+      { "op": "sync", "dev": 1 },
+      { "op": "sync", "dev": 0 }
+    ]
+  },
+  {
+    "name": "edits without syncs in between",
+    "resolve": "remote",
+    "ops": [
+      { "op": "edit", "dev": 0, "item": 0, "value": 0 },
+      { "op": "edit", "dev": 0, "item": 0, "value": 1 },
+      { "op": "delete", "dev": 0, "item": 0 },
+      { "op": "edit", "dev": 1, "item": 3, "value": 3 },
+      { "op": "sync", "dev": 0 },
+      { "op": "edit", "dev": 0, "item": 0, "value": 2 },
+      { "op": "sync", "dev": 1 },
+      { "op": "delete", "dev": 1, "item": 3 },
+      { "op": "sync", "dev": 0 }
+    ]
+  }
+]

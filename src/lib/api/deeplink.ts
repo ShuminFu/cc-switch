@@ -1,6 +1,12 @@
 import { commands } from "@/types/generated/commands";
 
-export type ResourceType = "provider" | "prompt" | "mcp" | "skill" | "profile";
+export type ResourceType =
+  | "provider"
+  | "prompt"
+  | "mcp"
+  | "skill"
+  | "profile"
+  | "team";
 
 /** SR-03: result of verifying the link's optional `sig` parameter. */
 export type DeepLinkSignatureStatus = "verified" | "unsigned" | "unknown_key";
@@ -42,6 +48,10 @@ export interface DeepLinkImportRequest {
   // Profile fields (FEAT-09)
   action?: "activate" | "import";
   scope?: "claude" | "claude-desktop" | "codex";
+
+  // Team join link fields (CL-04)
+  teamUrl?: string;
+  publicKey?: string;
 
   // Config file fields
   config?: string;

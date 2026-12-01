@@ -1829,7 +1829,8 @@
       "unpricedRatePlaceholder": "不計入",
       "unpricedNote": "未定價用量按 {{rate}} / 百萬 token 計",
       "latestSession": "最近工作階段 {{id}}",
-      "noSession": "本週期內沒有工作階段"
+      "noSession": "本週期內沒有工作階段",
+      "lockedByTeam": "已被團隊 {{team}} 鎖定"
     },
     "forecast": {
       "title": "月底預測",
@@ -3691,7 +3692,9 @@
       "key_rotated": "已在 {{providers}} 個供應商中輪替 API 金鑰",
       "apply_rolled_back": "{{app}}：寫入 {{provider}} 的設定時在 {{file}} 失敗，已還原所有檔案（{{error}}）",
       "skill_updates_available": "有 {{count}} 個 Skill 可更新：{{skills}}",
-      "secret_detected": "{{app}}：提示詞中疑似包含密鑰（{{kinds}}）"
+      "secret_detected": "{{app}}：提示詞中疑似包含密鑰（{{kinds}}）",
+      "team_bundle_update": "團隊「{{service}}」發布了設定包版本 {{to}}",
+      "team_bundle_invalid": "團隊「{{service}}」的設定包未通過簽章驗證：{{error}}"
     },
     "notifyTitle": "同時發送系統通知",
     "kindLabels": {
@@ -3711,7 +3714,9 @@
       "key_rotated": "API 金鑰輪替",
       "apply_rolled_back": "已還原的設定寫入",
       "skill_updates_available": "Skill 更新",
-      "secret_detected": "提示詞中的密鑰"
+      "secret_detected": "提示詞中的密鑰",
+      "team_bundle_update": "團隊設定包更新",
+      "team_bundle_invalid": "無效的團隊設定包"
     },
     "openInspector": "在請求日誌中查看",
     "digestUptime": "{{name}}（{{app}}）：可用率 {{pct}}%，{{requests}} 個請求"
@@ -4018,8 +4023,7 @@
     },
     "merge": {
       "title": "逐項合併變更",
-      "descriptionOn": "供應商、MCP 伺服器、Skills、提示詞和專案逐項合併，不同裝置上的修改都會保留。同一項目在兩台裝置上都被修改時，由你選擇保留哪個版本。",
-      "descriptionOff": "舊模式：上傳和下載會取代整個設定，兩台裝置同時修改時可能遺失變更。此選項將在後續版本中移除。"
+      "descriptionOn": "供應商、MCP 伺服器、Skills、提示詞和專案逐項合併，不同裝置上的修改都會保留。同一項目在兩台裝置上都被修改時，由你選擇保留哪個版本。"
     },
     "background": {
       "title": "在背景檢查其他裝置的變更",
@@ -4036,7 +4040,10 @@
       "skill_repo": "Skill 儲存庫",
       "setting": "設定",
       "agent": "子代理",
-      "command": "斜線指令"
+      "command": "斜線指令",
+      "routing_rule": "路由規則",
+      "provider_hook": "供應商掛鉤",
+      "prompt_version": "提示詞版本"
     },
     "conflicts": {
       "title": "處理同步衝突",
@@ -4115,7 +4122,10 @@
       "keepLocal": "保留我的版本",
       "secretFor": "你的 {{field}} 金鑰",
       "unchangedCount": "{{count}} 個項目未變化。",
-      "apply": "套用所選項目"
+      "apply": "套用所選項目",
+      "updateAvailable": "有新版本 {{version}}，請透過「檢查更新」查看",
+      "checkAll": "立即檢查所有團隊",
+      "checkedAll": "已檢查團隊設定包"
     },
     "git": {
       "title": "Git 儲存庫",
@@ -4163,6 +4173,64 @@
       "rotate": "取代金鑰",
       "done": "已在 {{count}} 個供應商中取代金鑰",
       "partial": "已在 {{count}} 個供應商中取代金鑰，部分失敗：{{errors}}"
+    },
+    "folder": {
+      "title": "透過資料夾同步",
+      "description": "使用由 iCloud Drive、Dropbox、OneDrive 或網路共用在多台電腦之間保持同步的資料夾。變更會逐項合併，並以同步密碼加密。僅在未啟用 WebDAV 或 S3 同步時使用。",
+      "enabled": "啟用資料夾同步",
+      "path": "同步資料夾",
+      "browse": "選擇資料夾",
+      "autoSync": "變更後自動同步",
+      "saved": "資料夾同步設定已儲存",
+      "lastSync": "上次同步：{{time}}",
+      "conflictCopies": "雲端用戶端在資料夾中留下了 {{count}} 個衝突副本。CC Switch 會忽略它們；兩台電腦都同步後即可刪除。"
+    },
+    "policy": {
+      "title": "團隊政策",
+      "description": "訂閱期間，團隊要求的預算、路由規則和代理設定會保持鎖定。不符合政策的項目會列在這裡，不會被自動修改。",
+      "active": "團隊政策已生效",
+      "lockedCounts": "已鎖定：{{budgets}} 個預算、{{rules}} 條路由規則、{{proxy}} 項代理設定",
+      "compliant": "你的設定符合所有團隊政策。",
+      "violations": "違反政策的項目",
+      "violation": {
+        "base_url": "{{team}}：供應商 {{detail}} 使用了團隊不允許的 Base URL",
+        "budget": "{{team}}：預算「{{detail}}」缺失或與政策不一致",
+        "routing_rule": "{{team}}：路由規則「{{detail}}」缺失或與政策不一致",
+        "proxy": "{{team}}：代理設定 {{item}} 目前為 {{detail}}，政策要求其他值"
+      },
+      "summaryTitle": "此設定包包含團隊政策",
+      "allowedBaseUrls": "允許的 Base URL",
+      "budgets": "要求的預算",
+      "routingRules": "路由規則",
+      "proxy": "代理設定",
+      "listenAddress": "監聽位址",
+      "listenPort": "連接埠",
+      "enableLogging": "日誌",
+      "autoFailover": "自動故障轉移（{{app}}）",
+      "lockNote": "訂閱期間這些設定會保持鎖定，取消訂閱後即可解鎖。"
+    },
+    "signing": {
+      "title": "團隊簽章金鑰（團隊管理員）",
+      "description": "建立金鑰對，直接在這裡為設定包簽章，無需 minisign。私密金鑰以你的密碼加密並保存在系統鑰匙圈中；只需分享公開金鑰或加入連結。",
+      "passphrase": "簽章金鑰密碼（至少 8 個字元）",
+      "keyId": "金鑰 ID：{{id}}",
+      "publicKey": "團隊公開金鑰",
+      "copyPublicKey": "複製公開金鑰",
+      "replace": "更換金鑰",
+      "generate": "建立簽章金鑰",
+      "generated": "已建立團隊簽章金鑰",
+      "exportSigned": "匯出並簽章設定包",
+      "exported": "設定包已寫入 {{path}}，簽章已寫入 {{sig}}",
+      "signFile": "為設定包檔案簽章…",
+      "signed": "簽章已寫入 {{sig}}",
+      "bundleUrl": "已發布設定包的 URL（用於加入連結）",
+      "copyJoinLink": "複製加入連結",
+      "copied": "已複製"
+    },
+    "join": {
+      "failed": "無法開啟團隊設定包：{{error}}",
+      "joined": "已加入 {{team}} 並套用了 {{count}} 項",
+      "confirm": "加入團隊並套用所選項目"
     }
   },
   "dbIntegrity": {

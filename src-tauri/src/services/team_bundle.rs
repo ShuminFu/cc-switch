@@ -12,6 +12,14 @@
 //! Updating shows a per-item diff first. Items the member edited locally
 //! since the last apply, and items pinned as local overrides, are kept
 //! unless the member explicitly selects them.
+//!
+//! Phase 3: an optional signed `policy` (CL-02, `policy.rs`), a daily
+//! update check (CL-03, `updates.rs`) and signing inside the app (CL-05,
+//! `signing.rs`).
+
+pub mod policy;
+pub mod signing;
+pub mod updates;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -28,7 +36,7 @@ use crate::services::sync_records::{self, record_key};
 use crate::store::AppState;
 
 pub const BUNDLE_FORMAT: &str = "cc-switch-team-bundle";
-const SUBSCRIPTIONS_KEY: &str = "team_subscriptions";
+pub(crate) const SUBSCRIPTIONS_KEY: &str = "team_subscriptions";
 const MAX_BUNDLE_BYTES: usize = 4 * 1024 * 1024;
 
 // ─── Bundle document ─────────────────────────────────────────
@@ -119,6 +127,9 @@ pub struct TeamBundle {
     pub agents: Vec<BundleLibraryItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<BundleLibraryItem>,
+    /// CL-02: rules members see but cannot change while subscribed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<policy::TeamPolicy>,
 }
 
 /// One item of a bundle, keyed like a sync record (`provider:claude/x`).
@@ -255,6 +266,11 @@ pub fn parse_bundle(data: &[u8]) -> Result<TeamBundle, AppError> {
     for p in &bundle.prompts {
         p.app.parse::<AppType>()?;
     }
+    if let Some(policy) = &bundle.policy {
+        policy
+            .validate()
+            .map_err(|e| bundle_err(format!("policy: {e}")))?;
+    }
     Ok(bundle)
 }
 
@@ -306,6 +322,18 @@ pub struct TeamSubscription {
     /// Items pinned to the local version.
     #[serde(default)]
     pub overrides: Vec<String>,
+    /// CL-02: the policy of the last applied bundle (locks its items).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub policy: Option<policy::TeamPolicy>,
+    /// CL-03: when the background check last reached the bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional, type = "number"))]
+    pub last_checked_at: Option<i64>,
+    /// CL-03: a newer, correctly signed `bundleVersion` that is not applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional, type = "number"))]
+    pub available_version: Option<u64>,
 }
 
 pub fn list_subscriptions(state: &AppState) -> Result<Vec<TeamSubscription>, AppError> {
@@ -491,7 +519,7 @@ pub struct BundleItemDiff {
     pub fields: Vec<super::sync_merge::ConflictField>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(
     test,
@@ -506,6 +534,8 @@ pub struct BundlePreview {
     #[cfg_attr(test, ts(type = "number | null"))]
     pub previous_version: Option<u64>,
     pub items: Vec<BundleItemDiff>,
+    /// CL-02: the bundle's policy (installed and locked on apply).
+    pub policy: Option<policy::TeamPolicy>,
 }
 
 fn field_diff(old: Option<&Value>, new: Option<&Value>) -> Vec<super::sync_merge::ConflictField> {
@@ -611,6 +641,67 @@ fn local_record_hashes(state: &AppState) -> Result<HashMap<String, String>, AppE
         .collect())
 }
 
+/// What [`diff`] decides for one item (pure; QA-02 property tests).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ItemDecision {
+    pub change: BundleChange,
+    /// Edited locally since the last apply.
+    pub local_modified: bool,
+    /// Applied when the member accepts the defaults. Never true for an
+    /// item the member edited or pinned: their version is not overwritten
+    /// without an explicit choice.
+    pub selected_by_default: bool,
+}
+
+/// Classify a bundle item. `applied` is its hash as last applied, `hash`
+/// its hash in this bundle, `local` the local record hash (`None` when the
+/// item does not exist locally) and `applied_local` the local hash right
+/// after the last apply.
+pub(crate) fn classify(
+    applied: Option<&str>,
+    hash: &str,
+    local: Option<&str>,
+    applied_local: Option<&str>,
+    overridden: bool,
+) -> ItemDecision {
+    let change = match applied {
+        None if local.is_some() => BundleChange::Exists,
+        None => BundleChange::Added,
+        Some(prev) if prev == hash && local.is_some() => BundleChange::Unchanged,
+        Some(_) if local.is_none() => BundleChange::Added,
+        Some(_) => BundleChange::Changed,
+    };
+    let local_modified = match (applied_local, local) {
+        (Some(at_apply), Some(now)) => at_apply != now,
+        _ => false,
+    };
+    let selected_by_default = match change {
+        BundleChange::Added => true,
+        BundleChange::Changed => !local_modified && !overridden,
+        _ => false,
+    };
+    ItemDecision {
+        change,
+        local_modified,
+        selected_by_default,
+    }
+}
+
+/// Classify an item that left the bundle (`None`: already gone locally).
+pub(crate) fn classify_removed(
+    local: Option<&str>,
+    applied_local: Option<&str>,
+    overridden: bool,
+) -> Option<ItemDecision> {
+    local?;
+    let local_modified = applied_local != local;
+    Some(ItemDecision {
+        change: BundleChange::Removed,
+        local_modified,
+        selected_by_default: !local_modified && !overridden,
+    })
+}
+
 pub fn diff(
     state: &AppState,
     sub: &TeamSubscription,
@@ -624,18 +715,18 @@ pub fn diff(
         seen.insert(key.clone());
         let hash = item.hash();
         let local_exists = local_hashes.contains_key(&key);
-        let change = match sub.applied.get(&key) {
-            None if local_exists => BundleChange::Exists,
-            None => BundleChange::Added,
-            Some(prev) if *prev == hash && local_exists => BundleChange::Unchanged,
-            Some(_) if !local_exists => BundleChange::Added,
-            Some(_) => BundleChange::Changed,
-        };
-        let local_modified = match (sub.applied_local.get(&key), local_hashes.get(&key)) {
-            (Some(at_apply), Some(now)) => at_apply != now,
-            _ => false,
-        };
         let overridden = sub.overrides.contains(&key);
+        let ItemDecision {
+            change,
+            local_modified,
+            selected_by_default,
+        } = classify(
+            sub.applied.get(&key).map(String::as_str),
+            &hash,
+            local_hashes.get(&key).map(String::as_str),
+            sub.applied_local.get(&key).map(String::as_str),
+            overridden,
+        );
         let mut required = Vec::new();
         if let Item::Provider(p) = &item {
             let mut paths = Vec::new();
@@ -645,11 +736,6 @@ pub fn diff(
             }
         }
         let local_json = local_item_json(state, &item)?;
-        let selected_by_default = match change {
-            BundleChange::Added => true,
-            BundleChange::Changed => !local_modified && !overridden,
-            _ => false,
-        };
         out.push(BundleItemDiff {
             key,
             kind: item.kind().to_string(),
@@ -667,11 +753,14 @@ pub fn diff(
         });
     }
     for key in sub.applied.keys().filter(|k| !seen.contains(*k)) {
-        if !local_hashes.contains_key(key) {
-            continue;
-        }
-        let local_modified = sub.applied_local.get(key) != local_hashes.get(key);
         let overridden = sub.overrides.contains(key);
+        let Some(d) = classify_removed(
+            local_hashes.get(key).map(String::as_str),
+            sub.applied_local.get(key).map(String::as_str),
+            overridden,
+        ) else {
+            continue;
+        };
         out.push(BundleItemDiff {
             key: key.clone(),
             kind: sync_records::kind_of_key(key).to_string(),
@@ -680,10 +769,10 @@ pub fn diff(
                 .map(|(_, r)| r)
                 .unwrap_or(key)
                 .to_string(),
-            change: BundleChange::Removed,
-            local_modified,
+            change: d.change,
+            local_modified: d.local_modified,
             overridden,
-            selected_by_default: !local_modified && !overridden,
+            selected_by_default: d.selected_by_default,
             required_secrets: Vec::new(),
             fields: Vec::new(),
         });
@@ -694,6 +783,7 @@ pub fn diff(
         bundle_version: bundle.bundle_version,
         previous_version: sub.bundle_version,
         items: out,
+        policy: bundle.policy.clone().filter(|p| !p.is_empty()),
     })
 }
 
@@ -952,6 +1042,14 @@ pub fn apply(
         sub.applied.remove(&key);
         sub.applied_local.remove(&key);
     }
+    // CL-02: install the policy's budgets and rules, then lock them.
+    let new_policy = bundle.policy.clone().filter(|p| !p.is_empty());
+    if let Some(p) = &new_policy {
+        if let Err(e) = policy::install(&state.db, p) {
+            result.errors.push(format!("policy: {e}"));
+        }
+    }
+    sub.policy = new_policy;
     let local_hashes = local_record_hashes(state)?;
     for key in touched {
         if let Some(h) = local_hashes.get(&key) {
@@ -959,6 +1057,12 @@ pub fn apply(
         }
     }
     sub.bundle_version = Some(bundle.bundle_version);
+    if sub
+        .available_version
+        .is_some_and(|v| v <= bundle.bundle_version)
+    {
+        sub.available_version = None;
+    }
     sub.team = Some(bundle.team.clone());
     sub.last_applied_at = Some(chrono::Utc::now().timestamp_millis());
     update_sub(state, sub)?;
@@ -991,6 +1095,17 @@ pub fn export_bundle(
     bundle_version: u64,
     keys: Option<&[String]>,
 ) -> Result<String, AppError> {
+    export_bundle_with_policy(state, team, bundle_version, keys, None)
+}
+
+/// [`export_bundle`] with an optional team policy (CL-02).
+pub fn export_bundle_with_policy(
+    state: &AppState,
+    team: &str,
+    bundle_version: u64,
+    keys: Option<&[String]>,
+    policy: Option<policy::TeamPolicy>,
+) -> Result<String, AppError> {
     let wanted = |k: &str| keys.is_none_or(|ks| ks.iter().any(|x| x == k));
     let mut bundle = TeamBundle {
         format: BUNDLE_FORMAT.into(),
@@ -1005,6 +1120,7 @@ pub fn export_bundle(
         profiles: Vec::new(),
         agents: Vec::new(),
         commands: Vec::new(),
+        policy: policy.filter(|p| !p.is_empty()),
     };
     for app in AppType::all() {
         for (id, p) in state.db.get_all_providers(app.as_str())? {
@@ -1093,274 +1209,8 @@ pub fn export_bundle(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::database::Database;
-    use serial_test::serial;
-    use std::sync::Arc;
-
-    const V1: &str = include_str!("team_fixtures/bundle-v1.json");
-    const V1_SIG: &str = include_str!("team_fixtures/bundle-v1.json.sig");
-    const V2: &str = include_str!("team_fixtures/bundle-v2.json");
-    const V2_SIG: &str = include_str!("team_fixtures/bundle-v2.json.sig");
-    const PUBKEY: &str = include_str!("team_fixtures/team.key.pub");
-
-    fn setup() -> (tempfile::TempDir, AppState) {
-        let home = tempfile::tempdir().unwrap();
-        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
-        crate::secrets::install_memory_for_tests();
-        (home, AppState::new(Arc::new(Database::memory().unwrap())))
-    }
-
-    #[test]
-    fn signed_bundle_verifies_and_tampering_is_rejected() {
-        let b = verify_bundle(V1.as_bytes(), V1_SIG, PUBKEY).unwrap();
-        assert_eq!(b.team, "Acme");
-        assert_eq!(b.providers.len(), 1);
-        let tampered = V1.replace("relay.acme.example", "evil.example");
-        let err = verify_bundle(tampered.as_bytes(), V1_SIG, PUBKEY).unwrap_err();
-        assert_eq!(err.code(), "team.signature_invalid");
-        // A signature for another document does not verify either.
-        assert!(verify_bundle(V2.as_bytes(), V1_SIG, PUBKEY).is_err());
-    }
-
-    #[test]
-    fn bundles_with_secrets_are_rejected() {
-        let leaked = V1.replace(
-            "\"ANTHROPIC_AUTH_TOKEN\": \"\"",
-            "\"ANTHROPIC_AUTH_TOKEN\": \"sk-leaked\"",
-        );
-        let err = parse_bundle(leaked.as_bytes()).unwrap_err();
-        assert_eq!(err.code(), "team.bundle_contains_secret");
-    }
-
-    #[test]
-    #[serial]
-    fn subscribe_preview_apply_then_update_with_diff() {
-        let (_home, state) = setup();
-        let sub = subscribe(
-            &state,
-            "Acme",
-            "https://example.invalid/bundle.json",
-            PUBKEY,
-        )
-        .unwrap();
-        let v1 = verify_bundle(V1.as_bytes(), V1_SIG, PUBKEY).unwrap();
-
-        let preview = diff(&state, &sub, &v1).unwrap();
-        assert!(preview
-            .items
-            .iter()
-            .all(|i| i.change == BundleChange::Added));
-        let provider = preview
-            .items
-            .iter()
-            .find(|i| i.key == "provider:claude/acme-relay")
-            .unwrap();
-        assert_eq!(provider.required_secrets, vec!["env.ANTHROPIC_AUTH_TOKEN"]);
-
-        // The member enters their own key; it goes to the keychain.
-        let selected: Vec<String> = preview.items.iter().map(|i| i.key.clone()).collect();
-        let mut secrets = HashMap::new();
-        secrets.insert(
-            "provider:claude/acme-relay".to_string(),
-            HashMap::from([(
-                "env.ANTHROPIC_AUTH_TOKEN".to_string(),
-                "sk-member-own".to_string(),
-            )]),
-        );
-        let res = apply(&state, &sub.id, &v1, &selected, &secrets, None).unwrap();
-        assert!(res.errors.is_empty(), "{:?}", res.errors);
-        assert_eq!(res.applied.len(), 4);
-        let p = state
-            .db
-            .get_provider_by_id("acme-relay", "claude")
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            p.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
-            "sk-member-own"
-        );
-        assert!(state
-            .db
-            .get_all_mcp_servers()
-            .unwrap()
-            .contains_key("acme-docs"));
-
-        // Member edits the prompt locally; v2 changes provider + prompt and
-        // drops the MCP server.
-        let sub = find_sub(&state, &sub.id).unwrap();
-        let mut prompt = state.db.get_prompts("claude").unwrap()["acme-style"].clone();
-        prompt.content = "My own tweaks".into();
-        state.db.save_prompt("claude", &prompt).unwrap();
-
-        let v2 = verify_bundle(V2.as_bytes(), V2_SIG, PUBKEY).unwrap();
-        let preview = diff(&state, &sub, &v2).unwrap();
-        assert_eq!(preview.previous_version, Some(1));
-        let get = |k: &str| preview.items.iter().find(|i| i.key == k).unwrap().clone();
-        let prov = get("provider:claude/acme-relay");
-        assert_eq!(prov.change, BundleChange::Changed);
-        assert!(prov.selected_by_default);
-        assert!(prov.required_secrets.is_empty(), "key already set locally");
-        assert!(prov.fields.iter().any(|f| f.field == "name"));
-        let json = serde_json::to_string(&prov).unwrap();
-        assert!(!json.contains("sk-member-own"), "diff never shows keys");
-        let pr = get("prompt:claude/acme-style");
-        assert!(pr.local_modified && !pr.selected_by_default);
-        let mcp = get("mcp:acme-docs");
-        assert_eq!(mcp.change, BundleChange::Removed);
-        assert_eq!(
-            get("skill_repo:acme/skills").change,
-            BundleChange::Unchanged
-        );
-
-        // Accept the defaults and pin the prompt as a local override.
-        let selected: Vec<String> = preview
-            .items
-            .iter()
-            .filter(|i| i.selected_by_default)
-            .map(|i| i.key.clone())
-            .collect();
-        let res = apply(
-            &state,
-            &sub.id,
-            &v2,
-            &selected,
-            &HashMap::new(),
-            Some(vec!["prompt:claude/acme-style".into()]),
-        )
-        .unwrap();
-        assert!(res.errors.is_empty(), "{:?}", res.errors);
-        let p = state
-            .db
-            .get_provider_by_id("acme-relay", "claude")
-            .unwrap()
-            .unwrap();
-        assert_eq!(p.name, "Acme Relay (EU)");
-        assert_eq!(
-            p.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
-            "sk-member-own"
-        );
-        assert_eq!(
-            state.db.get_prompts("claude").unwrap()["acme-style"].content,
-            "My own tweaks"
-        );
-        assert!(!state
-            .db
-            .get_all_mcp_servers()
-            .unwrap()
-            .contains_key("acme-docs"));
-        let sub = find_sub(&state, &sub.id).unwrap();
-        assert_eq!(sub.bundle_version, Some(2));
-        assert_eq!(sub.overrides, vec!["prompt:claude/acme-style".to_string()]);
-    }
-
-    #[test]
-    #[serial]
-    fn export_strips_secrets_and_round_trips() {
-        let (_home, state) = setup();
-        state
-            .db
-            .save_provider("claude", &{
-                let mut p = Provider::with_id(
-                    "p".into(),
-                    "P".into(),
-                    serde_json::json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-admin", "ANTHROPIC_BASE_URL": "https://x"}}),
-                    None,
-                );
-                // RT-07: neither the CA bundle nor its path leave the machine.
-                let ca = _home.path().join("corp-ca.pem");
-                std::fs::write(&ca, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
-                    .unwrap();
-                p.meta = Some(crate::provider::ProviderMeta {
-                    ca_bundle: Some(ca.to_string_lossy().to_string()),
-                    outbound_proxy: Some("http://corp-proxy:3128".into()),
-                    ..Default::default()
-                });
-                p
-            })
-            .unwrap();
-        // EX-01: MCP secrets (kept in the keychain) never reach a bundle.
-        let mcp = McpServer {
-            id: "gh".into(),
-            name: "GitHub".into(),
-            server: serde_json::json!({"command": "npx", "args": ["gh-mcp"],
-                "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_adminSECRET", "LOG": "1"}}),
-            apps: Default::default(),
-            description: None,
-            homepage: None,
-            docs: None,
-            tags: Vec::new(),
-        };
-        state.db.save_mcp_server(&mcp).unwrap();
-        let text = export_bundle(&state, "Acme", 7, None).unwrap();
-        assert!(!text.contains("sk-admin"));
-        assert!(!text.contains("ghp_adminSECRET"));
-        assert!(!text.contains(crate::secrets::REF_PREFIX));
-        let bundle = parse_bundle(text.as_bytes()).unwrap();
-        assert_eq!(bundle.mcp_servers[0].server["env"]["LOG"], "1");
-        // Applying the bundle keeps the member's own token.
-        apply_item(&state, &Item::Mcp(bundle.mcp_servers[0].clone()), None).unwrap();
-        assert_eq!(
-            state.db.get_all_mcp_servers().unwrap()["gh"].server["env"]
-                ["GITHUB_PERSONAL_ACCESS_TOKEN"],
-            "ghp_adminSECRET"
-        );
-        assert!(!text.contains("BEGIN CERTIFICATE"));
-        assert!(!text.contains("corp-ca.pem"));
-        let parsed = parse_bundle(text.as_bytes()).unwrap();
-        assert_eq!(parsed.bundle_version, 7);
-        assert_eq!(
-            parsed.providers[0].settings_config["env"]["ANTHROPIC_BASE_URL"],
-            "https://x"
-        );
-    }
-
-    /// AG-06 / AG-07: agents and commands travel in bundles and sync records.
-    #[test]
-    #[serial]
-    fn agents_and_commands_are_bundle_items_and_sync_records() {
-        let (home, state) = setup();
-        let agent = crate::services::library::upsert(
-            &state.db,
-            LibraryKind::Agent,
-            LibraryItem {
-                id: "rev".into(),
-                name: "reviewer".into(),
-                content: "---\ndescription: Reviews\n---\nBe careful.\n".into(),
-                apps: Vec::new(),
-                created_at: None,
-                updated_at: None,
-            },
-        )
-        .unwrap();
-        crate::services::library::set_enabled(
-            &state.db,
-            LibraryKind::Agent,
-            &agent.id,
-            &AppType::Claude,
-            true,
-        )
-        .unwrap();
-        let records = sync_records::local_records(&state.db).unwrap();
-        assert!(records.contains_key("agent:rev"), "{:?}", records.keys());
-
-        let text = export_bundle(&state, "Acme", 1, None).unwrap();
-        let bundle = parse_bundle(text.as_bytes()).unwrap();
-        assert_eq!(bundle.agents.len(), 1);
-        assert_eq!(bundle.agents[0].apps, vec!["claude".to_string()]);
-        assert!(bundle.commands.is_empty());
-
-        // A member without the agent gets the row and the file.
-        crate::services::library::delete(&state.db, LibraryKind::Agent, "rev").unwrap();
-        let file = home.path().join(".claude/agents/reviewer.md");
-        assert!(!file.exists());
-        apply_item(&state, &Item::Agent(bundle.agents[0].clone()), None).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            "---\ndescription: Reviews\n---\nBe careful.\n"
-        );
-        remove_item(&state, "agent:rev").unwrap();
-        assert!(!file.exists());
-    }
-}
+mod phase3_tests;
+#[cfg(test)]
+mod props_tests;
+#[cfg(test)]
+mod tests;

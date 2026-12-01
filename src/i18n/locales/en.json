@@ -1829,7 +1829,8 @@
       "unpricedRatePlaceholder": "Not counted",
       "unpricedNote": "unpriced usage at {{rate}} / 1M tokens",
       "latestSession": "latest session {{id}}",
-      "noSession": "no session in this period"
+      "noSession": "no session in this period",
+      "lockedByTeam": "Locked by team {{team}}"
     },
     "forecast": {
       "title": "Month-end forecast",
@@ -3691,7 +3692,9 @@
       "key_rotated": "API key rotated in {{providers}} providers",
       "apply_rolled_back": "{{app}}: writing the config for {{provider}} failed at {{file}}; all files were rolled back ({{error}})",
       "skill_updates_available": "Skill updates available ({{count}}): {{skills}}",
-      "secret_detected": "{{app}}: a prompt contained a possible secret ({{kinds}})"
+      "secret_detected": "{{app}}: a prompt contained a possible secret ({{kinds}})",
+      "team_bundle_update": "Team \"{{service}}\" published bundle version {{to}}",
+      "team_bundle_invalid": "Team \"{{service}}\" bundle failed the signature check: {{error}}"
     },
     "notifyTitle": "Also show a system notification for",
     "kindLabels": {
@@ -3711,7 +3714,9 @@
       "key_rotated": "API key rotations",
       "apply_rolled_back": "Rolled-back config writes",
       "skill_updates_available": "Skill updates",
-      "secret_detected": "Secrets in prompts"
+      "secret_detected": "Secrets in prompts",
+      "team_bundle_update": "Team bundle updates",
+      "team_bundle_invalid": "Invalid team bundles"
     },
     "openInspector": "Open in inspector",
     "digestUptime": "{{name}} ({{app}}): {{pct}}% uptime, {{requests}} requests"
@@ -4018,8 +4023,7 @@
     },
     "merge": {
       "title": "Merge changes item by item",
-      "descriptionOn": "Providers, MCP servers, skills, prompts and profiles are merged one by one, so edits made on different devices are kept. When the same item changed on both devices you choose which version wins.",
-      "descriptionOff": "Legacy mode: upload and download replace the whole configuration. Concurrent edits on two devices can be lost. This option will be removed in a future release."
+      "descriptionOn": "Providers, MCP servers, skills, prompts and profiles are merged one by one, so edits made on different devices are kept. When the same item changed on both devices you choose which version wins."
     },
     "background": {
       "title": "Check for changes from other devices in the background",
@@ -4036,7 +4040,10 @@
       "skill_repo": "Skill repository",
       "setting": "Setting",
       "agent": "Subagent",
-      "command": "Slash command"
+      "command": "Slash command",
+      "routing_rule": "Routing rule",
+      "provider_hook": "Provider hook",
+      "prompt_version": "Prompt version"
     },
     "conflicts": {
       "title": "Resolve sync conflicts",
@@ -4115,7 +4122,10 @@
       "keepLocal": "Keep my version",
       "secretFor": "Your key for {{field}}",
       "unchangedCount": "{{count}} items are unchanged.",
-      "apply": "Apply selected"
+      "apply": "Apply selected",
+      "updateAvailable": "Version {{version}} is available — review it with \"Check for updates\"",
+      "checkAll": "Check all teams now",
+      "checkedAll": "Team bundles checked"
     },
     "git": {
       "title": "Git repository",
@@ -4163,6 +4173,64 @@
       "rotate": "Replace key",
       "done": "Key replaced in {{count}} providers",
       "partial": "Key replaced in {{count}} providers; some failed: {{errors}}"
+    },
+    "folder": {
+      "title": "Sync through a folder",
+      "description": "Use a folder that iCloud Drive, Dropbox, OneDrive or a network share keeps in step between your computers. Changes are merged item by item and encrypted with the sync passphrase. Used when no WebDAV or S3 sync is enabled.",
+      "enabled": "Enable folder sync",
+      "path": "Sync folder",
+      "browse": "Choose folder",
+      "autoSync": "Sync automatically after changes",
+      "saved": "Folder sync settings saved",
+      "lastSync": "Last sync: {{time}}",
+      "conflictCopies": "The cloud client left {{count}} conflict copies in the folder. CC Switch ignores them; delete them once both computers have synced."
+    },
+    "policy": {
+      "title": "Team policies",
+      "description": "Budgets, routing rules and proxy settings required by a team stay locked while you are subscribed. Anything that does not follow a policy is listed here; nothing is changed for you.",
+      "active": "Team policy active",
+      "lockedCounts": "Locked: {{budgets}} budgets, {{rules}} routing rules, {{proxy}} proxy settings",
+      "compliant": "Your configuration follows every team policy.",
+      "violations": "Policy violations",
+      "violation": {
+        "base_url": "{{team}}: provider {{detail}} uses a base URL the team does not allow",
+        "budget": "{{team}}: the budget \"{{detail}}\" is missing or differs from the policy",
+        "routing_rule": "{{team}}: the routing rule \"{{detail}}\" is missing or differs from the policy",
+        "proxy": "{{team}}: proxy setting {{item}} is {{detail}}, the policy requires another value"
+      },
+      "summaryTitle": "This bundle includes a team policy",
+      "allowedBaseUrls": "Allowed base URLs",
+      "budgets": "Required budgets",
+      "routingRules": "Routing rules",
+      "proxy": "Proxy settings",
+      "listenAddress": "Listen address",
+      "listenPort": "Port",
+      "enableLogging": "Logging",
+      "autoFailover": "Auto failover ({{app}})",
+      "lockNote": "These stay locked while you are subscribed; unsubscribing unlocks them."
+    },
+    "signing": {
+      "title": "Team signing key (team admins)",
+      "description": "Create a key pair to sign bundles here instead of with minisign. The secret key is encrypted with your passphrase and kept in the system keychain; share only the public key or a join link.",
+      "passphrase": "Signing key passphrase (at least 8 characters)",
+      "keyId": "Key ID: {{id}}",
+      "publicKey": "Team public key",
+      "copyPublicKey": "Copy public key",
+      "replace": "Replace key",
+      "generate": "Create signing key",
+      "generated": "Team signing key created",
+      "exportSigned": "Export and sign bundle",
+      "exported": "Bundle written to {{path}}, signature to {{sig}}",
+      "signFile": "Sign a bundle file…",
+      "signed": "Signature written to {{sig}}",
+      "bundleUrl": "Published bundle URL (for the join link)",
+      "copyJoinLink": "Copy join link",
+      "copied": "Copied"
+    },
+    "join": {
+      "failed": "Could not open the team bundle: {{error}}",
+      "joined": "Joined {{team}} and applied {{count}} items",
+      "confirm": "Join team and apply selected"
     }
   },
   "dbIntegrity": {

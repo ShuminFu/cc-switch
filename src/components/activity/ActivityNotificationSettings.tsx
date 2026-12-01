@@ -22,6 +22,8 @@ export const ACTIVITY_KINDS: ActivityKind[] = [
   "apply_rolled_back",
   "skill_updates_available",
   "secret_detected",
+  "team_bundle_update",
+  "team_bundle_invalid",
 ];
 
 /** FEAT-15: choose which activity kinds also raise an OS notification. */
