@@ -28,3 +28,32 @@ omitted it on the real streaming path; both now match the spec.
 | `chat__stream_corpus_matches_snapshot` `corpus #5` | tool block start without `input` → with `"input":{}` | same |
 | `gemini__gemini_stream_corpus_matches_snapshot` `corpus #2` | tool block start without `input` → with `"input":{}` | same |
 | `gemini__gemini_stream_corpus_matches_snapshot` `corpus #7` | tool block start `{"type":"tool_use","id":"f","name":"n"}` → same plus `"input":{}` | same |
+
+## 2. Codex bridges: one terminal event per response
+
+Spec: OpenAI Responses streaming. A response's event stream ends with exactly one
+terminal event (`response.completed`, `response.incomplete` or `response.failed`); no
+item or delta events follow it. The Codex → Chat bridge (the old `CodexBridge::Chat`
+behaviour) still sent `response.failed` when the upstream connection broke after the
+response had completed, and kept encoding chunks that arrived after `[DONE]`. The Codex →
+Anthropic bridge already stopped at the terminal event; the Responses encoder now does
+this for both bridges.
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `codex__chat_stream_corpus_matches_snapshot` `corpus #0`, `#1`, `#2`, `#5`, `#13`, `#15`, `#16` (the 8 variants with a transport error after the stream) | `… response.completed, response.failed{error:"Stream error: connection reset"}` → `… response.completed` | the response already completed; a second terminal event contradicts it |
+| `codex__chat_stream_corpus_matches_snapshot` `corpus #9` (all 16 variants; chunks after `[DONE]`, then an error chunk) | `… response.completed, output_item.added(reasoning) … output_text.delta("b"), response.failed` → `… response.completed` | no events after the terminal event |
+
+## 3. Codex → Anthropic: custom tool input is sent as a delta before `done`
+
+Spec: OpenAI Responses streaming. A custom tool call's input streams as
+`response.custom_tool_call_input.delta` events followed by
+`response.custom_tool_call_input.done`. Both Codex bridges hold the input back while
+streaming (it is rewritten at the end); the Chat bridge then sent it as one delta plus
+`done`, the Anthropic bridge sent only `done`, so a client that assembles the input from
+deltas got an empty input. Both now send the delta.
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `codex__anthropic_stream_corpus_matches_snapshot` `corpus #0` (the 8 variants with the full Codex tool context) | `custom_tool_call_input.done("*** Begin")` → `custom_tool_call_input.delta("*** Begin")`, then the same `done` | matches the delta-then-done sequence of the spec |
+| `codex__response_corpus_matches_snapshot` `anthropic_response #5` (JSON-to-SSE replay with the full tool context) | same as above | same |

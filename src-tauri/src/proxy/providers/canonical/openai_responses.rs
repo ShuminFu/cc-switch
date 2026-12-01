@@ -1215,6 +1215,10 @@ impl StreamEncoder {
 
 impl OpenAiResponsesCodec {
     fn encode_stream_bytes(&mut self, event: StreamEvent) -> Vec<Bytes> {
+        // 一个响应只有一个生命周期：终止事件（completed / failed）之后什么都不再发
+        if self.stream.completed {
+            return Vec::new();
+        }
         match event {
             StreamEvent::Metadata {
                 id,
@@ -1255,9 +1259,6 @@ impl OpenAiResponsesCodec {
                 Vec::new()
             }
             StreamEvent::MessageStop => {
-                if self.stream.completed {
-                    return Vec::new();
-                }
                 let mut events = self.stream.ensure_started();
                 let (status, incomplete_reason) = self
                     .stream
@@ -1275,10 +1276,6 @@ impl OpenAiResponsesCodec {
                 events
             }
             StreamEvent::Error { kind, message } => {
-                // 旧 Chat 桥接即使已经 completed 也会再发 response.failed
-                if self.stream.completed && self.bridge == CodexBridge::Anthropic {
-                    return Vec::new();
-                }
                 self.stream.completed = true;
                 let mut error = json!({ "message": message });
                 if !kind.is_empty() {
@@ -1472,8 +1469,9 @@ impl OpenAiResponsesCodec {
                 if !truncated {
                     if self.tool_context.is_custom_tool_chat_name(&name) {
                         let input = custom_tool_input_from_chat_arguments(&arguments);
-                        // 旧 Chat 桥接会先补发一次完整的 input delta
-                        if self.bridge == CodexBridge::Chat && !input.is_empty() {
+                        // 流式期间压住了 custom 工具的增量：结束时把完整输入作为一次
+                        // delta 发出，再发 done（与官方事件顺序一致）
+                        if !input.is_empty() {
                             events.push(sse::custom_tool_call_input_delta(
                                 output_index,
                                 &item_id,
