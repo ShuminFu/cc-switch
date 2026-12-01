@@ -4,7 +4,8 @@
  * pack signed by a trusted vendor key is shown with an Install button, and
  * installing uses exactly the reviewed bytes.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -31,7 +32,7 @@ export default function PackImportPanel({
     retry: false,
     staleTime: Infinity,
   });
-  const install = useMutation({
+  const install = useAppMutation({
     mutationFn: (sha256: string) => packsApi.install(sha256),
     onSuccess: async (pack) => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.packs.all });

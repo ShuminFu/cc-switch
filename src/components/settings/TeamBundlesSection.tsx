@@ -4,7 +4,8 @@
  * signature verification and the deep-link review (CCS-407).
  */
 import { useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -106,7 +107,7 @@ function ImportReview({
     };
   }, [bundle.mcpServers, selection.mcpServers]);
 
-  const importBundle = useMutation({
+  const importBundle = useAppMutation({
     mutationFn: () =>
       teamBundlesApi.import(path, selection, trustSigner, allowUnusual),
     onSuccess: async (result) => {
@@ -398,7 +399,7 @@ export function TeamBundlesSection() {
     queryFn: () => mcpApi.getAllServers(),
   });
 
-  const generate = useMutation({
+  const generate = useAppMutation({
     mutationFn: () => teamBundlesApi.generateSigningKey(),
     onSuccess: () =>
       queryClient.invalidateQueries({
@@ -406,7 +407,7 @@ export function TeamBundlesSection() {
       }),
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
-  const exportBundle = useMutation({
+  const exportBundle = useAppMutation({
     mutationFn: async () => {
       const path = await settingsApi.saveFileDialog(
         `${name.trim() || "team"}.ccswitch-bundle.json`,
@@ -424,7 +425,7 @@ export function TeamBundlesSection() {
     },
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
-  const openBundle = useMutation({
+  const openBundle = useAppMutation({
     mutationFn: async () => {
       const path = await settingsApi.openFileDialog();
       if (!path) return null;
@@ -433,7 +434,7 @@ export function TeamBundlesSection() {
     onSuccess: (result) => result && setReview(result),
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
-  const removeTrusted = useMutation({
+  const removeTrusted = useAppMutation({
     mutationFn: (keyId: string) => teamBundlesApi.removeTrustedKey(keyId),
     onSuccess: () =>
       queryClient.invalidateQueries({

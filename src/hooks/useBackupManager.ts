@@ -1,4 +1,5 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { backupsApi } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
 import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
@@ -15,13 +16,13 @@ export function useBackupManager() {
     queryFn: () => backupsApi.listDbBackups(),
   });
 
-  const createMutation = useMutation({
+  const createMutation = useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: () => backupsApi.createDbBackup(),
     onSuccess: () => refetch(),
   });
 
-  const restoreMutation = useMutation({
+  const restoreMutation = useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (filename: string) => backupsApi.restoreDbBackup(filename),
     onSuccess: async () => {
@@ -32,7 +33,7 @@ export function useBackupManager() {
     },
   });
 
-  const renameMutation = useMutation({
+  const renameMutation = useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: ({
       oldFilename,
@@ -44,7 +45,7 @@ export function useBackupManager() {
     onSuccess: () => refetch(),
   });
 
-  const deleteMutation = useMutation({
+  const deleteMutation = useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (filename: string) => backupsApi.deleteDbBackup(filename),
     onSuccess: () => refetch(),

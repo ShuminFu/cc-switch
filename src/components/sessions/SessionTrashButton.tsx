@@ -3,7 +3,8 @@
  * A toolbar button opens the trash list with restore / delete-forever.
  */
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ArchiveRestore, RotateCcw, Trash, Trash2 } from "lucide-react";
@@ -74,7 +75,7 @@ export function SessionTrashDialog({
     await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
   };
 
-  const restore = useMutation({
+  const restore = useAppMutation({
     mutationFn: (id: string) => sessionTrashApi.restore(id),
     onSuccess: async () => {
       await refresh();
@@ -86,7 +87,7 @@ export function SessionTrashDialog({
       }),
   });
 
-  const purge = useMutation({
+  const purge = useAppMutation({
     mutationFn: (id?: string) => sessionTrashApi.purge(id),
     onSuccess: refresh,
     onError: (error) => toast.error(extractErrorMessage(error)),

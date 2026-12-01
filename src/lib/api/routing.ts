@@ -1,5 +1,6 @@
 import { typedInvoke } from "./commands";
 import type {
+  AppPolicy,
   BudgetStatus,
   CooldownView,
   LimitUsage,
@@ -48,6 +49,11 @@ export const routingApi = {
 
   async setPolicy(policy: RoutingPolicy): Promise<void> {
     await typedInvoke("set_routing_policy", { policy });
+  },
+
+  /** Replaces one app's policy, keeping the rest as stored (CCS-1026). */
+  async setAppPolicy(appType: string, policy: AppPolicy): Promise<void> {
+    await typedInvoke("set_app_routing_policy", { appType, policy });
   },
 
   /** Spend against every configured budget of an app (CCS-701). */

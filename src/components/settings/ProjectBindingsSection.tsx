@@ -5,7 +5,8 @@
  * in that directory.
  */
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { FolderOpen, Trash2 } from "lucide-react";
@@ -53,7 +54,7 @@ export function ProjectBindingsSection() {
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.projectBindings });
 
-  const bind = useMutation({
+  const bind = useAppMutation({
     mutationFn: () =>
       providersApi.bindProjectProvider(path.trim(), app, providerId, mode),
     onSuccess: async () => {
@@ -63,7 +64,7 @@ export function ProjectBindingsSection() {
     },
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
-  const unbind = useMutation({
+  const unbind = useAppMutation({
     mutationFn: ({ path, app }: { path: string; app: AppId }) =>
       providersApi.unbindProjectProvider(path, app),
     onSuccess: refresh,

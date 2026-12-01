@@ -91,3 +91,51 @@ export function useList(app: string) {
     expect(messages).toEqual([expect.stringMatching(/providersListOptions/)]);
   });
 });
+
+describe("lint: one error toast per failed action (CCS-1025)", () => {
+  async function ruleMessages(filePath: string, code: string, rule: string) {
+    const [result] = await eslint.lintText(code, {
+      filePath: path.join(root, filePath),
+    });
+    return result.messages.filter((m) => m.ruleId === rule);
+  }
+
+  it("rejects a discarded or handler-returned mutateAsync promise", async () => {
+    const messages = await restrictedSyntax(
+      "src/components/settings/NewSection.tsx",
+      `export function A({ m, run }: { m: { mutateAsync: () => Promise<void> }; run: () => Promise<void> }) {
+  void m.mutateAsync();
+  return (
+    <>
+      <button onClick={() => m.mutateAsync()}>a</button>
+      <button onClick={m.mutateAsync}>b</button>
+      <button onClick={() => void run()}>ok</button>
+    </>
+  );
+}
+`,
+    );
+    expect(messages).toHaveLength(3);
+    expect(messages.every((m) => m.includes("CCS-1025"))).toBe(true);
+  });
+
+  it("requires useAppMutation outside src/lib/query", async () => {
+    const code = `import { useMutation } from "@tanstack/react-query";
+export const useX = () => useMutation({ mutationFn: async () => 1 });
+`;
+    expect(
+      await ruleMessages(
+        "src/components/settings/NewSection.tsx",
+        code,
+        "no-restricted-imports",
+      ),
+    ).toHaveLength(1);
+    expect(
+      await ruleMessages(
+        "src/lib/query/newThing.ts",
+        code,
+        "no-restricted-imports",
+      ),
+    ).toHaveLength(0);
+  });
+});

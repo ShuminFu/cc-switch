@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { mcpApi } from "@/lib/api/mcp";
 import type { McpServer } from "@/types";
 import type { AppId } from "@/lib/api/types";
@@ -20,7 +21,7 @@ export function useAllMcpServers() {
  */
 export function useUpsertMcpServer() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (server: McpServer) => mcpApi.upsertUnifiedServer(server),
     onSuccess: () => {
@@ -34,7 +35,7 @@ export function useUpsertMcpServer() {
  */
 export function useToggleMcpApp() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: ({
       serverId,
@@ -56,7 +57,7 @@ export function useToggleMcpApp() {
  */
 export function useDeleteMcpServer() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: (id: string) => mcpApi.deleteUnifiedServer(id),
     onSuccess: () => {
@@ -70,7 +71,7 @@ export function useDeleteMcpServer() {
  */
 export function useImportMcpFromApps() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useAppMutation({
     meta: SILENT_MUTATION,
     mutationFn: () => mcpApi.importFromApps(),
     // 后端是 best-effort 导入：部分应用失败会返回错误，但其余应用的

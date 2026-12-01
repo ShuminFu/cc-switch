@@ -2,7 +2,8 @@
  * Switch history timeline with per-file diff and one-click revert (CCS-715).
  */
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ChevronDown, ChevronRight, RotateCcw, Undo2 } from "lucide-react";
@@ -99,7 +100,7 @@ export function SwitchHistoryTimeline({
       providersApi.listSwitchHistory(app === "all" ? undefined : app),
   });
 
-  const revert = useMutation({
+  const revert = useAppMutation({
     mutationFn: ({
       entry,
       target,

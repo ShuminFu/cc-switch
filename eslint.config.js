@@ -16,6 +16,15 @@ import globals from "globals";
 const RAW_INVOKE_MESSAGE =
   "Call Tauri commands through typedInvoke (src/lib/api/commands.ts) instead of importing `invoke` directly.";
 
+// CCS-1025: useAppMutation silences the global error toast for mutations
+// that report failures in their own onError.
+const RAW_USE_MUTATION_RESTRICTION = {
+  name: "@tanstack/react-query",
+  importNames: ["useMutation"],
+  message:
+    "Use useAppMutation from @/lib/query/useAppMutation so a failure shows exactly one toast.",
+};
+
 const RESTRICTED_SYNTAX = [
   {
     selector:
@@ -40,6 +49,21 @@ const RESTRICTED_SYNTAX = [
       "CallExpression[callee.object.name='settingsApi'][callee.property.name='save'] > ObjectExpression > SpreadElement",
     message:
       "Do not spread a settings object into settingsApi.save(); use settingsApi.patch({ key: value }) or useAcknowledgeFlag(key).",
+  },
+  // CCS-1025: a mutateAsync rejection nobody awaits becomes an unhandled
+  // rejection, i.e. a second (generic) error toast. Use mutate(), or await
+  // mutateAsync inside try/catch.
+  {
+    selector:
+      "UnaryExpression[operator='void'] > CallExpression[callee.property.name='mutateAsync']",
+    message:
+      "Do not discard a mutateAsync promise; call mutate() or await it in try/catch (CCS-1025).",
+  },
+  {
+    selector:
+      "JSXAttribute[name.name=/^on[A-Z]/] > JSXExpressionContainer > :matches(ArrowFunctionExpression[body.callee.property.name='mutateAsync'], MemberExpression[property.name='mutateAsync'])",
+    message:
+      "An event handler drops the mutateAsync promise; call mutate() instead (CCS-1025).",
   },
   // CCS-904: the provider list key has exactly one definition
   // (providersListOptions); this holds even in the legacy files below.
@@ -221,6 +245,25 @@ export default tseslint.config(
       // autoFocus is only used on inputs revealed by an explicit user action
       // (inline rename, search toggles); allow it on component props.
       "jsx-a11y/no-autofocus": ["error", { ignoreNonDOM: true }],
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tauri-apps/api/core",
+              importNames: ["invoke"],
+              message: RAW_INVOKE_MESSAGE,
+            },
+            RAW_USE_MUTATION_RESTRICTION,
+          ],
+        },
+      ],
+    },
+  },
+  // CCS-1025: src/lib/query defines mutations with explicit meta.
+  {
+    files: ["src/lib/query/**/*.{ts,tsx}"],
+    rules: {
       "no-restricted-imports": [
         "error",
         {
