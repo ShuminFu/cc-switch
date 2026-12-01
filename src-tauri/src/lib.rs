@@ -30,6 +30,8 @@ mod lightweight;
 mod linux_fix;
 mod managed_settings;
 mod mcp;
+#[cfg(test)]
+mod metrics_exposition_fixture;
 mod mini_switcher;
 mod model_capabilities;
 mod model_id;

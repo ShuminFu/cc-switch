@@ -10,15 +10,83 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref_name }}
-  cancel-in-progress: true
+  # CCS-923: a release that has started is never cancelled half-way; a
+  # second push of the same tag waits for it.
+  cancel-in-progress: false
+
+env:
+  # CCS-924: every updater platform must be in the manifests.
+  UPDATER_PLATFORMS: darwin-aarch64,darwin-x86_64,windows-x86_64,windows-aarch64,linux-x86_64,linux-aarch64
 
 jobs:
+  # CCS-1041: the tag must match the versions the binaries report, before
+  # any build starts.
+  verify-version:
+    name: Tag matches the declared version
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Tag, package.json, Cargo.toml, tauri.conf.json and CHANGELOG agree
+        run: node scripts/release-preflight.mjs verify-version --tag "$GITHUB_REF_NAME"
+
+  # CCS-1043: every secret and variable lives in the `release` environment
+  # and is checked before any build, so a missing one cannot fail a job
+  # after the GitHub release is already public.
+  preflight:
+    name: Release secrets and variables
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    environment: release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Every required secret and variable is set
+        # Only "is it set" reaches the script, never a value.
+        env:
+          HAS_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+          HAS_KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD != '' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
+          HAS_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD != '' }}
+          HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
+          HAS_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID != '' }}
+          HAS_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID != '' }}
+          HAS_AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
+          VAR_AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          VAR_AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          VAR_AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: node scripts/release-preflight.mjs secrets
+
   # Never publish a release whose commit does not pass the full CI suite.
   ci:
+    needs: [verify-version, preflight]
     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
 
   # CCS-808: nor one whose desktop UI e2e suites (Linux + Windows) fail.
   e2e:
+    needs: [verify-version, preflight]
     uses: ./.github/workflows/e2e.yml # zizmor: ignore[self-repository]
     with:
       ui-only: true
@@ -27,6 +95,13 @@ jobs:
     needs: [ci, e2e]
     runs-on: ${{ matrix.os }}
     environment: release
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      # CCS-1427: each leg attests the assets it built, so the attestation
+      # names this job.
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -34,10 +109,12 @@ jobs:
           - os: windows-2022
           - os: windows-11-arm
             arch: arm64
+            rust-targets: aarch64-pc-windows-msvc
           - os: ubuntu-22.04
           - os: ubuntu-22.04-arm
             arch: arm64
           - os: macos-14
+            rust-targets: aarch64-apple-darwin x86_64-apple-darwin
 
     steps:
       - name: Checkout
@@ -51,18 +128,19 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-
-      - name: Add Windows ARM64 target
-        if: runner.os == 'Windows' && matrix.arch == 'arm64'
-        shell: pwsh
-        run: rustup target add aarch64-pc-windows-msvc
-
-      - name: Add macOS targets
-        if: runner.os == 'macOS'
+      # CCS-1042: the same toolchain as CI (rust-toolchain.toml), with the
+      # cross targets added to it explicitly.
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        shell: bash
+        env:
+          RUST_TARGETS: ${{ matrix.rust-targets }}
         run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          set -euo pipefail
+          rustup toolchain install
+          for target in $RUST_TARGETS; do
+            rustup target add "$target"
+          done
+          rustc -V
 
       - name: Install Linux system deps
         if: runner.os == 'Linux'
@@ -118,9 +196,11 @@ jobs:
         shell: bash
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
-      - name: Setup pnpm cache
+      - name: Restore the pnpm store
         if: runner.os != 'Windows' || matrix.arch != 'arm64'
-        # Restore only: a release build never writes a cache (cache poisoning).
+        # Restore only: a release build never writes a cache (cache
+        # poisoning). CCS-1414: same key format as the jobs on main that
+        # save it (ci.yml, e2e.yml).
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
@@ -144,70 +224,18 @@ jobs:
       - name: Install frontend deps
         run: pnpm install --frozen-lockfile
 
-      - name: Prepare Tauri signing key
-        shell: bash
-        run: |
-          # 调试：检查 Secret 是否存在
-          if [ -z "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" ]; then
-            echo "❌ TAURI_SIGNING_PRIVATE_KEY Secret 为空或不存在" >&2
-            echo "请检查 GitHub 仓库 Settings > Secrets and variables > Actions" >&2
-            exit 1
-          fi
-          
-          RAW="${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"
-          # 目标：提供正确的私钥“文件路径”给 Tauri CLI，避免内容解码歧义
-          KEY_PATH="$RUNNER_TEMP/tauri_signing.key"
-          # 情况 1：原始两行文本（第一行以 "untrusted comment:" 开头）
-          if echo "$RAW" | head -n1 | grep -q '^untrusted comment:'; then
-            printf '%s\n' "$RAW" > "$KEY_PATH"
-            echo "✅ 使用原始两行密钥文件格式"
-          else
-            # 情况 2：整体被 base64 包裹（解包后应当是两行）
-            if DECODED=$(printf '%s' "$RAW" | (base64 --decode 2>/dev/null || base64 -D 2>/dev/null)) \
-               && echo "$DECODED" | head -n1 | grep -q '^untrusted comment:'; then
-              printf '%s\n' "$DECODED" > "$KEY_PATH"
-              echo "✅ 成功解码 base64 包裹密钥，已还原为两行文件"
-            else
-              # 情况 3：已是第二行（纯 Base64 一行）→ 构造两行文件
-              if echo "$RAW" | grep -Eq '^[A-Za-z0-9+/=]+$'; then
-                ONE=$(printf '%s' "$RAW" | tr -d '\r\n')
-                printf '%s\n%s\n' "untrusted comment: tauri signing key" "$ONE" > "$KEY_PATH"
-                echo "✅ 使用一行 Base64 私钥，已构造两行文件"
-              else
-                echo "❌ TAURI_SIGNING_PRIVATE_KEY 格式无法识别：既不是两行原文，也不是其 base64，亦非一行 base64" >&2
-                echo "密钥前10个字符: $(echo "$RAW" | head -c 10)..." >&2
-                exit 1
-              fi
-            fi
-          fi
-          # 将“完整两行内容”作为环境变量注入（Tauri 支持传入完整私钥文本或文件路径）
-          # 使用多行写入语法，保持换行以便解析
-          # 将完整两行私钥内容进行 base64 编码，作为单行内容注入环境变量
-          if command -v base64 >/dev/null 2>&1; then
-            KEY_B64=$(base64 < "$KEY_PATH" | tr -d '\r\n')
-          elif command -v openssl >/dev/null 2>&1; then
-            KEY_B64=$(openssl base64 -A -in "$KEY_PATH")
-          else
-            KEY_B64=$(KEY_PATH="$KEY_PATH" node -e "process.stdout.write(require('fs').readFileSync(process.env.KEY_PATH).toString('base64'))")
-          fi
-          if [ -z "$KEY_B64" ]; then
-            echo "❌ 无法生成私钥 base64 内容" >&2
-            exit 1
-          fi
-          echo "TAURI_SIGNING_PRIVATE_KEY=$KEY_B64" >> "$GITHUB_ENV"
-          if [ -n "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}" ]; then
-            echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}" >> "$GITHUB_ENV"
-          fi
-          echo "✅ Tauri signing key prepared"
-
       - name: Import Apple signing certificate
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
           set -euo pipefail
           # Decode .p12 certificate from base64
           CERT_PATH="$RUNNER_TEMP/certificate.p12"
-          printf '%s' "${{ secrets.APPLE_CERTIFICATE }}" | (base64 --decode 2>/dev/null || base64 -D) > "$CERT_PATH"
+          printf '%s' "$APPLE_CERTIFICATE" | (base64 --decode 2>/dev/null || base64 -D) > "$CERT_PATH"
 
           # Save original default keychain for cleanup
           ORIGINAL_DEFAULT_KEYCHAIN=$(security default-keychain -d user | tr -d '"' | xargs)
@@ -215,18 +243,18 @@ jobs:
 
           # Create temporary keychain
           KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
-          security create-keychain -p "${{ secrets.KEYCHAIN_PASSWORD }}" "$KEYCHAIN_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security default-keychain -s "$KEYCHAIN_PATH"
-          security unlock-keychain -p "${{ secrets.KEYCHAIN_PASSWORD }}" "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
           # Import certificate
           security import "$CERT_PATH" \
             -k "$KEYCHAIN_PATH" \
-            -P "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" \
             -T /usr/bin/codesign \
             -T /usr/bin/security
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${{ secrets.KEYCHAIN_PASSWORD }}" "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
           # Dynamically resolve signing identity (must be "Developer ID Application")
           IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
@@ -237,45 +265,86 @@ jobs:
             exit 1
           fi
           echo "✅ Signing identity: $IDENTITY"
+          # The identity's name, not a secret.
           echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
           # Cleanup certificate file
           rm -f "$CERT_PATH"
 
       - name: Build Tauri App (macOS)
+        # Signs with the Developer ID but does not notarize: notarization is
+        # the next step, so a notary hiccup retries only notarytool, never
+        # the build (CCS-1109). Only the .app (and its updater archive) is
+        # bundled; the DMG is made with create-dmg below.
         if: runner.os == 'macOS'
         shell: bash
         timeout-minutes: 60
         env:
-          APPLE_SIGNING_IDENTITY: ${{ env.APPLE_SIGNING_IDENTITY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node scripts/tauri-signing-key.mjs exec -- \
+            pnpm tauri build --target universal-apple-darwin --bundles app
+
+      - name: Notarize and staple the app
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 45
+        env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          BUNDLE_DIR=src-tauri/target/universal-apple-darwin/release/bundle/macos
+          APP_PATH=$(find "$BUNDLE_DIR" -maxdepth 1 -name "*.app" -type d | head -1 || true)
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::No .app in $BUNDLE_DIR" >&2
+            exit 1
+          fi
+          ZIP="$RUNNER_TEMP/notarize-app.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ZIP"
           max_attempts=3
           for attempt in $(seq 1 "$max_attempts"); do
-            echo "=== macOS build/notarization attempt ${attempt}/${max_attempts} ==="
-            if pnpm tauri build --target universal-apple-darwin; then
-              echo "✅ macOS build/notarization succeeded"
-              exit 0
+            echo "=== app notarization attempt ${attempt}/${max_attempts} ==="
+            if xcrun notarytool submit "$ZIP" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" \
+              --wait; then
+              break
             fi
-
             if [ "$attempt" -eq "$max_attempts" ]; then
-              echo "❌ macOS build/notarization failed after ${max_attempts} attempts" >&2
+              echo "::error::app notarization failed after ${max_attempts} attempts" >&2
               exit 1
             fi
-
             sleep_seconds=$((attempt * 60))
-            echo "⚠️ macOS build/notarization failed, retrying in ${sleep_seconds}s..."
+            echo "notarization failed, retrying in ${sleep_seconds}s..."
             sleep "$sleep_seconds"
           done
+          rm -f "$ZIP"
+          xcrun stapler staple "$APP_PATH"
+          echo "✅ .app notarized and stapled"
+
+          # The updater archive Tauri wrote holds the app before stapling:
+          # rebuild it from the stapled app and sign it again with the
+          # lockfile-pinned signer.
+          APP_NAME=$(basename "$APP_PATH")
+          TAR_GZ="$BUNDLE_DIR/$APP_NAME.tar.gz"
+          rm -f "$TAR_GZ" "$TAR_GZ.sig"
+          COPYFILE_DISABLE=1 tar -czf "$TAR_GZ" -C "$BUNDLE_DIR" "$APP_NAME"
+          node scripts/tauri-signing-key.mjs exec -- pnpm tauri signer sign "$TAR_GZ"
+          test -s "$TAR_GZ.sig"
 
       - name: Configure Windows code signing
         # CCS-802: Azure Artifact Signing (Trusted Signing) through Tauri's
         # bundle.windows.signCommand -> scripts/windows-sign.ps1, so the exe
         # and the MSI are signed while they are bundled. Skipped with a
-        # warning while the secrets / variables are not configured.
+        # warning while the secrets / variables are not configured (the
+        # preflight job rejects a half-configured set).
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -315,10 +384,13 @@ jobs:
           "WINDOWS_SIGN_CONFIG=$configPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build Tauri App (Windows)
+        # CCS-1109: MSI only; the NSIS installer was built, signed and thrown away.
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Read by scripts/windows-sign.ps1 (only when signing is configured).
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -328,13 +400,10 @@ jobs:
           AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $signArgs = @()
-          if ($env:WINDOWS_SIGN_CONFIG) { $signArgs = @('--config', $env:WINDOWS_SIGN_CONFIG) }
-          if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') {
-            pnpm tauri build --target aarch64-pc-windows-msvc --bundles msi @signArgs
-          } else {
-            pnpm tauri build @signArgs
-          }
+          $buildArgs = @('tauri', 'build', '--bundles', 'msi')
+          if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') { $buildArgs += @('--target', 'aarch64-pc-windows-msvc') }
+          if ($env:WINDOWS_SIGN_CONFIG) { $buildArgs += @('--config', $env:WINDOWS_SIGN_CONFIG) }
+          node scripts/tauri-signing-key.mjs exec -- pnpm @buildArgs
           if ($LASTEXITCODE -ne 0) { throw "tauri build failed ($LASTEXITCODE)" }
 
       - name: Sign the portable executable if the bundler left it unsigned
@@ -364,47 +433,39 @@ jobs:
 
       - name: Build Tauri App (Linux)
         if: runner.os == 'Linux'
-        run: pnpm tauri build --bundles appimage,deb,rpm
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/tauri-signing-key.mjs exec -- pnpm tauri build --bundles appimage,deb,rpm
 
       - name: Prepare macOS Assets
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          # create-dmg v1.2.3, pinned by commit (CCS-921).
+          CREATE_DMG_REV: 994a036532d3ac1bb1cd5a425a0d5d796ecbed83
         run: |
           set -euxo pipefail
           mkdir -p release-assets
           VERSION="${GITHUB_REF_NAME}"  # e.g., v3.5.0
 
-          # Locate bundle artifacts
-          TAR_GZ=""; APP_PATH=""
-          for path in \
-            "src-tauri/target/universal-apple-darwin/release/bundle/macos" \
-            "src-tauri/target/aarch64-apple-darwin/release/bundle/macos" \
-            "src-tauri/target/x86_64-apple-darwin/release/bundle/macos" \
-            "src-tauri/target/release/bundle/macos"; do
-            if [ -d "$path" ]; then
-              [ -z "$TAR_GZ" ]   && TAR_GZ=$(find "$path" -maxdepth 1 -name "*.tar.gz" -type f | head -1 || true)
-              [ -z "$APP_PATH" ] && APP_PATH=$(find "$path" -maxdepth 1 -name "*.app" -type d | head -1 || true)
-            fi
-          done
-
-          if [ -z "$TAR_GZ" ]; then
-            echo "❌ No macOS .tar.gz updater artifact found" >&2
+          BUNDLE_DIR=src-tauri/target/universal-apple-darwin/release/bundle/macos
+          APP_PATH=$(find "$BUNDLE_DIR" -maxdepth 1 -name "*.app" -type d | head -1 || true)
+          TAR_GZ=$(find "$BUNDLE_DIR" -maxdepth 1 -name "*.tar.gz" -type f | head -1 || true)
+          if [ -z "$APP_PATH" ] || [ -z "$TAR_GZ" ]; then
+            echo "::error::No .app or updater .tar.gz in $BUNDLE_DIR" >&2
             exit 1
           fi
-          if [ -z "$APP_PATH" ]; then
-            echo "❌ No .app found" >&2
+          # CCS-924: no release without the updater signature.
+          if [ ! -s "$TAR_GZ.sig" ]; then
+            echo "::error::No signature for the macOS updater archive $TAR_GZ" >&2
             exit 1
           fi
 
-          # Staple notarization ticket to .app (Tauri already notarized it)
-          xcrun stapler staple "$APP_PATH"
-          echo "✅ .app stapled"
-
-          # 1) Collect .tar.gz (updater artifact)
+          # 1) Updater archive (stapled app) and its signature
           NEW_TAR_GZ="CC-Switch-${VERSION}-macOS.tar.gz"
           cp "$TAR_GZ" "release-assets/$NEW_TAR_GZ"
-          [ -f "$TAR_GZ.sig" ] && cp "$TAR_GZ.sig" "release-assets/$NEW_TAR_GZ.sig" || echo ".sig for macOS not found yet"
-          echo "macOS updater artifact copied: $NEW_TAR_GZ"
+          cp "$TAR_GZ.sig" "release-assets/$NEW_TAR_GZ.sig"
 
           # 2) Collect .app as zip
           NEW_ZIP="CC-Switch-${VERSION}-macOS.zip"
@@ -417,14 +478,20 @@ jobs:
             exit 1
           fi
 
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install create-dmg
+          CREATE_DMG_DIR="$RUNNER_TEMP/create-dmg"
+          rm -rf "$CREATE_DMG_DIR"
+          git init -q "$CREATE_DMG_DIR"
+          git -C "$CREATE_DMG_DIR" fetch -q --depth 1 https://github.com/create-dmg/create-dmg "$CREATE_DMG_REV"
+          git -C "$CREATE_DMG_DIR" checkout -q FETCH_HEAD
+          test "$(git -C "$CREATE_DMG_DIR" rev-parse HEAD)" = "$CREATE_DMG_REV"
+
           NEW_DMG="CC-Switch-${VERSION}-macOS.dmg"
           DMG_STAGE_DIR="$RUNNER_TEMP/dmg-stage"
           rm -rf "$DMG_STAGE_DIR"
           mkdir -p "$DMG_STAGE_DIR"
           ditto "$APP_PATH" "$DMG_STAGE_DIR/CC Switch.app"
 
-          create-dmg \
+          "$CREATE_DMG_DIR/create-dmg" \
             --volname "CC Switch" \
             --background "src-tauri/icons/dmg-background.png" \
             --window-size 660 400 \
@@ -490,17 +557,8 @@ jobs:
           set -euo pipefail
 
           # Verify .app (from Tauri bundle)
-          APP_PATH=""
-          for path in \
-            "src-tauri/target/universal-apple-darwin/release/bundle/macos" \
-            "src-tauri/target/aarch64-apple-darwin/release/bundle/macos" \
-            "src-tauri/target/x86_64-apple-darwin/release/bundle/macos" \
-            "src-tauri/target/release/bundle/macos"; do
-            if [ -d "$path" ]; then
-              [ -z "$APP_PATH" ] && APP_PATH=$(find "$path" -maxdepth 1 -name "*.app" -type d | head -1 || true)
-            fi
-          done
-
+          APP_PATH=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos \
+            -maxdepth 1 -name "*.app" -type d | head -1 || true)
           if [ -z "$APP_PATH" ]; then
             echo "❌ No .app found for verification" >&2
             exit 1
@@ -541,68 +599,40 @@ jobs:
           $targetRoot = if ($isArm64) { 'src-tauri/target/aarch64-pc-windows-msvc/release' } else { 'src-tauri/target/release' }
           $assetSuffix = if ($isArm64) { '-arm64' } else { '' }
 
-          # 仅打包 MSI 安装器 + .sig（用于 Updater）
+          # MSI installer + .sig (updater). CCS-924: both are required.
           $msi = Get-ChildItem -Path (Join-Path $targetRoot 'bundle/msi') -Recurse -Include *.msi -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($null -eq $msi) {
-            # 兜底：全局搜索 .msi
-            $msi = Get-ChildItem -Path (Join-Path $targetRoot 'bundle') -Recurse -Include *.msi -ErrorAction SilentlyContinue | Select-Object -First 1
-          }
-          if ($null -ne $msi) {
-            $dest = "CC-Switch-$VERSION-Windows$assetSuffix.msi"
-            Copy-Item $msi.FullName (Join-Path release-assets $dest)
-            Write-Host "Installer copied: $dest"
-            $sigPath = "$($msi.FullName).sig"
-            if (Test-Path $sigPath) {
-              Copy-Item $sigPath (Join-Path release-assets ("$dest.sig"))
-              Write-Host "Signature copied: $dest.sig"
-            } elseif ($isArm64) {
-              throw "Signature not found for $($msi.Name)"
-            } else {
-              Write-Warning "Signature not found for $($msi.Name)"
-            }
-          } elseif ($isArm64) {
-            throw 'No Windows ARM64 MSI installer found'
-          } else {
-            Write-Warning 'No Windows MSI installer found'
-          }
+          if ($null -eq $msi) { throw "No Windows MSI installer found ($env:WINDOWS_RELEASE_ARCH)" }
+          $sigPath = "$($msi.FullName).sig"
+          if (-not (Test-Path $sigPath)) { throw "Updater signature not found for $($msi.Name)" }
+          $dest = "CC-Switch-$VERSION-Windows$assetSuffix.msi"
+          Copy-Item $msi.FullName (Join-Path release-assets $dest)
+          Copy-Item $sigPath (Join-Path release-assets ("$dest.sig"))
+          Write-Host "Installer and signature copied: $dest"
 
-          # 绿色版（portable）：仅可执行文件打 zip（不参与 Updater）
-          $exeCandidates = if ($isArm64) {
-            @('src-tauri/target/aarch64-pc-windows-msvc/release/cc-switch.exe')
+          # Portable build: the executable only, as a zip (not used by the updater).
+          $exePath = Join-Path $targetRoot 'cc-switch.exe'
+          if (-not (Test-Path $exePath)) { throw "Portable exe not found at $exePath" }
+          $portableDir = 'release-assets/CC-Switch-Portable'
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item $exePath $portableDir
+          $portableIniPath = Join-Path $portableDir 'portable.ini'
+          $portableContent = if ($isArm64) {
+            @(
+              '# CC Switch portable ARM64 build marker',
+              'portable=true',
+              'arch=arm64'
+            )
           } else {
             @(
-              'src-tauri/target/release/cc-switch.exe',
-              'src-tauri/target/x86_64-pc-windows-msvc/release/cc-switch.exe'
+              '# CC Switch portable build marker',
+              'portable=true'
             )
           }
-          $exePath = $exeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if ($null -ne $exePath) {
-            $portableDir = 'release-assets/CC-Switch-Portable'
-            New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
-            Copy-Item $exePath $portableDir
-            $portableIniPath = Join-Path $portableDir 'portable.ini'
-            $portableContent = if ($isArm64) {
-              @(
-                '# CC Switch portable ARM64 build marker',
-                'portable=true',
-                'arch=arm64'
-              )
-            } else {
-              @(
-                '# CC Switch portable build marker',
-                'portable=true'
-              )
-            }
-            $portableContent | Set-Content -Path $portableIniPath -Encoding UTF8
-            $portableZip = "release-assets/CC-Switch-$VERSION-Windows$assetSuffix-Portable.zip"
-            Compress-Archive -Path "$portableDir/*" -DestinationPath $portableZip -Force
-            Remove-Item -Recurse -Force $portableDir
-            Write-Host "Windows portable zip created: CC-Switch-$VERSION-Windows$assetSuffix-Portable.zip"
-          } elseif ($isArm64) {
-            throw 'Portable ARM64 exe not found'
-          } else {
-            Write-Warning 'Portable exe not found'
-          }
+          $portableContent | Set-Content -Path $portableIniPath -Encoding UTF8
+          $portableZip = "release-assets/CC-Switch-$VERSION-Windows$assetSuffix-Portable.zip"
+          Compress-Archive -Path "$portableDir/*" -DestinationPath $portableZip -Force
+          Remove-Item -Recurse -Force $portableDir
+          Write-Host "Windows portable zip created: CC-Switch-$VERSION-Windows$assetSuffix-Portable.zip"
 
       - name: Verify Windows code signatures
         # CCS-802 AC: `signtool verify /pa` on every Windows artifact.
@@ -638,49 +668,42 @@ jobs:
       - name: Prepare Linux Assets
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch || 'x86_64' }}
         run: |
           set -euxo pipefail
           mkdir -p release-assets
           VERSION="${GITHUB_REF_NAME}"  # e.g., v3.5.0
-          ARCH="${{ matrix.arch || 'x86_64' }}"
-          # Updater artifact: AppImage（含对应 .sig）
+          # Updater artifact: AppImage and its .sig (CCS-924: both required)
           APPIMAGE=$(find src-tauri/target/release/bundle -name "*.AppImage" | head -1 || true)
-          if [ -n "$APPIMAGE" ]; then
-            NEW_APPIMAGE="CC-Switch-${VERSION}-Linux-${ARCH}.AppImage"
-            cp "$APPIMAGE" "release-assets/$NEW_APPIMAGE"
-            [ -f "$APPIMAGE.sig" ] && cp "$APPIMAGE.sig" "release-assets/$NEW_APPIMAGE.sig" || echo ".sig for AppImage not found"
-            echo "AppImage copied: $NEW_APPIMAGE"
-          else
-            echo "No AppImage found under target/release/bundle" >&2
+          if [ -z "$APPIMAGE" ] || [ ! -s "$APPIMAGE.sig" ]; then
+            echo "::error::No signed AppImage under src-tauri/target/release/bundle" >&2
+            exit 1
           fi
-          # 额外上传 .deb（用于手动安装，不参与 Updater）
+          NEW_APPIMAGE="CC-Switch-${VERSION}-Linux-${ARCH}.AppImage"
+          cp "$APPIMAGE" "release-assets/$NEW_APPIMAGE"
+          cp "$APPIMAGE.sig" "release-assets/$NEW_APPIMAGE.sig"
+          echo "AppImage copied: $NEW_APPIMAGE"
+          # .deb and .rpm for manual installs (not used by the updater)
           DEB=$(find src-tauri/target/release/bundle -name "*.deb" | head -1 || true)
-          if [ -n "$DEB" ]; then
-            cp "$DEB" "release-assets/CC-Switch-${VERSION}-Linux-${ARCH}.deb"
-            echo "Deb package copied: CC-Switch-${VERSION}-Linux-${ARCH}.deb"
-          else
-            echo "No .deb found (optional)"
-          fi
-          # 额外上传 .rpm（用于 Fedora/RHEL/openSUSE 等，不参与 Updater）
           RPM=$(find src-tauri/target/release/bundle -name "*.rpm" | head -1 || true)
-          if [ -n "$RPM" ]; then
-            cp "$RPM" "release-assets/CC-Switch-${VERSION}-Linux-${ARCH}.rpm"
-            echo "RPM package copied: CC-Switch-${VERSION}-Linux-${ARCH}.rpm"
-          else
-            echo "No .rpm found (optional)"
+          if [ -z "$DEB" ] || [ -z "$RPM" ]; then
+            echo "::error::.deb or .rpm missing under src-tauri/target/release/bundle" >&2
+            exit 1
           fi
+          cp "$DEB" "release-assets/CC-Switch-${VERSION}-Linux-${ARCH}.deb"
+          cp "$RPM" "release-assets/CC-Switch-${VERSION}-Linux-${ARCH}.rpm"
 
       - name: List prepared assets
         shell: bash
-        run: |
-          ls -la release-assets || true
+        run: ls -la release-assets
 
-      - name: Collect Signatures
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "Collected signatures (if any alongside artifacts):"
-          ls -la release-assets/*.sig || echo "No signatures found"
+      - name: Attest build provenance
+        # CCS-1427: in the job that built the assets, so each attestation
+        # names this matrix leg.
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
 
       - name: Upload release artifacts to workflow
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -712,7 +735,9 @@ jobs:
     # since the previous tag (scripts/release-notes.mjs), with the
     # trilingual download header and links to docs/release-notes/<tag>-*.md.
     name: Draft release notes
+    needs: [verify-version]
     runs-on: ubuntu-22.04
+    timeout-minutes: 10
     steps:
       - name: Checkout (full history and tags)
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -744,9 +769,23 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-22.04
     needs: [release, release-notes]
+    timeout-minutes: 20
     permissions:
       contents: write
+    outputs:
+      make_latest: ${{ steps.latest.outputs.make_latest }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
       - name: Download built release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -766,6 +805,14 @@ jobs:
           set -euo pipefail
           ls -la release-assets
 
+      - name: Decide whether this release becomes "latest"
+        # CCS-1040: only a stable tag newer than the current /releases/latest;
+        # a hotfix on an older line (v4.0.2 after v4.1.0) is not.
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/updater-manifest.mjs make-latest --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME"
+
       - name: Upload Release Assets
         # zizmor: ignore[superfluous-actions] -- keeps the generated body/asset upload logic in one place
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
@@ -773,10 +820,9 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: CC Switch ${{ github.ref_name }}
           # CCS-416: only tags with a pre-release suffix (v4.1.0-beta.1) are
-          # prereleases. Stable tags must be "latest" so the updater endpoint
-          # (/releases/latest/download/latest.json) serves them immediately.
+          # prereleases.
           prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ !contains(github.ref_name, '-') }}
+          make_latest: ${{ steps.latest.outputs.make_latest }}
           # Trilingual header + changes since the previous tag (release-notes job).
           body_path: release-body/release-body.md
           files: release-assets/*
@@ -791,8 +837,11 @@ jobs:
     name: Publish updater manifests
     runs-on: ubuntu-22.04
     needs: publish-release
+    timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write # CCS-1427: attest the manifests clients fetch
+      attestations: write
     # Two tags released at once must not race on the shared manifests.
     concurrency:
       group: updater-manifests
@@ -823,7 +872,8 @@ jobs:
         run: |
           set -euo pipefail
           if ! gh release view "$MANIFEST_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            # A prerelease never becomes /releases/latest.
+            # A prerelease never becomes /releases/latest. If the view failed
+            # for another reason, create fails because the release exists.
             gh release create "$MANIFEST_TAG" --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "Updater manifests" \
@@ -831,24 +881,27 @@ jobs:
           fi
 
       - name: Fetch the published channel manifests
+        # CCS-925: fail closed. A manifest listed on the updater release must
+        # download and parse; only an unlisted one is a first publish.
         run: |
-          set -euo pipefail
-          mkdir -p current
-          for f in latest.json beta.json; do
-            gh release download "$MANIFEST_TAG" --repo "$GITHUB_REPOSITORY" \
-              --pattern "$f" --dir current --clobber 2>/dev/null \
-              || echo "$f not published yet"
-          done
-          ls -la current
+          node scripts/updater-manifest.mjs fetch-current \
+            --repo "$GITHUB_REPOSITORY" --manifest-tag "$MANIFEST_TAG" --dir current
 
       - name: Generate manifests
         run: |
           set -euo pipefail
           node scripts/updater-manifest.mjs \
             --assets dl --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" \
+            --expect "$UPDATER_PLATFORMS" \
             --current-latest current/latest.json --current-beta current/beta.json \
             --out manifests
           for f in manifests/*.json; do echo "--- $f"; cat "$f"; done
+
+      - name: Attest the manifests
+        # release.json is byte-identical to the tag's latest.json.
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: manifests/*.json
 
       - name: Upload latest.json to the tag's release
         run: |
@@ -873,6 +926,7 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$MANIFEST_TAG"
+          mkdir -p served
           for f in latest.json beta.json; do
             [ -f "manifests/$f" ] || continue
             served=""
@@ -885,6 +939,10 @@ jobs:
               exit 1
             fi
             echo "$f -> $served"
+            # CCS-1427: what clients fetch carries a verifiable attestation.
+            curl -fsSL "$base/$f" -o "served/$f"
+            gh attestation verify "served/$f" --repo "$GITHUB_REPOSITORY" >/dev/null
+            echo "$f: attestation verified"
           done
           # Whatever moved, the stable endpoint must never offer a pre-release.
           stable=$(curl -fsSL "$base/latest.json" | jq -r .version)
@@ -893,7 +951,8 @@ jobs:
           esac
 
       - name: Verify stable release is served by /releases/latest
-        if: ${{ !contains(github.ref_name, '-') }}
+        # CCS-1040: skipped for older-line hotfixes, which stay off "latest".
+        if: needs.publish-release.outputs.make_latest == 'true'
         run: |
           set -euo pipefail
           latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
@@ -919,6 +978,9 @@ jobs:
     name: Publish signed pricing.json
     runs-on: ubuntu-22.04
     needs: publish-release
+    # CCS-1043: reads the signing key from the same environment as the builds.
+    environment: release
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -927,11 +989,32 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
+
+      - name: Get pnpm store directory
+        id: pnpm-store
+        shell: bash
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-
+
+      - name: Install the lockfile-pinned Tauri CLI
+        # CCS-918: the signer version comes from pnpm-lock.yaml.
+        run: pnpm install --frozen-lockfile
 
       - name: Prepare pricing.json
         run: |
@@ -950,33 +1033,11 @@ jobs:
 
       - name: Sign pricing.json with the updater key
         env:
-          RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "$RAW_KEY" ]; then
-            echo "TAURI_SIGNING_PRIVATE_KEY is not set" >&2
-            exit 1
-          fi
-          KEY_PATH="$RUNNER_TEMP/tauri_signing.key"
-          # Same accepted formats as the release job: two-line key file,
-          # base64 of it, or the bare base64 key line.
-          if printf '%s' "$RAW_KEY" | head -n1 | grep -q '^untrusted comment:'; then
-            printf '%s\n' "$RAW_KEY" > "$KEY_PATH"
-          elif DECODED=$(printf '%s' "$RAW_KEY" | base64 --decode 2>/dev/null) \
-               && printf '%s' "$DECODED" | head -n1 | grep -q '^untrusted comment:'; then
-            printf '%s\n' "$DECODED" > "$KEY_PATH"
-          else
-            printf '%s\n%s\n' "untrusted comment: tauri signing key" \
-              "$(printf '%s' "$RAW_KEY" | tr -d '\r\n')" > "$KEY_PATH"
-          fi
-          # tauri signer expects the base64 of the two-line key file.
-          KEY_B64=$(base64 -w0 < "$KEY_PATH")
-          rm -f "$KEY_PATH"
-          echo "::add-mask::$KEY_B64"
-          TAURI_PRIVATE_KEY="$KEY_B64" npx --yes @tauri-apps/cli@2 signer sign \
-            --password "${KEY_PASSWORD:-}" \
-            pricing/pricing.json
+          node scripts/tauri-signing-key.mjs exec -- pnpm tauri signer sign pricing/pricing.json
           # The app accepts the base64 .sig format written by `tauri signer`.
           mv pricing/pricing.json.sig pricing/pricing.json.minisig
 
@@ -990,13 +1051,14 @@ jobs:
             --clobber --repo "$GITHUB_REPOSITORY"
 
   provenance:
-    # CCS-803: SBOMs (CycloneDX, cargo + npm), SHA256SUMS and SLSA build
-    # provenance for every asset of the release, then `gh attestation
-    # verify` on each one. Runs last so it covers latest.json and
-    # pricing.json(.minisig) too.
+    # CCS-803: SBOMs (CycloneDX, cargo + npm), SHA256SUMS over every asset,
+    # then `sha256sum -c` and `gh attestation verify` on each one. The build
+    # artifacts and manifests were attested by the jobs that made them
+    # (CCS-1427); this job attests what it adds plus pricing.json.
     name: Checksums, SBOM and provenance
     runs-on: ubuntu-22.04
     needs: [publish-release, assemble-latest-json, publish-pricing]
+    timeout-minutes: 20
     permissions:
       contents: write # upload SHA256SUMS / SBOMs to the release
       id-token: write # sign the attestations (Sigstore)
@@ -1009,41 +1071,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Stage the npm manifest for the npm SBOM
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/npm-sbom"
-          cp package.json pnpm-lock.yaml "$RUNNER_TEMP/npm-sbom/"
-          echo "NPM_SBOM_DIR=$RUNNER_TEMP/npm-sbom" >> "$GITHUB_ENV"
-
-      - name: SBOM (cargo)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - name: SBOMs
+        uses: ./.github/actions/sbom # zizmor: ignore[self-repository]
         with:
-          path: src-tauri
-          format: cyclonedx-json
-          output-file: sbom/CC-Switch-${{ github.ref_name }}-cargo.cdx.json
-          syft-version: v1.57.2
-          upload-artifact: false
-          upload-release-assets: false
-
-      - name: SBOM (npm)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          path: ${{ env.NPM_SBOM_DIR }}
-          format: cyclonedx-json
-          output-file: sbom/CC-Switch-${{ github.ref_name }}-npm.cdx.json
-          syft-version: v1.57.2
-          upload-artifact: false
-          upload-release-assets: false
-
-      - name: Check the SBOMs
-        run: |
-          set -euo pipefail
-          for f in sbom/*.cdx.json; do
-            n=$(jq '.components | length' "$f")
-            echo "$f: $n components"
-            [ "$n" -gt 0 ] || { echo "::error::$f lists no components" >&2; exit 1; }
-          done
+          name: ${{ github.ref_name }}
+          output-dir: sbom
 
       - name: Collect release assets and checksums
         run: |
@@ -1059,7 +1091,11 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: assets/*
+          subject-path: |
+            assets/SHA256SUMS
+            assets/*.cdx.json
+            assets/pricing.json
+            assets/pricing.json.minisig
 
       - name: Upload SHA256SUMS and SBOMs
         run: |
