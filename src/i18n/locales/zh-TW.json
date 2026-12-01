@@ -1716,6 +1716,7 @@
     "requestLogs": "請求日誌",
     "providerStats": "Provider 統計",
     "modelStats": "模型統計",
+    "keyStats": "金鑰",
     "time": "時間",
     "provider": "供應商",
     "billingModel": "計費模型",

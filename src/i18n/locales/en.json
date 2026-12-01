@@ -1716,6 +1716,7 @@
     "requestLogs": "Request Logs",
     "providerStats": "Provider Stats",
     "modelStats": "Model Stats",
+    "keyStats": "Keys",
     "time": "Time",
     "provider": "Provider",
     "billingModel": "Billing Model",

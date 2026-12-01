@@ -76,3 +76,24 @@ describe("OpenTelemetry export settings (CCS-708)", () => {
     expect(isValidOtelEndpoint("localhost:4318")).toBe(false);
   });
 });
+
+describe("OTLP collector headers (CCS-913)", () => {
+  it("is a masked field saved on blur", () => {
+    const onAutoSave = vi.fn().mockResolvedValue(true);
+    render(
+      <ObservabilitySettings
+        settings={{} as SettingsFormState}
+        onAutoSave={onAutoSave}
+      />,
+    );
+    const input = screen.getByLabelText("proxy.observability.otelHeaders");
+    expect(input).toHaveAttribute("type", "password");
+    fireEvent.change(input, {
+      target: { value: " Authorization=Bearer abc " },
+    });
+    fireEvent.blur(input);
+    expect(onAutoSave).toHaveBeenCalledWith({
+      proxyOtelHeaders: "Authorization=Bearer abc",
+    });
+  });
+});

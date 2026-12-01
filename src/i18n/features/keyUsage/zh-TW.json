@@ -1,0 +1,13 @@
+{
+  "usage": {
+    "keyUsage": {
+      "title": "所選期間內各入站 API 金鑰的用量。",
+      "key": "金鑰",
+      "deletedKey": "已刪除的金鑰 {{id}}",
+      "empty": "此期間內沒有使用入站金鑰的請求。",
+      "showRequests": "查看 {{name}} 的請求",
+      "requestsFor": "使用 {{name}} 的請求",
+      "clear": "顯示全部金鑰"
+    }
+  }
+}

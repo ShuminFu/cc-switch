@@ -42,6 +42,8 @@ interface RequestLogTableProps {
   model?: string;
   refreshIntervalMs: number;
   onRangeChange?: (range: UsageRangeSelection) => void;
+  /** Only requests made with this inbound API key (CCS-1309). */
+  inboundKeyId?: string;
 }
 
 export function RequestLogTable({
@@ -52,6 +54,7 @@ export function RequestLogTable({
   model,
   refreshIntervalMs,
   onRangeChange,
+  inboundKeyId,
 }: RequestLogTableProps) {
   const { t, i18n } = useTranslation();
 
@@ -70,6 +73,7 @@ export function RequestLogTable({
     providerName,
     model,
     statusCode,
+    inboundKeyId,
   };
 
   const { data: result, isLoading } = useRequestLogs({
@@ -92,6 +96,7 @@ export function RequestLogTable({
     dashboardAppType,
     providerName,
     model,
+    inboundKeyId,
     range.customEndDate,
     range.customStartDate,
     range.preset,

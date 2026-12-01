@@ -1716,6 +1716,7 @@
     "requestLogs": "リクエストログ",
     "providerStats": "プロバイダー統計",
     "modelStats": "モデル統計",
+    "keyStats": "キー",
     "time": "時間",
     "provider": "プロバイダー",
     "billingModel": "課金モデル",

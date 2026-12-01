@@ -84,6 +84,9 @@ struct RequestExportRow {
     data_source: String,
     session_id: Option<String>,
     error_message: Option<String>,
+    /// Inbound API key of the request: id and name (CCS-1309).
+    inbound_key_id: Option<String>,
+    inbound_key: Option<String>,
 }
 
 const REQUEST_COLUMNS: &[&str] = &[
@@ -114,6 +117,8 @@ const REQUEST_COLUMNS: &[&str] = &[
     "data_source",
     "session_id",
     "error_message",
+    "inbound_key_id",
+    "inbound_key",
 ];
 
 impl RequestExportRow {
@@ -147,6 +152,8 @@ impl RequestExportRow {
             Text(&self.data_source),
             OptText(self.session_id.as_deref()),
             OptText(self.error_message.as_deref()),
+            OptText(self.inbound_key_id.as_deref()),
+            OptText(self.inbound_key.as_deref()),
         ]
     }
 }
@@ -309,6 +316,10 @@ fn request_conditions(filters: &LogFilters) -> (Vec<String>, Vec<Box<dyn rusqlit
         conditions.push("l.created_at <= ?".to_string());
         params.push(Box::new(end));
     }
+    if let Some(key) = &filters.inbound_key_id {
+        conditions.push("l.inbound_key_id = ?".to_string());
+        params.push(Box::new(key.clone()));
+    }
     (conditions, params)
 }
 
@@ -329,9 +340,11 @@ impl Database {
                     l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd,
                     l.cache_creation_cost_usd, l.total_cost_usd, l.cost_multiplier,
                     l.status_code, l.latency_ms, l.first_token_ms, l.duration_ms, l.is_streaming,
-                    {data_source}, l.session_id, l.error_message, l.rowid
+                    {data_source}, l.session_id, l.error_message, l.rowid,
+                    l.inbound_key_id, k.name
              FROM proxy_request_logs l
              LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
+             LEFT JOIN inbound_api_keys k ON k.id = l.inbound_key_id
              WHERE {conditions}
                AND (l.created_at > ? OR (l.created_at = ? AND l.rowid > ?))
              ORDER BY l.created_at ASC, l.rowid ASC
@@ -391,6 +404,8 @@ impl Database {
                             data_source: row.get(23)?,
                             session_id: row.get(24)?,
                             error_message: row.get(25)?,
+                            inbound_key_id: row.get(27)?,
+                            inbound_key: row.get(28)?,
                         },
                         row.get::<_, i64>(26)?,
                     ))
@@ -446,8 +461,8 @@ impl Database {
             filters.provider_name.as_deref(),
             filters.model.as_deref(),
         );
-        // Rollups carry no status code: a status filter excludes them.
-        if filters.status_code.is_some() {
+        // Rollups carry no status code or key: those filters exclude them.
+        if filters.status_code.is_some() || filters.inbound_key_id.is_some() {
             rollup_conditions.push("1 = 0".to_string());
         }
         let rollup_where = if rollup_conditions.is_empty() {
@@ -604,7 +619,8 @@ mod tests {
         assert_eq!(lines[0], REQUEST_COLUMNS.join(","));
         assert!(lines[1].starts_with("a,1000,"), "{}", lines[1]);
         assert!(
-            lines[1].ends_with(",\"'=HYPERLINK(\"\"x\"\"), boom\""),
+            // error_message, then the empty inbound key columns.
+            lines[1].ends_with(",\"'=HYPERLINK(\"\"x\"\"), boom\",,"),
             "{}",
             lines[1]
         );
@@ -613,6 +629,79 @@ mod tests {
             lines[1].matches(',').count(),
             lines[2].matches(',').count() + 1
         );
+        Ok(())
+    }
+
+    /// CCS-1309: the key filter, the key columns of the export and the
+    /// per-key breakdown, checked against a plain SQL sum.
+    #[test]
+    fn per_key_filter_export_and_breakdown() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO inbound_api_keys (id, name, key_hash, key_prefix, created_at)
+                 VALUES ('k1', 'Laptop', 'h1', 'ccsk-1', 1)",
+                [],
+            )?;
+            for (id, cost, key) in [
+                ("a", "0.5", Some("k1")),
+                ("b", "1.25", Some("k1")),
+                ("c", "2", Some("gone")),
+                ("d", "9", None),
+            ] {
+                insert(&conn, id, "claude", 1_000, cost, None);
+                conn.execute(
+                    "UPDATE proxy_request_logs SET inbound_key_id = ?2 WHERE request_id = ?1",
+                    params![id, key],
+                )?;
+            }
+        }
+        let filters = LogFilters {
+            inbound_key_id: Some("k1".into()),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        let stats = db.export_request_logs(&filters, UsageExportFormat::Csv, &mut out)?;
+        assert_eq!(stats.rows, 2);
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert!(
+            lines[0].ends_with(",inbound_key_id,inbound_key"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[1].ends_with(",k1,Laptop"), "{}", lines[1]);
+        assert_eq!(db.get_request_logs(&filters, 0, 10)?.total, 2);
+        assert_eq!(
+            db.get_request_logs(&filters, 0, 10)?.data[0]
+                .inbound_key_id
+                .as_deref(),
+            Some("k1")
+        );
+
+        let breakdown = db.get_inbound_key_stats(None, None, None)?;
+        let sql_sum = |key: &str| -> f64 {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT SUM(CAST(total_cost_usd AS REAL)) FROM proxy_request_logs
+                 WHERE inbound_key_id = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(breakdown.len(), 2, "unattributed rows are not a key");
+        for stat in &breakdown {
+            let total: f64 = stat.total_cost.parse().unwrap();
+            assert!((total - sql_sum(&stat.key_id)).abs() < 1e-9);
+        }
+        let k1 = breakdown.iter().find(|s| s.key_id == "k1").unwrap();
+        assert_eq!(k1.key_name.as_deref(), Some("Laptop"));
+        assert_eq!(k1.request_count, 2);
+        assert_eq!(k1.total_tokens, 220);
+        let gone = breakdown.iter().find(|s| s.key_id == "gone").unwrap();
+        assert_eq!(gone.key_name, None);
         Ok(())
     }
 

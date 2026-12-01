@@ -1716,6 +1716,7 @@
     "requestLogs": "Anfrageprotokoll",
     "providerStats": "Statistik nach Anbieter",
     "modelStats": "Statistik nach Modell",
+    "keyStats": "Schlüssel",
     "time": "Zeit",
     "provider": "Anbieter",
     "billingModel": "Abgerechnetes Modell",
