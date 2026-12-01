@@ -564,8 +564,9 @@ pub async fn handle_claude_desktop_count_tokens(
 }
 
 /// Anthropic-native providers: one passthrough attempt to the upstream
-/// endpoint (no failover, no breaker or usage bookkeeping — counting is
-/// free and must not trip a provider). Bridged providers (OpenAI / Gemini
+/// endpoint (no failover, no breaker, cooldown, quota or usage bookkeeping,
+/// and routing runs as a dry run: counting is free and must not trip a
+/// provider or move routing state). Bridged providers (OpenAI / Gemini
 /// upstreams have no such endpoint), full-URL providers and upstreams that
 /// fail the call get a local estimate for the upstream's tokenizer family.
 /// The `x-cc-switch-token-count` header says which one answered.
@@ -582,11 +583,13 @@ async fn run_count_tokens(
         Ok(bytes) => bytes,
         Err(e) => return Ok(client_error_response(spec.client, e)),
     };
-    let body = match parse_json_body(&body_bytes) {
+    let mut body = match parse_json_body(&body_bytes) {
         Ok(body) => body,
         Err(e) => return Ok(client_error_response(spec.client, e)),
     };
-    let ctx = RequestContext::new(
+    // CCS-1001: counting is frequent and must not move routing state, so the
+    // provider is picked with a dry run (no round-robin step, no A/B roll).
+    let ctx = RequestContext::new_dry_run(
         state,
         &body,
         &parts.headers,
@@ -595,6 +598,12 @@ async fn run_count_tokens(
         spec.app_type_str,
     )
     .await?;
+    // The alias reaches upstream as its mapped model, as in `run_pipeline`.
+    if let Some(alias) = &ctx.route_overrides.alias_model {
+        if body.get("model").is_some_and(Value::is_string) {
+            body["model"] = Value::String(alias.clone());
+        }
+    }
     if let Some(identity) = parts
         .extensions
         .get::<super::inbound_keys::InboundIdentity>()

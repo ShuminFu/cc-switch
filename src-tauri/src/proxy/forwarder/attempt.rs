@@ -24,6 +24,31 @@ impl RequestForwarder {
         adapter: &dyn ProviderAdapter,
         cacheable: bool,
     ) -> Result<(ProxyResponse, Option<ApiFormat>, Option<String>), ProxyError> {
+        self.forward_with(
+            app_type, method, provider, endpoint, body, headers, extensions, adapter, cacheable,
+            true,
+        )
+        .await
+    }
+
+    /// [`Self::forward`]; without `bookkeeping` the response leaves the
+    /// provider's routing state alone: a 429 sets no cooldown and quota
+    /// headers demote nothing (auxiliary calls such as `count_tokens`,
+    /// CCS-1001).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn forward_with(
+        &self,
+        app_type: &AppType,
+        method: &http::Method,
+        provider: &Provider,
+        endpoint: &str,
+        body: &Value,
+        headers: &axum::http::HeaderMap,
+        extensions: &Extensions,
+        adapter: &dyn ProviderAdapter,
+        cacheable: bool,
+        bookkeeping: bool,
+    ) -> Result<(ProxyResponse, Option<ApiFormat>, Option<String>), ProxyError> {
         // CCS-708: one trace span per attempt
         crate::proxy::otel::attempt_started(provider);
         // 使用适配器提取 base_url
@@ -992,9 +1017,11 @@ impl RequestForwarder {
         if status.is_success() {
             // CCS-714: quota headers (`*-remaining: 0`) demote the provider
             // until the announced reset.
-            self.router
-                .observe_quota_headers(&provider.id, app_type.as_str(), response.headers())
-                .await;
+            if bookkeeping {
+                self.router
+                    .observe_quota_headers(&provider.id, app_type.as_str(), response.headers())
+                    .await;
+            }
             let mut response = self
                 .prepare_success_response_for_failover(response, request_is_streaming)
                 .await?;
@@ -1024,7 +1051,7 @@ impl RequestForwarder {
             let status_code = status.as_u16();
             // CCS-704: a 429 cools the provider down for as long as the
             // upstream asks; it is not a breaker failure.
-            if status_code == 429 {
+            if status_code == 429 && bookkeeping {
                 self.router
                     .record_rate_limit(&provider.id, app_type.as_str(), response.headers())
                     .await;
