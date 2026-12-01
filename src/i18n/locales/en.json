@@ -983,6 +983,18 @@
       "partialHint": "Uploads from this device are partial snapshots. Devices running an older CC Switch can't download them until they update.",
       "usage": "Share usage totals across devices",
       "usageHint": "Uploads only this device's daily totals (requests, tokens, cost per app), never request logs, so the usage dashboard can add up every device."
+    },
+    "presetFeed": {
+      "title": "Preset updates",
+      "automatic": "Automatic preset updates",
+      "description": "Fetch the signed preset feed daily so new vendors, URLs and prices arrive without an app update. Off = bundled presets only. Your own providers are never changed.",
+      "url": "Feed URL (https, leave empty for the default)",
+      "lastUpdated": "Last updated: {{time}}",
+      "version": "feed v{{version}}",
+      "bundledOnly": "never (bundled presets)",
+      "checkNow": "Check now",
+      "checkSucceeded": "Presets are up to date",
+      "checkFailed": "Preset update check failed; keeping the current presets"
     }
   },
   "apps": {

@@ -8,6 +8,7 @@ import { useOpenHermesWebUI } from "@/hooks/useHermes";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useAutoCompact } from "@/hooks/useAutoCompact";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
+import { usePresetFeedBridge } from "@/hooks/usePresetFeed";
 import { useScanUnmanagedSkills } from "@/hooks/useSkills";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { useLastCrashNotice } from "@/hooks/useLastCrashNotice";
@@ -134,6 +135,7 @@ function App() {
   const isToolbarCompact = useAutoCompact(toolbarRef);
 
   useUsageCacheBridge();
+  usePresetFeedBridge();
 
   const promptPanelRef = useRef<PromptPanelHandle>(null);
   const mcpPanelRef = useRef<UnifiedMcpPanelHandle>(null);

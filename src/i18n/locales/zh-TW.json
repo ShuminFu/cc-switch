@@ -983,6 +983,18 @@
       "partialHint": "本裝置上傳的是部分快照，舊版 CC Switch 的裝置需要升級後才能下載。",
       "usage": "在裝置間共用用量彙總",
       "usageHint": "只上傳本裝置的每日彙總（各應用程式的請求數、Token、費用），不上傳請求明細，用量面板即可合計所有裝置。"
+    },
+    "presetFeed": {
+      "title": "預設更新",
+      "automatic": "自動更新預設",
+      "description": "每天取得簽章的預設來源，新供應商、位址與價格無需升級應用程式即可送達。關閉 = 僅使用內建預設。不會修改你自己的供應商。",
+      "url": "預設來源位址（https，留空使用預設位址）",
+      "lastUpdated": "上次更新：{{time}}",
+      "version": "預設來源 v{{version}}",
+      "bundledOnly": "從未（使用內建預設）",
+      "checkNow": "立即檢查",
+      "checkSucceeded": "預設已是最新",
+      "checkFailed": "預設更新檢查失敗，繼續使用目前的預設"
     }
   },
   "apps": {

@@ -436,6 +436,10 @@ export interface Settings {
   backupExcludeLogs?: boolean;
   /** 更新通道（FEAT-14） */
   updateChannel?: "stable" | "beta";
+  /** 签名预设源自动更新（FEAT-05），未设置 = 开启 */
+  presetFeedEnabled?: boolean;
+  /** 预设源地址，未设置 = 内置默认地址 */
+  presetFeedUrl?: string;
   /** WebDAV / S3 同步加密口令（FEAT-12）；仅保存在本机 settings.json */
   syncEncryptionPassphrase?: string;
   /** 选择性同步（SYNC-F2） */

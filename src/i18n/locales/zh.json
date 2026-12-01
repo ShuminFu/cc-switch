@@ -983,6 +983,18 @@
       "partialHint": "本设备上传的是部分快照，旧版本 CC Switch 的设备需要升级后才能下载。",
       "usage": "在设备间共享用量汇总",
       "usageHint": "只上传本设备的每日汇总（各应用的请求数、Token、费用），不上传请求明细，用量面板即可合计所有设备。"
+    },
+    "presetFeed": {
+      "title": "预设更新",
+      "automatic": "自动更新预设",
+      "description": "每天获取签名的预设源，新供应商、地址与价格无需升级应用即可到达。关闭 = 仅使用内置预设。不会修改你自己的供应商。",
+      "url": "预设源地址（https，留空使用默认地址）",
+      "lastUpdated": "上次更新：{{time}}",
+      "version": "预设源 v{{version}}",
+      "bundledOnly": "从未（使用内置预设）",
+      "checkNow": "立即检查",
+      "checkSucceeded": "预设已是最新",
+      "checkFailed": "预设更新检查失败，继续使用当前预设"
     }
   },
   "apps": {

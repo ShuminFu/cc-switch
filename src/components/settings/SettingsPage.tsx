@@ -52,6 +52,7 @@ import { SyncCategoriesField } from "@/components/settings/SyncCategoriesField";
 import { RemoteSnapshotBrowser } from "@/components/settings/sync/RemoteSnapshotBrowser";
 import { KeychainSecretsField } from "@/components/settings/KeychainSecretsField";
 import { AboutSection } from "@/components/settings/AboutSection";
+import { PresetFeedSettings } from "@/components/settings/PresetFeedSettings";
 import { DoctorPanel } from "@/components/doctor/DoctorPanel";
 import { ProxyTabContent } from "@/components/settings/ProxyTabContent";
 import { ConnectivityCheckConfigPanel } from "@/components/usage/ConnectivityCheckConfigPanel";
@@ -290,6 +291,10 @@ export function SettingsPage({
                       onChange={handleAutoSave}
                     />
                     <WindowSettings
+                      settings={settings}
+                      onChange={handleAutoSave}
+                    />
+                    <PresetFeedSettings
                       settings={settings}
                       onChange={handleAutoSave}
                     />
