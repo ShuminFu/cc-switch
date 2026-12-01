@@ -102,6 +102,11 @@ pub struct Database {
         read_cache::ReadCache<(String, String), Option<crate::provider::Provider>>,
     pub(crate) current_provider_cache: read_cache::ReadCache<String, Option<String>>,
     pub(crate) failover_queue_cache: read_cache::ReadCache<String, Vec<FailoverQueueItem>>,
+    /// 定价查找缓存（REF-04）：请求里的模型名 → 命中的 `model_pricing` 行
+    pub(crate) pricing_cache:
+        read_cache::ReadCache<String, Option<crate::services::usage_stats::PricingRow>>,
+    /// 代理请求结果待写入 `provider_health` 的队列（REF-04，见 `dao/proxy.rs`）
+    pub(crate) pending_health: Mutex<Vec<dao::proxy::HealthUpdate>>,
     /// 其它进程 / 连接的提交（见 [`read_cache::ExternalChanges`]）
     external_changes: read_cache::ExternalChanges,
     /// 供应商密钥的系统钥匙串存储与解析缓存（FEAT-12）
@@ -231,6 +236,8 @@ impl Database {
             provider_by_id_cache: Default::default(),
             current_provider_cache: Default::default(),
             failover_queue_cache: Default::default(),
+            pricing_cache: Default::default(),
+            pending_health: Default::default(),
             external_changes: Default::default(),
             secrets: crate::services::secret_store::SecretVault::system(&get_app_config_dir()),
         };
@@ -322,6 +329,8 @@ impl Database {
             provider_by_id_cache: Default::default(),
             current_provider_cache: Default::default(),
             failover_queue_cache: Default::default(),
+            pricing_cache: Default::default(),
+            pending_health: Default::default(),
             external_changes: Default::default(),
             secrets: crate::services::secret_store::SecretVault::new(store),
         };

@@ -26,11 +26,17 @@ pub(crate) const HOT_TABLES: &[&str] = &[
     "providers",
     "provider_endpoints",
     "proxy_config",
+    // 定价查找缓存（每个代理请求计价一次）；手工编辑、预设源应用、同步导入都会写这张表
+    "model_pricing",
 ];
 
 pub(crate) fn is_hot_table(table: &str) -> bool {
     HOT_TABLES.contains(&table)
 }
+
+/// 单个缓存最多保留的条目数；超出后整体清空。定价缓存的键来自请求里的模型名，
+/// 不加上限的话一个长期运行的代理可能攒下大量只用过一次的键。
+pub(crate) const MAX_ENTRIES: usize = 1024;
 
 /// 一个按代失效的键值缓存
 pub(crate) struct ReadCache<K, V> {
@@ -65,7 +71,7 @@ impl<K: Eq + Hash, V: Clone> ReadCache<K, V> {
         }
         let value = load()?;
         if let Ok(mut cache) = self.inner.lock() {
-            if cache.0 != current {
+            if cache.0 != current || cache.1.len() >= MAX_ENTRIES {
                 cache.1.clear();
                 cache.0 = current;
             }
@@ -161,6 +167,16 @@ mod tests {
             .get_or_load(&generation, "e", || Err(AppError::Database("x".into())))
             .is_err());
         assert_eq!(cache.get_or_load(&generation, "e", || Ok(7)).unwrap(), 7);
+    }
+
+    #[test]
+    fn stays_bounded() {
+        let generation = AtomicU64::new(0);
+        let cache: ReadCache<usize, usize> = ReadCache::default();
+        for i in 0..(MAX_ENTRIES * 3) {
+            cache.get_or_load(&generation, i, || Ok(i)).unwrap();
+        }
+        assert!(cache.inner.lock().unwrap().1.len() <= MAX_ENTRIES);
     }
 
     #[test]

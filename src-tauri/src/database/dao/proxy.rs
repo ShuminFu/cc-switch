@@ -17,6 +17,97 @@ fn live_backup_ref_base(app_type: &str) -> String {
     )
 }
 
+/// 投递方同步写入前，健康状态队列最多积压的条数
+pub(crate) const HEALTH_QUEUE_LIMIT: usize = 256;
+
+/// 一次代理请求结果对 `provider_health` 的更新（时间戳在投递时取得）
+#[derive(Debug, Clone)]
+pub(crate) struct HealthUpdate {
+    provider_id: String,
+    app_type: String,
+    success: bool,
+    error_msg: Option<String>,
+    failure_threshold: u32,
+    at: String,
+}
+
+impl HealthUpdate {
+    fn new(
+        provider_id: &str,
+        app_type: &str,
+        success: bool,
+        error_msg: Option<String>,
+        failure_threshold: u32,
+    ) -> Self {
+        Self {
+            provider_id: provider_id.to_string(),
+            app_type: app_type.to_string(),
+            success,
+            error_msg,
+            failure_threshold,
+            at: chrono::Utc::now().to_rfc3339(),
+        }
+    }
+}
+
+fn write_health_row(conn: &rusqlite::Connection, update: &HealthUpdate) -> rusqlite::Result<()> {
+    let HealthUpdate {
+        provider_id,
+        app_type,
+        success,
+        error_msg,
+        failure_threshold,
+        at: now,
+    } = update;
+    let (is_healthy, consecutive_failures) = if *success {
+        // 成功：重置失败计数
+        (1, 0u32)
+    } else {
+        // 失败：增加失败计数，按传入的阈值判断
+        let current: u32 = conn
+            .prepare_cached(
+                "SELECT consecutive_failures FROM provider_health
+                 WHERE provider_id = ?1 AND app_type = ?2",
+            )?
+            .query_row(rusqlite::params![provider_id, app_type], |row| {
+                Ok(row.get::<_, i64>(0)? as u32)
+            })
+            .unwrap_or(0);
+        let failures = current + 1;
+        let healthy = if failures >= *failure_threshold { 0 } else { 1 };
+        (healthy, failures)
+    };
+
+    let (last_success_at, last_failure_at) = if *success {
+        (Some(now.as_str()), None)
+    } else {
+        (None, Some(now.as_str()))
+    };
+
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO provider_health
+         (provider_id, app_type, is_healthy, consecutive_failures,
+          last_success_at, last_failure_at, last_error, updated_at)
+         VALUES (?1, ?2, ?3, ?4,
+                 COALESCE(?5, (SELECT last_success_at FROM provider_health
+                               WHERE provider_id = ?1 AND app_type = ?2)),
+                 COALESCE(?6, (SELECT last_failure_at FROM provider_health
+                               WHERE provider_id = ?1 AND app_type = ?2)),
+                 ?7, ?8)",
+    )?
+    .execute(rusqlite::params![
+        provider_id,
+        app_type,
+        is_healthy,
+        consecutive_failures as i64,
+        last_success_at,
+        last_failure_at,
+        error_msg,
+        now,
+    ])?;
+    Ok(())
+}
+
 pub(crate) const PRICING_SOURCE_RESPONSE: &str = "response";
 pub(crate) const PRICING_SOURCE_REQUEST: &str = "request";
 
@@ -549,6 +640,7 @@ impl Database {
     ) -> Result<ProviderHealth, AppError> {
         let result = {
             let conn = lock_conn!(self.conn);
+            self.apply_pending_health(&conn);
 
             conn.query_row(
                 "SELECT provider_id, app_type, is_healthy, consecutive_failures,
@@ -614,65 +706,106 @@ impl Database {
         error_msg: Option<String>,
         failure_threshold: u32,
     ) -> Result<(), AppError> {
+        let update =
+            HealthUpdate::new(provider_id, app_type, success, error_msg, failure_threshold);
         let conn = lock_conn!(self.conn);
+        // 先写完排队中的更新，保证按发生顺序累计失败次数
+        self.apply_pending_health(&conn);
+        write_health_row(&conn, &update).map_err(|e| AppError::Database(e.to_string()))
+    }
 
-        let now = chrono::Utc::now().to_rfc3339();
-
-        // 先查询当前状态
-        let current = conn.query_row(
-            "SELECT consecutive_failures FROM provider_health
-             WHERE provider_id = ?1 AND app_type = ?2",
-            rusqlite::params![provider_id, app_type],
-            |row| Ok(row.get::<_, i64>(0)? as u32),
-        );
-
-        let (is_healthy, consecutive_failures) = if success {
-            // 成功：重置失败计数
-            (1, 0)
-        } else {
-            // 失败：增加失败计数
-            let failures = current.unwrap_or(0) + 1;
-            // 使用传入的阈值而非硬编码
-            let healthy = if failures >= failure_threshold { 0 } else { 1 };
-            (healthy, failures)
+    /// 代理热路径用（REF-04）：只把结果放进内存队列，不碰数据库连接锁。
+    ///
+    /// 队列按投递顺序写入，语义与逐条调用 [`Self::update_provider_health_with_threshold`]
+    /// 完全相同（时间戳在投递时取得）。写入时机：用量批量写入线程每批顺带写入、
+    /// 任何读取 / 清理 `provider_health` 之前、代理停止时，以及队列达到
+    /// [`HEALTH_QUEUE_LIMIT`] 时由投递方同步写入。因此进程内的读取永远看到完整结果。
+    pub fn enqueue_provider_health(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        success: bool,
+        error_msg: Option<String>,
+        failure_threshold: u32,
+    ) {
+        let update =
+            HealthUpdate::new(provider_id, app_type, success, error_msg, failure_threshold);
+        let full = {
+            let mut pending = match self.pending_health.lock() {
+                Ok(p) => p,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            pending.push(update);
+            pending.len() >= HEALTH_QUEUE_LIMIT
         };
+        if full {
+            self.flush_provider_health();
+        }
+    }
 
-        let (last_success_at, last_failure_at) = if success {
-            (Some(now.clone()), None)
-        } else {
-            (None, Some(now.clone()))
+    /// 把排队中的健康状态更新全部写入数据库
+    pub fn flush_provider_health(&self) {
+        if self.pending_health_is_empty() {
+            return;
+        }
+        let conn = match self.conn.lock() {
+            Ok(c) => c,
+            Err(poisoned) => poisoned.into_inner(),
         };
+        self.apply_pending_health(&conn);
+    }
 
-        // UPSERT
-        conn.execute(
-            "INSERT OR REPLACE INTO provider_health
-             (provider_id, app_type, is_healthy, consecutive_failures,
-              last_success_at, last_failure_at, last_error, updated_at)
-             VALUES (?1, ?2, ?3, ?4,
-                     COALESCE(?5, (SELECT last_success_at FROM provider_health
-                                   WHERE provider_id = ?1 AND app_type = ?2)),
-                     COALESCE(?6, (SELECT last_failure_at FROM provider_health
-                                   WHERE provider_id = ?1 AND app_type = ?2)),
-                     ?7, ?8)",
-            rusqlite::params![
-                provider_id,
-                app_type,
-                is_healthy,
-                consecutive_failures as i64,
-                last_success_at,
-                last_failure_at,
-                error_msg,
-                &now,
-            ],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+    fn pending_health_is_empty(&self) -> bool {
+        match self.pending_health.lock() {
+            Ok(p) => p.is_empty(),
+            Err(poisoned) => poisoned.into_inner().is_empty(),
+        }
+    }
 
-        Ok(())
+    /// 在已持有连接锁时写入队列（锁顺序：连接锁 → 队列锁，投递方从不反向持有）
+    pub(crate) fn apply_pending_health(&self, conn: &rusqlite::Connection) {
+        let updates = {
+            let mut pending = match self.pending_health.lock() {
+                Ok(p) => p,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if pending.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *pending)
+        };
+        // 调用方已在事务中时直接写；否则一批更新共用一个事务
+        let tx = if conn.is_autocommit() {
+            match conn.unchecked_transaction() {
+                Ok(tx) => Some(tx),
+                Err(e) => {
+                    log::warn!("开启健康状态写入事务失败: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        for update in &updates {
+            if let Err(e) = write_health_row(conn, update) {
+                log::warn!(
+                    "更新供应商健康状态失败 ({}:{}): {e}",
+                    update.app_type,
+                    update.provider_id
+                );
+            }
+        }
+        if let Some(tx) = tx {
+            if let Err(e) = tx.commit() {
+                log::warn!("提交健康状态写入事务失败: {e}");
+            }
+        }
     }
 
     /// 重置Provider健康状态
     pub fn reset_provider_health(&self, provider_id: &str, app_type: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        self.apply_pending_health(&conn);
 
         conn.execute(
             "DELETE FROM provider_health WHERE provider_id = ?1 AND app_type = ?2",
@@ -688,6 +821,7 @@ impl Database {
     /// 清空指定应用的健康状态（关闭单个代理时使用）
     pub fn clear_provider_health_for_app(&self, app_type: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        self.apply_pending_health(&conn);
 
         conn.execute(
             "DELETE FROM provider_health WHERE app_type = ?1",
@@ -702,6 +836,7 @@ impl Database {
     /// 清空所有Provider健康状态（代理停止时调用）
     pub fn clear_all_provider_health(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        self.apply_pending_health(&conn);
 
         conn.execute("DELETE FROM provider_health", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -973,6 +1108,99 @@ impl Database {
 mod tests {
     use crate::database::Database;
     use crate::error::AppError;
+
+    fn db_with_providers(ids: &[&str]) -> Result<Database, AppError> {
+        let db = Database::memory()?;
+        for id in ids {
+            let p = crate::provider::Provider::with_id(
+                id.to_string(),
+                id.to_string(),
+                serde_json::json!({}),
+                None,
+            );
+            db.save_provider("claude", &p)?;
+        }
+        Ok(db)
+    }
+
+    fn health_view(db: &Database, id: &str) -> (bool, u32, bool, bool, Option<String>) {
+        let h = db.get_provider_health(id, "claude").unwrap();
+        (
+            h.is_healthy,
+            h.consecutive_failures,
+            h.last_success_at.is_some(),
+            h.last_failure_at.is_some(),
+            h.last_error,
+        )
+    }
+
+    /// REF-04：入队写入与逐条同步写入的结果完全一致，且读取前会先写完队列
+    #[test]
+    fn queued_health_updates_match_synchronous_updates() -> Result<(), AppError> {
+        let sync_db = db_with_providers(&["p"])?;
+        let queued_db = db_with_providers(&["p"])?;
+        let steps: &[(bool, Option<&str>)] = &[
+            (false, Some("e1")),
+            (false, Some("e2")),
+            (true, None),
+            (false, Some("e3")),
+            (false, Some("e4")),
+            (false, Some("e5")),
+        ];
+        for (i, (ok, err)) in steps.iter().enumerate() {
+            let err = err.map(str::to_string);
+            sync_db.update_provider_health_with_threshold("p", "claude", *ok, err.clone(), 3)?;
+            queued_db.enqueue_provider_health("p", "claude", *ok, err, 3);
+            // 入队不写库
+            let rows: i64 = queued_db.conn.lock().unwrap().query_row(
+                "SELECT COUNT(*) FROM provider_health",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(rows, 0, "step {i} must not touch the database");
+        }
+        assert_eq!(queued_db.pending_health.lock().unwrap().len(), steps.len());
+        // 读取前写完队列
+        assert_eq!(health_view(&queued_db, "p"), health_view(&sync_db, "p"));
+        assert_eq!(
+            health_view(&queued_db, "p"),
+            (false, 3, true, true, Some("e5".to_string()))
+        );
+        assert!(queued_db.pending_health.lock().unwrap().is_empty());
+
+        // 同步写入会先写完队列，保持顺序
+        queued_db.enqueue_provider_health("p", "claude", true, None, 3);
+        queued_db.update_provider_health_with_threshold("p", "claude", false, None, 3)?;
+        assert_eq!(health_view(&queued_db, "p").1, 1);
+        Ok(())
+    }
+
+    /// 清理不会被之后写入的旧队列「复活」，队列满时由投递方写入
+    #[test]
+    fn clearing_health_drains_the_queue_first_and_queue_is_bounded() -> Result<(), AppError> {
+        let db = db_with_providers(&["p", "q"])?;
+        db.enqueue_provider_health("p", "claude", false, Some("x".into()), 5);
+        db.clear_all_provider_health()?;
+        db.flush_provider_health();
+        let rows: i64 =
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM provider_health", [], |r| r.get(0))?;
+        assert_eq!(rows, 0);
+
+        for _ in 0..super::HEALTH_QUEUE_LIMIT {
+            db.enqueue_provider_health("q", "claude", false, None, 1_000_000);
+        }
+        assert!(db.pending_health.lock().unwrap().is_empty());
+        let failures: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT consecutive_failures FROM provider_health WHERE provider_id = 'q'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(failures, super::HEALTH_QUEUE_LIMIT as i64);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_default_cost_multiplier_round_trip() -> Result<(), AppError> {

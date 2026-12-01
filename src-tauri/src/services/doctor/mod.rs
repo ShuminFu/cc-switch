@@ -505,6 +505,7 @@ pub fn unhealthy_providers(db: &crate::database::Database) -> Vec<UnhealthyProvi
         let Ok(conn) = db.conn.lock() else {
             return Vec::new();
         };
+        db.apply_pending_health(&conn);
         let Ok(mut stmt) = conn.prepare(
             "SELECT provider_id, app_type, consecutive_failures, last_error
              FROM provider_health WHERE is_healthy = 0

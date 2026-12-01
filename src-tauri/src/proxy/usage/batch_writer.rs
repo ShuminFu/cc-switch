@@ -97,6 +97,8 @@ impl UsageWriteQueue {
 
 fn write_batch(db: &Database, buf: &mut Vec<(Box<RequestLog>, i64)>) {
     if buf.is_empty() {
+        // 没有用量行时也顺带写入排队中的供应商健康状态（REF-04）
+        db.flush_provider_health();
         return;
     }
     let rows = std::mem::take(buf);
@@ -111,6 +113,8 @@ fn write_batch(db: &Database, buf: &mut Vec<(Box<RequestLog>, i64)>) {
             return;
         }
     };
+    // 同一事务里写入代理请求排队的供应商健康状态（REF-04）
+    db.apply_pending_health(&tx);
     // The dedup refresh looks at a window around each row's time, and a batch
     // (250 ms) mostly shares one second: refresh once per distinct time, after
     // all inserts. Marking is monotonic, so the result is the same as per row.

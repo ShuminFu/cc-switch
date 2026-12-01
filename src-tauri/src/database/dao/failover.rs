@@ -89,6 +89,7 @@ impl Database {
         provider_id: &str,
     ) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        self.apply_pending_health(&conn);
 
         // 1. 从队列中移除
         conn.execute(

@@ -2296,3 +2296,88 @@ fn usage_queries_use_a_plain_dedup_predicate() -> Result<(), AppError> {
     assert!(!filter.to_uppercase().contains("SELECT"));
     Ok(())
 }
+
+/// REF-04：前缀匹配走主键索引的区间查询；`_` 不再是通配符，最短的命中优先
+#[test]
+fn prefix_pricing_uses_index_range_and_literal_underscore() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let conn = lock_conn!(db.conn);
+    for model_id in ["gpt-9-x-long", "gpt-9-x-a", "gpt-9-y", "gpt-9xx-a"] {
+        conn.execute(
+            "INSERT INTO model_pricing (
+                model_id, display_name, input_cost_per_million, output_cost_per_million,
+                cache_read_cost_per_million, cache_creation_cost_per_million
+            ) VALUES (?1, ?1, ?2, '0', '0', '0')",
+            rusqlite::params![model_id, model_id.len().to_string()],
+        )?;
+    }
+    // 'gpt-9-x' → 'gpt-9-x-a'（最短），不会命中 'gpt-9-y' 或 'gpt-9xx-a'
+    let row = query_model_pricing_prefix(&conn, "gpt-9-x")?.expect("prefix hit");
+    assert_eq!(row.input, "gpt-9-x-a".len().to_string());
+    // LIKE 会把 '_' 当作任意字符：'gpt_9-x' 曾能匹配 'gpt-9-x-a'
+    assert!(query_model_pricing_prefix(&conn, "gpt_9-x")?.is_none());
+
+    let plan: String = conn.query_row(
+        "EXPLAIN QUERY PLAN SELECT input_cost_per_million FROM model_pricing
+         WHERE model_id >= 'a-' AND model_id < 'a.'",
+        [],
+        |r| r.get(3),
+    )?;
+    assert!(plan.contains("USING INDEX"), "plan: {plan}");
+    Ok(())
+}
+
+/// REF-04：定价查找缓存在任何 model_pricing 写入或整库恢复后失效
+#[test]
+fn pricing_cache_sees_every_pricing_write() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let price = |db: &Database| {
+        db.find_model_pricing_row_cached("cache-test-model-20250101")
+            .unwrap()
+            .map(|r| r.input)
+    };
+    assert_eq!(price(&db), None);
+    let insert = "INSERT OR REPLACE INTO model_pricing (
+            model_id, display_name, input_cost_per_million, output_cost_per_million,
+            cache_read_cost_per_million, cache_creation_cost_per_million
+        ) VALUES ('cache-test-model', 'C', ?1, '0', '0', '0')";
+    lock_conn!(db.conn).execute(insert, ["1"])?;
+    assert_eq!(
+        price(&db).as_deref(),
+        Some("1"),
+        "negative result invalidated"
+    );
+    // 命中缓存时不需要连接锁
+    {
+        let _held = lock_conn!(db.conn);
+        assert_eq!(price(&db).as_deref(), Some("1"));
+    }
+
+    lock_conn!(db.conn).execute(
+        "UPDATE model_pricing SET input_cost_per_million = '2' WHERE model_id = 'cache-test-model'",
+        [],
+    )?;
+    assert_eq!(price(&db).as_deref(), Some("2"));
+
+    // 预设源应用 / 同步导入走同样的 INSERT OR REPLACE
+    lock_conn!(db.conn).execute(insert, ["3"])?;
+    assert_eq!(price(&db).as_deref(), Some("3"));
+
+    lock_conn!(db.conn).execute(
+        "DELETE FROM model_pricing WHERE model_id = 'cache-test-model'",
+        [],
+    )?;
+    assert_eq!(price(&db), None);
+
+    // Backup API 恢复不经过更新回调，由调用方显式失效
+    let before = db
+        .read_generation()
+        .load(std::sync::atomic::Ordering::Acquire);
+    db.invalidate_settings_cache();
+    assert!(
+        db.read_generation()
+            .load(std::sync::atomic::Ordering::Acquire)
+            > before
+    );
+    Ok(())
+}

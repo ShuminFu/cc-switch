@@ -71,6 +71,23 @@ pub(crate) fn find_model_pricing(conn: &Connection, model_id: &str) -> Option<Mo
         .and_then(|row| row.to_model_pricing().ok())
 }
 
+impl crate::database::Database {
+    /// [`find_model_pricing_row`] through the generation-keyed read cache
+    /// (REF-04). `model_pricing` is a hot table, so any pricing edit, preset
+    /// feed apply, sync import, rollback or Backup-API restore invalidates it;
+    /// a warm proxy request prices its usage without touching the DB mutex.
+    pub(crate) fn find_model_pricing_row_cached(
+        &self,
+        model_id: &str,
+    ) -> Result<Option<PricingRow>, AppError> {
+        self.pricing_cache
+            .get_or_load(self.read_generation(), model_id.to_string(), || {
+                let conn = crate::database::lock_conn!(self.conn);
+                find_model_pricing_row(&conn, model_id)
+            })
+    }
+}
+
 pub(crate) fn find_model_pricing_row(
     conn: &Connection,
     model_id: &str,
@@ -141,13 +158,19 @@ fn exact_pricing_sql() -> &'static str {
     })
 }
 
+// `model_id LIKE 'x-%'` cannot use the primary-key index (LIKE is
+// case-insensitive by default) and treats `_` in the model name as a wildcard,
+// so it scanned the whole table. `'x-' <= model_id < 'x.'` is the same prefix as
+// a binary range ('.' is the byte after '-') and is answered from the index.
+// Exact matches were already case-sensitive (`model_id = ?1`), and candidates
+// are lowercased, so prefix matches are now consistent with them.
 fn prefix_pricing_sql() -> &'static str {
     static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SQL.get_or_init(|| {
         format!(
             "SELECT {} FROM model_pricing
-             WHERE model_id LIKE ?1
-             ORDER BY LENGTH(model_id) ASC
+             WHERE model_id >= ?1 AND model_id < ?2
+             ORDER BY LENGTH(model_id) ASC, model_id ASC
              LIMIT 1",
             PricingRow::COLUMNS
         )
@@ -168,9 +191,10 @@ pub(super) fn query_model_pricing_prefix(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<PricingRow>, AppError> {
-    let pattern = format!("{model_id}-%");
+    let lower = format!("{model_id}-");
+    let upper = format!("{model_id}.");
     conn.prepare_cached(prefix_pricing_sql())
-        .and_then(|mut stmt| stmt.query_row([pattern], PricingRow::from_row))
+        .and_then(|mut stmt| stmt.query_row([lower, upper], PricingRow::from_row))
         .optional()
         .map_err(|e| AppError::Database(format!("查询模型前缀定价失败: {e}")))
 }

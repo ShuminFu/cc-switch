@@ -509,14 +509,14 @@ impl ProviderRouter {
             breaker.record_failure(used_half_open_permit).await;
         }
 
-        // 3. 更新数据库健康状态（使用配置的阈值）
-        self.db.update_provider_health_with_threshold(
+        // 3. 更新数据库健康状态（使用配置的阈值）。只入队，不在请求路径上写库（REF-04）
+        self.db.enqueue_provider_health(
             provider_id,
             app_type,
             success,
-            error_msg.clone(),
+            error_msg,
             failure_threshold,
-        )?;
+        );
 
         Ok(())
     }
