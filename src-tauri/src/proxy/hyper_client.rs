@@ -282,6 +282,7 @@ impl ProxyResponse {
 /// `proxy_url`: optional upstream HTTP proxy URL (e.g. `http://127.0.0.1:7890`).
 /// When set, the raw write path uses HTTP CONNECT tunneling through the proxy,
 /// so header-case preservation works even when an upstream proxy is configured.
+#[cfg(test)]
 pub async fn send_request(
     uri: http::Uri,
     method: http::Method,
@@ -290,6 +291,31 @@ pub async fn send_request(
     body: OutboundBody<'_>,
     timeout: std::time::Duration,
     proxy_url: Option<&str>,
+) -> Result<ProxyResponse, ProxyError> {
+    send_request_with_ca(
+        uri,
+        method,
+        headers,
+        original_extensions,
+        body,
+        timeout,
+        proxy_url,
+        None,
+    )
+    .await
+}
+
+/// [`send_request`] trusting the extra CA certificates of `ca_bundle` (RT-07).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_request_with_ca(
+    uri: http::Uri,
+    method: http::Method,
+    headers: http::HeaderMap,
+    original_extensions: http::Extensions,
+    body: OutboundBody<'_>,
+    timeout: std::time::Duration,
+    proxy_url: Option<&str>,
+    ca_bundle: Option<&str>,
 ) -> Result<ProxyResponse, ProxyError> {
     // Extract our own OriginalHeaderCases if available
     let original_cases = original_extensions.get::<OriginalHeaderCases>().cloned();
@@ -313,7 +339,15 @@ pub async fn send_request(
         // Primary path: use raw write + hyper handshake for exact header casing
         let result = tokio::time::timeout(
             timeout,
-            send_raw_request(&uri, &method, &headers, original_cases, body, proxy_url),
+            send_raw_request(
+                &uri,
+                &method,
+                &headers,
+                original_cases,
+                body,
+                proxy_url,
+                ca_bundle,
+            ),
         )
         .await
         .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?;
@@ -327,8 +361,9 @@ pub async fn send_request(
             }
             Err(e @ RawSendError::BeforeWrite(_)) => {
                 let e = e.into_inner();
-                if proxy_url.is_some() {
+                if proxy_url.is_some() || ca_bundle.is_some() {
                     // Don't bypass configured proxy with direct connect fallback
+                    // (nor a provider's own CA bundle, RT-07).
                     return Err(e);
                 }
                 log::warn!("[HyperClient] Raw write failed, falling back to hyper-util: {e}");
@@ -470,6 +505,9 @@ type BoxedIo = Box<dyn RawIo>;
 struct PooledRawConn {
     writer: tokio::io::WriteHalf<BoxedIo>,
     sender: hyper::client::conn::http1::SendRequest<http_body_util::Full<Bytes>>,
+    /// Counts hyper's (discarded) writes: once it has written the dummy
+    /// request it is waiting for the response (QA-06).
+    hyper_writes: tokio::sync::watch::Receiver<u64>,
     idle_since: std::time::Instant,
 }
 
@@ -519,6 +557,7 @@ async fn open_raw_conn(
     host: &str,
     port: u16,
     proxy_url: Option<&str>,
+    ca_bundle: Option<&str>,
 ) -> Result<PooledRawConn, ProxyError> {
     // Establish TCP connection — either direct or through HTTP CONNECT proxy
     let stream = if let Some(proxy) = proxy_url {
@@ -532,7 +571,14 @@ async fn open_raw_conn(
     };
 
     let io: BoxedIo = if scheme == "https" {
-        let tls_connector = global_tls_connector();
+        let custom;
+        let tls_connector = match ca_bundle {
+            Some(path) => {
+                custom = super::outbound_route::tls_connector(Some(path))?;
+                &custom
+            }
+            None => global_tls_connector(),
+        };
         let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
         let tls_stream = tls_connector
@@ -546,7 +592,8 @@ async fn open_raw_conn(
     RAW_CONNECTIONS_OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
     let (read_half, writer) = tokio::io::split(io);
-    let hyper_io = hyper_util::rt::TokioIo::new(WriteFilter::new(read_half));
+    let (writes_tx, hyper_writes) = tokio::sync::watch::channel(0u64);
+    let hyper_io = hyper_util::rt::TokioIo::new(WriteFilter::new(read_half, writes_tx));
     let (sender, conn) = hyper::client::conn::http1::Builder::new()
         .preserve_header_case(true)
         .handshake::<_, http_body_util::Full<Bytes>>(hyper_io)
@@ -560,20 +607,33 @@ async fn open_raw_conn(
     Ok(PooledRawConn {
         writer,
         sender,
+        hyper_writes,
         idle_since: std::time::Instant::now(),
     })
 }
 
-fn raw_pool_key(scheme: &str, host: &str, port: u16, proxy_url: Option<&str>) -> String {
-    format!("{scheme}://{host}:{port}|{}", proxy_url.unwrap_or(""))
+fn raw_pool_key(
+    scheme: &str,
+    host: &str,
+    port: u16,
+    proxy_url: Option<&str>,
+    ca_bundle: Option<&str>,
+) -> String {
+    format!(
+        "{scheme}://{host}:{port}|{}|{}",
+        proxy_url.unwrap_or(""),
+        ca_bundle.unwrap_or("")
+    )
 }
 
 /// Open one idle raw connection to `uri`'s origin ahead of the first request
 /// (PX-13), so that request skips TCP + TLS setup. Returns `false` when an
-/// idle pooled connection already exists.
-pub async fn prewarm_raw_connection(
+/// idle pooled connection already exists. `ca_bundle` is the provider's own
+/// CA bundle (RT-07), which also keys the pool.
+pub async fn prewarm_raw_connection_with_ca(
     uri: &http::Uri,
     proxy_url: Option<&str>,
+    ca_bundle: Option<&str>,
 ) -> Result<bool, ProxyError> {
     let scheme = uri.scheme_str().unwrap_or("https");
     let host = uri
@@ -582,7 +642,7 @@ pub async fn prewarm_raw_connection(
     let port = uri
         .port_u16()
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
-    let key = raw_pool_key(scheme, host, port, proxy_url);
+    let key = raw_pool_key(scheme, host, port, proxy_url, ca_bundle);
     {
         let pool = raw_pool().lock().unwrap_or_else(|e| e.into_inner());
         let has_idle = pool.get(&key).is_some_and(|conns| {
@@ -594,7 +654,7 @@ pub async fn prewarm_raw_connection(
             return Ok(false);
         }
     }
-    let conn = open_raw_conn(scheme, host, port, proxy_url).await?;
+    let conn = open_raw_conn(scheme, host, port, proxy_url, ca_bundle).await?;
     checkin_raw_conn(key, conn);
     Ok(true)
 }
@@ -613,6 +673,7 @@ async fn send_raw_request(
     original_cases: &OriginalHeaderCases,
     body: OutboundBody<'_>,
     proxy_url: Option<&str>,
+    ca_bundle: Option<&str>,
 ) -> Result<ProxyResponse, RawSendError> {
     use tokio::io::AsyncWriteExt;
 
@@ -624,7 +685,7 @@ async fn send_raw_request(
         .port_u16()
         .unwrap_or(if scheme == "https" { 443 } else { 80 });
     let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
-    let pool_key = raw_pool_key(scheme, host, port, proxy_url);
+    let pool_key = raw_pool_key(scheme, host, port, proxy_url, ca_bundle);
 
     // Build raw HTTP request bytes
     let mut head = build_raw_head(method, path_and_query, headers, original_cases, body.len());
@@ -646,8 +707,48 @@ async fn send_raw_request(
         let was_reused = reused.is_some();
         let mut conn = match reused.take() {
             Some(conn) => conn,
-            None => open_raw_conn(scheme, host, port, proxy_url).await?,
+            None => open_raw_conn(scheme, host, port, proxy_url, ca_bundle).await?,
         };
+
+        // Hyper "sends" a dummy request (discarded by WriteFilter) and parses
+        // the response the upstream wrote for our raw request.
+        //
+        // QA-06: hand hyper the dummy request *before* the raw bytes go out
+        // and wait until it has written it, i.e. until it expects a response.
+        // Writing first let a fast upstream answer while hyper's connection
+        // driver was still idle; hyper then rejected the answer as an
+        // unexpected message and closed the connection, so a request the
+        // upstream had already served failed as "canceled" (and a pooled
+        // connection was retried: the request went out twice).
+        let dummy_req = http::Request::builder()
+            .method(method.clone())
+            .uri("/")
+            .body(http_body_util::Full::new(Bytes::new()))
+            .map_err(|e| ProxyError::ForwardFailed(format!("Build dummy request: {e}")))?;
+        let mut hyper_writes = conn.hyper_writes.clone();
+        let writes_before = *hyper_writes.borrow_and_update();
+        let response = conn.sender.send_request(dummy_req);
+        let mut response = std::pin::pin!(response);
+        let ready = tokio::select! {
+            biased;
+            early = &mut response => Err(early.err()),
+            written = hyper_writes.wait_for(|n| *n > writes_before) => {
+                written.map(|_| ()).map_err(|_| None)
+            }
+        };
+        if let Err(e) = ready {
+            // Nothing was written: the connection was already unusable.
+            if was_reused {
+                log::debug!(
+                    "[HyperClient] pooled connection unusable before write, reconnecting: {e:?}"
+                );
+                continue;
+            }
+            return Err(ProxyError::ForwardFailed(format!(
+                "Connection closed before the request was sent: {e:?}"
+            ))
+            .into());
+        }
 
         let written = match conn.writer.write_all(&head).await {
             // A resend after a stale pooled connection re-runs the serializer.
@@ -668,18 +769,8 @@ async fn send_raw_request(
             )));
         }
 
-        // Hyper "sends" a dummy request (discarded by WriteFilter) and parses
-        // the response the upstream wrote for our raw request.
-        let dummy_req = http::Request::builder()
-            .method(method.clone())
-            .uri("/")
-            .body(http_body_util::Full::new(Bytes::new()))
-            .map_err(|e| ProxyError::ForwardFailed(format!("Build dummy request: {e}")))?;
-        match conn.sender.send_request(dummy_req).await {
-            Ok(resp) => {
-                checkin_raw_conn(pool_key, conn);
-                return Ok(ProxyResponse::Hyper(resp));
-            }
+        match response.await {
+            Ok(resp) => return Ok(release_after_body(resp, pool_key, conn)),
             Err(e) if was_reused && is_stale_connection_error(&e) => {
                 log::debug!("[HyperClient] pooled connection was closed by upstream, retrying on a fresh connection: {e}");
                 continue;
@@ -691,6 +782,71 @@ async fn send_raw_request(
             }
         }
     }
+}
+
+/// Returns a raw connection to the pool once its response body has been read
+/// to the end; a body dropped early (or failing) closes the connection.
+struct PoolReturn {
+    slot: Option<(String, PooledRawConn)>,
+}
+
+impl PoolReturn {
+    fn release(&mut self) {
+        if let Some((key, conn)) = self.slot.take() {
+            checkin_raw_conn(key, conn);
+        }
+    }
+
+    fn discard(&mut self) {
+        self.slot = None;
+    }
+}
+
+/// QA-06: a raw connection goes back to the pool only after its response
+/// body is complete. Checking it in when the headers arrived let the next
+/// request write onto a connection whose previous (streamed) body was still
+/// being read; if that body was then dropped early, hyper closed the
+/// connection, the queued request failed as "canceled" although the
+/// upstream had already answered it, and the stale-connection retry sent it
+/// a second time.
+fn release_after_body(
+    resp: hyper::Response<hyper::body::Incoming>,
+    pool_key: String,
+    conn: PooledRawConn,
+) -> ProxyResponse {
+    use futures::StreamExt;
+    use hyper::body::Body as _;
+
+    if resp.body().is_end_stream() {
+        checkin_raw_conn(pool_key, conn);
+        return ProxyResponse::Hyper(resp);
+    }
+    let (parts, body) = resp.into_parts();
+    let guard = PoolReturn {
+        slot: Some((pool_key, conn)),
+    };
+    let stream = futures::stream::unfold(Some((body, guard)), |state| async move {
+        let (mut body, mut guard) = state?;
+        match body.frame().await {
+            Some(Ok(frame)) => {
+                let data = frame.into_data().unwrap_or_default();
+                if body.is_end_stream() {
+                    guard.release();
+                }
+                Some((Ok(data), Some((body, guard))))
+            }
+            Some(Err(e)) => {
+                guard.discard();
+                Some((Err(std::io::Error::other(e.to_string())), None))
+            }
+            None => {
+                guard.release();
+                None
+            }
+        }
+    })
+    .filter(|chunk| futures::future::ready(!matches!(chunk, Ok(b) if b.is_empty())));
+    ProxyResponse::streamed(parts.status, parts.headers, stream)
 }
 
 /// Serialize `body` into `writer` one [`CHUNK_SIZE`] buffer at a time, reusing
@@ -943,11 +1099,13 @@ fn build_raw_head(
 /// sends in reply to our raw-written request.
 struct WriteFilter<S> {
     inner: S,
+    /// Bumped on every discarded write (see `PooledRawConn::hyper_writes`).
+    writes: tokio::sync::watch::Sender<u64>,
 }
 
 impl<S> WriteFilter<S> {
-    fn new(inner: S) -> Self {
-        Self { inner }
+    fn new(inner: S, writes: tokio::sync::watch::Sender<u64>) -> Self {
+        Self { inner, writes }
     }
 }
 
@@ -970,6 +1128,7 @@ impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
         // Discard all writes — pretend they succeeded
+        self.writes.send_modify(|n| *n += 1);
         std::task::Poll::Ready(Ok(buf.len()))
     }
 

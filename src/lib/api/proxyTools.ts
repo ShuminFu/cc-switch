@@ -4,6 +4,8 @@ import type { MetricsSettings } from "@/types/generated/MetricsSettings";
 import type { ProviderHook } from "@/types/generated/ProviderHook";
 import type { ResponseCacheSettings } from "@/types/generated/ResponseCacheSettings";
 import type { RoutingRule } from "@/types/generated/RoutingRule";
+import type { RoutingSimulationInput } from "@/types/generated/RoutingSimulationInput";
+import type { SecretScanSettings } from "@/types/generated/SecretScanSettings";
 import type { ShadowSettings } from "@/types/generated/ShadowSettings";
 
 export type { CaptureSettings } from "@/types/generated/CaptureSettings";
@@ -18,6 +20,11 @@ export type { ResponseCacheSettings } from "@/types/generated/ResponseCacheSetti
 export type { RoutingConditions } from "@/types/generated/RoutingConditions";
 export type { RoutingRule } from "@/types/generated/RoutingRule";
 export type { RoutingTimeWindow } from "@/types/generated/RoutingTimeWindow";
+export type { RouteDecision } from "@/types/generated/RouteDecision";
+export type { RoutingSimulationInput } from "@/types/generated/RoutingSimulationInput";
+export type { RoutingSimulationResult } from "@/types/generated/RoutingSimulationResult";
+export type { SecretScanMode } from "@/types/generated/SecretScanMode";
+export type { SecretScanSettings } from "@/types/generated/SecretScanSettings";
 export type { ShadowComparisonRow } from "@/types/generated/ShadowComparisonRow";
 export type { ShadowSettings } from "@/types/generated/ShadowSettings";
 
@@ -30,6 +37,14 @@ export const proxyToolsApi = {
   getRoutingRules: (appType: string) => commands.getRoutingRules(appType),
   saveRoutingRules: (appType: string, rules: RoutingRule[]) =>
     commands.saveRoutingRules(appType, rules),
+  /** RT-06: dry-run provider selection. */
+  simulateRouting: (appType: string, input: RoutingSimulationInput) =>
+    commands.simulateRouting(appType, input),
+  /** RT-08: secret scanning of outbound prompts. */
+  getSecretScanSettings: (appType: string) =>
+    commands.getSecretScanSettings(appType),
+  saveSecretScanSettings: (appType: string, settings: SecretScanSettings) =>
+    commands.saveSecretScanSettings(appType, settings),
   getLiveRequestLogs: (appType?: string, limit?: number) =>
     commands.getLiveRequestLogs(appType, limit),
   getCapturedBodies: (captureId: string) =>

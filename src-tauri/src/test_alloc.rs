@@ -3,9 +3,20 @@
 //! `measure_peak` reports the peak bytes allocated *on the calling thread*
 //! above its starting level while the closure / future runs, so parallel tests
 //! on other threads don't skew the numbers.
+//!
+//! [`live_bytes`] is the process-wide count of live heap bytes (QA-06 soak).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+/// Live heap bytes of the whole process.
+static LIVE: AtomicIsize = AtomicIsize::new(0);
+
+/// Live heap bytes of the whole process (every thread).
+pub fn live_bytes() -> isize {
+    LIVE.load(Ordering::Relaxed)
+}
 
 pub struct TrackingAlloc;
 
@@ -16,6 +27,7 @@ thread_local! {
 }
 
 fn record(delta: isize) {
+    LIVE.fetch_add(delta, Ordering::Relaxed);
     let _ = ENABLED.try_with(|e| {
         if e.get() {
             let _ = CURRENT.try_with(|c| {

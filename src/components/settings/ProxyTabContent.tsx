@@ -23,6 +23,7 @@ import { ProxyPanel } from "@/components/proxy";
 import { AutoFailoverConfigPanel } from "@/components/proxy/AutoFailoverConfigPanel";
 import { FailoverQueueManager } from "@/components/proxy/FailoverQueueManager";
 import { RoutingRulesPanel } from "@/components/proxy/RoutingRulesPanel";
+import { RoutingSimulator } from "@/components/proxy/RoutingSimulator";
 import { ProxyToolsPanel } from "@/components/proxy/ProxyToolsPanel";
 import { ProviderHooksPanel } from "@/components/proxy/ProviderHooksPanel";
 import { RectifierConfigPanel } from "@/components/settings/RectifierConfigPanel";
@@ -253,8 +254,13 @@ export function ProxyTabContent({
                 <TabsTrigger value="gemini">Gemini</TabsTrigger>
               </TabsList>
               {(["claude", "codex", "gemini"] as const).map((appType) => (
-                <TabsContent key={appType} value={appType} className="mt-4">
+                <TabsContent
+                  key={appType}
+                  value={appType}
+                  className="mt-4 space-y-4"
+                >
                   <RoutingRulesPanel appType={appType} />
+                  <RoutingSimulator appType={appType} />
                 </TabsContent>
               ))}
             </Tabs>

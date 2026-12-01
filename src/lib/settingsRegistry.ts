@@ -187,10 +187,24 @@ export const SETTINGS_REGISTRY: SettingEntry[] = [
   ),
   inSection(
     "proxy",
+    "routing",
+    "routingSimulator",
+    "proxyTools.simulator.title",
+    "proxyTools.simulator.description",
+  ),
+  inSection(
+    "proxy",
     "trafficTools",
     "trafficTools",
     "proxyTools.title",
     "proxyTools.subtitle",
+  ),
+  inSection(
+    "proxy",
+    "trafficTools",
+    "secretScan",
+    "proxyTools.secretScan.title",
+    "proxyTools.secretScan.description",
   ),
   inSection(
     "proxy",

@@ -8,7 +8,7 @@ use super::transform_gemini::{
     build_anthropic_usage, is_synthesized_tool_call_id, rectify_tool_call_parts,
     synthesize_tool_call_id, AnthropicToolSchemaHints,
 };
-use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
+use crate::proxy::sse::append_utf8_safe;
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
@@ -214,6 +214,71 @@ fn build_shadow_assistant_parts(
     parts
 }
 
+/// CA-17: a streamed Gemini chunk holding exactly one candidate with one
+/// plain text part (no thought, no function call, no safety data). Unknown
+/// fields reject the fast path.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FastTextChunk<'a> {
+    #[serde(borrow)]
+    candidates: [FastCandidate<'a>; 1],
+    #[serde(
+        rename = "usageMetadata",
+        default,
+        borrow,
+        deserialize_with = "present_raw"
+    )]
+    usage_metadata: Option<&'a serde_json::value::RawValue>,
+    #[serde(rename = "modelVersion", default, borrow)]
+    model_version: Option<std::borrow::Cow<'a, str>>,
+    #[serde(rename = "responseId", default, borrow)]
+    response_id: Option<std::borrow::Cow<'a, str>>,
+    #[serde(rename = "createTime", default)]
+    _create_time: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FastCandidate<'a> {
+    #[serde(borrow)]
+    content: FastContent<'a>,
+    #[serde(rename = "finishReason", default, borrow)]
+    finish_reason: Option<std::borrow::Cow<'a, str>>,
+    #[serde(rename = "index", default)]
+    _index: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FastContent<'a> {
+    #[serde(borrow)]
+    parts: [FastPart<'a>; 1],
+    #[serde(rename = "role", default)]
+    _role: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FastPart<'a> {
+    #[serde(borrow)]
+    text: std::borrow::Cow<'a, str>,
+}
+
+/// A present field keeps its raw JSON, `null` included (as `get` would).
+fn present_raw<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<&'de serde_json::value::RawValue>, D::Error> {
+    <&serde_json::value::RawValue as serde::Deserialize>::deserialize(d).map(Some)
+}
+
+fn fast_text_chunk(data: &str) -> Option<FastTextChunk<'_>> {
+    if !super::streaming::fast_paths_enabled() {
+        return None;
+    }
+    // Exactly one candidate with one part (fixed-size arrays reject others).
+    serde_json::from_str(data).ok()
+}
+
 fn encode_sse(event_name: &str, payload: &Value) -> Bytes {
     Bytes::from(format!(
         "event: {event_name}\ndata: {}\n\n",
@@ -241,6 +306,13 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut tool_call_snapshots: Vec<GeminiToolCallMeta> = Vec::new();
         let mut text_thought_signature: Option<String> = None;
         let mut latest_usage: Option<Value> = None;
+        // CA-17: usage of the latest fast-path chunk, as raw JSON (parsed
+        // into `latest_usage` only when it is read).
+        let mut latest_usage_raw = String::new();
+        let mut has_usage_raw = false;
+        // CA-17: fast-path output of the current upstream chunk, sent as one
+        // piece before any other event (usage events stay their own chunks).
+        let mut pending: Vec<u8> = Vec::new();
         let mut latest_finish_reason: Option<String> = None;
         let mut blocked_text: Option<String> = None;
         // Flush a final event sent without a trailing blank line (PRX-10).
@@ -252,27 +324,85 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                 Ok(bytes) => {
                     append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
 
-                    while let Some(block) = take_sse_block(&mut buffer) {
+                    // CA-17: blocks are borrowed from the buffer, which is
+                    // drained once per upstream chunk.
+                    let mut from = 0;
+                    while let Some(block) = crate::proxy::sse::next_sse_block(&buffer, &mut from) {
                         if block.trim().is_empty() {
                             continue;
                         }
 
-                        let mut data_lines: Vec<String> = Vec::new();
-                        for line in crate::proxy::sse::sse_block_lines(&block).iter().map(String::as_str) {
-                            if let Some(data) = strip_sse_field(line, "data") {
-                                data_lines.push(data.to_string());
-                            }
-                        }
-
-                        if data_lines.is_empty() {
+                        // CA-17: the data payload, borrowed unless the event has
+                        // several data lines (same text as joining them).
+                        let Some(data) = crate::proxy::sse::sse_block_data(block) else {
                             continue;
-                        }
-
-                        let data = data_lines.join("\n");
+                        };
                         if data.trim() == "[DONE]" {
                             break;
                         }
 
+                        // CA-17: a chunk that is a single plain text part is
+                        // read borrowed and its delta written straight out;
+                        // anything else takes the general path below.
+                        if has_sent_message_start {
+                            if let Some(fast) = fast_text_chunk(&data) {
+                                if message_id.is_none() {
+                                    message_id = fast.response_id.as_deref().map(ToString::to_string);
+                                }
+                                if current_model.is_none() {
+                                    current_model = fast.model_version.as_deref().map(ToString::to_string);
+                                }
+                                let candidate = &fast.candidates[0];
+                                if let Some(reason) = candidate.finish_reason.as_deref() {
+                                    latest_finish_reason = Some(reason.to_string());
+                                }
+                                if let Some(usage) = fast.usage_metadata {
+                                    latest_usage_raw.clear();
+                                    latest_usage_raw.push_str(usage.get());
+                                    has_usage_raw = true;
+                                }
+                                let visible_text: &str = &candidate.content.parts[0].text;
+                                if !visible_text.is_empty() {
+                                    let is_cumulative = visible_text.starts_with(accumulated_text.as_str());
+                                    let delta = if is_cumulative {
+                                        &visible_text[accumulated_text.len()..]
+                                    } else {
+                                        visible_text
+                                    };
+                                    if !delta.is_empty() {
+                                        let index = *text_block_index.get_or_insert_with(|| {
+                                            let assigned = next_content_index;
+                                            next_content_index += 1;
+                                            assigned
+                                        });
+                                        if !open_indices.contains(&index) {
+                                            let start_event = json!({
+                                                "type": "content_block_start",
+                                                "index": index,
+                                                "content_block": {"type": "text", "text": ""}
+                                            });
+                                            pending.extend_from_slice(&encode_sse("content_block_start", &start_event));
+                                            open_indices.insert(index);
+                                        }
+                                        super::streaming::write_content_block_delta(
+                                            &mut pending, index, "text_delta", "text", delta,
+                                        );
+                                        if is_cumulative {
+                                            accumulated_text.clear();
+                                            accumulated_text.push_str(visible_text);
+                                        } else {
+                                            accumulated_text.push_str(delta);
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+
+                        if !pending.is_empty() { yield Ok(Bytes::from(std::mem::take(&mut pending))); }
+                        if std::mem::take(&mut has_usage_raw) {
+                            latest_usage = serde_json::from_str(&latest_usage_raw).ok();
+                        }
                         let chunk_json: Value = match serde_json::from_str(&data) {
                             Ok(value) => value,
                             Err(_) => continue,
@@ -390,12 +520,19 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                             }
                         }
                     }
+                    buffer.drain(..from);
+                    if !pending.is_empty() { yield Ok(Bytes::from(std::mem::take(&mut pending))); }
                 }
                 Err(error) => {
+                    if !pending.is_empty() { yield Ok(Bytes::from(std::mem::take(&mut pending))); }
                     yield Err(std::io::Error::other(error.to_string()));
                     return;
                 }
             }
+        }
+        if !pending.is_empty() { yield Ok(Bytes::from(std::mem::take(&mut pending))); }
+        if std::mem::take(&mut has_usage_raw) {
+            latest_usage = serde_json::from_str(&latest_usage_raw).ok();
         }
 
         if !has_sent_message_start {

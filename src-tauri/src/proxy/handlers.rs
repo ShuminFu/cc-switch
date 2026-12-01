@@ -8,7 +8,6 @@
 //! - Claude 的格式转换逻辑保留在此文件（用于 OpenRouter 旧接口回退）
 
 use super::{
-    content_encoding::{decompress_body, get_content_encoding, is_supported_content_encoding},
     error_mapper::{get_error_message, map_proxy_error_to_status},
     forwarder::ActiveConnectionGuard,
     handler_config::{
@@ -45,7 +44,6 @@ use super::{
 use crate::app_config::AppType;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
-use http_body_util::BodyExt;
 use serde_json::{json, Value};
 
 // ============================================================================
@@ -113,6 +111,9 @@ pub use codex::*;
 mod codex_errors;
 #[allow(unused_imports)]
 pub use codex_errors::*;
+mod count_tokens;
+#[allow(unused_imports)]
+pub use count_tokens::*;
 mod gemini;
 #[allow(unused_imports)]
 pub use gemini::*;

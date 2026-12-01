@@ -109,29 +109,6 @@ pub(crate) fn sticky_session_key(
     ))
 }
 
-/// Move (or insert) the routing target to the front of `providers`
-/// (PX-02). Returns false when the target is unknown or unavailable.
-async fn apply_routing_target(
-    state: &ProxyState,
-    app_type: &str,
-    target_id: &str,
-    providers: &mut Vec<Provider>,
-) -> bool {
-    if let Some(pos) = providers.iter().position(|p| p.id == target_id) {
-        let p = providers.remove(pos);
-        providers.insert(0, p);
-        return true;
-    }
-    let Ok(Some(target)) = state.db.get_provider_by_id(target_id, app_type) else {
-        return false;
-    };
-    if !state.provider_router.is_routable(&target, app_type).await {
-        return false;
-    }
-    providers.insert(0, target);
-    true
-}
-
 impl RequestContext {
     /// 创建请求上下文
     ///
@@ -200,10 +177,8 @@ impl RequestContext {
         let meta = crate::proxy::request_meta::from_extensions(extensions)
             .unwrap_or_else(|| crate::proxy::request_meta::RequestMeta::shared(None));
         // UX-13: hints for linking this request to a CLI session.
-        meta.set_client_attribution(
-            session_result.client_provided,
-            crate::proxy::client_cwd::extract_client_cwd(body),
-        );
+        let client_cwd = crate::proxy::client_cwd::extract_client_cwd(body);
+        meta.set_client_attribution(session_result.client_provided, client_cwd.clone());
 
         // PX-04/05: a side request is pinned to one provider and skips
         // selection, routing rules, limits and breakers.
@@ -237,12 +212,36 @@ impl RequestContext {
 
         // 使用共享的 ProviderRouter 选择 Provider（熔断器状态跨请求保持）
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
-        let selected = state
-            .provider_router
-            .select_providers_with(app_type_str, &failover_policy, sticky_key.as_deref())
-            .await;
-        let providers = match selected {
-            Ok(providers) => providers,
+        // PX-02 / RT-04 / RT-05: the candidate order, routing rules and the
+        // context-window check live in `route_plan::plan`, which the routing
+        // simulator (RT-06) runs too.
+        let active_project = {
+            let conn = state.db.conn.lock().unwrap_or_else(|e| e.into_inner());
+            crate::services::usage_controls::projects::active_project_on_conn(&conn, app_type_str)
+        };
+        let facts = crate::proxy::routing::RequestFacts {
+            model: &request_model,
+            shape: crate::proxy::routing::RequestShape::Body(body),
+            now: chrono::Local::now().time(),
+            project_id: active_project.as_deref(),
+            cwd: client_cwd.as_deref(),
+            session_id: Some(&session_id),
+        };
+        let planned = crate::proxy::route_plan::plan(
+            &state.provider_router,
+            &state.db,
+            crate::proxy::route_plan::PlanInput {
+                app_type: app_type_str,
+                facts,
+                policy: &failover_policy,
+                sticky_key: sticky_key.as_deref(),
+                prompt: crate::proxy::route_plan::PromptSize::Body(body),
+            },
+            false,
+        )
+        .await;
+        let planned = match planned {
+            Ok(planned) => planned,
             Err(crate::error::AppError::AllProvidersCircuitOpen) => {
                 let summary = state
                     .provider_router
@@ -262,37 +261,30 @@ impl RequestContext {
             }
             Err(e) => return Err(ProxyError::DatabaseError(e.to_string())),
         };
-
-        let mut providers = providers;
-        // PX-02: routing rules run before failover; the target provider goes
-        // first and the normal chain stays behind it as fallback.
+        let providers = planned.providers;
         let mut routing_target = None;
-        if let Some(rule) =
-            crate::proxy::routing::match_request(&state.db, app_type_str, &request_model, body)
+        if let Some(rule) = &planned.rule {
+            log::info!(
+                "[{tag}] [PX-02] routing rule '{}' -> provider {}",
+                rule.name,
+                rule.target_provider_id
+            );
+            meta.set_routing_rule(&rule.id, &rule.name);
+            routing_target = Some((rule.target_provider_id.clone(), rule.model_rewrite.clone()));
+        } else if let Some(rule) = &planned.unavailable_rule {
+            log::info!(
+                "[{tag}] [PX-02] routing rule '{}' matched but provider {} is unavailable",
+                rule.name,
+                rule.target_provider_id
+            );
+        }
+        for decision in planned
+            .decisions
+            .iter()
+            .filter(|d| d.reason != "rule_target")
         {
-            if apply_routing_target(
-                state,
-                app_type_str,
-                &rule.target_provider_id,
-                &mut providers,
-            )
-            .await
-            {
-                log::info!(
-                    "[{tag}] [PX-02] routing rule '{}' -> provider {}",
-                    rule.name,
-                    rule.target_provider_id
-                );
-                meta.set_routing_rule(&rule.id, &rule.name);
-                routing_target =
-                    Some((rule.target_provider_id.clone(), rule.model_rewrite.clone()));
-            } else {
-                log::info!(
-                    "[{tag}] [PX-02] routing rule '{}' matched but provider {} is unavailable",
-                    rule.name,
-                    rule.target_provider_id
-                );
-            }
+            log::info!("[{tag}] [RT-04] {}", decision.summary());
+            meta.add_routing_note(decision.summary());
         }
 
         let provider = providers

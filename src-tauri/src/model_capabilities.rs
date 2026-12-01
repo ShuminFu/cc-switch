@@ -183,6 +183,43 @@ fn model_ids_match(candidate: &str, model: &str) -> bool {
     candidate_tail == model_tail || candidate == model_tail || candidate_tail == model
 }
 
+/// RT-04: context window (input + output tokens) of well-known models, by
+/// id prefix (after any `vendor/` path and with Claude's `[1m]` marker
+/// meaning a 1M window). Unknown models return `None` and are never skipped
+/// for size. Values follow the vendors' published limits (also listed on
+/// models.dev); a provider's `contextWindow` overrides them.
+pub(crate) fn context_window(model: &str) -> Option<u64> {
+    let raw = model.trim().to_ascii_lowercase();
+    if raw.ends_with(crate::claude_desktop_config::ONE_M_CONTEXT_MARKER) {
+        return Some(1_000_000);
+    }
+    let normalized = normalize_model_id(model);
+    let tail = normalized.rsplit('/').next().unwrap_or(normalized.as_str());
+    // Longest matching prefix wins; keep more specific entries first.
+    const WINDOWS: &[(&str, u64)] = &[
+        ("claude-", 200_000),
+        ("gpt-4.1", 1_047_576),
+        ("gpt-4o", 128_000),
+        ("gpt-4-turbo", 128_000),
+        ("gpt-3.5-turbo", 16_385),
+        ("gpt-5", 400_000),
+        ("o1", 200_000),
+        ("o3", 200_000),
+        ("o4-mini", 200_000),
+        ("gemini-1.5-pro", 2_097_152),
+        ("gemini-1.5-flash", 1_048_576),
+        ("gemini-2", 1_048_576),
+        ("gemini-3", 1_048_576),
+        ("deepseek-chat", 128_000),
+        ("deepseek-reasoner", 128_000),
+    ];
+    WINDOWS
+        .iter()
+        .filter(|(prefix, _)| tail.starts_with(prefix))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .map(|(_, window)| *window)
+}
+
 fn normalize_model_id(value: &str) -> String {
     let mut normalized = value
         .trim()
@@ -201,6 +238,17 @@ fn normalize_model_id(value: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn context_windows_of_known_models() {
+        assert_eq!(context_window("claude-sonnet-4-5-20250929"), Some(200_000));
+        assert_eq!(context_window("claude-sonnet-4-5[1m]"), Some(1_000_000));
+        assert_eq!(context_window("openai/gpt-4o-mini"), Some(128_000));
+        assert_eq!(context_window("gpt-4.1-mini"), Some(1_047_576));
+        assert_eq!(context_window("models/gemini-1.5-pro-002"), Some(2_097_152));
+        assert_eq!(context_window("DeepSeek-Chat"), Some(128_000));
+        assert_eq!(context_window("my-local-model"), None);
+    }
 
     #[test]
     fn gpt_and_unknown_models_remain_unknown_without_declarations() {

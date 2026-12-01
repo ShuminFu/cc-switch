@@ -59,7 +59,8 @@ pub(crate) fn next_sse_block<'a>(buffer: &'a str, from: &mut usize) -> Option<&'
 /// delimiter, instead of three searches over the whole buffer per event.
 fn find_sse_delimiter(bytes: &[u8]) -> Option<(usize, usize)> {
     let mut from = 0;
-    while let Some(offset) = bytes[from..].iter().position(|&b| b == b'\n' || b == b'\r') {
+    // CA-17: SIMD search for line breaks (was a byte-by-byte scan).
+    while let Some(offset) = memchr::memchr2(b'\n', b'\r', &bytes[from..]) {
         let i = from + offset;
         let rest = &bytes[i..];
         if rest.starts_with(b"\r\n\r\n") {
@@ -113,6 +114,15 @@ pub(crate) fn sse_block_lines(block: &str) -> Vec<String> {
 /// event has several data lines, so the converters' hot path does not
 /// allocate a line vector and a joined copy per event.
 pub(crate) fn sse_block_data(block: &str) -> Option<std::borrow::Cow<'_, str>> {
+    // CA-17: the common shape, a single `data:` line, without splitting the
+    // block into lines.
+    if memchr::memchr2(b'\n', b'\r', block.as_bytes()).is_none() {
+        return match strip_sse_field(block, "data") {
+            Some(data) => Some(std::borrow::Cow::Borrowed(data)),
+            None if block == "data" => Some(std::borrow::Cow::Borrowed("")),
+            None => None,
+        };
+    }
     let mut first: Option<&str> = None;
     let mut joined: Option<String> = None;
     for raw in block.split(['\n', '\r']) {

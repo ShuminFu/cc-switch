@@ -1394,7 +1394,18 @@
     "pricingModelSourceInherit": "Inherit global default",
     "pricingModelSourceRequest": "Request model",
     "pricingModelSourceResponse": "Response model",
-    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model"
+    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model",
+    "network": {
+      "title": "Network & context",
+      "description": "Used by the local proxy for this provider only.",
+      "outboundProxy": "Outbound proxy",
+      "outboundProxyHint": "http(s):// or socks5:// URL, or \"direct\" to bypass every proxy. Empty uses the global proxy.",
+      "outboundProxyInvalid": "Use an http, https, socks5 or socks5h URL, or \"direct\".",
+      "caBundle": "CA bundle (PEM file)",
+      "caBundleHint": "Extra certificates to trust, e.g. a TLS-inspecting corporate gateway. Only the path is stored and exported.",
+      "contextWindow": "Context window (tokens)",
+      "contextWindowHint": "Prompts estimated larger than this skip this provider; empty uses the known window of the model."
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -1904,7 +1915,8 @@
       "replay": "Replay",
       "replayHint": "Non-streaming; not counted toward limits; tagged \"replay\".",
       "original": "Original",
-      "replayed": "Replay"
+      "replayed": "Replay",
+      "routingReason": "Routing"
     },
     "shadow": {
       "tab": "Shadow",
@@ -3569,7 +3581,8 @@
       "sync_remote_applied": "{{service}}: applied {{changes}} changes from other devices",
       "key_rotated": "API key rotated in {{providers}} providers",
       "apply_rolled_back": "{{app}}: writing the config for {{provider}} failed at {{file}}; all files were rolled back ({{error}})",
-      "skill_updates_available": "Skill updates available ({{count}}): {{skills}}"
+      "skill_updates_available": "Skill updates available ({{count}}): {{skills}}",
+      "secret_detected": "{{app}}: a prompt contained a possible secret ({{kinds}})"
     },
     "notifyTitle": "Also show a system notification for",
     "kindLabels": {
@@ -3588,7 +3601,8 @@
       "sync_remote_applied": "Changes from other devices",
       "key_rotated": "API key rotations",
       "apply_rolled_back": "Rolled-back config writes",
-      "skill_updates_available": "Skill updates"
+      "skill_updates_available": "Skill updates",
+      "secret_detected": "Secrets in prompts"
     },
     "openInspector": "Open in inspector"
   },
@@ -3770,7 +3784,10 @@
       "modelRewritePlaceholder": "Leave empty to keep the requested model",
       "add": "Add rule",
       "saved": "Routing rules saved",
-      "incomplete": "Every rule needs a name and a target provider."
+      "incomplete": "Every rule needs a name and a target provider.",
+      "project": "Project or folder",
+      "projectPlaceholder": "Project id or /path/glob/*",
+      "sessionId": "Session id"
     },
     "capture": {
       "title": "Request body capture",
@@ -3816,6 +3833,49 @@
       "ok": "Hook ran successfully in {{ms}} ms",
       "failed": "Hook failed: {{error}}",
       "invalidSample": "The sample request is not valid JSON"
+    },
+    "simulator": {
+      "title": "Routing simulator",
+      "description": "Which provider would serve this request? Shows the order the proxy would try and why others are skipped, without sending anything.",
+      "model": "Model",
+      "sizeKb": "Request size (KB)",
+      "tokens": "Prompt tokens (estimate)",
+      "time": "Local time",
+      "project": "Project id",
+      "cwd": "Working directory",
+      "run": "Simulate",
+      "matchedRule": "Matched rule: {{name}}",
+      "estimated": "Estimated prompt: {{tokens}} tokens",
+      "order": "Providers in the order they would be tried",
+      "none": "No provider would serve this request.",
+      "reasons": "Why",
+      "reason": {
+        "rule_target": "moved first by a routing rule",
+        "rule_target_unavailable": "routing rule target is unavailable",
+        "context_window": "skipped: the prompt does not fit its context window",
+        "context_overflow": "context overflow, retried on a larger window",
+        "spend_limit": "skipped: spending limit reached",
+        "budget": "skipped: blocked by a budget",
+        "circuit_open": "skipped: circuit breaker open or provider parked",
+        "unavailable": "skipped: not available"
+      }
+    },
+    "secretScan": {
+      "title": "Secret scanning",
+      "description": "Scan outbound prompts for API keys, tokens and passwords before they leave this computer.",
+      "mode": "When a secret is found",
+      "modes": {
+        "off": "Off",
+        "warn": "Warn",
+        "redact": "Redact",
+        "block": "Block"
+      },
+      "hints": {
+        "off": "Requests are sent unchanged and not scanned.",
+        "warn": "Requests are sent unchanged; the activity center notes what kind of secret was found.",
+        "redact": "Secrets are replaced with [REDACTED] before the request is sent.",
+        "block": "Requests that contain a secret are rejected with an error and never sent."
+      }
     }
   },
   "teamSync": {

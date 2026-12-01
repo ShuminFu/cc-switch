@@ -18,6 +18,7 @@ import {
 } from "@/lib/api/proxyTools";
 import type { AppId } from "@/lib/api";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { SecretScanSettings } from "./SecretScanSettings";
 
 const selectClass =
   "h-9 rounded-md border border-input bg-background px-2 text-sm";
@@ -339,6 +340,7 @@ export function ProxyToolsPanel() {
           <TabsContent key={app} value={app} className="mt-4 space-y-4">
             <CacheSettingsForm appType={app} />
             <ShadowSettingsForm appType={app} />
+            <SecretScanSettings appType={app} />
           </TabsContent>
         ))}
       </Tabs>

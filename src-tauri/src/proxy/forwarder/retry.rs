@@ -45,6 +45,10 @@ impl RequestForwarder {
         // PX-08: providers skipped because they were at their concurrency
         // limit, and the total time spent waiting for a slot.
         let mut saturated_skips = 0usize;
+        // RT-04: after a context overflow, the window it did not fit into;
+        // providers known to be no larger are skipped.
+        let mut overflow_floor: Option<u64> = None;
+        let request_model = body.get("model").and_then(Value::as_str).unwrap_or("");
         let mut total_queue_wait = std::time::Duration::ZERO;
         let queue_wait_ms =
             |waited: std::time::Duration| (!waited.is_zero()).then_some(waited.as_millis() as u64);
@@ -61,6 +65,14 @@ impl RequestForwarder {
             // attempt cap; it is the chain's last resort.
             let is_emergency =
                 self.policy.emergency_provider_id.as_deref() == Some(provider.id.as_str());
+
+            if let Some(floor) = overflow_floor {
+                if crate::proxy::route_plan::provider_context_window(provider, request_model)
+                    .is_some_and(|window| window <= floor)
+                {
+                    continue;
+                }
+            }
 
             // 上限检查：尊重用户在 AppProxyConfig.max_retries 上配置的「重试次数」。
             // 放在熔断器 allow 检查之前，避免在已经超限时还占用 HalfOpen 探测名额。
@@ -749,6 +761,48 @@ impl RequestForwarder {
                     // 先分类错误，决定是否计入 provider 健康度
                     // —— NonRetryable / ClientAbort 是客户端层错误，无论换哪家 provider 都会被拒绝，
                     //    不应污染熔断器和数据库健康度（与 release_permit_neutral 同语义）。
+                    // RT-04: a context overflow is not the provider's fault.
+                    // Retry on the next provider with a larger (or unknown)
+                    // window without touching the breaker.
+                    if crate::proxy::context_overflow::is_context_overflow(&e) {
+                        let window = crate::proxy::route_plan::provider_context_window(
+                            provider,
+                            request_model,
+                        );
+                        let floor = window.unwrap_or(0);
+                        let larger_next = providers[index + 1..].iter().any(|p| {
+                            crate::proxy::route_plan::provider_context_window(p, request_model)
+                                .is_none_or(|w| w > floor)
+                        });
+                        if larger_next {
+                            self.router
+                                .release_permit_neutral(
+                                    &provider.id,
+                                    app_type_str,
+                                    used_half_open_permit,
+                                )
+                                .await;
+                            let note = match window {
+                                Some(w) => format!(
+                                    "{}: context_overflow (window {w}), retried on a larger window",
+                                    provider.name
+                                ),
+                                None => format!(
+                                    "{}: context_overflow, retried on the next provider",
+                                    provider.name
+                                ),
+                            };
+                            log::info!("[{app_type_str}] [RT-04] {note}");
+                            if let Some(meta) = &self.meta {
+                                meta.add_routing_note(note);
+                            }
+                            overflow_floor = Some(floor);
+                            last_error = Some(e);
+                            last_provider = Some(provider.clone());
+                            continue;
+                        }
+                    }
+
                     let category = self.categorize_proxy_error(&e, provider);
 
                     match category {

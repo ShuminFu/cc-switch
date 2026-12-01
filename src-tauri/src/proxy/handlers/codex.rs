@@ -17,14 +17,16 @@ pub async fn handle_chat_completions(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
+    // CA-14: parsed from the received frames (decompressed as a stream when
+    // the client sent zstd/gzip/br), never held as raw bytes plus a value.
+    let mut body: Value =
+        crate::proxy::inbound_decode::read_json_body_decoding(&mut headers, req_body).await?;
+    // RT-08: opt-in secret scanning of the outbound prompt.
+    if let Some(blocked) =
+        crate::proxy::secret_scan::apply_to_request(&state.db, "codex", &extensions, &mut body)
+    {
+        return Ok(blocked);
+    }
 
     let mut ctx = RequestContext::new(
         &state,
@@ -137,14 +139,16 @@ pub(super) async fn handle_responses_for_app(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
+    // CA-14: parsed from the received frames (decompressed as a stream when
+    // the client sent zstd/gzip/br), never held as raw bytes plus a value.
+    let mut body: Value =
+        crate::proxy::inbound_decode::read_json_body_decoding(&mut headers, req_body).await?;
+    // RT-08: opt-in secret scanning of the outbound prompt.
+    if let Some(blocked) =
+        crate::proxy::secret_scan::apply_to_request(&state.db, app_type_str, &extensions, &mut body)
+    {
+        return Ok(blocked);
+    }
 
     let mut ctx = RequestContext::new(
         &state,
@@ -286,14 +290,16 @@ pub(super) async fn handle_responses_compact_for_app(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
+    // CA-14: parsed from the received frames (decompressed as a stream when
+    // the client sent zstd/gzip/br), never held as raw bytes plus a value.
+    let mut body: Value =
+        crate::proxy::inbound_decode::read_json_body_decoding(&mut headers, req_body).await?;
+    // RT-08: opt-in secret scanning of the outbound prompt.
+    if let Some(blocked) =
+        crate::proxy::secret_scan::apply_to_request(&state.db, app_type_str, &extensions, &mut body)
+    {
+        return Ok(blocked);
+    }
 
     let mut ctx = RequestContext::new(
         &state,

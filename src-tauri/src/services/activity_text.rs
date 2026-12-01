@@ -228,6 +228,15 @@ fn template(lang: NotifyLang, kind: ActivityKind, weekly: bool) -> &'static str 
         (K::SkillUpdatesAvailable, L::Es) => "Hay actualizaciones para {n} skills: {skills}",
         (K::SkillUpdatesAvailable, L::Ko) => "스킬 {n}개에 업데이트가 있습니다: {skills}",
         (K::SkillUpdatesAvailable, L::PtBr) => "Atualizações disponíveis para {n} skills: {skills}",
+
+        (K::SecretDetected, L::En) => "{app}: a prompt contained a possible secret ({kinds})",
+        (K::SecretDetected, L::Zh) => "{app}：提示词中疑似包含密钥（{kinds}）",
+        (K::SecretDetected, L::Ja) => "{app}: プロンプトに秘密情報らしき内容がありました（{kinds}）",
+        (K::SecretDetected, L::De) => "{app}: Ein Prompt enthielt ein mögliches Geheimnis ({kinds})",
+        (K::SecretDetected, L::Fr) => "{app} : un prompt contenait un secret possible ({kinds})",
+        (K::SecretDetected, L::Es) => "{app}: un prompt contenía un posible secreto ({kinds})",
+        (K::SecretDetected, L::Ko) => "{app}: 프롬프트에 비밀 정보로 보이는 내용이 있었습니다({kinds})",
+        (K::SecretDetected, L::PtBr) => "{app}: um prompt continha um possível segredo ({kinds})",
     }
 }
 
@@ -309,6 +318,7 @@ pub(crate) fn notification_body(
         ),
         ("metric", field(payload, "metric")),
         ("skills", field(payload, "skills")),
+        ("kinds", field(payload, "kinds")),
     ];
     let refs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
     fill(template, &refs)
@@ -334,7 +344,7 @@ mod tests {
             "providerName": "Backup", "service": "S3", "error": "x", "from": 15, "to": 16,
             "budgetName": "Team", "threshold": 80, "spentUsd": "8.00", "amountUsd": "10.00",
             "totalCostUsd": "1.23", "topModel": "m", "changes": 2, "providers": 3, "metric": "cost",
-            "count": 2, "skills": "a, b",
+            "count": 2, "skills": "a, b", "kinds": "api_key",
         });
         for lang in NotifyLang::ALL {
             for kind in ActivityKind::ALL {
@@ -349,7 +359,8 @@ mod tests {
                         assert!(
                             [
                                 "app", "provider", "service", "error", "from", "to", "name", "pct",
-                                "spent", "amount", "cost", "model", "n", "metric", "skills"
+                                "spent", "amount", "cost", "model", "n", "metric", "skills",
+                                "kinds"
                             ]
                             .contains(&name),
                             "{lang:?}/{kind:?}: unknown placeholder {name}"

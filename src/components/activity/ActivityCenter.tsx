@@ -14,6 +14,7 @@ import {
   Gauge,
   KeyRound,
   PackageCheck,
+  ShieldAlert,
   Undo2,
   Newspaper,
   TrendingUp,
@@ -58,6 +59,7 @@ const KIND_ICONS: Record<string, LucideIcon> = {
   key_rotated: KeyRound,
   apply_rolled_back: Undo2,
   skill_updates_available: PackageCheck,
+  secret_detected: ShieldAlert,
 };
 
 const KIND_TONES: Record<string, string> = {
@@ -70,6 +72,7 @@ const KIND_TONES: Record<string, string> = {
   usage_anomaly: "text-red-500",
   hook_failed: "text-red-500",
   apply_rolled_back: "text-amber-500",
+  secret_detected: "text-amber-500",
 };
 
 /** Localized one-line message for an event. */

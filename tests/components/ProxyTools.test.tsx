@@ -12,6 +12,16 @@ import {
   ProxyToolsPanel,
 } from "@/components/proxy/ProxyToolsPanel";
 import { ProviderHooksPanel } from "@/components/proxy/ProviderHooksPanel";
+import {
+  RoutingSimulator,
+  toSimulationInput,
+} from "@/components/proxy/RoutingSimulator";
+import { SecretScanSettings } from "@/components/proxy/SecretScanSettings";
+import {
+  isValidOutboundProxy,
+  networkFromMeta,
+  networkToMeta,
+} from "@/components/providers/forms/ProviderNetworkConfig";
 import { LiveRequestInspector } from "@/components/usage/LiveRequestInspector";
 import { ShadowComparisonPanel } from "@/components/usage/ShadowComparisonPanel";
 import type {
@@ -40,6 +50,9 @@ const api = vi.hoisted(() => ({
   testProviderHook: vi.fn(),
   getMetricsSettings: vi.fn(),
   saveMetricsSettings: vi.fn(),
+  simulateRouting: vi.fn(),
+  getSecretScanSettings: vi.fn(),
+  saveSecretScanSettings: vi.fn(),
 }));
 
 vi.mock("@/lib/api/proxyTools", async () => {
@@ -88,6 +101,8 @@ const rule = (id: string, name: string): RoutingRule => ({
     stream: null,
     hasTools: null,
     timeWindow: null,
+    project: null,
+    sessionId: null,
   },
   targetProviderId: "p2",
   modelRewrite: null,
@@ -115,6 +130,7 @@ const liveRow = (id: string, model: string): LiveRequestLog => ({
   requestTag: null,
   captureId: "cap-1",
   errorMessage: null,
+  routingReason: "Small: context_window (estimated 5000 > window 2000)",
 });
 
 beforeEach(() => {
@@ -177,6 +193,28 @@ describe("PX-02 RoutingRulesPanel", () => {
     const saved: RoutingRule[] = api.saveRoutingRules.mock.calls[0][1];
     expect(saved[0].conditions.minBodyBytes).toBe(2048);
     expect(saved[0].targetProviderId).toBe("p1");
+  });
+
+  it("saves project and session conditions (RT-05)", async () => {
+    api.getRoutingRules.mockResolvedValue([rule("a", "Client A")]);
+    api.saveRoutingRules.mockImplementation(
+      async (_app: string, rules: RoutingRule[]) => rules,
+    );
+    wrap(<RoutingRulesPanel appType="claude" />);
+    await screen.findAllByLabelText("proxyTools.routing.name");
+    fireEvent.change(
+      screen.getByText("proxyTools.routing.project").nextElementSibling!,
+      { target: { value: "/work/client-a/*" } },
+    );
+    fireEvent.change(
+      screen.getByText("proxyTools.routing.sessionId").nextElementSibling!,
+      { target: { value: "ci-*" } },
+    );
+    await userEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() => expect(api.saveRoutingRules).toHaveBeenCalled());
+    const saved: RoutingRule[] = api.saveRoutingRules.mock.calls[0][1];
+    expect(saved[0].conditions.project).toBe("/work/client-a/*");
+    expect(saved[0].conditions.sessionId).toBe("ci-*");
   });
 
   it("reorderRules ignores out-of-range moves", () => {
@@ -249,6 +287,10 @@ describe("PX-03/04/08 LiveRequestInspector", () => {
     const detail = await screen.findByTestId("live-request-detail");
     expect(detail).toHaveTextContent("250 ms");
     expect(detail).toHaveTextContent("haiku to cheap");
+    // RT-04: why providers were skipped.
+    expect(screen.getByTestId("routing-reason")).toHaveTextContent(
+      "context_window (estimated 5000 > window 2000)",
+    );
     expect(await screen.findByText('{"api_key": "***"}')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("usage.live.replayTarget"), {
@@ -307,6 +349,7 @@ describe("PX-03/05/09/10/12 settings panels", () => {
       samplePercent: 10,
     });
     api.saveMetricsSettings.mockImplementation(async (s: unknown) => s);
+    api.getSecretScanSettings.mockResolvedValue({ mode: "off" });
     wrap(<ProxyToolsPanel />);
     expect(
       await screen.findByRole("switch", { name: "proxyTools.cache.enabled" }),
@@ -397,5 +440,143 @@ describe("PX-03/05/09/10/12 settings panels", () => {
     expect(screen.getByTestId("shadow-cost")).toHaveTextContent(
       "usage.shadow.shadowCost",
     );
+  });
+});
+
+describe("RT-06 RoutingSimulator", () => {
+  it("sends the form and shows the order and the reasons", async () => {
+    api.simulateRouting.mockResolvedValue({
+      candidates: [
+        { providerId: "p2", providerName: "Cheap" },
+        { providerId: "p1", providerName: "Primary" },
+      ],
+      decisions: [
+        {
+          providerId: "p3",
+          providerName: "Small",
+          reason: "context_window",
+          detail: "estimated 5000 > window 2000",
+        },
+      ],
+      matchedRuleId: "r1",
+      matchedRuleName: "tools to cheap",
+      estimatedTokens: 5000,
+      error: null,
+    });
+    wrap(<RoutingSimulator appType="claude" />);
+    fireEvent.change(
+      screen.getByText("proxyTools.simulator.model").nextElementSibling!,
+      { target: { value: "claude-sonnet-4-5" } },
+    );
+    fireEvent.change(
+      screen.getByText("proxyTools.simulator.tokens").nextElementSibling!,
+      { target: { value: "5000" } },
+    );
+    fireEvent.change(
+      screen.getByText("proxyTools.simulator.cwd").nextElementSibling!,
+      { target: { value: "/work/client-a" } },
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "proxyTools.simulator.run" }),
+    );
+    const result = await screen.findByTestId("routing-simulation");
+    expect(api.simulateRouting).toHaveBeenCalledWith(
+      "claude",
+      expect.objectContaining({
+        model: "claude-sonnet-4-5",
+        estimatedTokens: 5000,
+        cwd: "/work/client-a",
+        projectId: null,
+        body: null,
+      }),
+    );
+    const items = result.querySelectorAll("ol li");
+    expect([...items].map((li) => li.textContent)).toEqual([
+      "Cheap",
+      "Primary",
+    ]);
+    expect(result).toHaveTextContent("context_window");
+    expect(result).toHaveTextContent("estimated 5000 > window 2000");
+  });
+
+  it("toSimulationInput converts sizes and drops blanks", () => {
+    const input = toSimulationInput({
+      model: " m ",
+      sizeKb: "2",
+      stream: false,
+      hasTools: true,
+      project: "",
+      cwd: " ",
+      sessionId: "s1",
+      time: "23:30",
+      tokens: "x",
+    });
+    expect(input).toEqual({
+      model: "m",
+      bodyBytes: 2048,
+      stream: false,
+      hasTools: true,
+      projectId: null,
+      cwd: null,
+      sessionId: "s1",
+      time: "23:30",
+      estimatedTokens: null,
+      body: null,
+    });
+  });
+});
+
+describe("RT-08 SecretScanSettings", () => {
+  it("loads and saves the mode per app", async () => {
+    api.getSecretScanSettings.mockResolvedValue({ mode: "warn" });
+    api.saveSecretScanSettings.mockImplementation(
+      async (_app: string, s: unknown) => s,
+    );
+    wrap(<SecretScanSettings appType="codex" />);
+    const select = await screen.findByDisplayValue(
+      "proxyTools.secretScan.modes.warn",
+    );
+    fireEvent.change(select, { target: { value: "block" } });
+    expect(
+      screen.getByText("proxyTools.secretScan.hints.block"),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() =>
+      expect(api.saveSecretScanSettings).toHaveBeenCalledWith("codex", {
+        mode: "block",
+      }),
+    );
+  });
+});
+
+describe("RT-04 / RT-07 provider network settings", () => {
+  it("round-trips meta and drops empty or invalid values", () => {
+    const settings = networkFromMeta({
+      outboundProxy: "socks5://127.0.0.1:1080",
+      caBundle: "/etc/ssl/corp.pem",
+      contextWindow: 128000,
+    });
+    expect(settings.contextWindow).toBe("128000");
+    expect(networkToMeta(settings)).toEqual({
+      outboundProxy: "socks5://127.0.0.1:1080",
+      caBundle: "/etc/ssl/corp.pem",
+      contextWindow: 128000,
+    });
+    expect(
+      networkToMeta({ outboundProxy: " ", caBundle: "", contextWindow: "-5" }),
+    ).toEqual({
+      outboundProxy: undefined,
+      caBundle: undefined,
+      contextWindow: undefined,
+    });
+  });
+
+  it("validates the outbound proxy value", () => {
+    expect(isValidOutboundProxy("")).toBe(true);
+    expect(isValidOutboundProxy("DIRECT")).toBe(true);
+    expect(isValidOutboundProxy("http://proxy:3128")).toBe(true);
+    expect(isValidOutboundProxy("socks5h://h:1")).toBe(true);
+    expect(isValidOutboundProxy("ftp://x")).toBe(false);
+    expect(isValidOutboundProxy("proxy:3128")).toBe(false);
   });
 });

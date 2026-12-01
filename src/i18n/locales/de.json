@@ -1394,7 +1394,18 @@
     "pricingModelSourceInherit": "Globalen Standard übernehmen",
     "pricingModelSourceRequest": "Anfragemodell",
     "pricingModelSourceResponse": "Antwortmodell",
-    "pricingModelSourceHint": "Wählen Sie, ob die Preise anhand des Anfragemodells oder des Antwortmodells zugeordnet werden"
+    "pricingModelSourceHint": "Wählen Sie, ob die Preise anhand des Anfragemodells oder des Antwortmodells zugeordnet werden",
+    "network": {
+      "title": "Netzwerk & Kontext",
+      "description": "Wird vom lokalen Proxy nur für diesen Anbieter verwendet.",
+      "outboundProxy": "Ausgehender Proxy",
+      "outboundProxyHint": "http(s)://- oder socks5://-URL oder \"direct\", um jeden Proxy zu umgehen. Leer = globaler Proxy.",
+      "outboundProxyInvalid": "Eine http-, https-, socks5- oder socks5h-URL oder \"direct\" verwenden.",
+      "caBundle": "CA-Bundle (PEM-Datei)",
+      "caBundleHint": "Zusätzlich vertrauenswürdige Zertifikate, z. B. für ein TLS-prüfendes Firmen-Gateway. Nur der Pfad wird gespeichert und exportiert.",
+      "contextWindow": "Kontextfenster (Tokens)",
+      "contextWindowHint": "Prompts, die größer geschätzt werden, überspringen diesen Anbieter; leer = bekanntes Fenster des Modells."
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -1904,7 +1915,8 @@
       "replay": "Wiederholen",
       "replayHint": "Ohne Streaming; zählt nicht zu Limits; markiert als \"replay\".",
       "original": "Original",
-      "replayed": "Wiederholung"
+      "replayed": "Wiederholung",
+      "routingReason": "Routing"
     },
     "shadow": {
       "tab": "Schatten",
@@ -3569,7 +3581,8 @@
       "sync_remote_applied": "{{service}}: {{changes}} Änderungen von anderen Geräten übernommen",
       "key_rotated": "API-Schlüssel in {{providers}} Anbietern rotiert",
       "apply_rolled_back": "{{app}}: Schreiben der Konfiguration für {{provider}} ist bei {{file}} fehlgeschlagen; alle Dateien wurden zurückgesetzt ({{error}})",
-      "skill_updates_available": "Updates für {{count}} Skills verfügbar: {{skills}}"
+      "skill_updates_available": "Updates für {{count}} Skills verfügbar: {{skills}}",
+      "secret_detected": "{{app}}: Ein Prompt enthielt ein mögliches Geheimnis ({{kinds}})"
     },
     "notifyTitle": "Zusätzlich eine Systembenachrichtigung anzeigen bei",
     "kindLabels": {
@@ -3588,7 +3601,8 @@
       "sync_remote_applied": "Änderungen von anderen Geräten",
       "key_rotated": "API-Schlüssel-Rotationen",
       "apply_rolled_back": "Zurückgesetzte Konfigurationsänderungen",
-      "skill_updates_available": "Skill-Updates"
+      "skill_updates_available": "Skill-Updates",
+      "secret_detected": "Geheimnisse in Prompts"
     },
     "openInspector": "Im Anfrageprotokoll öffnen"
   },
@@ -3770,7 +3784,10 @@
       "modelRewritePlaceholder": "Leer lassen, um das angefragte Modell zu behalten",
       "add": "Regel hinzufügen",
       "saved": "Routing-Regeln gespeichert",
-      "incomplete": "Jede Regel braucht einen Namen und einen Zielanbieter."
+      "incomplete": "Jede Regel braucht einen Namen und einen Zielanbieter.",
+      "project": "Projekt oder Ordner",
+      "projectPlaceholder": "Projekt-ID oder /pfad/glob/*",
+      "sessionId": "Sitzungs-ID"
     },
     "capture": {
       "title": "Mitschnitt von Request-Bodies",
@@ -3816,6 +3833,49 @@
       "ok": "Hook erfolgreich in {{ms}} ms ausgeführt",
       "failed": "Hook fehlgeschlagen: {{error}}",
       "invalidSample": "Die Beispielanfrage ist kein gültiges JSON"
+    },
+    "simulator": {
+      "title": "Routing-Simulator",
+      "description": "Welcher Anbieter würde diese Anfrage bedienen? Zeigt die Reihenfolge, in der der Proxy es versucht, und warum andere übersprungen werden – ohne etwas zu senden.",
+      "model": "Modell",
+      "sizeKb": "Anfragegröße (KB)",
+      "tokens": "Prompt-Tokens (Schätzung)",
+      "time": "Ortszeit",
+      "project": "Projekt-ID",
+      "cwd": "Arbeitsverzeichnis",
+      "run": "Simulieren",
+      "matchedRule": "Passende Regel: {{name}}",
+      "estimated": "Geschätzter Prompt: {{tokens}} Tokens",
+      "order": "Anbieter in Versuchsreihenfolge",
+      "none": "Kein Anbieter würde diese Anfrage bedienen.",
+      "reasons": "Begründung",
+      "reason": {
+        "rule_target": "durch eine Routing-Regel nach vorn gesetzt",
+        "rule_target_unavailable": "Ziel der Routing-Regel ist nicht verfügbar",
+        "context_window": "übersprungen: der Prompt passt nicht in sein Kontextfenster",
+        "context_overflow": "Kontextüberlauf, mit größerem Fenster erneut versucht",
+        "spend_limit": "übersprungen: Ausgabenlimit erreicht",
+        "budget": "übersprungen: durch ein Budget gesperrt",
+        "circuit_open": "übersprungen: Schutzschalter offen oder Anbieter pausiert",
+        "unavailable": "übersprungen: nicht verfügbar"
+      }
+    },
+    "secretScan": {
+      "title": "Geheimnis-Scan",
+      "description": "Ausgehende Prompts auf API-Schlüssel, Tokens und Passwörter prüfen, bevor sie diesen Computer verlassen.",
+      "mode": "Wenn ein Geheimnis gefunden wird",
+      "modes": {
+        "off": "Aus",
+        "warn": "Warnen",
+        "redact": "Schwärzen",
+        "block": "Blockieren"
+      },
+      "hints": {
+        "off": "Anfragen werden unverändert und ungeprüft gesendet.",
+        "warn": "Anfragen werden unverändert gesendet; das Aktivitätscenter vermerkt, welche Art Geheimnis gefunden wurde.",
+        "redact": "Geheimnisse werden vor dem Senden durch [REDACTED] ersetzt.",
+        "block": "Anfragen mit einem Geheimnis werden mit einem Fehler abgelehnt und nie gesendet."
+      }
     }
   },
   "teamSync": {

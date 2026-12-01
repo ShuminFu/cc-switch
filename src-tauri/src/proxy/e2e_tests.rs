@@ -21,6 +21,13 @@ use crate::database::Database;
 use crate::provider::Provider;
 use crate::services::ProxyService;
 
+mod codex_body;
+mod harness;
+mod routing_rt;
+mod soak;
+pub(crate) mod tls_fixture;
+mod transport;
+
 /// One scripted upstream reply.
 #[derive(Clone)]
 enum MockResponse {

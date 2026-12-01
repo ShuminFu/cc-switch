@@ -1,8 +1,9 @@
 //! Rule-based model routing (PX-02).
 //!
 //! Each app has an ordered list of rules. A rule matches on the requested
-//! model (glob), the request size, `stream`, tool use and a local time
-//! window; the first enabled match sends the request to its target provider
+//! model (glob), the request size, `stream`, tool use, a local time window,
+//! the project or working directory and the client session (RT-05); the
+//! first enabled match sends the request to its target provider
 //! (optionally rewriting the model). Rules are evaluated before failover:
 //! the target goes to the front of the candidate list and the normal
 //! failover chain stays behind it. Unmatched requests are unaffected.
@@ -46,6 +47,11 @@ pub struct RoutingConditions {
     pub has_tools: Option<bool>,
     /// Match only inside this local time window.
     pub time_window: Option<RoutingTimeWindow>,
+    /// RT-05: the active project's id (exact), or a glob on the client's
+    /// working directory (`*` and `?`, case-insensitive).
+    pub project: Option<String>,
+    /// RT-05: glob on the request's session id.
+    pub session_id: Option<String>,
 }
 
 #[cfg_attr(
@@ -72,33 +78,73 @@ fn default_true() -> bool {
     true
 }
 
+/// What a rule sees of the request body.
+#[derive(Clone, Copy)]
+pub enum RequestShape<'a> {
+    /// A real request (sizes and flags are read from it on demand).
+    Body(&'a Value),
+    /// Given values (routing simulator, RT-06).
+    Given {
+        stream: bool,
+        has_tools: bool,
+        body_bytes: usize,
+    },
+}
+
 /// Facts about one request the rules are evaluated against.
 pub struct RequestFacts<'a> {
     pub model: &'a str,
-    pub body: &'a Value,
+    pub shape: RequestShape<'a>,
     pub now: chrono::NaiveTime,
+    /// RT-05: active project id of the app, if any.
+    pub project_id: Option<&'a str>,
+    /// RT-05: the client's working directory, read from its prompt.
+    pub cwd: Option<&'a str>,
+    /// RT-05: the request's session id.
+    pub session_id: Option<&'a str>,
 }
 
-impl RequestFacts<'_> {
-    fn is_stream(&self) -> bool {
-        self.body
-            .get("stream")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+impl<'a> RequestFacts<'a> {
+    /// Facts of a real request body with no project or session hints.
+    pub fn from_body(model: &'a str, body: &'a Value, now: chrono::NaiveTime) -> Self {
+        Self {
+            model,
+            shape: RequestShape::Body(body),
+            now,
+            project_id: None,
+            cwd: None,
+            session_id: None,
+        }
     }
 
-    fn has_tools(&self) -> bool {
-        self.body
-            .get("tools")
-            .map(|t| match t {
-                Value::Array(a) => !a.is_empty(),
-                Value::Null => false,
-                _ => true,
-            })
-            .unwrap_or(false)
+    pub fn is_stream(&self) -> bool {
+        match self.shape {
+            RequestShape::Body(body) => {
+                body.get("stream").and_then(Value::as_bool).unwrap_or(false)
+            }
+            RequestShape::Given { stream, .. } => stream,
+        }
     }
 
-    fn body_bytes(&self) -> usize {
+    pub fn has_tools(&self) -> bool {
+        match self.shape {
+            RequestShape::Body(body) => body
+                .get("tools")
+                .map(|t| match t {
+                    Value::Array(a) => !a.is_empty(),
+                    Value::Null => false,
+                    _ => true,
+                })
+                .unwrap_or(false),
+            RequestShape::Given { has_tools, .. } => has_tools,
+        }
+    }
+
+    pub fn body_bytes(&self) -> usize {
+        let body = match self.shape {
+            RequestShape::Body(body) => body,
+            RequestShape::Given { body_bytes, .. } => return body_bytes,
+        };
         struct Counter(usize);
         impl std::io::Write for Counter {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -110,8 +156,20 @@ impl RequestFacts<'_> {
             }
         }
         let mut c = Counter(0);
-        let _ = serde_json::to_writer(&mut c, self.body);
+        let _ = serde_json::to_writer(&mut c, body);
         c.0
+    }
+
+    /// RT-05: the project condition holds for the active project id
+    /// (exact or glob) or for the working directory (glob).
+    fn matches_project(&self, pattern: &str) -> bool {
+        self.project_id
+            .is_some_and(|id| id == pattern || glob_match(pattern, id))
+            || self.cwd.is_some_and(|cwd| {
+                let cwd = cwd.trim_end_matches(['/', '\\']);
+                let pattern = pattern.trim_end_matches(['/', '\\']);
+                glob_match(pattern, cwd)
+            })
     }
 }
 
@@ -183,6 +241,26 @@ impl RoutingRule {
         }
         if let Some(window) = &c.time_window {
             if !in_window(window, facts.now) {
+                return false;
+            }
+        }
+        if let Some(project) = c
+            .project
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            if !facts.matches_project(project) {
+                return false;
+            }
+        }
+        if let Some(glob) = c
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+        {
+            if !facts.session_id.is_some_and(|id| glob_match(glob, id)) {
                 return false;
             }
         }
@@ -320,8 +398,7 @@ pub fn save_rules(
 pub fn match_request(
     db: &Database,
     app_type: &str,
-    model: &str,
-    body: &Value,
+    facts: &RequestFacts<'_>,
 ) -> Option<RoutingRule> {
     let rules = match list_rules(db, app_type) {
         Ok(rules) => rules,
@@ -333,12 +410,7 @@ pub fn match_request(
     if rules.is_empty() {
         return None;
     }
-    let facts = RequestFacts {
-        model,
-        body,
-        now: chrono::Local::now().time(),
-    };
-    first_match(&rules, &facts).cloned()
+    first_match(&rules, facts).cloned()
 }
 
 #[cfg(test)]
@@ -358,10 +430,86 @@ mod tests {
     }
 
     fn facts<'a>(model: &'a str, body: &'a Value) -> RequestFacts<'a> {
-        RequestFacts {
+        RequestFacts::from_body(
             model,
             body,
-            now: chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+            chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+        )
+    }
+
+    #[test]
+    fn project_and_session_conditions() {
+        let body = json!({"model": "m"});
+        let by_dir = rule(RoutingConditions {
+            project: Some("/work/client-a/*".into()),
+            ..Default::default()
+        });
+        let mut f = facts("m", &body);
+        assert!(!by_dir.matches(&f), "no working directory known");
+        f.cwd = Some("/work/client-a/api");
+        assert!(by_dir.matches(&f));
+        f.cwd = Some("/work/client-b/api");
+        assert!(!by_dir.matches(&f));
+
+        let by_id = rule(RoutingConditions {
+            project: Some("profile-42".into()),
+            ..Default::default()
+        });
+        f.project_id = Some("profile-42");
+        assert!(by_id.matches(&f));
+        f.project_id = Some("profile-7");
+        assert!(!by_id.matches(&f));
+
+        let exact_dir = rule(RoutingConditions {
+            project: Some("/work/client-b/api/".into()),
+            ..Default::default()
+        });
+        f.cwd = Some("/work/client-b/api");
+        assert!(exact_dir.matches(&f), "trailing slashes are ignored");
+
+        let by_session = rule(RoutingConditions {
+            session_id: Some("ci-*".into()),
+            ..Default::default()
+        });
+        assert!(!by_session.matches(&f));
+        f.session_id = Some("ci-1234");
+        assert!(by_session.matches(&f));
+        f.session_id = Some("dev-1");
+        assert!(!by_session.matches(&f));
+    }
+
+    #[test]
+    fn given_shape_matches_like_a_body() {
+        let body =
+            json!({"model": "m", "stream": true, "tools": [{"name": "t"}], "pad": "x".repeat(500)});
+        let real = facts("m", &body);
+        let given = RequestFacts {
+            shape: RequestShape::Given {
+                stream: true,
+                has_tools: true,
+                body_bytes: real.body_bytes(),
+            },
+            ..facts("m", &body)
+        };
+        for r in [
+            rule(RoutingConditions {
+                stream: Some(true),
+                ..Default::default()
+            }),
+            rule(RoutingConditions {
+                has_tools: Some(false),
+                ..Default::default()
+            }),
+            rule(RoutingConditions {
+                min_body_bytes: Some(400),
+                ..Default::default()
+            }),
+            rule(RoutingConditions {
+                max_body_bytes: Some(400),
+                ..Default::default()
+            }),
+        ] {
+            assert_eq!(r.matches(&real), r.matches(&given));
         }
     }
 

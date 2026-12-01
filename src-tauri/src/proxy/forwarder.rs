@@ -620,6 +620,7 @@ use cache_trace::*;
 
 mod attempt;
 mod retry;
+mod send;
 #[cfg(test)]
 mod tests;
 mod validate;

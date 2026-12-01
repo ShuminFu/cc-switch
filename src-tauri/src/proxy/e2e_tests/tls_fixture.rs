@@ -1,0 +1,12 @@
+//! Test-only TLS material (RT-07): a throwaway CA and a `localhost` /
+//! `127.0.0.1` server certificate it signed. Generated with openssl for these
+//! tests; never trusted outside them.
+
+/// The test CA (what a provider's `caBundle` file contains).
+pub(crate) const CERT_PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIBoDCCAUWgAwIBAgIUMTyWnxIwuWPf7GWyoToY7Dr8/nowCgYIKoZIzj0EAwIw\nHDEaMBgGA1UEAwwRQ0MgU3dpdGNoIFRlc3QgQ0EwIBcNMjYxMjAxMDYzMDQwWhgP\nMjEyNjExMDcwNjMwNDBaMBwxGjAYBgNVBAMMEUNDIFN3aXRjaCBUZXN0IENBMFkw\nEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEq7C5SmIYwDYE6FrZbVgaW9IlIwxKA4rG\nhVrucipUL1WELVBQkMwPpRMC699OFDoXag12dGcum12Ldn/MnF9+b6NjMGEwHQYD\nVR0OBBYEFOUl6XQFk9QGb31gFsB9oUTeVLClMB8GA1UdIwQYMBaAFOUl6XQFk9QG\nb31gFsB9oUTeVLClMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMAoG\nCCqGSM49BAMCA0kAMEYCIQC0t3rEF2E3YNp0MtkT/jiA9DtSGPuddPrtC7Gn9h65\nFgIhAMgmNGJgbuWDS2z5du3KXzc4DGLxNK8mmgOXUIEmPYSp\n-----END CERTIFICATE-----\n";
+
+/// Server certificate for `localhost` and `127.0.0.1`, signed by the CA.
+pub(crate) const LEAF_PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIBtjCCAVygAwIBAgIUaGlk2/0OkpYzfEsoNyrIeh4RHacwCgYIKoZIzj0EAwIw\nHDEaMBgGA1UEAwwRQ0MgU3dpdGNoIFRlc3QgQ0EwIBcNMjYxMjAxMDYzMDQwWhgP\nMjEyNjExMDcwNjMwNDBaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49\nAgEGCCqGSM49AwEHA0IABOvrEfiQdkUhSX8InKq1Nfndg1aLg/M4vm0EuvQPbs8i\nXNYkTbp5W1Kq8S+xaLf3R+nMbwBmdjFEgSRye44RWXGjgYEwfzAaBgNVHREEEzAR\ngglsb2NhbGhvc3SHBH8AAAEwDAYDVR0TAQH/BAIwADATBgNVHSUEDDAKBggrBgEF\nBQcDATAdBgNVHQ4EFgQUstw5EYQvIAuWsuGDobUKe0yRT8MwHwYDVR0jBBgwFoAU\n5SXpdAWT1AZvfWAWwH2hRN5UsKUwCgYIKoZIzj0EAwIDSAAwRQIhAM0UaDvLkXSK\nc4ltsRKyvbMq0HsiMY/oKiSv1RSMMY2sAiBduOMPt+fzgP10g7lxOgk9bFXn7fYu\nBXi7u97skItPvg==\n-----END CERTIFICATE-----\n";
+
+/// PKCS#8 key of the server certificate.
+pub(crate) const LEAF_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgriqnOTFU05iVlvTx\nPUmI3FAFVl4a1yAz5x7lBwqqaV6hRANCAATr6xH4kHZFIUl/CJyqtTX53YNWi4Pz\nOL5tBLr0D27PIlzWJE26eVtSqvEvsWi390fpzG8AZnYxRIEkcnuOEVlx\n-----END PRIVATE KEY-----\n";

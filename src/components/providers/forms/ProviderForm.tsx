@@ -24,6 +24,12 @@ import {
   ProviderAdvancedConfig,
   type PricingModelSourceOption,
 } from "./ProviderAdvancedConfig";
+import {
+  ProviderNetworkConfig,
+  networkFromMeta,
+  networkToMeta,
+  type ProviderNetworkSettings,
+} from "./ProviderNetworkConfig";
 import { useCodexOauth, useCopilotAuth, useProviderCategory } from "./hooks";
 import { normalizePricingSource } from "./helpers/opencodeFormUtils";
 import { getProviderFormStrategy } from "./apps/registry";
@@ -124,6 +130,10 @@ function ProviderFormShell({
   const [pricingConfig, setPricingConfig] = useState<PricingConfig>(() =>
     pricingFromMeta(initialData?.meta),
   );
+  // RT-04 / RT-07: outbound proxy, CA bundle and context window.
+  const [networkConfig, setNetworkConfig] = useState<ProviderNetworkSettings>(
+    () => networkFromMeta(initialData?.meta),
+  );
 
   useEffect(() => {
     setSelectedPresetId(initialData ? null : "custom");
@@ -133,6 +143,7 @@ function ProviderFormShell({
     }
     setEndpointAutoSelect(initialData?.meta?.endpointAutoSelect ?? true);
     setPricingConfig(pricingFromMeta(initialData?.meta));
+    setNetworkConfig(networkFromMeta(initialData?.meta));
   }, [initialData]);
 
   // FE-02: stable, name-derived preset ids (not array indexes). Ids come
@@ -425,6 +436,7 @@ function ProviderFormShell({
         pricingConfig.enabled && pricingConfig.pricingModelSource !== "inherit"
           ? pricingConfig.pricingModelSource
           : undefined,
+      ...(strategy.showPricingConfig ? networkToMeta(networkConfig) : {}),
       ...strategy.buildMeta?.(state, runtime, overrides),
     };
 
@@ -520,6 +532,13 @@ function ProviderFormShell({
             <ProviderAdvancedConfig
               pricingConfig={pricingConfig}
               onPricingConfigChange={setPricingConfig}
+            />
+          )}
+
+          {strategy.showPricingConfig && (
+            <ProviderNetworkConfig
+              value={networkConfig}
+              onChange={setNetworkConfig}
             />
           )}
 

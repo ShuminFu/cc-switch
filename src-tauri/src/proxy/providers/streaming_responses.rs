@@ -26,6 +26,36 @@ use helpers::*;
 ///
 /// 状态机跟踪: message_id, current_model, has_sent_message_start, item/content index map
 /// SSE 解析支持 named events (event: + data: 行)
+/// CA-17: the text of a `response.output_text.delta` event, read without
+/// building a `Value` (`None` = take the general path).
+fn fast_text_delta(block: &str) -> Option<std::borrow::Cow<'_, str>> {
+    #[derive(serde::Deserialize)]
+    struct TextDelta<'a> {
+        #[serde(borrow)]
+        delta: std::borrow::Cow<'a, str>,
+    }
+    if !super::streaming::fast_paths_enabled() {
+        return None;
+    }
+    let mut event = None;
+    let mut data = None;
+    let mut data_lines = 0;
+    for line in block.split(['\n', '\r']) {
+        if let Some(name) = strip_sse_field(line, "event") {
+            event = Some(name.trim());
+        } else if let Some(d) = strip_sse_field(line, "data") {
+            data = Some(d);
+            data_lines += 1;
+        }
+    }
+    if event != Some("response.output_text.delta") || data_lines != 1 {
+        return None;
+    }
+    serde_json::from_str::<TextDelta<'_>>(data?)
+        .ok()
+        .map(|d| d.delta)
+}
+
 pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
@@ -109,6 +139,23 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                     while let Some(block) = take_sse_block(&mut buffer) {
                         if block.trim().is_empty() {
                             continue;
+                        }
+
+                        // CA-17: the hot event (a text delta into the open
+                        // text block) is read borrowed and written straight
+                        // out; every other event takes the general path.
+                        if !terminated && has_sent_message_start {
+                            if let Some(index) = current_text_index.filter(|i| open_indices.contains(i)) {
+                                if let Some(delta) = fast_text_delta(&block) {
+                                    has_substantive_output = true;
+                                    let mut out = Vec::new();
+                                    super::streaming::write_content_block_delta(
+                                        &mut out, index, "text_delta", "text", &delta,
+                                    );
+                                    yield Ok(Bytes::from(out));
+                                    continue;
+                                }
+                            }
                         }
 
                         // 解析 SSE 块：提取 event: 和 data: 行

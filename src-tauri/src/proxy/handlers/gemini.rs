@@ -20,9 +20,15 @@ pub async fn handle_gemini(
     // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
     // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
     // NX-01: large bodies are parsed from the frames without a second copy.
-    let body: Value = crate::proxy::inbound_json::read_json_body(req_body)
+    let mut body: Value = crate::proxy::inbound_json::read_json_body(req_body)
         .await?
         .unwrap_or(Value::Null);
+    // RT-08: opt-in secret scanning of the outbound prompt.
+    if let Some(blocked) =
+        crate::proxy::secret_scan::apply_to_request(&state.db, "gemini", &extensions, &mut body)
+    {
+        return Ok(blocked);
+    }
 
     // Gemini 的模型名称在 URI 中
     let mut ctx = RequestContext::new(

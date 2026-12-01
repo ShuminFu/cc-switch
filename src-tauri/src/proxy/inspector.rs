@@ -268,6 +268,9 @@ pub struct LiveRequestLog {
     /// Set when non-expired captured bodies exist for this row.
     pub capture_id: Option<String>,
     pub error_message: Option<String>,
+    /// RT-04: why providers were skipped or moved (context window, overflow
+    /// fallback, routing rule target).
+    pub routing_reason: Option<String>,
 }
 
 /// Most recent proxied requests, newest first (at most 200).
@@ -295,7 +298,7 @@ fn query_live(
                     l.request_model, l.status_code, l.latency_ms, l.first_token_ms,
                     l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
                     l.total_cost_usd, l.is_streaming, l.routing_rule_name, l.queue_wait_ms,
-                    l.request_tag, b.capture_id, l.error_message
+                    l.request_tag, b.capture_id, l.error_message, l.routing_reason
              FROM proxy_request_logs l
              LEFT JOIN providers p ON p.id = l.provider_id AND p.app_type = l.app_type
              LEFT JOIN proxy_request_bodies b
@@ -334,6 +337,7 @@ fn query_live(
                     request_tag: row.get(18)?,
                     capture_id: row.get(19)?,
                     error_message: row.get(20)?,
+                    routing_reason: row.get(21)?,
                 })
             },
         )

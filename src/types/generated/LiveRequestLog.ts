@@ -7,4 +7,9 @@ export type LiveRequestLog = { requestId: string, createdAt: number, appType: st
 /**
  * Set when non-expired captured bodies exist for this row.
  */
-captureId: string | null, errorMessage: string | null, };
+captureId: string | null, errorMessage: string | null, 
+/**
+ * RT-04: why providers were skipped or moved (context window, overflow
+ * fallback, routing rule target).
+ */
+routingReason: string | null, };

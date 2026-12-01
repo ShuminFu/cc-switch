@@ -212,6 +212,32 @@ mod tests {
         );
     }
 
+    /// RT-07: an export carries the CA bundle's path, never its contents.
+    #[test]
+    #[serial]
+    fn export_never_includes_ca_bundle_contents() {
+        let home = Home::new();
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let ca = home._dir.path().join("corp-ca.pem");
+        std::fs::write(
+            &ca,
+            "-----BEGIN CERTIFICATE-----\nMIIBsecret\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let mut p = provider("a");
+        p.meta = Some(crate::provider::ProviderMeta {
+            ca_bundle: Some(ca.to_string_lossy().to_string()),
+            ..Default::default()
+        });
+        ProviderService::add(&state, AppType::Claude, p, false).unwrap();
+        let text = ProviderService::export_many(&state, AppType::Claude, &ids(&["a"]))
+            .unwrap()
+            .to_string();
+        assert!(!text.contains("BEGIN CERTIFICATE"));
+        assert!(!text.contains("MIIBsecret"));
+        assert!(text.contains("corp-ca.pem"));
+    }
+
     #[test]
     #[serial]
     fn bulk_delete_is_undoable_as_one_batch() {

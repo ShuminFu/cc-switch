@@ -435,6 +435,15 @@ pub(crate) fn build_router(state: ProxyState) -> Router {
         // Claude API (支持带前缀和不带前缀两种格式)
         .route("/v1/messages", post(handlers::handle_messages))
         .route("/claude/v1/messages", post(handlers::handle_messages))
+        // RT-03: token counting (forwarded or estimated; never logged as usage)
+        .route(
+            "/v1/messages/count_tokens",
+            post(handlers::handle_count_tokens),
+        )
+        .route(
+            "/claude/v1/messages/count_tokens",
+            post(handlers::handle_count_tokens),
+        )
         // Claude Desktop 3P 本地 gateway（独立 provider namespace）
         .route(
             "/claude-desktop/v1/models",

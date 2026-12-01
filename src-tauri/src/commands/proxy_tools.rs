@@ -7,7 +7,9 @@ use crate::proxy::hooks::{self, HookTestResult, ProviderHook};
 use crate::proxy::inspector::{self, CaptureSettings, CapturedBodies, LiveRequestLog};
 use crate::proxy::metrics::{self, MetricsSettings};
 use crate::proxy::response_cache::{self, ResponseCacheSettings};
+use crate::proxy::route_plan::{RoutingSimulationInput, RoutingSimulationResult};
 use crate::proxy::routing::{self, RoutingRule};
+use crate::proxy::secret_scan::{self, SecretScanSettings};
 use crate::proxy::side_request::{self, ReplayResult, ShadowComparisonRow, ShadowSettings};
 use crate::store::AppState;
 use tauri::State;
@@ -58,6 +60,20 @@ pub async fn save_routing_rules(
         routing::save_rules(&s.db, &app_type, &rules)
     })
     .await
+}
+
+/// RT-06: dry-run the provider selection for a described request.
+#[tauri::command]
+pub async fn simulate_routing(
+    state: State<'_, AppState>,
+    app_type: String,
+    input: RoutingSimulationInput,
+) -> Result<RoutingSimulationResult, AppError> {
+    check_app(&app_type)?;
+    Ok(state
+        .proxy_service
+        .simulate_routing(&app_type, &input)
+        .await)
 }
 
 /// PX-03: newest proxied requests for the live inspector.
@@ -141,6 +157,33 @@ pub async fn save_shadow_settings(
     check_app(&app_type)?;
     blocking(&state, move |s| {
         side_request::save_shadow_settings(&s.db, &app_type, &settings)
+    })
+    .await
+}
+
+/// RT-08: secret scanning of outbound prompts for one app.
+#[tauri::command]
+pub async fn get_secret_scan_settings(
+    state: State<'_, AppState>,
+    app_type: String,
+) -> Result<SecretScanSettings, AppError> {
+    check_app(&app_type)?;
+    blocking(&state, move |s| {
+        Ok(secret_scan::load_settings(&s.db, &app_type))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_secret_scan_settings(
+    state: State<'_, AppState>,
+    app_type: String,
+    settings: SecretScanSettings,
+) -> Result<SecretScanSettings, AppError> {
+    check_app(&app_type)?;
+    blocking(&state, move |s| {
+        secret_scan::save_settings(&s.db, &app_type, &settings)?;
+        Ok(secret_scan::load_settings(&s.db, &app_type))
     })
     .await
 }

@@ -145,4 +145,20 @@ githubAccountId?: string,
 /**
  * Free-form user tags (UX-06); never written to live configs.
  */
-tags?: Array<string>, };
+tags?: Array<string>, 
+/**
+ * RT-07: upstream proxy for this provider only: `direct`, or an
+ * `http(s)://` / `socks5(h)://` URL. Unset = the global proxy setting.
+ */
+outboundProxy?: string, 
+/**
+ * RT-07: path of a PEM file with extra CA certificates trusted for this
+ * provider (e.g. a TLS-inspecting corporate gateway). Only the path is
+ * stored; exports and team bundles never contain the file's contents.
+ */
+caBundle?: string, 
+/**
+ * RT-04: context window (tokens) of this provider's model, overriding
+ * the built-in table.
+ */
+contextWindow?: number, };

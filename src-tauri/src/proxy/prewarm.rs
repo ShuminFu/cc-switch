@@ -101,24 +101,30 @@ async fn prewarm_provider(app: &AppType, provider: &Provider) -> bool {
     let Ok(base_url) = adapter.extract_base_url(provider) else {
         return false;
     };
-    let proxy_url = crate::proxy::http_client::get_current_proxy_url();
-    let socks = proxy_url
-        .as_deref()
-        .is_some_and(|u| u.starts_with("socks5"));
-    if !socks && uses_raw_path(app, provider, &base_url) {
+    // RT-07: the provider's own proxy / CA bundle, as the forwarder uses it.
+    let route = crate::proxy::outbound_route::OutboundRoute::for_provider(provider);
+    let proxy_url = route.proxy_url();
+    if !route.is_socks() && uses_raw_path(app, provider, &base_url) {
         let Ok(uri) = base_url.parse::<http::Uri>() else {
             return false;
         };
         return matches!(
             tokio::time::timeout(
                 PREWARM_TIMEOUT,
-                crate::proxy::hyper_client::prewarm_raw_connection(&uri, proxy_url.as_deref()),
+                crate::proxy::hyper_client::prewarm_raw_connection_with_ca(
+                    &uri,
+                    proxy_url.as_deref(),
+                    route.ca_bundle.as_deref(),
+                ),
             )
             .await,
             Ok(Ok(true))
         );
     }
-    crate::proxy::http_client::get()
+    let Ok(client) = crate::proxy::http_client::client_for(&route) else {
+        return false;
+    };
+    client
         .head(&base_url)
         .timeout(PREWARM_TIMEOUT)
         .send()

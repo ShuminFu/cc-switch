@@ -11,14 +11,19 @@
 //!   usage collector) and then forwarded by the same logged passthrough, as
 //!   `handlers/claude.rs` wires it.
 //!
-//! Both streams carry the same text in the same number of deltas, split into
-//! network-sized pieces. Budget: `converted` ≤ 2× `passthrough`
+//! * `converted_responses` / `converted_gemini` (CA-17): the same answer from
+//!   an OpenAI Responses / Gemini upstream, converted and fed to the usage
+//!   collector by `feed_converter_usage`, as `handlers/claude.rs` wires it.
+//!
+//! All streams carry the same text in the same number of deltas, split into
+//! network-sized pieces. Budget: every converted case ≤ 2× `passthrough`
 //! (numbers in docs/dev/performance.md). Run with
 //! `cargo bench --features bench --bench sse_overhead`.
 
 use bytes::Bytes;
 use cc_switch_lib::bench_api::{
-    claude_stream_usage_event_filter, create_anthropic_sse_stream_with_usage,
+    claude_stream_usage_event_filter, create_anthropic_sse_stream_from_responses,
+    create_anthropic_sse_stream_with_usage, feed_converter_usage, gemini_to_anthropic_sse_stream,
     logged_passthrough_stream, SseUsageCollector, StreamingTimeoutConfig,
 };
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion, Throughput};
@@ -56,6 +61,60 @@ fn openai_sse(deltas: usize) -> String {
         "usage": { "prompt_tokens": 100, "completion_tokens": deltas, "total_tokens": 100 + deltas }
     });
     out.push_str(&format!("data: {last}\n\ndata: [DONE]\n\n"));
+    out
+}
+
+/// What an OpenAI Responses upstream sends for the same answer (CA-17).
+fn responses_sse(deltas: usize) -> String {
+    let mut out = String::new();
+    let mut event = |data: Value| {
+        let name = data["type"].as_str().unwrap_or_default().to_string();
+        out.push_str(&format!("event: {name}\ndata: {data}\n\n"));
+    };
+    event(
+        json!({ "type": "response.created", "response": { "id": "resp_1", "model": "gpt-5", "usage": null } }),
+    );
+    event(
+        json!({ "type": "response.output_item.added", "output_index": 0, "item": { "type": "message", "id": "msg_1", "role": "assistant", "content": [] } }),
+    );
+    event(
+        json!({ "type": "response.content_part.added", "output_index": 0, "content_index": 0, "part": { "type": "output_text", "text": "" } }),
+    );
+    for i in 0..deltas {
+        event(
+            json!({ "type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": token(i) }),
+        );
+    }
+    event(
+        json!({ "type": "response.output_text.done", "output_index": 0, "content_index": 0, "text": "" }),
+    );
+    event(
+        json!({ "type": "response.output_item.done", "output_index": 0, "item": { "type": "message", "id": "msg_1", "role": "assistant", "content": [] } }),
+    );
+    event(
+        json!({ "type": "response.completed", "response": { "id": "resp_1", "model": "gpt-5", "status": "completed", "usage": { "input_tokens": 100, "output_tokens": deltas, "total_tokens": 100 + deltas } } }),
+    );
+    out
+}
+
+/// What a Gemini upstream sends for the same answer (CA-17).
+fn gemini_sse(deltas: usize) -> String {
+    let mut out = String::new();
+    for i in 0..deltas {
+        let last = i + 1 == deltas;
+        let mut candidate =
+            json!({ "content": { "parts": [{ "text": token(i) }], "role": "model" }, "index": 0 });
+        if last {
+            candidate["finishReason"] = json!("STOP");
+        }
+        let chunk = json!({
+            "candidates": [candidate],
+            "usageMetadata": { "promptTokenCount": 100, "candidatesTokenCount": i + 1, "totalTokenCount": 101 + i },
+            "modelVersion": "gemini-2.5-pro",
+            "responseId": "r1"
+        });
+        out.push_str(&format!("data: {chunk}\r\n\r\n"));
+    }
     out
 }
 
@@ -128,6 +187,8 @@ fn overhead(c: &mut Criterion) {
         .expect("runtime");
     let anthropic = pieces(&anthropic_sse(DELTAS));
     let openai = pieces(&openai_sse(DELTAS));
+    let responses = pieces(&responses_sse(DELTAS));
+    let gemini = pieces(&gemini_sse(DELTAS));
 
     let mut group = c.benchmark_group("sse_overhead");
     // Same unit for both: one streamed answer of DELTAS text deltas.
@@ -155,6 +216,40 @@ fn overhead(c: &mut Criterion) {
                     let usage = collector().fed_by_producer();
                     let converted = create_anthropic_sse_stream_with_usage(
                         upstream(pieces),
+                        Some(usage.clone()),
+                    );
+                    let out = logged_passthrough_stream(converted, Some(usage), NO_TIMEOUTS);
+                    black_box(drain(out).await)
+                })
+            },
+            BatchSize::SmallInput,
+        )
+    });
+    group.bench_function("converted_responses/500_deltas", |b| {
+        b.iter_batched(
+            || responses.clone(),
+            |pieces| {
+                runtime.block_on(async move {
+                    let usage = collector().fed_by_producer();
+                    let converted = feed_converter_usage(
+                        create_anthropic_sse_stream_from_responses(upstream(pieces)),
+                        Some(usage.clone()),
+                    );
+                    let out = logged_passthrough_stream(converted, Some(usage), NO_TIMEOUTS);
+                    black_box(drain(out).await)
+                })
+            },
+            BatchSize::SmallInput,
+        )
+    });
+    group.bench_function("converted_gemini/500_deltas", |b| {
+        b.iter_batched(
+            || gemini.clone(),
+            |pieces| {
+                runtime.block_on(async move {
+                    let usage = collector().fed_by_producer();
+                    let converted = feed_converter_usage(
+                        gemini_to_anthropic_sse_stream(upstream(pieces)),
                         Some(usage.clone()),
                     );
                     let out = logged_passthrough_stream(converted, Some(usage), NO_TIMEOUTS);

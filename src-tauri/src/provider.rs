@@ -659,6 +659,26 @@ pub struct ProviderMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub tags: Option<Vec<String>>,
+    /// RT-07: upstream proxy for this provider only: `direct`, or an
+    /// `http(s)://` / `socks5(h)://` URL. Unset = the global proxy setting.
+    #[serde(rename = "outboundProxy", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "outboundProxy"))]
+    #[cfg_attr(test, ts(optional))]
+    pub outbound_proxy: Option<String>,
+    /// RT-07: path of a PEM file with extra CA certificates trusted for this
+    /// provider (e.g. a TLS-inspecting corporate gateway). Only the path is
+    /// stored; exports and team bundles never contain the file's contents.
+    #[serde(rename = "caBundle", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "caBundle"))]
+    #[cfg_attr(test, ts(optional))]
+    pub ca_bundle: Option<String>,
+    /// RT-04: context window (tokens) of this provider's model, overriding
+    /// the built-in table.
+    #[serde(rename = "contextWindow", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(rename = "contextWindow"))]
+    #[cfg_attr(test, ts(optional))]
+    #[cfg_attr(test, ts(type = "number"))]
+    pub context_window: Option<u64>,
 }
 
 /// 解析 Provider 级自定义 User-Agent 字符串（单一真理来源）。
