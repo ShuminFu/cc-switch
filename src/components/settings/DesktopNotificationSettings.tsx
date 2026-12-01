@@ -8,6 +8,7 @@ import {
   Gauge,
   RefreshCcw,
   ShieldAlert,
+  Wallet,
 } from "lucide-react";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import {
@@ -24,6 +25,7 @@ const EVENT_ICONS: Record<NotificationEvent, React.ReactNode> = {
   updateAvailable: <Download className="h-4 w-4 text-green-500" />,
   switchFailed: <AlertTriangle className="h-4 w-4 text-yellow-500" />,
   budgetAlert: <CircleDollarSign className="h-4 w-4 text-amber-500" />,
+  lowBalance: <Wallet className="h-4 w-4 text-amber-500" />,
 };
 
 interface DesktopNotificationSettingsProps {

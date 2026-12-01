@@ -458,10 +458,11 @@ export class AppSession {
 }
 
 /**
- * A test group with its own app session: `fn(ctx, step)` declares steps
- * with `step(name, async (app) => …)`. Steps run in order on the group's
- * app; a failing step captures a screenshot and DOM dump, and the steps
- * after it are skipped instead of failing for the same reason.
+ * A test group with its own app session: `fn(step, ctx)` declares steps
+ * with `step(name, async (app) => …, options?)` (node:test options such
+ * as `skip`). Steps run in order on the group's app; a failing step
+ * captures a screenshot and DOM dump, and the steps after it are skipped
+ * instead of failing for the same reason.
  */
 export function appGroup(name, options, fn) {
   describe(name, () => {
@@ -472,8 +473,8 @@ export function appGroup(name, options, fn) {
     after(async () => {
       await ctx.app?.stop();
     });
-    const step = (title, body) =>
-      it(title, async (t) => {
+    const step = (title, body, stepOptions = {}) =>
+      it(title, stepOptions, async (t) => {
         if (ctx.failed) {
           t.skip(`an earlier step failed: ${ctx.failed}`);
           return;

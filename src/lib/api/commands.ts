@@ -69,6 +69,8 @@ import type {
   ProviderSortUpdate,
   SwitchResult,
   SwitchPreview,
+  OperationPreview,
+  PreviewOp,
   SwitchHistoryEntry,
   SwitchHistoryFileDiff,
   SwitchRevertResult,
@@ -1413,7 +1415,11 @@ export interface Commands {
     result: WebDavSyncResult;
   };
   s3_sync_save_settings: {
-    args: { settings: S3SyncSettings; passwordTouched: boolean };
+    args: {
+      settings: S3SyncSettings;
+      passwordTouched: boolean;
+      plaintextOptOut?: boolean;
+    };
     result: { success: boolean };
   };
   s3_sync_upload: {
@@ -1571,6 +1577,10 @@ export interface Commands {
   preview_switch: {
     args: { id: string; app: AppId; reveal?: boolean };
     result: SwitchPreview;
+  };
+  preview_operation: {
+    args: { op: PreviewOp; reveal?: boolean };
+    result: OperationPreview;
   };
   list_switch_history: {
     args: { app?: AppId };
@@ -1830,7 +1840,11 @@ export interface Commands {
     result: RemoteSnapshotInfo | { empty: true };
   };
   webdav_sync_save_settings: {
-    args: { settings: WebDavSyncSettings; passwordTouched: boolean };
+    args: {
+      settings: WebDavSyncSettings;
+      passwordTouched: boolean;
+      plaintextOptOut?: boolean;
+    };
     result: { success: boolean };
   };
   webdav_sync_upload: {
@@ -2166,6 +2180,7 @@ export const COMMAND_NAMES = [
   "stream_check_provider",
   "switch_provider",
   "preview_switch",
+  "preview_operation",
   "list_switch_history",
   "get_switch_history_diff",
   "revert_switch_history",

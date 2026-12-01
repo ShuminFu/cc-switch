@@ -396,7 +396,7 @@ describe("composite actions (CCS-1214)", () => {
       text.match(/uses: \.\/\.github\/actions\/setup-linux-deps/g)?.length ?? 0;
     expect(uses(wf("ci.yml"))).toBe(2);
     expect(uses(wf("e2e.yml"))).toBe(2);
-    expect(uses(wf("nightly.yml"))).toBe(4);
+    expect(uses(wf("nightly.yml"))).toBe(5);
     expect(uses(wf("release.yml"))).toBe(1);
     expect(uses(wf("release-dryrun.yml"))).toBe(1);
     expect(jobs(wf("e2e.yml")).linux).toContain("extras: webdriver");

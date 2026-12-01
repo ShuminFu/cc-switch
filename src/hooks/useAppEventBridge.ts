@@ -10,6 +10,11 @@ import {
   useDesktopNotifications,
 } from "@/hooks/useDesktopNotifications";
 import type { BudgetAlert } from "@/types/routing";
+import {
+  LOW_BALANCE_EVENT,
+  lowBalanceMessage,
+  type LowBalanceAlert,
+} from "@/lib/notifications/lowBalance";
 
 interface SyncStatusUpdatedPayload {
   source?: string;
@@ -73,6 +78,13 @@ export function useAppEventBridge() {
       toast.warning(message);
     }
     void queryClient.invalidateQueries({ queryKey: queryKeys.routing.all });
+  });
+
+  // CCS-1307: a provider's balance fell below its routing threshold.
+  useTauriEvent<LowBalanceAlert>(LOW_BALANCE_EVENT, (alert) => {
+    if (!alert?.providerId) return;
+    const { title, body } = lowBalanceMessage(alert, t);
+    toast.warning(title, { description: body });
   });
 
   useTauriEvent("universal-provider-synced", async () => {

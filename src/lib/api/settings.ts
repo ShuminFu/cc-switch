@@ -233,13 +233,19 @@ export const settingsApi = {
     return await typedInvoke("webdav_sync_download");
   },
 
+  /**
+   * `plaintextOptOut`: save a new remote without end-to-end encryption
+   * although this device has no passphrase (CCS-914).
+   */
   async webdavSyncSaveSettings(
     settings: WebDavSyncSettings,
     passwordTouched = false,
+    plaintextOptOut = false,
   ): Promise<{ success: boolean }> {
     return await typedInvoke("webdav_sync_save_settings", {
       settings,
       passwordTouched,
+      plaintextOptOut,
     });
   },
 
@@ -279,10 +285,12 @@ export const settingsApi = {
   async s3SyncSaveSettings(
     settings: S3SyncSettings,
     passwordTouched: boolean,
+    plaintextOptOut = false,
   ): Promise<{ success: boolean }> {
     return await typedInvoke("s3_sync_save_settings", {
       settings,
       passwordTouched,
+      plaintextOptOut,
     });
   },
 

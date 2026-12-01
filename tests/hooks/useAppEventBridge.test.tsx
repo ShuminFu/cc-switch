@@ -97,6 +97,39 @@ describe("provider-switched bridge (CCS-1031)", () => {
   });
 });
 
+describe("low balance toast (CCS-1307)", () => {
+  useEnLocale([
+    "apps.claude",
+    "notifications.lowBalance.title",
+    "notifications.lowBalance.body",
+    "notifications.lowBalance.demoted",
+  ]);
+
+  it("shows the provider, the balance and what routing does", async () => {
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <Harness activeApp="codex" />
+      </QueryClientProvider>,
+    );
+    await settle();
+    await act(async () => {
+      emitTauriEvent("low-balance", {
+        app: "claude",
+        providerId: "p1",
+        providerName: "Relay",
+        remaining: 1.5,
+        unit: "USD",
+        threshold: 5,
+        action: "demote",
+      });
+    });
+    expect(toastMock.warning).toHaveBeenCalledWith("Provider balance is low", {
+      description:
+        "Relay (Claude) has 1.50 USD left, below the threshold of 5.00 USD. Routing now prefers other providers.",
+    });
+  });
+});
+
 describe("budget alert toast (CCS-1039)", () => {
   useEnLocale([
     "apps.claude",

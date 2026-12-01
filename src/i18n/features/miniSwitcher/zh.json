@@ -3,6 +3,7 @@
     "actionFailed": "操作失败：{{error}}",
     "pinFailed": "无法更改固定状态：{{error}}",
     "pinned": "已固定",
-    "pinHint": "按 {{shortcut}} 固定或取消固定当前高亮的供应商"
+    "pinHint": "按 {{shortcut}} 固定或取消固定当前高亮的供应商",
+    "history": "历史"
   }
 }

@@ -12,6 +12,8 @@ name: Nightly tests
 # - fuzz: every cargo-fuzz target for five minutes on its stored corpus; a
 #   crash is minimized and uploaded (commit it to fuzz/regressions/).
 # - properties: the fast-check properties with more runs.
+# - hotkey-smoke: the e2e suite with the mini switcher's global hotkey
+#   registered against a real X server (CCS-1404).
 # Monthly (and on demand):
 # - mutants: cargo-mutants on the proxy codecs and the sync merge, uploaded
 #   as a report artifact (not a gate).
@@ -35,6 +37,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # CCS-921: pinned WebDriver tooling (as in e2e.yml).
+  TAURI_DRIVER_VERSION: 2.2.0
   # Dated nightly for cargo-fuzz (sanitizers); bump deliberately.
   FUZZ_TOOLCHAIN: nightly-2026-11-01
   CARGO_FUZZ_VERSION: 0.12.0
@@ -213,6 +217,57 @@ jobs:
         env:
           FC_NUM_RUNS: "20000"
         run: pnpm exec vitest run tests/lib/versionProperties.test.ts
+
+  hotkey-smoke:
+    name: Hotkey registration smoke (Linux, xvfb)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js and pnpm, install dependencies
+        uses: ./.github/actions/setup-node-pnpm # zizmor: ignore[self-repository]
+
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc -V
+
+      - name: Install Linux system deps
+        uses: ./.github/actions/setup-linux-deps # zizmor: ignore[self-repository]
+        with:
+          extras: webdriver
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked --version "$TAURI_DRIVER_VERSION"
+
+      - name: Build app (bundled frontend, debug profile)
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          pnpm build:renderer
+          cargo build --manifest-path src-tauri/Cargo.toml \
+            --features tauri/custom-protocol --bin cc-switch
+
+      # The e2e suite with the hotkey case enabled: set_mini_switcher_hotkey
+      # registers a global shortcut with the X server, persists it and
+      # releases it again.
+      - name: Run the e2e suite with the hotkey smoke test
+        env:
+          CC_SWITCH_E2E_HOTKEY: "1"
+          E2E_MAX_FIRST_PAINT_MS: "30000"
+        run: xvfb-run -a pnpm test:e2e
+
+      - name: Upload e2e artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-artifacts-hotkey-smoke
+          path: e2e-artifacts/
+          if-no-files-found: ignore
 
   mutants:
     name: Mutation report (proxy codecs, sync merge)

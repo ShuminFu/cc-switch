@@ -92,6 +92,7 @@ export function GeminiFormFields({
       undefined,
       undefined,
       "gemini",
+      providerId,
     )
       .then((models) => {
         setFetchedModels(models);
@@ -108,7 +109,7 @@ export function GeminiFormFields({
         showFetchModelsError(err, t);
       })
       .finally(() => setIsFetchingModels(false));
-  }, [baseUrl, apiKey, t]);
+  }, [baseUrl, apiKey, providerId, t]);
 
   // 检测是否为 Google 官方（使用 OAuth）
   const isGoogleOfficial =

@@ -117,4 +117,15 @@ describe("nightly workflow", () => {
     expect(all.properties).toContain("FC_NUM_RUNS");
     expect(all.properties).toContain("versionProperties.test.ts");
   });
+
+  it("runs the hotkey registration smoke test under xvfb (CCS-1404)", () => {
+    const job = all["hotkey-smoke"];
+    expect(job).toBeDefined();
+    expect(job).toContain('CC_SWITCH_E2E_HOTKEY: "1"');
+    expect(job).toMatch(/xvfb-run -a pnpm test:e2e/);
+    expect(job).toContain("--bin cc-switch");
+    const e2e = fs.readFileSync(path.join(root, "e2e/smoke.test.mjs"), "utf8");
+    expect(e2e).toContain("set_mini_switcher_hotkey");
+    expect(e2e).toContain('process.env.CC_SWITCH_E2E_HOTKEY !== "1"');
+  });
 });

@@ -39,8 +39,10 @@ pub use live::{
     should_import_default_config_on_startup, update_toml_common_config_snippet,
 };
 pub use post_switch::{SwitchContext, SwitchOutcome};
+pub(crate) use preview::preview_file;
 pub(crate) use preview::unified_diff;
 pub use preview::SwitchPreview;
+pub use preview::SwitchPreviewFile;
 
 // Internal re-exports (pub(crate))
 use live::live_user_key_additions;
@@ -224,6 +226,11 @@ pub struct ProviderService;
 #[serde(rename_all = "camelCase")]
 pub struct SwitchResult {
     pub warnings: Vec<String>,
+    /// The history entry the switch recorded, for an immediate undo
+    /// (CCS-1305); `None` when nothing changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub history_entry_id: Option<String>,
 }
 
 impl ProviderService {
@@ -801,6 +808,7 @@ impl ProviderService {
         )?;
         Ok(SwitchResult {
             warnings: outcome.warnings,
+            history_entry_id: outcome.entry.map(|e| e.id),
         })
     }
 

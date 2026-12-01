@@ -23,6 +23,11 @@ const api = vi.hoisted(() => ({
   getProxyStatus: vi.fn(),
   startProxyServer: vi.fn(),
   stopProxyWithRestore: vi.fn(),
+  undoSwitch: vi.fn(),
+}));
+
+vi.mock("@/lib/undoSwitch", () => ({
+  undoSwitch: (...a: unknown[]) => api.undoSwitch(...a),
 }));
 
 vi.mock("@/lib/api/quickSwitch", () => ({
@@ -145,6 +150,18 @@ describe("mini switcher window (CCS-729)", () => {
       fireEvent.click(item);
     });
     expect(api.switchProvider).toHaveBeenCalledWith("claude", "other");
+    expect(api.hideWindow).toHaveBeenCalled();
+  });
+
+  // CCS-1305: the mini switcher undoes the latest switch.
+  it("undoes the latest switch and hides the window", async () => {
+    api.undoSwitch.mockResolvedValue(null);
+    renderSwitcher();
+    const item = await screen.findByTestId("mini-undo-last-switch");
+    await act(async () => {
+      fireEvent.click(item);
+    });
+    expect(api.undoSwitch).toHaveBeenCalledTimes(1);
     expect(api.hideWindow).toHaveBeenCalled();
   });
 

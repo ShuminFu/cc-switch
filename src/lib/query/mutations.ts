@@ -204,6 +204,10 @@ export const useDeleteProviderMutation = (appId: AppId) => {
     },
     onSuccess: async () => {
       await invalidateProviderScope(queryClient, appId);
+      // The backend removed the provider's project bindings (CCS-1020).
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.projectBindings,
+      });
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({

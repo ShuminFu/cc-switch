@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { Check } from "lucide-react";
 import {
   Command,
@@ -45,6 +47,8 @@ import {
 } from "@/lib/search/globalSearch";
 import type { AppId } from "@/lib/api";
 import { logError } from "@/lib/log";
+import { undoSwitch } from "@/lib/undoSwitch";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 /** Queries shorter than this only match commands. */
 const MIN_SEARCH_LENGTH = 2;
@@ -85,6 +89,7 @@ export default function CommandPalette({
     open,
   );
 
+  const queryClient = useQueryClient();
   const proxyStatus = useProxyStatus();
   const { data: profilesData } = useProfilesQuery();
   const applyProfile = useApplyProfileMutation();
@@ -122,7 +127,20 @@ export default function CommandPalette({
     apply: (id) => scope && applyProfile.mutate({ id, scope }),
   };
 
-  const actions = buildPaletteActions(t, host, proxy, profiles);
+  const undoLastSwitch = () =>
+    void undoSwitch(queryClient)
+      .then((result) =>
+        result
+          ? toast.success(t("notifications.switchUndone"))
+          : toast.info(t("notifications.nothingToUndo")),
+      )
+      .catch((error: unknown) =>
+        toast.error(
+          t("notifications.undoFailed", { error: extractErrorMessage(error) }),
+        ),
+      );
+
+  const actions = buildPaletteActions(t, host, proxy, profiles, undoLastSwitch);
   const visible = mode === "search" ? [] : filterPaletteActions(actions, query);
 
   const groupMap = new Map<string, PaletteAction[]>();
