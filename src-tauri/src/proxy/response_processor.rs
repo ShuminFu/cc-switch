@@ -171,7 +171,7 @@ pub async fn handle_streaming(
     // 创建字节流
     let stream = response.bytes_stream();
 
-    // 创建使用量收集器；关闭 usage logging 时不要在流式热路径上解析每个 SSE event。
+    // Usage collector: accounting runs even with usage logging off (CCS-902).
     let usage_collector =
         super::usage::collector::stream_usage_collector(ctx, state, status.as_u16(), parser_config);
 
@@ -219,26 +219,23 @@ pub async fn handle_non_streaming(
         String::from_utf8_lossy(&body_bytes)
     );
 
-    // 解析并记录使用量。关闭 usage logging 时直接跳过，避免非流式响应整包 JSON parse。
-    if usage_logging_enabled(state) {
-        let json_value = serde_json::from_slice::<Value>(&body_bytes).ok();
-        if json_value.is_none() {
-            log::debug!(
-                "[{}] <<< 响应 (非 JSON): {} bytes",
-                ctx.tag,
-                body_bytes.len()
-            );
-        }
-        spawn_response_record(
-            state,
-            ctx,
-            json_value.as_ref(),
-            parser_config.response_parser,
-            status.as_u16(),
+    // Parse and record usage. Accounting runs even with usage logging off
+    // (CCS-902); the recorder only skips storing the row.
+    let json_value = serde_json::from_slice::<Value>(&body_bytes).ok();
+    if json_value.is_none() {
+        log::debug!(
+            "[{}] <<< 响应 (非 JSON): {} bytes",
+            ctx.tag,
+            body_bytes.len()
         );
-    } else {
-        log::debug!("[{}] usage logging 已关闭，跳过非流式 usage 解析", ctx.tag);
     }
+    spawn_response_record(
+        state,
+        ctx,
+        json_value.as_ref(),
+        parser_config.response_parser,
+        status.as_u16(),
+    );
 
     // 构建响应
     let mut builder = axum::response::Response::builder().status(status);
@@ -275,7 +272,6 @@ pub async fn process_response(
 // ============================================================================
 
 pub use super::usage::collector::UsageCollector;
-pub(crate) use super::usage::recorder::logging_enabled as usage_logging_enabled;
 use super::usage::recorder::spawn_response_record;
 
 /// Test shim over the one usage-logging path (CCS-505).
@@ -798,6 +794,7 @@ mod tests {
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
             model: None,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         };
 
@@ -866,6 +863,7 @@ mod tests {
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
             model: None,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         };
 
@@ -948,6 +946,7 @@ mod tests {
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
             model: None,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         };
 

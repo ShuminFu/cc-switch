@@ -42,6 +42,11 @@ pub struct TokenUsage {
     pub output_tokens: u32,
     pub cache_read_tokens: u32,
     pub cache_creation_tokens: u32,
+    /// The part of `cache_creation_tokens` written with the 1-hour TTL
+    /// (`usage.cache_creation.ephemeral_1h_input_tokens`), billed at the
+    /// 1-hour rate (CCS-1004).
+    #[serde(default)]
+    pub cache_creation_1h_tokens: u32,
     /// 从响应中提取的实际模型名称（如果可用）
     pub model: Option<String>,
     /// 从响应中提取的消息 ID（用于跨源去重）
@@ -96,6 +101,24 @@ pub enum ApiType {
     Gemini,
 }
 
+/// Cache-write counters of an Anthropic `usage` block (CCS-1004): the total
+/// (`cache_creation_input_tokens`, else the sum of the TTL breakdown) and the
+/// part written with the 1-hour TTL (`cache_creation.ephemeral_1h_input_tokens`).
+fn cache_creation_split(usage: &Value) -> (Option<u32>, u32) {
+    let count = |v: Option<&Value>| {
+        v.and_then(Value::as_u64)
+            .map(|n| n.min(u64::from(u32::MAX)) as u32)
+    };
+    let details = usage.get("cache_creation");
+    let five_min = count(details.and_then(|d| d.get("ephemeral_5m_input_tokens")));
+    let one_hour = count(details.and_then(|d| d.get("ephemeral_1h_input_tokens")));
+    let total = count(usage.get("cache_creation_input_tokens")).or(match (five_min, one_hour) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+    });
+    (total, one_hour.unwrap_or(0).min(total.unwrap_or(0)))
+}
+
 impl TokenUsage {
     /// 从 Claude API 非流式响应解析
     pub fn from_claude_response(body: &Value) -> Option<Self> {
@@ -110,6 +133,7 @@ impl TokenUsage {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
+        let (cache_creation, cache_creation_1h) = cache_creation_split(usage);
         Some(Self {
             input_tokens: usage.get("input_tokens")?.as_u64()? as u32,
             output_tokens: usage.get("output_tokens")?.as_u64()? as u32,
@@ -117,11 +141,9 @@ impl TokenUsage {
                 .get("cache_read_input_tokens")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u32,
-            cache_creation_tokens: usage
-                .get("cache_creation_input_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32,
+            cache_creation_tokens: cache_creation.unwrap_or(0),
             model,
+            cache_creation_1h_tokens: cache_creation_1h,
             message_id,
         })
     }
@@ -162,11 +184,9 @@ impl TokenUsage {
                                 .and_then(|v| v.as_u64())
                                 .unwrap_or(0)
                                 as u32;
-                            usage.cache_creation_tokens = msg_usage
-                                .get("cache_creation_input_tokens")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0)
-                                as u32;
+                            let (total, one_hour) = cache_creation_split(msg_usage);
+                            usage.cache_creation_tokens = total.unwrap_or(0);
+                            usage.cache_creation_1h_tokens = one_hour;
                         }
                     }
                     "message_delta" => {
@@ -186,10 +206,8 @@ impl TokenUsage {
                                 .get("cache_read_input_tokens")
                                 .and_then(|v| v.as_u64())
                                 .map(|v| v as u32);
-                            let delta_cache_creation = delta_usage
-                                .get("cache_creation_input_tokens")
-                                .and_then(|v| v.as_u64())
-                                .map(|v| v as u32);
+                            let (delta_cache_creation, delta_cache_creation_1h) =
+                                cache_creation_split(delta_usage);
 
                             // 部分 Anthropic-compatible SSE provider 会在 message_start 上报完整上下文，
                             // 但在 message_delta 上报修正后的 fresh input。遇到更小的正数 delta input
@@ -209,6 +227,7 @@ impl TokenUsage {
                                     }
                                     if let Some(cache_creation) = delta_cache_creation {
                                         usage.cache_creation_tokens = cache_creation;
+                                        usage.cache_creation_1h_tokens = delta_cache_creation_1h;
                                     }
                                 }
                             }
@@ -223,6 +242,7 @@ impl TokenUsage {
                             if usage.cache_creation_tokens == 0 {
                                 if let Some(cache_creation) = delta_cache_creation {
                                     usage.cache_creation_tokens = cache_creation;
+                                    usage.cache_creation_1h_tokens = delta_cache_creation_1h;
                                 }
                             }
                         }
@@ -255,6 +275,7 @@ impl TokenUsage {
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
             model: None,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         })
     }
@@ -294,6 +315,7 @@ impl TokenUsage {
             cache_read_tokens: cached_tokens,
             cache_creation_tokens: cache_write_tokens,
             model,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         })
     }
@@ -329,6 +351,7 @@ impl TokenUsage {
             cache_read_tokens: cached_tokens,
             cache_creation_tokens: cache_write_tokens,
             model,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         })
     }
@@ -421,6 +444,7 @@ impl TokenUsage {
             cache_read_tokens: cached_tokens,
             cache_creation_tokens: cache_write_tokens,
             model,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         })
     }
@@ -466,6 +490,7 @@ impl TokenUsage {
                 .unwrap_or(0) as u32,
             cache_creation_tokens: 0,
             model,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         })
     }
@@ -517,6 +542,7 @@ impl TokenUsage {
                 cache_read_tokens: total_cache_read,
                 cache_creation_tokens: 0,
                 model,
+                cache_creation_1h_tokens: 0,
                 message_id: None,
             })
         } else {

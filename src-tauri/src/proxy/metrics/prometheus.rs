@@ -20,8 +20,17 @@ pub struct BreakerSample {
     pub provider: String,
     /// `closed`, `open` or `half_open`.
     pub state: &'static str,
-    /// Open because of a rate limit (429 / quota): the provider is cooling down.
-    pub cooling_down: bool,
+}
+
+/// An active cooldown at scrape time (CCS-1002), read from the router's
+/// cooldown registry rather than the breaker (a 429 never opens it).
+#[derive(Debug, Clone)]
+pub struct CooldownSample {
+    pub app: String,
+    pub provider: String,
+    /// `rate_limited` or `quota_exhausted`.
+    pub kind: &'static str,
+    pub remaining_secs: u64,
 }
 
 /// Display name of a provider (`ccswitch_provider_info`).
@@ -118,6 +127,7 @@ impl Writer {
 pub fn render(
     metrics: &ProxyMetrics,
     breakers: &[BreakerSample],
+    cooldowns: &[CooldownSample],
     providers: &[ProviderInfo],
 ) -> String {
     let mut w = Writer { out: String::new() };
@@ -275,13 +285,25 @@ pub fn render(
     w.family(
         "ccswitch_provider_cooldown",
         "gauge",
-        "1 while a provider is skipped because of a rate limit.",
+        "1 while a provider cools down: skipped after a rate limit (kind rate_limited) or demoted with an exhausted quota (kind quota_exhausted).",
     );
-    for b in breakers {
+    for c in cooldowns {
         w.sample(
             "ccswitch_provider_cooldown",
-            &[("app", &b.app), ("provider", &b.provider)],
-            if b.cooling_down { 1.0 } else { 0.0 },
+            &[("app", &c.app), ("provider", &c.provider), ("kind", c.kind)],
+            1.0,
+        );
+    }
+    w.family(
+        "ccswitch_provider_cooldown_remaining_seconds",
+        "gauge",
+        "Seconds left in a provider's active cooldown.",
+    );
+    for c in cooldowns {
+        w.sample(
+            "ccswitch_provider_cooldown_remaining_seconds",
+            &[("app", &c.app), ("provider", &c.provider), ("kind", c.kind)],
+            c.remaining_secs as f64,
         );
     }
 
@@ -305,9 +327,32 @@ pub fn render(
     w.out
 }
 
+/// Collects the active cooldowns of every app from the router.
+pub fn cooldown_samples(
+    router: &crate::proxy::provider_router::ProviderRouter,
+) -> Vec<CooldownSample> {
+    use crate::proxy::routing::cooldown::CooldownKind;
+    let mut out = Vec::new();
+    for app in crate::app_config::AppType::all() {
+        let app = app.as_str();
+        for c in router.list_cooldowns(app) {
+            out.push(CooldownSample {
+                app: app.to_string(),
+                provider: c.provider_id,
+                kind: match c.kind {
+                    CooldownKind::RateLimited => "rate_limited",
+                    CooldownKind::QuotaExhausted => "quota_exhausted",
+                },
+                remaining_secs: c.remaining_secs,
+            });
+        }
+    }
+    out
+}
+
 /// Collects breaker samples from the router of a running proxy.
 pub async fn breaker_samples(state: &crate::proxy::server::ProxyState) -> Vec<BreakerSample> {
-    use crate::proxy::circuit_breaker::{CircuitState, OpenReason};
+    use crate::proxy::circuit_breaker::CircuitState;
     let mut out = Vec::new();
     for app in crate::app_config::AppType::all() {
         let app = app.as_str();
@@ -322,8 +367,6 @@ pub async fn breaker_samples(state: &crate::proxy::server::ProxyState) -> Vec<Br
                     CircuitState::Open => "open",
                     CircuitState::HalfOpen => "half_open",
                 },
-                cooling_down: s.state == CircuitState::Open
-                    && s.open_reason == Some(OpenReason::RateLimited),
             });
         }
     }
@@ -554,13 +597,25 @@ pub(crate) mod tests {
                     app: "claude".into(),
                     provider: "p1".into(),
                     state: "open",
-                    cooling_down: true,
                 },
                 BreakerSample {
                     app: "codex".into(),
                     provider: "p2".into(),
                     state: "closed",
-                    cooling_down: false,
+                },
+            ],
+            &[
+                CooldownSample {
+                    app: "claude".into(),
+                    provider: "p1".into(),
+                    kind: "rate_limited",
+                    remaining_secs: 30,
+                },
+                CooldownSample {
+                    app: "codex".into(),
+                    provider: "p2".into(),
+                    kind: "quota_exhausted",
+                    remaining_secs: 600,
                 },
             ],
             &[ProviderInfo {
@@ -579,7 +634,12 @@ pub(crate) mod tests {
         assert!(text.contains(
             "ccswitch_provider_breaker_state{app=\"claude\",provider=\"p1\",state=\"open\"} 1"
         ));
-        assert!(text.contains("ccswitch_provider_cooldown{app=\"claude\",provider=\"p1\"} 1"));
+        assert!(text.contains(
+            "ccswitch_provider_cooldown{app=\"claude\",provider=\"p1\",kind=\"rate_limited\"} 1"
+        ));
+        assert!(text.contains(
+            "ccswitch_provider_cooldown_remaining_seconds{app=\"codex\",provider=\"p2\",kind=\"quota_exhausted\"} 600"
+        ));
         assert!(text.contains("ccswitch_cost_usd_total{app=\"claude\""));
         assert!(text.contains("ccswitch_proxy_attempts_total 1"));
         // TTFT only for series that streamed.
@@ -588,7 +648,7 @@ pub(crate) mod tests {
 
     #[test]
     fn empty_registry_is_valid() {
-        let text = render(&ProxyMetrics::default(), &[], &[]);
+        let text = render(&ProxyMetrics::default(), &[], &[], &[]);
         validate_exposition(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
     }
 

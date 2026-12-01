@@ -103,7 +103,7 @@ The proxy panel exposes these settings:
 | Listen port | 15721 | Proxy server port |
 | Max retries | 3 | Maximum retries when a request fails |
 | Request timeout | 120 s | Timeout of a single request |
-| Enable logging | Yes | Whether request logs are recorded |
+| Enable logging | Yes | Whether request logs are stored. With logging off, usage is still priced in memory, so budgets, key budgets, TPM limits, latency routing and the cost metric keep working; nothing is written to the request log |
 
 ## FAQ
 

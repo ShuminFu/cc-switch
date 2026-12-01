@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Apps whose traffic the proxy routes.
 pub const ROUTED_APPS: &[&str] = &["claude", "claude-desktop", "codex", "gemini", "grokbuild"];
@@ -245,7 +246,28 @@ pub struct SnapshotStore {
     current: ArcSwap<RoutingSnapshot>,
     rebuild: tokio::sync::Mutex<()>,
     builds: AtomicU64,
+    /// Failed rebuilds being retried with backoff (CCS-1006).
+    retry: std::sync::Mutex<Option<RetryState>>,
+    /// First wait after a failed rebuild; doubles up to [`MAX_REBUILD_BACKOFF`].
+    initial_backoff: Duration,
+    /// Warnings logged for failed rebuilds (one per failure streak).
+    warnings: AtomicU64,
+    /// Test hook: the next this-many builds fail.
+    #[cfg(test)]
+    fail_builds: AtomicU64,
 }
+
+/// Retry state while rebuilds fail.
+#[derive(Debug, Clone, Copy)]
+struct RetryState {
+    next_attempt: Instant,
+    backoff: Duration,
+}
+
+/// First retry delay after a failed snapshot rebuild.
+const INITIAL_REBUILD_BACKOFF: Duration = Duration::from_secs(1);
+/// Longest retry delay after repeated failed rebuilds.
+const MAX_REBUILD_BACKOFF: Duration = Duration::from_secs(30);
 
 impl SnapshotStore {
     pub fn new(db: Arc<Database>) -> Self {
@@ -254,6 +276,11 @@ impl SnapshotStore {
             current: ArcSwap::from_pointee(RoutingSnapshot::empty()),
             rebuild: tokio::sync::Mutex::new(()),
             builds: AtomicU64::new(0),
+            retry: std::sync::Mutex::new(None),
+            initial_backoff: INITIAL_REBUILD_BACKOFF,
+            warnings: AtomicU64::new(0),
+            #[cfg(test)]
+            fail_builds: AtomicU64::new(0),
         }
     }
 
@@ -262,30 +289,118 @@ impl SnapshotStore {
         (snapshot.generation == Some(self.db.routing_generation())).then_some(snapshot)
     }
 
+    /// The last successfully built snapshot, however old.
+    fn last_good(&self) -> Option<Arc<RoutingSnapshot>> {
+        let snapshot = self.current.load_full();
+        snapshot.generation.is_some().then_some(snapshot)
+    }
+
+    fn retry_state(&self) -> std::sync::MutexGuard<'_, Option<RetryState>> {
+        self.retry.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The current snapshot; rebuilt on the blocking pool when a routing
     /// table changed since it was built.
+    ///
+    /// CCS-1006: when a rebuild fails (e.g. SQLite busy during a settings
+    /// write) and a snapshot was built before, that stale snapshot keeps
+    /// being served; one warning is logged per failure streak and the build
+    /// is retried with backoff, not on every request. Only a store that never
+    /// built a snapshot reports the error.
     pub async fn load(&self) -> Result<Arc<RoutingSnapshot>, AppError> {
         if let Some(snapshot) = self.fresh() {
             return Ok(snapshot);
+        }
+        if let Some(stale) = self.stale_while_backing_off() {
+            return Ok(stale);
         }
         let _guard = self.rebuild.lock().await;
         if let Some(snapshot) = self.fresh() {
             return Ok(snapshot);
         }
+        if let Some(stale) = self.stale_while_backing_off() {
+            return Ok(stale);
+        }
+        match self.build().await {
+            Ok(snapshot) => {
+                let snapshot = Arc::new(snapshot);
+                self.current.store(snapshot.clone());
+                self.builds.fetch_add(1, Ordering::Relaxed);
+                if self.retry_state().take().is_some() {
+                    log::info!("[Routing] routing snapshot rebuilt after earlier failures");
+                }
+                Ok(snapshot)
+            }
+            Err(e) => {
+                let Some(stale) = self.last_good() else {
+                    return Err(e);
+                };
+                let mut retry = self.retry_state();
+                let backoff = match *retry {
+                    None => {
+                        self.warnings.fetch_add(1, Ordering::Relaxed);
+                        log::warn!(
+                            "[Routing] rebuilding the routing snapshot failed, serving the last good one: {e}"
+                        );
+                        self.initial_backoff
+                    }
+                    Some(state) => {
+                        log::debug!("[Routing] routing snapshot rebuild still failing: {e}");
+                        (state.backoff * 2).min(MAX_REBUILD_BACKOFF)
+                    }
+                };
+                *retry = Some(RetryState {
+                    next_attempt: Instant::now() + backoff,
+                    backoff,
+                });
+                Ok(stale)
+            }
+        }
+    }
+
+    /// The last good snapshot while a failed rebuild waits for its retry.
+    fn stale_while_backing_off(&self) -> Option<Arc<RoutingSnapshot>> {
+        let waiting = self
+            .retry_state()
+            .is_some_and(|r| Instant::now() < r.next_attempt);
+        if waiting {
+            self.last_good()
+        } else {
+            None
+        }
+    }
+
+    async fn build(&self) -> Result<RoutingSnapshot, AppError> {
+        #[cfg(test)]
+        if self
+            .fail_builds
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(AppError::Database("database is locked".into()));
+        }
         let db = self.db.clone();
-        let snapshot = tokio::task::spawn_blocking(move || RoutingSnapshot::build(&db))
+        tokio::task::spawn_blocking(move || RoutingSnapshot::build(&db))
             .await
-            .map_err(|e| AppError::Message(format!("routing snapshot task failed: {e}")))??;
-        let snapshot = Arc::new(snapshot);
-        self.current.store(snapshot.clone());
-        self.builds.fetch_add(1, Ordering::Relaxed);
-        Ok(snapshot)
+            .map_err(|e| AppError::Message(format!("routing snapshot task failed: {e}")))?
     }
 
     /// Snapshots built since start.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn builds(&self) -> u64 {
         self.builds.load(Ordering::Relaxed)
+    }
+
+    /// Test hook: the next `n` builds fail as if the database were busy.
+    #[cfg(test)]
+    pub(crate) fn fail_next_builds(&self, n: u64) {
+        self.fail_builds.store(n, Ordering::Release);
+    }
+
+    /// Warnings logged for failed rebuilds.
+    #[cfg(test)]
+    pub(crate) fn rebuild_warnings(&self) -> u64 {
+        self.warnings.load(Ordering::Relaxed)
     }
 }
 
@@ -330,6 +445,47 @@ mod tests {
         }
         store.load().await.unwrap();
         assert_eq!(store.builds(), 2);
+    }
+
+    /// CCS-1006 AC: with a fault-injected build error, loads are served from
+    /// the last good snapshot, one warning is logged for the streak, the build
+    /// is retried only after the backoff, and recovery serves the new data.
+    #[tokio::test]
+    async fn failed_rebuild_serves_the_last_good_snapshot() {
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_provider("claude", &provider("a")).unwrap();
+        let mut store = SnapshotStore::new(db.clone());
+        store.initial_backoff = Duration::from_millis(200);
+
+        // Nothing built yet: the error surfaces.
+        store.fail_builds.store(1, Ordering::Release);
+        assert!(store.load().await.is_err());
+        let good = store.load().await.unwrap();
+        assert_eq!(store.builds(), 1);
+
+        db.save_provider("claude", &provider("b")).unwrap();
+        store.fail_builds.store(u64::MAX, Ordering::Release);
+        for _ in 0..50 {
+            let served = store.load().await.expect("served from the last snapshot");
+            assert!(Arc::ptr_eq(&served, &good));
+        }
+        assert_eq!(store.warnings.load(Ordering::Relaxed), 1);
+        // One attempt, then requests wait out the backoff.
+        assert_eq!(store.fail_builds.load(Ordering::Acquire), u64::MAX - 1);
+
+        // After the backoff the build is retried (and fails again quietly).
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        store.load().await.unwrap();
+        assert_eq!(store.fail_builds.load(Ordering::Acquire), u64::MAX - 2);
+        assert_eq!(store.warnings.load(Ordering::Relaxed), 1);
+
+        // Recovery: the next retry builds the new snapshot.
+        store.fail_builds.store(0, Ordering::Release);
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        let fresh = store.load().await.unwrap();
+        assert!(fresh.app("claude").providers.contains_key("b"));
+        assert_eq!(store.builds(), 2);
+        assert!(store.retry_state().is_none());
     }
 
     #[tokio::test]

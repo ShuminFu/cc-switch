@@ -626,6 +626,7 @@ fn insert_session_log_entry(
         cache_read_tokens: msg.cache_read_tokens,
         cache_creation_tokens: msg.cache_creation_tokens,
         model: Some(msg.model.clone()),
+        cache_creation_1h_tokens: 0,
         message_id: None,
     };
 

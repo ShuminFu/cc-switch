@@ -144,11 +144,38 @@ pub struct RequestFeatures {
 
 const IMAGE_TYPES: &[&str] = &["image", "image_url", "input_image"];
 
+/// Tokens counted for one inline binary payload (base64 image or document),
+/// whatever its byte size: the per-image cost of the most expensive family
+/// in `token_estimate` (CCS-1005).
+const BINARY_PAYLOAD_TOKENS: u64 = 1600;
+
+/// A `data:` URL with base64 content (OpenAI `image_url.url`, `file_data`).
+fn is_base64_data_url(s: &str) -> bool {
+    // The media type is short: look for the marker in the head only.
+    let head = &s.as_bytes()[..s.len().min(256)];
+    s.starts_with("data:") && head.windows(8).any(|w| w == b";base64,")
+}
+
+/// Whether `key` of `map` holds inline binary data rather than text:
+/// Anthropic `source.data` (with `media_type`), Gemini `inlineData.data`
+/// (with `mimeType`).
+fn is_binary_field(map: &serde_json::Map<String, Value>, key: &str) -> bool {
+    key == "data"
+        && (map.contains_key("media_type")
+            || map.contains_key("mimeType")
+            || map.contains_key("mime_type")
+            || map.get("type").and_then(Value::as_str) == Some("base64"))
+}
+
 /// Walks a request body once: images anywhere in its content, tools, and
 /// the size of its text (≈ tokens = chars / 4). No copy of the body.
+/// Base64 image and document data counts as a fixed cost, not by its size
+/// (CCS-1005).
 pub fn features_of(model: &str, body: &Value) -> RequestFeatures {
+    const BINARY_PAYLOAD_CHARS: u64 = BINARY_PAYLOAD_TOKENS * 4;
     fn walk(value: &Value, chars: &mut u64, images: &mut bool) {
         match value {
+            Value::String(s) if is_base64_data_url(s) => *chars += BINARY_PAYLOAD_CHARS,
             Value::String(s) => *chars += s.len() as u64,
             Value::Array(items) => items.iter().for_each(|v| walk(v, chars, images)),
             Value::Object(map) => {
@@ -160,7 +187,13 @@ pub fn features_of(model: &str, body: &Value) -> RequestFeatures {
                 if map.contains_key("inlineData") || map.contains_key("inline_data") {
                     *images = true;
                 }
-                map.values().for_each(|v| walk(v, chars, images));
+                for (key, v) in map {
+                    if v.is_string() && is_binary_field(map, key) {
+                        *chars += BINARY_PAYLOAD_CHARS;
+                    } else {
+                        walk(v, chars, images);
+                    }
+                }
             }
             _ => {}
         }
@@ -358,6 +391,62 @@ mod tests {
             model: model.into(),
             ..Default::default()
         }
+    }
+
+    /// CCS-1005 AC: a 1 MB base64 image and 100 words estimate under 5k
+    /// tokens in every request format, and a long-context rule does not
+    /// match the request.
+    #[test]
+    fn base64_payloads_count_as_a_fixed_cost() {
+        let image = "A".repeat(1024 * 1024);
+        let words = "word ".repeat(100);
+        let bodies = [
+            // Anthropic
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": image}},
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": image}},
+                {"type": "text", "text": words}
+            ]}]}),
+            // OpenAI Chat
+            json!({"messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{image}")}},
+                {"type": "file", "file": {"file_data": format!("data:application/pdf;base64,{image}")}},
+                {"type": "text", "text": words}
+            ]}]}),
+            // OpenAI Responses
+            json!({"input": [{"role": "user", "content": [
+                {"type": "input_image", "image_url": format!("data:image/jpeg;base64,{image}")},
+                {"type": "input_text", "text": words}
+            ]}]}),
+            // Gemini
+            json!({"contents": [{"role": "user", "parts": [
+                {"inlineData": {"mimeType": "image/png", "data": image}},
+                {"text": words}
+            ]}]}),
+        ];
+        let long_context = rule(
+            "long",
+            RuleMatch {
+                min_context_tokens: Some(100_000),
+                ..Default::default()
+            },
+        );
+        for body in &bodies {
+            let f = features_of("m", body);
+            assert!(f.has_images, "{f:?}");
+            assert!(
+                f.context_tokens < 5_000,
+                "{} tokens for {}",
+                f.context_tokens,
+                &body.to_string()[..60]
+            );
+            assert!(f.context_tokens >= 100, "text still counts");
+            assert!(!long_context.when.matches(&f, &at(12, 0, 0)));
+            assert!(crate::proxy::routing::limits::estimate_request_tokens(body) < 5_000);
+        }
+        // Text that merely looks like a data field is still text.
+        let plain = json!({"messages": [{"role": "user", "content": "data: x".repeat(1000)}]});
+        assert!(features_of("m", &plain).context_tokens >= 1_000);
     }
 
     #[test]

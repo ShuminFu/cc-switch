@@ -102,6 +102,61 @@ async fn metrics_endpoint_is_opt_in_labelled_and_valid() {
     harness.stop().await;
 }
 
+/// CCS-1002 AC: an upstream 429 with `retry-after: 30` is exported from the
+/// cooldown registry: the gauge is 1 with `kind="rate_limited"` and the
+/// remaining time is at most 30 s.
+#[tokio::test]
+#[serial_test::serial]
+async fn rate_limit_cooldown_is_exported_with_its_kind() {
+    let upstream = spawn_upstream_with_headers(
+        Canned {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            content_type: "application/json",
+            body:
+                json!({"type": "error", "error": {"type": "rate_limit_error", "message": "slow"}})
+                    .to_string(),
+        },
+        &[("retry-after", "30")],
+    )
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    update_settings(|s| s.proxy_metrics_enabled = true);
+    let (status, _) = harness
+        .post_messages(non_stream_request("metrics-model"))
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    let body = client()
+        .get(format!("{}/metrics", harness.base))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    super::super::metrics::prometheus::tests::validate_exposition(&body)
+        .unwrap_or_else(|e| panic!("{e}\n{body}"));
+    assert!(
+        body.contains(
+            "ccswitch_provider_cooldown{app=\"claude\",provider=\"e2e\",kind=\"rate_limited\"} 1"
+        ),
+        "{body}"
+    );
+    let remaining: u64 = body
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix(
+                "ccswitch_provider_cooldown_remaining_seconds{app=\"claude\",provider=\"e2e\",kind=\"rate_limited\"} ",
+            )
+        })
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("remaining seconds sample\n{body}"));
+    assert!((1..=30).contains(&remaining), "{remaining}");
+
+    update_settings(|s| s.proxy_metrics_enabled = false);
+    harness.stop().await;
+}
+
 // ---------------------------------------------------------------------------
 // CCS-708: OTLP/HTTP export to a local collector stub
 // ---------------------------------------------------------------------------
@@ -485,6 +540,133 @@ async fn prompt_caching_is_off_without_a_provider_policy() {
     assert_eq!(status, StatusCode::OK);
     let sent = upstream.requests.lock().unwrap()[0].1.clone();
     assert_eq!(sent["system"], json!("Stable instructions"), "untouched");
+    harness.stop().await;
+}
+
+/// The provider weighted round robin would pick next, without advancing it.
+async fn next_round_robin_pick(harness: &Harness) -> String {
+    let mut request = super::super::provider_router::RouteRequest::from_body(
+        "count-model",
+        "",
+        &context_count_request(),
+    );
+    request.dry_run = true;
+    harness
+        .server
+        .provider_router()
+        .select("claude", &request)
+        .await
+        .unwrap()
+        .providers[0]
+        .id
+        .clone()
+}
+
+/// CCS-1001 AC: `count_tokens` routes as a dry run, so 100 calls leave the
+/// weighted round-robin sequence where it was.
+#[tokio::test]
+#[serial_test::serial]
+async fn count_tokens_does_not_advance_round_robin() {
+    use super::super::routing::policy::RoutingPolicy;
+    use super::super::routing::strategy::Strategy;
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json!({"input_tokens": 7}).to_string(),
+    })
+    .await;
+    let harness = Harness::start_with(
+        vec![
+            named_provider(&upstream.url, "a"),
+            named_provider(&upstream.url, "b"),
+        ],
+        true,
+    )
+    .await;
+    let mut policy = RoutingPolicy::default();
+    policy.apps.entry("claude".into()).or_default().strategy = Strategy::WeightedRoundRobin;
+    policy.save(&harness.db).unwrap();
+
+    let before = next_round_robin_pick(&harness).await;
+    for _ in 0..100 {
+        let (status, source, body) = post_count_tokens(&harness).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(source, "upstream");
+    }
+    assert_eq!(next_round_robin_pick(&harness).await, before);
+    assert_eq!(upstream.requests.lock().unwrap().len(), 100);
+
+    // A live request does advance it.
+    let (status, text) = harness.post_messages(non_stream_request("m")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_ne!(next_round_robin_pick(&harness).await, before);
+    harness.stop().await;
+}
+
+/// CCS-1001 AC: a model alias reaches the count endpoint as the model it
+/// maps to, not as the raw alias.
+#[tokio::test]
+#[serial_test::serial]
+async fn count_tokens_applies_model_aliases() {
+    use super::super::routing::policy::RoutingPolicy;
+    use super::super::routing::rules::ModelAlias;
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json!({"input_tokens": 9}).to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let mut policy = RoutingPolicy::default();
+    policy.apps.entry("claude".into()).or_default().aliases = vec![ModelAlias {
+        alias: "count-model".into(),
+        model: "model-mapped".into(),
+    }];
+    policy.save(&harness.db).unwrap();
+
+    let (status, source, body) = post_count_tokens(&harness).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(source, "upstream");
+    let requests = upstream.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].1["model"], "model-mapped");
+    harness.stop().await;
+}
+
+/// CCS-1001 AC: a 429 on `count_tokens` falls back to the estimate and
+/// puts the provider in no cooldown for live traffic.
+#[tokio::test]
+#[serial_test::serial]
+async fn count_tokens_rate_limit_sets_no_cooldown() {
+    let upstream = spawn_upstream_with_headers(
+        Canned {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            content_type: "application/json",
+            body:
+                json!({"type": "error", "error": {"type": "rate_limit_error", "message": "slow"}})
+                    .to_string(),
+        },
+        &[
+            ("retry-after", "30"),
+            ("anthropic-ratelimit-requests-remaining", "0"),
+            ("anthropic-ratelimit-requests-reset", "2099-01-01T00:00:00Z"),
+        ],
+    )
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+
+    let (status, source, body) = post_count_tokens(&harness).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(source, "estimated");
+    assert_eq!(upstream.requests.lock().unwrap().len(), 1);
+    assert!(
+        harness
+            .server
+            .provider_router()
+            .list_cooldowns("claude")
+            .is_empty(),
+        "count_tokens must not cool the provider down"
+    );
     harness.stop().await;
 }
 
