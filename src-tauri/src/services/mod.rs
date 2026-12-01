@@ -1,3 +1,4 @@
+pub mod activity_log;
 pub mod balance;
 pub mod codex_oauth_models;
 pub mod coding_plan;

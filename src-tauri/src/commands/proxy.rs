@@ -75,11 +75,24 @@ pub async fn set_proxy_takeover_for_app(
     app_type: String,
     enabled: bool,
 ) -> Result<(), AppError> {
+    let seq = crate::services::activity_log::begin();
     (state
         .proxy_service
         .set_takeover_for_app(&app_type, enabled)
         .await)
-        .map_err(AppError::from)
+        .map_err(AppError::from)?;
+    let app = app_type.parse::<crate::app_config::AppType>().ok();
+    crate::services::activity_log::record(
+        seq,
+        app.as_ref(),
+        "takeover",
+        if enabled { "on" } else { "off" },
+        Some(crate::services::activity_log::RevertOp::ProxyTakeover {
+            app: app_type.clone(),
+            enabled: !enabled,
+        }),
+    );
+    Ok(())
 }
 
 /// 获取代理服务器状态

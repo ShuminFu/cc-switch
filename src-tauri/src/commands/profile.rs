@@ -357,9 +357,17 @@ async fn apply_profile_scope(
     scope: ProfileScope,
 ) -> Result<Vec<String>, AppError> {
     let id = id.to_string();
+    let seq = crate::services::activity_log::begin();
     let outcome = ProfileService::apply_detailed(state, &id, scope)
         .await
         .map_err(|e| e.to_string())?;
+    crate::services::activity_log::record(
+        seq,
+        None,
+        "profileApply",
+        format!("{id} ({})", scope.as_str()),
+        Some(crate::services::activity_log::RevertOp::RestoreFiles),
+    );
     let (warnings, should_stop_proxy) = (outcome.warnings, outcome.should_stop_proxy);
 
     if !outcome.restore_takeover.is_empty() {

@@ -211,8 +211,22 @@ pub async fn toggle_mcp_app(
     enabled: bool,
 ) -> Result<(), AppError> {
     let app_ty = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    (McpService::toggle_app(&state, &server_id, app_ty, enabled).map_err(|e| e.to_string()))
-        .map_err(AppError::from)
+    let seq = crate::services::activity_log::begin();
+    (McpService::toggle_app(&state, &server_id, app_ty.clone(), enabled)
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)?;
+    crate::services::activity_log::record(
+        seq,
+        Some(&app_ty),
+        "mcpToggle",
+        format!("{server_id}: {}", if enabled { "on" } else { "off" }),
+        Some(crate::services::activity_log::RevertOp::McpToggle {
+            server_id: server_id.clone(),
+            app: app_ty.as_str().to_string(),
+            enabled: !enabled,
+        }),
+    );
+    Ok(())
 }
 
 /// 从所有应用导入 MCP 服务器（复用已有的导入逻辑）

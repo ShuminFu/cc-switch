@@ -1,5 +1,5 @@
 //! Live-config safety commands: switch preview (LIVE-F1), external-edit
-//! detection (LIVE-F2) and backup browser (LIVE-F3).
+//! detection (LIVE-F2), backup browser (LIVE-F3) and the activity log (UX-F7).
 
 use std::str::FromStr;
 
@@ -7,6 +7,7 @@ use tauri::State;
 
 use crate::app_config::AppType;
 use crate::error::AppError;
+use crate::services::activity_log::{self, ActivityEntry, RevertOutcome};
 use crate::services::live_config::{self, ExternalEdit, LiveBackupFile, SwitchPreview};
 use crate::services::live_diff::LiveFileDiff;
 use crate::store::AppState;
@@ -55,7 +56,17 @@ pub async fn discard_live_external_edits(
     state: State<'_, AppState>,
     app: String,
 ) -> Result<Vec<ExternalEdit>, AppError> {
-    live_config::discard_external_edits(&state, &app_type(&app)?).await
+    let app_type = app_type(&app)?;
+    let seq = activity_log::begin();
+    let remaining = live_config::discard_external_edits(&state, &app_type).await?;
+    activity_log::record(
+        seq,
+        Some(&app_type),
+        "externalDiscard",
+        "",
+        Some(activity_log::RevertOp::RestoreFiles),
+    );
+    Ok(remaining)
 }
 
 #[tauri::command]
@@ -74,5 +85,33 @@ pub fn diff_live_backup(app: String, path: String, id: String) -> Result<LiveFil
 #[tauri::command]
 #[specta::specta]
 pub fn restore_live_backup(app: String, path: String, id: String) -> Result<(), AppError> {
-    live_config::restore_live_backup(&app_type(&app)?, &path, &id)
+    let app_type = app_type(&app)?;
+    let seq = activity_log::begin();
+    live_config::restore_live_backup(&app_type, &path, &id)?;
+    activity_log::record(
+        seq,
+        Some(&app_type),
+        "backupRestore",
+        path,
+        Some(activity_log::RevertOp::RestoreFiles),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_activity_log(limit: Option<u32>) -> Result<Vec<ActivityEntry>, AppError> {
+    Ok(activity_log::list(limit.map(|l| l as usize)))
+}
+
+/// Reverts an activity entry. File restores answer `conflict` without changing
+/// anything when a file changed afterwards, unless `force` is true.
+#[tauri::command]
+#[specta::specta]
+pub async fn revert_activity(
+    state: State<'_, AppState>,
+    id: String,
+    force: Option<bool>,
+) -> Result<RevertOutcome, AppError> {
+    activity_log::revert(&state, &id, force.unwrap_or(false)).await
 }

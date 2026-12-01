@@ -801,6 +801,8 @@ mod tests {
                 crate::commands::live_config::list_live_backups,
                 crate::commands::live_config::diff_live_backup,
                 crate::commands::live_config::restore_live_backup,
+                crate::commands::live_config::list_activity_log,
+                crate::commands::live_config::revert_activity,
             ]),
             "live_config.ts",
         );

@@ -87,6 +87,26 @@ async restoreLiveBackup(app: string, path: string, id: string) : Promise<Result<
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async listActivityLog(limit: number | null) : Promise<Result<ActivityEntry[], CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_activity_log", { limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Reverts an activity entry. File restores answer `conflict` without changing
+ * anything when a file changed afterwards, unless `force` is true.
+ */
+async revertActivity(id: string, force: boolean | null) : Promise<Result<RevertOutcome, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("revert_activity", { id, force }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -100,6 +120,30 @@ async restoreLiveBackup(app: string, path: string, id: string) : Promise<Result<
 
 /** user-defined types **/
 
+export type ActivityEntry = { id: string; 
+/**
+ * Unix epoch milliseconds
+ */
+timestamp: number; app?: string | null; 
+/**
+ * "switch" | "providerAdd" | "providerEdit" | "providerDelete" | "takeover"
+ * | "profileApply" | "mcpToggle" | "backupRestore" | "externalDiscard" | "revert"
+ */
+action: string; 
+/**
+ * Non-secret description (provider / server / project names)
+ */
+summary: string; files?: ActivityFile[]; revert?: RevertOp | null; revertedAt?: number | null }
+export type ActivityFile = { path: string; 
+/**
+ * Snapshot holding the content before the action (absent when the file
+ * did not exist or was empty)
+ */
+backup?: string | null; existedBefore: boolean; 
+/**
+ * SHA-256 of the content the action wrote
+ */
+afterHash: string }
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
@@ -146,6 +190,36 @@ diff: string; added: number; removed: number;
  * The diff was cut to keep the payload small
  */
 truncated: boolean }
+export type RevertOp = 
+/**
+ * Switch `app` back to `provider_id`
+ */
+{ kind: "switchProvider"; app: string; providerId: string } | 
+/**
+ * Turn proxy takeover of `app` on/off
+ */
+{ kind: "proxyTakeover"; app: string; enabled: boolean } | 
+/**
+ * Enable/disable an MCP server for `app`
+ */
+{ kind: "mcpToggle"; serverId: string; app: string; enabled: boolean } | 
+/**
+ * Restore the entry's files from their snapshots
+ */
+{ kind: "restoreFiles" }
+export type RevertOutcome = { 
+/**
+ * "reverted" | "conflict"
+ */
+status: string; 
+/**
+ * Files changed after the action (only with status "conflict")
+ */
+conflicts: string[]; 
+/**
+ * Files that could not be restored (created by the action, or snapshot gone)
+ */
+skipped: string[] }
 export type SwitchPreview = { 
 /**
  * "write": `files` lists what the switch would change.

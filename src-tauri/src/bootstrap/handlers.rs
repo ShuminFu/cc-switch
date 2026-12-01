@@ -373,7 +373,7 @@ pub(crate) fn invoke_handler(
         crate::commands::enter_lightweight_mode,
         crate::commands::exit_lightweight_mode,
         crate::commands::is_lightweight_mode,
-        // Live-config safety (LIVE-F1/F2/F3)
+        // Live-config safety (LIVE-F1/F2/F3, UX-F7)
         crate::commands::preview_provider_switch,
         crate::commands::check_live_external_edits,
         crate::commands::keep_live_external_edits,
@@ -382,5 +382,7 @@ pub(crate) fn invoke_handler(
         crate::commands::list_live_backups,
         crate::commands::diff_live_backup,
         crate::commands::restore_live_backup,
+        crate::commands::list_activity_log,
+        crate::commands::revert_activity,
     ]
 }

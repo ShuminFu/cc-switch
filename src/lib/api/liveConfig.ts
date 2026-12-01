@@ -3,14 +3,18 @@ import { unwrap } from "@/lib/api/invoke";
 import type { AppId } from "./types";
 
 export type {
+  ActivityEntry,
+  ActivityFile,
   ExternalEdit,
   LiveBackupEntry,
   LiveBackupFile,
   LiveFileDiff,
+  RevertOp,
+  RevertOutcome,
   SwitchPreview,
 } from "./bindings/live_config";
 
-/** Live-config safety: switch preview, external edits, backups */
+/** Live-config safety: switch preview, external edits, backups, activity log */
 export const liveConfigApi = {
   previewSwitch: (appId: AppId, providerId: string) =>
     unwrap(commands.previewProviderSwitch(appId, providerId)),
@@ -27,4 +31,8 @@ export const liveConfigApi = {
     unwrap(commands.diffLiveBackup(appId, path, id)),
   restoreBackup: (appId: AppId, path: string, id: string) =>
     unwrap(commands.restoreLiveBackup(appId, path, id)),
+  listActivity: (limit?: number) =>
+    unwrap(commands.listActivityLog(limit ?? null)),
+  revertActivity: (id: string, force?: boolean) =>
+    unwrap(commands.revertActivity(id, force ?? null)),
 };

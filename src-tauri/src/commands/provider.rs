@@ -5,6 +5,7 @@ use crate::app_config::AppType;
 use crate::commands::copilot::CopilotAuthState;
 use crate::error::AppError;
 use crate::provider::{ClaudeDesktopMode, Provider};
+use crate::services::activity_log;
 use crate::services::{
     EndpointLatency, ProviderService, ProviderSortUpdate, SpeedtestService, SwitchResult,
 };
@@ -47,9 +48,24 @@ pub fn add_provider(
     #[allow(non_snake_case)] addToLive: Option<bool>,
 ) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    (ProviderService::add(state.inner(), app_type, provider, addToLive.unwrap_or(true))
-        .map_err(|e| e.to_string()))
-    .map_err(AppError::from)
+    let seq = activity_log::begin();
+    let summary = provider.name.clone();
+    let added = (ProviderService::add(
+        state.inner(),
+        app_type.clone(),
+        provider,
+        addToLive.unwrap_or(true),
+    )
+    .map_err(|e| e.to_string()))
+    .map_err(AppError::from)?;
+    activity_log::record(
+        seq,
+        Some(&app_type),
+        "providerAdd",
+        summary,
+        Some(activity_log::RevertOp::RestoreFiles),
+    );
+    Ok(added)
 }
 
 #[tauri::command]
@@ -61,10 +77,25 @@ pub async fn update_provider(
     #[allow(non_snake_case)] originalId: Option<String>,
 ) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    (ProviderService::update(state.inner(), app_type, originalId.as_deref(), provider)
-        .await
-        .map_err(|e| e.to_string()))
-    .map_err(AppError::from)
+    let seq = activity_log::begin();
+    let summary = provider.name.clone();
+    let updated = (ProviderService::update(
+        state.inner(),
+        app_type.clone(),
+        originalId.as_deref(),
+        provider,
+    )
+    .await
+    .map_err(|e| e.to_string()))
+    .map_err(AppError::from)?;
+    activity_log::record(
+        seq,
+        Some(&app_type),
+        "providerEdit",
+        summary,
+        Some(activity_log::RevertOp::RestoreFiles),
+    );
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -75,10 +106,23 @@ pub fn delete_provider(
     id: String,
 ) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    (ProviderService::delete(state.inner(), app_type, &id)
-        .map(|_| true)
-        .map_err(|e| e.to_string()))
-    .map_err(AppError::from)
+    let seq = activity_log::begin();
+    let summary = state
+        .db
+        .get_all_providers(app_type.as_str())
+        .ok()
+        .and_then(|p| p.get(&id).map(|p| p.name.clone()))
+        .unwrap_or_else(|| id.clone());
+    (ProviderService::delete(state.inner(), app_type.clone(), &id).map_err(|e| e.to_string()))
+        .map_err(AppError::from)?;
+    activity_log::record(
+        seq,
+        Some(&app_type),
+        "providerDelete",
+        summary,
+        Some(activity_log::RevertOp::RestoreFiles),
+    );
+    Ok(true)
 }
 
 #[tauri::command]
@@ -100,7 +144,7 @@ async fn switch_provider_internal(
     app_type: AppType,
     id: &str,
 ) -> Result<SwitchResult, AppError> {
-    ProviderService::switch(state, app_type, id).await
+    activity_log::switch_provider_logged(state, app_type, id).await
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
