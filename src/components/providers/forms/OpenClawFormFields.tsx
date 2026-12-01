@@ -33,7 +33,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ApiKeySection } from "./shared";
-import type { FetchedModel } from "@/lib/api/model-fetch";
+import { useAppLocale } from "@/hooks/useAppLocale";
+import { groupModelsByVendor } from "./groupModelsByVendor";
 import { useFetchModels, useModelListEditor } from "./hooks";
 import { openclawApiProtocols } from "@/config/openclawProviderPresets";
 import type { ProviderCategory, OpenClawModel } from "@/types";
@@ -83,6 +84,7 @@ export function OpenClawFormFields({
   onUserAgentChange,
 }: OpenClawFormFieldsProps) {
   const { t } = useTranslation();
+  const { locale } = useAppLocale();
   const modelList = useModelListEditor(models, onModelsChange, () => ({
     id: "",
     name: "",
@@ -289,19 +291,8 @@ export function OpenClawFormFields({
                             align="end"
                             className="max-h-64 overflow-y-auto z-[200]"
                           >
-                            {Object.entries(
-                              fetchedModels.reduce(
-                                (acc, m) => {
-                                  const v = m.ownedBy || "Other";
-                                  if (!acc[v]) acc[v] = [];
-                                  acc[v].push(m);
-                                  return acc;
-                                },
-                                {} as Record<string, FetchedModel[]>,
-                              ),
-                            )
-                              .sort(([a], [b]) => a.localeCompare(b))
-                              .map(([vendor, vModels], vi) => (
+                            {groupModelsByVendor(fetchedModels, locale).map(
+                              ([vendor, vModels], vi) => (
                                 <div key={vendor}>
                                   {vi > 0 && <DropdownMenuSeparator />}
                                   <DropdownMenuLabel>
@@ -318,7 +309,8 @@ export function OpenClawFormFields({
                                     </DropdownMenuItem>
                                   ))}
                                 </div>
-                              ))}
+                              ),
+                            )}
                           </DropdownMenuContent>
                         </DropdownMenu>
                       )}

@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import {
   fmtInt,
   fmtUsd,
+  fmtUsdTick,
   getLocaleFromLanguage,
   parseFiniteNumber,
 } from "./format";
@@ -305,7 +306,7 @@ export function UsageTrendChart({
                 axisLine={false}
                 tickLine={false}
                 tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
-                tickFormatter={(value) => `$${value}`}
+                tickFormatter={(value: number) => fmtUsdTick(value, dateLocale)}
               />
               <Tooltip content={<TrendTooltip locale={dateLocale} />} />
               <Legend />

@@ -33,6 +33,7 @@ import {
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { compareStrings } from "@/lib/locale";
 
 type PresetTranslator = (key: string) => unknown;
 
@@ -112,8 +113,10 @@ export function sortPresetEntries(
     return [...official, ...prime, ...rest];
   }
 
+  // I18N-05: collation of the UI language, not the OS locale
   return [...entries].sort((a, b) =>
-    getPresetDisplayName(a.preset, t).localeCompare(
+    compareStrings(
+      getPresetDisplayName(a.preset, t),
       getPresetDisplayName(b.preset, t),
     ),
   );

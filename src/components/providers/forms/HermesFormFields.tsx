@@ -33,7 +33,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ApiKeySection } from "./shared";
 import { useFetchModels, useModelListEditor } from "./hooks";
-import type { FetchedModel } from "@/lib/api/model-fetch";
+import { useAppLocale } from "@/hooks/useAppLocale";
+import { groupModelsByVendor } from "./groupModelsByVendor";
 import {
   hermesApiModes,
   type HermesApiMode,
@@ -179,20 +180,10 @@ export function HermesFormFields({
 
   // Group fetched models by vendor once — Radix DropdownMenuContent doesn't
   // lazy-mount, so computing this in JSX would re-run per model row per render.
+  const { locale } = useAppLocale();
   const groupedFetchedModels = useMemo(
-    () =>
-      Object.entries(
-        fetchedModels.reduce(
-          (acc, m) => {
-            const v = m.ownedBy || "Other";
-            if (!acc[v]) acc[v] = [];
-            acc[v].push(m);
-            return acc;
-          },
-          {} as Record<string, FetchedModel[]>,
-        ),
-      ).sort(([a], [b]) => a.localeCompare(b)),
-    [fetchedModels],
+    () => groupModelsByVendor(fetchedModels, locale),
+    [fetchedModels, locale],
   );
 
   const handleAddModel = modelList.add;

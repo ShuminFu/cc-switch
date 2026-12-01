@@ -4,6 +4,7 @@ import type { AppId } from "@/lib/api";
 import { vscodeApi } from "@/lib/api/vscode";
 import type { CustomEndpoint, EndpointCandidate } from "@/types";
 import { logger } from "@/lib/log";
+import { compareStrings } from "@/lib/locale";
 
 // 端点测速超时配置（秒）
 const ENDPOINT_TIMEOUT_SECS: Record<AppId, number> = {
@@ -216,7 +217,7 @@ export function useEndpointSpeedTest({
       const aLatency = a.latency ?? Number.POSITIVE_INFINITY;
       const bLatency = b.latency ?? Number.POSITIVE_INFINITY;
       if (aLatency === bLatency) {
-        return a.url.localeCompare(b.url);
+        return compareStrings(a.url, b.url);
       }
       return aLatency - bLatency;
     });
