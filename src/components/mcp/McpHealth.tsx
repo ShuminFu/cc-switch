@@ -86,7 +86,14 @@ export function McpHealthToolbar() {
   );
 }
 
-export function McpHealthBadge({ serverId }: { serverId: string }) {
+export function McpHealthBadge({
+  serverId,
+  pendingApproval = false,
+}: {
+  serverId: string;
+  /** The server awaits approval: it is in no app's config yet (CCS-903). */
+  pendingApproval?: boolean;
+}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const health = useHealth().data?.[serverId];
@@ -105,19 +112,24 @@ export function McpHealthBadge({ serverId }: { serverId: string }) {
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
 
-  if (health?.status === "unapproved") {
+  if (pendingApproval || health?.status === "unapproved") {
     return (
-      <Button
-        size="sm"
-        variant="ghost"
-        className="h-7 shrink-0 px-2 text-xs"
-        title={t("mcpHealth.unapprovedHint")}
-        disabled={approve.isPending}
-        onClick={() => approve.mutate()}
-      >
-        <ShieldQuestion className="mr-1 h-3.5 w-3.5" />
-        {t("mcpHealth.approve")}
-      </Button>
+      <div className="flex shrink-0 items-center gap-1">
+        <span className="text-xs text-amber-600 dark:text-amber-400">
+          {t("mcpHealth.status.unapproved")}
+        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-7 shrink-0 px-2 text-xs"
+          title={t("mcpHealth.unapprovedHint")}
+          disabled={approve.isPending}
+          onClick={() => approve.mutate()}
+        >
+          <ShieldQuestion className="mr-1 h-3.5 w-3.5" />
+          {t("mcpHealth.approve")}
+        </Button>
+      </div>
     );
   }
 

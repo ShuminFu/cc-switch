@@ -7,7 +7,7 @@
     "tools_other": "{{count}} 個工具",
     "latency": "{{ms}} 毫秒",
     "approve": "核准",
-    "unapprovedHint": "透過連結匯入：核准後 cc-switch 才會啟動此伺服器進行健康檢查。",
+    "unapprovedHint": "透過連結或團隊設定包匯入：核准前不會寫入任何應用程式的設定，cc-switch 也不會啟動它。",
     "status": {
       "healthy": "正常",
       "unhealthy": "異常",
