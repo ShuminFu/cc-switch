@@ -4,7 +4,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 
 | Ticket | Title | Status | Notes |
 |---|---|---|---|
-| NX-01 | Stream request JSON into the upstream socket (PRX-11 follow-up) | In progress | Request-side streaming being implemented. The SSE response conversion speed-up (2.57x → 1.76x of passthrough, `docs/dev/performance.md`, ADR-0012) is already merged. |
+| NX-01 | Stream request JSON into the upstream socket (PRX-11 follow-up) | Done | A 50 MB request now peaks at ~1.15x the body (was 3.05x), for 1 and 3 attempts; inbound parsing streamed too (ADR-0013, `docs/dev/performance.md`). SSE response conversion: 1.76x of passthrough (ADR-0012). |
 | NX-02 | Activate Windows/Linux signing and verify a signed release (QA-09 follow-up) | Done (activation pending owner) | Workflow steps are in place; signing secrets must be added by the repository owner and a signed release verified. |
 | NX-03 | Ship a preset through the remote catalog end-to-end (FEAT-08 follow-up) | Done (activation pending owner) | Needs the owner to publish a preset through the remote catalog. |
 | NX-04 | Drop the legacy `enabled_<app>` columns (REF-02 phase 2) | Done |  |

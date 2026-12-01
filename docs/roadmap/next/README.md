@@ -1,6 +1,6 @@
 # CC Switch — Roadmap, phase 2
 
-> Status: **In progress — see [STATUS.md](STATUS.md)** · Drafted 2026-11-30 · Base: branch `claude/nifty-feynman-s6le9x` after the first roadmap ([../README.md](../README.md), status in [../STATUS.md](../STATUS.md)).
+> Status: **Implemented — see [STATUS.md](STATUS.md)** · Drafted 2026-11-30 · Base: branch `claude/nifty-feynman-s6le9x` after the first roadmap ([../README.md](../README.md), status in [../STATUS.md](../STATUS.md)).
 >
 > **90 tickets** in [tickets.md](tickets.md) (CSV: [tickets.csv](tickets.csv)).
 
