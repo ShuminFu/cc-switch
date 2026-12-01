@@ -66,6 +66,10 @@ fn string_env(provider: &Provider) -> Vec<(String, String)> {
 }
 
 fn ensure_parent(path: &Path) -> Result<(), AppError> {
+    // An operation preview (CCS-1303) creates no directories.
+    if crate::dry_run::active() {
+        return Ok(());
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }

@@ -158,6 +158,12 @@ impl SkillService {
         Self::validate_sync_source_dir(&source, directory)?;
 
         let app_dir = Self::get_app_skills_dir(app)?;
+        // An operation preview (CCS-1303) records the skill directory
+        // instead of linking or copying it.
+        if crate::dry_run::active() {
+            crate::dry_run::plan_directory(&app_dir.join(directory), true);
+            return Ok(());
+        }
         fs::create_dir_all(&app_dir)?;
 
         let dest = app_dir.join(directory);
@@ -322,6 +328,12 @@ impl SkillService {
         let app_dir = Self::get_app_skills_dir(app)?;
         let skill_path = app_dir.join(directory);
 
+        if crate::dry_run::active() {
+            if skill_path.exists() || Self::is_symlink(&skill_path) {
+                crate::dry_run::plan_directory(&skill_path, false);
+            }
+            return Ok(());
+        }
         if skill_path.exists() || Self::is_symlink(&skill_path) {
             Self::remove_path(&skill_path)?;
             log::debug!("Skill {directory} 已从 {app:?} 删除");

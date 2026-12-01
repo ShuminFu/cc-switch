@@ -317,6 +317,8 @@ ipc_types! {
     crate::services::provider::ProviderSortUpdate,
     crate::services::provider::SwitchResult,
     crate::services::provider::SwitchPreview,
+    crate::services::operation_preview::OperationPreview,
+    crate::services::operation_preview::PreviewOp,
     crate::services::provider_health::DashboardBreakerState,
     crate::services::provider_health::LatencySummary,
     crate::services::provider_health::ProviderHealthDashboard,
