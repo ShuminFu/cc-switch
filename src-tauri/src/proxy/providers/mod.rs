@@ -222,19 +222,30 @@ impl std::str::FromStr for ProviderType {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_lowercase().as_str() {
-            "claude" => Ok(ProviderType::Claude),
-            "claude_auth" | "claude-auth" => Ok(ProviderType::ClaudeAuth),
-            "codex" => Ok(ProviderType::Codex),
-            "gemini" => Ok(ProviderType::Gemini),
-            "gemini_cli" | "gemini-cli" => Ok(ProviderType::GeminiCli),
-            "openrouter" => Ok(ProviderType::OpenRouter),
-            "github_copilot" | "github-copilot" | "githubcopilot" => {
-                Ok(ProviderType::GitHubCopilot)
-            }
-            "codex_oauth" | "codex-oauth" | "codexoauth" => Ok(ProviderType::CodexOAuth),
-            _ => Err(format!("Invalid provider type: {s}")),
-        }
+        // Provider-type spellings (REF-21: a table rather than match arms on
+        // strings that are also app ids).
+        const NAMES: &[(&[&str], ProviderType)] = &[
+            (&["claude"], ProviderType::Claude),
+            (&["claude_auth", "claude-auth"], ProviderType::ClaudeAuth),
+            (&["codex"], ProviderType::Codex),
+            (&["gemini"], ProviderType::Gemini),
+            (&["gemini_cli", "gemini-cli"], ProviderType::GeminiCli),
+            (&["openrouter"], ProviderType::OpenRouter),
+            (
+                &["github_copilot", "github-copilot", "githubcopilot"],
+                ProviderType::GitHubCopilot,
+            ),
+            (
+                &["codex_oauth", "codex-oauth", "codexoauth"],
+                ProviderType::CodexOAuth,
+            ),
+        ];
+        let lower = s.to_lowercase();
+        NAMES
+            .iter()
+            .find(|(names, _)| names.contains(&lower.as_str()))
+            .map(|(_, provider_type)| *provider_type)
+            .ok_or_else(|| format!("Invalid provider type: {s}"))
     }
 }
 

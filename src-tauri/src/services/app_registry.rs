@@ -448,10 +448,11 @@ mod tests {
         /// if-chain or a hand-written list of apps.
         AppList(usize),
         /// REF-21: an app id string compared with an app value
-        /// (`app_type == "codex"`, `matches!(app, "codex" | ..)`). `match`
-        /// arms on id strings are not covered yet (session_manager,
-        /// subscription, ... still dispatch that way).
+        /// (`app_type == "codex"`, `matches!(app, "codex" | ..)`).
         IdString(usize),
+        /// REF-21: a `match` arm on an app id string (`"claude" =>`,
+        /// `"codex" | "gemini" =>`), whatever the subject is called.
+        IdMatchArm(usize),
     }
 
     /// The text of the operand right before `end` (an identifier path,
@@ -508,15 +509,58 @@ mod tests {
                 });
                 if compared || in_matches {
                     findings.push(Finding::IdString(line_of(at)));
+                } else if !inside_matches_macro(code, at)
+                    && (after.starts_with("=>")
+                        || (after.starts_with('|') && !after.starts_with("||")))
+                {
+                    // A string literal followed by `=>` or a single `|` is a
+                    // match pattern (string literals have no `|` operator).
+                    findings.push(Finding::IdMatchArm(line_of(at)));
                 }
             }
         }
         findings.sort_by_key(|f| match f {
-            Finding::IdString(line) => *line,
+            Finding::IdString(line) | Finding::IdMatchArm(line) => *line,
             _ => 0,
         });
         findings.dedup();
         findings
+    }
+
+    /// Whether `at` lies inside the arguments of a `matches!( .. )` call
+    /// (whose subject decides whether it is app dispatch, see
+    /// [`app_id_string_findings`]).
+    fn inside_matches_macro(code: &str, at: usize) -> bool {
+        code[..at].rfind("matches!(").is_some_and(|open| {
+            let inside = &code[open + "matches!(".len()..at];
+            inside.matches('(').count() >= inside.matches(')').count()
+        })
+    }
+
+    /// REF-21: the guard catches match arms on app id strings, crate-wide.
+    #[test]
+    fn app_id_string_match_arms_are_detected() {
+        let ids: Vec<&str> = AppType::all().map(|a| a.entry().id).collect();
+        let planted = "\
+fn a(tool: &str) -> u8 {
+    match tool {
+        \"claude\" => 1,
+        \"codex\" | \"gemini\" => 2,
+        _ => 0,
+    }
+}
+";
+        assert_eq!(
+            app_id_string_findings(planted, &ids),
+            // One finding per line.
+            vec![Finding::IdMatchArm(3), Finding::IdMatchArm(4)]
+        );
+        let unrelated = "\
+fn b(t: ProviderType) -> &'static str { match t { ProviderType::Codex => \"codex\", _ => \"x\" } }
+fn c(format: &str) -> bool { matches!(format, \"claude\" | \"messages\") }
+fn d(a: bool) -> &'static str { if a || \"codex\".is_empty() { \"claude\" } else { \"y\" } }
+";
+        assert!(app_id_string_findings(unrelated, &ids).is_empty());
     }
 
     /// REF-21 AC: the guard catches a planted `"codex" ==` and the other
@@ -741,11 +785,57 @@ fn c(apps: &McpApps) {
             "services/profile.rs",
             "ProfileScope ↔ AppType table: profiles exist for Claude, Claude Desktop and Codex only",
         )];
-        /// REF-21: modules allowed to compare app id strings.
-        const STRING_ID_EXEMPT: [(&str, &str); 1] = [(
-            "deeplink/parser.rs",
-            "the deep-link wire format accepts a fixed set of app ids",
-        )];
+        /// REF-21: modules allowed to compare / match app id strings.
+        const STRING_ID_EXEMPT: [(&str, &str); 12] = [
+            (
+                "deeplink/parser.rs",
+                "the deep-link wire format accepts a fixed set of app ids",
+            ),
+            (
+                "deeplink/mcp.rs",
+                "the MCP deep-link wire format names target apps (incl. the `grok` alias)",
+            ),
+            (
+                "services/profile.rs",
+                "ProfileScope parsing: profiles exist for Claude, Claude Desktop and Codex only",
+            ),
+            (
+                "commands/config.rs",
+                "snippet validation by config syntax (JSON vs TOML), keyed by the same ids as omo",
+            ),
+            (
+                "commands/misc/tool_installations.rs",
+                "CLI tool names (claude, codex, grok, ...), not app ids",
+            ),
+            (
+                "commands/misc/tool_versions.rs",
+                "CLI tool names (claude, codex, grok, ...), not app ids",
+            ),
+            (
+                "commands/misc/tool_lifecycle.rs",
+                "CLI tool names (claude, codex, grok, ...), not app ids",
+            ),
+            (
+                "database/dao/proxy.rs",
+                "per-app proxy_config seed defaults, kept in step with the schema.rs seed",
+            ),
+            (
+                "session_manager/mod.rs",
+                "match arms on app ids: batch R2 is moving these onto the registry",
+            ),
+            (
+                "services/subscription.rs",
+                "match arms on app ids: batch R2 is moving these onto the registry",
+            ),
+            (
+                "services/env_checker.rs",
+                "match arms on app ids: batch R2 is moving these onto the registry",
+            ),
+            (
+                "deeplink/provider.rs",
+                "match arms on app ids: batch R2 is moving these onto the registry",
+            ),
+        ];
         let ids: Vec<&str> = AppType::all().map(|a| a.entry().id).collect();
 
         let variants: Vec<String> = AppType::all().map(|a| format!("{a:?}")).collect();
