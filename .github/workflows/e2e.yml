@@ -1,0 +1,191 @@
+name: E2E
+
+# QA-11: smoke test of the built app through tauri-driver (WebDriver).
+# QA-13: Claude Code, Codex and Gemini CLI through the token-guarded proxy.
+#
+# Both drive one debug build of the app on Linux (Xvfb + a D-Bus session for
+# the single-instance deep-link path) against the mock upstream in
+# tests/e2e/mock-upstream.mjs. Screenshots and JSON reports are uploaded.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Versions of the clients exercised by QA-13; bump deliberately.
+  CLAUDE_CODE_VERSION: "2.1.333"
+  CODEX_VERSION: "0.172.0"
+  GEMINI_CLI_VERSION: "0.71.1"
+  TAURI_DRIVER_VERSION: "2.2.0"
+
+jobs:
+  build-app:
+    name: Build app (debug, Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          # keep in step with rust-toolchain.toml
+          toolchain: "1.95"
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: e2e
+
+      - name: Install frontend deps
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the app (embedded frontend, no bundles)
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: pnpm tauri build --debug --no-bundle
+
+      - name: Upload app binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-app-linux
+          path: src-tauri/target/debug/cc-switch
+          if-no-files-found: error
+          retention-days: 3
+
+  smoke:
+    name: Smoke test (tauri-driver)
+    needs: build-app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+
+      - name: Install WebKit runtime, WebKitWebDriver, Xvfb and D-Bus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-common \
+            webkit2gtk-driver xvfb dbus dbus-x11
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked --version "${TAURI_DRIVER_VERSION}"
+
+      - name: Download app binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-app-linux
+          path: app
+
+      - name: Run smoke test
+        env:
+          CC_SWITCH_APP: app/cc-switch
+          E2E_ARTIFACTS: e2e-artifacts
+        run: |
+          chmod +x app/cc-switch
+          xvfb-run -a dbus-run-session -- node tests/e2e/smoke.mjs
+
+      - name: Upload screenshots and report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-smoke
+          path: e2e-artifacts
+          if-no-files-found: ignore
+
+  real-clients:
+    name: Real clients through the proxy (QA-13)
+    needs: build-app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+
+      - name: Install WebKit runtime, WebKitWebDriver, Xvfb and D-Bus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 librsvg2-common \
+            webkit2gtk-driver xvfb dbus dbus-x11
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked --version "${TAURI_DRIVER_VERSION}"
+
+      - name: Install Claude Code, Codex and Gemini CLI
+        run: |
+          # The exact, pinned CLIs are what QA-13 tests (zizmor.yml allows it).
+          npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" "@google/gemini-cli@${GEMINI_CLI_VERSION}"
+          claude --version
+          codex --version
+          gemini --version
+
+      - name: Download app binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-app-linux
+          path: app
+
+      - name: One prompt per client through takeover
+        env:
+          CC_SWITCH_APP: app/cc-switch
+          E2E_ARTIFACTS: e2e-artifacts
+        run: |
+          chmod +x app/cc-switch
+          xvfb-run -a dbus-run-session -- node tests/e2e/real-clients.mjs --require claude,codex,gemini
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-real-clients
+          path: e2e-artifacts
+          if-no-files-found: ignore

@@ -31,3 +31,5 @@ CODEBUDDY.md
 mainWindow.js
 coverage/
 bundle-report/
+e2e-artifacts/
+reports/
