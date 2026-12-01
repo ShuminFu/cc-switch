@@ -1416,7 +1416,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A fake OAuth MCP server shows "needs sign-in", then healthy after sign-in (integration test).
+- [x] A fake OAuth MCP server shows "needs sign-in", then healthy after sign-in (integration test).
 
 **Depends on:** EX-01
 

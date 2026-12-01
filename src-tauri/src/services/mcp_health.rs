@@ -46,6 +46,9 @@ pub enum McpHealthStatus {
     Failed,
     /// No answer within the time limit; the process tree was killed.
     Timeout,
+    /// EX-04: a remote server answered 401 with an OAuth `WWW-Authenticate`
+    /// challenge: reachable, but CC Switch has to sign in first.
+    NeedsSignIn,
 }
 
 #[cfg_attr(
@@ -67,6 +70,9 @@ pub struct McpHealthResult {
     /// Unix milliseconds.
     #[cfg_attr(test, ts(type = "number"))]
     pub checked_at: i64,
+    /// EX-04: CC Switch holds an OAuth token for this server.
+    #[serde(default)]
+    pub signed_in: bool,
 }
 
 #[derive(Debug, Default)]
@@ -289,7 +295,22 @@ fn check_stdio(spec: &Value, timeout: Duration) -> Result<Outcome, StdioError> {
 // http / sse
 // ---------------------------------------------------------------------------
 
-fn http_client(url: &str) -> reqwest::Client {
+/// Message of a check that ended in an OAuth challenge (EX-04).
+const SIGN_IN_MESSAGE: &str = "needs sign-in (OAuth)";
+
+/// `Some(message)` when `resp` is a 401 with an OAuth bearer challenge.
+fn sign_in_required(resp: &reqwest::Response) -> Option<String> {
+    if resp.status() != reqwest::StatusCode::UNAUTHORIZED {
+        return None;
+    }
+    resp.headers()
+        .get("www-authenticate")
+        .and_then(|v| v.to_str().ok())
+        .filter(|h| crate::services::mcp_oauth::is_bearer_challenge(h))
+        .map(|_| SIGN_IN_MESSAGE.to_string())
+}
+
+pub(crate) fn http_client(url: &str) -> reqwest::Client {
     let loopback = reqwest::Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
@@ -345,6 +366,9 @@ async fn check_http(spec: &Value) -> Result<Outcome, String> {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
+        if let Some(m) = sign_in_required(&resp) {
+            return Err(m);
+        }
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -376,6 +400,9 @@ async fn check_http(spec: &Value) -> Result<Outcome, String> {
     let resp = post(None, initialize_request())
         .await
         .map_err(|e| e.without_url().to_string())?;
+    if let Some(m) = sign_in_required(&resp) {
+        return Err(m);
+    }
     if !resp.status().is_success() {
         return Err(format!("initialize: HTTP {}", resp.status()));
     }
@@ -436,6 +463,13 @@ pub async fn check(server_id: &str, spec: &Value, timeout: Duration) -> McpHealt
     let (status, outcome) = match kind {
         "http" | "sse" => match tokio::time::timeout(timeout, check_http(spec)).await {
             Ok(Ok(o)) => (McpHealthStatus::Ok, o),
+            Ok(Err(msg)) if msg == SIGN_IN_MESSAGE => (
+                McpHealthStatus::NeedsSignIn,
+                Outcome {
+                    message: Some(msg),
+                    ..Default::default()
+                },
+            ),
             Ok(Err(msg)) => (
                 McpHealthStatus::Failed,
                 Outcome {
@@ -483,6 +517,7 @@ pub async fn check(server_id: &str, spec: &Value, timeout: Duration) -> McpHealt
         message: outcome.message,
         duration_ms: started.elapsed().as_millis() as u64,
         checked_at: chrono::Utc::now().timestamp_millis(),
+        signed_in: false,
     }
 }
 
@@ -512,9 +547,30 @@ pub async fn check_configured(db: &Database, server_id: &str) -> Result<McpHealt
         .get_all_mcp_servers()?
         .shift_remove(server_id)
         .ok_or_else(|| AppError::InvalidInput(format!("MCP server '{server_id}' not found")))?;
-    let result = check(server_id, &server.server, CHECK_TIMEOUT).await;
+    let mut spec = server.server.clone();
+    // EX-04: a token from "Sign in" is used for this check only.
+    if let Some(token) = crate::services::mcp_oauth::access_token(db, server_id).await {
+        with_bearer(&mut spec, &token);
+    }
+    let mut result = check(server_id, &spec, CHECK_TIMEOUT).await;
+    result.signed_in = crate::services::mcp_oauth::load(db, server_id).is_some();
     store(db, &result)?;
     Ok(result)
+}
+
+/// Add `Authorization: Bearer <token>` unless the spec sets its own.
+fn with_bearer(spec: &mut Value, token: &str) {
+    let Some(obj) = spec.as_object_mut() else {
+        return;
+    };
+    let headers = obj
+        .entry("headers")
+        .or_insert_with(|| Value::Object(Default::default()));
+    if let Some(h) = headers.as_object_mut() {
+        if !h.keys().any(|k| k.eq_ignore_ascii_case("authorization")) {
+            h.insert("Authorization".into(), format!("Bearer {token}").into());
+        }
+    }
 }
 
 #[cfg(test)]

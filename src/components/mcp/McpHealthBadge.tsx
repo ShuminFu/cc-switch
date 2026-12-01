@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, Loader2 } from "lucide-react";
+import { Activity, KeyRound, Loader2, LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
@@ -21,6 +21,7 @@ const STATUS_CLASS: Record<McpHealthResult["status"], string> = {
   ok: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
   failed: "bg-red-500/15 text-red-700 dark:text-red-300",
   timeout: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  needsSignIn: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
 };
 
 function describe(
@@ -40,14 +41,30 @@ export function McpHealthControl({ serverId }: { serverId: string }) {
   const queryClient = useQueryClient();
   const { data } = useMcpHealth();
   const result = data?.[serverId];
+  const remember = (r: McpHealthResult) =>
+    queryClient.setQueryData<Record<string, McpHealthResult>>(
+      mcpHealthKey,
+      (prev) => ({ ...(prev ?? {}), [serverId]: r }),
+    );
+  // EX-04: OAuth sign-in in the system browser, used for checks only.
+  const signIn = useMutation({
+    mutationFn: () => mcpRegistryApi.signIn(serverId),
+    onSuccess: remember,
+    onError: (e) => toast.error(t("mcp.health.signInFailed"), { error: e }),
+  });
+  const signOut = useMutation({
+    mutationFn: async () => {
+      await mcpRegistryApi.signOut(serverId);
+      return mcpRegistryApi.test(serverId);
+    },
+    onSuccess: remember,
+    onError: (e) => toast.error(t("common.error"), { description: String(e) }),
+  });
   const test = useMutation({
     mutationFn: () => mcpRegistryApi.test(serverId),
     onSuccess: (r) => {
-      queryClient.setQueryData<Record<string, McpHealthResult>>(
-        mcpHealthKey,
-        (prev) => ({ ...(prev ?? {}), [serverId]: r }),
-      );
-      if (r.status !== "ok") {
+      remember(r);
+      if (r.status !== "ok" && r.status !== "needsSignIn") {
         toast.error(t(`mcp.health.status.${r.status}`), {
           description: r.message ?? undefined,
         });
@@ -71,6 +88,38 @@ export function McpHealthControl({ serverId }: { serverId: string }) {
             ? t("mcp.health.tools", { count: result.tools.length })
             : t(`mcp.health.status.${result.status}`)}
         </span>
+      )}
+      {result?.status === "needsSignIn" && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 px-2 text-xs"
+          onClick={() => signIn.mutate()}
+          disabled={signIn.isPending}
+          title={t("mcp.health.signInHint")}
+        >
+          {signIn.isPending ? (
+            <Loader2 size={12} className="mr-1 animate-spin" />
+          ) : (
+            <KeyRound size={12} className="mr-1" />
+          )}
+          {t("mcp.health.signIn")}
+        </Button>
+      )}
+      {result?.signedIn && result.status !== "needsSignIn" && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7"
+          onClick={() => signOut.mutate()}
+          disabled={signOut.isPending}
+          aria-label={t("mcp.health.signOut")}
+          title={t("mcp.health.signOut")}
+        >
+          <LogOut size={14} />
+        </Button>
       )}
       <Button
         type="button"

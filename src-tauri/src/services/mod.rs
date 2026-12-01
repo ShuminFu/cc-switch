@@ -16,6 +16,7 @@ pub mod live_watch;
 pub mod local_models;
 pub mod mcp;
 pub mod mcp_health;
+pub mod mcp_oauth;
 pub mod mcp_project;
 pub mod mcp_registry;
 pub mod model_fetch;

@@ -198,6 +198,7 @@ fn results_are_cached_per_existing_server() {
         message: None,
         duration_ms: 5,
         checked_at: 1,
+        signed_in: false,
     };
     store(&db, &result("a")).unwrap();
     store(&db, &result("gone")).unwrap();

@@ -425,6 +425,8 @@ pub fn run() {
             commands::test_mcp_server,
             commands::get_mcp_health,
             commands::get_project_mcp,
+            commands::mcp_oauth_sign_in,
+            commands::mcp_oauth_sign_out,
             commands::set_project_mcp,
             commands::list_declarative_apps,
             commands::save_declarative_provider,

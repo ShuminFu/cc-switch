@@ -2220,8 +2220,13 @@
       "status": {
         "ok": "Funciona",
         "failed": "Falló",
-        "timeout": "Tiempo agotado"
-      }
+        "timeout": "Tiempo agotado",
+        "needsSignIn": "Requiere iniciar sesión"
+      },
+      "signIn": "Iniciar sesión",
+      "signInHint": "El servidor está protegido con OAuth. Inicia sesión en el navegador; el token se guarda en el llavero del sistema y solo se usa para probar el servidor y listar sus herramientas.",
+      "signInFailed": "No se pudo iniciar sesión",
+      "signOut": "Cerrar sesión en este servidor"
     },
     "project": {
       "open": "Servidores del proyecto",

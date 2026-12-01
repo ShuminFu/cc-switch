@@ -2220,8 +2220,13 @@
       "status": {
         "ok": "Funktioniert",
         "failed": "Fehlgeschlagen",
-        "timeout": "Zeitüberschreitung"
-      }
+        "timeout": "Zeitüberschreitung",
+        "needsSignIn": "Anmeldung nötig"
+      },
+      "signIn": "Anmelden",
+      "signInHint": "Der Server ist mit OAuth geschützt. Melden Sie sich im Browser an; das Token wird im System-Schlüsselbund gespeichert und nur zum Testen des Servers und Auflisten seiner Tools verwendet.",
+      "signInFailed": "Anmeldung fehlgeschlagen",
+      "signOut": "Von diesem Server abmelden"
     },
     "project": {
       "open": "Projekt-Server",

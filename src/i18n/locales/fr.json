@@ -2220,8 +2220,13 @@
       "status": {
         "ok": "Fonctionne",
         "failed": "Échec",
-        "timeout": "Délai dépassé"
-      }
+        "timeout": "Délai dépassé",
+        "needsSignIn": "Connexion requise"
+      },
+      "signIn": "Se connecter",
+      "signInHint": "Ce serveur est protégé par OAuth. Connectez-vous dans votre navigateur ; le jeton est conservé dans le trousseau du système et sert uniquement à tester le serveur et à lister ses outils.",
+      "signInFailed": "Échec de la connexion",
+      "signOut": "Se déconnecter de ce serveur"
     },
     "project": {
       "open": "Serveurs du projet",

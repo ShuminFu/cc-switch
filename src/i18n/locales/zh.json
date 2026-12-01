@@ -2220,8 +2220,13 @@
       "status": {
         "ok": "正常",
         "failed": "失败",
-        "timeout": "超时"
-      }
+        "timeout": "超时",
+        "needsSignIn": "需要登录"
+      },
+      "signIn": "登录",
+      "signInHint": "该服务器受 OAuth 保护。请在浏览器中登录；令牌保存在系统钥匙串中，仅用于测试服务器和列出其工具。",
+      "signInFailed": "登录失败",
+      "signOut": "退出此服务器的登录"
     },
     "project": {
       "open": "项目服务器",

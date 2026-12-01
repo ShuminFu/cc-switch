@@ -33,6 +33,9 @@ export const mcpRegistryApi = {
   test: (id: string) => commands.testMcpServer(id),
   /** Cached results by server id. */
   health: () => commands.getMcpHealth(),
+  /** EX-04: browser sign-in for an OAuth-protected server, then re-test. */
+  signIn: (id: string) => commands.mcpOauthSignIn({ id }),
+  signOut: (id: string) => commands.mcpOauthSignOut({ id }),
 };
 
 /**

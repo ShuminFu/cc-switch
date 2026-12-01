@@ -125,4 +125,52 @@ describe("PL-12 MCP registry", () => {
       "read_graph, create_entities",
     );
   });
+
+  it("offers a sign-in for OAuth servers and shows them healthy afterwards (EX-04)", async () => {
+    let signIns = 0;
+    server.use(
+      http.post("http://tauri.local/get_mcp_health", () =>
+        HttpResponse.json({
+          linear: {
+            serverId: "linear",
+            status: "needsSignIn",
+            serverName: null,
+            tools: [],
+            message: "needs sign-in (OAuth)",
+            durationMs: 30,
+            checkedAt: 1,
+            signedIn: false,
+          },
+        }),
+      ),
+      http.post("http://tauri.local/mcp_oauth_sign_in", () => {
+        signIns += 1;
+        return HttpResponse.json({
+          serverId: "linear",
+          status: "ok",
+          serverName: "linear",
+          tools: ["search_issues"],
+          message: null,
+          durationMs: 200,
+          checkedAt: 2,
+          signedIn: true,
+        });
+      }),
+    );
+    wrap(<McpHealthControl serverId="linear" />);
+    expect(await screen.findByTestId("mcp-health-linear")).toHaveTextContent(
+      "mcp.health.status.needsSignIn",
+    );
+    fireEvent.click(screen.getByText("mcp.health.signIn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("mcp-health-linear")).toHaveTextContent(
+        "mcp.health.tools",
+      ),
+    );
+    expect(signIns).toBe(1);
+    expect(screen.queryByText("mcp.health.signIn")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "mcp.health.signOut" }),
+    ).toBeInTheDocument();
+  });
 });

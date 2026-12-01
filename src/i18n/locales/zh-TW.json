@@ -2220,8 +2220,13 @@
       "status": {
         "ok": "正常",
         "failed": "失敗",
-        "timeout": "逾時"
-      }
+        "timeout": "逾時",
+        "needsSignIn": "需要登入"
+      },
+      "signIn": "登入",
+      "signInHint": "此伺服器受 OAuth 保護。請在瀏覽器中登入；權杖保存在系統鑰匙圈中，僅用於測試伺服器與列出其工具。",
+      "signInFailed": "登入失敗",
+      "signOut": "登出此伺服器"
     },
     "project": {
       "open": "專案伺服器",

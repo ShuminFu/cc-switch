@@ -9,4 +9,8 @@ serverName: string | null, tools: Array<string>, message: string | null, duratio
 /**
  * Unix milliseconds.
  */
-checkedAt: number, };
+checkedAt: number, 
+/**
+ * EX-04: CC Switch holds an OAuth token for this server.
+ */
+signedIn: boolean, };

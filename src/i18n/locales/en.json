@@ -2220,8 +2220,13 @@
       "status": {
         "ok": "Working",
         "failed": "Failed",
-        "timeout": "Timed out"
-      }
+        "timeout": "Timed out",
+        "needsSignIn": "Needs sign-in"
+      },
+      "signIn": "Sign in",
+      "signInHint": "The server is protected with OAuth. Sign in in your browser; the token is kept in the system keychain and only used to test the server and list its tools.",
+      "signInFailed": "Sign-in failed",
+      "signOut": "Sign out of this server"
     },
     "project": {
       "open": "Project servers",

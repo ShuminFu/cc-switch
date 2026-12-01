@@ -254,6 +254,8 @@ export const COMMAND_NAMES = [
   "list_team_subscriptions",
   "list_trash",
   "mark_all_activity_read",
+  "mcp_oauth_sign_in",
+  "mcp_oauth_sign_out",
   "merge_deeplink_config",
   "migrate_skill_storage",
   "open_app_config_folder",
