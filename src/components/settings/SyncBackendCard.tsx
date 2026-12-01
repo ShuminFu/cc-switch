@@ -24,6 +24,7 @@ import {
   SyncDownloadConfirmDialog,
   SyncUploadConfirmDialog,
 } from "./SyncConfirmDialogs";
+import { NewRemoteEncryptionDialog } from "./NewRemoteEncryptionDialog";
 
 /** Button with a loading spinner while its action runs. */
 function ActionButton({
@@ -142,7 +143,7 @@ export function SyncBackendCard({
             type="button"
             variant="outline"
             size="sm"
-            onClick={backend.save}
+            onClick={() => void backend.save()}
             actionState={actionState}
             targetState="saving"
             icon={Save}
@@ -220,6 +221,13 @@ export function SyncBackendCard({
         remoteInfo={backend.remoteInfo}
         onCancel={backend.closeDialog}
         onConfirm={backend.confirmDownload}
+      />
+      <NewRemoteEncryptionDialog
+        open={backend.encryptionPrompt}
+        busy={backend.isBusy}
+        onEncrypt={(passphrase) => void backend.saveWithPassphrase(passphrase)}
+        onOptOut={() => void backend.saveWithoutEncryption()}
+        onCancel={backend.closeEncryptionPrompt}
       />
     </>
   );

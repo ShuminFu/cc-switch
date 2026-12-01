@@ -22,7 +22,15 @@ import {
   syncReinitReason,
   type SyncReinitReason,
 } from "@/lib/syncConflict";
-import { backendErrorText, extractErrorMessage } from "@/utils/errorUtils";
+import {
+  backendErrorText,
+  extractErrorCode,
+  extractErrorMessage,
+} from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
+
+/** Backend code: a new remote needs a passphrase or the opt-out (CCS-914). */
+export const E2E_REQUIRED_CODE = "sync.e2e_passphrase_required";
 import type {
   RemoteSnapshotInfo,
   S3SyncSettings,
@@ -113,7 +121,11 @@ interface SyncBackendAdapter<K extends SyncKind> {
       settings: SyncSettings<K>,
       preserveEmptySecret: boolean,
     ): Promise<unknown>;
-    save(settings: SyncSettings<K>, secretTouched: boolean): Promise<unknown>;
+    save(
+      settings: SyncSettings<K>,
+      secretTouched: boolean,
+      plaintextOptOut: boolean,
+    ): Promise<unknown>;
     fetchRemoteInfo(): Promise<RemoteSnapshotInfo | { empty: true }>;
     upload(force?: boolean, reinitialize?: boolean): Promise<unknown>;
     download(): Promise<unknown>;
@@ -175,8 +187,8 @@ const webdavAdapter: SyncBackendAdapter<"webdav"> = {
   api: {
     test: (settings, preserve) =>
       settingsApi.webdavTestConnection(settings, preserve),
-    save: (settings, touched) =>
-      settingsApi.webdavSyncSaveSettings(settings, touched),
+    save: (settings, touched, optOut) =>
+      settingsApi.webdavSyncSaveSettings(settings, touched, optOut),
     fetchRemoteInfo: () => settingsApi.webdavSyncFetchRemoteInfo(),
     upload: (...args) => settingsApi.webdavSyncUpload(...args),
     download: () => settingsApi.webdavSyncDownload(),
@@ -225,8 +237,8 @@ const s3Adapter: SyncBackendAdapter<"s3"> = {
   api: {
     test: (settings, preserve) =>
       settingsApi.s3TestConnection(settings, preserve),
-    save: (settings, touched) =>
-      settingsApi.s3SyncSaveSettings(settings, touched),
+    save: (settings, touched, optOut) =>
+      settingsApi.s3SyncSaveSettings(settings, touched, optOut),
     fetchRemoteInfo: () => settingsApi.s3SyncFetchRemoteInfo(),
     upload: (...args) => settingsApi.s3SyncUpload(...args),
     download: () => settingsApi.s3SyncDownload(),
@@ -369,50 +381,86 @@ export function useSyncBackend<K extends SyncKind>(
     }
   }, [adapter, api, form, ns, secretTouched, t]);
 
-  const save = useCallback(async () => {
-    const settings = adapter.toSettings(form, secretTouched);
-    if (!settings) {
-      toast.error(t(adapter.missingKey));
-      return;
-    }
-    setActionState("saving");
-    const secret = String(form[adapter.secretField] ?? "");
-    pendingSecretRef.current =
-      adapter.secretPreservationKey && secret
-        ? { key: adapter.secretPreservationKey(settings), secret }
-        : null;
-    try {
-      await api.save(settings, secretTouched);
-      setDirty(false);
-      setSecretTouched(false);
-      // "Saved" indicator for 2 seconds.
-      setJustSaved(true);
-      if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
-      justSavedTimerRef.current = setTimeout(() => {
-        setJustSaved(false);
-        justSavedTimerRef.current = null;
-      }, 2000);
-      await queryClient.invalidateQueries();
-    } catch (error) {
-      pendingSecretRef.current = null;
-      toast.error(t(`${ns}.saveFailed`, { error: backendErrorText(error, t) }));
-      setActionState("idle");
-      return;
-    }
+  // CCS-914: a new remote asks for a passphrase (or an explicit opt-out).
+  const [encryptionPrompt, setEncryptionPrompt] = useState(false);
 
-    // Auto-test the connection after saving.
-    setActionState("testing");
-    try {
-      await api.test(settings, true);
-      toast.success(t(`${ns}.saveAndTestSuccess`));
-    } catch (error) {
-      toast.warning(
-        t(`${ns}.saveAndTestFailed`, { error: backendErrorText(error, t) }),
-      );
-    } finally {
-      setActionState("idle");
-    }
-  }, [adapter, api, form, ns, queryClient, secretTouched, t]);
+  const save = useCallback(
+    async (plaintextOptOut = false) => {
+      const settings = adapter.toSettings(form, secretTouched);
+      if (!settings) {
+        toast.error(t(adapter.missingKey));
+        return;
+      }
+      setActionState("saving");
+      const secret = String(form[adapter.secretField] ?? "");
+      pendingSecretRef.current =
+        adapter.secretPreservationKey && secret
+          ? { key: adapter.secretPreservationKey(settings), secret }
+          : null;
+      try {
+        await api.save(settings, secretTouched, plaintextOptOut);
+        setDirty(false);
+        setSecretTouched(false);
+        // "Saved" indicator for 2 seconds.
+        setJustSaved(true);
+        if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
+        justSavedTimerRef.current = setTimeout(() => {
+          setJustSaved(false);
+          justSavedTimerRef.current = null;
+        }, 2000);
+        await queryClient.invalidateQueries();
+      } catch (error) {
+        pendingSecretRef.current = null;
+        setActionState("idle");
+        if (extractErrorCode(error) === E2E_REQUIRED_CODE) {
+          setEncryptionPrompt(true);
+          return;
+        }
+        toast.error(
+          t(`${ns}.saveFailed`, { error: backendErrorText(error, t) }),
+        );
+        return;
+      }
+
+      // Auto-test the connection after saving.
+      setActionState("testing");
+      try {
+        await api.test(settings, true);
+        toast.success(t(`${ns}.saveAndTestSuccess`));
+      } catch (error) {
+        toast.warning(
+          t(`${ns}.saveAndTestFailed`, { error: backendErrorText(error, t) }),
+        );
+      } finally {
+        setActionState("idle");
+      }
+    },
+    [adapter, api, form, ns, queryClient, secretTouched, t],
+  );
+
+  /** Sets the sync passphrase, then saves the new remote encrypted. */
+  const saveWithPassphrase = useCallback(
+    async (passphrase: string) => {
+      try {
+        await settingsApi.setSyncPassphrase(passphrase);
+      } catch (error) {
+        toast.error(backendErrorText(error, t));
+        return;
+      }
+      setEncryptionPrompt(false);
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.syncEncryptionStatus,
+      });
+      await save();
+    },
+    [queryClient, save, t],
+  );
+
+  /** The explicit opt-out: saves the new remote without encryption. */
+  const saveWithoutEncryption = useCallback(async () => {
+    setEncryptionPrompt(false);
+    await save(true);
+  }, [save]);
 
   const closeDialog = useCallback(() => {
     setDialog(null);
@@ -562,6 +610,10 @@ export function useSyncBackend<K extends SyncKind>(
     closeDialog,
     test,
     save,
+    encryptionPrompt,
+    closeEncryptionPrompt: () => setEncryptionPrompt(false),
+    saveWithPassphrase,
+    saveWithoutEncryption,
     requestUpload,
     confirmUpload,
     runUpload,
