@@ -846,9 +846,8 @@ calls the calculator. **AC.** [ ] Property test: backfill cost == live cost for 
 
 `services/coding_plan.rs` (kimi `:102`, zhipu `:316`, minimax `:410`, zenmux `:495`, volcengine
 `:893-1175`), `services/balance.rs` (5 vendors `:81-360`) and `services/subscription.rs` repeat request
-
-- `.timeout(15)` + parse + `make_error`. **Design.** `QuotaSource` trait + registry, shared HTTP/error
-  helpers, one file per vendor (mirrors the phase-1 vendor preset registry). **AC.** [ ] Adding a vendor touches one file. [ ] Recorded-response tests per vendor.
+plus `.timeout(15)` + parse + `make_error`. **Design.** `QuotaSource` trait + registry, shared HTTP/error
+helpers, one file per vendor (mirrors the phase-1 vendor preset registry). **AC.** [ ] Adding a vendor touches one file. [ ] Recorded-response tests per vendor.
 
 ### CCS-606 · `copilot_auth` account state as one struct per account
 
@@ -1206,9 +1205,8 @@ conflict, update available, switch failure (CCS-524). **AC.** [ ] Settings per e
 `feature` · P2 · M · `area:ui` `area:proxy`
 
 Health is shown per card only. **Design.** Providers × apps table: state (closed/half-open/open/cooldown
-
-- reason), p50/p95 latency, TTFT, error rate, 24 h sparkline; bulk `EndpointSpeedTest`. Fed by the
-  events from CCS-527, replacing per-card polling. **AC.** [ ] One IPC subscription for the whole table.
+and reason), p50/p95 latency, TTFT, error rate, 24 h sparkline; bulk `EndpointSpeedTest`. Fed by the
+events from CCS-527, replacing per-card polling. **AC.** [ ] One IPC subscription for the whole table.
 
 #### CCS-729 · Tray quick-switch upgrades and global hotkey mini-switcher
 
