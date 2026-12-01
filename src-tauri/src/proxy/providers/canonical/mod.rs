@@ -17,10 +17,11 @@
 //! `gemini_parity_tests`，见 `snapshot.rs`）。
 
 pub(crate) mod anthropic;
-mod anthropic_upstream;
+pub(crate) mod anthropic_upstream;
+pub(crate) mod codex_tools;
 pub(crate) mod gemini;
 pub(crate) mod openai_chat;
-mod openai_chat_codex;
+pub(crate) mod openai_chat_codex;
 pub(crate) mod openai_responses;
 pub(crate) mod openai_responses_upstream;
 pub(crate) mod stream;
@@ -38,8 +39,8 @@ mod snapshot;
 
 use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::error::ProxyError;
-use crate::proxy::providers::transform_codex_chat::CodexToolContext;
 use crate::proxy::sse::SseEvent;
+use codex_tools::CodexToolContext;
 use serde_json::{Map, Value};
 
 pub(crate) use super::stop_reason::StopReason;
@@ -53,9 +54,9 @@ pub(crate) use super::stop_reason::StopReason;
 /// 选择行为。逐项选定一种行为会改变客户端可见的输出，留作后续（需重新生成快照）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CodexBridge {
-    /// Codex ⇄ OpenAI Chat 上游（`transform_codex_chat.rs`）
+    /// Codex ⇄ OpenAI Chat 上游（`openai_chat_codex.rs`）
     Chat,
-    /// Codex ⇄ Anthropic 上游（`transform_codex_anthropic.rs`）
+    /// Codex ⇄ Anthropic 上游（`anthropic_upstream.rs`）
     Anthropic,
 }
 

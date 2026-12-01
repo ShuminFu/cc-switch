@@ -795,8 +795,10 @@ impl StreamState {
 
     fn on_tool_call_delta(&mut self, tool_call: &DeltaToolCall, out: &mut Vec<StreamEvent>) {
         let order = self.tools.len() as u32;
-        let state = self.tools.entry(tool_call.index).or_insert_with(|| {
-            ToolBlockState {
+        let state = self
+            .tools
+            .entry(tool_call.index)
+            .or_insert_with(|| ToolBlockState {
                 order,
                 block_index: 0,
                 id: String::new(),
@@ -805,8 +807,7 @@ impl StreamState {
                 pending_args: String::new(),
                 consecutive_whitespace: 0,
                 aborted: false,
-            }
-        });
+            });
         if state.aborted {
             return;
         }

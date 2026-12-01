@@ -1,32 +1,8 @@
 //! OpenAI Chat Completions SSE → OpenAI Responses SSE conversion.
 
-use super::transform_codex_chat::CodexToolContext;
+use super::canonical::codex_tools::CodexToolContext;
 use bytes::Bytes;
 use futures::stream::Stream;
-use serde_json::Value;
-
-pub(crate) enum ThinkPrefixDecision {
-    NeedMore,
-    Reasoning,
-    Text,
-}
-
-pub(crate) fn leading_think_prefix_decision(buffer: &str) -> ThinkPrefixDecision {
-    let trimmed = buffer.trim_start();
-    if trimmed.is_empty() {
-        return ThinkPrefixDecision::NeedMore;
-    }
-
-    if trimmed.starts_with("<think>") {
-        return ThinkPrefixDecision::Reasoning;
-    }
-
-    if "<think>".starts_with(trimmed) {
-        return ThinkPrefixDecision::NeedMore;
-    }
-
-    ThinkPrefixDecision::Text
-}
 
 /// Create a stream that converts Chat Completions SSE chunks into Responses SSE events.
 #[allow(dead_code)]
@@ -45,33 +21,11 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
     super::canonical::chat_stream_to_responses(stream, tool_context)
 }
 
-pub(crate) fn extract_chat_sse_error(value: &Value) -> (String, Option<String>) {
-    let error = value.get("error").unwrap_or(value);
-    let message = error
-        .as_str()
-        .map(ToString::to_string)
-        .or_else(|| {
-            error
-                .get("message")
-                .or_else(|| error.get("detail"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(|| error.to_string());
-    let error_type = error
-        .get("type")
-        .or_else(|| error.get("code"))
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-
-    (message, error_type)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use futures::{stream, StreamExt};
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     async fn collect(chunks: Vec<&str>) -> String {
         collect_with_context(chunks, CodexToolContext::default()).await

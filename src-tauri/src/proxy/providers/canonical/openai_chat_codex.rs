@@ -6,12 +6,13 @@
 //! 不同：这里推理以 `reasoning_content` 回放、工具定义原样透传、上游流里的
 //! `<think>` 前缀拆成推理、工具调用按 Chat 索引顺序放行，等等。
 //!
-//! 横切处理留在原处：`collapse_system_messages_to_head`（MiniMax 只接受首条
-//! system）、`backfill_tool_call_reasoning_placeholders`（kimi / DeepSeek 要求
+//! 本文件末尾是这条桥接的辅助：`collapse_system_messages_to_head`（MiniMax 只接受
+//! 首条 system）、`backfill_tool_call_reasoning_placeholders`（kimi / DeepSeek 要求
 //! 工具调用消息带 `reasoning_content`）、`apply_reasoning_options`（按供应商声明的
-//! reasoning 能力改写参数）与 `inject_openai_stream_include_usage` 仍复用
-//! `transform_codex_chat.rs` / `transform.rs` 的实现。
+//! reasoning 能力改写参数）与 `<think>` 前缀判断；`inject_openai_stream_include_usage`
+//! 仍在 `transform.rs`。
 
+use super::codex_tools::EXTRA_CHAT_PASSTHROUGH_FIELDS;
 use super::{
     BlockDelta, BlockStart, ContentPart, ImageSource, Message, MessageContent, Request, Response,
     StopReason, StreamEvent, ToolChoice, Usage,
@@ -24,14 +25,7 @@ use crate::proxy::json_canonical::{
 use crate::proxy::providers::codex_chat_common::{
     extract_reasoning_field_text, split_leading_think_block, strip_leading_think_open_tag,
 };
-use crate::proxy::providers::streaming_codex_chat::{
-    extract_chat_sse_error, leading_think_prefix_decision, ThinkPrefixDecision,
-};
 use crate::proxy::providers::transform::{inject_openai_stream_include_usage, is_openai_o_series};
-use crate::proxy::providers::transform_codex_chat::{
-    apply_reasoning_options, backfill_tool_call_reasoning_placeholders, chat_reasoning_text,
-    collapse_system_messages_to_head, EXTRA_CHAT_PASSTHROUGH_FIELDS,
-};
 use crate::proxy::sse::SseEvent;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -858,4 +852,280 @@ impl StreamDecoder {
             });
         }
     }
+}
+
+pub(crate) fn apply_reasoning_options(
+    result: &mut Value,
+    body: &Value,
+    model: &str,
+    config: Option<&CodexChatReasoningConfig>,
+) {
+    let Some(config) = config else {
+        if crate::proxy::providers::transform::supports_reasoning_effort(model) {
+            if let Some(effort) = body.pointer("/reasoning/effort") {
+                result["reasoning_effort"] = effort.clone();
+            }
+        }
+        return;
+    };
+
+    let supports_effort = config.supports_effort.unwrap_or(false);
+    let supports_thinking = config.supports_thinking.unwrap_or(false) || supports_effort;
+    let Some(reasoning_enabled) = reasoning_requested(body) else {
+        return;
+    };
+
+    if supports_thinking {
+        match config
+            .thinking_param
+            .as_deref()
+            .unwrap_or("thinking")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "thinking" => {
+                result["thinking"] = json!({
+                    "type": if reasoning_enabled { "enabled" } else { "disabled" }
+                });
+            }
+            "enable_thinking" => {
+                result["enable_thinking"] = json!(reasoning_enabled);
+            }
+            "reasoning_split" => {
+                result["reasoning_split"] = json!(reasoning_enabled);
+            }
+            _ => {}
+        }
+    }
+
+    // effort_param 在 early return 之前算出：reasoning.effort 形态的「显式关闭」分支要用到。
+    let effort_param = config
+        .effort_param
+        .as_deref()
+        .unwrap_or("reasoning_effort")
+        .trim()
+        .to_ascii_lowercase();
+
+    if !reasoning_enabled {
+        // OpenRouter 原生 reasoning.effort 支持显式 "none"（语义：彻底关闭推理）。
+        // 上游显式发 effort=none/off/disabled（或 reasoning=null）时 reasoning_enabled 为 false，
+        // 直接 return 会丢失关闭意图——OpenRouter 部分模型默认开思考，不带字段无法关闭，
+        // 造成行为与成本偏差；故对该形态忠实转发 {"reasoning":{"effort":"none"}}。
+        // 顶层 reasoning_effort 平台的枚举不含 none，仍走上方 thinking 关闭路径、不发 effort。
+        // 注意：完全不带 reasoning 字段时 reasoning_requested 返回 None 已提前 return，
+        // 不会走到这里，故只有上游「显式」表达关闭才透传 none。
+        if effort_param == "reasoning.effort" {
+            result["reasoning"] = json!({ "effort": "none" });
+        }
+        return;
+    }
+
+    if !supports_effort {
+        return;
+    }
+
+    let Some(effort) = body.pointer("/reasoning/effort").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let Some(mapped) = map_reasoning_effort(effort, config.effort_value_mode.as_deref()) else {
+        return;
+    };
+
+    match effort_param.as_str() {
+        // OpenAI 风格顶层字段（DeepSeek 官方、OpenAI o-series 等）。
+        "reasoning_effort" => {
+            result["reasoning_effort"] = json!(mapped);
+        }
+        // OpenRouter 原生归一化对象：reasoning.effort 会被 OpenRouter 翻译成各底层模型
+        // （OpenAI/Grok/Gemini/Anthropic）的正确推理参数，覆盖面比顶层 OpenAI 别名更全。
+        // 本转换从空对象构造、不残留原始 reasoning 对象，故不会出现 reasoning 与
+        // reasoning_effort 并存触发 400 的情况（参见 openclaw#24119）。
+        "reasoning.effort" => {
+            result["reasoning"] = json!({ "effort": mapped });
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn reasoning_requested(body: &Value) -> Option<bool> {
+    if let Some(effort) = body.pointer("/reasoning/effort").and_then(|v| v.as_str()) {
+        return Some(!matches!(
+            effort.trim().to_ascii_lowercase().as_str(),
+            "none" | "off" | "disabled"
+        ));
+    }
+
+    body.get("reasoning").map(|value| !value.is_null())
+}
+
+pub(crate) fn map_reasoning_effort(effort: &str, mode: Option<&str>) -> Option<&'static str> {
+    let effort = effort.trim().to_ascii_lowercase();
+    if matches!(effort.as_str(), "none" | "off" | "disabled") {
+        return None;
+    }
+
+    match mode.unwrap_or("passthrough") {
+        "deepseek" => match effort.as_str() {
+            "max" | "xhigh" => Some("max"),
+            _ => Some("high"),
+        },
+        "low_high" => match effort.as_str() {
+            "minimal" | "low" => Some("low"),
+            _ => Some("high"),
+        },
+        // OpenRouter effort 枚举为 xhigh|high|medium|low|minimal（无 max）。max 是
+        // Codex / 部分模型的扩展档位，对 OpenRouter 非法，会触发
+        // `400 reasoning_effort: Invalid option`（见 openclaw#77350）；钳到最高合法档
+        // xhigh，其余合法值透传，未知值丢弃以免被上游拒绝。
+        "openrouter" => match effort.as_str() {
+            "max" | "xhigh" => Some("xhigh"),
+            "high" => Some("high"),
+            "medium" => Some("medium"),
+            "low" => Some("low"),
+            "minimal" => Some("minimal"),
+            _ => None,
+        },
+        _ => match effort.as_str() {
+            "minimal" => Some("minimal"),
+            "low" => Some("low"),
+            "medium" => Some("medium"),
+            "high" => Some("high"),
+            "xhigh" => Some("xhigh"),
+            "max" => Some("max"),
+            _ => None,
+        },
+    }
+}
+
+/// MiniMax 严格要求 messages 中只能首条出现 `role=system`，
+/// 否则返回 `invalid params, chat content has invalid message role: system (2013)`。
+/// 把所有 system 消息合并到首位，避免中间 system（如 Codex 的 `developer` 指令）触发该约束；
+/// 该重排对 OpenAI / DeepSeek 等宽松兼容层也是无损的。
+pub(crate) fn collapse_system_messages_to_head(messages: Vec<Value>) -> Vec<Value> {
+    let mut system_chunks: Vec<String> = Vec::new();
+    let mut rest: Vec<Value> = Vec::with_capacity(messages.len());
+
+    for msg in messages {
+        if msg.get("role").and_then(|v| v.as_str()) == Some("system") {
+            if let Some(text) = msg.get("content").and_then(|v| v.as_str()) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    system_chunks.push(text.to_string());
+                }
+                continue;
+            }
+        }
+        rest.push(msg);
+    }
+
+    let mut out: Vec<Value> = Vec::with_capacity(rest.len() + 1);
+    if !system_chunks.is_empty() {
+        out.push(json!({
+            "role": "system",
+            "content": system_chunks.join("\n\n")
+        }));
+    }
+    out.extend(rest);
+    out
+}
+
+/// 在所有 input 处理完毕后，对仍缺 `reasoning_content` 的 assistant tool-call 消息补占位。
+/// 必须作为管线末端的最终兜底执行：真实 reasoning 可能以尾随 `reasoning` item 的形式经
+/// `attach_pending_reasoning_to_previous_assistant` 回填，过早注入占位会被
+/// `append_reasoning_content` 追加而污染真实思考。
+pub(crate) fn backfill_tool_call_reasoning_placeholders(messages: &mut [Value]) {
+    for message in messages.iter_mut() {
+        let is_assistant_tool_call = message.get("role").and_then(|value| value.as_str())
+            == Some("assistant")
+            && message
+                .get("tool_calls")
+                .and_then(|value| value.as_array())
+                .is_some_and(|calls| !calls.is_empty());
+        if is_assistant_tool_call {
+            ensure_tool_call_reasoning_content(message);
+        }
+    }
+}
+
+/// kimi/Moonshot、DeepSeek 等 thinking 模型要求每条带 `tool_calls` 的 assistant
+/// 消息都必须携带非空 `reasoning_content`。跨轮历史恢复 miss（如代理重启丢失内存缓存、
+/// call_id 歧义无法恢复、上游某轮未产出思考）时，这里补一个占位，避免上游返回
+/// `reasoning_content is missing in assistant tool call message`。
+/// 与 `transform::anthropic_to_openai_with_reasoning_content` 的占位行为保持对称。
+pub(crate) fn ensure_tool_call_reasoning_content(message: &mut Value) {
+    let Some(obj) = message.as_object_mut() else {
+        return;
+    };
+    let has_reasoning = obj
+        .get("reasoning_content")
+        .and_then(|value| value.as_str())
+        .is_some_and(|text| !text.trim().is_empty());
+    if !has_reasoning {
+        obj.insert(
+            "reasoning_content".to_string(),
+            Value::String("tool call".to_string()),
+        );
+    }
+}
+
+pub(crate) fn chat_reasoning_text(message: &Value) -> Option<String> {
+    if let Some(reasoning) = extract_reasoning_field_text(message) {
+        return Some(reasoning);
+    }
+
+    if let Some(content) = message.get("content").and_then(|v| v.as_str()) {
+        if let Some((reasoning, _answer)) = split_leading_think_block(content) {
+            if !reasoning.is_empty() {
+                return Some(reasoning);
+            }
+        }
+    }
+
+    None
+}
+
+pub(crate) enum ThinkPrefixDecision {
+    NeedMore,
+    Reasoning,
+    Text,
+}
+
+pub(crate) fn leading_think_prefix_decision(buffer: &str) -> ThinkPrefixDecision {
+    let trimmed = buffer.trim_start();
+    if trimmed.is_empty() {
+        return ThinkPrefixDecision::NeedMore;
+    }
+
+    if trimmed.starts_with("<think>") {
+        return ThinkPrefixDecision::Reasoning;
+    }
+
+    if "<think>".starts_with(trimmed) {
+        return ThinkPrefixDecision::NeedMore;
+    }
+
+    ThinkPrefixDecision::Text
+}
+
+pub(crate) fn extract_chat_sse_error(value: &Value) -> (String, Option<String>) {
+    let error = value.get("error").unwrap_or(value);
+    let message = error
+        .as_str()
+        .map(ToString::to_string)
+        .or_else(|| {
+            error
+                .get("message")
+                .or_else(|| error.get("detail"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+        })
+        .unwrap_or_else(|| error.to_string());
+    let error_type = error
+        .get("type")
+        .or_else(|| error.get("code"))
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+
+    (message, error_type)
 }

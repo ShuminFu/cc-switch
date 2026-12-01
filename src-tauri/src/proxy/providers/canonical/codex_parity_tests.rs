@@ -6,6 +6,8 @@
 //! 流式比较逐 chunk 的输出；每条流整体输入一次，再按 1 / 3 / 17 字节切块输入，
 //! 并分别在末尾追加一次传输错误。
 
+use super::codex_tools::encode_anthropic_thinking_block;
+use super::codex_tools::{build_codex_tool_context_from_request, CodexToolContext};
 use super::{
     anthropic_message_to_responses_sse, anthropic_response_to_responses,
     anthropic_stream_to_responses, chat_response_to_responses, chat_stream_to_responses,
@@ -13,10 +15,6 @@ use super::{
 };
 use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::error::ProxyError;
-use crate::proxy::providers::transform_codex_anthropic::encode_anthropic_thinking_block;
-use crate::proxy::providers::transform_codex_chat::{
-    build_codex_tool_context_from_request, CodexToolContext,
-};
 use bytes::Bytes;
 use futures::stream::{self, StreamExt};
 use serde_json::{json, Value};

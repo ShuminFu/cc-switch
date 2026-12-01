@@ -6,38 +6,14 @@
 //! those in `streaming_codex_chat.rs` (Chat → Responses); the Codex client only recognizes
 //! this set of events.
 
+use super::canonical::codex_tools::CodexToolContext;
 #[cfg(test)]
-use super::transform_codex_anthropic::{
+use super::canonical::codex_tools::{
     decode_anthropic_thinking_block, ANTHROPIC_THINKING_ENCRYPTED_PREFIX,
 };
-use super::transform_codex_chat::CodexToolContext;
 use bytes::Bytes;
 use futures::stream::Stream;
 use serde_json::Value;
-
-pub(crate) fn extract_anthropic_sse_error(value: &Value) -> (String, Option<String>) {
-    let error = value.get("error").unwrap_or(value);
-    let message = error
-        .as_str()
-        .map(ToString::to_string)
-        .or_else(|| {
-            error
-                .get("message")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(|| error.to_string());
-    let error_type = error
-        .get("type")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-    (message, error_type)
-}
-
-pub(crate) fn json_document_candidate(input: &str) -> Option<&str> {
-    let trimmed = input.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
-    matches!(trimmed.as_bytes().first(), Some(b'{') | Some(b'[')).then_some(trimmed)
-}
 
 /// Convert a complete non-streaming Anthropic message (or error envelope) into
 /// the same Responses SSE lifecycle emitted by the live stream converter. Some

@@ -15,6 +15,14 @@
 //! 工具名的扁平化（namespace / custom / tool_search → 函数工具）沿用
 //! [`CodexToolContext`]；编码响应时再用它把名字还原成 Codex 的工具形态。
 
+use super::codex_tools::{
+    build_codex_tool_context_from_request, chat_usage_to_responses_usage,
+    custom_tool_input_from_chat_arguments, decode_anthropic_thinking_block, instruction_text,
+    is_meaningful_text, response_tool_call_item_from_chat_name,
+    response_tool_call_item_id_from_chat_name, responses_input_file_to_chat_file,
+    responses_reasoning_item_from_anthropic_block, responses_system_text, CodexToolContext,
+    CUSTOM_TOOL_INPUT_FIELD, EXTRA_CHAT_PASSTHROUGH_FIELDS, TOOL_SEARCH_PROXY_NAME,
+};
 use super::openai_responses_upstream as upstream;
 use super::openai_responses_upstream::{
     sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER,
@@ -32,17 +40,6 @@ use crate::proxy::providers::codex_chat_common::{
     extract_reasoning_field_text, extract_reasoning_summary_text,
 };
 use crate::proxy::providers::codex_responses_sse as sse;
-use crate::proxy::providers::transform_codex_anthropic::{
-    decode_anthropic_thinking_block, is_meaningful_text,
-    responses_reasoning_item_from_anthropic_block, responses_system_text,
-};
-use crate::proxy::providers::transform_codex_chat::{
-    build_codex_tool_context_from_request, chat_usage_to_responses_usage,
-    custom_tool_input_from_chat_arguments, instruction_text,
-    response_tool_call_item_from_chat_name, response_tool_call_item_id_from_chat_name,
-    responses_input_file_to_chat_file, CodexToolContext, CUSTOM_TOOL_INPUT_FIELD,
-    EXTRA_CHAT_PASSTHROUGH_FIELDS, TOOL_SEARCH_PROXY_NAME,
-};
 use crate::proxy::sse::SseEvent;
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
