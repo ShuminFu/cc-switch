@@ -1053,8 +1053,8 @@ mod tests {
         let db = Arc::new(Database::memory()?);
         let app_type = "claude";
 
-        db.set_default_cost_multiplier(app_type, "1.5").await?;
-        db.set_pricing_model_source(app_type, "response").await?;
+        db.set_default_cost_multiplier(app_type, "1.5")?;
+        db.set_pricing_model_source(app_type, "response")?;
         seed_pricing(&db)?;
 
         let meta = ProviderMeta {
@@ -1118,7 +1118,7 @@ mod tests {
         let db = Arc::new(Database::memory()?);
         let app_type = "claude";
 
-        db.set_pricing_model_source(app_type, "request").await?;
+        db.set_pricing_model_source(app_type, "request")?;
         seed_pricing(&db)?;
         {
             let conn = crate::database::lock_conn!(db.conn);
@@ -1189,8 +1189,8 @@ mod tests {
 
         // 全局计费配置只有 claude/codex/gemini 三行；claude-desktop 的
         // 全局默认必须继承 claude，而不是静默落回工厂默认（1 / response）
-        db.set_default_cost_multiplier("claude", "1.5").await?;
-        db.set_pricing_model_source("claude", "request").await?;
+        db.set_default_cost_multiplier("claude", "1.5")?;
+        db.set_pricing_model_source("claude", "request")?;
 
         let logger = UsageLogger::new(&db);
         let (multiplier, source) = logger
@@ -1207,8 +1207,8 @@ mod tests {
         let db = Arc::new(Database::memory()?);
         let app_type = "claude";
 
-        db.set_default_cost_multiplier(app_type, "1.5").await?;
-        db.set_pricing_model_source(app_type, "response").await?;
+        db.set_default_cost_multiplier(app_type, "1.5")?;
+        db.set_pricing_model_source(app_type, "response")?;
         seed_pricing(&db)?;
 
         let meta = ProviderMeta::default();

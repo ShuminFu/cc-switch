@@ -915,16 +915,13 @@ async fn update_current_claude_provider_syncs_live_when_proxy_takeover_detected_
         listen_port: 0,
         ..Default::default()
     })
-    .await
     .expect("update proxy config");
     {
         let mut config = db
             .get_proxy_config_for_app("claude")
-            .await
             .expect("get app proxy config");
         config.enabled = true;
         db.update_proxy_config_for_app(config)
-            .await
             .expect("update app proxy config");
     }
 
@@ -966,8 +963,7 @@ async fn update_current_claude_provider_syncs_live_when_proxy_takeover_detected_
         .expect("update current provider");
 
     let backup = db
-        .get_live_backup("claude")
-        .await
+        .get_live_backup_sync("claude")
         .expect("get live backup")
         .expect("backup exists");
     let stored_provider = db
@@ -1050,23 +1046,19 @@ requires_openai_auth = true
         listen_port: 0,
         ..Default::default()
     })
-    .await
     .expect("update proxy config");
     {
         let mut config = db
             .get_proxy_config_for_app("codex")
-            .await
             .expect("get app proxy config");
         config.enabled = true;
         db.update_proxy_config_for_app(config)
-            .await
             .expect("enable Codex proxy config");
     }
     db.save_live_backup(
         "codex",
         &serde_json::to_string(&original.settings_config).expect("serialize backup"),
     )
-    .await
     .expect("seed live backup");
 
     state
@@ -1181,16 +1173,13 @@ async fn update_current_claude_desktop_provider_syncs_profile_when_proxy_takeove
     // Claude Desktop keeps backup state from takeover startup; this sentinel only
     // marks takeover as active so provider updates rewrite the 3P profile.
     db.save_live_backup("claude-desktop", "{}")
-        .await
         .expect("seed live backup");
     {
         let mut config = db
             .get_proxy_config_for_app("claude-desktop")
-            .await
             .expect("get app proxy config");
         config.enabled = true;
         db.update_proxy_config_for_app(config)
-            .await
             .expect("update app proxy config");
     }
 
@@ -1230,8 +1219,7 @@ async fn update_current_claude_desktop_provider_syncs_profile_when_proxy_takeove
         .expect("update current provider");
 
     let backup = db
-        .get_live_backup("claude-desktop")
-        .await
+        .get_live_backup_sync("claude-desktop")
         .expect("get live backup")
         .expect("backup exists");
     assert_eq!(

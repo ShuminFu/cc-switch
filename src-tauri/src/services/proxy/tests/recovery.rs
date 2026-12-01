@@ -45,7 +45,6 @@ async fn codex_restore_from_backup_preserves_model_catalog_pointer() {
     }))
     .expect("serialize backup");
     db.save_live_backup("codex", &backup_json)
-        .await
         .expect("seed live backup");
 
     // Turning takeover off restores Live from this backup.
@@ -103,7 +102,6 @@ async fn codex_restore_from_backup_projects_inline_model_catalog() {
     }))
     .expect("serialize backup");
     db.save_live_backup("codex", &backup_json)
-        .await
         .expect("seed live backup");
 
     service
@@ -173,7 +171,6 @@ async fn codex_restore_empty_auth_backup_still_projects_inline_catalog() {
     }))
     .expect("serialize backup");
     db.save_live_backup("codex", &backup_json)
-        .await
         .expect("seed live backup");
 
     service
@@ -237,7 +234,6 @@ async fn restore_falls_through_to_ssot_when_backup_is_proxy_placeholder() {
     }))
     .expect("serialize corrupted backup");
     db.save_live_backup("claude", &corrupted_backup)
-        .await
         .expect("seed corrupted backup");
 
     // Seed Live with the same proxy placeholder (matches the corrupted state)
@@ -258,8 +254,7 @@ async fn restore_falls_through_to_ssot_when_backup_is_proxy_placeholder() {
 
     // The backup should still be the corrupted one (we didn't touch it on this path)
     let backup_after = db
-        .get_live_backup("claude")
-        .await
+        .get_live_backup_sync("claude")
         .expect("get backup")
         .expect("backup still exists");
     assert_eq!(
@@ -319,7 +314,6 @@ async fn backup_skips_when_live_is_already_proxy_placeholder() {
     }))
     .expect("serialize good backup");
     db.save_live_backup("claude", &good_backup)
-        .await
         .expect("seed good backup");
 
     // Seed Live with proxy placeholder (the corrupted state)
@@ -340,8 +334,7 @@ async fn backup_skips_when_live_is_already_proxy_placeholder() {
 
     // The good backup must still be intact
     let backup_after = db
-        .get_live_backup("claude")
-        .await
+        .get_live_backup_sync("claude")
         .expect("get backup")
         .expect("backup still exists");
     assert_eq!(
@@ -371,7 +364,6 @@ async fn bulk_backup_skips_all_when_live_is_proxy_placeholder() {
     }))
     .expect("serialize good backup");
     db.save_live_backup("claude", &good_backup)
-        .await
         .expect("seed claude backup");
 
     let codex_good_backup = serde_json::to_string(&json!({
@@ -379,7 +371,6 @@ async fn bulk_backup_skips_all_when_live_is_proxy_placeholder() {
     }))
     .expect("serialize codex good backup");
     db.save_live_backup("codex", &codex_good_backup)
-        .await
         .expect("seed codex backup");
 
     let gemini_good_backup = serde_json::to_string(&json!({
@@ -387,7 +378,6 @@ async fn bulk_backup_skips_all_when_live_is_proxy_placeholder() {
     }))
     .expect("serialize gemini good backup");
     db.save_live_backup("gemini", &gemini_good_backup)
-        .await
         .expect("seed gemini backup");
 
     // Seed all three Live files with proxy placeholders
@@ -437,8 +427,7 @@ experimental_bearer_token = "PROXY_MANAGED"
         ("gemini", gemini_good_backup.as_str()),
     ] {
         let backup_after = db
-            .get_live_backup(app_type)
-            .await
+            .get_live_backup_sync(app_type)
             .expect("get backup")
             .expect("backup still exists");
         assert_eq!(

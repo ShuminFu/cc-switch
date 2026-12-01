@@ -608,7 +608,7 @@ mod tests {
     async fn harness() -> GuardHarness {
         let db = Arc::new(Database::memory().unwrap());
         access_token::set_lan_clients_enabled(&db, true).unwrap();
-        let config = db.get_proxy_config().await.unwrap();
+        let config = db.get_proxy_config().unwrap();
         let server = crate::proxy::server::ProxyServer::new(config, db.clone(), None);
         let state = server.state().clone();
         GuardHarness {

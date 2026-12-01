@@ -54,7 +54,7 @@ impl Database {
     /// 获取全局代理配置（统一字段）
     ///
     /// 从 claude 行读取（三行镜像一致）
-    pub async fn get_global_proxy_config(&self) -> Result<GlobalProxyConfig, AppError> {
+    pub fn get_global_proxy_config(&self) -> Result<GlobalProxyConfig, AppError> {
         // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
         let result = {
             let conn = lock_conn!(self.conn);
@@ -91,10 +91,7 @@ impl Database {
     }
 
     /// 更新全局代理配置（镜像写三行）
-    pub async fn update_global_proxy_config(
-        &self,
-        config: GlobalProxyConfig,
-    ) -> Result<(), AppError> {
+    pub fn update_global_proxy_config(&self, config: GlobalProxyConfig) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         conn.execute(
@@ -117,7 +114,7 @@ impl Database {
     }
 
     /// 获取默认成本倍率
-    pub async fn get_default_cost_multiplier(&self, app_type: &str) -> Result<String, AppError> {
+    pub fn get_default_cost_multiplier(&self, app_type: &str) -> Result<String, AppError> {
         self.default_cost_multiplier_blocking(app_type)
     }
 
@@ -146,11 +143,7 @@ impl Database {
     }
 
     /// 设置默认成本倍率
-    pub async fn set_default_cost_multiplier(
-        &self,
-        app_type: &str,
-        value: &str,
-    ) -> Result<(), AppError> {
+    pub fn set_default_cost_multiplier(&self, app_type: &str, value: &str) -> Result<(), AppError> {
         validate_cost_multiplier(value)?;
         let trimmed = value.trim();
 
@@ -171,7 +164,7 @@ impl Database {
     }
 
     /// 获取计费模式来源
-    pub async fn get_pricing_model_source(&self, app_type: &str) -> Result<String, AppError> {
+    pub fn get_pricing_model_source(&self, app_type: &str) -> Result<String, AppError> {
         self.pricing_model_source_blocking(app_type)
     }
 
@@ -197,11 +190,7 @@ impl Database {
     }
 
     /// 设置计费模式来源
-    pub async fn set_pricing_model_source(
-        &self,
-        app_type: &str,
-        value: &str,
-    ) -> Result<(), AppError> {
+    pub fn set_pricing_model_source(&self, app_type: &str, value: &str) -> Result<(), AppError> {
         let trimmed = validate_pricing_source(value)?;
 
         // 确保行存在
@@ -261,10 +250,7 @@ impl Database {
         }
     }
 
-    pub async fn get_proxy_config_for_app(
-        &self,
-        app_type: &str,
-    ) -> Result<AppProxyConfig, AppError> {
+    pub fn get_proxy_config_for_app(&self, app_type: &str) -> Result<AppProxyConfig, AppError> {
         self.proxy_config_for_app_blocking(app_type)
     }
 
@@ -285,10 +271,7 @@ impl Database {
     }
 
     /// 更新应用级代理配置
-    pub async fn update_proxy_config_for_app(
-        &self,
-        config: AppProxyConfig,
-    ) -> Result<(), AppError> {
+    pub fn update_proxy_config_for_app(&self, config: AppProxyConfig) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         conn.execute(
@@ -430,7 +413,7 @@ impl Database {
     // ==================== Legacy Proxy Config (兼容旧代码) ====================
 
     /// 获取代理配置（兼容旧接口，返回 claude 行的配置）
-    pub async fn get_proxy_config(&self) -> Result<ProxyConfig, AppError> {
+    pub fn get_proxy_config(&self) -> Result<ProxyConfig, AppError> {
         self.get_proxy_config_sync()
     }
 
@@ -475,7 +458,7 @@ impl Database {
     }
 
     /// 更新代理配置（兼容旧接口，更新所有三行的公共字段）
-    pub async fn update_proxy_config(&self, config: ProxyConfig) -> Result<(), AppError> {
+    pub fn update_proxy_config(&self, config: ProxyConfig) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         // 更新所有三行的公共字段
@@ -505,7 +488,7 @@ impl Database {
     }
 
     /// 设置 Live 接管状态（兼容旧版本，更新 enabled 字段）
-    pub async fn set_live_takeover_active(&self, _active: bool) -> Result<(), AppError> {
+    pub fn set_live_takeover_active_sync(&self, _active: bool) -> Result<(), AppError> {
         // 不再使用此字段，由 enabled 字段替代
         // 保留空实现以兼容旧代码
         Ok(())
@@ -514,7 +497,7 @@ impl Database {
     /// 检查是否处于 Live 接管模式
     ///
     /// 检查是否有任一 app 的 enabled = true
-    pub async fn is_live_takeover_active(&self) -> Result<bool, AppError> {
+    pub fn is_live_takeover_active(&self) -> Result<bool, AppError> {
         let conn = lock_conn!(self.conn);
         let count: i64 = conn
             .query_row(
@@ -546,7 +529,7 @@ impl Database {
     // ==================== Provider Health ====================
 
     /// 获取Provider健康状态
-    pub async fn get_provider_health(
+    pub fn get_provider_health(
         &self,
         provider_id: &str,
         app_type: &str,
@@ -595,7 +578,7 @@ impl Database {
     /// 更新Provider健康状态
     ///
     /// 使用默认阈值判断是否健康，建议使用 `update_provider_health_with_threshold` 传入配置的阈值
-    pub async fn update_provider_health(
+    pub fn update_provider_health(
         &self,
         provider_id: &str,
         app_type: &str,
@@ -612,14 +595,13 @@ impl Database {
             error_msg,
             threshold,
         )
-        .await
     }
 
     /// 更新Provider健康状态（带阈值参数）
     ///
     /// # Arguments
     /// * `failure_threshold` - 连续失败多少次后标记为不健康
-    pub async fn update_provider_health_with_threshold(
+    pub fn update_provider_health_with_threshold(
         &self,
         provider_id: &str,
         app_type: &str,
@@ -742,11 +724,7 @@ impl Database {
     }
 
     /// 重置Provider健康状态
-    pub async fn reset_provider_health(
-        &self,
-        provider_id: &str,
-        app_type: &str,
-    ) -> Result<(), AppError> {
+    pub fn reset_provider_health(&self, provider_id: &str, app_type: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         conn.execute(
@@ -761,7 +739,7 @@ impl Database {
     }
 
     /// 清空指定应用的健康状态（关闭单个代理时使用）
-    pub async fn clear_provider_health_for_app(&self, app_type: &str) -> Result<(), AppError> {
+    pub fn clear_provider_health_for_app(&self, app_type: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         conn.execute(
@@ -775,7 +753,7 @@ impl Database {
     }
 
     /// 清空所有Provider健康状态（代理停止时调用）
-    pub async fn clear_all_provider_health(&self) -> Result<(), AppError> {
+    pub fn clear_all_provider_health(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         conn.execute("DELETE FROM provider_health", [])
@@ -791,7 +769,7 @@ impl Database {
     ///
     /// 熔断器配置已合并到 proxy_config 表，每 app 独立
     /// 此方法保留用于兼容旧代码，建议使用 get_proxy_config_for_app
-    pub async fn get_circuit_breaker_config(
+    pub fn get_circuit_breaker_config(
         &self,
     ) -> Result<crate::proxy::circuit_breaker::CircuitBreakerConfig, AppError> {
         // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
@@ -830,7 +808,7 @@ impl Database {
     ///
     /// 熔断器配置已合并到 proxy_config 表
     /// 此方法保留用于兼容旧代码，建议使用 update_proxy_config_for_app
-    pub async fn update_circuit_breaker_config(
+    pub fn update_circuit_breaker_config(
         &self,
         config: &crate::proxy::circuit_breaker::CircuitBreakerConfig,
     ) -> Result<(), AppError> {
@@ -861,11 +839,7 @@ impl Database {
     // ==================== Live Backup ====================
 
     /// 保存 Live 配置备份
-    pub async fn save_live_backup(
-        &self,
-        app_type: &str,
-        config_json: &str,
-    ) -> Result<(), AppError> {
+    pub fn save_live_backup(&self, app_type: &str, config_json: &str) -> Result<(), AppError> {
         // FEAT-01: the backed-up live config holds the user's real keys.
         let config_json = crate::secret_vault::seal_json_str(config_json);
         let conn = lock_conn!(self.conn);
@@ -883,7 +857,7 @@ impl Database {
     }
 
     /// 检查是否存在任意 Live 配置备份
-    pub async fn has_any_live_backup(&self) -> Result<bool, AppError> {
+    pub fn has_any_live_backup(&self) -> Result<bool, AppError> {
         let conn = lock_conn!(self.conn);
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM proxy_live_backup", [], |row| {
@@ -893,9 +867,25 @@ impl Database {
         Ok(count > 0)
     }
 
-    /// 获取 Live 配置备份
+    // PERF-04: the DAO is synchronous; async callers go through
+    // `crate::commands::run_blocking` / `Database::run_blocking`. The three
+    // async wrappers below stay for callers in files another batch is
+    // editing (services/proxy/recovery.rs, services/provider/switch.rs);
+    // they run the sync body through `run_blocking` too.
+
+    /// 获取 Live 配置备份（async wrapper of [`Self::get_live_backup_sync`]）
     pub async fn get_live_backup(&self, app_type: &str) -> Result<Option<LiveBackup>, AppError> {
-        self.get_live_backup_sync(app_type)
+        crate::commands::run_blocking(|| self.get_live_backup_sync(app_type))
+    }
+
+    /// Async wrapper of [`Self::set_live_takeover_active_sync`].
+    pub async fn set_live_takeover_active(&self, active: bool) -> Result<(), AppError> {
+        self.set_live_takeover_active_sync(active)
+    }
+
+    /// Async wrapper of [`Self::delete_all_live_backups_sync`].
+    pub async fn delete_all_live_backups(&self) -> Result<(), AppError> {
+        crate::commands::run_blocking(|| self.delete_all_live_backups_sync())
     }
 
     /// Synchronous [`Database::get_live_backup`] for sync callers (FIX-05).
@@ -924,7 +914,7 @@ impl Database {
     }
 
     /// 删除 Live 配置备份
-    pub async fn delete_live_backup(&self, app_type: &str) -> Result<(), AppError> {
+    pub fn delete_live_backup(&self, app_type: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         conn.execute(
@@ -938,7 +928,7 @@ impl Database {
     }
 
     /// 删除所有 Live 配置备份
-    pub async fn delete_all_live_backups(&self) -> Result<(), AppError> {
+    pub fn delete_all_live_backups_sync(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
 
         conn.execute("DELETE FROM proxy_live_backup", [])
@@ -1005,11 +995,11 @@ mod tests {
     async fn test_default_cost_multiplier_round_trip() -> Result<(), AppError> {
         let db = Database::memory()?;
 
-        let default = db.get_default_cost_multiplier("claude").await?;
+        let default = db.get_default_cost_multiplier("claude")?;
         assert_eq!(default, "1");
 
-        db.set_default_cost_multiplier("claude", "1.5").await?;
-        let updated = db.get_default_cost_multiplier("claude").await?;
+        db.set_default_cost_multiplier("claude", "1.5")?;
+        let updated = db.get_default_cost_multiplier("claude")?;
         assert_eq!(updated, "1.5");
 
         Ok(())
@@ -1021,7 +1011,6 @@ mod tests {
 
         let err = db
             .set_default_cost_multiplier("claude", "not-a-number")
-            .await
             .unwrap_err();
         // AppError::localized returns AppError::Localized variant
         assert!(matches!(
@@ -1039,16 +1028,15 @@ mod tests {
     async fn test_pricing_model_source_round_trip_and_validation() -> Result<(), AppError> {
         let db = Database::memory()?;
 
-        let default = db.get_pricing_model_source("claude").await?;
+        let default = db.get_pricing_model_source("claude")?;
         assert_eq!(default, "response");
 
-        db.set_pricing_model_source("claude", "request").await?;
-        let updated = db.get_pricing_model_source("claude").await?;
+        db.set_pricing_model_source("claude", "request")?;
+        let updated = db.get_pricing_model_source("claude")?;
         assert_eq!(updated, "request");
 
         let err = db
             .set_pricing_model_source("claude", "invalid")
-            .await
             .unwrap_err();
         // AppError::localized returns AppError::Localized variant
         assert!(matches!(
@@ -1061,7 +1049,6 @@ mod tests {
 
         let err = db
             .set_default_cost_multiplier("claude", "-0.5")
-            .await
             .unwrap_err();
         assert!(matches!(
             err,

@@ -96,7 +96,6 @@ async fn dropping_a_forward_mid_probe_lets_the_next_request_probe() {
         timeout_seconds: 0,
         ..Default::default()
     })
-    .await
     .unwrap();
     let fwd = Arc::new(forwarder_on(db, TimeoutPolicy::default()));
     let router = fwd.router.clone();

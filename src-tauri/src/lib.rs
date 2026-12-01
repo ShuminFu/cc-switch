@@ -242,7 +242,7 @@ pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
         let proxy_service = &state.proxy_service;
 
         // 退出时也需要兜底：代理可能已崩溃/未运行，但 Live 接管残留仍在（占位符/备份）。
-        let has_backups = match state.db.has_any_live_backup().await {
+        let has_backups = match state.db.has_any_live_backup() {
             Ok(v) => v,
             Err(e) => {
                 log::error!("退出时检查 Live 备份失败: {e}");
@@ -413,11 +413,9 @@ mod tests {
         let db = Database::memory().expect("initialize database");
         let mut config = db
             .get_proxy_config_for_app("grokbuild")
-            .await
             .expect("read Grok Build proxy config");
         config.enabled = true;
         db.update_proxy_config_for_app(config)
-            .await
             .expect("enable Grok Build proxy config");
 
         let apps = enabled_proxy_apps_on_startup(&db).await;

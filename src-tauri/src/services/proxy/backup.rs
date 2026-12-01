@@ -54,9 +54,7 @@ impl ProxyService {
 
         let json_str = serde_json::to_string(config)
             .map_err(|e| crate::tr!("takeover.serializeNamedConfigFailed", name, e))?;
-        self.db
-            .save_live_backup(app_type_str, &json_str)
-            .await
+        crate::commands::run_blocking(|| self.db.save_live_backup(app_type_str, &json_str))
             .map_err(|e| crate::tr!("takeover.backupNamedConfigFailed", name, e))
     }
 }

@@ -724,11 +724,9 @@ mod tests {
         db.save_provider("claude", &a).unwrap();
         db.save_provider("claude", &b).unwrap();
         db.add_to_failover_queue("claude", "a").unwrap();
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config.clone())
-            .await
-            .unwrap();
+        db.update_proxy_config_for_app(config.clone()).unwrap();
 
         let router = ProviderRouter::new(db.clone());
         let ids = |v: Arc<Vec<Provider>>| v.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
@@ -743,7 +741,7 @@ mod tests {
         );
 
         config.auto_failover_enabled = false;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
         db.set_current_provider("claude", "b").unwrap();
         assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["b"]);
     }
@@ -770,9 +768,9 @@ mod tests {
         db.add_to_failover_queue("claude", "a").unwrap();
 
         // 启用自动故障转移（使用新的 proxy_config API）
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
 
         let router = ProviderRouter::new(db.clone());
         let providers = router.select_providers("claude").await.unwrap();
@@ -802,9 +800,9 @@ mod tests {
         // 只把 b 加入故障转移队列（模拟“当前供应商不在队列里”的常见配置）
         db.add_to_failover_queue("claude", "b").unwrap();
 
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
 
         let router = ProviderRouter::new(db.clone());
         let providers = router.select_providers("claude").await.unwrap();
@@ -824,7 +822,6 @@ mod tests {
             timeout_seconds: 0,
             ..Default::default()
         })
-        .await
         .unwrap();
 
         let provider_a =
@@ -839,9 +836,9 @@ mod tests {
         db.add_to_failover_queue("claude", "b").unwrap();
 
         // 启用自动故障转移（使用新的 proxy_config API）
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
 
         let router = ProviderRouter::new(db.clone());
 
@@ -868,7 +865,6 @@ mod tests {
             timeout_seconds: 0,
             ..Default::default()
         })
-        .await
         .unwrap();
 
         let provider_a =
@@ -877,9 +873,9 @@ mod tests {
         db.add_to_failover_queue("claude", "a").unwrap();
 
         // 启用自动故障转移
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
 
         let router = ProviderRouter::new(db.clone());
 
@@ -915,9 +911,9 @@ mod tests {
                 db.save_provider(app, &p).unwrap();
                 db.add_to_failover_queue(app, id).unwrap();
             }
-            let mut config = db.get_proxy_config_for_app(app).await.unwrap();
+            let mut config = db.get_proxy_config_for_app(app).unwrap();
             config.auto_failover_enabled = true;
-            db.update_proxy_config_for_app(config).await.unwrap();
+            db.update_proxy_config_for_app(config).unwrap();
         }
         db
     }
@@ -996,9 +992,9 @@ mod tests {
     async fn concurrent_results_give_exact_health_and_batched_writes() {
         let _home = TempHome::new();
         let db = failover_db(&["claude"]).await;
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.circuit_failure_threshold = 1000;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
         let router = Arc::new(ProviderRouter::new(db.clone()));
 
         let started = std::time::Instant::now();
@@ -1022,7 +1018,7 @@ mod tests {
         // Wait (bounded) for the last batch to land, then compare.
         let deadline = std::time::Instant::now() + HEALTH_FLUSH_INTERVAL * 4;
         let stored = loop {
-            let stored = db.get_provider_health("a", "claude").await.unwrap();
+            let stored = db.get_provider_health("a", "claude").unwrap();
             if stored.consecutive_failures == 100 || std::time::Instant::now() > deadline {
                 break stored;
             }

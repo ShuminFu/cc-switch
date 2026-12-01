@@ -95,8 +95,7 @@ async fn bulk_backup_saves_every_takeover_app_live_config() {
     for live in apps {
         let app = live.app();
         let backup = db
-            .get_live_backup(app.as_str())
-            .await
+            .get_live_backup_sync(app.as_str())
             .expect("read backup")
             .unwrap_or_else(|| panic!("{app:?} must be backed up"));
         let saved: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
@@ -105,8 +104,7 @@ async fn bulk_backup_saves_every_takeover_app_live_config() {
     // Apps without proxy takeover are never backed up.
     for app in [AppType::OpenCode, AppType::OpenClaw, AppType::Hermes] {
         assert!(db
-            .get_live_backup(app.as_str())
-            .await
+            .get_live_backup_sync(app.as_str())
             .expect("read backup")
             .is_none());
     }
@@ -128,8 +126,7 @@ async fn bulk_backup_skips_apps_without_live_config() {
     for live in takeover_apps() {
         let app = live.app();
         let has_backup = db
-            .get_live_backup(app.as_str())
-            .await
+            .get_live_backup_sync(app.as_str())
             .expect("read backup")
             .is_some();
         assert_eq!(has_backup, app == AppType::Gemini, "{app:?}");
@@ -145,7 +142,7 @@ async fn bulk_takeover_rewrites_every_takeover_app_once() {
     let service = ProxyService::new(db.clone());
     seed_codex_model_template();
     seed_all_apps(&service, &db);
-    let port = db.get_proxy_config().await.expect("config").listen_port;
+    let port = db.get_proxy_config().expect("config").listen_port;
     assert_ne!(port, 0);
     let proxy_url = format!("http://127.0.0.1:{port}");
 
@@ -236,11 +233,9 @@ async fn takeover_status_reports_enabled_registry_apps_only() {
     let db = Arc::new(Database::memory().expect("init db"));
     let service = ProxyService::new(db.clone());
     for app in ["codex", "grokbuild"] {
-        let mut config = db.get_proxy_config_for_app(app).await.expect("config");
+        let mut config = db.get_proxy_config_for_app(app).expect("config");
         config.enabled = true;
-        db.update_proxy_config_for_app(config)
-            .await
-            .expect("enable");
+        db.update_proxy_config_for_app(config).expect("enable");
     }
 
     let status = service.get_takeover_status().await.expect("status");
@@ -254,9 +249,9 @@ async fn takeover_status_reports_enabled_registry_apps_only() {
 
 async fn service_on_free_port() -> (Arc<Database>, ProxyService) {
     let db = Arc::new(Database::memory().expect("init db"));
-    let mut config = db.get_proxy_config().await.expect("config");
+    let mut config = db.get_proxy_config().expect("config");
     config.listen_port = 0;
-    db.update_proxy_config(config).await.expect("save config");
+    db.update_proxy_config(config).expect("save config");
     let service = ProxyService::new(db.clone());
     (db, service)
 }
@@ -279,9 +274,9 @@ async fn takeover_without_a_live_config_fails_and_leaves_no_state() {
     let _home = TempHome::new();
     let (db, service) = service_on_free_port().await;
     assert!(service.set_takeover_for_app("claude", true).await.is_err());
-    let config = db.get_proxy_config_for_app("claude").await.unwrap();
+    let config = db.get_proxy_config_for_app("claude").unwrap();
     assert!(!config.enabled, "a failed takeover is not marked enabled");
-    assert!(db.get_live_backup("claude").await.unwrap().is_none());
+    assert!(db.get_live_backup_sync("claude").unwrap().is_none());
     let _ = service.stop().await;
 }
 

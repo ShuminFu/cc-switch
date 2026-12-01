@@ -888,13 +888,11 @@ async fn sync_current_provider_for_app_respecting_takeover(
         return Ok(());
     };
 
-    let has_live_backup = state
-        .db
-        .get_live_backup(app_type.as_str())
-        .await
-        .ok()
-        .flatten()
-        .is_some();
+    let has_live_backup =
+        crate::commands::run_blocking(|| state.db.get_live_backup_sync(app_type.as_str()))
+            .ok()
+            .flatten()
+            .is_some();
     let live_taken_over = state
         .proxy_service
         .detect_takeover_in_live_config_for_app(app_type);

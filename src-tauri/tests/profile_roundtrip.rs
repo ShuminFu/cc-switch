@@ -690,12 +690,11 @@ fn profile_switch_auto_disables_takeover_before_apply() {
 
     // 使用临时端口，避免测试机器端口冲突
     futures::executor::block_on(async {
-        let mut proxy_config = state.db.get_proxy_config().await.expect("get proxy config");
+        let mut proxy_config = state.db.get_proxy_config().expect("get proxy config");
         proxy_config.listen_port = 0;
         state
             .db
             .update_proxy_config(proxy_config)
-            .await
             .expect("set ephemeral proxy port");
     });
 

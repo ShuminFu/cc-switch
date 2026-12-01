@@ -1325,7 +1325,7 @@ mod tests {
             listen_port: port,
             ..Default::default()
         };
-        futures::executor::block_on(db.update_proxy_config(config)).expect("update proxy config");
+        db.update_proxy_config(config).expect("update proxy config");
     }
 
     fn direct_provider(id: &str) -> Provider {

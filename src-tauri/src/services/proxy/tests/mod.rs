@@ -61,10 +61,9 @@ fn assert_env_str(env: &Map<String, Value>, key: &str, expected: Option<&str>) {
 }
 
 async fn use_ephemeral_proxy_port(db: &Arc<Database>) {
-    let mut proxy_config = db.get_proxy_config().await.expect("get test proxy config");
+    let mut proxy_config = db.get_proxy_config().expect("get test proxy config");
     proxy_config.listen_port = 0;
     db.update_proxy_config(proxy_config)
-        .await
         .expect("set test proxy config to an ephemeral port");
 }
 

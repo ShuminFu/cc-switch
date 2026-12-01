@@ -695,7 +695,7 @@ pub async fn run(state: &AppState) -> HealthReport {
             Err(_) => ("127.0.0.1".to_string(), 0),
         }
     } else {
-        match state.db.get_proxy_config().await {
+        match crate::commands::run_blocking(|| state.db.get_proxy_config()) {
             Ok(config) => (config.listen_address, config.listen_port),
             Err(_) => ("127.0.0.1".to_string(), 0),
         }

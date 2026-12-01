@@ -293,15 +293,9 @@ async fn reset_circuit_breaker_resets_health_and_picks_a_higher_priority_recover
     db.add_to_failover_queue("claude", "b").unwrap();
     for _ in 0..5 {
         db.update_provider_health("a", "claude", false, Some("boom".into()))
-            .await
             .unwrap();
     }
-    assert!(
-        !db.get_provider_health("a", "claude")
-            .await
-            .unwrap()
-            .is_healthy
-    );
+    assert!(!db.get_provider_health("a", "claude").unwrap().is_healthy);
     let app = app_with(db.clone());
     let state = app.state::<AppState>();
 
@@ -312,17 +306,15 @@ async fn reset_circuit_breaker_resets_health_and_picks_a_higher_priority_recover
             .unwrap(),
         None
     );
-    let health = db.get_provider_health("a", "claude").await.unwrap();
+    let health = db.get_provider_health("a", "claude").unwrap();
     assert!(health.is_healthy);
     assert_eq!(health.consecutive_failures, 0);
 
     // Taken over, auto failover on, proxy running: switch back to the primary.
-    let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+    let mut config = db.get_proxy_config_for_app("claude").unwrap();
     config.enabled = true;
     config.auto_failover_enabled = true;
-    db.update_proxy_config_for_app(config.clone())
-        .await
-        .unwrap();
+    db.update_proxy_config_for_app(config.clone()).unwrap();
     start_proxy_server(app.state()).await.expect("start");
     assert_eq!(
         reset_circuit_breaker_state(&state, "a", "claude")
@@ -351,9 +343,7 @@ async fn reset_circuit_breaker_resets_health_and_picks_a_higher_priority_recover
 
     // Auto failover off: no switch.
     config.auto_failover_enabled = false;
-    db.update_proxy_config_for_app(config.clone())
-        .await
-        .unwrap();
+    db.update_proxy_config_for_app(config.clone()).unwrap();
     assert_eq!(
         reset_circuit_breaker_state(&state, "a", "claude")
             .await
@@ -362,6 +352,6 @@ async fn reset_circuit_breaker_resets_health_and_picks_a_higher_priority_recover
     );
 
     config.enabled = false;
-    db.update_proxy_config_for_app(config).await.unwrap();
+    db.update_proxy_config_for_app(config).unwrap();
     stop_proxy_server(app.state()).await.expect("stop");
 }

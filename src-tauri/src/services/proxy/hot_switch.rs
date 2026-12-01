@@ -35,16 +35,15 @@ impl ProxyService {
             .takeover()
             .ok_or_else(|| crate::tr!("common.unknownAppType", app_type))?;
         if live.backup_merges_existing() {
-            let existing_backup_value = self
-                .db
-                .get_live_backup(app_type)
-                .await
-                .map_err(|e| crate::tr!("takeover.readExistingBackupFailed", app_type, e))?
-                .map(|backup| {
-                    serde_json::from_str::<Value>(&backup.original_config)
-                        .map_err(|e| crate::tr!("takeover.parseExistingBackupFailed", app_type, e))
-                })
-                .transpose()?;
+            let existing_backup_value =
+                crate::commands::run_blocking(|| self.db.get_live_backup_sync(app_type))
+                    .map_err(|e| crate::tr!("takeover.readExistingBackupFailed", app_type, e))?
+                    .map(|backup| {
+                        serde_json::from_str::<Value>(&backup.original_config).map_err(|e| {
+                            crate::tr!("takeover.parseExistingBackupFailed", app_type, e)
+                        })
+                    })
+                    .transpose()?;
             // A stale takeover marker can survive without its DB backup (for
             // example after a partial cleanup). In that abnormal state the live
             // file is still the only copy of the user's settings, so use it as
@@ -60,9 +59,7 @@ impl ProxyService {
         let backup_json = serde_json::to_string(&live.backup_payload(&effective_settings))
             .map_err(|e| crate::tr!("takeover.serializeConfigFailed", app = live.label(), e))?;
 
-        self.db
-            .save_live_backup(app_type, &backup_json)
-            .await
+        crate::commands::run_blocking(|| self.db.save_live_backup(app_type, &backup_json))
             .map_err(|e| crate::tr!("takeover.updateBackupFailed", app_type, e))?;
 
         log::info!("已更新 {app_type} Live 备份（热切换）");
@@ -108,12 +105,10 @@ impl ProxyService {
         let previous_local_provider_id = crate::settings::get_current_provider(&app_type_enum);
         let logical_target_changed = previous_provider_id.as_deref() != Some(provider_id);
 
-        let has_backup = self
-            .db
-            .get_live_backup(app_type_enum.as_str())
-            .await
-            .map_err(|e| crate::tr!("takeover.readBackupFailed", app_type, e))?
-            .is_some();
+        let has_backup =
+            crate::commands::run_blocking(|| self.db.get_live_backup_sync(app_type_enum.as_str()))
+                .map_err(|e| crate::tr!("takeover.readBackupFailed", app_type, e))?
+                .is_some();
         let live_taken_over = self.detect_takeover_in_live_config_for_app(&app_type_enum);
         let should_sync_backup = has_backup || live_taken_over;
 
@@ -122,9 +117,7 @@ impl ProxyService {
         // the new provider while the proxy still serves the old one (and the next
         // query may fall back to the first provider).
         let previous_backup = if should_sync_backup {
-            self.db
-                .get_live_backup(app_type_enum.as_str())
-                .await
+            crate::commands::run_blocking(|| self.db.get_live_backup_sync(app_type_enum.as_str()))
                 .map_err(|e| crate::tr!("takeover.readOriginalBackupFailed", app_type, e))?
         } else {
             None
@@ -386,12 +379,11 @@ impl ProxyService {
         }
 
         let rollback_result = match previous_backup {
-            Some(backup) => {
+            Some(backup) => crate::commands::run_blocking(|| {
                 self.db
                     .save_live_backup(app_type.as_str(), &backup.original_config)
-                    .await
-            }
-            None => self.db.delete_live_backup(app_type.as_str()).await,
+            }),
+            None => crate::commands::run_blocking(|| self.db.delete_live_backup(app_type.as_str())),
         };
         if let Err(error) = rollback_result {
             log::error!("{} 热切换失败后恢复原备份失败: {error}", app_type.as_str());
