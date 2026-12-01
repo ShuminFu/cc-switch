@@ -6,7 +6,7 @@ import { commands as ssyncCommands } from "./bindings/s3_sync";
 import { commands as syncRemoteCommands } from "./bindings/sync_remote";
 import { commands as settingsCommands } from "./bindings/settings";
 import { commands as webdavsyncCommands } from "./bindings/webdav_sync";
-import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 import type { Settings, WebDavSyncSettings, S3SyncSettings } from "@/types";
 import type { AppId } from "./types";
 
@@ -46,11 +46,11 @@ export type SecretMigrationReport =
 
 export const settingsApi = {
   async get(): Promise<Settings> {
-    return await unwrapAs(settingsCommands.getSettings());
+    return await unwrap(settingsCommands.getSettings());
   },
 
   async save(settings: Settings): Promise<boolean> {
-    return await unwrap(settingsCommands.saveSettings(trustArg(settings)));
+    return await unwrap(settingsCommands.saveSettings(settings));
   },
 
   /**
@@ -58,7 +58,7 @@ export const settingsApi = {
    * 其他组件刚保存的修改。同步凭据与统一会话开关不能经此修改。
    */
   async patch(patch: Partial<Settings>): Promise<boolean> {
-    return await unwrap(settingsCommands.patchSettings(trustArg(patch)));
+    return await unwrap(settingsCommands.patchSettings(patch));
   },
 
   /** 是否存在统一 Codex 会话历史的迁移备份（关闭弹窗据此显示"恢复备份"勾选） */

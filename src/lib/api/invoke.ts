@@ -93,24 +93,6 @@ export async function unwrap<T>(
 }
 
 /**
- * 与 `unwrap` 相同，但返回值使用调用方声明的手写类型（REF-02 迁移期）：
- * 命令名与参数仍由生成的绑定检查，只有返回类型尚未切到生成类型的地方使用。
- */
-export async function unwrapAs<T>(
-  result: Promise<
-    { status: "ok"; data: unknown } | { status: "error"; error: unknown }
-  >,
-): Promise<T> {
-  return (await unwrap(result)) as T;
-}
-
-/**
- * 手写的入参类型与生成类型尚未统一时的显式标记（REF-02 迁移期），
- * 方便日后逐个替换为生成类型。
- */
-export const trustArg = <T>(value: unknown): T => value as T;
-
-/**
  * specta 把 Rust 的 `HashMap` 导出为 `Partial<Record<…>>`；JSON 对象里不存在
  * `undefined` 值，所以收窄为 `Record` 是安全的（REF-02）。
  */

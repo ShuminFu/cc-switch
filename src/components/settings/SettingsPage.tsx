@@ -34,6 +34,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { settingsApi } from "@/lib/api";
+import { denseRecord } from "@/lib/api/invoke";
 import { LanguageSettings } from "@/components/settings/LanguageSettings";
 import { ThemeSettings } from "@/components/settings/ThemeSettings";
 import { WindowSettings } from "@/components/settings/WindowSettings";
@@ -299,11 +300,15 @@ export function SettingsPage({
                       onChange={handleAutoSave}
                     />
                     <TerminalSettings
-                      value={settings.preferredTerminal}
+                      value={settings.preferredTerminal ?? undefined}
                       onChange={(terminal) =>
                         handleAutoSave({ preferredTerminal: terminal })
                       }
-                      resumeTemplates={settings.sessionResumeTemplates}
+                      resumeTemplates={
+                        settings.sessionResumeTemplates
+                          ? denseRecord(settings.sessionResumeTemplates)
+                          : undefined
+                      }
                       onResumeTemplatesChange={(templates) =>
                         handleAutoSave({ sessionResumeTemplates: templates })
                       }
@@ -369,13 +374,17 @@ export function SettingsPage({
                             onAppConfigChange={updateAppConfigDir}
                             onBrowseAppConfig={browseAppConfigDir}
                             onResetAppConfig={resetAppConfigDir}
-                            claudeDir={settings.claudeConfigDir}
-                            codexDir={settings.codexConfigDir}
-                            geminiDir={settings.geminiConfigDir}
-                            grokDir={settings.grokConfigDir}
-                            opencodeDir={settings.opencodeConfigDir}
-                            openclawDir={settings.openclawConfigDir}
-                            hermesDir={settings.hermesConfigDir}
+                            claudeDir={settings.claudeConfigDir ?? undefined}
+                            codexDir={settings.codexConfigDir ?? undefined}
+                            geminiDir={settings.geminiConfigDir ?? undefined}
+                            grokDir={settings.grokConfigDir ?? undefined}
+                            opencodeDir={
+                              settings.opencodeConfigDir ?? undefined
+                            }
+                            openclawDir={
+                              settings.openclawConfigDir ?? undefined
+                            }
+                            hermesDir={settings.hermesConfigDir ?? undefined}
                             onDirectoryChange={updateDirectory}
                             onBrowseDirectory={browseDirectory}
                             onResetDirectory={resetDirectory}
@@ -440,9 +449,15 @@ export function SettingsPage({
                         <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
                           <div className="space-y-4">
                             <BackupListSection
-                              backupIntervalHours={settings.backupIntervalHours}
-                              backupRetainCount={settings.backupRetainCount}
-                              backupMaxTotalMb={settings.backupMaxTotalMb}
+                              backupIntervalHours={
+                                settings.backupIntervalHours ?? undefined
+                              }
+                              backupRetainCount={
+                                settings.backupRetainCount ?? undefined
+                              }
+                              backupMaxTotalMb={
+                                settings.backupMaxTotalMb ?? undefined
+                              }
                               onSettingsChange={(updates) =>
                                 handleAutoSave(updates)
                               }
@@ -450,13 +465,17 @@ export function SettingsPage({
                             <CodexMigrationBackupsSection />
                             <StorageSection
                               requestLogRetainDays={
-                                settings.requestLogRetainDays
+                                settings.requestLogRetainDays ?? undefined
                               }
                               streamCheckRetainDays={
-                                settings.streamCheckRetainDays
+                                settings.streamCheckRetainDays ?? undefined
                               }
-                              rollupRetainMonths={settings.rollupRetainMonths}
-                              backupExcludeLogs={settings.backupExcludeLogs}
+                              rollupRetainMonths={
+                                settings.rollupRetainMonths ?? undefined
+                              }
+                              backupExcludeLogs={
+                                settings.backupExcludeLogs ?? undefined
+                              }
                               onSettingsChange={(updates) =>
                                 handleAutoSave(updates)
                               }
@@ -493,13 +512,15 @@ export function SettingsPage({
                         </AccordionTrigger>
                         <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
                           <WebdavSyncSection
-                            config={settings?.webdavSync}
-                            s3Config={settings?.s3Sync}
+                            config={settings?.webdavSync ?? undefined}
+                            s3Config={settings?.s3Sync ?? undefined}
                             settings={settings}
                             onAutoSave={handleAutoSave}
                           />
                           <SyncPassphraseField
-                            value={settings?.syncEncryptionPassphrase}
+                            value={
+                              settings?.syncEncryptionPassphrase ?? undefined
+                            }
                             onSave={(value) =>
                               void handleAutoSave({
                                 syncEncryptionPassphrase: value,
@@ -590,7 +611,9 @@ export function SettingsPage({
 
               <TabsContent value="usage" className="mt-0">
                 <UsageDashboard
-                  refreshIntervalMs={settings?.usageDashboardRefreshIntervalMs}
+                  refreshIntervalMs={
+                    settings?.usageDashboardRefreshIntervalMs ?? undefined
+                  }
                   onRefreshIntervalChange={(usageDashboardRefreshIntervalMs) =>
                     handleAutoSave({ usageDashboardRefreshIntervalMs })
                   }

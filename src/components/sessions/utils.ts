@@ -262,7 +262,7 @@ export const isValidResumeTemplate = (template: string) =>
  */
 export const effectiveResumeCommand = (
   session: Pick<SessionMeta, "providerId" | "sessionId" | "resumeCommand">,
-  templates?: Record<string, string> | null,
+  templates?: Partial<Record<string, string>> | null,
 ): string | undefined => {
   const template = templates?.[session.providerId]?.trim();
   if (template && isValidResumeTemplate(template) && session.resumeCommand) {

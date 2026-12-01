@@ -17,34 +17,25 @@ pub struct CustomEndpoint {
     pub last_used: Option<i64>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 /// 主页面显示的应用配置
+///
+/// 缺失字段取 `Default`（全部显示，Hermes 除外）。结构体级 `default` 与原先逐字段
+/// 的默认值相同，使 specta 把字段导出为必填（REF-02，见 `tests`）。
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct VisibleApps {
-    #[serde(default = "default_true")]
     pub claude: bool,
     #[serde(
         rename = "claude-desktop",
         alias = "claudeDesktop",
-        alias = "claude_desktop",
-        default = "default_true"
+        alias = "claude_desktop"
     )]
     pub claude_desktop: bool,
-    #[serde(default = "default_true")]
     pub codex: bool,
-    #[serde(default = "default_true")]
     pub gemini: bool,
-    #[serde(default = "default_true")]
     pub grokbuild: bool,
-    #[serde(default = "default_true")]
     pub opencode: bool,
-    #[serde(default = "default_true")]
     pub openclaw: bool,
-    #[serde(default)]
     pub hermes: bool,
 }
 
@@ -342,30 +333,25 @@ pub struct CodexOfficialHistoryUnifyMigration {
 ///
 /// 存储设备级别设置，保存在本地 `~/.cc-switch/settings.json`，不随数据库同步。
 /// 这确保了云同步场景下多设备可以独立运作。
+///
+/// 缺失字段取 `AppSettings::default()`：结构体级 `default` 与原先逐字段的默认值
+/// 相同，使 specta 把始终发送的字段导出为必填（REF-02，见 `tests`）。
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     // ===== 设备级 UI 设置 =====
-    #[serde(default = "default_show_in_tray")]
     pub show_in_tray: bool,
-    #[serde(default = "default_minimize_to_tray_on_close")]
     pub minimize_to_tray_on_close: bool,
-    #[serde(default)]
     pub use_app_window_controls: bool,
     /// 是否启用 Claude 插件联动
-    #[serde(default)]
     pub enable_claude_plugin_integration: bool,
     /// 是否跳过 Claude Code 初次安装确认
-    #[serde(default)]
     pub skip_claude_onboarding: bool,
     /// 是否开机自启
-    #[serde(default)]
     pub launch_on_startup: bool,
     /// 静默启动（程序启动时不显示主窗口，仅托盘运行）
-    #[serde(default)]
     pub silent_startup: bool,
     /// 是否在主页面启用本地代理功能（默认关闭）
-    #[serde(default)]
     pub enable_local_proxy: bool,
     /// User has confirmed the local proxy first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,19 +362,15 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_dashboard_refresh_interval_ms: Option<u32>,
     /// Whether to show the failover toggle independently on the main page
-    #[serde(default)]
     pub enable_failover_toggle: bool,
     /// Whether to show the project profile switcher on the main page header
-    #[serde(default = "default_show_profile_switcher")]
     pub show_profile_switcher: bool,
     /// Keep Codex ChatGPT login material in auth.json when switching to third-party providers.
     /// Opt-in: defaults to false so third-party switches cleanly overwrite auth.json.
-    #[serde(default)]
     pub preserve_codex_official_auth_on_switch: bool,
     /// Run official Codex providers under the shared "custom" model_provider id
     /// so official sessions share one resume-history bucket with third-party
     /// providers. Opt-in: defaults to false.
-    #[serde(default)]
     pub unify_codex_session_history: bool,
     /// User opted in (via the enable dialog checkbox) to migrate existing
     /// official sessions ("openai" bucket) into the shared bucket. Persisted so
@@ -404,7 +386,11 @@ pub struct AppSettings {
     /// User has confirmed the common config first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub common_config_confirmed: Option<bool>,
+    /// User has confirmed the WebDAV / S3 auto-sync traffic warning
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sync_confirmed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<LanguageShape>)]
     pub language: Option<String>,
 
     // ===== 主页面显示的应用 =====
@@ -455,10 +441,8 @@ pub struct AppSettings {
 
     // ===== Skill 同步设置 =====
     /// Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
-    #[serde(default)]
     pub skill_sync_method: SyncMethod,
     /// Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
-    #[serde(default)]
     pub skill_storage_location: SkillStorageLocation,
 
     // ===== WebDAV 同步设置 =====
@@ -494,6 +478,7 @@ pub struct AppSettings {
     pub backup_exclude_logs: Option<bool>,
     /// 更新通道（FEAT-14）："stable"（默认）或 "beta"
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<UpdateChannelShape>)]
     pub update_channel: Option<String>,
     /// 签名预设源（FEAT-05）："自动更新"开关；None = 开启
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -535,16 +520,29 @@ pub struct AppSettings {
     pub local_migrations: Option<LocalMigrations>,
 }
 
-fn default_show_in_tray() -> bool {
-    true
+/// `AppSettings.language` in the generated TS (REF-02). Stored as a string;
+/// `normalize` drops anything else.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "AppLanguage")]
+#[allow(dead_code)]
+pub enum LanguageShape {
+    #[serde(rename = "en")]
+    En,
+    #[serde(rename = "zh")]
+    Zh,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
+    #[serde(rename = "ja")]
+    Ja,
 }
 
-fn default_minimize_to_tray_on_close() -> bool {
-    true
-}
-
-fn default_show_profile_switcher() -> bool {
-    true
+/// `AppSettings.updateChannel` in the generated TS (REF-02).
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "UpdateChannel", rename_all = "lowercase")]
+#[allow(dead_code)]
+pub enum UpdateChannelShape {
+    Stable,
+    Beta,
 }
 
 impl Default for AppSettings {
@@ -569,6 +567,7 @@ impl Default for AppSettings {
             failover_confirmed: None,
             first_run_notice_confirmed: None,
             common_config_confirmed: None,
+            auto_sync_confirmed: None,
             language: None,
             visible_apps: None,
             claude_config_dir: None,
@@ -1320,6 +1319,94 @@ pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
 mod tests {
     use super::*;
     use crate::app_config::AppType;
+
+    /// REF-02: `AppSettings` / `VisibleApps` moved from per-field to struct-level
+    /// `serde(default)`. Missing fields must still get the old per-field
+    /// defaults, and the JSON written back must not change.
+    #[test]
+    fn struct_level_defaults_match_the_old_field_defaults() {
+        let empty: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(empty.show_in_tray);
+        assert!(empty.minimize_to_tray_on_close);
+        assert!(empty.show_profile_switcher);
+        assert!(!empty.use_app_window_controls);
+        assert!(!empty.enable_local_proxy);
+        assert!(!empty.unify_codex_session_history);
+        assert_eq!(empty.skill_sync_method, SyncMethod::Auto);
+        assert!(empty.language.is_none() && empty.visible_apps.is_none());
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap(),
+            serde_json::to_value(AppSettings::default()).unwrap()
+        );
+
+        // A legacy file with some fields set keeps them and defaults the rest
+        let legacy = serde_json::json!({
+            "showInTray": false,
+            "language": "zh-TW",
+            "updateChannel": "nightly",
+            "visibleApps": { "claudeDesktop": false, "hermes": true },
+            "unknownFutureField": 1
+        });
+        let parsed: AppSettings = serde_json::from_value(legacy).unwrap();
+        assert!(!parsed.show_in_tray);
+        assert!(parsed.minimize_to_tray_on_close);
+        assert!(parsed.show_profile_switcher);
+        // Stored strings are not validated on read (TS-only unions)
+        assert_eq!(parsed.update_channel.as_deref(), Some("nightly"));
+        let apps = parsed.visible_apps.as_ref().unwrap();
+        assert!(!apps.claude_desktop && apps.hermes);
+        assert!(apps.claude && apps.codex && apps.gemini && apps.grokbuild);
+        assert!(apps.opencode && apps.openclaw);
+
+        let empty_apps: VisibleApps = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            serde_json::to_value(&empty_apps).unwrap(),
+            serde_json::to_value(VisibleApps::default()).unwrap()
+        );
+
+        // Serialization is unchanged: every non-Option field is always written
+        let written = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(written["showInTray"], false);
+        assert_eq!(written["showProfileSwitcher"], true);
+        assert_eq!(written["visibleApps"]["claude-desktop"], false);
+        let round_trip: AppSettings = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&round_trip).unwrap(), written);
+        // Unset confirmations are still omitted from the JSON
+        assert!(written.get("autoSyncConfirmed").is_none());
+    }
+
+    /// The frontend has always sent `autoSyncConfirmed`; the backend dropped it, so
+    /// the auto-sync warning came back every time (drift found by REF-02).
+    #[test]
+    fn auto_sync_confirmation_is_kept() {
+        let parsed: AppSettings =
+            serde_json::from_value(serde_json::json!({ "autoSyncConfirmed": true })).unwrap();
+        assert_eq!(parsed.auto_sync_confirmed, Some(true));
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap()["autoSyncConfirmed"],
+            true
+        );
+    }
+
+    #[test]
+    fn settings_shapes_match_their_wire_values() {
+        let wire = |v: serde_json::Value| v.as_str().unwrap().to_string();
+        assert_eq!(
+            [
+                LanguageShape::En,
+                LanguageShape::Zh,
+                LanguageShape::ZhTw,
+                LanguageShape::Ja,
+            ]
+            .map(|l| wire(serde_json::to_value(l).unwrap())),
+            ["en", "zh", "zh-TW", "ja"]
+        );
+        assert_eq!(
+            [UpdateChannelShape::Stable, UpdateChannelShape::Beta]
+                .map(|c| wire(serde_json::to_value(c).unwrap())),
+            ["stable", "beta"]
+        );
+    }
 
     #[test]
     #[serial_test::serial]

@@ -2,6 +2,7 @@ import { renderHook, act, waitFor } from "@testing-library/react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { useDirectorySettings } from "@/hooks/useDirectorySettings";
 import type { SettingsFormState } from "@/hooks/useSettingsForm";
+import { settingsFixture } from "../utils/settingsFixture";
 
 const getAppConfigDirOverrideMock = vi.hoisted(() => vi.fn());
 const getConfigDirMock = vi.hoisted(() => vi.fn());
@@ -43,9 +44,7 @@ vi.mock("react-i18next", () => ({
 const createSettings = (
   overrides: Partial<SettingsFormState> = {},
 ): SettingsFormState => ({
-  showInTray: true,
-  minimizeToTrayOnClose: true,
-  enableClaudePluginIntegration: false,
+  ...settingsFixture(),
   claudeConfigDir: "/claude/custom",
   codexConfigDir: "/codex/custom",
   grokConfigDir: "/grok/custom",

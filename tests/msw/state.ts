@@ -7,6 +7,7 @@ import type {
   Settings,
 } from "@/types";
 import { deepClone } from "@/utils/deepClone";
+import { settingsFixture } from "../utils/settingsFixture";
 
 type ProvidersByApp = Record<AppId, Record<string, Provider>>;
 type CurrentProviderState = Record<AppId, string>;
@@ -95,14 +96,11 @@ let liveProviderIds: LiveProviderIdsByApp = {
   openclaw: [],
   hermes: [],
 };
-let settingsState: Settings = {
-  showInTray: true,
-  minimizeToTrayOnClose: true,
-  enableClaudePluginIntegration: false,
+let settingsState: Settings = settingsFixture({
   claudeConfigDir: "/default/claude",
   codexConfigDir: "/default/codex",
   language: "zh",
-};
+});
 let appConfigDirOverride: string | null = null;
 const sessionMessageKey = (providerId: string, sourcePath: string) =>
   `${providerId}:${sourcePath}`;
@@ -215,14 +213,11 @@ export const resetProviderState = () => {
   sessionsState = createDefaultSessions();
   sessionMessagesState = createDefaultSessionMessages();
   sessionAnnotationsState = [];
-  settingsState = {
-    showInTray: true,
-    minimizeToTrayOnClose: true,
-    enableClaudePluginIntegration: false,
+  settingsState = settingsFixture({
     claudeConfigDir: "/default/claude",
     codexConfigDir: "/default/codex",
     language: "zh",
-  };
+  });
   appConfigDirOverride = null;
   mcpConfigs = {
     claude: {

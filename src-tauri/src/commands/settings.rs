@@ -90,12 +90,14 @@ pub(crate) fn apply_settings_patch(
     serde_json::from_value(value).map_err(|e| format!("invalid settings patch: {e}"))
 }
 
-/// 部分更新设置（UX-13）
+/// 部分更新设置（UX-13）。入参原样是 JSON 对象，TS 中类型为 `AppSettings` 的部分字段（REF-02）
 #[tauri::command]
 #[specta::specta]
-pub async fn patch_settings(patch: serde_json::Value) -> Result<bool, AppError> {
+pub async fn patch_settings(
+    patch: crate::bindings::Shaped<crate::bindings::PatchOf<crate::settings::AppSettings>>,
+) -> Result<bool, AppError> {
     let existing = crate::settings::get_settings();
-    let merged = apply_settings_patch(&existing, &patch)?;
+    let merged = apply_settings_patch(&existing, &patch.into_inner())?;
     crate::settings::update_settings(merged).map_err(|e| e.to_string())?;
     Ok(true)
 }

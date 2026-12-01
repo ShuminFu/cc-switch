@@ -53,6 +53,50 @@ impl<T: specta::Type> specta::Type for Shaped<T> {
     }
 }
 
+/// TS type of a partial update of `T` (REF-02): `T`'s object type with every
+/// field optional, like TS `Partial<T>`. Only describes the type; use it as
+/// `Shaped<PatchOf<T>>` so the command still receives the raw JSON object.
+pub struct PatchOf<T>(std::marker::PhantomData<T>);
+
+impl<T: specta::Type> specta::Type for PatchOf<T> {
+    fn inline(
+        type_map: &mut specta::TypeCollection,
+        generics: specta::Generics,
+    ) -> specta::datatype::DataType {
+        use specta::datatype::{DataType, StructFields};
+        use specta::internal::construct;
+
+        let DataType::Struct(inner) = T::inline(type_map, generics) else {
+            panic!("PatchOf<T> needs a struct type");
+        };
+        let StructFields::Named(named) = inner.fields() else {
+            panic!("PatchOf<T> needs named fields");
+        };
+        let fields = named
+            .fields()
+            .iter()
+            .map(|(name, field)| {
+                (
+                    name.clone(),
+                    construct::field(
+                        true,
+                        field.flatten(),
+                        field.deprecated().cloned(),
+                        field.docs().clone(),
+                        field.ty().cloned(),
+                    ),
+                )
+            })
+            .collect();
+        DataType::Struct(construct::r#struct(
+            inner.name().clone(),
+            None,
+            inner.generics().clone(),
+            construct::struct_named(fields, named.tag().clone()),
+        ))
+    }
+}
+
 /// Exported as TS `unknown` (REF-24); see [`ExtraFields`].
 pub struct TsUnknown;
 

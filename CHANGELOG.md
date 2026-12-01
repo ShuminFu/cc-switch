@@ -129,6 +129,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The cloud auto-sync traffic warning is remembered** (REF-02): confirming it when turning on WebDAV / S3 auto-sync is now saved, so the warning no longer comes back every time auto-sync is switched on.
 - **Keyboard access** (DEP-04): rows in the models.dev pricing picker can be focused and selected with Enter or Space, and the OpenClaw workspace folder link is a real button.
 - **Consistent "local routing" and "takeover" wording** (UX-20): the takeover wizard, command palette, Doctor, activity log, live-config preview and request replay no longer say "local proxy" or "proxy takeover"; Chinese, Traditional Chinese and Japanese use one translation per term (本地路由 / 路由接管, ローカルルーティング / ルーティング引き継ぎ), and the Japanese outbound-proxy "saved" message no longer says "routing". A test keeps the avoided terms out of all four languages.
 - **One terminal launcher for every "open in terminal" action** (REF-14): the provider terminal, session resume and the Hermes dashboard now share one implementation. The temporary provider config holding the API key is deleted as soon as `claude` exits (it was left in the temp folder before), launcher scripts get random owner-only names, session resume loads your shell's PATH in kitty / Alacritty / WezTerm on macOS, and Linux uses the correct "execute" flag for xfce4-terminal, mate-terminal and kitty in both flows.

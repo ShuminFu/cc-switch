@@ -2,6 +2,7 @@ import { renderHook, act, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import i18n from "i18next";
 import { useSettingsForm } from "@/hooks/useSettingsForm";
+import { settingsFixture } from "../utils/settingsFixture";
 
 const useSettingsQueryMock = vi.fn();
 
@@ -164,14 +165,16 @@ describe("useSettingsForm Hook", () => {
     (i18n as any).language = "zh";
 
     act(() => {
-      result.current.resetSettings({
-        showInTray: false,
-        minimizeToTrayOnClose: false,
-        enableClaudePluginIntegration: true,
-        claudeConfigDir: "  /reset  ",
-        codexConfigDir: "   ",
-        language: "zh",
-      });
+      result.current.resetSettings(
+        settingsFixture({
+          showInTray: false,
+          minimizeToTrayOnClose: false,
+          enableClaudePluginIntegration: true,
+          claudeConfigDir: "  /reset  ",
+          codexConfigDir: "   ",
+          language: "zh",
+        }),
+      );
     });
 
     const settings = result.current.settings!;

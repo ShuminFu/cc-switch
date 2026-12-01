@@ -7,9 +7,9 @@
 
 export const commands = {
 /**
- * 部分更新设置（UX-13）
+ * 部分更新设置（UX-13）。入参原样是 JSON 对象，TS 中类型为 `AppSettings` 的部分字段（REF-02）
  */
-async patchSettings(patch: JsonValue) : Promise<Result<boolean, CommandErrorPayload>> {
+async patchSettings(patch: { showInTray?: boolean; minimizeToTrayOnClose?: boolean; useAppWindowControls?: boolean; enableClaudePluginIntegration?: boolean; skipClaudeOnboarding?: boolean; launchOnStartup?: boolean; silentStartup?: boolean; enableLocalProxy?: boolean; proxyConfirmed?: boolean | null; usageConfirmed?: boolean | null; usageDashboardRefreshIntervalMs?: number | null; enableFailoverToggle?: boolean; showProfileSwitcher?: boolean; preserveCodexOfficialAuthOnSwitch?: boolean; unifyCodexSessionHistory?: boolean; unifyCodexMigrateExisting?: boolean | null; failoverConfirmed?: boolean | null; firstRunNoticeConfirmed?: boolean | null; commonConfigConfirmed?: boolean | null; autoSyncConfirmed?: boolean | null; language?: AppLanguage | null; visibleApps?: VisibleApps | null; claudeConfigDir?: string | null; codexConfigDir?: string | null; geminiConfigDir?: string | null; grokConfigDir?: string | null; opencodeConfigDir?: string | null; openclawConfigDir?: string | null; hermesConfigDir?: string | null; currentProviderClaude?: string | null; currentProviderClaudeDesktop?: string | null; currentProviderCodex?: string | null; currentProviderGemini?: string | null; currentProviderGrokbuild?: string | null; currentProviderOpencode?: string | null; currentProviderOpenclaw?: string | null; currentProviderHermes?: string | null; skillSyncMethod?: SyncMethod; skillStorageLocation?: SkillStorageLocation; webdavSync?: WebDavSyncSettings | null; s3Sync?: S3SyncSettings | null; webdavBackup?: JsonValue | null; backupIntervalHours?: number | null; backupRetainCount?: number | null; requestLogRetainDays?: number | null; streamCheckRetainDays?: number | null; rollupRetainMonths?: number | null; backupExcludeLogs?: boolean | null; updateChannel?: UpdateChannel | null; presetFeedEnabled?: boolean | null; presetFeedUrl?: string | null; syncEncryptionPassphrase?: string | null; syncCategories?: SyncCategories | null; backupMaxTotalMb?: number | null; logProxyBodies?: boolean | null; previewLiveChanges?: boolean | null; preferredTerminal?: string | null; sessionResumeTemplates?: Partial<{ [key in string]: string }> | null; localMigrations?: LocalMigrations | null }) : Promise<Result<boolean, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("patch_settings", { patch }) };
 } catch (e) {
@@ -270,32 +270,40 @@ async setLogConfig(config: LogConfig) : Promise<Result<boolean, CommandErrorPayl
 /** user-defined types **/
 
 /**
+ * `AppSettings.language` in the generated TS (REF-02). Stored as a string;
+ * `normalize` drops anything else.
+ */
+export type AppLanguage = "en" | "zh" | "zh-TW" | "ja"
+/**
  * 应用设置结构
  * 
  * 存储设备级别设置，保存在本地 `~/.cc-switch/settings.json`，不随数据库同步。
  * 这确保了云同步场景下多设备可以独立运作。
+ * 
+ * 缺失字段取 `AppSettings::default()`：结构体级 `default` 与原先逐字段的默认值
+ * 相同，使 specta 把始终发送的字段导出为必填（REF-02，见 `tests`）。
  */
-export type AppSettings = { showInTray?: boolean; minimizeToTrayOnClose?: boolean; useAppWindowControls?: boolean; 
+export type AppSettings = { showInTray: boolean; minimizeToTrayOnClose: boolean; useAppWindowControls: boolean; 
 /**
  * 是否启用 Claude 插件联动
  */
-enableClaudePluginIntegration?: boolean; 
+enableClaudePluginIntegration: boolean; 
 /**
  * 是否跳过 Claude Code 初次安装确认
  */
-skipClaudeOnboarding?: boolean; 
+skipClaudeOnboarding: boolean; 
 /**
  * 是否开机自启
  */
-launchOnStartup?: boolean; 
+launchOnStartup: boolean; 
 /**
  * 静默启动（程序启动时不显示主窗口，仅托盘运行）
  */
-silentStartup?: boolean; 
+silentStartup: boolean; 
 /**
  * 是否在主页面启用本地代理功能（默认关闭）
  */
-enableLocalProxy?: boolean; 
+enableLocalProxy: boolean; 
 /**
  * User has confirmed the local proxy first-run notice
  */
@@ -307,22 +315,22 @@ usageConfirmed?: boolean | null; usageDashboardRefreshIntervalMs?: number | null
 /**
  * Whether to show the failover toggle independently on the main page
  */
-enableFailoverToggle?: boolean; 
+enableFailoverToggle: boolean; 
 /**
  * Whether to show the project profile switcher on the main page header
  */
-showProfileSwitcher?: boolean; 
+showProfileSwitcher: boolean; 
 /**
  * Keep Codex ChatGPT login material in auth.json when switching to third-party providers.
  * Opt-in: defaults to false so third-party switches cleanly overwrite auth.json.
  */
-preserveCodexOfficialAuthOnSwitch?: boolean; 
+preserveCodexOfficialAuthOnSwitch: boolean; 
 /**
  * Run official Codex providers under the shared "custom" model_provider id
  * so official sessions share one resume-history bucket with third-party
  * providers. Opt-in: defaults to false.
  */
-unifyCodexSessionHistory?: boolean; 
+unifyCodexSessionHistory: boolean; 
 /**
  * User opted in (via the enable dialog checkbox) to migrate existing
  * official sessions ("openai" bucket) into the shared bucket. Persisted so
@@ -340,7 +348,11 @@ firstRunNoticeConfirmed?: boolean | null;
 /**
  * User has confirmed the common config first-run notice
  */
-commonConfigConfirmed?: boolean | null; language?: string | null; visibleApps?: VisibleApps | null; claudeConfigDir?: string | null; codexConfigDir?: string | null; geminiConfigDir?: string | null; grokConfigDir?: string | null; opencodeConfigDir?: string | null; openclawConfigDir?: string | null; hermesConfigDir?: string | null; 
+commonConfigConfirmed?: boolean | null; 
+/**
+ * User has confirmed the WebDAV / S3 auto-sync traffic warning
+ */
+autoSyncConfirmed?: boolean | null; language?: AppLanguage | null; visibleApps?: VisibleApps | null; claudeConfigDir?: string | null; codexConfigDir?: string | null; geminiConfigDir?: string | null; grokConfigDir?: string | null; opencodeConfigDir?: string | null; openclawConfigDir?: string | null; hermesConfigDir?: string | null; 
 /**
  * 当前 Claude 供应商 ID（本地存储，优先于数据库 is_current）
  */
@@ -376,11 +388,11 @@ currentProviderHermes?: string | null;
 /**
  * Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
  */
-skillSyncMethod?: SyncMethod; 
+skillSyncMethod: SyncMethod; 
 /**
  * Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
  */
-skillStorageLocation?: SkillStorageLocation; webdavSync?: WebDavSyncSettings | null; s3Sync?: S3SyncSettings | null; webdavBackup?: JsonValue | null; 
+skillStorageLocation: SkillStorageLocation; webdavSync?: WebDavSyncSettings | null; s3Sync?: S3SyncSettings | null; webdavBackup?: JsonValue | null; 
 /**
  * Auto-backup interval in hours (default 24, 0 = disabled)
  */
@@ -408,7 +420,7 @@ backupExcludeLogs?: boolean | null;
 /**
  * 更新通道（FEAT-14）："stable"（默认）或 "beta"
  */
-updateChannel?: string | null; 
+updateChannel?: UpdateChannel | null; 
 /**
  * 签名预设源（FEAT-05）："自动更新"开关；None = 开启
  */
@@ -651,9 +663,16 @@ export type SyncMethod =
  */
 "copy"
 /**
- * 主页面显示的应用配置
+ * `AppSettings.updateChannel` in the generated TS (REF-02).
  */
-export type VisibleApps = { claude?: boolean; "claude-desktop"?: boolean; codex?: boolean; gemini?: boolean; grokbuild?: boolean; opencode?: boolean; openclaw?: boolean; hermes?: boolean }
+export type UpdateChannel = "stable" | "beta"
+/**
+ * 主页面显示的应用配置
+ * 
+ * 缺失字段取 `Default`（全部显示，Hermes 除外）。结构体级 `default` 与原先逐字段
+ * 的默认值相同，使 specta 把字段导出为必填（REF-02，见 `tests`）。
+ */
+export type VisibleApps = { claude: boolean; "claude-desktop": boolean; codex: boolean; gemini: boolean; grokbuild: boolean; opencode: boolean; openclaw: boolean; hermes: boolean }
 /**
  * WebDAV 同步设置
  */

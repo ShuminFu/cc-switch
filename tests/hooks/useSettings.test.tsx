@@ -2,6 +2,7 @@ import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { useSettings } from "@/hooks/useSettings";
 import type { Settings } from "@/types";
+import { settingsFixture } from "../utils/settingsFixture";
 
 const mutateAsyncMock = vi.fn();
 const useSettingsQueryMock = vi.fn();
@@ -153,10 +154,7 @@ describe("useSettings hook", () => {
     toastSuccessMock.mockReset();
     window.localStorage.clear();
 
-    serverSettings = {
-      showInTray: true,
-      minimizeToTrayOnClose: true,
-      enableClaudePluginIntegration: false,
+    serverSettings = settingsFixture({
       skipClaudeOnboarding: true,
       claudeConfigDir: "/server/claude",
       codexConfigDir: "/server/codex",
@@ -164,7 +162,7 @@ describe("useSettings hook", () => {
       opencodeConfigDir: "/server/opencode",
       openclawConfigDir: "/server/openclaw",
       language: "zh",
-    };
+    });
 
     useSettingsQueryMock.mockReturnValue({
       data: serverSettings,
@@ -427,7 +425,9 @@ describe("useSettings hook", () => {
     });
 
     // 修复生效：读的是缓存实时值 true，payload=false，差异触发 clear_claude_config
-    expect(applyClaudePluginConfigMock).toHaveBeenCalledWith({ official: true });
+    expect(applyClaudePluginConfigMock).toHaveBeenCalledWith({
+      official: true,
+    });
     expect(syncCurrentProvidersLiveMock).toHaveBeenCalled();
   });
 
