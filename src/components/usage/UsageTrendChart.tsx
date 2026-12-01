@@ -14,7 +14,7 @@ import {
 import { useUsageTrends } from "@/lib/query/usage";
 import { fmtInt, getLocaleFromLanguage, parseFiniteNumber } from "./format";
 import { resolveUsageRange } from "@/lib/usageRange";
-import { useMoneyFormatter } from "./useMoneyFormatter";
+import { useDisplayCurrency, useMoneyFormatter } from "./useMoneyFormatter";
 import { useQuotaWindows } from "@/lib/query/usageInsights";
 import { quotaBandsForChart } from "./quotaBands";
 import type { UsageRangeSelection } from "@/types/usage";
@@ -38,6 +38,7 @@ export function UsageTrendChart({
 }: UsageTrendChartProps) {
   const { t, i18n } = useTranslation();
   const money = useMoneyFormatter();
+  const displayCurrency = useDisplayCurrency();
   const { startDate, endDate } = resolveUsageRange(range);
   const {
     data: trends,
@@ -99,7 +100,8 @@ export function UsageTrendChart({
         outputTokens: stat.totalOutputTokens,
         cacheCreationTokens: stat.totalCacheCreationTokens,
         cacheReadTokens: stat.totalCacheReadTokens,
-        cost: cost ?? null,
+        // 换算为显示货币（USE-F5），坐标轴刻度与提示都以该货币为单位
+        cost: cost == null ? null : displayCurrency.convert(cost),
       };
     }) || [];
 
@@ -112,12 +114,25 @@ export function UsageTrendChart({
   const quotaLabel = (tier: string) =>
     t(`usageInsights.quota.tiers.${tier}`, tier.replace(/_/g, " "));
 
-  const CustomTooltip = ({ active, payload, label }: any) => {
+  const CustomTooltip = ({
+    active,
+    payload,
+    label,
+  }: {
+    active?: boolean;
+    payload?: Array<{
+      color?: string;
+      name?: string;
+      dataKey?: string | number;
+      value?: number;
+    }>;
+    label?: string;
+  }) => {
     if (active && payload && payload.length) {
       return (
         <div className="rounded-lg border bg-background/95 p-3 shadow-lg backdrop-blur-md">
           <p className="mb-2 font-medium">{label}</p>
-          {payload.map((entry: any, index: number) => (
+          {payload.map((entry, index) => (
             <div
               key={index}
               className="flex items-center gap-2 text-sm"
@@ -130,7 +145,9 @@ export function UsageTrendChart({
               <span className="font-medium">{entry.name}:</span>
               <span>
                 {entry.dataKey === "cost"
-                  ? money(entry.value, 6)
+                  ? typeof entry.value === "number"
+                    ? displayCurrency.format(entry.value, 6)
+                    : "--"
                   : fmtInt(entry.value, dateLocale)}
               </span>
             </div>
@@ -206,7 +223,9 @@ export function UsageTrendChart({
               axisLine={false}
               tickLine={false}
               tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
-              tickFormatter={(value) => `$${value}`}
+              tickFormatter={(value: number) =>
+                displayCurrency.format(value, Number.isInteger(value) ? 0 : 2)
+              }
             />
             {quotaBands.map((band) => (
               <ReferenceArea

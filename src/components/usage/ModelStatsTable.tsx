@@ -9,7 +9,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useModelStats } from "@/lib/query/usage";
-import { fmtUsd } from "./format";
+import { useMoneyFormatter } from "./useMoneyFormatter";
 import type { UsageRangeSelection } from "@/types/usage";
 
 interface ModelStatsTableProps {
@@ -28,6 +28,7 @@ export function ModelStatsTable({
   refreshIntervalMs,
 }: ModelStatsTableProps) {
   const { t } = useTranslation();
+  const money = useMoneyFormatter();
   const {
     data: stats,
     isLoading,
@@ -110,10 +111,10 @@ export function ModelStatsTable({
                       ≥
                     </span>
                   )}
-                  {fmtUsd(stat.totalCost, 4)}
+                  {money(stat.totalCost, 4)}
                 </TableCell>
                 <TableCell className="text-right">
-                  {fmtUsd(stat.avgCostPerRequest, 6)}
+                  {money(stat.avgCostPerRequest, 6)}
                 </TableCell>
               </TableRow>
             ))

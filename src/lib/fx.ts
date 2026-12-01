@@ -79,3 +79,39 @@ export function formatMoney(
     return `${converted.toFixed(digits)} ${target}`;
   }
 }
+
+/**
+ * The currency amounts are actually shown in: the display currency when it
+ * has a rate, otherwise USD (same fallback as `formatMoney`).
+ */
+export function effectiveDisplayCurrency(
+  fx: Pick<FxConfig, "displayCurrency" | "rates"> | undefined,
+): string {
+  const target = (fx?.displayCurrency || BASE_CURRENCY).toUpperCase();
+  return rateFor(fx, target) == null ? BASE_CURRENCY : target;
+}
+
+/**
+ * Format an amount that is already in `currency` (e.g. a chart value that was
+ * converted up front, or an axis tick). USD keeps the `$1.23` style used
+ * elsewhere in the dashboard.
+ */
+export function formatCurrencyAmount(
+  amount: number,
+  currency: string,
+  digits: number,
+  locale: string = "en-US",
+): string {
+  const code = currency.toUpperCase();
+  if (code === BASE_CURRENCY) return `$${amount.toFixed(digits)}`;
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency: code,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(amount);
+  } catch {
+    return `${amount.toFixed(digits)} ${code}`;
+  }
+}

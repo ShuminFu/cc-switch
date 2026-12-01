@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { convertAmount, formatMoney, isCurrencyCode, rateFor } from "@/lib/fx";
+import {
+  convertAmount,
+  effectiveDisplayCurrency,
+  formatCurrencyAmount,
+  formatMoney,
+  isCurrencyCode,
+  rateFor,
+} from "@/lib/fx";
 
 const fx = { displayCurrency: "CNY", rates: { CNY: 7.2, EUR: 0.9 } };
 
@@ -28,5 +35,15 @@ describe("fx helpers", () => {
     expect(isCurrencyCode(" usd ")).toBe(true);
     expect(isCurrencyCode("tokens")).toBe(false);
     expect(isCurrencyCode(null)).toBe(false);
+  });
+
+  it("resolves the effective display currency and formats converted amounts", () => {
+    expect(effectiveDisplayCurrency(fx)).toBe("CNY");
+    expect(
+      effectiveDisplayCurrency({ displayCurrency: "JPY", rates: {} }),
+    ).toBe("USD");
+    expect(effectiveDisplayCurrency(undefined)).toBe("USD");
+    expect(formatCurrencyAmount(72, "CNY", 0, "en-US")).toBe("CN¥72");
+    expect(formatCurrencyAmount(0.5, "USD", 2)).toBe("$0.50");
   });
 });

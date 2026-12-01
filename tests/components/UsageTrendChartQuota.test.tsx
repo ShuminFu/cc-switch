@@ -38,6 +38,11 @@ vi.mock("@/lib/query/usageInsights", () => ({
 
 vi.mock("@/components/usage/useMoneyFormatter", () => ({
   useMoneyFormatter: () => (usd: unknown) => `$${Number(usd).toFixed(2)}`,
+  useDisplayCurrency: () => ({
+    currency: "USD",
+    convert: (usd: number) => usd,
+    format: (amount: number, digits = 2) => `$${amount.toFixed(digits)}`,
+  }),
 }));
 
 describe("UsageTrendChart quota overlay", () => {

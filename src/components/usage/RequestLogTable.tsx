@@ -27,12 +27,8 @@ import {
 } from "@/types/usage";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
-import {
-  fmtInt,
-  fmtUsd,
-  getLocaleFromLanguage,
-  parseFiniteNumber,
-} from "./format";
+import { useMoneyFormatter } from "./useMoneyFormatter";
+import { fmtInt, getLocaleFromLanguage, parseFiniteNumber } from "./format";
 
 interface RequestLogTableProps {
   range: UsageRangeSelection;
@@ -54,6 +50,7 @@ export function RequestLogTable({
   onRangeChange,
 }: RequestLogTableProps) {
   const { t, i18n } = useTranslation();
+  const money = useMoneyFormatter();
 
   // 应用/Provider/模型筛选已上移到 Dashboard 顶栏（全局生效）；
   // 这里只保留日志特有的状态码筛选。
@@ -305,7 +302,7 @@ export function RequestLogTable({
                           >
                             {unpriced
                               ? t("usage.unpriced", "未定价")
-                              : fmtUsd(log.totalCostUsd, 4)}
+                              : money(log.totalCostUsd, 4)}
                           </div>
                           {parseFiniteNumber(log.costMultiplier) != null &&
                             parseFiniteNumber(log.costMultiplier) !== 1 && (

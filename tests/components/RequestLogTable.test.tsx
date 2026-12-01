@@ -24,6 +24,16 @@ vi.mock("@/lib/query/usage", () => ({
   useRequestLogs: (args: unknown) => useRequestLogsMock(args),
 }));
 
+const fxConfigMock = vi.hoisted(() => ({
+  current: undefined as
+    | { displayCurrency: string; rates: Record<string, number> }
+    | undefined,
+}));
+
+vi.mock("@/lib/query/usageInsights", () => ({
+  useFxConfig: () => ({ data: fxConfigMock.current }),
+}));
+
 vi.mock("@/components/ui/button", () => ({
   Button: ({ children, ...props }: any) => (
     <button {...props}>{children}</button>
@@ -57,6 +67,7 @@ vi.mock("@/components/ui/table", () => ({
 
 describe("RequestLogTable", () => {
   beforeEach(() => {
+    fxConfigMock.current = undefined;
     useRequestLogsMock.mockReset();
     useRequestLogsMock.mockImplementation(
       ({ page = 0, pageSize = 20 }: { page?: number; pageSize?: number }) => ({
@@ -157,5 +168,47 @@ describe("RequestLogTable", () => {
         }),
       );
     });
+  });
+
+  it("shows request costs in the display currency (USE-F5)", () => {
+    const log = {
+      requestId: "r1",
+      createdAt: 1_710_000_000,
+      providerName: "P",
+      appType: "claude",
+      model: "m",
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      totalCostUsd: "1.5",
+      costMultiplier: "1",
+      statusCode: 200,
+      latencyMs: 1000,
+    };
+    useRequestLogsMock.mockImplementation(() => ({
+      data: { data: [log], total: 1, page: 0, pageSize: 20 },
+      isLoading: false,
+    }));
+    const range: UsageRangeSelection = { preset: "today" };
+
+    const { rerender } = render(
+      <RequestLogTable
+        range={range}
+        rangeLabel="Today"
+        refreshIntervalMs={0}
+      />,
+    );
+    expect(screen.getByText("$1.5000")).toBeInTheDocument();
+
+    fxConfigMock.current = { displayCurrency: "CNY", rates: { CNY: 7 } };
+    rerender(
+      <RequestLogTable
+        range={range}
+        rangeLabel="Today"
+        refreshIntervalMs={0}
+      />,
+    );
+    expect(screen.getByText("CN¥10.5000")).toBeInTheDocument();
   });
 });
