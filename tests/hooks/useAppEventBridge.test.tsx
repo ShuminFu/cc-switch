@@ -6,9 +6,12 @@ import { createTestQueryClient } from "../utils/testQueryClient";
 import { queryKeys } from "@/lib/query/keys";
 import type { AppId } from "@/lib/api";
 
-vi.mock("@/hooks/useDesktopNotifications", () => ({
+vi.mock("@/hooks/useDesktopNotifications", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useDesktopNotifications")>()),
   useDesktopNotifications: () => undefined,
 }));
+const toastMock = vi.hoisted(() => ({ warning: vi.fn(), error: vi.fn() }));
+vi.mock("sonner", () => ({ toast: toastMock }));
 const listenSpy = vi.hoisted(() => ({ calls: [] as string[] }));
 vi.mock("@/lib/safeListen", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/safeListen")>();
@@ -24,6 +27,7 @@ vi.mock("@/lib/safeListen", async (importOriginal) => {
 });
 
 import { useAppEventBridge } from "@/hooks/useAppEventBridge";
+import { useEnLocale } from "../utils/enLocale";
 
 // App re-renders the bridge with every active-app change.
 function Harness({ activeApp }: { activeApp: AppId }) {
@@ -90,5 +94,37 @@ describe("provider-switched bridge (CCS-1031)", () => {
     expect(tauriListenerCount("provider-switched")).toBe(1);
     view.unmount();
     expect(tauriListenerCount("provider-switched")).toBe(0);
+  });
+});
+
+describe("budget alert toast (CCS-1039)", () => {
+  useEnLocale([
+    "apps.claude",
+    "routing.budget.alertWarning",
+    "routing.budget.period.daily",
+  ]);
+
+  it("names the app, not its id", async () => {
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <Harness activeApp="codex" />
+      </QueryClientProvider>,
+    );
+    await settle();
+    await act(async () => {
+      emitTauriEvent("budget-alert", {
+        threshold: 80,
+        usage: {
+          scope: { kind: "app", app: "claude" },
+          period: "daily",
+          spentUsd: 8,
+          limitUsd: 10,
+          percent: 80,
+        },
+      });
+    });
+    expect(toastMock.warning).toHaveBeenCalledWith(
+      "Claude has used 80 % of its Today budget ($8.00 of $10.00)",
+    );
   });
 });

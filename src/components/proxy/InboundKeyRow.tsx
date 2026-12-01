@@ -8,16 +8,17 @@ import { RotateCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import type { InboundKeyView } from "@/types/proxy";
+import { appLocale } from "@/lib/intlFormat";
 
 export const usd = (n: number) => `$${n.toFixed(n >= 1 ? 2 : 4)}`;
 
 /** Local date of a unix timestamp (seconds). */
 export const fmtDate = (seconds: number) =>
-  new Date(seconds * 1000).toLocaleDateString();
+  new Date(seconds * 1000).toLocaleDateString(appLocale());
 
 /** Local date and time of a unix timestamp (seconds). */
 const fmtDateTime = (seconds: number) =>
-  new Date(seconds * 1000).toLocaleString();
+  new Date(seconds * 1000).toLocaleString(appLocale());
 
 export function InboundKeyRow({
   view,

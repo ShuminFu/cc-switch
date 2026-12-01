@@ -4,7 +4,10 @@ import { toast } from "sonner";
 import { providersApi, type ProviderSwitchEvent } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
-import { useDesktopNotifications } from "@/hooks/useDesktopNotifications";
+import {
+  budgetScopeLabel,
+  useDesktopNotifications,
+} from "@/hooks/useDesktopNotifications";
 import type { BudgetAlert } from "@/types/routing";
 
 interface SyncStatusUpdatedPayload {
@@ -51,12 +54,7 @@ export function useAppEventBridge() {
   // CCS-701: a spend budget crossed 80 % / 100 %.
   useTauriEvent<BudgetAlert>("budget-alert", (alert) => {
     const { usage, threshold } = alert;
-    const scope =
-      usage.scope.kind === "global"
-        ? t("routing.budget.global")
-        : usage.scope.kind === "app"
-          ? usage.scope.app
-          : usage.scope.providerId;
+    const scope = budgetScopeLabel(usage.scope, t, queryClient);
     const message = t(
       threshold >= 100
         ? "routing.budget.alertExhausted"

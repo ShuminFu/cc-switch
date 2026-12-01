@@ -1,4 +1,5 @@
 import { SUPPORTED_LANGUAGES as SUPPORTED_UI_LANGUAGES } from "@/i18n/languages";
+import { appLocale } from "@/lib/intlFormat";
 export function parseFiniteNumber(value: unknown): number | null {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : null;
@@ -91,10 +92,10 @@ export function formatTokensShort(
   if (normalizedLang.startsWith("zh") || normalizedLang.startsWith("ja")) {
     if (value >= 1e8) return `${(value / 1e8).toFixed(2)} 亿`;
     if (value >= 1e4) return `${(value / 1e4).toFixed(decimals)} 万`;
-    return value.toLocaleString();
+    return value.toLocaleString(appLocale());
   }
   if (value >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
   if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
   if (value >= 1e3) return `${(value / 1e3).toFixed(decimals)}K`;
-  return value.toLocaleString();
+  return value.toLocaleString(appLocale());
 }

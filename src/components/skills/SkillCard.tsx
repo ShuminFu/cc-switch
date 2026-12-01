@@ -14,6 +14,7 @@ import { ExternalLink, Download, Trash2, Loader2 } from "lucide-react";
 import { settingsApi } from "@/lib/api";
 import type { DiscoverableSkill } from "@/lib/api/skills";
 import { logError } from "@/lib/log";
+import { useFormatters } from "@/hooks/useFormatters";
 
 type SkillCardSkill = DiscoverableSkill & { installed: boolean };
 
@@ -31,6 +32,7 @@ export function SkillCard({
   installs,
 }: SkillCardProps) {
   const { t } = useTranslation();
+  const fmt = useFormatters();
   const [loading, setLoading] = useState(false);
 
   const handleInstall = async () => {
@@ -94,7 +96,7 @@ export function SkillCard({
                   className="shrink-0 text-[10px] px-1.5 py-0 h-4"
                 >
                   <Download className="h-2.5 w-2.5 mr-0.5" />
-                  {installs.toLocaleString()}
+                  {installs.toLocaleString(fmt.locale)}
                 </Badge>
               )}
             </div>

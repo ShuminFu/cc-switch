@@ -16,6 +16,7 @@ import {
 import { queryKeys } from "@/lib/query/keys";
 import { invalidateAfterDataReplace } from "@/lib/query/invalidation";
 import { backendErrorText } from "@/utils/errorUtils";
+import { appLocale } from "@/lib/intlFormat";
 
 /** Minimum passphrase length enforced by the backend (sync_crypto.rs). */
 export const MIN_SYNC_PASSPHRASE_LENGTH = 8;
@@ -52,7 +53,9 @@ export function passphraseError(
 
 function formatSnapshotTime(createdAt: string): string {
   const date = new Date(createdAt);
-  return Number.isNaN(date.getTime()) ? createdAt : date.toLocaleString();
+  return Number.isNaN(date.getTime())
+    ? createdAt
+    : date.toLocaleString(appLocale());
 }
 
 function useRemoteSnapshots(target: SyncTarget, enabled: boolean) {
