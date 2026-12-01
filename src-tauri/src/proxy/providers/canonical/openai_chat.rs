@@ -504,8 +504,8 @@ fn decode_response_usage(usage: &Value) -> Usage {
 // 流式解码
 // ---------------------------------------------------------------------------
 
-/// OpenAI 流式响应 chunk。字段类型与旧桥接一致：类型不符（例如 usage 字段为
-/// `null`）时整块被忽略。
+/// OpenAI 流式响应 chunk。内容字段类型不符时整块被忽略；`usage` 宽松解析
+/// （字段为 `null` / 非数字按 0，超出 u32 截到上限），不会连带丢掉同一块里的内容。
 #[derive(Debug, Deserialize)]
 struct StreamChunk {
     #[serde(default)]
@@ -514,8 +514,33 @@ struct StreamChunk {
     model: String,
     #[serde(default)]
     choices: Vec<StreamChoice>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_usage")]
     usage: Option<StreamUsage>,
+}
+
+fn lenient_usage<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<StreamUsage>, D::Error> {
+    let usage = Option::<Value>::deserialize(deserializer)?;
+    let number = |value: &Value, key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_u64)
+            .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+    };
+    Ok(usage.filter(Value::is_object).map(|u| StreamUsage {
+        prompt_tokens: number(&u, "prompt_tokens").unwrap_or(0),
+        completion_tokens: number(&u, "completion_tokens").unwrap_or(0),
+        prompt_tokens_details: u
+            .get("prompt_tokens_details")
+            .filter(|d| d.is_object())
+            .map(|d| PromptTokensDetails {
+                cached_tokens: number(d, "cached_tokens").unwrap_or(0),
+                cache_write_tokens: number(d, "cache_write_tokens").unwrap_or(0),
+            }),
+        cache_read_input_tokens: number(&u, "cache_read_input_tokens"),
+        cache_creation_input_tokens: number(&u, "cache_creation_input_tokens"),
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -553,26 +578,19 @@ struct DeltaFunction {
     arguments: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 struct StreamUsage {
-    #[serde(default)]
     prompt_tokens: u32,
-    #[serde(default)]
     completion_tokens: u32,
-    #[serde(default)]
     prompt_tokens_details: Option<PromptTokensDetails>,
     /// 部分兼容服务直接返回 Anthropic 风格的缓存字段
-    #[serde(default)]
     cache_read_input_tokens: Option<u32>,
-    #[serde(default)]
     cache_creation_input_tokens: Option<u32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 struct PromptTokensDetails {
-    #[serde(default)]
     cached_tokens: u32,
-    #[serde(default)]
     cache_write_tokens: u32,
 }
 

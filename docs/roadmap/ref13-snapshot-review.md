@@ -68,3 +68,16 @@ now sent as `{"type":"image_url","image_url":{"url":"<the URL>"}}`.
 | Suite / case | Old → new | Why more correct |
 |---|---|---|
 | `chat__request_edge_cases_match_snapshot` `request_corpus #7` (both `preserve_reasoning_content` settings) | `{"type":"image_url","image_url":{"url":"data:image/png;base64,"}}` → `{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}` | Chat accepts http(s) image URLs; the empty data URL carried no image |
+
+## 5. Claude → OpenAI Chat streams: a malformed `usage` no longer drops the chunk
+
+Spec: Anthropic Messages streaming (what the client receives). Every text delta the
+upstream produced must reach the client. The Chat stream decoder parsed each chunk into
+typed structs, so a chunk whose `usage` had `"prompt_tokens": null` or a count above
+`u32::MAX` failed to parse and was dropped whole, text included (PR 2 divergence 2). The
+`usage` object is now read leniently (null or non-numeric counts are 0, oversized counts
+are capped); the rest of the chunk is unaffected.
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `chat__stream_corpus_matches_snapshot` `corpus #6` (all 8 variants) | text `"x"` only, `message_start` taken from the third chunk (`id:"c7b"`, cache bucket 9) → text `"lost"` + `"kept"` + `"x"`, `message_start` from the first chunk (`id:"c7"`, usage 0/0); `message_delta` unchanged | the first two chunks' text was silently lost; the message now starts at the first chunk, as it does for well-formed streams |

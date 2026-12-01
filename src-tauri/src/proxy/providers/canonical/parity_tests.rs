@@ -357,7 +357,7 @@ fn stream_corpus() -> Vec<&'static str> {
             "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n",
             "data: [DONE]\n\n"
         ),
-        // usage 字段为 null 的 chunk 整体解析失败（被忽略）、u32 溢出、未知 finish_reason
+        // usage 字段为 null / 超出 u32 的 chunk（内容保留，用量宽松解析）、未知 finish_reason
         concat!(
             "data: {\"id\":\"c7\",\"choices\":[{\"delta\":{\"content\":\"lost\"}}],\"usage\":{\"prompt_tokens\":null}}\n\n",
             "data: {\"id\":\"c7\",\"choices\":[{\"delta\":{\"content\":\"kept\"}}],\"usage\":{\"prompt_tokens\":5000000000}}\n\n",
