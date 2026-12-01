@@ -19,6 +19,19 @@
 //! keeping the newest entry per row. While a bundle is imported a guard row
 //! in `sync_apply_guard` silences the triggers, so imported rows keep the
 //! metadata they arrived with.
+//!
+//! Tombstones are pruned ([`prune_tombstones`]) once they are older than
+//! [`TOMBSTONE_HORIZON_MS`] *and* no merge base of this device still lists
+//! the row, i.e. every remote this device syncs with has a snapshot without
+//! it (the deletion reached it). A tombstone is only needed when the other
+//! side holds the row and has no base entry for it — a device that synced
+//! the row before deletes it through its base instead — so the horizon
+//! covers devices that have not synced for that long or join with an old
+//! copy of the data. Other devices' bases are not known here; with no base
+//! stored at all, only the longer [`TOMBSTONE_HORIZON_NO_BASE_MS`] applies.
+//! The merged `sync_row_meta` is a union, so a pruned tombstone can come
+//! back from a remote until every device has pruned it; pruning again after
+//! the next sync removes it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,6 +43,12 @@ use super::sync_bundle::{SyncBundle, TableData};
 use crate::error::AppError;
 
 pub(crate) const ROW_META_TABLE: &str = "sync_row_meta";
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Minimum age of a tombstone before it is pruned (CCS-724).
+pub(crate) const TOMBSTONE_HORIZON_MS: i64 = 90 * DAY_MS;
+/// Minimum age when this device has no merge base at all.
+pub(crate) const TOMBSTONE_HORIZON_NO_BASE_MS: i64 = 365 * DAY_MS;
 
 /// Per table, per row key: hash of the row as last synced.
 pub(crate) type MergeBase = BTreeMap<String, BTreeMap<String, String>>;
@@ -184,6 +203,66 @@ pub(crate) fn store_base(
     )
     .map_err(db_err("保存同步合并基线失败"))?;
     Ok(())
+}
+
+fn all_bases(conn: &Connection) -> Result<Vec<MergeBase>, AppError> {
+    let mut stmt = conn
+        .prepare("SELECT base FROM sync_merge_base")
+        .map_err(db_err("读取同步合并基线失败"))?;
+    let texts: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(db_err("读取同步合并基线失败"))?
+        .filter_map(Result::ok)
+        .collect();
+    // An unreadable base cannot vouch for anything: nothing is pruned.
+    texts
+        .iter()
+        .map(|text| {
+            serde_json::from_str(text)
+                .map_err(|e| AppError::Database(format!("同步合并基线无法解析，跳过墓碑清理: {e}")))
+        })
+        .collect()
+}
+
+/// Deletes tombstones that are safe to forget (see the module docs) and
+/// returns how many were removed.
+pub(crate) fn prune_tombstones(conn: &Connection, now_ms: i64) -> Result<usize, AppError> {
+    let bases = all_bases(conn)?;
+    let horizon = if bases.is_empty() {
+        TOMBSTONE_HORIZON_NO_BASE_MS
+    } else {
+        TOMBSTONE_HORIZON_MS
+    };
+    let cutoff = now_ms.saturating_sub(horizon);
+    let candidates: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT tbl, row_key FROM sync_row_meta WHERE deleted != 0 AND updated_at < ?1",
+            )
+            .map_err(db_err("读取同步墓碑失败"))?;
+        let rows = stmt
+            .query_map([cutoff], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_err("读取同步墓碑失败"))?
+            .filter_map(Result::ok)
+            .collect();
+        rows
+    };
+    let mut pruned = 0;
+    for (table, key) in candidates {
+        let listed = bases
+            .iter()
+            .any(|base| base.get(&table).is_some_and(|rows| rows.contains_key(&key)));
+        if listed {
+            continue;
+        }
+        pruned += conn
+            .execute(
+                "DELETE FROM sync_row_meta WHERE tbl = ?1 AND row_key = ?2 AND deleted != 0 AND updated_at < ?3",
+                rusqlite::params![table, key, cutoff],
+            )
+            .map_err(db_err("清理同步墓碑失败"))?;
+    }
+    Ok(pruned)
 }
 
 /// Silences the metadata triggers while a bundle is written.
@@ -613,6 +692,136 @@ mod tests {
         b.import_sync_bundle(&outcome.bundle).unwrap();
         let ids: Vec<String> = provider_names(&b).into_iter().map(|(id, _)| id).collect();
         assert_eq!(ids, vec!["p1", "p2"]);
+    }
+
+    fn tombstones(db: &Database) -> Vec<String> {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT row_key FROM sync_row_meta WHERE deleted != 0 ORDER BY row_key")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn age_tombstones(db: &Database, now: i64, age_ms: i64) {
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE sync_row_meta SET updated_at = ?1 WHERE deleted != 0",
+                [now - age_ms],
+            )
+            .unwrap();
+    }
+
+    fn prune(db: &Database, now: i64) -> usize {
+        prune_tombstones(&db.conn.lock().unwrap(), now).unwrap()
+    }
+
+    fn now() -> i64 {
+        chrono::Utc::now().timestamp_millis()
+    }
+
+    fn ids(db: &Database) -> Vec<String> {
+        provider_names(db).into_iter().map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn pruned_tombstones_never_resurrect_rows_on_merge() {
+        let (a, b, base) = two_devices();
+        a.set_sync_merge_base("remote", &base).unwrap();
+        b.set_sync_merge_base("remote", &base).unwrap();
+        let p3 = json!(["p3", "claude"]).to_string();
+
+        // A deletes p3 long ago but has not uploaded since: its base still
+        // lists the row, so the tombstone stays.
+        exec(&a, "DELETE FROM providers WHERE id = 'p3';");
+        age_tombstones(&a, now(), TOMBSTONE_HORIZON_MS + DAY_MS);
+        assert_eq!(prune(&a, now()), 0);
+        assert_eq!(tombstones(&a), vec![p3.clone()]);
+
+        // A uploads: the new base no longer lists p3 and the tombstone is
+        // pruned when the base is stored.
+        let first = a.export_sync_bundle().unwrap();
+        a.set_sync_merge_base("remote", &base_of(&first, &pks(&a, &[&first])))
+            .unwrap();
+        assert!(tombstones(&a).is_empty());
+
+        // A later upload carries no tombstone; B, which synced p3 before,
+        // still deletes it through its base and does not bring it back.
+        exec(&a, "UPDATE providers SET name = 'One (A)' WHERE id = 'p1';");
+        let remote = a.export_sync_bundle().unwrap();
+        assert!(!meta_of(&remote).contains_key(&("providers".to_string(), p3.clone())));
+        let local = b.export_sync_bundle().unwrap();
+        let outcome = merge(&base, &local, &remote, &pks(&b, &[&local, &remote]));
+        assert!(outcome.conflicts.is_empty(), "{:?}", outcome.conflicts);
+        b.import_sync_bundle(&outcome.bundle).unwrap();
+        assert_eq!(ids(&b), vec!["p1", "p2"]);
+
+        // B's next upload merged back into A does not resurrect it either.
+        let b_snapshot = b.export_sync_bundle().unwrap();
+        let a_local = a.export_sync_bundle().unwrap();
+        let a_base = base_of(&remote, &pks(&a, &[&remote]));
+        let back = merge(
+            &a_base,
+            &a_local,
+            &b_snapshot,
+            &pks(&a, &[&a_local, &b_snapshot]),
+        );
+        a.import_sync_bundle(&back.bundle).unwrap();
+        assert_eq!(ids(&a), vec!["p1", "p2"]);
+    }
+
+    #[test]
+    fn young_tombstones_still_delete_rows_on_devices_without_a_base() {
+        let (a, b, _) = two_devices();
+        exec(&a, "DELETE FROM providers WHERE id = 'p3';");
+        let first = a.export_sync_bundle().unwrap();
+        a.set_sync_merge_base("remote", &base_of(&first, &pks(&a, &[&first])))
+            .unwrap();
+        // Inside the horizon the tombstone is kept although A's base passed
+        // it, so a device without a base (B here) still learns the deletion.
+        assert_eq!(prune(&a, now() + TOMBSTONE_HORIZON_MS - DAY_MS), 0);
+        assert_eq!(tombstones(&a).len(), 1);
+        let remote = a.export_sync_bundle().unwrap();
+        let local = b.export_sync_bundle().unwrap();
+        let outcome = merge(
+            &MergeBase::new(),
+            &local,
+            &remote,
+            &pks(&b, &[&local, &remote]),
+        );
+        b.import_sync_bundle(&outcome.bundle).unwrap();
+        assert_eq!(ids(&b), vec!["p1", "p2"]);
+    }
+
+    #[test]
+    fn without_any_base_only_the_conservative_age_prunes() {
+        let db = Database::memory().unwrap();
+        exec(
+            &db,
+            "INSERT INTO providers (id, app_type, name, settings_config) VALUES ('p1', 'claude', 'One', '{}');
+             DELETE FROM providers WHERE id = 'p1';",
+        );
+        let t = now();
+        age_tombstones(&db, t, TOMBSTONE_HORIZON_MS + DAY_MS);
+        assert_eq!(
+            prune(&db, t),
+            0,
+            "no base: the short horizon does not apply"
+        );
+        age_tombstones(&db, t, TOMBSTONE_HORIZON_NO_BASE_MS + DAY_MS);
+        assert_eq!(prune(&db, t), 1);
+        assert!(tombstones(&db).is_empty());
+        // Live rows' metadata is never pruned.
+        exec(
+            &db,
+            "INSERT INTO providers (id, app_type, name, settings_config) VALUES ('p2', 'claude', 'Two', '{}');
+             UPDATE sync_row_meta SET updated_at = 0;",
+        );
+        assert_eq!(prune(&db, t), 0);
     }
 
     #[test]

@@ -324,7 +324,15 @@ impl Database {
         base: &super::sync_merge::MergeBase,
     ) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
-        super::sync_merge::store_base(&conn, remote_key, base)
+        super::sync_merge::store_base(&conn, remote_key, base)?;
+        // A new base may have passed old tombstones (CCS-724).
+        let now = chrono::Utc::now().timestamp_millis();
+        match super::sync_merge::prune_tombstones(&conn, now) {
+            Ok(0) => {}
+            Ok(n) => log::info!("[sync] pruned {n} old tombstone(s)"),
+            Err(e) => log::warn!("[sync] tombstone pruning skipped: {e}"),
+        }
+        Ok(())
     }
 
     /// Export the syncable data as a structured bundle.
