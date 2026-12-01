@@ -195,9 +195,7 @@ describe("CodexFormFields", () => {
       expect(toastInfo).toHaveBeenCalledWith("providerForm.fetchModelsEmpty"),
     );
 
-    rerender(<CodexFormFields {...baseProps({ codexApiKey: "" })} />, {
-      wrapper,
-    });
+    rerender(<CodexFormFields {...baseProps({ codexApiKey: "" })} />);
     fireEvent.click(
       screen.getAllByRole("button", { name: "providerForm.fetchModels" })[0],
     );
@@ -221,9 +219,7 @@ describe("CodexFormFields", () => {
     fireEvent.click(
       screen.getAllByRole("button", { name: "providerForm.fetchModels" })[0],
     );
-    rerender(<CodexFormFields {...baseProps({ codexApiKey: "sk-other" })} />, {
-      wrapper,
-    });
+    rerender(<CodexFormFields {...baseProps({ codexApiKey: "sk-other" })} />);
     await act(async () => resolve([{ id: "stale", ownedBy: "x" }]));
     expect(toastSuccess).not.toHaveBeenCalled();
     expect(
@@ -347,10 +343,10 @@ describe("CodexFormFields", () => {
       supportsThinking: false,
       supportsEffort: false,
     });
-    expect(withEffort({ effortParam: "effort" }, true)).toEqual({
+    expect(withEffort({ effortParam: "reasoning.effort" }, true)).toEqual({
       supportsThinking: true,
       supportsEffort: true,
-      effortParam: "effort",
+      effortParam: "reasoning.effort",
     });
     expect(withEffort({ supportsThinking: true }, false)).toEqual({
       supportsThinking: true,
