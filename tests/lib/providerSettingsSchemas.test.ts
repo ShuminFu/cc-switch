@@ -5,6 +5,7 @@ import {
   checkProvidersSettings,
   providerSettingsSchemas,
   settingsSchemaFor,
+  resetReportedSettingsIssues,
 } from "@/lib/schemas/providerSettings";
 import type { AppId } from "@/lib/api/types";
 import type { Provider } from "@/types";
@@ -70,6 +71,7 @@ describe("provider settings schemas (REF-24)", () => {
   let warn: MockInstance<typeof console.warn>;
 
   beforeEach(() => {
+    resetReportedSettingsIssues();
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   });
   afterEach(() => {
@@ -172,5 +174,14 @@ describe("provider settings schemas (REF-24)", () => {
     });
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain('"bad"');
+  });
+
+  it("reports the same problem only once per session", () => {
+    const bad = { env: "not-an-object" };
+    checkProviderSettings("claude", bad, { providerId: "p1" });
+    checkProviderSettings("claude", bad, { providerId: "p1" });
+    expect(warn).toHaveBeenCalledTimes(1);
+    checkProviderSettings("claude", bad, { providerId: "p2" });
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 });

@@ -189,15 +189,24 @@ export const checkProviderSettings = (
     settingsConfig,
   );
   if (result.success) return true;
-  console.warn(
-    `[providerSettings] ${app} provider${
-      context.providerId ? ` "${context.providerId}"` : ""
-    } has an unexpected settingsConfig shape; keeping the raw value. ${describeIssues(
-      result.error,
-    )}`,
-  );
+  const message = `[providerSettings] ${app} provider${
+    context.providerId ? ` "${context.providerId}"` : ""
+  } has an unexpected settingsConfig shape; keeping the raw value. ${describeIssues(
+    result.error,
+  )}`;
+  // Provider lists refetch often (window focus, after switches); report each
+  // distinct problem once per session instead of on every refetch.
+  if (!reportedIssues.has(message)) {
+    reportedIssues.add(message);
+    console.warn(message);
+  }
   return false;
 };
+
+const reportedIssues = new Set<string>();
+
+/** Test hook: forget which problems were already reported. */
+export const resetReportedSettingsIssues = () => reportedIssues.clear();
 
 /**
  * Validates every provider in a `get_providers` result. The map is returned
