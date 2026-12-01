@@ -10,6 +10,8 @@ import {
   setProviders,
 } from "../msw/state";
 import { emitTauriEvent } from "../msw/tauriMocks";
+import { http } from "msw";
+import { server } from "../msw/server";
 import { useZhLocale } from "../utils/zhLocale";
 
 const toastSuccessMock = vi.fn();
@@ -222,6 +224,37 @@ describe("App integration with MSW", { timeout: 20000 }, () => {
 
     expect(toastErrorMock).not.toHaveBeenCalled();
     await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
+  });
+
+  it("saves an edit to the app it was opened for (CCS-1038)", async () => {
+    const savedTo: string[] = [];
+    server.use(
+      http.post("http://tauri.local/update_provider", async ({ request }) => {
+        const { app } = (await request.clone().json()) as { app: string };
+        savedTo.push(app);
+        // Falls through to the default handler, which stores the edit.
+        return undefined;
+      }),
+    );
+    const { default: App } = await import("@/App");
+    renderApp(App);
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "claude-1",
+      ),
+    );
+
+    fireEvent.click(screen.getByText("edit"));
+    expect(screen.getByTestId("edit-provider-dialog")).toBeInTheDocument();
+    // The active app changes while the edit form is open.
+    fireEvent.click(screen.getByText("switch-codex"));
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-list").textContent).toContain(
+        "codex-1",
+      ),
+    );
+    fireEvent.click(screen.getByText("confirm-edit"));
+    await waitFor(() => expect(savedTo).toEqual(["claude"]));
   });
 
   it("shows toast when auto sync fails in background", async () => {

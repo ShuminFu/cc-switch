@@ -80,11 +80,16 @@ export function confirmSwitch(
   }
   const host = listener;
   return new Promise<boolean>((resolve) => {
+    // Settles once; later calls (a host cleaning up a request it already
+    // answered) are ignored (CCS-1035).
+    let settled = false;
     host({
       app,
       providerId,
       providerName,
       resolve: (confirmed) => {
+        if (settled) return;
+        settled = true;
         if (confirmed) markSeen(`${app}/${providerId}`);
         resolve(confirmed);
       },

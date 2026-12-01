@@ -56,6 +56,7 @@ vi.mock("@/lib/query", () => ({
 
 const providersApiUpdateMock = vi.fn();
 const providersApiUpdateTrayMenuMock = vi.fn();
+const revertSwitchHistoryMock = vi.fn();
 const settingsApiGetMock = vi.fn();
 const settingsApiApplyMock = vi.fn();
 const openclawApiGetModelCatalogMock = vi.fn();
@@ -67,6 +68,8 @@ vi.mock("@/lib/api", () => ({
     update: (...args: unknown[]) => providersApiUpdateMock(...args),
     updateTrayMenu: (...args: unknown[]) =>
       providersApiUpdateTrayMenuMock(...args),
+    revertSwitchHistory: (...args: unknown[]) =>
+      revertSwitchHistoryMock(...args),
   },
   settingsApi: {
     get: (...args: unknown[]) => settingsApiGetMock(...args),
@@ -203,8 +206,44 @@ describe("useProviderActions", () => {
     expect(settingsApiApplyMock).not.toHaveBeenCalled();
     expect(toastSuccessMock).toHaveBeenCalledWith(
       "切换成功，请重启客户端以生效",
-      { closeButton: true },
+      expect.objectContaining({ closeButton: true }),
     );
+  });
+
+  // CCS-1305: Switch -> Undo reverts the latest entry and refreshes.
+  it("undo on the success toast reverts the switch's history entry", async () => {
+    switchProviderMutateAsync.mockResolvedValueOnce({
+      warnings: [],
+      historyEntryId: "entry-42",
+    });
+    revertSwitchHistoryMock.mockResolvedValueOnce({
+      entries: [],
+      byteIdentical: true,
+      warnings: [],
+    });
+    const { wrapper, queryClient } = createWrapper();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const provider = createProvider({ category: "custom" });
+    const { result } = renderHook(() => useProviderActions("codex"), {
+      wrapper,
+    });
+    await act(async () => {
+      await result.current.switchProvider(provider);
+    });
+
+    const options = toastSuccessMock.mock.calls[0][1] as {
+      duration: number;
+      action: { onClick: () => void };
+    };
+    expect(options.duration).toBe(8000);
+    await act(async () => {
+      options.action.onClick();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(revertSwitchHistoryMock).toHaveBeenCalledWith("entry-42", "before");
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["providers"] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["switchHistory"] });
   });
 
   it("warns but still switches providers that require proxy when proxy is not running", async () => {

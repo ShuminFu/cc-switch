@@ -298,6 +298,17 @@
       "updateAvailableBody": "CC Switch {{version}} is ready to install.",
       "budgetWarningTitle": "Spend budget at 80%",
       "budgetExhaustedTitle": "Spend budget used up"
+    },
+    "switchPreviewUnavailable": "The switch preview could not be opened, so the switch was cancelled.",
+    "undo": "Undo",
+    "switchUndone": "Switch undone",
+    "undoFailed": "Undo failed: {{error}}",
+    "nothingToUndo": "There is no switch to undo",
+    "lowBalance": {
+      "title": "Provider balance is low",
+      "body": "{{provider}} ({{app}}) has {{remaining}} left, below the threshold of {{threshold}}.",
+      "demoted": "Routing now prefers other providers.",
+      "blocked": "Routing skips it until it is topped up."
     }
   },
   "confirm": {
@@ -342,7 +353,8 @@
       "message": "The \"Common Config Snippet\" lets you share plugins, environment variables, and other settings across different providers — so they won't be lost when you switch.\n\nHow to use:\n① Edit a provider → click \"Edit Common Config\" → \"Extract from Editor\"\n② When creating a new provider, check \"Apply Common Config\" (enabled by default)\n\nIf you've newly installed plugins or hooks, re-extract the common config to keep them in sync.",
       "confirm": "Got it",
       "saveFailed": "Could not save that you have read this notice: {{error}}"
-    }
+    },
+    "deleteProviderBindings": "It is bound to {{n}} project(s); deleting it also removes these bindings and the keys written there:\n{{paths}}"
   },
   "settings": {
     "title": "Settings",
@@ -966,6 +978,12 @@
         "passphraseMismatch": "This device's passphrase does not unlock the remote data. Nothing was uploaded. Enter the passphrase used on your other devices, or re-initialise the remote.",
         "remoteUnencrypted": "A passphrase is set on this device but the remote data is not encrypted, so it was not downloaded. Re-initialise the remote to upload this device's data encrypted.",
         "manifestAuthFailed": "The remote sync data failed its integrity check (it may have been tampered with). Nothing was applied."
+      },
+      "newRemote": {
+        "title": "Encrypt this sync remote?",
+        "description": "New sync remotes use end-to-end encryption: set a passphrase so the server only stores ciphertext. Every device that syncs needs the same passphrase.",
+        "encrypt": "Encrypt and save",
+        "optOut": "Save without encryption"
       }
     },
     "remoteSnapshots": {
@@ -1013,7 +1031,8 @@
       "syncConflict": "Sync conflict",
       "updateAvailable": "Update available",
       "switchFailed": "Tray switch failed",
-      "budgetAlert": "Spend budget reached 80% / 100%"
+      "budgetAlert": "Spend budget reached 80% / 100%",
+      "lowBalance": "Provider balance below its threshold"
     },
     "density": "Density",
     "densityHint": "Compact shows more providers and a slimmer header",
@@ -3417,7 +3436,8 @@
       "skill": "Skills",
       "mcp": "MCP servers"
     },
-    "openSetting": "Setting: {{name}}"
+    "openSetting": "Setting: {{name}}",
+    "undoLastSwitch": "Undo last switch"
   },
   "shortcuts": {
     "title": "Keyboard shortcuts",

@@ -1,12 +1,20 @@
-import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
+import { providersApi, type ProviderSwitchEvent } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
+import { invalidateAfterDataReplace } from "@/lib/query/invalidation";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
-import { useDesktopNotifications } from "@/hooks/useDesktopNotifications";
+import {
+  budgetScopeLabel,
+  useDesktopNotifications,
+} from "@/hooks/useDesktopNotifications";
 import type { BudgetAlert } from "@/types/routing";
+import {
+  LOW_BALANCE_EVENT,
+  lowBalanceMessage,
+  type LowBalanceAlert,
+} from "@/lib/notifications/lowBalance";
 
 interface SyncStatusUpdatedPayload {
   source?: string;
@@ -15,60 +23,44 @@ interface SyncStatusUpdatedPayload {
 }
 
 /**
- * Bridges backend (Tauri) events into the query cache and toasts
- * (extracted from App.tsx, CCS-213).
+ * Everything a provider switch can change (CCS-1031): the switched app's
+ * list (whichever app is active; the tray and mini switcher switch any app),
+ * the switch history, the quick-switch entries and the health dashboard.
  */
-export function useAppEventBridge({
-  activeApp,
-  refetchProviders,
-}: {
-  activeApp: AppId;
-  refetchProviders: () => Promise<unknown>;
-}) {
+export function invalidateAfterSwitch(
+  queryClient: QueryClient,
+  event: ProviderSwitchEvent,
+): Promise<unknown> {
+  return Promise.all(
+    [
+      queryKeys.providers.list(event.appType),
+      queryKeys.switchHistory.all,
+      queryKeys.quickSwitch.entries,
+      queryKeys.providerHealth.dashboard,
+    ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+  );
+}
+
+/**
+ * Bridges backend (Tauri) events into the query cache and toasts
+ * (extracted from App.tsx, CCS-213). Every subscription is registered once
+ * for the window's lifetime, so no event is missed while the active app
+ * changes.
+ */
+export function useAppEventBridge() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   // Desktop notifications for the same events (CCS-727).
   useDesktopNotifications();
 
-  useEffect(() => {
-    let unsubscribe: (() => void) | undefined;
-    let active = true;
-
-    const setupListener = async () => {
-      try {
-        const off = await providersApi.onSwitched(
-          async (event: ProviderSwitchEvent) => {
-            if (event.appType === activeApp) {
-              await refetchProviders();
-            }
-          },
-        );
-        if (!active) {
-          off();
-          return;
-        }
-        unsubscribe = off;
-      } catch (error) {
-        console.error("[App] Failed to subscribe provider switch event", error);
-      }
-    };
-
-    void setupListener();
-    return () => {
-      active = false;
-      unsubscribe?.();
-    };
-  }, [activeApp, refetchProviders]);
+  useTauriEvent<ProviderSwitchEvent>("provider-switched", (event) =>
+    invalidateAfterSwitch(queryClient, event).then(() => undefined),
+  );
 
   // CCS-701: a spend budget crossed 80 % / 100 %.
   useTauriEvent<BudgetAlert>("budget-alert", (alert) => {
     const { usage, threshold } = alert;
-    const scope =
-      usage.scope.kind === "global"
-        ? t("routing.budget.global")
-        : usage.scope.kind === "app"
-          ? usage.scope.app
-          : usage.scope.providerId;
+    const scope = budgetScopeLabel(usage.scope, t, queryClient);
     const message = t(
       threshold >= 100
         ? "routing.budget.alertExhausted"
@@ -86,6 +78,13 @@ export function useAppEventBridge({
       toast.warning(message);
     }
     void queryClient.invalidateQueries({ queryKey: queryKeys.routing.all });
+  });
+
+  // CCS-1307: a provider's balance fell below its routing threshold.
+  useTauriEvent<LowBalanceAlert>(LOW_BALANCE_EVENT, (alert) => {
+    if (!alert?.providerId) return;
+    const { title, body } = lowBalanceMessage(alert, t);
+    toast.warning(title, { description: body });
   });
 
   useTauriEvent("universal-provider-synced", async () => {
@@ -147,7 +146,7 @@ export function useAppEventBridge({
   // CCS-1018: an upload merged another device's rows into the database and
   // re-synced the live files; everything shown may be stale.
   useTauriEvent("sync-remote-merged", async () => {
-    await queryClient.invalidateQueries();
+    await invalidateAfterDataReplace(queryClient);
   });
 
   // Tray switches have no window to report into (CCS-524).

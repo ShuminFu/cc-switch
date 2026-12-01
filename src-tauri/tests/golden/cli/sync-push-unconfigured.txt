@@ -1,0 +1,4 @@
+$ cc-switch sync push
+[stderr]
+error: No sync remote is enabled; set one up in the app's sync settings
+[exit 1]

@@ -126,7 +126,8 @@ fn read_store() -> Option<Vec<TrustedSigningKey>> {
 
 fn write_store(keys: &[TrustedSigningKey]) -> Result<(), AppError> {
     let path = store_path();
-    if let Some(parent) = path.parent() {
+    // A preview (CCS-1303) captures the write below; it creates no directory.
+    if let Some(parent) = path.parent().filter(|_| !crate::dry_run::active()) {
         crate::database::private_fs::create_private_dir_all(parent)?;
     }
     let bytes = serde_json::to_vec_pretty(&StoreFile {
@@ -195,6 +196,9 @@ fn load_locked() -> Vec<TrustedSigningKey> {
     }
     let keys = legacy_keys();
     if keys.is_empty() {
+        return keys;
+    }
+    if crate::dry_run::active() {
         return keys;
     }
     match write_store(&keys) {

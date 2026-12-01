@@ -472,6 +472,8 @@ export const handlers = [
       ["get_log_config", { enabled: true, level: "info" }],
       ["get_request_logs", { data: [], total: 0, page: 0, pageSize: 20 }],
       ["get_budget_status", { global: [], app: [], providers: [] }],
+      // CCS-1310: the stored shadow report loads with the proxy stopped too.
+      ["get_shadow_report", []],
       [
         "get_rectifier_config",
         {

@@ -37,6 +37,25 @@ pub fn max_request_body_bytes(settings: &crate::settings::AppSettings) -> usize 
         .unwrap_or(DEFAULT_MAX_REQUEST_BODY_BYTES)
 }
 
+/// The request body limit configured now (CCS-1315): read per request, so
+/// a changed `proxyMaxRequestBodyMb` applies without restarting the proxy.
+/// Cached per settings generation, so a request does not copy the
+/// settings.
+pub fn current_max_request_body_bytes() -> usize {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    // Generation + 1 of the cached value (0 = nothing cached yet).
+    static CACHED_GENERATION: AtomicU64 = AtomicU64::new(0);
+    static CACHED_LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_REQUEST_BODY_BYTES);
+    let generation = crate::settings::settings_generation() + 1;
+    if CACHED_GENERATION.load(Ordering::Acquire) == generation {
+        return CACHED_LIMIT.load(Ordering::Relaxed);
+    }
+    let limit = max_request_body_bytes(&crate::settings::get_settings());
+    CACHED_LIMIT.store(limit, Ordering::Relaxed);
+    CACHED_GENERATION.store(generation, Ordering::Release);
+    limit
+}
+
 /// How long a client may take to send its whole request body (CCS-912).
 pub const BODY_READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -216,8 +235,9 @@ pub struct AccessPolicy {
     /// True exactly when `allow_remote_hosts` is.
     pub require_keys: bool,
     /// Largest accepted request body (CCS-402); a larger declared
-    /// `Content-Length` is rejected before any byte is read.
-    pub max_body_bytes: usize,
+    /// `Content-Length` is rejected before any byte is read. `None`: the
+    /// limit configured now (CCS-1315).
+    pub max_body_bytes: Option<usize>,
 }
 
 impl AccessPolicy {
@@ -227,20 +247,35 @@ impl AccessPolicy {
             port,
             allow_remote_hosts: false,
             require_keys: false,
-            max_body_bytes,
+            max_body_bytes: Some(max_body_bytes),
         }
     }
 
     /// Policy for a listener bound to `ip`: a network bind accepts any Host
     /// but requires an inbound key from every non-local caller (CCS-711).
+    #[cfg(test)]
     pub fn for_bind(ip: std::net::IpAddr, port: u16, max_body_bytes: usize) -> Self {
+        Self {
+            max_body_bytes: Some(max_body_bytes),
+            ..Self::for_listener(ip, port)
+        }
+    }
+
+    /// [`Self::for_bind`] with the body limit read per request (CCS-1315).
+    pub fn for_listener(ip: std::net::IpAddr, port: u16) -> Self {
         let remote = !is_loopback_bind(ip);
         Self {
             port,
             allow_remote_hosts: remote,
             require_keys: remote,
-            max_body_bytes,
+            max_body_bytes: None,
         }
+    }
+
+    /// The body limit that applies now.
+    pub fn max_body(&self) -> usize {
+        self.max_body_bytes
+            .unwrap_or_else(current_max_request_body_bytes)
     }
 }
 
@@ -376,10 +411,11 @@ pub fn check(policy: &AccessPolicy, request: &Request) -> Result<(), Response> {
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
-    if declared_len.is_some_and(|len| len > policy.max_body_bytes as u64) {
+    let max_body = policy.max_body();
+    if declared_len.is_some_and(|len| len > max_body as u64) {
         return Err(client_error_response(
             protocol,
-            ProxyError::PayloadTooLarge(policy.max_body_bytes),
+            ProxyError::PayloadTooLarge(max_body),
         ));
     }
 

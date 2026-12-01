@@ -25,6 +25,7 @@ import type {
 import { RequestLogTable } from "./RequestLogTable";
 import { UsageExportMenu } from "./UsageExportMenu";
 import { fmtUsd } from "./format";
+import { useFormatters } from "@/hooks/useFormatters";
 
 interface InboundKeyUsagePanelProps {
   range: UsageRangeSelection;
@@ -40,6 +41,7 @@ export default function InboundKeyUsagePanel({
   refreshIntervalMs,
 }: InboundKeyUsagePanelProps) {
   const { t } = useTranslation();
+  const fmt = useFormatters();
   const scopedApp = appType && appType !== "all" ? appType : undefined;
   const { data: stats, isLoading } = useInboundKeyStats(
     range,
@@ -106,10 +108,10 @@ export default function InboundKeyUsagePanel({
                     </Button>
                   </TableCell>
                   <TableCell className="text-right">
-                    {stat.requestCount.toLocaleString()}
+                    {stat.requestCount.toLocaleString(fmt.locale)}
                   </TableCell>
                   <TableCell className="text-right">
-                    {stat.totalTokens.toLocaleString()}
+                    {stat.totalTokens.toLocaleString(fmt.locale)}
                   </TableCell>
                   <TableCell className="text-right">
                     {fmtUsd(stat.totalCost, 4)}

@@ -10,8 +10,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::app_config::AppType;
+use crate::commands::sync_backend as sync_cmd;
 use crate::services::profile::{ProfileScope, ProfileService};
+use crate::services::switch_history::{self, RevertTarget, SwitchHistory};
+use crate::services::sync_backend::{S3Backend, SyncBackend, WebDavBackend};
 use crate::services::ProviderService;
+use crate::settings::ProjectBindingMode;
 use crate::store::AppState;
 
 /// One CLI request (also the wire format of the local socket).
@@ -19,14 +23,58 @@ use crate::store::AppState;
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     Ping,
-    List { app: Option<String> },
-    Use { app: String, provider: String },
+    List {
+        app: Option<String>,
+    },
+    Use {
+        app: String,
+        provider: String,
+    },
     Status,
     ProxyStart,
     ProxyStop,
     ProfileList,
-    ProfileUse { app: String, name: String },
-    Export { path: String },
+    ProfileUse {
+        app: String,
+        name: String,
+    },
+    Export {
+        path: String,
+    },
+    /// `use --dry-run` (CCS-1301): the redacted switch preview.
+    Preview {
+        app: String,
+        provider: String,
+    },
+    History {
+        app: Option<String>,
+    },
+    /// Revert a history entry, or every entry of a group (CCS-1304).
+    Revert {
+        id: String,
+        after: bool,
+    },
+    Bind {
+        path: String,
+        app: String,
+        provider: String,
+        mode: String,
+        exclude_from_git: bool,
+    },
+    SyncPush {
+        force: bool,
+    },
+    SyncPull,
+    SyncStatus,
+    BackupNow,
+    BackupList,
+    McpHealth,
+    /// The shell hook (CCS-1302): switch the apps bound to `cwd`.
+    /// `shell` only selects how the CLI prints the result.
+    Env {
+        cwd: String,
+        shell: Option<String>,
+    },
 }
 
 /// How the GUI learns about changes made through the CLI. The app's
@@ -34,6 +82,9 @@ pub enum Request {
 pub trait Notifier: Send + Sync {
     fn provider_switched(&self, app: &AppType, provider_id: &str, proxy_enabled: bool);
     fn profile_applied(&self, profile_id: &str, scope: ProfileScope);
+    /// The database changed under the GUI (a sync pull): every query is
+    /// stale.
+    fn data_changed(&self) {}
 }
 
 /// No GUI to notify (direct mode).
@@ -257,6 +308,254 @@ impl StateHandler {
                 state.db.export_sql(&path).map_err(|e| e.to_string())?;
                 Ok(json!({ "path": path.display().to_string() }))
             }
+            Request::Preview { app, provider } => {
+                let app = parse_app(&app)?;
+                let (id, name) = resolve_provider(state, &app, &provider)?;
+                let preview_state = state.shared_handle();
+                let preview_app = app.clone();
+                let preview_id = id.clone();
+                let preview = self
+                    .runner
+                    .run(async move {
+                        ProviderService::preview_switch_for_display(
+                            &preview_state,
+                            preview_app,
+                            &preview_id,
+                            false,
+                        )
+                        .await
+                    })?
+                    .map_err(|e| e.to_string())?;
+                let mut value = serde_json::to_value(preview).map_err(|e| e.to_string())?;
+                value["name"] = json!(name);
+                Ok(value)
+            }
+            Request::History { app } => {
+                let app = app.map(|a| parse_app(&a)).transpose()?;
+                let entries =
+                    SwitchHistory::default_store().list(app.as_ref().map(AppType::as_str));
+                serde_json::to_value(entries).map_err(|e| e.to_string())
+            }
+            Request::Revert { id, after } => {
+                let target = if after {
+                    RevertTarget::After
+                } else {
+                    RevertTarget::Before
+                };
+                let history = SwitchHistory::default_store();
+                let is_entry = history.list(None).iter().any(|e| e.id == id);
+                let result = if !is_entry && !history.group(&id).is_empty() {
+                    switch_history::revert_group(state, &id, target)
+                } else {
+                    switch_history::revert(state, &id, target)
+                }
+                .map_err(|e| e.to_string())?;
+                for entry in &result.entries {
+                    if let (Ok(app), Some(to)) = (parse_app(&entry.app), entry.to_id.as_deref()) {
+                        let (proxy_enabled, _) = state.db.get_proxy_flags_sync(app.as_str());
+                        self.notifier.provider_switched(&app, to, proxy_enabled);
+                    }
+                }
+                serde_json::to_value(result).map_err(|e| e.to_string())
+            }
+            Request::Bind {
+                path,
+                app,
+                provider,
+                mode,
+                exclude_from_git,
+            } => {
+                let app = parse_app(&app)?;
+                let mode = match mode.as_str() {
+                    "local" | "project-local" | "projectLocal" => ProjectBindingMode::ProjectLocal,
+                    "auto" | "auto-switch" | "autoSwitch" => ProjectBindingMode::AutoSwitch,
+                    other => return Err(format!("Unknown binding mode '{other}' (local or auto)")),
+                };
+                if !std::path::Path::new(&path).is_absolute() {
+                    return Err(format!("Project path must be absolute: {path}"));
+                }
+                let (id, _) = resolve_provider(state, &app, &provider)?;
+                let binding = crate::services::project_providers::bind(
+                    state,
+                    &path,
+                    app,
+                    &id,
+                    mode,
+                    exclude_from_git,
+                )
+                .map_err(|e| e.to_string())?;
+                serde_json::to_value(binding).map_err(|e| e.to_string())
+            }
+            Request::SyncPush { force } => {
+                let sync_state = state.shared_handle();
+                let value = self.runner.run(async move {
+                    match configured_sync_backend()? {
+                        SyncKind::WebDav => {
+                            sync_cmd::upload::<WebDavBackend>(&sync_state, Some(force), None).await
+                        }
+                        SyncKind::S3 => {
+                            sync_cmd::upload::<S3Backend>(&sync_state, Some(force), None).await
+                        }
+                    }
+                })??;
+                if crate::services::sync_auto::upload_merged_remote(&value) {
+                    self.notifier.data_changed();
+                }
+                Ok(value)
+            }
+            Request::SyncPull => {
+                let sync_state = state.shared_handle();
+                let value = self.runner.run(async move {
+                    match configured_sync_backend()? {
+                        SyncKind::WebDav => sync_cmd::download::<WebDavBackend>(&sync_state).await,
+                        SyncKind::S3 => sync_cmd::download::<S3Backend>(&sync_state).await,
+                    }
+                })??;
+                self.notifier.data_changed();
+                Ok(value)
+            }
+            Request::SyncStatus => Ok(sync_status()),
+            Request::BackupNow => {
+                let db = state.db.clone();
+                let status = self
+                    .runner
+                    .run(async move { crate::services::backup_schedule::run_now(db).await })?
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(status).map_err(|e| e.to_string())
+            }
+            Request::BackupList => {
+                let entries =
+                    crate::database::Database::list_backups().map_err(|e| e.to_string())?;
+                serde_json::to_value(entries).map_err(|e| e.to_string())
+            }
+            Request::McpHealth => {
+                let servers: Vec<_> = state
+                    .db
+                    .get_all_mcp_servers()
+                    .map_err(|e| e.to_string())?
+                    .into_values()
+                    .collect();
+                let names: std::collections::HashMap<String, String> = servers
+                    .iter()
+                    .map(|s| (s.id.clone(), s.name.clone()))
+                    .collect();
+                let results = self.runner.run(async move {
+                    crate::services::mcp_health::check_all(
+                        servers,
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+                })?;
+                let mut out = Vec::new();
+                for health in results {
+                    let mut value = serde_json::to_value(&health).map_err(|e| e.to_string())?;
+                    value["name"] =
+                        json!(names.get(&health.server_id).cloned().unwrap_or_default());
+                    out.push(value);
+                }
+                Ok(Value::Array(out))
+            }
+            Request::Env { cwd, shell: _ } => {
+                let value = env_for_directory(state, &cwd)?;
+                for switched in value["switched"].as_array().into_iter().flatten() {
+                    if let (Some(app), Some(id)) = (
+                        switched["app"].as_str().and_then(|a| parse_app(a).ok()),
+                        switched["providerId"].as_str(),
+                    ) {
+                        let (proxy_enabled, _) = state.db.get_proxy_flags_sync(app.as_str());
+                        self.notifier.provider_switched(&app, id, proxy_enabled);
+                    }
+                }
+                Ok(value)
+            }
         }
     }
+}
+
+/// Which sync remote the CLI talks to.
+enum SyncKind {
+    WebDav,
+    S3,
+}
+
+/// The enabled sync remote: WebDAV first, then S3.
+fn configured_sync_backend() -> Result<SyncKind, String> {
+    if WebDavBackend::load_settings().is_some_and(|s| WebDavBackend::enabled(&s)) {
+        return Ok(SyncKind::WebDav);
+    }
+    if S3Backend::load_settings().is_some_and(|s| S3Backend::enabled(&s)) {
+        return Ok(SyncKind::S3);
+    }
+    Err("No sync remote is enabled; set one up in the app's sync settings".to_string())
+}
+
+/// Configuration and last result of each sync remote.
+fn sync_status() -> Value {
+    fn row<B: SyncBackend>(settings: Option<B::Settings>) -> Value {
+        match settings {
+            None => json!({ "backend": B::ID, "configured": false, "enabled": false }),
+            Some(settings) => {
+                let status = B::status(&settings);
+                json!({
+                    "backend": B::ID,
+                    "configured": true,
+                    "enabled": B::enabled(&settings),
+                    "autoSync": B::auto_sync(&settings),
+                    "lastSyncAt": status.last_sync_at,
+                    "lastError": status.last_error,
+                })
+            }
+        }
+    }
+    json!([
+        row::<WebDavBackend>(WebDavBackend::load_settings()),
+        row::<S3Backend>(S3Backend::load_settings()),
+    ])
+}
+
+/// The shell hook's work for directory `cwd` (CCS-1302): every app with an
+/// auto-switch binding containing `cwd` (the deepest wins) is switched to
+/// the bound provider through the switch pipeline, so the first session
+/// started there already uses it.
+pub(crate) fn env_for_directory(state: &AppState, cwd: &str) -> Result<Value, String> {
+    if !std::path::Path::new(cwd).is_absolute() {
+        return Err(format!("--cwd must be an absolute path: {cwd}"));
+    }
+    let bindings = crate::services::project_providers::list();
+    let mut bound = Vec::new();
+    let mut switched = Vec::new();
+    let mut warnings = Vec::new();
+    for app in AppType::all().filter(|a| !a.is_additive_mode()) {
+        let Some(binding) =
+            crate::services::project_providers::auto_switch_target(&bindings, app.as_str(), cwd)
+        else {
+            continue;
+        };
+        bound.push(json!({
+            "app": app.as_str(),
+            "providerId": binding.provider_id,
+            "path": binding.path,
+        }));
+        let current = crate::settings::get_effective_current_provider(&state.db, &app)
+            .ok()
+            .flatten();
+        if current.as_deref() == Some(binding.provider_id.as_str()) {
+            continue;
+        }
+        match ProviderService::switch_with(
+            state,
+            app.clone(),
+            &binding.provider_id,
+            &crate::services::provider::SwitchContext::new(
+                crate::services::switch_history::SwitchSource::AutoSwitch,
+            ),
+        ) {
+            Ok(outcome) => {
+                warnings.extend(outcome.warnings);
+                switched.push(json!({ "app": app.as_str(), "providerId": binding.provider_id }));
+            }
+            Err(e) => warnings.push(format!("{}: {e}", app.as_str())),
+        }
+    }
+    Ok(json!({ "bound": bound, "switched": switched, "warnings": warnings }))
 }

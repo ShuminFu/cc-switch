@@ -36,6 +36,31 @@ describe("useAppShortcuts palette handlers (CCS-725)", () => {
     fireEvent.keyDown(window, { key: "?", shiftKey: true });
     expect(onOpenCheatSheet).toHaveBeenCalledTimes(1);
   });
+
+  it("ignores navigation shortcuts while a dialog is open (CCS-1038)", () => {
+    const onOpenPalette = vi.fn();
+    const onOpenSearch = vi.fn();
+    const setView = vi.fn();
+    renderHook(() =>
+      useAppShortcuts("providers", setView, { onOpenPalette, onOpenSearch }),
+    );
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const input = document.createElement("input");
+    dialog.appendChild(input);
+    document.body.appendChild(dialog);
+
+    fireEvent.keyDown(input, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(input, { key: "F", ctrlKey: true, shiftKey: true });
+    fireEvent.keyDown(input, { key: ",", metaKey: true });
+    expect(onOpenPalette).not.toHaveBeenCalled();
+    expect(onOpenSearch).not.toHaveBeenCalled();
+    expect(setView).not.toHaveBeenCalled();
+
+    dialog.remove();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(onOpenPalette).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("usePanelActionRunner (CCS-725)", () => {

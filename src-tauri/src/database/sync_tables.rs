@@ -58,6 +58,11 @@ pub(crate) const TABLE_SYNC_CLASSES: &[(&str, SyncClass)] = &[
     // Who may call this device's proxy (CCS-711): never leaves the device.
     ("inbound_api_keys", SyncClass::DeviceLocal),
     ("provider_health", SyncClass::Derived),
+    // CCS-1306 / CCS-1310 / CCS-1316 and pruned shadow spend: device data.
+    ("request_routing_explanations", SyncClass::DeviceLocal),
+    ("shadow_samples", SyncClass::DeviceLocal),
+    ("learned_model_capabilities", SyncClass::DeviceLocal),
+    ("usage_daily_shadow_rollups", SyncClass::DeviceLocal),
     // Unknown tables/columns from newer clients, rebuilt on every bundle
     // import and merged back into exports (CCS-521).
     (super::sync_bundle::UNKNOWN_DATA_TABLE, SyncClass::Derived),

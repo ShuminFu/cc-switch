@@ -57,20 +57,73 @@ pub async fn get_provider_limit_usage(
     })
 }
 
-/// Shadow-routing comparison report per candidate of an app (CCS-712;
-/// kept in memory since the app started).
+/// Shadow-routing comparison report per candidate of an app (CCS-712),
+/// aggregated from the stored samples (CCS-1310).
 #[tauri::command]
-pub fn get_shadow_report(
+pub async fn get_shadow_report(
+    state: tauri::State<'_, AppState>,
     app_type: String,
 ) -> Result<Vec<crate::proxy::routing::shadow::CandidateReport>, String> {
-    Ok(crate::proxy::routing::shadow::store().report(&app_type))
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.shadow_report(&app_type))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// Forgets an app's shadow-routing results.
 #[tauri::command]
-pub fn clear_shadow_report(app_type: String) -> Result<(), String> {
+pub async fn clear_shadow_report(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<(), String> {
     crate::proxy::routing::shadow::store().clear(&app_type);
-    Ok(())
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.clear_shadow_samples(&app_type, None))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Saves an app's shadow samples as CSV where the user chooses (CCS-1310);
+/// `None` when the dialog was cancelled.
+#[tauri::command]
+pub async fn export_shadow_samples(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let file_name = format!(
+        "cc-switch-shadow-{app_type}-{}.csv",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("CSV", &["csv"])
+        .set_file_name(&file_name)
+        .save_file(move |path| {
+            let _ = tx.send(path);
+        });
+    let Some(path) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    let db = state.db.clone();
+    let target = path.clone();
+    tokio::task::spawn_blocking(move || -> Result<u64, AppError> {
+        let file = std::fs::File::create(&target)
+            .map_err(|e| AppError::Message(format!("create {}: {e}", target.display())))?;
+        let mut out = std::io::BufWriter::new(file);
+        let rows = db.export_shadow_samples_csv(&app_type, &mut out)?;
+        std::io::Write::flush(&mut out).map_err(|e| AppError::Message(e.to_string()))?;
+        Ok(rows)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    Ok(Some(path.display().to_string()))
 }
 
 /// Ends a provider's cooldown early.

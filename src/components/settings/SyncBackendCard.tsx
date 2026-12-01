@@ -24,6 +24,8 @@ import {
   SyncDownloadConfirmDialog,
   SyncUploadConfirmDialog,
 } from "./SyncConfirmDialogs";
+import { NewRemoteEncryptionDialog } from "./NewRemoteEncryptionDialog";
+import { useFormatters } from "@/hooks/useFormatters";
 
 /** Button with a loading spinner while its action runs. */
 function ActionButton({
@@ -74,11 +76,12 @@ export function SyncBackendCard({
   children,
 }: SyncBackendCardProps) {
   const { t } = useTranslation();
+  const fmt = useFormatters();
   const { ns, actionState } = backend;
 
   const lastSyncAt = status?.lastSyncAt;
   const lastSyncDisplay = lastSyncAt
-    ? new Date(lastSyncAt * 1000).toLocaleString()
+    ? new Date(lastSyncAt * 1000).toLocaleString(fmt.locale)
     : null;
   const lastError = status?.lastError?.trim();
   const showAutoSyncError = !!lastError && status?.lastErrorSource === "auto";
@@ -142,7 +145,7 @@ export function SyncBackendCard({
             type="button"
             variant="outline"
             size="sm"
-            onClick={backend.save}
+            onClick={() => void backend.save()}
             actionState={actionState}
             targetState="saving"
             icon={Save}
@@ -220,6 +223,13 @@ export function SyncBackendCard({
         remoteInfo={backend.remoteInfo}
         onCancel={backend.closeDialog}
         onConfirm={backend.confirmDownload}
+      />
+      <NewRemoteEncryptionDialog
+        open={backend.encryptionPrompt}
+        busy={backend.isBusy}
+        onEncrypt={(passphrase) => void backend.saveWithPassphrase(passphrase)}
+        onOptOut={() => void backend.saveWithoutEncryption()}
+        onCancel={backend.closeEncryptionPrompt}
       />
     </>
   );

@@ -6,6 +6,7 @@ import { Database, FileText, RefreshCw, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useFormatters } from "@/hooks/useFormatters";
 
 interface DataSourceBarProps {
   refreshIntervalMs: number;
@@ -22,6 +23,7 @@ const DATA_SOURCE_ICONS: Record<string, React.ReactNode> = {
 
 export function DataSourceBar({ refreshIntervalMs }: DataSourceBarProps) {
   const { t } = useTranslation();
+  const fmt = useFormatters();
   const queryClient = useQueryClient();
   const [syncing, setSyncing] = useState(false);
 
@@ -80,7 +82,7 @@ export function DataSourceBar({ refreshIntervalMs }: DataSourceBarProps) {
               })}
             </span>
             <span className="font-mono font-medium text-foreground/80">
-              {source.requestCount.toLocaleString()}
+              {source.requestCount.toLocaleString(fmt.locale)}
             </span>
           </div>
         ))}

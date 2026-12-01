@@ -28,6 +28,7 @@ import {
 } from "@/lib/api/sessionTrash";
 import { queryKeys } from "@/lib/query/keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { appLocale } from "@/lib/intlFormat";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -123,7 +124,7 @@ export function SessionTrashDialog({
                 </p>
                 <p className="truncate text-xs text-muted-foreground">
                   {entry.providerId} ·{" "}
-                  {new Date(entry.deletedAt).toLocaleString()} ·{" "}
+                  {new Date(entry.deletedAt).toLocaleString(appLocale())} ·{" "}
                   {t("sessionManager.trash.daysLeft", {
                     days: daysLeft(entry),
                   })}

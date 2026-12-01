@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { withFeatureLocale } from "@/i18n/featureLocales";
 import { InstallCommandsCard } from "./about/InstallCommandsCard";
 import { ToolVersionsCard } from "./about/ToolVersionsCard";
@@ -24,7 +24,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
   const { t } = useTranslation();
 
   return (
-    <motion.section
+    <m.section
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3 }}
@@ -43,6 +43,6 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
       <Suspense fallback={null}>
         <DiagnosticsCard />
       </Suspense>
-    </motion.section>
+    </m.section>
   );
 }

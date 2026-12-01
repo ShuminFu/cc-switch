@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { failoverApi } from "@/lib/api/failover";
 import { providersListOptions, useSettingsQuery } from "@/lib/query";
@@ -27,6 +28,12 @@ import {
 import { BudgetAlertLedger, budgetAlertKey } from "@/lib/notifications/budget";
 import type { NotificationSettings } from "@/types";
 import type { BudgetAlert } from "@/types/routing";
+import {
+  LOW_BALANCE_EVENT,
+  lowBalanceKey,
+  lowBalanceMessage,
+  type LowBalanceAlert,
+} from "@/lib/notifications/lowBalance";
 
 /** Apps whose providers sit behind the proxy's circuit breaker. */
 const BREAKER_APPS = ["claude", "codex", "gemini"] as const;
@@ -49,6 +56,25 @@ const providerName = (
   );
   return data?.providers?.[providerId]?.name ?? providerId;
 };
+
+/**
+ * Display name of a budget scope (CCS-1039): "All apps", the app's product
+ * name ("Claude Code", not "claude") or the provider's name.
+ */
+export function budgetScopeLabel(
+  scope: BudgetAlert["usage"]["scope"],
+  t: TFunction,
+  queryClient: QueryClient,
+): string {
+  switch (scope.kind) {
+    case "global":
+      return t("routing.budget.global");
+    case "app":
+      return t(`apps.${scope.app}`);
+    default:
+      return providerName(queryClient, scope.app, scope.providerId);
+  }
+}
 
 /**
  * Turns backend events into desktop notifications (CCS-727): failover
@@ -219,12 +245,7 @@ export function useDesktopNotifications(notifier?: Notifier) {
     const now = new Date();
     if (!budgetLedger.current.claim(alert, now)) return;
     const { usage, threshold } = alert;
-    const scope =
-      usage.scope.kind === "global"
-        ? t("routing.budget.global")
-        : usage.scope.kind === "app"
-          ? usage.scope.app
-          : providerName(queryClient, usage.scope.app, usage.scope.providerId);
+    const scope = budgetScopeLabel(usage.scope, t, queryClient);
     const exhausted = threshold >= 100;
     void service.notify(
       "budgetAlert",
@@ -249,6 +270,17 @@ export function useDesktopNotifications(notifier?: Notifier) {
       // useAppEventBridge already shows the alert as a toast.
       { key: budgetAlertKey(alert, now), fallback: false },
     );
+  });
+
+  // ----- balance below the routing threshold (CCS-1307) ------------------
+  useTauriEvent<LowBalanceAlert>(LOW_BALANCE_EVENT, (alert) => {
+    if (!alert?.providerId) return;
+    if (!isNotificationEnabled(settingsRef.current, "lowBalance")) return;
+    void service.notify("lowBalance", lowBalanceMessage(alert, t), {
+      key: lowBalanceKey(alert),
+      // useAppEventBridge already shows the alert as a toast.
+      fallback: false,
+    });
   });
 
   // ----- tray switch failed ----------------------------------------------

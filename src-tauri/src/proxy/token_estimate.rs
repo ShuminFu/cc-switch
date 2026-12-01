@@ -10,8 +10,129 @@
 //! English and CJK samples of each family; expect roughly ±10–15 % on
 //! ordinary prose and code, more on unusual text. The response is marked
 //! `x-cc-switch-token-count: estimated` so clients can tell.
+//!
+//! CCS-1312: the estimate is calibrated from real usage. Every answered
+//! request reports its input tokens; [`Calibration`] keeps an EWMA of
+//! `actual input / raw estimate` per (app, provider, model family), where the
+//! raw estimate is the request-size walk routing and TPM limits already do
+//! (`RequestContext::token_estimate`). Once a pair has
+//! [`MIN_CALIBRATION_SAMPLES`] observations, a local count is that raw
+//! estimate times the ratio, reported as
+//! `x-cc-switch-token-count: estimated;ratio=1.234`.
 
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// Observations before a calibrated ratio is used.
+pub const MIN_CALIBRATION_SAMPLES: u32 = 5;
+/// Weight of a new observation in the EWMA.
+const CALIBRATION_ALPHA: f64 = 0.3;
+/// Calibrated pairs kept at most.
+const MAX_CALIBRATED: usize = 2048;
+
+/// The family part of a model id: its leading alphabetic segments
+/// (`claude-sonnet-4-5` → `claude-sonnet`, `gpt-4o` → `gpt`,
+/// `vendor/gemini-2.5-pro` → `gemini`).
+pub fn model_family(model: &str) -> String {
+    let tail = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    let family: Vec<&str> = tail
+        .split(['-', '_', '.', ':', ' '])
+        .take_while(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphabetic()))
+        .take(2)
+        .collect();
+    if family.is_empty() {
+        tail
+    } else {
+        family.join("-")
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Ratio {
+    value: f64,
+    samples: u32,
+}
+
+/// Observed actual / estimated input tokens per (app, provider, family).
+#[derive(Default)]
+pub struct Calibration {
+    ratios: Mutex<HashMap<(String, String, String), Ratio>>,
+}
+
+impl Calibration {
+    /// Records that a request estimated at `raw_estimate` tokens used
+    /// `actual_input` input tokens (cache reads and writes included).
+    pub fn observe(
+        &self,
+        app: &str,
+        provider: &str,
+        model: &str,
+        raw_estimate: u64,
+        actual_input: u64,
+    ) {
+        if raw_estimate == 0 || actual_input == 0 {
+            return;
+        }
+        let observed = (actual_input as f64 / raw_estimate as f64).clamp(0.05, 20.0);
+        let key = (app.to_string(), provider.to_string(), model_family(model));
+        let mut map = self.ratios.lock().unwrap_or_else(|e| e.into_inner());
+        if !map.contains_key(&key) && map.len() >= MAX_CALIBRATED {
+            // Forget the least observed pair to make room.
+            if let Some(victim) = map
+                .iter()
+                .min_by_key(|(_, r)| r.samples)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&victim);
+            }
+        }
+        map.entry(key)
+            .and_modify(|r| {
+                r.value = (1.0 - CALIBRATION_ALPHA) * r.value + CALIBRATION_ALPHA * observed;
+                r.samples = r.samples.saturating_add(1);
+            })
+            .or_insert(Ratio {
+                value: observed,
+                samples: 1,
+            });
+    }
+
+    /// The calibrated ratio of a pair, once it has enough observations.
+    pub fn ratio(&self, app: &str, provider: &str, model: &str) -> Option<f64> {
+        let key = (app.to_string(), provider.to_string(), model_family(model));
+        let map = self.ratios.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&key)
+            .filter(|r| r.samples >= MIN_CALIBRATION_SAMPLES)
+            .map(|r| r.value)
+    }
+
+    /// `raw_estimate` scaled by the pair's ratio, with the ratio; `None`
+    /// while uncalibrated.
+    pub fn calibrated(
+        &self,
+        app: &str,
+        provider: &str,
+        model: &str,
+        raw_estimate: u64,
+    ) -> Option<(u64, f64)> {
+        let ratio = self.ratio(app, provider, model)?;
+        Some((
+            ((raw_estimate as f64) * ratio).round().max(1.0) as u64,
+            ratio,
+        ))
+    }
+}
+
+/// The process-wide calibration.
+pub fn calibration() -> &'static Calibration {
+    static CALIBRATION: std::sync::OnceLock<Calibration> = std::sync::OnceLock::new();
+    CALIBRATION.get_or_init(Calibration::default)
+}
 
 /// Header telling the client where a token count came from.
 pub const SOURCE_HEADER: &str = "x-cc-switch-token-count";
@@ -217,6 +338,43 @@ pub fn estimate_input_tokens(request: &Value, family: Family) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn model_families() {
+        assert_eq!(model_family("claude-sonnet-4-5-20250929"), "claude-sonnet");
+        assert_eq!(model_family("gpt-4o"), "gpt");
+        assert_eq!(model_family("vendor/gemini-2.5-pro"), "gemini");
+        assert_eq!(model_family("4o"), "4o");
+    }
+
+    /// CCS-1312 AC: after 20 requests whose input is 1.37 x the raw estimate
+    /// (with ±3 % noise), replaying requests of other sizes is within 5 %.
+    #[test]
+    fn calibrated_estimate_replays_within_five_percent() {
+        let cal = Calibration::default();
+        let truth = 1.37;
+        for i in 0..20u64 {
+            let raw = 200 + i * 137;
+            let noise = 1.0 + 0.03 * if i % 2 == 0 { 1.0 } else { -1.0 };
+            let actual = (raw as f64 * truth * noise).round() as u64;
+            if i + 1 < u64::from(MIN_CALIBRATION_SAMPLES) {
+                assert!(cal.calibrated("claude", "p", "glm-4.6", raw).is_none());
+            }
+            cal.observe("claude", "p", "glm-4.6", raw, actual);
+        }
+        for raw in [50u64, 1_000, 12_345, 100_000] {
+            let (estimate, ratio) = cal.calibrated("claude", "p", "glm-4.5-air", raw).unwrap();
+            let actual = raw as f64 * truth;
+            let error = (estimate as f64 - actual).abs() / actual;
+            assert!(
+                error < 0.05,
+                "raw {raw}: {estimate} vs {actual} (ratio {ratio})"
+            );
+        }
+        // Other providers and families stay uncalibrated.
+        assert!(cal.ratio("claude", "q", "glm-4.6").is_none());
+        assert!(cal.ratio("claude", "p", "claude-sonnet-4").is_none());
+    }
 
     #[test]
     fn short_message_matches_reference_counts() {

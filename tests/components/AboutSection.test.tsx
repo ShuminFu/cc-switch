@@ -3,6 +3,7 @@
  * UpdateCard / ToolVersionsCard / installCommands.
  */
 import type { ReactNode } from "react";
+import { LazyMotion, domAnimation } from "framer-motion";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   fireEvent,
@@ -75,7 +76,10 @@ function mockTools() {
 
 function renderAbout(client = new QueryClient(), isPortable = false) {
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    // The app renders motion components inside LazyMotion (CCS-1102).
+    <LazyMotion features={domAnimation}>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    </LazyMotion>
   );
   return {
     client,

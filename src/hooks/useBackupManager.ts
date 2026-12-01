@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
 import { backupsApi } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
+import { invalidateAfterDataReplace } from "@/lib/query/invalidation";
 import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 export function useBackupManager() {
@@ -26,8 +27,8 @@ export function useBackupManager() {
     meta: SILENT_MUTATION,
     mutationFn: (filename: string) => backupsApi.restoreDbBackup(filename),
     onSuccess: async () => {
-      // Invalidate all queries to refresh data from restored database
-      await queryClient.invalidateQueries();
+      // Everything backed by the restored database (CCS-1037).
+      await invalidateAfterDataReplace(queryClient);
       // Refetch backup list
       await refetch();
     },

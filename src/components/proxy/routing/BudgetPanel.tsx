@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Meter } from "@/components/ui/meter";
 import { routingApi } from "@/lib/api/routing";
 import { queryKeys } from "@/lib/query/keys";
 import { cn } from "@/lib/utils";
@@ -14,32 +15,42 @@ import type {
 } from "@/types/routing";
 import { appPolicy, parseUsd, useRoutingPolicy } from "./usePolicy";
 
-/** Progress bar of one budget usage (daily or monthly). */
-export function BudgetBar({ usage }: { usage: BudgetUsage }) {
+/**
+ * Progress bar of one budget usage (daily or monthly). The bar is a
+ * progressbar named by the visible scope label (`scopeLabelId`) and period
+ * (CCS-1323).
+ */
+export function BudgetBar({
+  usage,
+  scopeLabelId,
+}: {
+  usage: BudgetUsage;
+  scopeLabelId?: string;
+}) {
   const { t } = useTranslation();
-  const percent = Math.min(100, Math.max(0, usage.percent));
+  const periodId = useId();
   return (
     <div className="space-y-0.5" data-testid="budget-bar">
       <div className="flex justify-between text-[10px] text-muted-foreground">
-        <span>{t(`routing.budget.period.${usage.period}`)}</span>
+        <span id={periodId}>{t(`routing.budget.period.${usage.period}`)}</span>
         <span className="tabular-nums">
           ${usage.spentUsd.toFixed(2)} / ${usage.limitUsd.toFixed(2)} (
           {usage.percent.toFixed(0)}%)
         </span>
       </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-muted/60">
-        <div
-          className={cn(
-            "h-full rounded-full",
-            usage.percent >= 100
-              ? "bg-red-500"
-              : usage.percent >= 80
-                ? "bg-amber-500"
-                : "bg-emerald-500",
-          )}
-          style={{ width: `${percent}%` }}
-        />
-      </div>
+      <Meter
+        value={usage.percent}
+        labelledBy={[scopeLabelId, periodId].filter(Boolean).join(" ")}
+        className="h-1.5 rounded-full bg-muted/60"
+        indicatorClassName={cn(
+          "rounded-full",
+          usage.percent >= 100
+            ? "bg-red-500"
+            : usage.percent >= 80
+              ? "bg-amber-500"
+              : "bg-emerald-500",
+        )}
+      />
     </div>
   );
 }
@@ -75,9 +86,14 @@ function LimitRow({
   onChange: (draft: Draft) => void;
 }) {
   const { t } = useTranslation();
+  const labelId = useId();
   return (
     <div className="grid grid-cols-12 items-start gap-2 text-xs">
-      <span className="col-span-3 truncate pt-1.5 font-medium" title={label}>
+      <span
+        id={labelId}
+        className="col-span-3 truncate pt-1.5 font-medium"
+        title={label}
+      >
         {label}
       </span>
       <Input
@@ -112,7 +128,7 @@ function LimitRow({
       </select>
       <div className="col-span-3 space-y-1">
         {usage.map((u) => (
-          <BudgetBar key={u.period} usage={u} />
+          <BudgetBar key={u.period} usage={u} scopeLabelId={labelId} />
         ))}
       </div>
     </div>

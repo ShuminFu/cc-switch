@@ -18,14 +18,14 @@ vi.mock("@/lib/api/deeplink", () => ({
   },
 }));
 
-import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
+import { DeepLinkImportHost } from "@/components/DeepLinkImportHost";
 
 const b64 = (s: string) => btoa(s);
 
 async function openDialog(payload: Record<string, unknown>) {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <DeepLinkImportDialog />
+      <DeepLinkImportHost />
     </QueryClientProvider>,
   );
   await act(async () => {

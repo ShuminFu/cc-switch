@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { systemApi } from "@/lib/api/system";
 import { settingsApi } from "@/lib/api/settings";
-import { listen } from "@tauri-apps/api/event";
+import { safeListen } from "@/lib/safeListen";
 import { exit } from "@tauri-apps/plugin-process";
 import {
   Database,
@@ -93,10 +93,10 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
     setErrorMsg(null);
     try {
       unlistenRef.current?.();
-      unlistenRef.current = await listen<DownloadProgress>(
-        "update-download-progress",
-        (e) => setProgress(e.payload),
-      );
+      unlistenRef.current =
+        (await safeListen<DownloadProgress>("update-download-progress", (e) =>
+          setProgress(e.payload),
+        )) ?? null;
       // 成功时后端会下载+安装+重启，不会返回；返回 false 表示无可用更新。
       const updating = await settingsApi.installUpdateAndRestart();
       unlistenRef.current?.();

@@ -21,6 +21,28 @@ describe("BudgetBar (CCS-701)", () => {
     expect(bar).not.toBeNull();
     expect((bar as HTMLElement).style.width).toBe("100%");
   });
+
+  it("is a progressbar named by its scope and period (CCS-1323)", () => {
+    render(
+      <>
+        <span id="scope">Relay</span>
+        <BudgetBar
+          scopeLabelId="scope"
+          usage={{
+            scope: { kind: "global" },
+            period: "monthly",
+            spentUsd: 4,
+            limitUsd: 10,
+            percent: 40,
+          }}
+        />
+      </>,
+    );
+    const meter = screen.getByRole("progressbar", {
+      name: "Relay routing.budget.period.monthly",
+    });
+    expect(meter).toHaveAttribute("aria-valuenow", "40");
+  });
 });
 
 describe("policy helpers", () => {

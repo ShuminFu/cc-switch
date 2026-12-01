@@ -76,7 +76,8 @@
     "unbind": "関連付けを解除",
     "gitExcludeTitle": "API キーを git に含めないようにしますか？",
     "gitExcludeMessage": "このプロジェクトは git リポジトリで、cc-switch が書き込むファイル（API キーを含む）は無視されていません。cc-switch はこのファイルを .git/info/exclude に追加できます（このクローンにのみ影響）。追加しない場合、バインドは作成されません。",
-    "gitExcludeConfirm": "除外してバインド"
+    "gitExcludeConfirm": "除外してバインド",
+    "stale": "紐付けたプロバイダーは存在しません。削除するか紐付け直すまで、ここで始めたセッションは失敗します。"
   },
   "teamBundles": {
     "hint": "プロバイダー、MCP サーバー、プロンプトを署名付きファイルとして共有します。インポート時に署名を検証し、内容を確認します。",

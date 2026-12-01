@@ -1,4 +1,4 @@
-import i18n, { type BackendModule } from "i18next";
+import i18n, { type BackendModule, type TOptions } from "i18next";
 import { initReactI18next } from "react-i18next";
 
 import {
@@ -7,6 +7,12 @@ import {
   matchLanguage,
   type Language,
 } from "./languages";
+import {
+  extendLocale,
+  localeLoadsSettled,
+  mergeResources,
+} from "./localeLoads";
+import { enableEnglishFallback } from "./englishLocale";
 
 export {
   SUPPORTED_LANGUAGES,
@@ -33,9 +39,12 @@ const getInitialLanguage = (): Language => {
   return matchLanguage(navigatorLang) ?? DEFAULT_LANGUAGE;
 };
 
-// CCS-529: each locale is its own chunk; only the active language and the
-// English fallback are fetched. CCS-734: the locales are discovered from
-// ./locales, so a new language needs no code change.
+// CCS-529: each locale is its own chunk. CCS-1101: only the active
+// language is fetched; `check:i18n` keeps every locale complete, so English
+// is loaded only by the missing-key safety net below. CCS-734: the locales
+// are discovered from ./locales, so a new language needs no code change.
+// CCS-1034: the copy of already loaded lazy features is merged into the
+// language's bundle before the switch, so open views re-render translated.
 const lazyLocaleBackend: BackendModule = {
   type: "backend",
   init: () => {},
@@ -45,14 +54,29 @@ const lazyLocaleBackend: BackendModule = {
       callback(null, {});
       return;
     }
-    pending.then(
-      (module) => callback(null, module.default),
+    Promise.all([pending, extendLocale(language)]).then(
+      ([module, extras]) =>
+        callback(null, mergeResources(module.default, extras)),
       (error: unknown) => callback(error as Error, null),
     );
   },
 };
 
-/** Resolves once the initial language (and the fallback) is loaded. */
+/**
+ * Safety net for a key missing from the active language (CCS-1101): once
+ * pending locale loads settle, a key that is still missing makes English
+ * the fallback and loads it; the "added" store event re-renders.
+ */
+function onMissingKey(key: string, options?: TOptions): void {
+  if (!i18n.language || i18n.language === "en") return;
+  const fallback = i18n.options.fallbackLng;
+  if (Array.isArray(fallback) && fallback.includes("en")) return;
+  void localeLoadsSettled().then(() => {
+    if (!i18n.exists(key, options)) void enableEnglishFallback();
+  });
+}
+
+/** Resolves once the initial language is loaded. */
 export const i18nReady = i18n
   .use(lazyLocaleBackend)
   .use(initReactI18next)
@@ -60,9 +84,16 @@ export const i18nReady = i18n
     load: "currentOnly",
     // Rendering waits for i18nReady and changeLanguage() loads before
     // switching, so components never need to suspend for translations.
-    react: { useSuspense: false },
+    // Bundles added later (lazy feature copy, the English safety net)
+    // re-render through the store's "added" event (CCS-1034).
+    react: { useSuspense: false, bindI18nStore: "added" },
     lng: getInitialLanguage(), // 根据本地存储或系统语言选择默认语言
-    fallbackLng: "en", // 如果缺少中文翻译则退回英文
+    // No fallback at startup (CCS-1101); see onMissingKey.
+    fallbackLng: false,
+    parseMissingKeyHandler: (key, defaultValue, options) => {
+      onMissingKey(key, options);
+      return defaultValue ?? key;
+    },
 
     interpolation: {
       escapeValue: false, // React 已经默认转义

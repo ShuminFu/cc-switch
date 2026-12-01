@@ -1,26 +1,11 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Check,
-  ChevronsUpDown,
-  FolderCog,
-  FolderOpen,
-  Plus,
-  X,
-} from "lucide-react";
+import { ChevronsUpDown, FolderOpen } from "lucide-react";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
 import {
   Dialog,
   DialogContent,
@@ -40,8 +25,12 @@ import {
   useProfilesQuery,
 } from "@/lib/query/profiles";
 import { ProfileManageDialog } from "./ProfileManageDialog";
-import { APP_PROFILE_SCOPE, hasScopeSnapshot } from "./scope";
+import { APP_PROFILE_SCOPE } from "./scope";
 import type { CurrentProfileIds, ProfileScope } from "@/lib/api/profiles";
+
+// The searchable list (cmdk) loads when the popover first opens (CCS-1104).
+const loadMenu = () => import("./ProfileSwitcherMenu");
+const ProfileSwitcherMenu = lazy(loadMenu);
 
 const CURRENT_ID_KEY: Record<ProfileScope, keyof CurrentProfileIds> = {
   claude: "claude",
@@ -110,6 +99,8 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
             type="button"
             aria-haspopup="listbox"
             aria-expanded={open}
+            onPointerEnter={() => void loadMenu()}
+            onFocus={() => void loadMenu()}
             title={t(`profiles.switcherTooltip.${scope}`)}
             className={cn(
               "inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors",
@@ -130,79 +121,26 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
           sideOffset={6}
           className="z-[100] w-64 p-0"
         >
-          <Command>
-            <CommandInput placeholder={t("profiles.searchPlaceholder")} />
-            <CommandList>
-              <CommandEmpty>{t("profiles.empty")}</CommandEmpty>
-              {profiles.length > 0 && (
-                <CommandGroup>
-                  {profiles.map((profile) => (
-                    <CommandItem
-                      key={profile.id}
-                      value={profile.id}
-                      keywords={[profile.name]}
-                      onSelect={() => handleApply(profile.id)}
-                    >
-                      <Check
-                        className={cn(
-                          "mr-2 h-4 w-4 shrink-0",
-                          currentId === profile.id
-                            ? "opacity-100"
-                            : "opacity-0",
-                        )}
-                      />
-                      <span className="truncate">{profile.name}</span>
-                      {!hasScopeSnapshot(profile, scope) && (
-                        <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">
-                          {t("profiles.noSnapshotForScope")}
-                        </span>
-                      )}
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              )}
-              <div className="mx-1 my-1 h-px bg-border" />
-              <CommandGroup>
-                <CommandItem
-                  value="__create__"
-                  keywords={[t("profiles.createFromCurrent")]}
-                  onSelect={() => {
-                    setOpen(false);
-                    setIsCreateOpen(true);
-                  }}
-                >
-                  <Plus className="mr-2 h-4 w-4 shrink-0" />
-                  {t("profiles.createFromCurrent")}
-                </CommandItem>
-                {currentId && (
-                  <CommandItem
-                    value="__clear__"
-                    keywords={[t("profiles.none")]}
-                    onSelect={() => {
-                      setOpen(false);
-                      clearMutation.mutate(scope);
-                    }}
-                  >
-                    <X className="mr-2 h-4 w-4 shrink-0" />
-                    {t("profiles.none")}
-                  </CommandItem>
-                )}
-                {profiles.length > 0 && (
-                  <CommandItem
-                    value="__manage__"
-                    keywords={[t("profiles.manage")]}
-                    onSelect={() => {
-                      setOpen(false);
-                      setIsManageOpen(true);
-                    }}
-                  >
-                    <FolderCog className="mr-2 h-4 w-4 shrink-0" />
-                    {t("profiles.manage")}
-                  </CommandItem>
-                )}
-              </CommandGroup>
-            </CommandList>
-          </Command>
+          <Suspense fallback={null}>
+            <ProfileSwitcherMenu
+              profiles={profiles}
+              currentId={currentId}
+              scope={scope}
+              onApply={handleApply}
+              onCreate={() => {
+                setOpen(false);
+                setIsCreateOpen(true);
+              }}
+              onClear={() => {
+                setOpen(false);
+                clearMutation.mutate(scope);
+              }}
+              onManage={() => {
+                setOpen(false);
+                setIsManageOpen(true);
+              }}
+            />
+          </Suspense>
         </PopoverContent>
       </Popover>
 

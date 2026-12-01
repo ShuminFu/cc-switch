@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { routingApi } from "@/lib/api/routing";
 import { queryKeys } from "@/lib/query/keys";
+import { useFormatters } from "@/hooks/useFormatters";
 
 /**
  * The upstream rate-limit headers last seen per provider (CCS-714); a
@@ -17,6 +18,7 @@ export function RateLimitHeaders({
   proxyRunning: boolean;
 }) {
   const { t } = useTranslation();
+  const fmt = useFormatters();
   const { data = [] } = useQuery({
     queryKey: queryKeys.routing.rateLimits(appType),
     queryFn: () => routingApi.getRateLimitHeaders(appType),
@@ -38,7 +40,7 @@ export function RateLimitHeaders({
           <summary className="cursor-pointer px-3 py-1.5">
             {providerNames[snapshot.providerId] ?? snapshot.providerId}{" "}
             <span className="text-muted-foreground">
-              {new Date(snapshot.observedAt).toLocaleTimeString()}
+              {new Date(snapshot.observedAt).toLocaleTimeString(fmt.locale)}
             </span>
           </summary>
           <ul className="space-y-0.5 px-3 pb-2 font-mono">

@@ -1,15 +1,19 @@
 //! Shadow and A/B routing (CCS-712).
 //!
-//! - **Shadow**: a sampled share of non-streaming requests is mirrored to a
-//!   candidate provider in a background task, after the client's own
-//!   response arrived. The mirrored answer is never returned to the client
-//!   and the client never waits for it; its latency, cost, error and a
-//!   similarity score against the real answer are recorded per candidate.
+//! - **Shadow**: a sampled share of requests is mirrored to a candidate
+//!   provider in a background task, once the client's own response headers
+//!   arrived. The mirrored answer is never returned to the client and the
+//!   client never waits for it; its latency, cost, error and a similarity
+//!   score against the real answer are recorded per candidate. A streaming
+//!   request is mirrored as a stream too (CCS-1311): both answers' text and
+//!   usage are gathered from their SSE events.
 //! - **Live split**: a share of live traffic is routed to a candidate first
 //!   (the usual order stays behind it as failover).
 //!
-//! Both are configured per app in the routing policy (`shadow`, `split`);
-//! the comparison report lives in memory ([`store`]).
+//! Both are configured per app in the routing policy (`shadow`, `split`).
+//! The comparison report is aggregated from the stored samples
+//! (`shadow_samples`, CCS-1310), so it survives a restart; [`store`] keeps
+//! the mirror slots and an in-memory copy of the report.
 
 use crate::proxy::usage::parser::TokenUsage;
 use serde::{Deserialize, Serialize};
@@ -80,6 +84,9 @@ pub struct ShadowSample {
     pub shadow_cost_usd: Option<f64>,
     /// 0–1 word-overlap similarity of the two answers.
     pub similarity: Option<f64>,
+    /// Whether the client streamed (the mirror then streamed too, CCS-1311).
+    #[serde(default)]
+    pub streaming: bool,
 }
 
 /// Comparison report of one candidate.
@@ -104,7 +111,8 @@ pub struct CandidateReport {
     pub recent: Vec<ShadowSample>,
 }
 
-const RECENT: usize = 20;
+/// Recent samples listed per candidate.
+pub const RECENT: usize = 20;
 /// Mirrors in flight per app, at most; more are skipped.
 pub const MAX_IN_FLIGHT: usize = 4;
 
@@ -214,6 +222,8 @@ impl ShadowStore {
         self.completed.load(Ordering::Acquire)
     }
 
+    /// The in-memory report since start (metrics; the UI reads the stored
+    /// samples).
     pub fn report(&self, app: &str) -> Vec<CandidateReport> {
         let map = self.acc();
         let mut out: Vec<CandidateReport> = map
@@ -307,6 +317,79 @@ pub fn similarity(a: &str, b: &str) -> Option<f64> {
     Some(shared / union)
 }
 
+/// The `data:` payloads of an SSE body that parse as JSON.
+pub fn sse_events(body: &[u8]) -> Vec<Value> {
+    String::from_utf8_lossy(body)
+        .lines()
+        .filter_map(|line| crate::proxy::sse::strip_sse_field(line, "data"))
+        .map(str::trim)
+        .filter(|data| !data.is_empty() && *data != "[DONE]")
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .collect()
+}
+
+/// The answer text of stream events: the text deltas joined as sent
+/// (Anthropic `delta.text`, OpenAI `choices[].delta.content`, Responses
+/// `response.output_text.delta`, Gemini `candidates[].content.parts[].text`);
+/// streams without deltas fall back to the text of every event.
+pub fn stream_text(events: &[Value]) -> String {
+    let mut out = String::new();
+    for event in events {
+        if let Some(text) = event.pointer("/delta/text").and_then(Value::as_str) {
+            out.push_str(text);
+        } else if event.get("type").and_then(Value::as_str) == Some("response.output_text.delta") {
+            out.push_str(event.get("delta").and_then(Value::as_str).unwrap_or(""));
+        } else if let Some(choices) = event.get("choices").and_then(Value::as_array) {
+            for choice in choices {
+                if let Some(text) = choice.pointer("/delta/content").and_then(Value::as_str) {
+                    out.push_str(text);
+                }
+            }
+        } else if let Some(candidates) = event.get("candidates").and_then(Value::as_array) {
+            for part in candidates
+                .iter()
+                .filter_map(|c| c.pointer("/content/parts").and_then(Value::as_array))
+                .flatten()
+            {
+                if let Some(text) = part.get("text").and_then(Value::as_str) {
+                    out.push_str(text);
+                }
+            }
+        }
+    }
+    if out.trim().is_empty() {
+        return events.iter().map(response_text).collect();
+    }
+    out
+}
+
+/// Whether `body` looks like an SSE stream rather than one JSON document.
+pub fn looks_like_sse(body: &[u8]) -> bool {
+    let head = &body[..body.len().min(512)];
+    let text = String::from_utf8_lossy(head);
+    let text = text.trim_start();
+    text.starts_with("event:") || text.starts_with("data:") || text.starts_with(':')
+}
+
+/// The answer of a response body: its text and token usage, from one JSON
+/// document or from the events of an SSE stream in any upstream format
+/// (CCS-1311). `None` when the body is neither.
+pub fn answer_of(body: &[u8]) -> Option<(String, Option<TokenUsage>)> {
+    if looks_like_sse(body) {
+        let events = sse_events(body);
+        if events.is_empty() {
+            return None;
+        }
+        let text = stream_text(&events);
+        let usage = TokenUsage::from_claude_stream_events(&events)
+            .or_else(|| TokenUsage::from_codex_stream_events_auto(&events))
+            .or_else(|| TokenUsage::from_gemini_stream_chunks(&events));
+        return Some((text, usage));
+    }
+    let json = serde_json::from_slice::<Value>(body).ok()?;
+    Some((response_text(&json), usage_of(&json)))
+}
+
 /// Token usage of a response body in any upstream format.
 pub fn usage_of(body: &Value) -> Option<TokenUsage> {
     TokenUsage::from_claude_response(body)
@@ -378,6 +461,40 @@ mod tests {
         assert_eq!(usage_of(&anthropic).unwrap().output_tokens, 5);
     }
 
+    /// CCS-1311: the text and usage of a streamed answer are gathered from
+    /// its events, in each upstream format.
+    #[test]
+    fn streamed_answers_are_collected_from_their_events() {
+        let anthropic = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"x\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"the answer \"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"is 42\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":5}}\n\n",
+        );
+        let (text, usage) = answer_of(anthropic.as_bytes()).unwrap();
+        assert_eq!(text, "the answer is 42");
+        let usage = usage.unwrap();
+        assert_eq!((usage.input_tokens, usage.output_tokens), (10, 5));
+
+        let openai = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"the ans\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"wer\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\" is 42\"}}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (text, usage) = answer_of(openai.as_bytes()).unwrap();
+        assert_eq!(similarity(&text, "the answer is 42"), Some(1.0));
+        assert_eq!(usage.unwrap().input_tokens, 7);
+
+        let json = br#"{"content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":1,"output_tokens":2}}"#;
+        let (text, usage) = answer_of(json).unwrap();
+        assert_eq!(text.trim(), "hi");
+        assert_eq!(usage.unwrap().output_tokens, 2);
+        assert!(answer_of(b"not json").is_none());
+    }
+
     #[test]
     fn report_aggregates_per_candidate() {
         let store = ShadowStore::default();
@@ -391,6 +508,7 @@ mod tests {
             primary_cost_usd: Some(0.01),
             shadow_cost_usd: Some(0.02),
             similarity: sim,
+            streaming: false,
         };
         store.record("claude", "b", sample(200, None, Some(0.5)));
         store.record("claude", "b", sample(400, None, Some(1.0)));

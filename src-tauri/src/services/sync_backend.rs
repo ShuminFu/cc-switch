@@ -71,6 +71,9 @@ pub(crate) trait SyncBackend: 'static {
     fn secret_mut(settings: &mut Self::Settings) -> &mut String;
     fn normalize(settings: &mut Self::Settings);
     fn validate(settings: &Self::Settings) -> Result<(), AppError>;
+    /// Where the data lives (server or bucket, root, profile): a change
+    /// makes it a new remote (CCS-914).
+    fn remote_identity(settings: &Self::Settings) -> String;
 
     // ─── Localized errors ───────────────────────────────────
     fn not_configured_error() -> AppError;
@@ -178,6 +181,14 @@ impl SyncBackend for WebDavBackend {
     fn validate(settings: &Self::Settings) -> Result<(), AppError> {
         settings.validate()
     }
+    fn remote_identity(settings: &Self::Settings) -> String {
+        format!(
+            "{}|{}|{}",
+            settings.base_url.trim(),
+            settings.remote_root.trim(),
+            settings.profile.trim()
+        )
+    }
 
     fn not_configured_error() -> AppError {
         AppError::localized(
@@ -279,6 +290,16 @@ impl SyncBackend for S3Backend {
     fn validate(settings: &Self::Settings) -> Result<(), AppError> {
         settings.validate()
     }
+    fn remote_identity(settings: &Self::Settings) -> String {
+        format!(
+            "{}|{}|{}|{}|{}",
+            settings.endpoint.trim(),
+            settings.region.trim(),
+            settings.bucket.trim(),
+            settings.remote_root.trim(),
+            settings.profile.trim()
+        )
+    }
 
     fn not_configured_error() -> AppError {
         AppError::localized(
@@ -327,4 +348,27 @@ impl SyncBackend for S3Backend {
     ) -> impl Future<Output = Result<Value, AppError>> + Send + 'a {
         s3_sync::restore_snapshot(db, settings, snapshot_id)
     }
+}
+
+/// CCS-914: a new remote (none saved before, or a different server,
+/// bucket, root or profile) is end-to-end encrypted by default. Saving one
+/// while this device has no sync passphrase needs the explicit
+/// `plaintext_opt_out`; an existing remote keeps working as it is.
+pub(crate) fn check_new_remote_encryption<B: SyncBackend>(
+    existing: Option<&B::Settings>,
+    next: &B::Settings,
+    plaintext_opt_out: bool,
+) -> Result<(), AppError> {
+    let is_new = existing.is_none_or(|e| B::remote_identity(e) != B::remote_identity(next));
+    if !is_new || plaintext_opt_out {
+        return Ok(());
+    }
+    if super::sync_crypto::load_passphrase()?.is_some() {
+        return Ok(());
+    }
+    Err(AppError::localized(
+        "sync.e2e_passphrase_required",
+        "新的同步远端默认启用端到端加密：请先设置同步密码，或明确选择不加密。",
+        "New sync remotes use end-to-end encryption by default: set a sync passphrase first, or explicitly choose to sync without encryption.",
+    ))
 }

@@ -135,6 +135,24 @@ pub async fn preview_switch(
         .map_err(|e| e.to_string())
 }
 
+/// What an operation (switch, profile apply, project binding, backup
+/// restore, team-bundle import) would write, without writing (CCS-1303);
+/// secrets are masked unless `reveal`.
+#[tauri::command]
+pub async fn preview_operation(
+    state: State<'_, AppState>,
+    op: crate::services::operation_preview::PreviewOp,
+    reveal: Option<bool>,
+) -> Result<crate::services::operation_preview::OperationPreview, String> {
+    let state = state.inner().shared_handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::services::operation_preview::preview(&state, &op, reveal.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {
     let imported = ProviderService::import_default_config(state, app_type.clone())?;
 
@@ -448,35 +466,7 @@ fn resolve_coding_plan_credentials(
     provider: Option<&Provider>,
     usage_script: Option<&crate::provider::UsageScript>,
 ) -> (String, String) {
-    let is_zenmux = usage_script
-        .and_then(|s| s.coding_plan_provider.as_deref())
-        .map(|provider| provider.eq_ignore_ascii_case("zenmux"))
-        .unwrap_or(false);
-
-    if !is_zenmux {
-        return resolve_native_credentials(app_type, provider);
-    }
-
-    let script_base_url = usage_script
-        .and_then(|s| s.base_url.as_deref())
-        .unwrap_or("")
-        .trim_end_matches('/')
-        .to_string();
-    let script_api_key = usage_script
-        .and_then(|s| s.api_key.as_deref())
-        .unwrap_or("")
-        .to_string();
-
-    if !script_base_url.is_empty() && !script_api_key.is_empty() {
-        return (script_base_url, script_api_key);
-    }
-
-    let native = resolve_native_credentials(app_type, provider);
-    if !native.0.is_empty() && !native.1.is_empty() {
-        native
-    } else {
-        (script_base_url, script_api_key)
-    }
+    crate::services::coding_plan::resolve_credentials(app_type, provider, usage_script)
 }
 
 async fn query_provider_usage_inner(

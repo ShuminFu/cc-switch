@@ -24,7 +24,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("framer-motion", () => ({
-  motion: {
+  m: {
     div: ({ children, ...props }: any) => <div {...props}>{children}</div>,
   },
 }));

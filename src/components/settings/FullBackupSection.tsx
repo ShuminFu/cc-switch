@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { fullBackupApi, type UnresolvedKeyRef } from "@/lib/api/fullBackup";
+import { invalidateAfterDataReplace } from "@/lib/query/invalidation";
 import { queryKeys } from "@/lib/query/keys";
 import { unresolvedKeyRefsOptions } from "@/lib/query/fullBackupQueries";
 import { useAppMutation } from "@/lib/query/useAppMutation";
@@ -117,7 +118,7 @@ export function FullBackupSection() {
     onSuccess: async (report) => {
       if (!report) return;
       setRestorePassphrase("");
-      await queryClient.invalidateQueries();
+      await invalidateAfterDataReplace(queryClient);
       toast.success(
         t("fullBackup.restored", {
           history: report.historyEntries,

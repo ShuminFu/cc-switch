@@ -14,6 +14,7 @@ import { ToggleRow } from "@/components/ui/toggle-row";
 import { backupScheduleApi } from "@/lib/api/backupSchedule";
 import { queryKeys } from "@/lib/query/keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { appLocale } from "@/lib/intlFormat";
 import { withFeatureLocale } from "@/i18n/featureLocales";
 
 // CCS-1318: full export / restore, lazy with its feature locale.
@@ -33,7 +34,7 @@ interface BackupScheduleSectionProps {
 function formatTime(iso?: string): string | null {
   if (!iso) return null;
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString(appLocale());
 }
 
 export function BackupScheduleSection({

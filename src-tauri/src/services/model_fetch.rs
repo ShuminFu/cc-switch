@@ -60,17 +60,23 @@ impl ModelsResponse {
 
     /// CCS-713: remembers the capability metadata the list reports (context
     /// window, max output, input modalities, tools) for capability-aware
-    /// routing.
-    fn record_capabilities(&self) {
-        use crate::model_capabilities::{record_fetched, ModelCapabilities};
+    /// routing, under each provider served by this list (CCS-1316).
+    fn record_capabilities(&self, providers: &[String]) {
+        use crate::model_capabilities::{record_fetched_for, ModelCapabilities};
+        let record = |model: &str, caps: ModelCapabilities| {
+            record_fetched_for(None, model, caps);
+            for provider in providers {
+                record_fetched_for(Some(provider), model, caps);
+            }
+        };
         for m in self.data.iter().flatten() {
-            record_fetched(
+            record(
                 &m.id,
                 ModelCapabilities::from_value(&serde_json::Value::Object(m.extra.clone())),
             );
         }
         for m in self.models.iter().flatten() {
-            record_fetched(
+            record(
                 m.name.strip_prefix("models/").unwrap_or(&m.name),
                 ModelCapabilities::from_value(&serde_json::Value::Object(m.extra.clone())),
             );
@@ -261,7 +267,31 @@ pub fn build_gemini_models_candidates(
 /// 按 `format` 生成 (端点, 鉴权) 尝试序列，逐个尝试并收集错误：网络错误、
 /// 鉴权失败、404/405、其他非 2xx 或无法解析的响应都会继续下一个尝试，
 /// 全部失败时返回汇总错误（CCS-510）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn fetch_models(
+    base_url: &str,
+    api_key: &str,
+    is_full_url: bool,
+    models_url_override: Option<&str>,
+    user_agent: Option<HeaderValue>,
+    format: ModelListFormat,
+) -> Result<Vec<FetchedModel>, String> {
+    fetch_models_for(
+        &[],
+        base_url,
+        api_key,
+        is_full_url,
+        models_url_override,
+        user_agent,
+        format,
+    )
+    .await
+}
+
+/// [`fetch_models`] for the providers `providers` (ids): the capabilities
+/// the list reports are learned per provider too (CCS-1316).
+pub async fn fetch_models_for(
+    providers: &[String],
     base_url: &str,
     api_key: &str,
     is_full_url: bool,
@@ -283,7 +313,7 @@ pub async fn fetch_models(
             attempt.url,
             attempt.strategy
         );
-        match fetch_all_pages(&client, attempt, api_key, user_agent.as_ref()).await {
+        match fetch_all_pages(&client, attempt, api_key, user_agent.as_ref(), providers).await {
             Ok(mut models) => {
                 models.sort_by(|a, b| a.id.cmp(&b.id));
                 models.dedup_by(|a, b| a.id == b.id);
@@ -310,6 +340,7 @@ async fn fetch_all_pages(
     attempt: &Attempt,
     api_key: &str,
     user_agent: Option<&HeaderValue>,
+    providers: &[String],
 ) -> Result<Vec<FetchedModel>, String> {
     let headers = auth_headers(attempt.strategy, api_key)?;
     let mut models = Vec::new();
@@ -344,7 +375,7 @@ async fn fetch_all_pages(
             .await
             .map_err(|e| format!("Failed to parse response: {e}"))?;
         let next = page.next_query();
-        page.record_capabilities();
+        page.record_capabilities(providers);
         models.extend(page.into_models());
         match next {
             Some(next) => query = vec![next],

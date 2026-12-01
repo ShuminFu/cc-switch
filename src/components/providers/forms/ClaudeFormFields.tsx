@@ -288,6 +288,7 @@ export function ClaudeFormFields({
       modelsUrl,
       customUserAgent,
       "anthropic",
+      providerId,
     )
       .then((models) => {
         setFetchedModels(models);
@@ -298,7 +299,15 @@ export function ClaudeFormFields({
         showFetchModelsError(err, t);
       })
       .finally(() => setIsFetchingModels(false));
-  }, [baseUrl, apiKey, isFullUrl, customUserAgent, showModelFetchResult, t]);
+  }, [
+    baseUrl,
+    apiKey,
+    isFullUrl,
+    customUserAgent,
+    showModelFetchResult,
+    providerId,
+    t,
+  ]);
 
   const handleFetchCopilotModels = useCallback(() => {
     if (!isCopilotAuthenticated) {

@@ -24,20 +24,21 @@ pub async fn webdav_sync_upload(
     force: Option<bool>,
     reinitialize: Option<bool>,
 ) -> Result<Value, String> {
-    sync_backend::upload::<WebDavBackend>(state, force, reinitialize).await
+    sync_backend::upload::<WebDavBackend>(state.inner(), force, reinitialize).await
 }
 
 #[tauri::command]
 pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, String> {
-    sync_backend::download::<WebDavBackend>(state).await
+    sync_backend::download::<WebDavBackend>(state.inner()).await
 }
 
 #[tauri::command]
 pub async fn webdav_sync_save_settings(
     settings: WebDavSyncSettings,
     #[allow(non_snake_case)] passwordTouched: Option<bool>,
+    #[allow(non_snake_case)] plaintextOptOut: Option<bool>,
 ) -> Result<Value, String> {
-    sync_backend::save_settings::<WebDavBackend>(settings, passwordTouched).await
+    sync_backend::save_settings::<WebDavBackend>(settings, passwordTouched, plaintextOptOut).await
 }
 
 #[tauri::command]

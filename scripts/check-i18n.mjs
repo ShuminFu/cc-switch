@@ -16,6 +16,8 @@
 // 5. No `defaultValue` fallback for a literal key (CCS-734): every key exists
 //    in every locale, so a fallback only hides a missing translation.
 //    Interpolation placeholders must match the English value.
+// 5c. Number/date formatting passes a locale (CCS-1039): no argument-less
+//    `toLocaleString()` & co. (scripts/i18n-locale-calls.mjs).
 // 6. No untranslated values (CCS-734): a non-English value identical to the
 //    English one fails unless scripts/i18n-same-as-english.json allows it
 //    (product names, file names, placeholders).
@@ -28,6 +30,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { localeCallHits } from "./i18n-locale-calls.mjs";
 
 // CHECK_ROOT points the check at a fixture tree (tests/scripts, CCS-1420).
 const root = process.env.CHECK_ROOT
@@ -367,6 +370,29 @@ if (placeholderHits.length > 0) {
   problems.push(
     `[placeholders] ${placeholderHits.length} value(s) use different {{placeholders}} than English:\n` +
       placeholderHits.join("\n"),
+  );
+}
+
+// ---- 5c. number/date formatting follows the app language (CCS-1039) --------
+const LOCALE_CALL_ALLOWLIST = new Set([
+  // Owned by the switch-pipeline work; to be moved to useFormatters there.
+  "src/components/settings/SwitchHistoryTimeline.tsx",
+]);
+const localeHits = [];
+for (const file of walk(srcDir)) {
+  const rel = path.relative(root, file).split(path.sep).join("/");
+  if (/\.test\.tsx?$/.test(rel) || LOCALE_CALL_ALLOWLIST.has(rel)) continue;
+  for (const { line, call } of localeCallHits(
+    file,
+    fs.readFileSync(file, "utf8"),
+  )) {
+    localeHits.push(`    - ${rel}:${line}  ${call}()`);
+  }
+}
+if (localeHits.length > 0) {
+  problems.push(
+    `[locale] ${localeHits.length} number/date formatting call(s) without a locale follow the OS instead of the app language (pass appLocale() or use useFormatters()):\n` +
+      localeHits.join("\n"),
   );
 }
 

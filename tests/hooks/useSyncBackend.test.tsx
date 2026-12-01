@@ -174,6 +174,24 @@ describe.each(CASES)("useSyncBackend($kind)", (c) => {
     expect(toastMock.success).toHaveBeenCalledWith(`${c.ns}.testSuccess`);
   });
 
+  it("saving invalidates only the settings and does not delay the test (CCS-1037)", async () => {
+    const client = createTestQueryClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    // Never settles: the connection test must not wait for it.
+    invalidate.mockReturnValue(new Promise(() => {}));
+    const { result } = renderHook(
+      () => useSyncBackend(c.kind, { config: c.config, onConflict, onReinit }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    await act(() => result.current.save());
+    expect(invalidate.mock.calls).toEqual([[{ queryKey: ["settings"] }]]);
+    expect(c.api.test).toHaveBeenCalled();
+  });
+
   it("saves, clears the dirty flag and tests the saved settings", async () => {
     const { result } = setup();
     act(() => c.edit(result.current));
@@ -181,7 +199,7 @@ describe.each(CASES)("useSyncBackend($kind)", (c) => {
 
     await act(() => result.current.save());
 
-    expect(c.api.save).toHaveBeenCalledWith(expect.any(Object), false);
+    expect(c.api.save).toHaveBeenCalledWith(expect.any(Object), false, false);
     expect(c.api.test).toHaveBeenLastCalledWith(expect.any(Object), true);
     expect(result.current.dirty).toBe(false);
     expect(result.current.justSaved).toBe(true);
@@ -210,6 +228,7 @@ describe.each(CASES)("useSyncBackend($kind)", (c) => {
     expect(c.api.save).toHaveBeenCalledWith(
       expect.objectContaining({ [secretField]: "new-secret" }),
       true,
+      false,
     );
   });
 

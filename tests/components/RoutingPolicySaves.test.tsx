@@ -19,6 +19,7 @@ import { useRoutingPolicy } from "@/components/proxy/routing/usePolicy";
 import { server } from "../msw/server";
 import { makeAppPolicy } from "../utils/routingPolicy";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import { useEnLocale } from "../utils/enLocale";
 import { queryKeys } from "@/lib/query/keys";
 
 const TAURI = "http://tauri.local";
@@ -79,6 +80,14 @@ beforeEach(() => {
     },
   };
 });
+
+// Rule controls are named "Rule {{n}}: …" (CCS-1323).
+useEnLocale([
+  "routing.rules.inRule",
+  "routing.rules.moveDown",
+  "routing.rules.moveUp",
+  "routing.rules.name",
+]);
 
 describe("routing drafts and policy saves (CCS-1026)", () => {
   it("keeps an unsaved rule edit when the budget panel saves", async () => {
@@ -191,11 +200,11 @@ describe("routing drafts and policy saves (CCS-1026)", () => {
 
     await user.click(
       within(rowOf("one")).getByRole("button", {
-        name: "routing.rules.moveDown",
+        name: /: Move down$/,
       }),
     );
     expect(
-      screen.getAllByRole("textbox", { name: "routing.rules.name" })[1],
+      screen.getAllByRole("textbox", { name: /: Rule name$/ })[1],
     ).toHaveValue("one");
     expect(rowOf("one")).toContainElement(
       document.activeElement as HTMLElement,
@@ -205,11 +214,11 @@ describe("routing drafts and policy saves (CCS-1026)", () => {
     // At the last position "move down" is disabled; focus moves to "up".
     await user.click(
       within(rowOf("one")).getByRole("button", {
-        name: "routing.rules.moveDown",
+        name: /: Move down$/,
       }),
     );
     expect(
-      screen.getAllByRole("textbox", { name: "routing.rules.name" })[2],
+      screen.getAllByRole("textbox", { name: /: Rule name$/ })[2],
     ).toHaveValue("one");
     expect(rowOf("one")).toContainElement(
       document.activeElement as HTMLElement,
@@ -218,10 +227,29 @@ describe("routing drafts and policy saves (CCS-1026)", () => {
 
     await user.click(document.activeElement as HTMLElement);
     expect(
-      screen.getAllByRole("textbox", { name: "routing.rules.name" })[1],
+      screen.getAllByRole("textbox", { name: /: Rule name$/ })[1],
     ).toHaveValue("one");
     expect(rowOf("one")).toContainElement(
       document.activeElement as HTMLElement,
     );
+  });
+
+  it("names each rule's controls with the rule number (CCS-1323)", async () => {
+    useStoredPolicy();
+    const Wrapper = wrapper();
+    render(
+      <Wrapper>
+        <RulesEditor appType="claude" providers={PROVIDERS} />
+      </Wrapper>,
+    );
+    await screen.findByDisplayValue("one");
+    const names = screen
+      .getAllByRole("button", { name: /Move up$/ })
+      .map((b) => b.getAttribute("aria-label"));
+    expect(names).toEqual([
+      "Rule 1: Move up",
+      "Rule 2: Move up",
+      "Rule 3: Move up",
+    ]);
   });
 });

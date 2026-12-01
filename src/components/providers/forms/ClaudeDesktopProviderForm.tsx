@@ -95,6 +95,8 @@ export interface ClaudeDesktopProviderFormProps {
     iconColor?: string;
   };
   showButtons?: boolean;
+  /** The provider being edited (model capabilities, CCS-1316). */
+  providerId?: string;
 }
 
 export function ClaudeDesktopProviderForm({
@@ -103,6 +105,7 @@ export function ClaudeDesktopProviderForm({
   onCancel,
   onSubmittingChange,
   initialData,
+  providerId,
   showButtons = true,
 }: ClaudeDesktopProviderFormProps) {
   const { t } = useTranslation();
@@ -347,6 +350,7 @@ export function ClaudeDesktopProviderForm({
         undefined,
         undefined,
         "anthropic",
+        providerId,
       );
       setFetchedModels(models);
       toast.success(

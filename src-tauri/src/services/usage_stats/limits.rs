@@ -92,6 +92,11 @@ pub(crate) const PROVIDER_COST_IN_RANGE_SQL: &str = "SELECT COALESCE(SUM(cost), 
         FROM usage_daily_rollups
         WHERE provider_id = ?1 AND app_type = ?2
           AND date >= ?5 AND date < ?6
+        UNION ALL
+        SELECT CAST(total_cost_usd AS REAL)
+        FROM usage_daily_shadow_rollups
+        WHERE provider_id = ?1 AND app_type = ?2
+          AND date >= ?5 AND date < ?6
     )";
 
 /// Local-time window used for provider limits: `[start, end)` as unix seconds

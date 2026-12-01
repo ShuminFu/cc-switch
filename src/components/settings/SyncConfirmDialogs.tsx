@@ -13,11 +13,12 @@ import {
 } from "@/components/ui/dialog";
 import { formatDbCompatVersion } from "@/hooks/useSyncBackend";
 import type { RemoteSnapshotInfo } from "@/types";
+import { appLocale } from "@/lib/intlFormat";
 
 /** Format an RFC 3339 date string for display; falls back to raw string. */
 function formatDate(rfc3339: string): string {
   const d = new Date(rfc3339);
-  return Number.isNaN(d.getTime()) ? rfc3339 : d.toLocaleString();
+  return Number.isNaN(d.getTime()) ? rfc3339 : d.toLocaleString(appLocale());
 }
 
 interface ConfirmShellProps {

@@ -31,6 +31,7 @@ import { Label } from "@/components/ui/label";
 import { useBackupManager } from "@/hooks/useBackupManager";
 import { BackupScheduleSection } from "./BackupScheduleSection";
 import { extractErrorMessage, translateBackendError } from "@/utils/errorUtils";
+import { appLocale } from "@/lib/intlFormat";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
@@ -52,7 +53,7 @@ function formatBytes(bytes: number): string {
 function formatBackupDate(isoString: string): string {
   try {
     const date = new Date(isoString);
-    return date.toLocaleString();
+    return date.toLocaleString(appLocale());
   } catch {
     return isoString;
   }

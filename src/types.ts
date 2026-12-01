@@ -263,7 +263,8 @@ export type NotificationEvent =
   | "syncConflict"
   | "updateAvailable"
   | "switchFailed"
-  | "budgetAlert";
+  | "budgetAlert"
+  | "lowBalance";
 
 // MCP 服务器连接参数（宽松：允许扩展字段）
 export interface McpServerSpec {

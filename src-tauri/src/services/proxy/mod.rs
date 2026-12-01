@@ -1065,7 +1065,11 @@ impl ProxyService {
             || new_config.listen_port != previous.listen_port;
 
         if require_restart {
+            // CCS-1315: the new listener keeps the router (breakers,
+            // cooldowns, limits, latency, round robin, spend counters).
+            let mut router = None;
             if let Some(server) = server_guard.take() {
+                router = Some(server.provider_router());
                 server
                     .stop()
                     .await
@@ -1073,7 +1077,8 @@ impl ProxyService {
             }
 
             let app_handle = self.app_handle.read().await.clone();
-            let new_server = ProxyServer::new(new_config.clone(), self.db.clone(), app_handle);
+            let new_server =
+                ProxyServer::with_router(new_config.clone(), self.db.clone(), app_handle, router);
             let info = new_server
                 .start()
                 .await

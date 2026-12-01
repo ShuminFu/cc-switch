@@ -977,6 +977,71 @@ impl Database {
         Ok(())
     }
 
+    /// Tables added in v23:
+    /// - `request_routing_explanations` (CCS-1306): the routing explanation
+    ///   of a request, by trace id, kept as long as its request-log row;
+    /// - `shadow_samples` (CCS-1310): shadow comparison samples, so the
+    ///   report survives a restart;
+    /// - `learned_model_capabilities` (CCS-1316): capabilities a provider's
+    ///   model list reported, by (provider, model), with a TTL;
+    /// - `usage_daily_shadow_rollups`: the spend of pruned shadow-mirror
+    ///   rows (CCS-1010 / CCS-1012). It lives apart from
+    ///   `usage_daily_rollups`, which the dashboards read, so budgets and key
+    ///   spend keep counting mirrors that the dashboards hide.
+    pub(crate) fn create_v23_tables(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS request_routing_explanations (
+                trace_id TEXT PRIMARY KEY,
+                app_type TEXT NOT NULL,
+                provider_id TEXT,
+                explanation TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_routing_explanations_created
+                ON request_routing_explanations(created_at);
+            CREATE TABLE IF NOT EXISTS shadow_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                app_type TEXT NOT NULL,
+                candidate_id TEXT NOT NULL,
+                primary_provider_id TEXT NOT NULL DEFAULT '',
+                at INTEGER NOT NULL,
+                primary_latency_ms INTEGER NOT NULL DEFAULT 0,
+                shadow_latency_ms INTEGER NOT NULL DEFAULT 0,
+                status INTEGER,
+                error TEXT,
+                skipped INTEGER NOT NULL DEFAULT 0,
+                primary_cost_usd REAL,
+                shadow_cost_usd REAL,
+                similarity REAL,
+                streaming INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_shadow_samples_app
+                ON shadow_samples(app_type, candidate_id, at);
+            CREATE TABLE IF NOT EXISTS learned_model_capabilities (
+                provider_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                capabilities TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (provider_id, model)
+            );
+            CREATE TABLE IF NOT EXISTS usage_daily_shadow_rollups (
+                date TEXT NOT NULL,
+                app_type TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                inbound_key_id TEXT NOT NULL DEFAULT '',
+                request_count INTEGER NOT NULL DEFAULT 0,
+                total_cost_usd TEXT NOT NULL DEFAULT '0',
+                PRIMARY KEY (date, app_type, provider_id, inbound_key_id)
+            );",
+        )
+        .map_err(|e| AppError::Database(format!("v23 tables: {e}")))
+    }
+
+    /// v22 -> v23: see [`Self::create_v23_tables`].
+    pub(super) fn migrate_v22_to_v23(conn: &Connection) -> Result<(), AppError> {
+        Self::create_v23_tables(conn)
+    }
+
     /// Inbound API keys of the proxy (CCS-711); only key hashes are stored.
     pub(crate) fn create_inbound_keys_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute(

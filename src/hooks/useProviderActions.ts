@@ -31,6 +31,7 @@ import { queryKeys } from "@/lib/query/keys";
 import { parseManagedOverrideWarning } from "@/lib/api/managedSettings";
 import { getString } from "@/utils/objectPath";
 import { confirmSwitch } from "@/lib/switchPreviewGate";
+import { UNDO_TOAST_MS, undoSwitch } from "@/lib/undoSwitch";
 
 /**
  * Hook for managing provider actions (add, update, delete, switch)
@@ -295,8 +296,28 @@ export function useProviderActions(
           } else if (activeApp === "opencode" || activeApp === "openclaw") {
             messageKey = "notifications.addToConfigSuccess";
           }
+          // CCS-1305: undo the switch right from the toast.
+          const entryId = result?.historyEntryId;
           toast.success(t(messageKey), {
             closeButton: true,
+            duration: UNDO_TOAST_MS,
+            action: {
+              label: t("notifications.undo"),
+              onClick: () => {
+                undoSwitch(queryClient, { entryId, app: activeApp })
+                  .then((reverted) => {
+                    if (reverted)
+                      toast.success(t("notifications.switchUndone"));
+                  })
+                  .catch((error) =>
+                    toast.error(
+                      t("notifications.undoFailed", {
+                        error: extractErrorMessage(error),
+                      }),
+                    ),
+                  );
+              },
+            },
           });
         }
       } catch {

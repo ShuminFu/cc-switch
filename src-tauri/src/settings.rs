@@ -802,6 +802,10 @@ pub struct NotificationSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub budget_alert: Option<bool>,
+    /// A provider's balance fell below its routing threshold (CCS-1307).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub low_balance: Option<bool>,
 }
 
 /// Session manager preferences (CCS-306).

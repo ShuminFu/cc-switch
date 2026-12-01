@@ -58,7 +58,8 @@ fn compute_local_midnight_cutoff(
 impl Database {
     /// Spend per (app, provider) since `day_start` and since `month_start`
     /// (local midnights) for the router's budget counters: proxied and
-    /// shadow rows (CCS-1010) plus the rollups of pruned days (CCS-1012).
+    /// shadow rows (CCS-1010) plus the rollups of pruned days (CCS-1012),
+    /// shadow rollups included.
     /// Read under the main connection together with the last committed
     /// writer batch (CCS-1007).
     pub fn budget_spend_seed(
@@ -90,6 +91,10 @@ impl Database {
                     SELECT app_type, provider_id, CAST(total_cost_usd AS REAL), date >= ?3
                     FROM usage_daily_rollups
                     WHERE date >= ?4 AND substr(provider_id, 1, 1) <> '_'
+                    UNION ALL
+                    SELECT app_type, provider_id, CAST(total_cost_usd AS REAL), date >= ?3
+                    FROM usage_daily_shadow_rollups
+                    WHERE date >= ?4
                  )
                  GROUP BY a, p",
             )
@@ -229,6 +234,32 @@ impl Database {
         conn.execute(&aggregation_sql, [cutoff])
             .map_err(|e| AppError::Database(format!("Rollup aggregation failed: {e}")))?;
 
+        // Shadow mirrors are hidden from the dashboards (the filter above
+        // skips them) but count in budgets and key spend (CCS-1010): their
+        // spend is kept per day, provider and key in a table only the spend
+        // queries read.
+        conn.execute(
+            "INSERT OR REPLACE INTO usage_daily_shadow_rollups
+                (date, app_type, provider_id, inbound_key_id, request_count, total_cost_usd)
+             SELECT agg.d, agg.a, agg.p, agg.k,
+                    COALESCE(old.request_count, 0) + agg.n,
+                    CAST(COALESCE(CAST(old.total_cost_usd AS REAL), 0) + agg.cost AS TEXT)
+             FROM (
+                SELECT date(created_at, 'unixepoch', 'localtime') AS d, app_type AS a,
+                       provider_id AS p, COALESCE(inbound_key_id, '') AS k,
+                       COUNT(*) AS n,
+                       COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0) AS cost
+                FROM proxy_request_logs
+                WHERE created_at < ?1 AND data_source = 'shadow'
+                GROUP BY d, a, p, k
+             ) agg
+             LEFT JOIN usage_daily_shadow_rollups old
+                ON old.date = agg.d AND old.app_type = agg.a
+                AND old.provider_id = agg.p AND old.inbound_key_id = agg.k",
+            [cutoff],
+        )
+        .map_err(|e| AppError::Database(format!("Shadow rollup failed: {e}")))?;
+
         // INSERT uses the effective-log filter to exclude duplicate session rows.
         // DELETE intentionally prunes all old details so those duplicates are discarded.
         let deleted = conn
@@ -237,6 +268,12 @@ impl Database {
                 [cutoff],
             )
             .map_err(|e| AppError::Database(format!("Pruning old logs failed: {e}")))?;
+        // CCS-1306: routing explanations live as long as their requests.
+        conn.execute(
+            "DELETE FROM request_routing_explanations WHERE created_at < ?1",
+            [cutoff],
+        )
+        .map_err(|e| AppError::Database(format!("Pruning routing explanations failed: {e}")))?;
 
         Ok(deleted as u64)
     }
@@ -627,6 +664,112 @@ mod tests {
         )?;
         assert_eq!(count, 13, "10 existing + 3 new");
         assert_eq!(input, 1300, "1000 existing + 300 new");
+        Ok(())
+    }
+
+    /// Pruned shadow-mirror rows keep counting in the budget seed, the
+    /// inbound key's spend and the provider's limit window (CCS-1010 /
+    /// CCS-1012), while the usage dashboards still hide them.
+    #[test]
+    fn shadow_spend_survives_the_rollup_but_stays_hidden() -> Result<(), AppError> {
+        use crate::services::usage_stats::limits::{LocalWindow, PROVIDER_COST_IN_RANGE_SQL};
+        let db = Database::memory()?;
+        let now = chrono::Utc::now().timestamp();
+        let old = now - 31 * 86_400;
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            for (id, source, cost) in [("client", "proxy", "0.50"), ("mirror", "shadow", "0.30")] {
+                conn.execute(
+                    "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                        total_cost_usd, latency_ms, status_code, created_at, inbound_key_id,
+                        data_source)
+                     VALUES (?1, 'p', 'claude', 'm', ?2, 1, 200, ?3, 'k1', ?4)",
+                    rusqlite::params![id, cost, old, source],
+                )?;
+            }
+        }
+        let since = old - 86_400;
+        let seed = |db: &Database| -> f64 {
+            db.budget_spend_seed(now, since)
+                .unwrap()
+                .0
+                .iter()
+                .filter(|(app, p, _, _)| app == "claude" && p == "p")
+                .map(|(_, _, _, month)| *month)
+                .sum()
+        };
+        let window = {
+            let start = Local.timestamp_opt(since, 0).single().unwrap().date_naive();
+            let end = Local
+                .timestamp_opt(now + 86_400, 0)
+                .single()
+                .unwrap()
+                .date_naive();
+            LocalWindow {
+                start_ts: since,
+                end_ts: now + 86_400,
+                start_day: start.format("%Y-%m-%d").to_string(),
+                end_day: end.format("%Y-%m-%d").to_string(),
+            }
+        };
+        let provider_cost = |db: &Database| -> f64 {
+            db.conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    PROVIDER_COST_IN_RANGE_SQL,
+                    rusqlite::params![
+                        "p",
+                        "claude",
+                        window.start_ts,
+                        window.end_ts,
+                        window.start_day,
+                        window.end_day
+                    ],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let dashboard_cost = |db: &Database| -> f64 {
+            db.get_usage_summary(Some(since), Some(now), None, None, None)
+                .unwrap()
+                .total_cost
+                .parse()
+                .unwrap()
+        };
+        let before = (
+            seed(&db),
+            db.inbound_key_spend_since("k1", since)?,
+            provider_cost(&db),
+            dashboard_cost(&db),
+        );
+        assert!((before.0 - 0.8).abs() < 1e-9, "{before:?}");
+        assert!((before.1 - 0.8).abs() < 1e-9, "{before:?}");
+        assert!((before.2 - 0.8).abs() < 1e-9, "{before:?}");
+        assert!((before.3 - 0.5).abs() < 1e-9, "{before:?}");
+
+        assert_eq!(db.rollup_and_prune(30)?, 2);
+
+        let after = (
+            seed(&db),
+            db.inbound_key_spend_since("k1", since)?,
+            provider_cost(&db),
+            dashboard_cost(&db),
+        );
+        assert!((after.0 - before.0).abs() < 1e-9, "{after:?} vs {before:?}");
+        assert!((after.1 - before.1).abs() < 1e-9, "{after:?} vs {before:?}");
+        assert!((after.2 - before.2).abs() < 1e-9, "{after:?} vs {before:?}");
+        assert!((after.3 - before.3).abs() < 1e-9, "{after:?} vs {before:?}");
+        let month = db.inbound_key_usage(now, since)?["k1"].clone();
+        assert_eq!(month.requests_month, 2);
+        assert!((month.cost_month_usd - 0.8).abs() < 1e-9);
+        // The dashboards' rollups hold the client request only.
+        let rolled: i64 = crate::database::lock_conn!(db.conn).query_row(
+            "SELECT COALESCE(SUM(request_count), 0) FROM usage_daily_rollups",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(rolled, 1);
         Ok(())
     }
 }

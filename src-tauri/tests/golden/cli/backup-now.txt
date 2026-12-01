@@ -1,0 +1,3 @@
+$ cc-switch backup now
+Backup created: db_backup_<STAMP>.db
+[exit 0]

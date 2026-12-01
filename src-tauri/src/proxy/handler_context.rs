@@ -198,7 +198,12 @@ impl RequestContext {
                         budget_scope,
                         decision,
                     } => {
-                        crate::proxy::routing::decision::publish(&decision, None);
+                        crate::proxy::routing::decision::publish_and_store(
+                            state.provider_router.writer(),
+                            crate::proxy::usage::recorder::logging_enabled(state),
+                            &decision,
+                            None,
+                        );
                         ProxyError::RouteUnavailable {
                             status,
                             message,
@@ -217,6 +222,7 @@ impl RequestContext {
             alias_model: selection.alias_model,
             model: selection.model_override,
             api_format: selection.api_format,
+            priority: selection.priority,
         };
 
         let provider = providers

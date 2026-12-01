@@ -61,7 +61,7 @@ describe("density mode (CCS-731)", () => {
     expect(document.documentElement.dataset.density).toBe("comfortable");
 
     await user.click(
-      screen.getByRole("button", { name: /settings.densityCompact/ }),
+      screen.getByRole("radio", { name: /settings.densityCompact/ }),
     );
     expect(document.documentElement.dataset.density).toBe("compact");
     expect(localStorage.getItem("cc-switch-density")).toBe("compact");

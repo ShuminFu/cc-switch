@@ -110,7 +110,7 @@ pub(crate) async fn test_connection<B: SyncBackend>(
 }
 
 pub(crate) async fn upload<B: SyncBackend>(
-    state: State<'_, AppState>,
+    state: &AppState,
     force: Option<bool>,
     reinitialize: Option<bool>,
 ) -> Result<Value, String> {
@@ -130,10 +130,10 @@ pub(crate) async fn upload<B: SyncBackend>(
     let result = map_sync_result(result, |error| {
         sync_backend::persist_sync_error::<B>(&mut settings, error, "manual")
     })?;
-    Ok(after_upload::<B>(state.inner(), result).await)
+    Ok(after_upload::<B>(state, result).await)
 }
 
-pub(crate) async fn download<B: SyncBackend>(state: State<'_, AppState>) -> Result<Value, String> {
+pub(crate) async fn download<B: SyncBackend>(state: &AppState) -> Result<Value, String> {
     let db = state.db.clone();
     let mut settings = require_enabled_settings::<B>()?;
     let _auto_sync_suppression = AutoSyncSuppressionGuard::new::<B>();
@@ -145,12 +145,13 @@ pub(crate) async fn download<B: SyncBackend>(state: State<'_, AppState>) -> Resu
         sync_backend::persist_sync_error::<B>(&mut settings, error, "manual")
     })?;
 
-    Ok(attach_post_import_warning::<B>(state.inner(), result, "download").await)
+    Ok(attach_post_import_warning::<B>(state, result, "download").await)
 }
 
 pub(crate) async fn save_settings<B: SyncBackend>(
     settings: B::Settings,
     secret_touched: Option<bool>,
+    plaintext_opt_out: Option<bool>,
 ) -> Result<Value, String> {
     let existing = B::load_settings();
     let mut sync_settings = resolve_secret_for_request::<B>(
@@ -160,12 +161,22 @@ pub(crate) async fn save_settings<B: SyncBackend>(
     );
 
     // Preserve server-owned fields that the frontend does not manage
-    if let Some(existing_settings) = existing {
-        *B::status_mut(&mut sync_settings) = B::status(&existing_settings).clone();
+    if let Some(existing_settings) = existing.as_ref() {
+        *B::status_mut(&mut sync_settings) = B::status(existing_settings).clone();
     }
 
     B::normalize(&mut sync_settings);
     B::validate(&sync_settings).map_err(|e| e.to_string())?;
+    let existing_normalized = existing.map(|mut e| {
+        B::normalize(&mut e);
+        e
+    });
+    sync_backend::check_new_remote_encryption::<B>(
+        existing_normalized.as_ref(),
+        &sync_settings,
+        plaintext_opt_out.unwrap_or(false),
+    )
+    .map_err(|e| e.to_string())?;
     B::store_settings(sync_settings).map_err(|e| e.to_string())?;
     Ok(json!({ "success": true }))
 }
@@ -426,7 +437,7 @@ mod tests {
         B::status_mut(&mut stored).last_sync_at = Some(42);
         B::store_settings(stored).expect("seed settings");
 
-        super::save_settings::<B>(B::configured(true, ""), None)
+        super::save_settings::<B>(B::configured(true, ""), None, None)
             .await
             .expect("save settings");
 
@@ -519,17 +530,59 @@ mod tests {
         use_test_home("webdav-http");
         let mut settings = WebDavBackend::configured(true, "SECRET");
         settings.base_url = "http://dav.example.com/dav/".to_string();
-        let err = super::save_settings::<WebDavBackend>(settings.clone(), Some(true))
+        let err = super::save_settings::<WebDavBackend>(settings.clone(), Some(true), Some(true))
             .await
             .unwrap_err();
         assert!(err.contains("http"), "{err}");
         assert!(WebDavBackend::load_settings().is_none(), "nothing saved");
 
         settings.allow_insecure_http = true;
-        super::save_settings::<WebDavBackend>(settings, Some(true))
+        super::save_settings::<WebDavBackend>(settings, Some(true), Some(true))
             .await
             .expect("saved with the override");
         let saved = WebDavBackend::load_settings().unwrap();
         assert!(saved.allow_insecure_http);
+    }
+
+    /// CCS-914: a new remote is end-to-end encrypted by default: without a
+    /// passphrase it is saved only with the explicit opt-out; with one it
+    /// is saved as is; an existing remote keeps saving without either.
+    async fn new_remote_defaults_to_end_to_end_encryption<B: BackendFixture>() {
+        use_test_home(&format!("{}-e2e-default", B::ID));
+        crate::services::sync_crypto::set_test_passphrase(None);
+        let err = super::save_settings::<B>(B::configured(true, "SECRET"), Some(true), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("sync.e2e_passphrase_required"), "{err}");
+        assert!(B::load_settings().is_none(), "nothing saved");
+
+        // The explicit opt-out saves a plaintext remote.
+        super::save_settings::<B>(B::configured(true, "SECRET"), Some(true), Some(true))
+            .await
+            .expect("opt-out");
+        // Editing that existing remote (same location) needs no opt-out.
+        super::save_settings::<B>(B::configured(false, "SECRET"), Some(true), None)
+            .await
+            .expect("existing remote keeps working");
+
+        // With a passphrase a new remote saves without the opt-out.
+        use_test_home(&format!("{}-e2e-passphrase", B::ID));
+        crate::services::sync_crypto::set_test_passphrase(Some("correct horse battery"));
+        let saved =
+            super::save_settings::<B>(B::configured(true, "SECRET"), Some(true), None).await;
+        crate::services::sync_crypto::set_test_passphrase(None);
+        saved.expect("encrypted remote");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn new_webdav_remote_defaults_to_end_to_end_encryption() {
+        new_remote_defaults_to_end_to_end_encryption::<WebDavBackend>().await;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn new_s3_remote_defaults_to_end_to_end_encryption() {
+        new_remote_defaults_to_end_to_end_encryption::<S3Backend>().await;
     }
 }

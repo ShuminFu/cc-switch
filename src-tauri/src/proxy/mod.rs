@@ -44,6 +44,7 @@ pub(crate) mod models_catalog;
 pub mod otel;
 pub mod provider_router;
 pub mod providers;
+pub mod quota_poller;
 pub mod redact;
 pub mod response_processor;
 pub mod routing;

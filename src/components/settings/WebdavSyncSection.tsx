@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
+import { invalidateSyncSettings } from "@/lib/query/invalidation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -173,7 +174,7 @@ export function WebdavSyncSection({
         );
         s3.patchForm({ enabled: false, autoSync: false });
       }
-      await queryClient.invalidateQueries();
+      void invalidateSyncSettings(queryClient);
       setSyncType(next);
     } catch (error) {
       toast.error(

@@ -19,9 +19,13 @@
 //! is refused while the app (or another direct CLI) holds the process lock
 //! ([`process_lock`], CCS-1022).
 
+pub mod hook;
 pub mod ipc;
 pub mod ops;
 pub mod process_lock;
+mod render;
+
+pub use hook::shell_kind;
 
 use std::sync::Arc;
 
@@ -37,6 +41,14 @@ const SUBCOMMANDS: &[&str] = &[
     "proxy",
     "profile",
     "export",
+    "history",
+    "revert",
+    "bind",
+    "sync",
+    "backup",
+    "mcp",
+    "hook",
+    "env",
     "completions",
     "help",
     "version",
@@ -51,13 +63,29 @@ USAGE:
 
 COMMANDS:
     list [--app <app>]             List providers (* marks the current one)
-    use <provider> [--app <app>]   Switch to a provider (id or name)
+    use <provider> [--app <app>] [--dry-run]
+                                   Switch to a provider (id or name); --dry-run
+                                   shows what would be written (keys masked)
     status                         Current provider per app and proxy state
     proxy start|stop               Start or stop the local routing proxy
     profile list                   List profiles
     profile use <name> [--app <app>]
                                    Apply a profile (scope: claude, claude-desktop, codex)
     export [<file>]                Export the database as SQL
+    history [--app <app>]          Switch history, newest first
+    revert <id> [--before|--after] Undo a history entry or group (default:
+                                   back to the state before it)
+    bind <path> --app <app> --provider <provider> --mode local|auto
+         [--exclude-from-git]      Bind a project directory to a provider
+    sync push [--force]|pull|status
+                                   Upload to / download from the sync remote
+    backup now|list                Create a database backup / list backups
+    mcp health                     Check every MCP server
+    hook bash|zsh|fish|pwsh        Print a shell hook that switches to the
+                                   provider bound to the current directory
+    env --cwd <dir> [--shell <shell>]
+                                   Switch the apps bound to <dir> (used by
+                                   the shell hook)
     completions <bash|zsh|fish|powershell>
                                    Print a shell completion script
     help, version
@@ -87,6 +115,8 @@ pub enum Command {
     Help,
     Version,
     Completions(String),
+    /// Print the shell hook (CCS-1302).
+    Hook(String),
     Run(Request),
 }
 
@@ -107,13 +137,33 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut json = false;
     let mut direct = false;
     let mut ids_only = false;
+    let mut flags = Flags::default();
     let mut iter = args.iter().peekable();
     while let Some(arg) = iter.next() {
+        if let Some(name) = VALUE_OPTIONS
+            .iter()
+            .find(|name| arg == *name || arg.starts_with(&format!("{name}=")))
+        {
+            let value = match arg.split_once('=') {
+                Some((_, value)) => value.to_string(),
+                None => iter
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a value"))?
+                    .to_string(),
+            };
+            flags.values.insert(name, value);
+            continue;
+        }
         match arg.as_str() {
             "--cli" => {}
             "--json" => json = true,
             "--direct" => direct = true,
             "--ids" => ids_only = true,
+            "--dry-run" => flags.dry_run = true,
+            "--before" => flags.before = true,
+            "--after" => flags.after = true,
+            "--force" => flags.force = true,
+            "--exclude-from-git" => flags.exclude_from_git = true,
             "--help" | "-h" => positional.insert(0, "help".to_string()),
             "--version" | "-V" => positional.insert(0, "version".to_string()),
             "--app" | "-a" => {
@@ -139,13 +189,85 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 .to_string(),
         ),
         Some("list") => Command::Run(Request::List { app: app.clone() }),
-        Some("use") => Command::Run(Request::Use {
-            app: app_or("claude"),
-            provider: pos
+        Some("use") => {
+            let provider = pos
                 .next()
                 .ok_or("use needs a provider id or name")?
+                .to_string();
+            if flags.dry_run {
+                Command::Run(Request::Preview {
+                    app: app_or("claude"),
+                    provider,
+                })
+            } else {
+                Command::Run(Request::Use {
+                    app: app_or("claude"),
+                    provider,
+                })
+            }
+        }
+        Some("history") => Command::Run(Request::History { app: app.clone() }),
+        Some("revert") => {
+            if flags.before && flags.after {
+                return Err("revert takes --before or --after, not both".into());
+            }
+            Command::Run(Request::Revert {
+                id: pos
+                    .next()
+                    .ok_or("revert needs a history entry or group id")?
+                    .to_string(),
+                after: flags.after,
+            })
+        }
+        Some("bind") => {
+            let raw = pos.next().ok_or("bind needs a project directory")?;
+            let cwd = std::env::current_dir()
+                .map_err(|e| format!("Cannot resolve the current directory: {e}"))?;
+            Command::Run(Request::Bind {
+                path: resolve_against(raw, &cwd),
+                app: app_or("claude"),
+                provider: flags
+                    .value("--provider")
+                    .ok_or("bind needs --provider <provider>")?,
+                mode: flags
+                    .value("--mode")
+                    .ok_or("bind needs --mode local|auto")?,
+                exclude_from_git: flags.exclude_from_git,
+            })
+        }
+        Some("sync") => match pos.next() {
+            Some("push") => Command::Run(Request::SyncPush { force: flags.force }),
+            Some("pull") => Command::Run(Request::SyncPull),
+            Some("status") | None => Command::Run(Request::SyncStatus),
+            Some(other) => return Err(format!("Unknown sync command: {other}")),
+        },
+        Some("backup") => match pos.next() {
+            Some("now") => Command::Run(Request::BackupNow),
+            Some("list") | None => Command::Run(Request::BackupList),
+            Some(other) => return Err(format!("Unknown backup command: {other}")),
+        },
+        Some("mcp") => match pos.next() {
+            Some("health") | None => Command::Run(Request::McpHealth),
+            Some(other) => return Err(format!("Unknown mcp command: {other}")),
+        },
+        Some("hook") => Command::Hook(
+            pos.next()
+                .ok_or("hook needs a shell: bash, zsh, fish or pwsh")?
                 .to_string(),
-        }),
+        ),
+        Some("env") => {
+            let cwd = std::env::current_dir()
+                .map_err(|e| format!("Cannot resolve the current directory: {e}"))?;
+            let dir = flags
+                .value("--cwd")
+                .map(|raw| resolve_against(&raw, &cwd))
+                .unwrap_or_else(|| cwd.display().to_string());
+            let shell = flags.value("--shell");
+            if let Some(shell) = shell.as_deref() {
+                shell_kind(shell)?;
+            }
+            Command::Run(Request::Env { cwd: dir, shell })
+        }
         Some("status") => Command::Run(Request::Status),
         Some("proxy") => match pos.next() {
             Some("start") => Command::Run(Request::ProxyStart),
@@ -189,6 +311,26 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     })
 }
 
+/// Options that take a value.
+const VALUE_OPTIONS: &[&str] = &["--provider", "--mode", "--cwd", "--shell"];
+
+/// Command-specific options.
+#[derive(Default)]
+struct Flags {
+    dry_run: bool,
+    before: bool,
+    after: bool,
+    force: bool,
+    exclude_from_git: bool,
+    values: std::collections::HashMap<&'static str, String>,
+}
+
+impl Flags {
+    fn value(&self, name: &str) -> Option<String> {
+        self.values.get(name).cloned()
+    }
+}
+
 /// `raw` as an absolute path, relative to the shell's directory `cwd`
 /// (CCS-1023): a running app would otherwise resolve it against its own
 /// working directory.
@@ -203,7 +345,7 @@ pub fn resolve_against(raw: &str, cwd: &std::path::Path) -> String {
 
 /// Shell completion script for `shell`.
 pub fn completion_script(shell: &str) -> Result<String, String> {
-    let commands = "list use status proxy profile export completions help version";
+    let commands = "list use status proxy profile export history revert bind sync backup mcp hook env completions help version";
     let apps = "claude claude-desktop codex gemini grokbuild opencode openclaw hermes";
     match shell {
         "bash" => Ok(format!(
@@ -391,6 +533,7 @@ pub fn render(request: &Request, value: &Value, ids_only: bool) -> String {
         Request::ProfileUse { .. } => format!("Applied profile {}", s(value, "name")),
         Request::Export { .. } => format!("Exported to {}", s(value, "path")),
         Request::Ping => "pong".to_string(),
+        _ => render::render_more(request, value),
     }
 }
 
@@ -445,6 +588,18 @@ pub fn run(
         Command::Version => {
             let _ = writeln!(out, "cc-switch {}", env!("CARGO_PKG_VERSION"));
             return 0;
+        }
+        Command::Hook(shell) => {
+            return match hook::script(&shell) {
+                Ok(script) => {
+                    let _ = write!(out, "{script}");
+                    0
+                }
+                Err(e) => {
+                    let _ = writeln!(err, "{e}");
+                    2
+                }
+            };
         }
         Command::Completions(shell) => {
             return match completion_script(&shell) {
@@ -613,6 +768,10 @@ impl ops::Notifier for AppNotifier {
         if let Some(state) = self.app.try_state::<crate::store::AppState>() {
             crate::commands::emit_profile_apply_events(&self.app, state.inner(), profile_id, scope);
         }
+    }
+
+    fn data_changed(&self) {
+        crate::services::sync_auto::emit_remote_merged();
     }
 }
 

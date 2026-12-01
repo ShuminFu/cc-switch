@@ -11,6 +11,11 @@
 //! Upstream rate-limit headers on successful responses (CCS-507) feed the
 //! same demotion through the router's cooldown registry
 //! (`*-remaining: 0` + reset), see `ProviderRouter::observe_quota_headers`.
+//!
+//! CCS-1307: the proxy polls these quotas itself (`proxy::quota_poller`), so
+//! an exhausted plan is noticed with the window closed, and it records
+//! prepaid balances here; a balance under the app policy's
+//! `balanceThresholds` demotes or blocks the provider.
 
 use crate::proxy::kinds::BreakerKey;
 use crate::services::subscription::SubscriptionQuota;
@@ -31,9 +36,37 @@ pub struct QuotaExhaustion {
     pub source: String,
 }
 
+/// The last prepaid balance a provider reported (CCS-1307).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BalanceReading {
+    pub provider_id: String,
+    /// Remaining balance, in `unit`.
+    pub remaining: f64,
+    pub unit: Option<String>,
+    /// Epoch ms of the reading.
+    pub at_epoch_ms: i64,
+}
+
 #[derive(Default)]
 pub struct QuotaRegistry {
     entries: Mutex<HashMap<BreakerKey, QuotaExhaustion>>,
+    balances: Mutex<HashMap<BreakerKey, BalanceReading>>,
+}
+
+/// The remaining balance a balance query reports: the first entry with a
+/// remaining amount (`None` for a failed or empty result).
+pub fn balance_of(result: &crate::provider::UsageResult) -> Option<(f64, Option<String>)> {
+    if !result.success {
+        return None;
+    }
+    result
+        .data
+        .iter()
+        .flatten()
+        .filter(|d| d.is_valid != Some(false))
+        .find_map(|d| Some((d.remaining?, d.unit.clone())))
+        .filter(|(remaining, _)| remaining.is_finite())
 }
 
 fn now_ms() -> i64 {
@@ -102,6 +135,45 @@ impl QuotaRegistry {
             }
             None => None,
         }
+    }
+
+    /// Records a balance query result of `provider` (failed queries keep
+    /// the last reading). Returns the new reading.
+    pub fn record_balance(
+        &self,
+        app: &str,
+        provider: &str,
+        result: &crate::provider::UsageResult,
+    ) -> Option<BalanceReading> {
+        let (remaining, unit) = balance_of(result)?;
+        let reading = BalanceReading {
+            provider_id: provider.to_string(),
+            remaining,
+            unit,
+            at_epoch_ms: now_ms(),
+        };
+        self.balances
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(BreakerKey::new(app, provider), reading.clone());
+        Some(reading)
+    }
+
+    /// The last balance reading of `provider`.
+    pub fn balance(&self, app: &str, provider: &str) -> Option<BalanceReading> {
+        self.balances
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&BreakerKey::new(app, provider))
+            .cloned()
+    }
+
+    /// Forgets a deleted provider's balance.
+    pub fn forget_balance(&self, app: &str, provider: &str) {
+        self.balances
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&BreakerKey::new(app, provider));
     }
 
     /// Forgets an exhaustion (manual "end now").

@@ -73,9 +73,10 @@ describe("check-i18n.mjs", () => {
 });
 
 describe("check-bundle-budget.mjs", () => {
-  const report = (bytes) => ({
+  const report = (bytes, initialModules = ["src/main.tsx"]) => ({
     startupBytes: bytes,
     initialBytes: bytes,
+    initialModules,
     chunks: [
       {
         file: "assets/index.js",
@@ -98,6 +99,18 @@ describe("check-bundle-budget.mjs", () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("over budget");
     expect(r.stderr).toContain("assets/index.js");
+  });
+
+  it("fails when a forbidden module is in the startup bundle (CCS-1104)", () => {
+    const root = fixture({
+      "dist/bundle-report.json": report(1_000_000, [
+        "src/main.tsx",
+        "cmdk/dist/index.mjs",
+      ]),
+    });
+    const r = run("check-bundle-budget.mjs", { CHECK_ROOT: root });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("cmdk/dist/index.mjs");
   });
 
   it("fails without a report", () => {

@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactNode } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { m, AnimatePresence } from "framer-motion";
 import type { AppId } from "@/lib/api";
 import type { SkillsPageSource } from "@/components/skills/skillsPageHeader";
 import { ViewSkeleton } from "@/components/ui/skeleton";
@@ -177,7 +177,7 @@ export function AppViewRouter({
 
   return (
     <AnimatePresence mode="wait">
-      <motion.div
+      <m.div
         key={currentView}
         className="flex-1 min-h-0"
         initial={{ opacity: 0 }}
@@ -190,7 +190,7 @@ export function AppViewRouter({
         <ErrorBoundary key={currentView} scope="view" name={currentView}>
           <Suspense fallback={<ViewSkeleton />}>{content}</Suspense>
         </ErrorBoundary>
-      </motion.div>
+      </m.div>
     </AnimatePresence>
   );
 }

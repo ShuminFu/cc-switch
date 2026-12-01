@@ -82,6 +82,7 @@ const { settingsApiMock } = vi.hoisted(() => ({
     webdavSyncUpload: vi.fn(),
     webdavSyncDownload: vi.fn(),
     getSecretStorageBackend: vi.fn(),
+    setSyncPassphrase: vi.fn(),
   },
 }));
 
@@ -203,6 +204,74 @@ describe("WebdavSyncSection", () => {
     expect(settingsApiMock.webdavSyncSaveSettings).not.toHaveBeenCalled();
   });
 
+  // CCS-914: a new remote asks for a passphrase, with an explicit opt-out.
+  it("asks a new remote for a passphrase and saves it encrypted", async () => {
+    settingsApiMock.webdavSyncSaveSettings
+      .mockRejectedValueOnce(
+        "[sync.e2e_passphrase_required] 需要密码 (New sync remotes use end-to-end encryption by default)",
+      )
+      .mockResolvedValueOnce({ success: true });
+    settingsApiMock.setSyncPassphrase.mockResolvedValue({
+      enabled: true,
+      backend: "file",
+    });
+    renderSection(baseConfig);
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.save" }),
+    );
+    await screen.findByText("settings.syncEncryption.newRemote.title");
+    expect(toastErrorMock).not.toHaveBeenCalled();
+
+    fireEvent.change(document.getElementById("new-remote-passphrase")!, {
+      target: { value: "correct horse" },
+    });
+    fireEvent.change(
+      document.getElementById("new-remote-passphrase-confirm")!,
+      { target: { value: "correct horse" } },
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "settings.syncEncryption.newRemote.encrypt",
+      }),
+    );
+    await waitFor(() =>
+      expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenCalledTimes(2),
+    );
+    expect(settingsApiMock.setSyncPassphrase).toHaveBeenCalledWith(
+      "correct horse",
+    );
+    expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenLastCalledWith(
+      expect.anything(),
+      false,
+      false,
+    );
+  });
+
+  it("saves a new remote unencrypted only through the explicit opt-out", async () => {
+    settingsApiMock.webdavSyncSaveSettings
+      .mockRejectedValueOnce(
+        "[sync.e2e_passphrase_required] 需要密码 (New sync remotes use end-to-end encryption by default)",
+      )
+      .mockResolvedValueOnce({ success: true });
+    renderSection(baseConfig);
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.save" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "settings.syncEncryption.newRemote.optOut",
+      }),
+    );
+    await waitFor(() =>
+      expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenLastCalledWith(
+        expect.anything(),
+        false,
+        true,
+      ),
+    );
+    expect(settingsApiMock.setSyncPassphrase).not.toHaveBeenCalled();
+  });
+
   it("saves settings and auto tests connection", async () => {
     renderSection(baseConfig);
 
@@ -220,6 +289,7 @@ describe("WebdavSyncSection", () => {
         password: "",
         autoSync: false,
       }),
+      false,
       false,
     );
     await waitFor(() => {
@@ -373,6 +443,7 @@ describe("WebdavSyncSection", () => {
         expect.objectContaining({
           autoSync: true,
         }),
+        false,
         false,
       );
     });
