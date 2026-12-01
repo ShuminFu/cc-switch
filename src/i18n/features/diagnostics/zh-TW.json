@@ -1,0 +1,10 @@
+{
+  "diagnostics": {
+    "title": "診斷包",
+    "description": "將最近的日誌、當機日誌、版本資訊、設定、代理狀態和最近的切換記錄儲存為 zip，方便提交問題回報。API 金鑰、權杖和密碼會先被移除。",
+    "export": "匯出診斷資訊",
+    "exporting": "正在匯出…",
+    "exported": "已將 {{files}} 個檔案儲存到 {{path}}",
+    "exportFailed": "匯出診斷資訊失敗：{{error}}"
+  }
+}

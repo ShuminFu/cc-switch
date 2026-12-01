@@ -439,10 +439,12 @@ Download the latest Linux build from the [Releases](../../releases) page:
 
 ### Environment Requirements
 
-- Node.js 18+
-- pnpm 8+
+- Node.js 22.12+
+- pnpm 10+
 - Rust 1.95+
 - Tauri CLI 2.8+
+
+Full setup, every check and `pnpm gate`: [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ### Development Commands
 

@@ -89,6 +89,15 @@ body:
 
   - type: textarea
     attributes:
+      label: Diagnostics bundle / 诊断包
+      description: |
+        Attach the zip from Settings → About → Export diagnostics. API keys, tokens and passwords are removed from it, but please look through it before uploading.
+        请附上「设置 → 关于 → 导出诊断信息」生成的 zip。其中的 API 密钥、令牌和密码已被移除，上传前仍请自行检查。
+    validations:
+      required: false
+
+  - type: textarea
+    attributes:
       label: Additional Context / 补充信息
       description: |
         Any other information, screenshots, or logs.

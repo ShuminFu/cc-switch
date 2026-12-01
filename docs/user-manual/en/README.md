@@ -12,7 +12,9 @@ CC Switch User Manual
 │   ├── 1.2 Installation Guide
 │   ├── 1.3 Interface Overview
 │   ├── 1.4 Quick Start
-│   └── 1.5 Personalization
+│   ├── 1.5 Personalization
+│   ├── 1.6 Command-Line Companion
+│   └── 1.7 Quick Access: Tray, Hotkey and Command Palette
 │
 ├── 2. Provider Management
 │   ├── 2.1 Add Provider
@@ -20,21 +22,28 @@ CC Switch User Manual
 │   ├── 2.3 Edit Provider
 │   ├── 2.4 Sort & Duplicate
 │   ├── 2.5 Usage Query
-│   └── 2.6 Claude Desktop
+│   ├── 2.6 Claude Desktop
+│   └── 2.7 Per-Project Providers and Auto-Switch
 │
 ├── 3. Extensions
 │   ├── 3.1 MCP Server Management
 │   ├── 3.2 Prompts Management
 │   ├── 3.3 Skills Management
 │   ├── 3.4 Session Manager
-│   └── 3.5 Workspace & Memory
+│   ├── 3.5 Workspace & Memory
+│   ├── 3.6 Team Bundles and Preset Packs
+│   └── 3.7 Session Trash and Export
 │
 ├── 4. Proxy & High Availability
 │   ├── 4.1 Proxy Service
 │   ├── 4.2 App Takeover
 │   ├── 4.3 Failover
 │   ├── 4.4 Usage Statistics
-│   └── 4.5 Model Test
+│   ├── 4.5 Model Test
+│   ├── 4.6 Routing Rules, Load Balancing and Limits
+│   ├── 4.7 Budgets and Quotas
+│   ├── 4.8 Inbound API Keys and LAN Sharing
+│   └── 4.9 Metrics and OpenTelemetry
 │
 └── 5. FAQ
     ├── 5.1 Configuration Files
@@ -54,6 +63,8 @@ CC Switch User Manual
 | [1.3-interface.md](./1-getting-started/1.3-interface.md) | Interface layout, navigation bar, provider cards |
 | [1.4-quickstart.md](./1-getting-started/1.4-quickstart.md) | 5-minute quick start tutorial |
 | [1.5-settings.md](./1-getting-started/1.5-settings.md) | Language, theme, directories, cloud sync settings |
+| [1.6-cli.md](./1-getting-started/1.6-cli.md) | `cc-switch` commands: list, use, status, proxy, profiles, completions |
+| [1.7-quick-access.md](./1-getting-started/1.7-quick-access.md) | Command palette, quick switcher hotkey, tray quick switch |
 
 ### 2. Provider Management
 
@@ -65,6 +76,7 @@ CC Switch User Manual
 | [2.4-sort-duplicate.md](./2-providers/2.4-sort-duplicate.md) | Drag-to-reorder, duplicate provider, delete |
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | Usage query, remaining balance, multi-plan display |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop third-party providers, direct mode, and model mapping |
+| [2.7-project-providers.md](./2-providers/2.7-project-providers.md) | Bind a directory to a provider, project-local settings, auto-switch |
 
 ### 3. Extensions
 
@@ -75,6 +87,8 @@ CC Switch User Manual
 | [3.3-skills.md](./3-extensions/3.3-skills.md) | Discover skills, install/uninstall, repository management |
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | Session Manager: browse, search, resume, delete sessions |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | Workspace files and daily memory (OpenClaw) |
+| [3.6-team-bundles.md](./3-extensions/3.6-team-bundles.md) | Signed team bundles, preset packs, trusted signers and vendor keys |
+| [3.7-session-trash.md](./3-extensions/3.7-session-trash.md) | Session trash and restore, session export |
 
 ### 4. Proxy & High Availability
 
@@ -85,6 +99,10 @@ CC Switch User Manual
 | [4.3-failover.md](./4-proxy/4.3-failover.md) | Failover queue, circuit breaker, health status |
 | [4.4-usage.md](./4-proxy/4.4-usage.md) | Usage statistics, trend charts, pricing configuration |
 | [4.5-model-test.md](./4-proxy/4.5-model-test.md) | Model test, health check, latency testing |
+| [4.6-routing-rules.md](./4-proxy/4.6-routing-rules.md) | Routing rules and aliases, load balancing, cooldowns, limits, retries, shadow routing |
+| [4.7-budgets.md](./4-proxy/4.7-budgets.md) | Spend budgets per provider, app and globally; upstream quotas |
+| [4.8-inbound-keys.md](./4-proxy/4.8-inbound-keys.md) | Inbound API keys, per-key limits and budgets, LAN sharing |
+| [4.9-observability.md](./4-proxy/4.9-observability.md) | Prometheus metrics endpoint, OpenTelemetry trace export |
 
 ### 5. FAQ
 

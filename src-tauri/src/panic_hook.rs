@@ -3,10 +3,10 @@
 //! 在应用崩溃时捕获 panic 信息并记录到 `<app_config_dir>/crash.log` 文件中（默认 `~/.cc-switch/crash.log`）。
 //! 便于用户和开发者诊断闪退问题。
 
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::fs;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::panic;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// 应用版本号（从 Cargo.toml 读取）
@@ -34,13 +34,125 @@ fn get_app_config_dir() -> PathBuf {
 }
 
 /// 获取崩溃日志文件路径
-fn get_crash_log_path() -> PathBuf {
+pub fn get_crash_log_path() -> PathBuf {
     get_app_config_dir().join("crash.log")
 }
 
 /// 获取日志目录路径
 pub fn get_log_dir() -> PathBuf {
     get_app_config_dir().join("logs")
+}
+
+/// File name stem of the app log (`cc-switch.log`).
+pub const LOG_FILE_STEM: &str = "cc-switch";
+/// The previous session's log, kept across one restart (CCS-1045).
+pub const PREVIOUS_LOG_FILE: &str = "cc-switch.prev.log";
+/// Size cap of each log file; the active log rotates at this size.
+pub const LOG_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Size cap of `crash.log` (CCS-1046); the oldest reports are dropped first.
+pub const CRASH_LOG_MAX_BYTES: usize = 1024 * 1024;
+
+const CRASH_SEPARATOR_LEN: usize = 80;
+const CRASH_ENTRY_MARKER: &str = "[CRASH REPORT]";
+
+/// Prepares the log directory for a new session (CCS-1045): the last
+/// session's `cc-switch.log` becomes `cc-switch.prev.log` (replacing the one
+/// before), cut to its newest [`LOG_FILE_MAX_BYTES`] if a build without the
+/// cap wrote it, and dated archives beyond the newest one are removed.
+pub fn keep_previous_session_log(log_dir: &Path) -> io::Result<()> {
+    keep_previous_session_log_capped(log_dir, LOG_FILE_MAX_BYTES)
+}
+
+fn keep_previous_session_log_capped(log_dir: &Path, cap: u64) -> io::Result<()> {
+    let active = log_dir.join(format!("{LOG_FILE_STEM}.log"));
+    let previous = log_dir.join(PREVIOUS_LOG_FILE);
+    if active.exists() {
+        if previous.exists() {
+            fs::remove_file(&previous)?;
+        }
+        fs::rename(&active, &previous)?;
+        keep_tail(&previous, cap)?;
+    }
+
+    let archive_prefix = format!("{LOG_FILE_STEM}_");
+    let mut archives: Vec<PathBuf> = fs::read_dir(log_dir)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&archive_prefix) && n.ends_with(".log"))
+        })
+        .collect();
+    // Archive names carry a sortable timestamp; keep the newest.
+    archives.sort();
+    archives.pop();
+    for archive in archives {
+        fs::remove_file(archive)?;
+    }
+    Ok(())
+}
+
+/// Cuts `path` to its last `cap` bytes.
+fn keep_tail(path: &Path, cap: u64) -> io::Result<()> {
+    let len = fs::metadata(path)?.len();
+    if len <= cap {
+        return Ok(());
+    }
+    let mut file = fs::File::open(path)?;
+    file.seek(SeekFrom::Start(len - cap))?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail)?;
+    drop(file);
+    fs::write(path, tail)
+}
+
+/// Total size of the `.log` files in `log_dir`.
+pub fn log_dir_size(log_dir: &Path) -> u64 {
+    fs::read_dir(log_dir)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".log"))
+                .filter_map(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+/// Appends `entry` to the crash log at `path`, dropping the oldest reports
+/// so the file stays within `cap` bytes (CCS-1046). A single report larger
+/// than the cap is truncated.
+pub fn append_crash_entry(path: &Path, entry: &str, cap: usize) -> io::Result<()> {
+    let mut combined = match fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    combined.push_str(entry);
+    if combined.len() > cap {
+        let boundary = format!(
+            "\n{}\n{CRASH_ENTRY_MARKER}",
+            "=".repeat(CRASH_SEPARATOR_LEN)
+        );
+        let mut start = 0;
+        while combined.len() - start > cap {
+            match combined[start + 1..].find(&boundary) {
+                Some(next) => start += next + 1,
+                None => break,
+            }
+        }
+        combined.drain(..start);
+        if combined.len() > cap {
+            let mut end = cap.saturating_sub(16);
+            while !combined.is_char_boundary(end) {
+                end -= 1;
+            }
+            combined.truncate(end);
+            combined.push_str("\n[truncated]\n");
+        }
+    }
+    fs::write(path, combined)
 }
 
 /// 安全获取环境信息（不会 panic）
@@ -138,12 +250,12 @@ pub fn setup_panic_hook() {
         let backtrace_str = format!("{backtrace}");
 
         // 格式化日志条目
-        let separator = "=".repeat(80);
+        let separator = "=".repeat(CRASH_SEPARATOR_LEN);
         let sub_separator = "-".repeat(40);
         let crash_entry = format!(
             r#"
 {separator}
-[CRASH REPORT] {timestamp}
+{CRASH_ENTRY_MARKER} {timestamp}
 {separator}
 
 {sub_separator}
@@ -167,12 +279,11 @@ Stack Trace (Backtrace)
 "#
         );
 
-        // 写入文件（追加模式）
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
-            let _ = file.write_all(crash_entry.as_bytes());
-            let _ = file.flush();
-
-            // 记录日志文件位置到 stderr
+        // Append, keeping the file within its cap (CCS-1046).
+        let written = std::panic::catch_unwind(|| {
+            append_crash_entry(&log_path, &crash_entry, CRASH_LOG_MAX_BYTES)
+        });
+        if matches!(written, Ok(Ok(()))) {
             eprintln!("\n[CC-Switch] Crash log saved to: {}", log_path.display());
         }
 
@@ -201,5 +312,153 @@ mod tests {
         assert!(info.contains("OS:"));
         assert!(info.contains("Arch:"));
         assert!(info.contains("App Version:"));
+    }
+
+    /// Log files that can exist at once: the active log, the previous
+    /// session's log and the two dated archives `tauri-plugin-log` keeps
+    /// with `RotationStrategy::KeepSome(2)`.
+    const MAX_LOG_FILES: u64 = 4;
+
+    fn write_log(dir: &Path, name: &str, bytes: usize, fill: u8) {
+        fs::write(dir.join(name), vec![fill; bytes]).unwrap();
+    }
+
+    #[test]
+    fn previous_session_log_survives_a_restart_and_total_size_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let cap = 1024;
+        let active = format!("{LOG_FILE_STEM}.log");
+
+        // Launch 1 writes its log; launch 2 starts.
+        fs::write(dir.path().join(&active), "session one\n").unwrap();
+        keep_previous_session_log_capped(dir.path(), cap).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(PREVIOUS_LOG_FILE)).unwrap(),
+            "session one\n"
+        );
+        assert!(!dir.path().join(&active).exists());
+
+        // Launch 2 wrote more than the cap (an old build) and rotated three
+        // times; launch 3 starts.
+        write_log(dir.path(), &active, 3 * cap as usize, b'b');
+        for stamp in [
+            "2026-01-01_10-00-00",
+            "2026-01-02_10-00-00",
+            "2026-01-03_10-00-00",
+        ] {
+            write_log(
+                dir.path(),
+                &format!("{LOG_FILE_STEM}_{stamp}.log"),
+                cap as usize,
+                b'a',
+            );
+        }
+        keep_previous_session_log_capped(dir.path(), cap).unwrap();
+
+        let previous = fs::read(dir.path().join(PREVIOUS_LOG_FILE)).unwrap();
+        assert_eq!(
+            previous.len() as u64,
+            cap,
+            "previous log keeps its newest bytes"
+        );
+        assert!(
+            previous.iter().all(|b| *b == b'b'),
+            "session two replaced session one"
+        );
+        assert!(dir
+            .path()
+            .join(format!("{LOG_FILE_STEM}_2026-01-03_10-00-00.log"))
+            .exists());
+        assert!(!dir
+            .path()
+            .join(format!("{LOG_FILE_STEM}_2026-01-01_10-00-00.log"))
+            .exists());
+        // Launch 3's plugin adds the active log and at most one more archive.
+        write_log(dir.path(), &active, cap as usize, b'c');
+        write_log(
+            dir.path(),
+            &format!("{LOG_FILE_STEM}_2026-01-04_10-00-00.log"),
+            cap as usize,
+            b'c',
+        );
+        assert!(log_dir_size(dir.path()) <= MAX_LOG_FILES * cap);
+    }
+
+    #[test]
+    fn crash_log_drops_oldest_reports_beyond_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crash.log");
+        let entry = |n: usize| {
+            format!(
+                "\n{sep}\n{CRASH_ENTRY_MARKER} report-{n}\n{sep}\n{body}\n",
+                sep = "=".repeat(CRASH_SEPARATOR_LEN),
+                body = "x".repeat(300)
+            )
+        };
+        let cap = 1200;
+        for n in 0..10 {
+            append_crash_entry(&path, &entry(n), cap).unwrap();
+            assert!(fs::metadata(&path).unwrap().len() as usize <= cap);
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("report-9"), "newest report kept");
+        assert!(!text.contains("report-0"), "oldest report dropped");
+        assert!(text.starts_with(&format!("\n{}", "=".repeat(CRASH_SEPARATOR_LEN))));
+
+        // One oversized report is truncated, not dropped.
+        let oversized = entry(10).replace(&"x".repeat(300), &"y".repeat(5000));
+        append_crash_entry(&path, &oversized, cap).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.len() <= cap);
+        assert!(text.contains("report-10") && text.ends_with("[truncated]\n"));
+    }
+
+    const CRASH_CHILD_ENV: &str = "CC_SWITCH_CRASH_CHILD_DIR";
+
+    #[inline(never)]
+    fn deliberate_crash_for_symbol_check() {
+        panic!("deliberate crash for the symbol check");
+    }
+
+    /// Runs only as the child process of
+    /// `crash_report_backtrace_has_symbol_names`.
+    #[test]
+    #[ignore = "child process of crash_report_backtrace_has_symbol_names"]
+    fn crash_report_child_process() {
+        let Some(dir) = std::env::var_os(CRASH_CHILD_ENV) else {
+            return;
+        };
+        init_app_config_dir(PathBuf::from(dir));
+        setup_panic_hook();
+        deliberate_crash_for_symbol_check();
+    }
+
+    /// CCS-1046: the crash report names the panicking function. The nightly
+    /// workflow runs this with `cargo test --release`, i.e. with the release
+    /// profile's `strip` setting.
+    #[test]
+    fn crash_report_backtrace_has_symbol_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "panic_hook::tests::crash_report_child_process",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CRASH_CHILD_ENV, dir.path())
+            .env("RUST_BACKTRACE", "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success(), "the child panics");
+        let report = fs::read_to_string(dir.path().join("crash.log")).unwrap();
+        assert!(report.contains("deliberate crash for the symbol check"));
+        assert!(
+            report.contains("deliberate_crash_for_symbol_check"),
+            "backtrace has no symbol names:\n{report}"
+        );
     }
 }

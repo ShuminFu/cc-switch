@@ -12,7 +12,9 @@ CC Switch ユーザーマニュアル
 │   ├── 1.2 インストールガイド
 │   ├── 1.3 インターフェース概要
 │   ├── 1.4 クイックスタート
-│   └── 1.5 個人設定
+│   ├── 1.5 個人設定
+│   ├── 1.6 コマンドラインツール
+│   └── 1.7 クイックアクセス：トレイ、ホットキー、コマンドパレット
 │
 ├── 2. プロバイダー管理
 │   ├── 2.1 プロバイダーの追加
@@ -20,21 +22,28 @@ CC Switch ユーザーマニュアル
 │   ├── 2.3 プロバイダーの編集
 │   ├── 2.4 並べ替えと複製
 │   ├── 2.5 使用量クエリ
-│   └── 2.6 Claude Desktop
+│   ├── 2.6 Claude Desktop
+│   └── 2.7 プロジェクト別プロバイダーと自動切り替え
 │
 ├── 3. 拡張機能
 │   ├── 3.1 MCP サーバー管理
 │   ├── 3.2 Prompts プロンプト管理
 │   ├── 3.3 Skills スキル管理
 │   ├── 3.4 セッションマネージャー
-│   └── 3.5 ワークスペースとメモリー
+│   ├── 3.5 ワークスペースとメモリー
+│   ├── 3.6 チームバンドルとプリセットパック
+│   └── 3.7 セッションのゴミ箱とエクスポート
 │
 ├── 4. プロキシと高可用性
 │   ├── 4.1 プロキシサービス
 │   ├── 4.2 アプリケーション接管
 │   ├── 4.3 フェイルオーバー
 │   ├── 4.4 使用量統計
-│   └── 4.5 モデルテスト
+│   ├── 4.5 モデルテスト
+│   ├── 4.6 ルーティングルール、負荷分散、制限
+│   ├── 4.7 予算とクォータ
+│   ├── 4.8 受信 API キーと LAN 共有
+│   └── 4.9 メトリクスと OpenTelemetry
 │
 └── 5. よくある質問
     ├── 5.1 設定ファイルの説明
@@ -54,6 +63,8 @@ CC Switch ユーザーマニュアル
 | [1.3-interface.md](./1-getting-started/1.3-interface.md) | インターフェースレイアウト、ナビゲーションバー、プロバイダーカードの説明 |
 | [1.4-quickstart.md](./1-getting-started/1.4-quickstart.md) | 5 分でできるクイックスタートチュートリアル |
 | [1.5-settings.md](./1-getting-started/1.5-settings.md) | 言語、テーマ、ディレクトリ、クラウド同期の設定 |
+| [1.6-cli.md](./1-getting-started/1.6-cli.md) | `cc-switch` コマンド：list、use、status、proxy、プロファイル、補完 |
+| [1.7-quick-access.md](./1-getting-started/1.7-quick-access.md) | コマンドパレット、クイックスイッチャーのホットキー、トレイでの切り替え |
 
 ### 2. プロバイダー管理
 
@@ -65,6 +76,7 @@ CC Switch ユーザーマニュアル
 | [2.4-sort-duplicate.md](./2-providers/2.4-sort-duplicate.md) | ドラッグで並べ替え、プロバイダーの複製、削除 |
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | 使用量クエリ、残額表示、複数プラン表示 |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop サードパーティプロバイダー、直結モード、モデルマッピング |
+| [2.7-project-providers.md](./2-providers/2.7-project-providers.md) | ディレクトリとプロバイダーの関連付け、プロジェクトローカル設定、自動切り替え |
 
 ### 3. 拡張機能
 
@@ -75,6 +87,8 @@ CC Switch ユーザーマニュアル
 | [3.3-skills.md](./3-extensions/3.3-skills.md) | スキルの発見、インストール・アンインストール、リポジトリ管理 |
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | セッションマネージャー：閲覧、検索、再開、削除 |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | ワークスペースファイルとデイリーメモリー（OpenClaw） |
+| [3.6-team-bundles.md](./3-extensions/3.6-team-bundles.md) | 署名付きチームバンドル、プリセットパック、信頼済みの署名者とベンダー鍵 |
+| [3.7-session-trash.md](./3-extensions/3.7-session-trash.md) | セッションのゴミ箱と復元、セッションのエクスポート |
 
 ### 4. プロキシと高可用性
 
@@ -85,6 +99,10 @@ CC Switch ユーザーマニュアル
 | [4.3-failover.md](./4-proxy/4.3-failover.md) | フェイルオーバーキュー、サーキットブレーカー、ヘルスステータス |
 | [4.4-usage.md](./4-proxy/4.4-usage.md) | 使用量統計、トレンドグラフ、料金設定 |
 | [4.5-model-test.md](./4-proxy/4.5-model-test.md) | モデルテスト、ヘルスチェック、レイテンシテスト |
+| [4.6-routing-rules.md](./4-proxy/4.6-routing-rules.md) | ルーティングルールとエイリアス、負荷分散、クールダウン、制限、リトライ、シャドールーティング |
+| [4.7-budgets.md](./4-proxy/4.7-budgets.md) | プロバイダー・アプリ・全体の支出予算、上流のクォータ |
+| [4.8-inbound-keys.md](./4-proxy/4.8-inbound-keys.md) | 受信 API キー、キーごとの制限と予算、LAN 共有 |
+| [4.9-observability.md](./4-proxy/4.9-observability.md) | Prometheus メトリクスエンドポイント、OpenTelemetry トレースのエクスポート |
 
 ### 5. よくある質問
 

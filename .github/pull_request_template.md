@@ -19,7 +19,7 @@ Fixes #
 
 ## Checklist / 检查清单
 
-- [ ] `pnpm typecheck` passes / 通过 TypeScript 类型检查
-- [ ] `pnpm format:check` passes / 通过代码格式检查
-- [ ] `cargo clippy` passes (if Rust code changed) / 通过 Clippy 检查（如修改了 Rust 代码）
-- [ ] Updated i18n files if user-facing text changed / 如修改了用户可见文本，已更新国际化文件
+- [ ] `pnpm gate` passes (or `pnpm gate --fast` plus the CI run) / 通过 `pnpm gate`（或 `pnpm gate --fast` 并等待 CI 通过）
+- [ ] Tests added or updated for the change / 已为改动添加或更新测试
+- [ ] User-facing text goes through `t()` in all five locales (`pnpm check:i18n`) / 用户可见文本已通过 `t()` 并更新全部五种语言
+- [ ] Docs, user manual (en/zh/ja) and `CHANGELOG.md` `[Unreleased]` updated if behaviour changed / 如行为有变化，已更新文档、用户手册（中英日）和 `CHANGELOG.md` 的 `[Unreleased]`

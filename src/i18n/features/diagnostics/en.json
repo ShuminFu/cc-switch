@@ -1,0 +1,10 @@
+{
+  "diagnostics": {
+    "title": "Diagnostics bundle",
+    "description": "Saves a zip with recent logs, the crash log, version information, settings, proxy status and recent switches for a bug report. API keys, tokens and passwords are removed first.",
+    "export": "Export diagnostics",
+    "exporting": "Exporting…",
+    "exported": "Saved {{files}} files to {{path}}",
+    "exportFailed": "Could not export diagnostics: {{error}}"
+  }
+}

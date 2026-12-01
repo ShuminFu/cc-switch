@@ -1,0 +1,28 @@
+# Opt-in local build speed-ups (CCS-1421). Not used by CI or releases.
+#
+#   cp src-tauri/.cargo/config.toml.example src-tauri/.cargo/config.toml
+#
+# then keep the sections for your platform and remove the rest. The copy is
+# git-ignored, so it never affects anyone else.
+
+# Linux: link with mold (apt install mold clang) — usually the largest win
+# for `cargo test`, which links the lib test and the integration-test binary.
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+# Linux without mold: lld (apt install lld clang).
+# [target.x86_64-unknown-linux-gnu]
+# linker = "clang"
+# rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+# Windows: the LLVM linker that ships with the rustup toolchain.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+
+# Debug info in separate files: faster links on macOS and Linux.
+[profile.dev]
+split-debuginfo = "unpacked"
+
+[profile.test]
+split-debuginfo = "unpacked"

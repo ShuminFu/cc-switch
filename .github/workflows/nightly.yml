@@ -1,0 +1,286 @@
+name: Nightly tests
+
+# CCS-1411 / CCS-1409 / CCS-1046: what is too slow or needs services for a
+# pull request.
+#
+# Nightly:
+# - ignored-tests: the #[ignore] tests (S3 against a MinIO container, the
+#   keychain probe) with --ignored.
+# - release: release-mode checks (the 10k-session benchmark with its
+#   thresholds, crash reports keep symbol names under the release profile,
+#   property tests with more cases).
+# - fuzz: every cargo-fuzz target for five minutes on its stored corpus; a
+#   crash is minimized and uploaded (commit it to fuzz/regressions/).
+# - properties: the fast-check properties with more runs.
+# Monthly (and on demand):
+# - mutants: cargo-mutants on the proxy codecs and the sync merge, uploaded
+#   as a report artifact (not a gate).
+on:
+  schedule:
+    - cron: "17 3 * * *"
+    - cron: "23 5 1 * *"
+  workflow_dispatch:
+    inputs:
+      mutants:
+        description: Also run the mutation report
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # Dated nightly for cargo-fuzz (sanitizers); bump deliberately.
+  FUZZ_TOOLCHAIN: nightly-2026-11-01
+  CARGO_FUZZ_VERSION: 0.12.0
+  CARGO_MUTANTS_VERSION: 25.3.1
+
+jobs:
+  ignored-tests:
+    name: Ignored tests (--ignored)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      S3_TEST_AK: ccswitch
+      S3_TEST_SK: ccswitch-nightly-secret
+      S3_TEST_BUCKET: cc-switch-nightly
+      S3_TEST_REGION: us-east-1
+      S3_TEST_ENDPOINT: http://127.0.0.1:9000
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc -V
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+
+      - name: Start MinIO
+        env:
+          MINIO_IMAGE: minio/minio:RELEASE.2025-04-22T22-12-26Z
+        run: |
+          set -euo pipefail
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER="$S3_TEST_AK" -e MINIO_ROOT_PASSWORD="$S3_TEST_SK" \
+            "$MINIO_IMAGE" server /data
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:9000/minio/health/live && break
+            sleep 2
+          done
+          AWS_ACCESS_KEY_ID="$S3_TEST_AK" AWS_SECRET_ACCESS_KEY="$S3_TEST_SK" \
+            aws --endpoint-url "$S3_TEST_ENDPOINT" --region "$S3_TEST_REGION" \
+            s3 mb "s3://$S3_TEST_BUCKET"
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      # The real-terminal launch tests need desktop terminals and an X
+      # server (see services/terminal/tests.rs); the benchmark and the
+      # crash-report child run in the release job.
+      - name: Run ignored tests
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored \
+            --skip real_linux_terminals --skip bench_10k_sessions \
+            --skip crash_report_child_process
+
+  release:
+    name: Release-mode checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc -V
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      # Thresholds live in the test: warm list < 200 ms, search < 500 ms.
+      - name: 10k-session benchmark (release)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release --lib bench_10k_sessions -- --ignored --nocapture
+
+      # CCS-1046: `cargo test --release` uses the release profile's strip
+      # setting, so this fails if crash reports lose their symbol names.
+      - name: Crash reports keep symbol names (release)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release --lib crash_report_backtrace_has_symbol_names
+
+      - name: Property tests with more cases (release)
+        env:
+          PROPTEST_CASES: "2048"
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release --lib property_tests
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [anthropic_sse, deep_link, bundle_decode, codex_toml_merge]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the fuzzing toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+
+      - name: Restore the stored corpus
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: src-tauri/fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      - name: Fuzz for five minutes
+        working-directory: src-tauri
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo +"$FUZZ_TOOLCHAIN" fuzz run "$TARGET" "fuzz/corpus/$TARGET" \
+            -- -max_total_time=300 -rss_limit_mb=4096
+
+      - name: Minimize the crash
+        if: failure()
+        working-directory: src-tauri
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          for crash in fuzz/artifacts/"$TARGET"/*; do
+            [ -f "$crash" ] || continue
+            cargo +"$FUZZ_TOOLCHAIN" fuzz tmin "$TARGET" "$crash" -- -runs=10000 || true
+          done
+          ls -la fuzz/artifacts/"$TARGET"
+          echo "::error::$TARGET crashed. Copy the minimized input to src-tauri/fuzz/regressions/$TARGET/ with the fix; cargo test replays it."
+
+      - name: Upload the crash
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: src-tauri/fuzz/artifacts/${{ matrix.target }}
+
+      - name: Store the corpus
+        if: always()
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: src-tauri/fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+
+  properties:
+    name: fast-check properties (more runs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Property tests
+        env:
+          FC_NUM_RUNS: "20000"
+        run: pnpm exec vitest run tests/lib/versionProperties.test.ts
+
+  mutants:
+    name: Mutation report (proxy codecs, sync merge)
+    if: github.event.schedule == '23 5 1 * *' || inputs.mutants
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc -V
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+
+      - name: Install cargo-mutants
+        run: cargo install cargo-mutants --locked --version "$CARGO_MUTANTS_VERSION"
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      # A report, not a gate: surviving mutants do not fail the run.
+      - name: Run cargo-mutants
+        run: |
+          cargo mutants --dir src-tauri --no-shuffle --timeout-multiplier 3 \
+            --file 'src/proxy/codec/*.rs' --file src/database/sync_merge.rs \
+            -- --lib || echo "::warning::cargo-mutants reported missed or timed-out mutants (see the report artifact)"
+
+      - name: Upload the mutation report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-report
+          path: src-tauri/mutants.out
+          if-no-files-found: warn
