@@ -236,7 +236,9 @@ This is the same root cause as LIVE-21; the two tickets should be fixed together
 
 **P1 · L · part of FEAT-12.** Store values in the OS keychain, keep `${secret:NAME}` references in the DB and in exports, and resolve them only when writing the live configs.
 
-### MCP-F3 · MCP marketplace and registry search
+### MCP-F3 · MCP marketplace and registry search · ✅ Done
+> `services/mcp_registry.rs` searches the official registry (`registry.modelcontextprotocol.io/v0/servers`, `version=latest`, cursor paging) behind a `McpRegistrySource` trait (tests use fixtures and a local mock server). Entries are deduplicated by name (latest wins), non-active ones dropped, and each package / remote becomes an install option with transport, required/secret env vars and headers, and a prefilled spec: `npx -y pkg@ver`, `uvx pkg==ver`, `docker run -i --rm -e VAR… image:ver`, or a remote `http`/`sse` URL (http(s) only). Other package types (mcpb, nuget, packages serving HTTP) are listed as "Manual setup". Both the 2025-09 schema and older flat snake_case entries are parsed. "Browse registry" in the MCP toolbar opens the search dialog; "Install" opens the regular add form prefilled (unique id, name, description, homepage, repo as docs), so the user reviews the command and fills in required values before anything is saved — the same path as the built-in presets. Offline or failing requests show a message pointing to the built-in presets instead of failing. Command `search_mcp_registry(query, cursor?, limit?)`.
+
 **P3 · L.** Search the official MCP registry, show the transport and required env, and install in one click through the existing presets (`src/config/mcpPresets`).
 
 ### SKILL-F1 · Skill version pinning and auto-update

@@ -2076,6 +2076,21 @@
       "hide": "隐藏密钥",
       "fixConfigFirst": "请先修正配置，再显示或隐藏密钥",
       "missingOriginal": "以下掩码值没有对应的原始值：{{keys}}。请显示密钥后重新填写。"
+    },
+    "registry": {
+      "browse": "浏览 Registry",
+      "title": "MCP Registry",
+      "description": "搜索官方 MCP Registry。点击安装会打开服务器表单，可先检查命令并填写必需的值。",
+      "searchPlaceholder": "搜索服务器…",
+      "search": "搜索",
+      "unavailable": "无法连接 MCP Registry",
+      "useBuiltIn": "仍可通过“添加 MCP”使用内置预设。",
+      "noResults": "未找到服务器",
+      "loadMore": "加载更多",
+      "requires": "需要：",
+      "secret": "密钥",
+      "install": "安装",
+      "manualOnly": "需手动配置"
     }
   },
   "prompts": {

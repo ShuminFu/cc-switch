@@ -267,3 +267,19 @@ pub async fn check_mcp_server_health(
     let client = crate::proxy::http_client::get();
     crate::services::mcp_health::check_spec(&server.server, timeout, &client).await
 }
+
+/// 搜索官方 MCP Registry（MCP-F3）。离线或请求失败时返回可读错误，界面仍可使用内置预设。
+#[tauri::command]
+#[specta::specta]
+pub async fn search_mcp_registry(
+    query: String,
+    cursor: Option<String>,
+    limit: Option<u32>,
+) -> Result<crate::services::mcp_registry::McpRegistryPage, AppError> {
+    use crate::services::mcp_registry::{search, HttpRegistry, OFFICIAL_REGISTRY_URL};
+    let source = HttpRegistry {
+        base_url: OFFICIAL_REGISTRY_URL.to_string(),
+        client: crate::proxy::http_client::get(),
+    };
+    search(&source, &query, cursor.as_deref(), limit).await
+}

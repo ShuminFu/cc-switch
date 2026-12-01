@@ -2076,6 +2076,21 @@
       "hide": "シークレットを隠す",
       "fixConfigFirst": "シークレットの表示切り替えの前に設定を修正してください",
       "missingOriginal": "マスクされた値に元の値がありません: {{keys}}。シークレットを表示して値を入力し直してください。"
+    },
+    "registry": {
+      "browse": "レジストリを参照",
+      "title": "MCP レジストリ",
+      "description": "公式 MCP レジストリを検索します。インストールするとサーバーフォームが開き、コマンドを確認して必要な値を入力できます。",
+      "searchPlaceholder": "サーバーを検索…",
+      "search": "検索",
+      "unavailable": "MCP レジストリに接続できません",
+      "useBuiltIn": "「MCP を追加」から組み込みプリセットを使ってサーバーを追加できます。",
+      "noResults": "サーバーが見つかりません",
+      "loadMore": "さらに読み込む",
+      "requires": "必要:",
+      "secret": "シークレット",
+      "install": "インストール",
+      "manualOnly": "手動設定"
     }
   },
   "prompts": {

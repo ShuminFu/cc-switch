@@ -16,6 +16,11 @@ import McpFormModal from "./McpFormModal";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { McpImportConflictsDialog } from "./McpImportConflictsDialog";
 import { McpHealthCheck } from "./McpHealthCheck";
+import { McpRegistryDialog } from "./McpRegistryDialog";
+import type {
+  McpRegistryEntry,
+  McpRegistryInstallOption,
+} from "@/lib/api/bindings/mcp";
 import { mcpApi, type McpImportConflict } from "@/lib/api/mcp";
 import { Edit3, Trash2, ExternalLink } from "lucide-react";
 import { settingsApi } from "@/lib/api";
@@ -33,6 +38,7 @@ interface UnifiedMcpPanelProps {
 export interface UnifiedMcpPanelHandle {
   openAdd: () => void;
   openImport: () => void;
+  openRegistry: () => void;
 }
 
 const UnifiedMcpPanel = React.forwardRef<
@@ -42,6 +48,9 @@ const UnifiedMcpPanel = React.forwardRef<
   const { t } = useTranslation();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [registryOpen, setRegistryOpen] = useState(false);
+  // 从 Registry 选中的安装项，预填到新增表单（MCP-F3）
+  const [prefill, setPrefill] = useState<McpServer | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
     title: string;
@@ -101,6 +110,30 @@ const UnifiedMcpPanel = React.forwardRef<
 
   const handleAdd = () => {
     setEditingId(null);
+    setPrefill(null);
+    setIsFormOpen(true);
+  };
+
+  const handleRegistryInstall = (
+    entry: McpRegistryEntry,
+    option: McpRegistryInstallOption,
+  ) => {
+    if (!option.spec) return;
+    const ids = new Set(serversMap ? Object.keys(serversMap) : []);
+    let id = entry.suggestedId;
+    for (let i = 1; ids.has(id); i++) id = `${entry.suggestedId}-${i}`;
+    // apps 留空：表单按新增服务器的默认应用勾选
+    setPrefill({
+      id,
+      name: entry.title || entry.suggestedId,
+      server: option.spec,
+      description: entry.description ?? undefined,
+      homepage: entry.websiteUrl ?? undefined,
+      docs: entry.repositoryUrl ?? undefined,
+      tags: ["registry"],
+    } as McpServer);
+    setRegistryOpen(false);
+    setEditingId(null);
     setIsFormOpen(true);
   };
 
@@ -129,6 +162,7 @@ const UnifiedMcpPanel = React.forwardRef<
   React.useImperativeHandle(ref, () => ({
     openAdd: handleAdd,
     openImport: handleImport,
+    openRegistry: () => setRegistryOpen(true),
   }));
 
   const handleDelete = (id: string) => {
@@ -168,6 +202,7 @@ const UnifiedMcpPanel = React.forwardRef<
   const handleCloseForm = () => {
     setIsFormOpen(false);
     setEditingId(null);
+    setPrefill(null);
   };
 
   return (
@@ -218,15 +253,25 @@ const UnifiedMcpPanel = React.forwardRef<
         <McpFormModal
           editingId={editingId || undefined}
           initialData={
-            editingId && serversMap ? serversMap[editingId] : undefined
+            editingId && serversMap
+              ? serversMap[editingId]
+              : (prefill ?? undefined)
           }
           existingIds={serversMap ? Object.keys(serversMap) : []}
           defaultFormat="json"
           onSave={async () => {
             setIsFormOpen(false);
             setEditingId(null);
+            setPrefill(null);
           }}
           onClose={handleCloseForm}
+        />
+      )}
+
+      {registryOpen && (
+        <McpRegistryDialog
+          onInstall={handleRegistryInstall}
+          onClose={() => setRegistryOpen(false)}
         />
       )}
 

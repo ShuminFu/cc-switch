@@ -113,7 +113,9 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
 
   // 编辑已有服务器时，密钥类 env / header 值默认以掩码显示（MCP-F2）
   const [initialMask] = useState(() =>
-    initialData?.server ? maskSpecSecrets(initialData.server) : null,
+    editingId && initialData?.server
+      ? maskSpecSecrets(initialData.server)
+      : null,
   );
   const secretOriginalsRef = useRef<SecretOriginals>(
     initialMask?.originals ?? {},

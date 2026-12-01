@@ -1,4 +1,8 @@
-import { commands as mcpCommands, type McpHealthReport } from "./bindings/mcp";
+import {
+  commands as mcpCommands,
+  type McpHealthReport,
+  type McpRegistryPage,
+} from "./bindings/mcp";
 import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
 import type {
   McpConfigResponse,
@@ -152,6 +156,17 @@ export const mcpApi = {
   ): Promise<McpHealthReport> {
     return await unwrap(
       mcpCommands.checkMcpServerHealth(id, timeoutSecs ?? null),
+    );
+  },
+
+  /** 搜索官方 MCP Registry（MCP-F3） */
+  async searchRegistry(
+    query: string,
+    cursor?: string,
+    limit?: number,
+  ): Promise<McpRegistryPage> {
+    return await unwrap(
+      mcpCommands.searchMcpRegistry(query, cursor ?? null, limit ?? null),
     );
   },
 

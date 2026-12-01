@@ -180,6 +180,17 @@ async checkMcpServerHealth(id: string, timeoutSecs: number | null) : Promise<Res
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * 搜索官方 MCP Registry（MCP-F3）。离线或请求失败时返回可读错误，界面仍可使用内置预设。
+ */
+async searchMcpRegistry(query: string, cursor: string | null, limit: number | null) : Promise<Result<McpRegistryPage, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("search_mcp_registry", { query, cursor, limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -225,6 +236,35 @@ export type McpHealthStatus = "ok" | "error" | "timeout"
  * 导入时发现的规格冲突（MCP-11）：同 id 的服务器在 live 与库中定义不同。
  */
 export type McpImportConflict = { id: string; app: string; existing: JsonValue; live: JsonValue }
+export type McpRegistryEntry = { 
+/**
+ * Registry name, e.g. `io.github.owner/server`.
+ */
+name: string; 
+/**
+ * Suggested CC Switch id (last name segment, sanitised).
+ */
+suggestedId: string; title?: string | null; description?: string | null; version?: string | null; websiteUrl?: string | null; repositoryUrl?: string | null; options: McpRegistryInstallOption[] }
+export type McpRegistryInstallOption = { 
+/**
+ * `npm` | `pypi` | `oci` | … for packages, `remote` for hosted servers.
+ */
+source: string; 
+/**
+ * `stdio` | `http` | `sse`
+ */
+transport: string; 
+/**
+ * Human-readable target (package identifier or URL).
+ */
+label: string; 
+/**
+ * Spec to prefill the MCP form with; `None` when this package type cannot
+ * be installed automatically.
+ */
+spec: McpServerSpec | null; env: McpRegistryVariable[]; headers: McpRegistryVariable[] }
+export type McpRegistryPage = { entries: McpRegistryEntry[]; nextCursor?: string | null }
+export type McpRegistryVariable = { name: string; description?: string | null; required: boolean; secret: boolean; default?: string | null }
 export type McpServer = { id: string; name: string; 
 /**
  * 存储层保持任意 JSON（兼容未知字段）；生成的 TS 类型使用 `McpServerSpecShape`（REF-24）

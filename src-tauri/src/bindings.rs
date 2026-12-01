@@ -439,6 +439,7 @@ mod tests {
                 crate::commands::mcp::import_mcp_from_apps,
                 crate::commands::mcp::get_mcp_import_conflicts,
                 crate::commands::mcp::check_mcp_server_health,
+                crate::commands::mcp::search_mcp_registry,
             ]),
             "mcp.ts",
         );

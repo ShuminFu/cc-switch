@@ -100,6 +100,7 @@ pub(crate) fn invoke_handler(
         crate::commands::import_mcp_from_apps,
         crate::commands::get_mcp_import_conflicts,
         crate::commands::check_mcp_server_health,
+        crate::commands::search_mcp_registry,
         // Prompt management
         crate::commands::get_prompts,
         crate::commands::upsert_prompt,

@@ -48,8 +48,44 @@ vi.mock("@/components/common/AppCountBar", () => ({
   ),
 }));
 vi.mock("@/components/mcp/McpFormModal", () => ({
-  default: ({ editingId }: { editingId?: string }) => (
-    <div data-testid="form">editing:{editingId ?? "new"}</div>
+  default: ({
+    editingId,
+    initialData,
+  }: {
+    editingId?: string;
+    initialData?: { id: string; server: { command?: string } };
+  }) => (
+    <div data-testid="form">
+      editing:{editingId ?? "new"}
+      {initialData && !editingId
+        ? ` prefill:${initialData.id}:${initialData.server.command}`
+        : ""}
+    </div>
+  ),
+}));
+vi.mock("@/components/mcp/McpRegistryDialog", () => ({
+  McpRegistryDialog: ({
+    onInstall,
+  }: {
+    onInstall: (entry: unknown, option: unknown) => void;
+  }) => (
+    <button
+      onClick={() =>
+        onInstall(
+          { name: "io.example/fetch", suggestedId: "fetch", options: [] },
+          {
+            source: "npm",
+            transport: "stdio",
+            label: "fetch",
+            spec: { type: "stdio", command: "npx" },
+            env: [],
+            headers: [],
+          },
+        )
+      }
+    >
+      registry-install
+    </button>
   ),
 }));
 vi.mock("@/components/mcp/McpImportConflictsDialog", () => ({
@@ -161,6 +197,16 @@ describe("UnifiedMcpPanel (UX-26)", () => {
     expect(screen.getByTestId("form")).toHaveTextContent("editing:fetch");
     act(() => ref.current?.openAdd());
     expect(screen.getByTestId("form")).toHaveTextContent("editing:new");
+  });
+
+  it("prefills the add form from a registry entry with a unique id (MCP-F3)", () => {
+    const ref = createRef<UnifiedMcpPanelHandle>();
+    render(<UnifiedMcpPanel ref={ref} onOpenChange={vi.fn()} />);
+    act(() => ref.current?.openRegistry());
+    fireEvent.click(screen.getByText("registry-install"));
+    expect(screen.getByTestId("form")).toHaveTextContent(
+      "editing:new prefill:fetch-1:npx",
+    );
   });
 
   it("shows the empty state without servers", () => {

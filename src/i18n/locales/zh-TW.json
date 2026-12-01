@@ -2076,6 +2076,21 @@
       "hide": "隱藏金鑰",
       "fixConfigFirst": "請先修正設定，再顯示或隱藏金鑰",
       "missingOriginal": "以下遮罩值沒有對應的原始值：{{keys}}。請顯示金鑰後重新填寫。"
+    },
+    "registry": {
+      "browse": "瀏覽 Registry",
+      "title": "MCP Registry",
+      "description": "搜尋官方 MCP Registry。點擊安裝會開啟伺服器表單，可先檢查命令並填寫必要的值。",
+      "searchPlaceholder": "搜尋伺服器…",
+      "search": "搜尋",
+      "unavailable": "無法連線 MCP Registry",
+      "useBuiltIn": "仍可透過「新增 MCP」使用內建預設。",
+      "noResults": "找不到伺服器",
+      "loadMore": "載入更多",
+      "requires": "需要：",
+      "secret": "金鑰",
+      "install": "安裝",
+      "manualOnly": "需手動設定"
     }
   },
   "prompts": {

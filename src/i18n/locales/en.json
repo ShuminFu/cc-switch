@@ -2076,6 +2076,21 @@
       "hide": "Hide secrets",
       "fixConfigFirst": "Fix the configuration before showing or hiding secrets",
       "missingOriginal": "Masked value has no saved original: {{keys}}. Show secrets and enter the value again."
+    },
+    "registry": {
+      "browse": "Browse registry",
+      "title": "MCP Registry",
+      "description": "Search the official MCP Registry. Installing opens the server form so you can review the command and fill in the required values.",
+      "searchPlaceholder": "Search servers…",
+      "search": "Search",
+      "unavailable": "The MCP Registry could not be reached",
+      "useBuiltIn": "You can still add servers from the built-in presets with \"Add MCP\".",
+      "noResults": "No servers found",
+      "loadMore": "Load more",
+      "requires": "Requires:",
+      "secret": "secret",
+      "install": "Install",
+      "manualOnly": "Manual setup"
     }
   },
   "prompts": {

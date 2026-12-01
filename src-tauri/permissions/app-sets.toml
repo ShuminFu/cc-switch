@@ -275,6 +275,7 @@ permissions = [
   "allow-scan-openclaw-config-health",
   "allow-scan-unmanaged-skills",
   "allow-search-daily-memory-files",
+  "allow-search-mcp-registry",
   "allow-search-skills-sh",
   "allow-set-app-config-dir-override",
   "allow-set-auto-failover-enabled",

@@ -1,6 +1,13 @@
 import type { ReactNode, RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { Download, FolderArchive, History, Plus, Search } from "lucide-react";
+import {
+  Download,
+  FolderArchive,
+  Globe,
+  History,
+  Plus,
+  Search,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   getSkillsPageHeaderActions,
@@ -86,6 +93,11 @@ export function ViewToolbarActions({
             onClick={() => mcpPanelRef.current?.openImport()}
             icon={<Download className="w-4 h-4 mr-2" />}
             label={t("mcp.importExisting")}
+          />
+          <ToolbarButton
+            onClick={() => mcpPanelRef.current?.openRegistry()}
+            icon={<Globe className="w-4 h-4 mr-2" />}
+            label={t("mcp.registry.browse")}
           />
           <ToolbarButton
             onClick={() => mcpPanelRef.current?.openAdd()}

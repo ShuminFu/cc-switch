@@ -257,7 +257,10 @@ pub async fn check_spec(
         .and_then(|v| v.as_str())
         .unwrap_or("stdio")
         .to_string();
-    let timeout = timeout.clamp(Duration::from_secs(1), Duration::from_secs(MAX_TIMEOUT_SECS));
+    let timeout = timeout.clamp(
+        Duration::from_secs(1),
+        Duration::from_secs(MAX_TIMEOUT_SECS),
+    );
     let redactor = Redactor::from_spec(&spec);
     let report = McpHealthReport::new(&transport);
 
@@ -272,8 +275,8 @@ pub async fn check_spec(
         }
         "sse" => {
             let mut hs = Handshake::default();
-            let res = tokio::time::timeout(timeout, sse_handshake(&spec, client, started, &mut hs))
-                .await;
+            let res =
+                tokio::time::timeout(timeout, sse_handshake(&spec, client, started, &mut hs)).await;
             (res, hs, None)
         }
         _ => stdio::check(&spec, timeout, started).await,
@@ -504,11 +507,9 @@ mod stdio {
         });
 
         let mut lines = BufReader::new(stdout).lines();
-        let res = tokio::time::timeout(
-            timeout,
-            handshake(&mut stdin, &mut lines, started, &mut hs),
-        )
-        .await;
+        let res =
+            tokio::time::timeout(timeout, handshake(&mut stdin, &mut lines, started, &mut hs))
+                .await;
 
         drop(stdin);
         kill_tree(&mut child).await;
@@ -690,7 +691,10 @@ async fn http_handshake(
     let headers = spec_headers(spec);
     let post = |body: &Value, session: Option<&str>, protocol: Option<&str>| {
         let mut req = apply_headers(client.post(url.clone()), &headers)
-            .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
             .json(body);
         if let Some(s) = session {
             req = req.header("Mcp-Session-Id", s);
@@ -991,7 +995,11 @@ mod tests {
         assert_eq!(report.status, McpHealthStatus::Ok, "{report:?}");
         assert_eq!(report.server_name.as_deref(), Some("remote"));
         assert_eq!(
-            report.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            report
+                .tools
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["a", "b"]
         );
         assert!(seen
