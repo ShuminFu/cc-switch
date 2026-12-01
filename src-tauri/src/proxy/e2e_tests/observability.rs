@@ -102,6 +102,61 @@ async fn metrics_endpoint_is_opt_in_labelled_and_valid() {
     harness.stop().await;
 }
 
+/// CCS-1002 AC: an upstream 429 with `retry-after: 30` is exported from the
+/// cooldown registry: the gauge is 1 with `kind="rate_limited"` and the
+/// remaining time is at most 30 s.
+#[tokio::test]
+#[serial_test::serial]
+async fn rate_limit_cooldown_is_exported_with_its_kind() {
+    let upstream = spawn_upstream_with_headers(
+        Canned {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            content_type: "application/json",
+            body:
+                json!({"type": "error", "error": {"type": "rate_limit_error", "message": "slow"}})
+                    .to_string(),
+        },
+        &[("retry-after", "30")],
+    )
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    update_settings(|s| s.proxy_metrics_enabled = true);
+    let (status, _) = harness
+        .post_messages(non_stream_request("metrics-model"))
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    let body = client()
+        .get(format!("{}/metrics", harness.base))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    super::super::metrics::prometheus::tests::validate_exposition(&body)
+        .unwrap_or_else(|e| panic!("{e}\n{body}"));
+    assert!(
+        body.contains(
+            "ccswitch_provider_cooldown{app=\"claude\",provider=\"e2e\",kind=\"rate_limited\"} 1"
+        ),
+        "{body}"
+    );
+    let remaining: u64 = body
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix(
+                "ccswitch_provider_cooldown_remaining_seconds{app=\"claude\",provider=\"e2e\",kind=\"rate_limited\"} ",
+            )
+        })
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("remaining seconds sample\n{body}"));
+    assert!((1..=30).contains(&remaining), "{remaining}");
+
+    update_settings(|s| s.proxy_metrics_enabled = false);
+    harness.stop().await;
+}
+
 // ---------------------------------------------------------------------------
 // CCS-708: OTLP/HTTP export to a local collector stub
 // ---------------------------------------------------------------------------

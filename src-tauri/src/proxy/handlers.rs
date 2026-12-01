@@ -95,6 +95,8 @@ pub async fn handle_metrics(
 
     let metrics = super::metrics::global();
     let breakers = prometheus::breaker_samples(&state).await;
+    // CCS-1002: cooldowns live in the cooldown registry, not the breaker.
+    let cooldowns = prometheus::cooldown_samples(&state.provider_router);
     // Display names of the providers that appear in the output.
     let mut wanted: std::collections::BTreeSet<(String, String)> = metrics
         .labelled_series()
@@ -102,6 +104,11 @@ pub async fn handle_metrics(
         .map(|(key, _)| (key.app, key.provider))
         .collect();
     wanted.extend(breakers.iter().map(|b| (b.app.clone(), b.provider.clone())));
+    wanted.extend(
+        cooldowns
+            .iter()
+            .map(|c| (c.app.clone(), c.provider.clone())),
+    );
     let db = state.db.clone();
     let providers = tokio::task::spawn_blocking(move || {
         let mut by_app: std::collections::HashMap<String, Vec<(String, String)>> =
@@ -130,7 +137,7 @@ pub async fn handle_metrics(
     .await
     .unwrap_or_default();
 
-    let body = prometheus::render(metrics, &breakers, &providers);
+    let body = prometheus::render(metrics, &breakers, &cooldowns, &providers);
     (
         [(axum::http::header::CONTENT_TYPE, prometheus::CONTENT_TYPE)],
         body,
