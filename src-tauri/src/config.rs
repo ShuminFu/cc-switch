@@ -377,8 +377,13 @@ pub fn snapshot_live_file_before_write(path: &Path, next: &[u8]) {
             return;
         }
     }
+    // Names sort chronologically: two snapshots in the same millisecond are
+    // ordered by a per-process sequence, not by the random suffix, so "latest"
+    // (dedupe) and rotation (drop oldest) stay correct.
+    static SNAPSHOT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SNAPSHOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = format!(
-        "{}-{}.bak",
+        "{}-{seq:010}-{}.bak",
         chrono::Utc::now().format("%Y%m%dT%H%M%S%3f"),
         &uuid::Uuid::new_v4().simple().to_string()[..6]
     );
@@ -835,6 +840,40 @@ mod tests {
             .flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
             .collect();
         assert_eq!(snaps.len(), LIVE_SNAPSHOT_RETAIN);
+        match old {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
+
+    /// Snapshots taken within the same millisecond must still dedupe against
+    /// and rotate by real write order.
+    #[test]
+    #[serial_test::serial]
+    fn live_snapshots_keep_write_order_within_a_millisecond() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+        let target = dir.path().join(".claude").join("settings.json");
+        for i in 0..20 {
+            write_text_file(&target, &format!("v{i}")).unwrap();
+        }
+        let snap_root = get_app_config_dir().join("backups").join("live");
+        let mut snaps: Vec<_> = std::fs::read_dir(&snap_root)
+            .unwrap()
+            .flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
+            .map(|e| e.unwrap().path())
+            .collect();
+        snaps.sort();
+        let contents: Vec<String> = snaps
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        // the newest snapshots are the contents before the last writes, in order
+        let expected: Vec<String> = (19 - LIVE_SNAPSHOT_RETAIN..19)
+            .map(|i| format!("v{i}"))
+            .collect();
+        assert_eq!(contents, expected);
         match old {
             Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
             None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
