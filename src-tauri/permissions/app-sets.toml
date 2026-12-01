@@ -330,6 +330,8 @@ permissions = [
   "allow-switch-proxy-provider",
   "allow-sync-check-conflict",
   "allow-sync-current-providers-live",
+  "allow-sync-list-remote-snapshots",
+  "allow-sync-restore-remote-snapshot",
   "allow-sync-session-usage",
   "allow-sync-universal-provider",
   "allow-take-last-crash",

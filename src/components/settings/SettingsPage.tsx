@@ -48,6 +48,7 @@ import { StorageSection } from "@/components/settings/StorageSection";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { SyncPassphraseField } from "@/components/settings/SyncPassphraseField";
 import { SyncCategoriesField } from "@/components/settings/SyncCategoriesField";
+import { RemoteSnapshotBrowser } from "@/components/settings/sync/RemoteSnapshotBrowser";
 import { KeychainSecretsField } from "@/components/settings/KeychainSecretsField";
 import { AboutSection } from "@/components/settings/AboutSection";
 import { DoctorPanel } from "@/components/doctor/DoctorPanel";
@@ -496,6 +497,15 @@ export function SettingsPage({
                               void handleAutoSave({
                                 syncEncryptionPassphrase: value,
                               })
+                            }
+                          />
+                          <RemoteSnapshotBrowser
+                            transport={
+                              settings?.webdavSync?.enabled
+                                ? "webdav"
+                                : settings?.s3Sync?.enabled
+                                  ? "s3"
+                                  : null
                             }
                           />
                           <SyncCategoriesField

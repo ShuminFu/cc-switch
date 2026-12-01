@@ -109,16 +109,25 @@ pub async fn upload_with_conflict_check(
     // 原子上传（SYNC-04）：先传内容寻址文件，manifest 最后写。中途失败时远端的
     // manifest 仍指向上一份完整快照，其他设备照常可下载。
     let previous = match fetch_remote_snapshot(settings, &auth, RemoteLayout::Current).await {
-        Ok(found) => found.map(|s| s.manifest),
+        Ok(found) => found,
         Err(e) => {
             log::debug!("[WebDAV] previous manifest unreadable, uploading without reuse: {e}");
             None
         }
     };
-    let plan = snapshot.plan_atomic_upload(previous.as_ref())?;
+    // 保留历史快照（SYNC-F3）：上一份 manifest 归档后才写新 manifest
+    let plan = snapshot.plan_upload_with_history(
+        previous.as_ref().map(|s| &s.manifest),
+        previous.as_ref().map(|s| s.manifest_bytes.as_slice()),
+        crate::services::sync_protocol::SNAPSHOT_HISTORY_KEEP,
+    )?;
     for (remote_name, artifact_name) in &plan.uploads {
         let url = remote_file_url(settings, RemoteLayout::Current, remote_name)?;
         upload_artifact(&url, &auth, &snapshot, artifact_name).await?;
+    }
+    if let Some((name, bytes)) = &plan.archive {
+        let url = remote_file_url(settings, RemoteLayout::Current, name)?;
+        put_bytes(&url, &auth, bytes.clone(), "application/json").await?;
     }
 
     let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
@@ -242,6 +251,75 @@ pub async fn download(
         "sourcePath": remote_dir_display(settings, snapshot.layout),
         "backupId": backup_id,
     }))
+}
+
+/// 远端快照列表：当前 + 历史（SYNC-F3）
+pub(crate) async fn list_snapshots(
+    settings: &WebDavSyncSettings,
+) -> Result<Vec<crate::services::sync_protocol::RemoteSnapshotEntry>, AppError> {
+    settings.validate()?;
+    let auth = auth_for(settings);
+    Ok(find_remote_snapshot(settings, &auth)
+        .await?
+        .map(|s| crate::services::sync_protocol::list_remote_snapshots(&s.manifest))
+        .unwrap_or_default())
+}
+
+/// 从远端历史快照还原（SYNC-F3）。导入前创建安全备份并返回其 ID。
+/// 远端当前快照不变；本机的同步状态不更新为“已同步”，下次上传会把还原结果推上去。
+pub(crate) async fn restore_snapshot(
+    db: &crate::database::Database,
+    settings: &mut WebDavSyncSettings,
+    manifest_path: &str,
+) -> Result<String, AppError> {
+    settings.validate()?;
+    crate::services::sync_protocol::validate_archived_manifest_name(manifest_path)?;
+    let auth = auth_for(settings);
+    let url = remote_file_url(settings, RemoteLayout::Current, manifest_path)?;
+    let (bytes, _) = get_bytes(&url, &auth, MAX_MANIFEST_BYTES)
+        .await?
+        .ok_or_else(|| {
+            localized(
+                "sync.snapshot_missing",
+                "远端找不到该历史快照（可能已被清理）",
+                "That snapshot is no longer on the remote (it may have been cleaned up).",
+            )
+        })?;
+    let manifest: SyncManifest = serde_json::from_slice(&bytes).map_err(|e| AppError::Json {
+        path: manifest_path.to_string(),
+        source: e,
+    })?;
+    validate_manifest_compat(&manifest, RemoteLayout::Current)?;
+    let db_sql = download_and_verify(
+        settings,
+        &auth,
+        RemoteLayout::Current,
+        REMOTE_DB_SQL,
+        &manifest.artifacts,
+    )
+    .await?;
+    let skills_zip = download_and_verify_to_file(
+        settings,
+        &auth,
+        RemoteLayout::Current,
+        REMOTE_SKILLS_ZIP,
+        &manifest.artifacts,
+    )
+    .await?;
+    let db_sql = crate::services::sync_protocol::decrypt_downloaded(
+        &manifest,
+        db_sql,
+        &skills_zip,
+        crate::services::sync_protocol::configured_sync_passphrase().as_deref(),
+    )?;
+    let backup_id = crate::services::webdav_auto_sync::as_sync_own_writes(|| {
+        apply_snapshot(db, &db_sql, &skills_zip, manifest.categories.as_deref())
+    })?;
+    settings.status.last_snapshot_id = None;
+    if let Err(e) = update_webdav_sync_status(settings.status.clone()) {
+        log::debug!("persist sync status after snapshot restore failed: {e}");
+    }
+    Ok(backup_id)
 }
 
 /// 远端当前 manifest 与 ETag（SYNC-F1 冲突检查）；远端为空时返回 None

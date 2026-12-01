@@ -4047,5 +4047,23 @@
     "checkFailed": "无法与远端比较：{{error}}",
     "autoSyncStopped": "自动同步已暂停：其他设备修改了远端数据。",
     "resolve": "处理"
+  },
+  "remoteSnapshots": {
+    "open": "从远端快照还原",
+    "hint": "远端保留最近 5 份快照作为还原点。",
+    "title": "远端快照",
+    "description": "还原会用所选快照替换本设备的数据。还原前会先创建安全备份；在你上传之前，远端保持不变。",
+    "loading": "正在加载快照…",
+    "empty": "远端还没有快照。",
+    "current": "当前",
+    "encrypted": "已加密",
+    "noCounts": "无条目数量（旧版本上传）",
+    "restore": "还原",
+    "tooNew": "由更新版本的 CC Switch 创建，请先升级本机应用",
+    "snapshot": "快照",
+    "confirmHint": "如果其他设备也需要还原后的数据，还原后请再上传一次。",
+    "confirmRestore": "还原此快照",
+    "restored": "快照已还原",
+    "restoreFailed": "还原失败：{{error}}"
   }
 }

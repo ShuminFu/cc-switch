@@ -16,6 +16,28 @@ async syncCheckConflict(transport: SyncTransport) : Promise<Result<SyncConflictI
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * List the snapshots kept on the remote: the current one and up to five earlier restore points (SYNC-F3)
+ */
+async syncListRemoteSnapshots(transport: SyncTransport) : Promise<Result<RemoteSnapshotEntry[], CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_list_remote_snapshots", { transport }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Restore an earlier remote snapshot into this device (SYNC-F3). A safety backup of the local database is made first; its id is returned. The remote itself is not changed
+ */
+async syncRestoreRemoteSnapshot(transport: SyncTransport, manifestPath: string) : Promise<Result<string, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_restore_remote_snapshot", { transport, manifestPath }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -38,6 +60,18 @@ export type CommandErrorPayload = { code: string; message: string; key: string |
  * summary of an old backup or snapshot is still readable.
  */
 export type ContentSummary = { providers?: number; mcpServers?: number; prompts?: number; skills?: number; profiles?: number }
+/**
+ * 远端快照列表中的一项（SYNC-F3）
+ */
+export type RemoteSnapshotEntry = { 
+/**
+ * 归档 manifest 的文件名；None = 当前快照
+ */
+manifestPath: string | null; snapshotId: string; deviceName: string; createdAt: string; schemaVersion: number | null; appVersion: string | null; summary: ContentSummary | null; encrypted: boolean; 
+/**
+ * 本机能否导入（schema 不高于本机）
+ */
+compatible: boolean }
 export type SyncConflictInfo = { 
 /**
  * Another device uploaded since this device last synced

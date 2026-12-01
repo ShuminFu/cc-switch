@@ -4047,5 +4047,23 @@
     "checkFailed": "無法與遠端比較：{{error}}",
     "autoSyncStopped": "自動同步已暫停：其他裝置修改了遠端資料。",
     "resolve": "處理"
+  },
+  "remoteSnapshots": {
+    "open": "從遠端快照還原",
+    "hint": "遠端保留最近 5 份快照作為還原點。",
+    "title": "遠端快照",
+    "description": "還原會以所選快照取代本裝置的資料。還原前會先建立安全備份；在你上傳之前，遠端保持不變。",
+    "loading": "正在載入快照…",
+    "empty": "遠端還沒有快照。",
+    "current": "目前",
+    "encrypted": "已加密",
+    "noCounts": "無項目數量（舊版本上傳）",
+    "restore": "還原",
+    "tooNew": "由較新版本的 CC Switch 建立，請先升級本機應用程式",
+    "snapshot": "快照",
+    "confirmHint": "如果其他裝置也需要還原後的資料，還原後請再上傳一次。",
+    "confirmRestore": "還原此快照",
+    "restored": "快照已還原",
+    "restoreFailed": "還原失敗：{{error}}"
   }
 }

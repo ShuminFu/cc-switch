@@ -38,6 +38,8 @@ pub(crate) const REMOTE_MANIFEST: &str = "manifest.json";
 pub(crate) const MAX_DEVICE_NAME_LEN: usize = 64;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_SYNC_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
+/// 远端保留的历史快照数量（不含当前快照，SYNC-F3）
+pub(crate) const SNAPSHOT_HISTORY_KEEP: usize = 5;
 
 // ─── Error helpers ───────────────────────────────────────────
 
@@ -98,6 +100,67 @@ pub(crate) struct SyncManifest {
     /// 上传设备上的供应商 / MCP 等数量（SYNC-F1 冲突对比用）；旧快照没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<crate::database::content_summary::ContentSummary>,
+    /// 之前的快照（新在前，SYNC-F3）。每份快照的 manifest 归档为内容寻址的
+    /// `manifest-<sha>.json`，其引用的文件在它被移出历史之前不会被清理。旧版客户端忽略该字段。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<SnapshotRef>,
+}
+
+/// 历史快照条目（SYNC-F3）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SnapshotRef {
+    /// 远端归档的 manifest 文件名（`manifest-<sha16>.json`）
+    pub manifest_path: String,
+    pub snapshot_id: String,
+    pub device_name: String,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<crate::database::content_summary::ContentSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<String>,
+    /// 该快照引用的内容寻址文件，清理时据此保留
+    #[serde(default)]
+    pub artifact_paths: Vec<String>,
+}
+
+impl SnapshotRef {
+    fn of(manifest: &SyncManifest, manifest_path: String, artifact_paths: Vec<String>) -> Self {
+        Self {
+            manifest_path,
+            snapshot_id: manifest.snapshot_id.clone(),
+            device_name: manifest.device_name.clone(),
+            created_at: manifest.created_at.clone(),
+            schema_version: manifest.schema_version,
+            app_version: manifest.app_version.clone(),
+            summary: manifest.summary.clone(),
+            encryption: manifest.encryption.clone(),
+            artifact_paths,
+        }
+    }
+}
+
+/// 归档 manifest 的文件名必须形如 `manifest-<hex>.json`（来自远端，不可信）
+pub(crate) fn validate_archived_manifest_name(name: &str) -> Result<(), AppError> {
+    let ok = name
+        .strip_prefix("manifest-")
+        .and_then(|rest| rest.strip_suffix(".json"))
+        .is_some_and(|hex| {
+            !hex.is_empty() && hex.len() <= 64 && hex.chars().all(|c| c.is_ascii_hexdigit())
+        });
+    if ok {
+        Ok(())
+    } else {
+        Err(localized(
+            "sync.snapshot_path_invalid",
+            format!("历史快照路径无效: {name}"),
+            format!("Invalid snapshot path: {name}"),
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -222,6 +285,7 @@ pub(crate) fn build_local_snapshot_with(
         secrets: strip_secrets.then(|| SECRETS_STRIPPED.to_string()),
         categories: manifest_categories,
         summary: db.content_summary().ok(),
+        history: Vec::new(),
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -353,6 +417,8 @@ pub(crate) struct UploadPlan {
     pub legacy_copies: Vec<String>,
     /// manifest 写入后可删除的旧内容寻址文件
     pub garbage: Vec<String>,
+    /// 写 manifest 之前要上传的上一份 manifest 归档（文件名, 内容），SYNC-F3
+    pub archive: Option<(String, Vec<u8>)>,
 }
 
 /// `db.sql` + sha → `db-<sha前16位>.sql`
@@ -450,6 +516,138 @@ impl LocalSnapshot {
         self.manifest_hash = sha256_hex(&self.manifest_bytes);
         Ok(plan)
     }
+
+    /// 在 [`Self::plan_atomic_upload`] 的基础上保留最近 `keep` 份历史快照（SYNC-F3）：
+    /// 上一份 manifest（原始字节）归档为 `manifest-<sha16>.json` 并记入
+    /// `manifest.history`；只有被移出历史的快照引用的文件才会进入清理列表。
+    pub(crate) fn plan_upload_with_history(
+        &mut self,
+        previous: Option<&SyncManifest>,
+        previous_bytes: Option<&[u8]>,
+        keep: usize,
+    ) -> Result<UploadPlan, AppError> {
+        let mut plan = self.plan_atomic_upload(previous)?;
+        if keep == 0 {
+            return Ok(plan);
+        }
+        let mut history: Vec<SnapshotRef> = Vec::new();
+        if let Some(prev) = previous {
+            let prev_paths: Option<Vec<String>> = prev
+                .artifacts
+                .iter()
+                .map(|(name, meta)| {
+                    meta.path.as_ref()?;
+                    artifact_remote_name(name, meta).ok()
+                })
+                .collect();
+            // 旧版布局（固定文件名）会被本次上传覆盖，无法作为还原点
+            if let (Some(bytes), Some(paths)) = (previous_bytes, prev_paths) {
+                if prev.snapshot_id != self.manifest.snapshot_id {
+                    let name = format!("manifest-{}.json", &sha256_hex(bytes)[..16]);
+                    history.push(SnapshotRef::of(prev, name.clone(), paths));
+                    plan.archive = Some((name, bytes.to_vec()));
+                }
+            }
+            for entry in &prev.history {
+                if validate_archived_manifest_name(&entry.manifest_path).is_ok()
+                    && !history
+                        .iter()
+                        .any(|h| h.manifest_path == entry.manifest_path)
+                {
+                    history.push(entry.clone());
+                }
+            }
+        }
+        history.truncate(keep);
+
+        // 重新计算清理列表：上一份 manifest 知道的文件中，新 manifest 不再引用的
+        let mut kept: Vec<String> = self
+            .manifest
+            .artifacts
+            .values()
+            .filter_map(|m| m.path.clone())
+            .collect();
+        kept.extend(self.manifest.retained_paths.iter().cloned());
+        for entry in &history {
+            kept.push(entry.manifest_path.clone());
+            kept.extend(entry.artifact_paths.iter().cloned());
+        }
+        let mut known: Vec<String> = Vec::new();
+        if let Some(prev) = previous {
+            known.extend(
+                prev.artifacts
+                    .iter()
+                    .filter(|(_, meta)| meta.path.is_some())
+                    .filter_map(|(name, meta)| artifact_remote_name(name, meta).ok()),
+            );
+            known.extend(prev.retained_paths.iter().cloned());
+            for entry in &prev.history {
+                known.push(entry.manifest_path.clone());
+                known.extend(entry.artifact_paths.iter().cloned());
+            }
+        }
+        plan.garbage = Vec::new();
+        for path in known {
+            if !kept.contains(&path)
+                && !plan.garbage.contains(&path)
+                && artifact_remote_name(&path, &ArtifactMeta::default()).is_ok()
+            {
+                plan.garbage.push(path);
+            }
+        }
+
+        self.manifest.history = history;
+        self.manifest_bytes = serde_json::to_vec_pretty(&self.manifest)
+            .map_err(|e| AppError::JsonSerialize { source: e })?;
+        self.manifest_hash = sha256_hex(&self.manifest_bytes);
+        Ok(plan)
+    }
+}
+
+/// 远端快照列表中的一项（SYNC-F3）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSnapshotEntry {
+    /// 归档 manifest 的文件名；None = 当前快照
+    pub manifest_path: Option<String>,
+    pub snapshot_id: String,
+    pub device_name: String,
+    pub created_at: String,
+    pub schema_version: Option<i32>,
+    pub app_version: Option<String>,
+    pub summary: Option<crate::database::content_summary::ContentSummary>,
+    pub encrypted: bool,
+    /// 本机能否导入（schema 不高于本机）
+    pub compatible: bool,
+}
+
+/// 当前快照 + 历史快照（新在前）
+pub(crate) fn list_remote_snapshots(current: &SyncManifest) -> Vec<RemoteSnapshotEntry> {
+    let compatible =
+        |schema: Option<i32>| schema.is_none_or(|v| v <= crate::database::SCHEMA_VERSION);
+    let mut out = vec![RemoteSnapshotEntry {
+        manifest_path: None,
+        snapshot_id: current.snapshot_id.clone(),
+        device_name: current.device_name.clone(),
+        created_at: current.created_at.clone(),
+        schema_version: current.schema_version,
+        app_version: current.app_version.clone(),
+        summary: current.summary.clone(),
+        encrypted: current.encryption.is_some(),
+        compatible: compatible(current.schema_version),
+    }];
+    out.extend(current.history.iter().map(|h| RemoteSnapshotEntry {
+        manifest_path: Some(h.manifest_path.clone()),
+        snapshot_id: h.snapshot_id.clone(),
+        device_name: h.device_name.clone(),
+        created_at: h.created_at.clone(),
+        schema_version: h.schema_version,
+        app_version: h.app_version.clone(),
+        summary: h.summary.clone(),
+        encrypted: h.encryption.is_some(),
+        compatible: compatible(h.schema_version),
+    }));
+    out
 }
 
 // ─── Manifest handling ───────────────────────────────────────
@@ -1243,6 +1441,8 @@ mod atomic_upload_tests {
     #[derive(Default)]
     struct Remote {
         files: HashMap<String, Vec<u8>>,
+        /// history depth (SYNC-F3); 0 = the pre-history behaviour
+        keep: usize,
     }
 
     impl Remote {
@@ -1255,7 +1455,10 @@ mod atomic_upload_tests {
         /// Mirrors the upload order in webdav_sync/s3_sync. Returns false if aborted.
         fn upload(&mut self, mut s: LocalSnapshot, fail_after: Option<usize>) -> bool {
             let previous = self.manifest();
-            let plan = s.plan_atomic_upload(previous.as_ref()).unwrap();
+            let previous_bytes = self.files.get(REMOTE_MANIFEST).cloned();
+            let plan = s
+                .plan_upload_with_history(previous.as_ref(), previous_bytes.as_deref(), self.keep)
+                .unwrap();
             let mut writes = 0;
             let mut write = |files: &mut HashMap<String, Vec<u8>>, k: &str, v: Vec<u8>| {
                 if fail_after == Some(writes) {
@@ -1267,6 +1470,11 @@ mod atomic_upload_tests {
             };
             for (remote, name) in &plan.uploads {
                 if !write(&mut self.files, remote, artifact_vec(&s, name)) {
+                    return false;
+                }
+            }
+            if let Some((name, bytes)) = &plan.archive {
+                if !write(&mut self.files, name, bytes.clone()) {
                     return false;
                 }
             }
@@ -1286,7 +1494,17 @@ mod atomic_upload_tests {
 
         /// Mirrors download_and_verify: returns (db, skills) or an error.
         fn download(&self) -> Result<(Vec<u8>, Vec<u8>), AppError> {
-            let m = self.manifest().expect("manifest");
+            self.download_from(REMOTE_MANIFEST)
+        }
+
+        /// Download the snapshot described by a (possibly archived) manifest file.
+        fn download_from(&self, manifest_file: &str) -> Result<(Vec<u8>, Vec<u8>), AppError> {
+            let m: SyncManifest = serde_json::from_slice(
+                self.files
+                    .get(manifest_file)
+                    .ok_or_else(|| AppError::Message(format!("missing {manifest_file}")))?,
+            )
+            .unwrap();
             let get = |name: &str| -> Result<Vec<u8>, AppError> {
                 let meta = &m.artifacts[name];
                 let bytes = self
@@ -1355,6 +1573,75 @@ mod atomic_upload_tests {
         assert_eq!(remote.download().unwrap().0, b"db-3");
         // Old clients read the fixed names, which match the latest manifest.
         assert_eq!(remote.files[REMOTE_DB_SQL], b"db-3");
+    }
+
+    /// SYNC-F3: the last N manifests stay restorable; files referenced only by
+    /// snapshots that fell out of the history are collected.
+    #[test]
+    fn snapshot_history_keeps_restore_points_and_collects_the_rest() {
+        let mut remote = Remote {
+            keep: 2,
+            ..Remote::default()
+        };
+        for i in 1..=4 {
+            let db = format!("db-{i}");
+            assert!(remote.upload(snap(db.as_bytes(), b"skills"), None));
+        }
+        let head = remote.manifest().unwrap();
+        assert_eq!(head.history.len(), 2, "keeps at most N earlier snapshots");
+        let listed = list_remote_snapshots(&head);
+        assert_eq!(listed.len(), 3);
+        assert!(listed[0].manifest_path.is_none(), "current first");
+        assert!(listed.iter().all(|e| e.compatible));
+
+        // The newest history entry is snapshot 3, the oldest kept one snapshot 2
+        let newest = &head.history[0].manifest_path;
+        let oldest = &head.history[1].manifest_path;
+        validate_archived_manifest_name(newest).unwrap();
+        assert_eq!(remote.download_from(newest).unwrap().0, b"db-3");
+        assert_eq!(remote.download_from(oldest).unwrap().0, b"db-2");
+
+        // Snapshot 1 fell out: its db file and archived manifest are gone
+        let db1 = content_addressed_name(REMOTE_DB_SQL, &sha256_hex(b"db-1"));
+        assert!(!remote.files.contains_key(&db1));
+        let archived = remote
+            .files
+            .keys()
+            .filter(|k| k.starts_with("manifest-"))
+            .count();
+        assert_eq!(archived, 2, "only kept manifests remain archived");
+        // The shared skills file is still referenced
+        let skills = content_addressed_name(REMOTE_SKILLS_ZIP, &sha256_hex(b"skills"));
+        assert!(remote.files.contains_key(&skills));
+        assert_eq!(remote.download().unwrap().0, b"db-4");
+    }
+
+    #[test]
+    fn reuploading_identical_content_does_not_add_a_restore_point() {
+        let mut remote = Remote {
+            keep: 3,
+            ..Remote::default()
+        };
+        assert!(remote.upload(snap(b"db-1", b"s"), None));
+        assert!(remote.upload(snap(b"db-1", b"s"), None));
+        assert!(remote.manifest().unwrap().history.is_empty());
+        assert!(remote.upload(snap(b"db-2", b"s"), None));
+        assert_eq!(remote.manifest().unwrap().history.len(), 1);
+    }
+
+    #[test]
+    fn archived_manifest_names_are_validated() {
+        assert!(validate_archived_manifest_name("manifest-0123abcd.json").is_ok());
+        for bad in [
+            "manifest.json",
+            "manifest-.json",
+            "manifest-../x.json",
+            "../manifest-00.json",
+            "manifest-zz.json",
+            "db-0123.sql",
+        ] {
+            assert!(validate_archived_manifest_name(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

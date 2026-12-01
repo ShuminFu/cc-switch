@@ -4047,5 +4047,23 @@
     "checkFailed": "Couldn't compare with the remote: {{error}}",
     "autoSyncStopped": "Auto-sync paused: another device changed the remote data.",
     "resolve": "Resolve"
+  },
+  "remoteSnapshots": {
+    "open": "Restore from remote snapshot",
+    "hint": "The remote keeps the last 5 snapshots as restore points.",
+    "title": "Remote snapshots",
+    "description": "Restoring replaces this device's data with the selected snapshot. A safety backup is made first, and the remote stays as it is until you upload.",
+    "loading": "Loading snapshots…",
+    "empty": "No snapshots on the remote yet.",
+    "current": "Current",
+    "encrypted": "Encrypted",
+    "noCounts": "No item counts (older app version)",
+    "restore": "Restore",
+    "tooNew": "Made by a newer CC Switch; update this app first",
+    "snapshot": "Snapshot",
+    "confirmHint": "Upload afterwards if other devices should get the restored data too.",
+    "confirmRestore": "Restore this snapshot",
+    "restored": "Snapshot restored",
+    "restoreFailed": "Restore failed: {{error}}"
   }
 }

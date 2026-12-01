@@ -92,18 +92,35 @@ pub async fn upload_with_conflict_check(
     // 原子上传（SYNC-04）：先传内容寻址对象，manifest 最后写。中途失败时远端的
     // manifest 仍指向上一份完整快照，其他设备照常可下载。
     let manifest_key = s3_key(settings, REMOTE_MANIFEST);
-    let previous = match s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await {
-        Ok(Some((bytes, _))) => serde_json::from_slice::<SyncManifest>(&bytes).ok(),
-        Ok(None) => None,
-        Err(e) => {
-            log::debug!("[S3] previous manifest unreadable, uploading without reuse: {e}");
-            None
-        }
-    };
-    let plan = snapshot.plan_atomic_upload(previous.as_ref())?;
+    let previous: Option<(SyncManifest, Vec<u8>)> =
+        match s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await {
+            Ok(Some((bytes, _))) => serde_json::from_slice::<SyncManifest>(&bytes)
+                .ok()
+                .map(|m| (m, bytes)),
+            Ok(None) => None,
+            Err(e) => {
+                log::debug!("[S3] previous manifest unreadable, uploading without reuse: {e}");
+                None
+            }
+        };
+    // 保留历史快照（SYNC-F3）：上一份 manifest 归档后才写新 manifest
+    let plan = snapshot.plan_upload_with_history(
+        previous.as_ref().map(|(m, _)| m),
+        previous.as_ref().map(|(_, b)| b.as_slice()),
+        crate::services::sync_protocol::SNAPSHOT_HISTORY_KEEP,
+    )?;
     for (remote_name, artifact_name) in &plan.uploads {
         let key = s3_key(settings, remote_name);
         upload_artifact(&creds, &key, &snapshot, artifact_name).await?;
+    }
+    if let Some((name, bytes)) = &plan.archive {
+        s3::put_object(
+            &creds,
+            &s3_key(settings, name),
+            bytes.clone(),
+            "application/json",
+        )
+        .await?;
     }
 
     s3::put_object(
@@ -203,6 +220,59 @@ pub async fn download(
     let _persisted =
         persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
     Ok(serde_json::json!({ "status": "downloaded", "backupId": backup_id }))
+}
+
+/// 远端快照列表：当前 + 历史（SYNC-F3）
+pub(crate) async fn list_snapshots(
+    settings: &S3SyncSettings,
+) -> Result<Vec<crate::services::sync_protocol::RemoteSnapshotEntry>, AppError> {
+    Ok(fetch_remote_head(settings)
+        .await?
+        .map(|head| crate::services::sync_protocol::list_remote_snapshots(&head.manifest))
+        .unwrap_or_default())
+}
+
+/// 从远端历史快照还原（SYNC-F3），返回导入前的安全备份 ID
+pub(crate) async fn restore_snapshot(
+    db: &crate::database::Database,
+    settings: &mut S3SyncSettings,
+    manifest_path: &str,
+) -> Result<String, AppError> {
+    settings.validate()?;
+    crate::services::sync_protocol::validate_archived_manifest_name(manifest_path)?;
+    let creds = creds_for(settings);
+    let (bytes, _) = s3::get_object(&creds, &s3_key(settings, manifest_path), MAX_MANIFEST_BYTES)
+        .await?
+        .ok_or_else(|| {
+            localized(
+                "sync.snapshot_missing",
+                "远端找不到该历史快照（可能已被清理）",
+                "That snapshot is no longer on the remote (it may have been cleaned up).",
+            )
+        })?;
+    let manifest: SyncManifest = serde_json::from_slice(&bytes).map_err(|e| AppError::Json {
+        path: manifest_path.to_string(),
+        source: e,
+    })?;
+    validate_manifest_compat(&manifest, RemoteLayout::Current)?;
+    let db_sql = download_and_verify(settings, &creds, REMOTE_DB_SQL, &manifest.artifacts).await?;
+    let skills_zip =
+        download_and_verify_to_file(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts)
+            .await?;
+    let db_sql = crate::services::sync_protocol::decrypt_downloaded(
+        &manifest,
+        db_sql,
+        &skills_zip,
+        crate::services::sync_protocol::configured_sync_passphrase().as_deref(),
+    )?;
+    let backup_id = crate::services::webdav_auto_sync::as_sync_own_writes(|| {
+        apply_snapshot(db, &db_sql, &skills_zip, manifest.categories.as_deref())
+    })?;
+    settings.status.last_snapshot_id = None;
+    if let Err(e) = update_s3_sync_status(settings.status.clone()) {
+        log::debug!("persist sync status after snapshot restore failed: {e}");
+    }
+    Ok(backup_id)
 }
 
 /// 远端当前 manifest 与 ETag（SYNC-F1 冲突检查）；远端为空时返回 None

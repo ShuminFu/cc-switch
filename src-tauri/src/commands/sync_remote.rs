@@ -49,3 +49,62 @@ pub async fn sync_check_conflict(
     .await
     .map_err(|e| AppError::Message(format!("Conflict check failed: {e}")))?
 }
+
+/// List the snapshots kept on the remote: the current one and up to five earlier restore points (SYNC-F3)
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_list_remote_snapshots(
+    transport: SyncTransport,
+) -> Result<Vec<crate::services::sync_protocol::RemoteSnapshotEntry>, AppError> {
+    match transport {
+        SyncTransport::Webdav => {
+            let settings = crate::commands::webdav_sync::require_enabled_webdav_settings()?;
+            crate::services::webdav_sync::list_snapshots(&settings).await
+        }
+        SyncTransport::S3 => {
+            let settings = crate::commands::s3_sync::require_enabled_s3_settings()?;
+            crate::services::s3_sync::list_snapshots(&settings).await
+        }
+    }
+}
+
+/// Restore an earlier remote snapshot into this device (SYNC-F3). A safety backup of the local database is made first; its id is returned. The remote itself is not changed
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_restore_remote_snapshot(
+    state: State<'_, AppState>,
+    transport: SyncTransport,
+    #[allow(non_snake_case)] manifestPath: String,
+) -> Result<String, AppError> {
+    let db = state.db.clone();
+    let _suppression = crate::services::webdav_auto_sync::AutoSyncSuppressionGuard::new();
+    let backup_id = crate::services::webdav_sync::run_with_sync_lock(async {
+        match transport {
+            SyncTransport::Webdav => {
+                let mut settings = crate::commands::webdav_sync::require_enabled_webdav_settings()?;
+                crate::services::webdav_sync::restore_snapshot(&db, &mut settings, &manifestPath)
+                    .await
+            }
+            SyncTransport::S3 => {
+                let mut settings = crate::commands::s3_sync::require_enabled_s3_settings()?;
+                crate::services::s3_sync::restore_snapshot(&db, &mut settings, &manifestPath).await
+            }
+        }
+    })
+    .await?;
+
+    // 与下载一致：把当前供应商重新写入 live 配置（尽力而为）
+    let db_for_sync = db.clone();
+    let post = tauri::async_runtime::spawn_blocking(move || {
+        crate::services::webdav_auto_sync::as_sync_own_writes(|| {
+            crate::commands::sync_support::run_post_import_sync(db_for_sync)
+        })
+    })
+    .await;
+    match post {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => log::warn!("[Sync] post-restore live sync failed: {e}"),
+        Err(e) => log::warn!("[Sync] post-restore live sync join failed: {e}"),
+    }
+    Ok(backup_id)
+}

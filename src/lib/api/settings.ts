@@ -312,6 +312,23 @@ export const settingsApi = {
     );
   },
 
+  /** 远端当前快照与历史还原点（SYNC-F3） */
+  async syncListRemoteSnapshots(
+    transport: import("./bindings/sync_remote").SyncTransport,
+  ): Promise<import("./bindings/sync_remote").RemoteSnapshotEntry[]> {
+    return await unwrap(syncRemoteCommands.syncListRemoteSnapshots(transport));
+  },
+
+  /** 从远端历史快照还原，返回安全备份 ID（SYNC-F3） */
+  async syncRestoreRemoteSnapshot(
+    transport: import("./bindings/sync_remote").SyncTransport,
+    manifestPath: string,
+  ): Promise<string> {
+    return await unwrap(
+      syncRemoteCommands.syncRestoreRemoteSnapshot(transport, manifestPath),
+    );
+  },
+
   /** 上传前比较本机与远端（SYNC-F1） */
   async syncCheckConflict(
     transport: import("./bindings/sync_remote").SyncTransport,
