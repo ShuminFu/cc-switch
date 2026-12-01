@@ -5,7 +5,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { MotionConfig } from "framer-motion";
+import { LazyMotion, MotionConfig, domAnimation } from "framer-motion";
 import { systemApi } from "@/lib/api/system";
 import { accentTokens } from "@/lib/theme/accent";
 
@@ -264,15 +264,20 @@ export function ThemeProvider({
 
   return (
     <ThemeProviderContext.Provider value={value}>
-      <MotionConfig
-        reducedMotion={
-          appearance.reducedMotion === "system"
-            ? "user"
-            : appearance.reducedMotion
-        }
-      >
-        {children}
-      </MotionConfig>
+      {/* CCS-1102: only the fade/slide feature set (no layout projection or
+          drag) is in the startup bundle; components use `m.*`, and `strict`
+          throws on a stray full `motion.*` component. */}
+      <LazyMotion features={domAnimation} strict>
+        <MotionConfig
+          reducedMotion={
+            appearance.reducedMotion === "system"
+              ? "user"
+              : appearance.reducedMotion
+          }
+        >
+          {children}
+        </MotionConfig>
+      </LazyMotion>
     </ThemeProviderContext.Provider>
   );
 }

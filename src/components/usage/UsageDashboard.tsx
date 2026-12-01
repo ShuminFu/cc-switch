@@ -11,7 +11,7 @@ import {
   type AppTypeFilter,
   type UsageRangeSelection,
 } from "@/types/usage";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import {
   BarChart3,
   ListFilter,
@@ -207,7 +207,7 @@ export function UsageDashboard({
   }, [modelOptionsData, model]);
 
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4 }}
@@ -385,7 +385,7 @@ export function UsageDashboard({
             </TabsList>
           </div>
 
-          <motion.div
+          <m.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.2 }}
@@ -432,7 +432,7 @@ export function UsageDashboard({
                 />
               </Suspense>
             </TabsContent>
-          </motion.div>
+          </m.div>
         </Tabs>
       </div>
 
@@ -459,6 +459,6 @@ export function UsageDashboard({
           </AccordionContent>
         </AccordionItem>
       </Accordion>
-    </motion.div>
+    </m.div>
   );
 }

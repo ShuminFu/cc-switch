@@ -1,6 +1,6 @@
 import { cloneElement, isValidElement, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { Card, CardContent } from "@/components/ui/card";
 import { useUsageSummaryByApp } from "@/lib/query/usage";
 import { cn } from "@/lib/utils";
@@ -239,7 +239,7 @@ export function UsageHero({
   const hitPercentLabel = hitPercent.toFixed(hitPercent >= 99.95 ? 0 : 1);
 
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, y: 5 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4 }}
@@ -347,7 +347,7 @@ export function UsageHero({
                   </span>
                 </div>
                 <div className="relative h-1.5 rounded-full bg-muted/60 overflow-hidden">
-                  <motion.div
+                  <m.div
                     className="absolute inset-y-0 left-0 bg-emerald-500 rounded-full"
                     initial={{ width: 0 }}
                     animate={{ width: `${hitPercent}%` }}
@@ -362,7 +362,7 @@ export function UsageHero({
           </div>
         </CardContent>
       </Card>
-    </motion.div>
+    </m.div>
   );
 }
 

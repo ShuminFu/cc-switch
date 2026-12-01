@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { InstallCommandsCard } from "./about/InstallCommandsCard";
 import { ToolVersionsCard } from "./about/ToolVersionsCard";
 import { UpdateCard } from "./about/UpdateCard";
@@ -13,7 +13,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
   const { t } = useTranslation();
 
   return (
-    <motion.section
+    <m.section
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3 }}
@@ -29,6 +29,6 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
       <UpdateCard isPortable={isPortable} />
       <ToolVersionsCard />
       <InstallCommandsCard />
-    </motion.section>
+    </m.section>
   );
 }

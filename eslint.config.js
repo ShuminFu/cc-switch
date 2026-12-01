@@ -34,6 +34,16 @@ const RAW_LISTEN_RESTRICTION = {
     "Subscribe with useTauriEvent (@/hooks/useTauriEvent) or safeListen (@/lib/safeListen), which handle a failed subscription.",
 };
 
+// CCS-1102: the app renders inside <LazyMotion features={domAnimation}
+// strict>; the full `motion` component pulls the projection and drag code
+// into the bundle (and throws under `strict`).
+const FULL_MOTION_RESTRICTION = {
+  name: "framer-motion",
+  importNames: ["motion"],
+  message:
+    "Use the `m` component (LazyMotion with domAnimation, see theme-provider.tsx) instead of `motion` (CCS-1102).",
+};
+
 const RESTRICTED_SYNTAX = [
   {
     selector:
@@ -273,6 +283,7 @@ export default tseslint.config(
             },
             RAW_USE_MUTATION_RESTRICTION,
             RAW_LISTEN_RESTRICTION,
+            FULL_MOTION_RESTRICTION,
           ],
         },
       ],

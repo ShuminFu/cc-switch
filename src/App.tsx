@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { motion, AnimatePresence } from "framer-motion";
+import { m, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import type { Provider, VisibleApps } from "@/types";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
@@ -435,7 +435,7 @@ function App() {
     <div className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden">
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-12 px-1">
         <AnimatePresence mode="wait">
-          <motion.div
+          <m.div
             key={activeApp}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -488,7 +488,7 @@ function App() {
                     : undefined
               }
             />
-          </motion.div>
+          </m.div>
         </AnimatePresence>
       </div>
     </div>

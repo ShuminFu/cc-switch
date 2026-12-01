@@ -210,3 +210,26 @@ export async function f(qc: QueryClient) {
     }
   });
 });
+
+describe("lint: LazyMotion components only (CCS-1102)", () => {
+  it("rejects the full motion component and accepts m", async () => {
+    expect(
+      await ruleMessagesAt(
+        "src/components/NewThing.tsx",
+        `import { motion } from "framer-motion";
+export const A = () => <motion.div />;
+`,
+        "no-restricted-imports",
+      ),
+    ).toEqual([expect.stringMatching(/CCS-1102/)]);
+    expect(
+      await ruleMessagesAt(
+        "src/components/NewThing.tsx",
+        `import { AnimatePresence, m } from "framer-motion";
+export const A = () => <AnimatePresence><m.div /></AnimatePresence>;
+`,
+        "no-restricted-imports",
+      ),
+    ).toEqual([]);
+  });
+});

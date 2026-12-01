@@ -10,7 +10,7 @@ import {
   BarChart3,
   KeyRound,
 } from "lucide-react";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import {
   Accordion,
@@ -126,7 +126,7 @@ export function ProxyTabContent({
   };
 
   return (
-    <motion.div
+    <m.div
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3 }}
@@ -432,6 +432,6 @@ export function ProxyTabContent({
         onConfirm={() => void handleFailoverConfirm()}
         onCancel={() => setShowFailoverConfirm(false)}
       />
-    </motion.div>
+    </m.div>
   );
 }
