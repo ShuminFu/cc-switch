@@ -654,7 +654,8 @@ pub(crate) struct EndpointChange {
 pub(crate) struct McpChange {
     pub id: String,
     pub name: String,
-    /// `added` or `changed`.
+    /// `added`, `changed` (launch spec) or `enabled` (same spec, enabled
+    /// for an app where it is disabled locally).
     pub kind: String,
     pub command: Option<String>,
     pub args: Vec<String>,
@@ -885,8 +886,8 @@ fn mcp_command_index(conn: &rusqlite::Connection) -> McpIndex {
 }
 
 /// SEC-07: MCP servers that will be projected into a CLI (enabled for at
-/// least one app) and that the snapshot adds or whose command / args / env /
-/// url change.
+/// least one app) and that the snapshot adds, whose command / args / env /
+/// url change, or that it enables for an app where it is disabled locally.
 fn diff_mcp_commands(before: &McpIndex, after: &McpIndex) -> Vec<McpChange> {
     after
         .iter()
@@ -895,14 +896,15 @@ fn diff_mcp_commands(before: &McpIndex, after: &McpIndex) -> Vec<McpChange> {
             let kind = match before.get(id) {
                 None => "added",
                 Some(old)
-                    if old.command == entry.command
-                        && old.args == entry.args
-                        && old.env == entry.env
-                        && old.url == entry.url =>
+                    if old.command != entry.command
+                        || old.args != entry.args
+                        || old.env != entry.env
+                        || old.url != entry.url =>
                 {
-                    return None
+                    "changed"
                 }
-                Some(_) => "changed",
+                Some(old) if entry.apps.iter().any(|app| !old.apps.contains(app)) => "enabled",
+                Some(_) => return None,
             };
             Some(McpChange {
                 id: id.clone(),

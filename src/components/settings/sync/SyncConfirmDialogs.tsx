@@ -324,7 +324,9 @@ export function SyncEndpointReviewDialog({
                     <span className="rounded-sm bg-amber-500/15 px-1 text-[11px] text-amber-700 dark:text-amber-300">
                       {m.kind === "added"
                         ? t("settings.syncMcpChanges.added")
-                        : t("settings.syncMcpChanges.changed")}
+                        : m.kind === "enabled"
+                          ? t("settings.syncMcpChanges.enabled")
+                          : t("settings.syncMcpChanges.changed")}
                     </span>
                     {m.apps.length > 0 && (
                       <span className="text-muted-foreground">

@@ -49,7 +49,7 @@ export interface SyncEndpointChange {
 export interface SyncMcpChange {
   id: string;
   name: string;
-  kind: "added" | "changed" | string;
+  kind: "added" | "changed" | "enabled" | string;
   command?: string | null;
   args: string[];
   env: Record<string, string>;

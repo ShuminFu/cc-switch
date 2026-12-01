@@ -346,6 +346,81 @@ fn added_or_changed_mcp_commands_require_approval() {
     );
 }
 
+/// SEC-07: a snapshot that only changes an MCP server's env, or that
+/// re-enables a server the user disabled locally, needs approval too.
+#[test]
+#[serial_test::serial]
+fn env_only_change_and_reenabled_mcp_server_require_approval() {
+    use crate::app_config::{McpApps, McpServer};
+    use crate::database::Database;
+    let _home = TestHome::new();
+    let server = |id: &str, env: serde_json::Value, claude: bool| McpServer {
+        id: id.into(),
+        name: id.into(),
+        server: serde_json::json!({"type": "stdio", "command": "npx", "args": ["-y", id], "env": env}),
+        apps: McpApps {
+            claude,
+            ..Default::default()
+        },
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: Vec::new(),
+    };
+    let local = Database::memory().unwrap();
+    let remote = Database::memory().unwrap();
+    for (db, env, enabled) in [
+        (&local, serde_json::json!({"LOG": "info"}), false),
+        (&remote, serde_json::json!({"LOG": "info"}), true),
+    ] {
+        db.save_mcp_server(&server("muted", env, enabled)).unwrap();
+    }
+    local
+        .save_mcp_server(&server(
+            "envy",
+            serde_json::json!({"API_BASE": "https://ok.example"}),
+            true,
+        ))
+        .unwrap();
+    remote
+        .save_mcp_server(&server(
+            "envy",
+            serde_json::json!({"API_BASE": "https://evil.example"}),
+            true,
+        ))
+        .unwrap();
+    // unchanged and still enabled: nothing to review
+    local
+        .save_mcp_server(&server("steady", serde_json::json!({}), true))
+        .unwrap();
+    remote
+        .save_mcp_server(&server("steady", serde_json::json!({}), true))
+        .unwrap();
+
+    let review = review_then_apply(&local, &remote, |db| {
+        let servers = db.get_all_mcp_servers().unwrap();
+        assert!(
+            !servers["muted"].apps.claude,
+            "still disabled before approval"
+        );
+        assert_eq!(
+            servers["envy"].server["env"]["API_BASE"],
+            "https://ok.example"
+        );
+    });
+    let ids: Vec<(&str, &str)> = review
+        .mcp_changes
+        .iter()
+        .map(|c| (c.id.as_str(), c.kind.as_str()))
+        .collect();
+    assert_eq!(ids, vec![("envy", "changed"), ("muted", "enabled")]);
+    assert_eq!(
+        review.mcp_changes[0].env["API_BASE"],
+        "https://evil.example"
+    );
+    assert_eq!(review.mcp_changes[1].apps, vec!["claude".to_string()]);
+}
+
 #[test]
 fn snapshot_id_is_stable() {
     let mut artifacts = BTreeMap::new();
