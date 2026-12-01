@@ -547,6 +547,52 @@ jobs:
             echo "No .rpm found (optional)"
           fi
 
+      - name: Package CLI (FEAT-13)
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch || 'x86_64' }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          ROOT="$PWD"
+          mkdir -p release-assets cli-dist
+          cd src-tauri
+          case "$RUNNER_OS" in
+            macOS)
+              cargo build --release --bin cc-switch-cli --target aarch64-apple-darwin
+              cargo build --release --bin cc-switch-cli --target x86_64-apple-darwin
+              lipo -create -output "$ROOT/cli-dist/cc-switch-cli" \
+                target/aarch64-apple-darwin/release/cc-switch-cli \
+                target/x86_64-apple-darwin/release/cc-switch-cli
+              if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+                codesign --force --options runtime --timestamp \
+                  --sign "$APPLE_SIGNING_IDENTITY" "$ROOT/cli-dist/cc-switch-cli"
+              fi
+              tar -czf "$ROOT/release-assets/CC-Switch-CLI-${VERSION}-macOS-universal.tar.gz" \
+                -C "$ROOT/cli-dist" cc-switch-cli
+              ;;
+            Linux)
+              cargo build --release --bin cc-switch-cli
+              cp target/release/cc-switch-cli "$ROOT/cli-dist/"
+              tar -czf "$ROOT/release-assets/CC-Switch-CLI-${VERSION}-Linux-${ARCH}.tar.gz" \
+                -C "$ROOT/cli-dist" cc-switch-cli
+              ;;
+            Windows)
+              if [ "$ARCH" = "arm64" ]; then
+                cargo build --release --bin cc-switch-cli --target aarch64-pc-windows-msvc
+                EXE=target/aarch64-pc-windows-msvc/release/cc-switch-cli.exe
+                SUFFIX="-arm64"
+              else
+                cargo build --release --bin cc-switch-cli
+                EXE=target/release/cc-switch-cli.exe
+                SUFFIX=""
+              fi
+              cp "$EXE" "$ROOT/cli-dist/"
+              powershell -NoProfile -Command "Compress-Archive -Path '$ROOT/cli-dist/cc-switch-cli.exe' -DestinationPath '$ROOT/release-assets/CC-Switch-CLI-${VERSION}-Windows${SUFFIX}.zip' -Force"
+              ;;
+          esac
+          ls -la "$ROOT/release-assets" | grep CLI
+
       - name: List prepared assets
         shell: bash
         run: |
