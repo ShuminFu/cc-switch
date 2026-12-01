@@ -1096,38 +1096,29 @@ pub(super) struct OutboundHeaderInputs<'a> {
     pub codex_oauth_session_headers: Vec<(http::HeaderName, http::HeaderValue)>,
 }
 
+/// 客户端请求里已出现过的、需要原位替换的头（其余缺失时在末尾补齐）
+#[derive(Default)]
+struct SeenHeaders {
+    auth: bool,
+    accept_encoding: bool,
+    accept: bool,
+    user_agent: bool,
+    anthropic_beta: bool,
+    anthropic_version: bool,
+}
+
 /// 构建出站请求头（REF-12：从 `forward` 抽出）。
 ///
 /// 按客户端原始顺序逐个处理：剔除逐跳 / 私有 / 追踪类头，host 原位替换为上游，
 /// 认证头原位替换为供应商凭据，再按需补齐 accept / user-agent / anthropic-* 等。
 pub(super) fn build_outbound_headers(inputs: OutboundHeaderInputs<'_>) -> http::HeaderMap {
-    let OutboundHeaderInputs {
-        headers,
-        upstream_host,
-        auth_headers,
-        codex_official_auth_passthrough,
-        codex_impersonate_claude_code,
-        codex_responses_to_anthropic,
-        force_identity_encoding,
-        is_copilot,
-        copilot_fingerprint_headers,
-        custom_user_agent,
-        anthropic_beta_value,
-        should_send_anthropic_headers,
-        codex_oauth_session_headers,
-    } = inputs;
     let mut ordered_headers = http::HeaderMap::new();
-    let mut saw_auth = false;
-    let mut saw_accept_encoding = false;
-    let mut saw_accept = false;
-    let mut saw_user_agent = false;
-    let mut saw_anthropic_beta = false;
-    let mut saw_anthropic_version = false;
+    let mut seen = SeenHeaders::default();
 
     // 客户端 `Connection:` 头中列出的逐跳头（RFC 9110 §7.6.1）也不得转发
-    let connection_listed = connection_listed_header_names(headers);
+    let connection_listed = connection_listed_header_names(inputs.headers);
 
-    for (key, value) in headers {
+    for (key, value) in inputs.headers {
         let key_str = key.as_str();
 
         // --- 逐跳头 / 本地代理凭据 / 客户端身份 — 不得泄露给上游 ---
@@ -1136,149 +1127,195 @@ pub(super) fn build_outbound_headers(inputs: OutboundHeaderInputs<'_>) -> http::
         {
             continue;
         }
-
-        // --- host — 原位替换为上游 host（保持客户端原始位置） ---
-        if key_str.eq_ignore_ascii_case("host") {
-            if let Some(host_val) = upstream_host {
-                if let Ok(hv) = http::HeaderValue::from_str(host_val) {
-                    ordered_headers.append(key.clone(), hv);
-                }
-            }
-            continue;
-        }
-
-        // --- 连接 / 追踪 / CDN 类 — 无条件跳过 ---
-        if is_stripped_infrastructure_header(key_str) {
-            continue;
-        }
-
-        // --- 认证类 — 用 adapter 提供的认证头替换（在原始位置） ---
-        if key_str.eq_ignore_ascii_case("authorization")
-            || key_str.eq_ignore_ascii_case("x-api-key")
-            || key_str.eq_ignore_ascii_case("x-goog-api-key")
-        {
-            // The built-in Codex official provider deliberately has no
-            // credential in CC Switch. `requires_openai_auth = true` makes
-            // Codex send its native ChatGPT authorization, which must reach
-            // the fixed official upstream unchanged. Other credential
-            // headers are still discarded.
-            if codex_official_auth_passthrough && key_str.eq_ignore_ascii_case("authorization") {
-                saw_auth = true;
-                ordered_headers.append(key.clone(), value.clone());
-                continue;
-            }
-            if !saw_auth {
-                saw_auth = true;
-                for (ah_name, ah_value) in auth_headers {
-                    ordered_headers.append(ah_name.clone(), ah_value.clone());
-                }
-            }
-            continue;
-        }
-
-        // --- x-app — during Codex→Anthropic emulation, `cli` is injected uniformly below ---
-        if codex_impersonate_claude_code && key_str.eq_ignore_ascii_case("x-app") {
-            continue;
-        }
-
-        // --- Codex/OpenAI fingerprint headers — never leak to an Anthropic upstream ---
-        // These are client/session identifiers from the incoming Codex request,
-        // not Anthropic protocol headers. Forwarding them both leaks identity and
-        // can defeat strict gateway fingerprint checks.
-        // The full set lives in `is_codex_client_fingerprint_header` so it stays in one
-        // place. (HeaderName is lowercased by the http crate, so a direct match is safe.)
-        if codex_responses_to_anthropic && is_codex_client_fingerprint_header(key_str) {
-            continue;
-        }
-
-        // --- accept — force application/json on the Codex→Anthropic path ---
-        // The Codex CLI sends `Accept: text/event-stream`, whereas a native
-        // Anthropic client sends `application/json` (streaming is driven by
-        // the body's stream:true). Strict Anthropic gateways return 406 Not
-        // Acceptable for an event-stream Accept, so normalize it here.
-        if codex_responses_to_anthropic && key_str.eq_ignore_ascii_case("accept") {
-            if !saw_accept {
-                saw_accept = true;
-                ordered_headers.append(
-                    http::header::ACCEPT,
-                    http::HeaderValue::from_static("application/json"),
-                );
-            }
-            continue;
-        }
-
-        // --- accept-encoding — transform / SSE 路径强制 identity，其余保留原值 ---
-        if key_str.eq_ignore_ascii_case("accept-encoding") {
-            if !saw_accept_encoding {
-                saw_accept_encoding = true;
-                if force_identity_encoding {
-                    ordered_headers.append(
-                        http::header::ACCEPT_ENCODING,
-                        http::HeaderValue::from_static("identity"),
-                    );
-                } else {
-                    ordered_headers.append(key.clone(), value.clone());
-                }
-            }
-            continue;
-        }
-
-        // --- user-agent: provider-level override for local proxy routing ---
-        if !is_copilot && key_str.eq_ignore_ascii_case("user-agent") {
-            if !saw_user_agent {
-                saw_user_agent = true;
-                if let Some(ua) = custom_user_agent {
-                    ordered_headers.append(http::header::USER_AGENT, ua.clone());
-                } else {
-                    ordered_headers.append(key.clone(), value.clone());
-                }
-            }
-            continue;
-        }
-
-        // --- anthropic-beta — 用重建值替换（确保含 claude-code 标记） ---
-        if key_str.eq_ignore_ascii_case("anthropic-beta") {
-            if !saw_anthropic_beta {
-                saw_anthropic_beta = true;
-                if let Some(beta_val) = anthropic_beta_value {
-                    if let Ok(hv) = http::HeaderValue::from_str(beta_val) {
-                        ordered_headers.append("anthropic-beta", hv);
-                    }
-                }
-            }
-            continue;
-        }
-
-        // --- anthropic-version — 透传客户端值 ---
-        if key_str.eq_ignore_ascii_case("anthropic-version") {
-            if should_send_anthropic_headers {
-                saw_anthropic_version = true;
-                ordered_headers.append(key.clone(), value.clone());
-            }
-            continue;
-        }
-
-        // --- Copilot 指纹头 — 跳过（由 auth_headers 提供） ---
-        if copilot_fingerprint_headers
-            .iter()
-            .any(|h| key_str.eq_ignore_ascii_case(h))
-        {
-            continue;
-        }
-
-        // --- 默认：透传 ---
-        ordered_headers.append(key.clone(), value.clone());
+        place_client_header(&inputs, &mut seen, &mut ordered_headers, key, value);
     }
 
+    append_missing_headers(inputs, &seen, &mut ordered_headers);
+    ordered_headers
+}
+
+/// 按客户端原始位置放置一个客户端头：替换、改写、跳过或透传
+fn place_client_header(
+    inputs: &OutboundHeaderInputs<'_>,
+    seen: &mut SeenHeaders,
+    ordered_headers: &mut http::HeaderMap,
+    key: &http::HeaderName,
+    value: &http::HeaderValue,
+) {
+    let key_str = key.as_str();
+    let upstream_host = inputs.upstream_host;
+    let auth_headers = inputs.auth_headers;
+    let codex_official_auth_passthrough = inputs.codex_official_auth_passthrough;
+    let codex_impersonate_claude_code = inputs.codex_impersonate_claude_code;
+    let codex_responses_to_anthropic = inputs.codex_responses_to_anthropic;
+    let force_identity_encoding = inputs.force_identity_encoding;
+    let is_copilot = inputs.is_copilot;
+    let copilot_fingerprint_headers = inputs.copilot_fingerprint_headers;
+    let custom_user_agent = inputs.custom_user_agent;
+    let anthropic_beta_value = inputs.anthropic_beta_value;
+    let should_send_anthropic_headers = inputs.should_send_anthropic_headers;
+
+    // --- host — 原位替换为上游 host（保持客户端原始位置） ---
+    if key_str.eq_ignore_ascii_case("host") {
+        if let Some(host_val) = upstream_host {
+            if let Ok(hv) = http::HeaderValue::from_str(host_val) {
+                ordered_headers.append(key.clone(), hv);
+            }
+        }
+        return;
+    }
+
+    // --- 连接 / 追踪 / CDN 类 — 无条件跳过 ---
+    if is_stripped_infrastructure_header(key_str) {
+        return;
+    }
+
+    // --- 认证类 — 用 adapter 提供的认证头替换（在原始位置） ---
+    if key_str.eq_ignore_ascii_case("authorization")
+        || key_str.eq_ignore_ascii_case("x-api-key")
+        || key_str.eq_ignore_ascii_case("x-goog-api-key")
+    {
+        // The built-in Codex official provider deliberately has no
+        // credential in CC Switch. `requires_openai_auth = true` makes
+        // Codex send its native ChatGPT authorization, which must reach
+        // the fixed official upstream unchanged. Other credential
+        // headers are still discarded.
+        if codex_official_auth_passthrough && key_str.eq_ignore_ascii_case("authorization") {
+            seen.auth = true;
+            ordered_headers.append(key.clone(), value.clone());
+            return;
+        }
+        if !seen.auth {
+            seen.auth = true;
+            for (ah_name, ah_value) in auth_headers {
+                ordered_headers.append(ah_name.clone(), ah_value.clone());
+            }
+        }
+        return;
+    }
+
+    // --- x-app — during Codex→Anthropic emulation, `cli` is injected uniformly below ---
+    if codex_impersonate_claude_code && key_str.eq_ignore_ascii_case("x-app") {
+        return;
+    }
+
+    // --- Codex/OpenAI fingerprint headers — never leak to an Anthropic upstream ---
+    // These are client/session identifiers from the incoming Codex request,
+    // not Anthropic protocol headers. Forwarding them both leaks identity and
+    // can defeat strict gateway fingerprint checks.
+    // The full set lives in `is_codex_client_fingerprint_header` so it stays in one
+    // place. (HeaderName is lowercased by the http crate, so a direct match is safe.)
+    if codex_responses_to_anthropic && is_codex_client_fingerprint_header(key_str) {
+        return;
+    }
+
+    // --- accept — force application/json on the Codex→Anthropic path ---
+    // The Codex CLI sends `Accept: text/event-stream`, whereas a native
+    // Anthropic client sends `application/json` (streaming is driven by
+    // the body's stream:true). Strict Anthropic gateways return 406 Not
+    // Acceptable for an event-stream Accept, so normalize it here.
+    if codex_responses_to_anthropic && key_str.eq_ignore_ascii_case("accept") {
+        if !seen.accept {
+            seen.accept = true;
+            ordered_headers.append(
+                http::header::ACCEPT,
+                http::HeaderValue::from_static("application/json"),
+            );
+        }
+        return;
+    }
+
+    // --- accept-encoding — transform / SSE 路径强制 identity，其余保留原值 ---
+    if key_str.eq_ignore_ascii_case("accept-encoding") {
+        if !seen.accept_encoding {
+            seen.accept_encoding = true;
+            if force_identity_encoding {
+                ordered_headers.append(
+                    http::header::ACCEPT_ENCODING,
+                    http::HeaderValue::from_static("identity"),
+                );
+            } else {
+                ordered_headers.append(key.clone(), value.clone());
+            }
+        }
+        return;
+    }
+
+    // --- user-agent: provider-level override for local proxy routing ---
+    if !is_copilot && key_str.eq_ignore_ascii_case("user-agent") {
+        if !seen.user_agent {
+            seen.user_agent = true;
+            if let Some(ua) = custom_user_agent {
+                ordered_headers.append(http::header::USER_AGENT, ua.clone());
+            } else {
+                ordered_headers.append(key.clone(), value.clone());
+            }
+        }
+        return;
+    }
+
+    // --- anthropic-beta — 用重建值替换（确保含 claude-code 标记） ---
+    if key_str.eq_ignore_ascii_case("anthropic-beta") {
+        if !seen.anthropic_beta {
+            seen.anthropic_beta = true;
+            if let Some(beta_val) = anthropic_beta_value {
+                if let Ok(hv) = http::HeaderValue::from_str(beta_val) {
+                    ordered_headers.append("anthropic-beta", hv);
+                }
+            }
+        }
+        return;
+    }
+
+    // --- anthropic-version — 透传客户端值 ---
+    if key_str.eq_ignore_ascii_case("anthropic-version") {
+        if should_send_anthropic_headers {
+            seen.anthropic_version = true;
+            ordered_headers.append(key.clone(), value.clone());
+        }
+        return;
+    }
+
+    // --- Copilot 指纹头 — 跳过（由 auth_headers 提供） ---
+    if copilot_fingerprint_headers
+        .iter()
+        .any(|h| key_str.eq_ignore_ascii_case(h))
+    {
+        return;
+    }
+
+    // --- 默认：透传 ---
+    ordered_headers.append(key.clone(), value.clone());
+}
+
+/// 客户端请求里缺失的头在末尾补齐（认证、identity 编码、accept、x-app、UA、
+/// anthropic-*），最后写入 Codex OAuth 会话头。
+fn append_missing_headers(
+    inputs: OutboundHeaderInputs<'_>,
+    seen: &SeenHeaders,
+    ordered_headers: &mut http::HeaderMap,
+) {
+    let OutboundHeaderInputs {
+        auth_headers,
+        codex_impersonate_claude_code,
+        codex_responses_to_anthropic,
+        force_identity_encoding,
+        custom_user_agent,
+        anthropic_beta_value,
+        should_send_anthropic_headers,
+        codex_oauth_session_headers,
+        ..
+    } = inputs;
+
     // 如果原始请求中没有认证头，在末尾追加
-    if !saw_auth && !auth_headers.is_empty() {
+    if !seen.auth && !auth_headers.is_empty() {
         for (ah_name, ah_value) in auth_headers {
             ordered_headers.append(ah_name.clone(), ah_value.clone());
         }
     }
 
     // transform / SSE 路径在缺失时补 identity；普通透传不主动补 accept-encoding
-    if !saw_accept_encoding && force_identity_encoding {
+    if !seen.accept_encoding && force_identity_encoding {
         ordered_headers.append(
             http::header::ACCEPT_ENCODING,
             http::HeaderValue::from_static("identity"),
@@ -1286,7 +1323,7 @@ pub(super) fn build_outbound_headers(inputs: OutboundHeaderInputs<'_>) -> http::
     }
 
     // On the Codex→Anthropic path, add application/json when Accept is missing (matching a native Anthropic client).
-    if codex_responses_to_anthropic && !saw_accept {
+    if codex_responses_to_anthropic && !seen.accept {
         ordered_headers.append(
             http::header::ACCEPT,
             http::HeaderValue::from_static("application/json"),
@@ -1298,14 +1335,14 @@ pub(super) fn build_outbound_headers(inputs: OutboundHeaderInputs<'_>) -> http::
         ordered_headers.append("x-app", http::HeaderValue::from_static("cli"));
     }
 
-    if !saw_user_agent {
+    if !seen.user_agent {
         if let Some(ua) = custom_user_agent {
             ordered_headers.append(http::header::USER_AGENT, ua.clone());
         }
     }
 
     // 如果原始请求中没有 anthropic-beta 且有值需要添加，追加
-    if !saw_anthropic_beta {
+    if !seen.anthropic_beta {
         if let Some(beta_val) = anthropic_beta_value {
             if let Ok(hv) = http::HeaderValue::from_str(beta_val) {
                 ordered_headers.append("anthropic-beta", hv);
@@ -1318,7 +1355,7 @@ pub(super) fn build_outbound_headers(inputs: OutboundHeaderInputs<'_>) -> http::
     // of anthropic-beta: the Claude Code-specific beta is only sent when
     // impersonation is on (handled above); on the plain Codex→Anthropic path
     // (impersonation off) anthropic-version is still required but no beta is sent.
-    if (should_send_anthropic_headers || codex_responses_to_anthropic) && !saw_anthropic_version {
+    if (should_send_anthropic_headers || codex_responses_to_anthropic) && !seen.anthropic_version {
         ordered_headers.append(
             "anthropic-version",
             http::HeaderValue::from_static("2023-06-01"),
@@ -1330,8 +1367,6 @@ pub(super) fn build_outbound_headers(inputs: OutboundHeaderInputs<'_>) -> http::
     for (name, value) in codex_oauth_session_headers {
         ordered_headers.insert(name, value);
     }
-
-    ordered_headers
 }
 
 #[cfg(test)]

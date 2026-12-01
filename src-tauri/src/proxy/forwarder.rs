@@ -1001,11 +1001,8 @@ impl RequestForwarder {
 
         // 依次尝试每个供应商
         for provider in providers.iter() {
-            // 整流器重试标记：每个 provider 独立持有，避免标记跨 provider 短路故障转移
-            // —— 首家 provider 整流后被 5xx/timeout 击落时，下家仍能用整流后的请求体走整流流程
-            let mut rectifier_retried = false;
-            let mut budget_rectifier_retried = false;
-            let mut media_rectifier_retried = false;
+            // 整流器重试标记：每个 provider 独立持有
+            let mut retried = RectifierRetries::default();
 
             // 上限检查：尊重用户在 AppProxyConfig.max_retries 上配置的「重试次数」。
             // 放在熔断器 allow 检查之前，避免在已经超限时还占用 HalfOpen 探测名额。
@@ -1018,67 +1015,33 @@ impl RequestForwarder {
                 break;
             }
 
-            // 消费上限（FEAT-01）：failover 策略跳过该供应商，block 策略直接拒绝
-            match self.router.budget_decision(provider, app_type_str) {
-                super::provider_router::BudgetDecision::Allow => {}
-                super::provider_router::BudgetDecision::Skip(reason) => {
-                    log::info!("[{app_type_str}] {reason}，跳过该供应商");
-                    budget_skipped = Some(reason);
+            let used_half_open_permit = match self
+                .admit_provider(provider, app_type_str, bypass_circuit_breaker)
+                .await
+            {
+                Admission::Proceed {
+                    used_half_open_permit,
+                } => used_half_open_permit,
+                Admission::Skip(reason) => {
+                    if reason.is_some() {
+                        budget_skipped = reason;
+                    }
                     continue;
                 }
-                super::provider_router::BudgetDecision::Block(reason) => {
-                    log::warn!("[{app_type_str}] {reason}，拒绝请求");
-                    return Err(ForwardError {
-                        error: ProxyError::BudgetExceeded(reason),
-                        provider: Some(provider.clone()),
-                    });
-                }
-            }
-
-            // 发起请求前先获取熔断器放行许可（HalfOpen 会占用探测名额）
-            // 单 Provider 场景下跳过此检查，避免熔断器阻塞所有请求
-            let (allowed, used_half_open_permit) = if bypass_circuit_breaker {
-                (true, false)
-            } else {
-                let permit = self
-                    .router
-                    .allow_provider_request(&provider.id, app_type_str)
-                    .await;
-                (permit.allowed, permit.used_half_open_permit)
+                Admission::Reject(error) => return Err(*error),
             };
-
-            if !allowed {
-                continue;
-            }
 
             // PRE-SEND 优化器：每个 provider 独立决定是否优化
             // clone body 以避免 Bedrock 优化字段泄漏到非 Bedrock provider（failover 场景）
             let mut provider_body = self.pre_send_body(&body, provider);
 
             attempted_providers += 1;
-
-            // 更新状态中的当前 Provider 信息（per-attempt 维度的标识）
-            //
-            // total_requests / last_request_at / active_connections 已由
-            // forward_with_retry wrapper 在客户端请求维度统一处理，这里只刷
-            // 新「正在尝试哪个 provider」的展示字段。
-            {
-                let mut status = self.status.write().await;
-                status.current_provider = Some(provider.name.clone());
-                status.current_provider_id = Some(provider.id.clone());
-            }
+            self.mark_attempting(provider).await;
 
             // HalfOpen 许可守卫：forward 期间若客户端断开导致 future 被丢弃，归还探测许可（PRX-01）
-            let permit_guard = if used_half_open_permit {
-                Some(
-                    self.router
-                        .circuit_breaker_for(&provider.id, app_type_str)
-                        .await
-                        .permit_guard(),
-                )
-            } else {
-                None
-            };
+            let permit_guard = self
+                .half_open_permit_guard(provider, app_type_str, used_half_open_permit)
+                .await;
 
             // 转发请求（每个 Provider 只尝试一次，重试由客户端控制）
             // 本次尝试的固定上下文，供整流器的同供应商重试共用
@@ -1131,329 +1094,38 @@ impl RequestForwarder {
                         .await);
                 }
                 Err(e) => {
-                    // 检测是否需要触发整流器（仅 Claude/ClaudeAuth 供应商）
-                    let provider_type = ProviderType::from_app_type_and_config(app_type, provider);
-                    let is_anthropic_provider = matches!(
-                        provider_type,
-                        ProviderType::Claude | ProviderType::ClaudeAuth
-                    );
-                    let mut signature_rectifier_non_retryable_client_error = false;
-
-                    if self.media_retry_should_trigger(
-                        adapter.name(),
-                        media_rectifier_retried,
-                        &provider_body,
-                        &e,
-                    ) {
-                        let mut media_body = provider_body.clone();
-                        let replaced_images =
-                            super::media_sanitizer::replace_image_blocks_with_marker(
-                                &mut media_body,
-                            );
-
-                        if replaced_images > 0 {
-                            let _ = std::mem::replace(&mut media_rectifier_retried, true);
-                            let model = media_body
-                                .get("model")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            log::info!(
-                                "[{app_type_str}] [Media] Upstream rejected media input; retrying provider={} model={} with {replaced_images} image/document block(s) replaced by placeholders",
-                                provider.id,
-                                model,
-                            );
-
-                            match self
-                                .retry_same_provider(
-                                    &attempt,
-                                    &media_body,
-                                    RetryLabels {
-                                        succeeded: "[Media] Unsupported-image retry succeeded",
-                                        failed: "[Media] Unsupported-image retry still failed",
-                                        kind: "media 降级",
-                                    },
-                                    &mut last_error,
-                                    &mut last_provider,
-                                )
-                                .await
-                            {
-                                RetryOutcome::Finished(result) => return *result,
-                                RetryOutcome::FailOver => continue,
-                            }
-                        }
-                    }
-
-                    if is_anthropic_provider {
-                        let error_message = extract_error_message(&e);
-                        if should_rectify_thinking_signature(
-                            error_message.as_deref(),
-                            &self.rectifier_config,
-                        ) {
-                            // 已经重试过：直接返回错误（不可重试客户端错误）
-                            if rectifier_retried {
-                                log::warn!("[{app_type_str}] [RECT-005] 整流器已触发过，不再重试");
-                                // 释放 HalfOpen permit（不记录熔断器，这是客户端兼容性问题）
-                                return Err(self
-                                    .reject_client_error(
-                                        provider,
-                                        app_type_str,
-                                        used_half_open_permit,
-                                        e,
-                                    )
-                                    .await);
-                            }
-
-                            // 首次触发：整流请求体
-                            let rectified = rectify_anthropic_request(&mut provider_body);
-
-                            // 整流未生效：继续尝试 budget 整流路径，避免误判后短路
-                            if !rectified.applied {
-                                log::warn!(
-                                    "[{app_type_str}] [RECT-006] thinking 签名整流器触发但无可整流内容，继续检查 budget；若 budget 也未命中则按客户端错误返回"
-                                );
-                                signature_rectifier_non_retryable_client_error = true;
-                            } else {
-                                log::info!(
-                                    "[{}] [RECT-001] thinking 签名整流器触发, 移除 {} thinking blocks, {} redacted_thinking blocks, {} signature fields",
-                                    app_type_str,
-                                    rectified.removed_thinking_blocks,
-                                    rectified.removed_redacted_thinking_blocks,
-                                    rectified.removed_signature_fields
-                                );
-
-                                // 标记已重试（当前逻辑下重试后必定 return，保留标记以备将来扩展）
-                                let _ = std::mem::replace(&mut rectifier_retried, true);
-
-                                // 使用同一供应商重试（不计入熔断器）
-                                match self
-                                    .retry_same_provider(
-                                        &attempt,
-                                        &provider_body,
-                                        RetryLabels {
-                                            succeeded: "[RECT-002] 整流重试成功",
-                                            failed: "[RECT-003] 整流重试仍失败",
-                                            kind: "整流",
-                                        },
-                                        &mut last_error,
-                                        &mut last_provider,
-                                    )
-                                    .await
-                                {
-                                    RetryOutcome::Finished(result) => return *result,
-                                    RetryOutcome::FailOver => continue,
-                                }
-                            }
-                        }
-                    }
-
-                    // 检测是否需要触发 budget 整流器（仅 Claude/ClaudeAuth 供应商）
-                    if is_anthropic_provider {
-                        let error_message = extract_error_message(&e);
-                        if should_rectify_thinking_budget(
-                            error_message.as_deref(),
-                            &self.rectifier_config,
-                        ) {
-                            // 已经重试过：直接返回错误（不可重试客户端错误）
-                            if budget_rectifier_retried {
-                                log::warn!(
-                                    "[{app_type_str}] [RECT-013] budget 整流器已触发过，不再重试"
-                                );
-                                return Err(self
-                                    .reject_client_error(
-                                        provider,
-                                        app_type_str,
-                                        used_half_open_permit,
-                                        e,
-                                    )
-                                    .await);
-                            }
-
-                            let budget_rectified = rectify_thinking_budget(&mut provider_body);
-                            if !budget_rectified.applied {
-                                log::warn!(
-                                    "[{app_type_str}] [RECT-014] budget 整流器触发但无可整流内容，不做无意义重试"
-                                );
-                                return Err(self
-                                    .reject_client_error(
-                                        provider,
-                                        app_type_str,
-                                        used_half_open_permit,
-                                        e,
-                                    )
-                                    .await);
-                            }
-
-                            log::info!(
-                                "[{}] [RECT-010] thinking budget 整流器触发, before={:?}, after={:?}",
-                                app_type_str,
-                                budget_rectified.before,
-                                budget_rectified.after
-                            );
-
-                            let _ = std::mem::replace(&mut budget_rectifier_retried, true);
-
-                            // 使用同一供应商重试（不计入熔断器）
-                            match self
-                                .retry_same_provider(
-                                    &attempt,
-                                    &provider_body,
-                                    RetryLabels {
-                                        succeeded: "[RECT-011] budget 整流重试成功",
-                                        failed: "[RECT-012] budget 整流重试仍失败",
-                                        kind: "budget 整流",
-                                    },
-                                    &mut last_error,
-                                    &mut last_provider,
-                                )
-                                .await
-                            {
-                                RetryOutcome::Finished(result) => return *result,
-                                RetryOutcome::FailOver => continue,
-                            }
-                        }
-                    }
-
-                    if signature_rectifier_non_retryable_client_error {
-                        return Err(self
-                            .reject_client_error(provider, app_type_str, used_half_open_permit, e)
-                            .await);
-                    }
-
-                    // 先分类错误，决定是否计入 provider 健康度
-                    // —— NonRetryable / ClientAbort 是客户端层错误，无论换哪家 provider 都会被拒绝，
-                    //    不应污染熔断器和数据库健康度（与 release_permit_neutral 同语义）。
-                    let category = self.categorize_proxy_error(&e, provider);
-
-                    match category {
-                        ErrorCategory::Retryable => {
-                            // 429 是限流而不是供应商故障：换下一家重试，但不计入熔断器失败，
-                            // 否则一次限流突发就会让该供应商被熔断 60 秒（PRX-04）
-                            if is_rate_limited(&e) {
-                                if let Some(cooldown) = retry_after_cooldown(&e) {
-                                    log::info!(
-                                        "[{app_type_str}] provider={} rate limited; cooling down for {:.1}s",
-                                        provider.id,
-                                        cooldown.as_secs_f64()
-                                    );
-                                    self.router.set_rate_limit_cooldown(
-                                        &provider.id,
-                                        app_type_str,
-                                        cooldown,
-                                    );
-                                }
-                                self.router
-                                    .release_permit_neutral(
-                                        &provider.id,
-                                        app_type_str,
-                                        used_half_open_permit,
-                                    )
-                                    .await;
-                            } else {
-                                // 可重试：真正的 provider 故障 → 记录失败并更新熔断器/DB 健康度
-                                let _ = self
-                                    .router
-                                    .record_result(
-                                        &provider.id,
-                                        app_type_str,
-                                        used_half_open_permit,
-                                        false,
-                                        Some(e.to_string()),
-                                    )
-                                    .await;
-                            }
-
-                            {
-                                let mut status = self.status.write().await;
-                                status.last_error =
-                                    Some(format!("Provider {} 失败: {}", provider.name, e));
-                            }
-
-                            let (log_code, log_message) = build_retryable_failure_log(
-                                &provider.name,
+                    match self
+                        .handle_attempt_error(
+                            &attempt,
+                            &mut provider_body,
+                            e,
+                            &mut retried,
+                            FailoverState {
+                                last_error: &mut last_error,
+                                last_provider: &mut last_provider,
                                 attempted_providers,
-                                providers.len(),
-                                &e,
-                            );
-                            log::warn!("[{app_type_str}] [{log_code}] {log_message}");
-
-                            last_error = Some(e);
-                            last_provider = Some(provider.clone());
-                            // 继续尝试下一个供应商
-                            continue;
-                        }
-                        ErrorCategory::NonRetryable | ErrorCategory::ClientAbort => {
-                            // 不可重试：客户端层错误或客户端断连 → 不污染健康度，仅释放 HalfOpen permit
-                            self.router
-                                .release_permit_neutral(
-                                    &provider.id,
-                                    app_type_str,
-                                    used_half_open_permit,
-                                )
-                                .await;
-                            {
-                                let mut status = self.status.write().await;
-                                status.failed_requests += 1;
-                                status.last_error = Some(e.to_string());
-                                if status.total_requests > 0 {
-                                    status.success_rate = (status.success_requests as f32
-                                        / status.total_requests as f32)
-                                        * 100.0;
-                                }
-                            }
-                            return Err(ForwardError {
-                                error: e,
-                                provider: Some(provider.clone()),
-                            });
-                        }
+                                total_providers: providers.len(),
+                            },
+                        )
+                        .await
+                    {
+                        RetryOutcome::Finished(result) => return *result,
+                        RetryOutcome::FailOver => continue,
                     }
                 }
             }
         }
 
-        if attempted_providers == 0 {
-            if let Some(reason) = budget_skipped {
-                return Err(ForwardError {
-                    error: ProxyError::BudgetExceeded(reason),
-                    provider: None,
-                });
-            }
-            // providers 列表非空，但全部被熔断器拒绝（典型：HalfOpen 探测名额被占用）
-            {
-                let mut status = self.status.write().await;
-                status.failed_requests += 1;
-                status.last_error = Some("所有供应商暂时不可用（熔断器限制）".to_string());
-                if status.total_requests > 0 {
-                    status.success_rate =
-                        (status.success_requests as f32 / status.total_requests as f32) * 100.0;
-                }
-            }
-            return Err(ForwardError {
-                error: ProxyError::NoAvailableProvider,
-                provider: None,
-            });
-        }
-
-        // 所有供应商都失败了
-        {
-            let mut status = self.status.write().await;
-            status.failed_requests += 1;
-            status.last_error = Some("所有供应商都失败".to_string());
-            if status.total_requests > 0 {
-                status.success_rate =
-                    (status.success_requests as f32 / status.total_requests as f32) * 100.0;
-            }
-        }
-
-        if let Some((log_code, log_message)) =
-            build_terminal_failure_log(attempted_providers, providers.len(), last_error.as_ref())
-        {
-            log::warn!("[{app_type_str}] [{log_code}] {log_message}");
-        }
-
-        Err(ForwardError {
-            error: last_error.unwrap_or(ProxyError::MaxRetriesExceeded),
-            provider: last_provider,
-        })
+        Err(self
+            .finish_without_success(
+                app_type_str,
+                budget_skipped,
+                attempted_providers,
+                providers.len(),
+                last_error,
+                last_provider,
+            )
+            .await)
     }
 
     /// 转发单个请求（使用适配器）
@@ -1473,467 +1145,66 @@ impl RequestForwarder {
         adapter: &dyn ProviderAdapter,
     ) -> Result<(ProxyResponse, Option<String>, Option<String>), ProxyError> {
         // 使用适配器提取 base_url
-        let mut base_url = adapter.extract_base_url(provider)?;
-
-        let is_full_url = provider
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.is_full_url)
-            .unwrap_or(false);
-
-        // GitHub Copilot API 使用 /chat/completions（无 /v1 前缀）
-        let is_copilot = provider
-            .meta
-            .as_ref()
-            .and_then(|m| m.provider_type.as_deref())
-            == Some("github_copilot")
-            || base_url.contains("githubcopilot.com");
-
-        // Codex upstream conversion mode — computed early because the [1m]-suffix strip
-        // below must be skipped on the Anthropic path (the marker has to survive to
-        // catalog matching and to the transform's own strip+beta detection).
-        let codex_responses_to_chat = matches!(app_type, AppType::Codex | AppType::GrokBuild)
-            && super::providers::should_convert_codex_responses_to_chat(provider, endpoint);
-        let codex_responses_to_anthropic = matches!(app_type, AppType::Codex | AppType::GrokBuild)
-            && super::providers::should_convert_codex_responses_to_anthropic(provider, endpoint);
-        let codex_official_auth_passthrough = matches!(app_type, AppType::Codex)
-            && super::providers::is_codex_official_provider(provider);
-
-        if codex_official_auth_passthrough {
+        let base_url = adapter.extract_base_url(provider)?;
+        let flags = RouteFlags::new(app_type, provider, endpoint, &base_url);
+        if flags.codex_official_auth_passthrough {
             validate_codex_official_authorization(headers)?;
         }
 
-        // 多供应商共存应用的逐供应商透传（FEAT-09）：请求体与客户端协议头原样转发，
-        // 只替换上游地址与凭据；不做模型映射、[1m] 剥离等改写。
-        let additive_passthrough = app_type.is_additive_mode();
-        let additive_anthropic = additive_passthrough
-            && super::providers::additive::protocol_for(app_type, &provider.settings_config)
-                == Some(super::providers::additive::AdditiveProtocol::Anthropic);
-
-        // 应用模型映射（独立于格式转换）
-        // Claude Desktop proxy 模式必须先把 Desktop 可见的 claude-* route
-        // 映射成真实上游模型名，并且未知 route 要直接报错，不能使用默认模型兜底。
-        let mapped_body = if additive_passthrough {
-            body.clone()
-        } else if matches!(app_type, AppType::ClaudeDesktop) {
-            crate::claude_desktop_config::map_proxy_request_model(body.clone(), provider)
-                .map_err(|e| ProxyError::InvalidRequest(e.to_string()))?
-        } else {
-            // 规则路由（PRX-F1）优先，未命中时回落到 env 模型映射
-            let (mapped_body, matched_rule) = super::model_routing::apply_model_routing(
-                body.clone(),
+        let (mapped_body, copilot_optimization) = self
+            .map_request_model(app_type, provider, body, headers, &flags)
+            .await?;
+        let base_url = self.effective_base_url(provider, base_url, &flags).await;
+        let prepared = self
+            .prepare_request(
+                app_type,
                 provider,
-                self.routing_override.as_ref(),
-            );
-            if let Some(client_model) = body.get("model").and_then(Value::as_str) {
-                super::model_routing::record_decision(
-                    app_type.as_str(),
-                    &provider.id,
-                    client_model,
-                    matched_rule.as_deref(),
-                );
-            }
-            mapped_body
-        };
-
-        // 与 CCH 对齐：请求前不做 thinking 主动改写（仅保留兼容入口）
-        let mut mapped_body = normalize_thinking_type(mapped_body);
-
-        // Grok Build exposes a stable client-side model profile in config.toml.
-        // Route requests to the provider's real upstream model before applying
-        // the optional Responses -> Chat/Anthropic bridge.
-        if matches!(app_type, AppType::GrokBuild) {
-            super::providers::apply_codex_upstream_model(provider, &mut mapped_body);
-        }
-
-        if is_copilot {
-            mapped_body =
-                super::providers::copilot_model_map::apply_copilot_model_normalization(mapped_body);
-            self.apply_copilot_live_model_resolution(provider, &mut mapped_body)
-                .await;
-        } else if !codex_responses_to_anthropic && !additive_passthrough {
-            // Skip on the Codex→Anthropic path: stripping [1m] here would break both the
-            // model-catalog match (apply_codex_upstream_model) and the transform's own
-            // strip+`context-1m` beta detection. The marker is stripped later, on the
-            // final anthropic_body.
-            mapped_body =
-                super::model_mapper::strip_one_m_suffix_for_upstream_from_body(mapped_body);
-        }
-
-        // --- Copilot 优化器：分类 + 请求体优化（在格式转换之前执行） ---
-        // 注意：确定性 ID 也在此处计算，因为 mapped_body 在格式转换时会被 move
-        //
-        // 执行顺序（与 copilot-api 对齐）：
-        //   1. 先在原始 body 上分类（保留 tool_result 语义，避免误判为 user）
-        //   2. 再清洗孤立 tool_result（防止上游 API 报错）
-        //   3. 再合并 tool_result + text（减少 premium 计费）
-        let copilot_optimization = if is_copilot && self.copilot_optimizer_config.enabled {
-            let (optimized, optimization) =
-                self.optimize_copilot_request(mapped_body, body, headers);
-            mapped_body = optimized;
-            Some(optimization)
-        } else {
-            None
-        };
-
-        // GitHub Copilot 动态 endpoint 路由
-        // 从 CopilotAuthManager 获取缓存的 API endpoint（支持企业版等非默认 endpoint）
-        if is_copilot && !is_full_url {
-            if let Some(dynamic_endpoint) = self.copilot_api_endpoint(provider).await {
-                // 只在动态 endpoint 与当前 base_url 不同时替换
-                if dynamic_endpoint != base_url {
-                    log::debug!(
-                        "[Copilot] 使用动态 API endpoint: {} (原: {})",
-                        dynamic_endpoint,
-                        base_url
-                    );
-                    base_url = dynamic_endpoint;
-                }
-            }
-        }
-        let resolved_claude_api_format = if adapter.name() == "Claude" {
-            Some(
-                self.resolve_claude_api_format(provider, &mapped_body, is_copilot)
-                    .await,
-            )
-        } else {
-            None
-        };
-        if adapter.name() == "Claude" {
-            if let Some(api_format) = resolved_claude_api_format.as_deref() {
-                super::providers::normalize_anthropic_messages_for_provider(
-                    &mut mapped_body,
-                    provider,
-                    api_format,
-                );
-                self.apply_media_prevention(&mut mapped_body, provider);
-            }
-        }
-        let needs_transform = match resolved_claude_api_format.as_deref() {
-            Some(api_format) => super::providers::claude_api_format_needs_transform(api_format),
-            None => adapter.needs_transform(provider),
-        };
-        // Codex → Anthropic: Claude Code emulation is off by default and only
-        // enabled when the user explicitly turns it on in the UI, so requests can
-        // pass a gateway's "Claude Code only" fingerprint check (User-Agent /
-        // anthropic-beta / x-app / system prompt first line). Defaulting to off
-        // avoids leaking the Claude Code fingerprint and identity prompt to
-        // general-purpose gateways.
-        let codex_impersonate_claude_code = codex_responses_to_anthropic
-            && provider
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.impersonate_claude_code)
-                == Some(true);
-        let (effective_endpoint, passthrough_query) = if codex_responses_to_chat {
-            rewrite_codex_responses_endpoint_to_chat(endpoint)
-        } else if codex_responses_to_anthropic {
-            rewrite_codex_responses_endpoint_to_anthropic(endpoint)
-        } else if needs_transform && adapter.name() == "Claude" {
-            let api_format = resolved_claude_api_format
-                .as_deref()
-                .unwrap_or_else(|| super::providers::get_claude_api_format(provider));
-            rewrite_claude_transform_endpoint(endpoint, api_format, is_copilot, &mapped_body)
-        } else {
-            (
-                endpoint.to_string(),
-                split_endpoint_and_query(endpoint)
-                    .1
-                    .map(ToString::to_string),
-            )
-        };
-
-        let url = resolve_upstream_url(UpstreamUrlInputs {
-            base_url: &base_url,
-            effective_endpoint: &effective_endpoint,
-            passthrough_query: passthrough_query.as_deref(),
-            is_full_url,
-            gemini_native: matches!(resolved_claude_api_format.as_deref(), Some("gemini_native")),
-            codex_responses_to_chat,
-            codex_responses_to_anthropic,
-            build_url: &|base, endpoint| adapter.build_url(base, endpoint),
-        });
-
-        // 记录映射后的出站模型名（此时 mapped_body 已完成接管映射 / [1m] 剥离 /
-        // Copilot 归一化）。格式转换后若 body 仍带 model 字段会在下方刷新覆盖；
-        // gemini_native 等模型在 URL 中的格式则保留此处的转换前真值。
-        let mut outbound_model = mapped_body
-            .get("model")
-            .and_then(|m| m.as_str())
-            .filter(|m| !m.is_empty())
-            .map(str::to_string);
-
-        // Codex→Anthropic: when the model name carries the [1m] marker, strip the
-        // suffix and add the context-1m beta header.
-        let mut codex_anthropic_one_m = false;
-
-        // 转换请求体（如果需要）
-        let mut request_body = if codex_responses_to_chat {
-            self.build_codex_chat_body(provider, mapped_body).await?
-        } else if codex_responses_to_anthropic {
-            let (anthropic_body, one_m) = self.build_codex_anthropic_body(
-                provider,
+                endpoint,
+                adapter,
+                &flags,
+                &base_url,
                 mapped_body,
-                codex_impersonate_claude_code,
-            )?;
-            codex_anthropic_one_m = one_m;
-            anthropic_body
-        } else if needs_transform {
-            if adapter.name() == "Claude" {
-                let api_format = resolved_claude_api_format
-                    .as_deref()
-                    .unwrap_or_else(|| super::providers::get_claude_api_format(provider));
-                super::providers::transform_claude_request_for_api_format(
-                    mapped_body,
-                    provider,
-                    api_format,
-                    self.session_client_provided
-                        .then_some(self.session_id.as_str()),
-                    Some(self.gemini_shadow.as_ref()),
-                )?
-            } else {
-                adapter.transform_request(mapped_body, provider)?
-            }
-        } else {
-            mapped_body
-        };
+            )
+            .await?;
 
-        if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
-            self.apply_media_prevention(&mut request_body, provider);
-        }
-
-        // 过滤私有参数（以 `_` 开头的字段），防止内部信息泄露到上游
-        // 默认使用空白名单，过滤所有 _ 前缀字段
-        let mut filtered_body = prepare_upstream_request_body(request_body);
-        if !is_copilot {
-            if let Some(overrides) = provider
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.local_proxy_request_overrides.as_ref())
-            {
-                if apply_local_proxy_body_overrides(&mut filtered_body, overrides) {
-                    filtered_body = prepare_upstream_request_body(filtered_body);
-                }
-            }
-        }
-        // 出站 body 定稿后刷新真值（覆盖 Codex chat 上游模型覆写、转换层模型改写）
-        if let Some(m) = filtered_body
-            .get("model")
-            .and_then(|m| m.as_str())
-            .filter(|m| !m.is_empty())
-        {
-            outbound_model = Some(m.to_string());
-        }
         log_prompt_cache_trace(
             app_type,
             provider,
-            &effective_endpoint,
-            resolved_claude_api_format.as_deref(),
-            &filtered_body,
+            &prepared.effective_endpoint,
+            prepared.resolved_claude_api_format.as_deref(),
+            &prepared.body,
             self.session_client_provided,
         );
         let request_is_streaming =
-            is_streaming_request(&effective_endpoint, &filtered_body, headers);
-        let force_identity_encoding = needs_transform
-            || codex_responses_to_chat
-            || codex_responses_to_anthropic
+            is_streaming_request(&prepared.effective_endpoint, &prepared.body, headers);
+        let force_identity_encoding = prepared.needs_transform
+            || flags.codex_responses_to_chat
+            || flags.codex_responses_to_anthropic
             || request_is_streaming;
 
-        // Codex OAuth 需要注入的 ChatGPT-Account-Id（在动态 token 获取期间填充）
-        let mut codex_oauth_account_id: Option<String> = None;
-        let mut should_send_codex_oauth_session_headers = false;
-
-        // 获取认证头（提前准备，用于内联替换）
-        let mut auth_headers = if let Some(mut auth) = adapter.extract_auth(provider) {
-            // 托管账号：从各自的 AuthManager 取真实 token（REF-12：拆为独立方法）
-            if auth.strategy == AuthStrategy::GitHubCopilot {
-                auth = self.copilot_auth(provider).await?;
-            }
-            if auth.strategy == AuthStrategy::CodexOAuth {
-                let (codex_auth, account_id) = self.codex_oauth_auth(provider).await?;
-                auth = codex_auth;
-                should_send_codex_oauth_session_headers = true;
-                codex_oauth_account_id = account_id;
-            }
-
-            adapter.get_auth_headers(&auth)?
-        } else {
-            Vec::new()
-        };
-        for (name, value) in auth_headers.iter_mut() {
-            if matches!(
-                name.as_str(),
-                "authorization" | "x-api-key" | "x-goog-api-key" | "api-key"
-            ) {
-                value.set_sensitive(true);
-            }
-        }
-
-        // 注入 Codex OAuth 的 ChatGPT-Account-Id header（如果有 account_id）
-        if let Some(ref account_id) = codex_oauth_account_id {
-            if let Ok(hv) = http::HeaderValue::from_str(account_id) {
-                auth_headers.push((http::HeaderName::from_static("chatgpt-account-id"), hv));
-            }
-        }
-
-        let codex_oauth_session_headers =
-            if should_send_codex_oauth_session_headers && self.session_client_provided {
-                build_codex_oauth_session_headers(&self.session_id)
-            } else {
-                Vec::new()
-            };
-
-        // 自定义 User-Agent：与 reachability / model_fetch 共用 parse_custom_user_agent，
-        // 运行时静默忽略非法值（前端在输入处给非阻断提示，不在保存时阻断）。
-        // Copilot 指纹 UA 不可覆盖。
-        let custom_user_agent = if is_copilot {
-            None
-        } else {
-            provider
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.custom_user_agent_header().ok().flatten())
-        };
-        // Codex→Anthropic emulation: when there is no custom UA, override Codex's
-        // codex_cli_rs UA with the Claude Code UA.
-        let custom_user_agent = if custom_user_agent.is_none() && codex_impersonate_claude_code {
-            Some(http::HeaderValue::from_static(CLAUDE_CODE_USER_AGENT))
-        } else {
-            custom_user_agent
-        };
-
-        // --- Copilot 优化器：动态 header 注入 ---
-        if let Some((ref classification, ref det_request_id, ref interaction_id)) =
-            copilot_optimization
-        {
-            for (name, value) in auth_headers.iter_mut() {
-                match name.as_str() {
-                    "x-initiator" if self.copilot_optimizer_config.request_classification => {
-                        *value = http::HeaderValue::from_static(classification.initiator);
-                    }
-                    "x-interaction-type" if classification.is_subagent => {
-                        // 子代理请求：conversation-subagent 不计 premium interaction
-                        *value = http::HeaderValue::from_static("conversation-subagent");
-                    }
-                    "x-request-id" | "x-agent-task-id" => {
-                        if let Some(ref det_id) = det_request_id {
-                            if let Ok(hv) = http::HeaderValue::from_str(det_id) {
-                                *value = hv;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            // x-interaction-id：仅在有 session 时注入（不在 get_auth_headers 中）
-            if let Some(ref iid) = interaction_id {
-                if let Ok(hv) = http::HeaderValue::from_str(iid) {
-                    auth_headers.push((http::HeaderName::from_static("x-interaction-id"), hv));
-                }
-            }
-
-            if classification.is_subagent {
-                log::info!(
-                    "[Copilot] 子代理请求: x-initiator=agent, x-interaction-type=conversation-subagent"
-                );
-            }
-        }
-
-        // Copilot 指纹头名（由 get_auth_headers 注入，需在原始头中去重）
-        let copilot_fingerprint_headers: &[&str] = if is_copilot {
-            &[
-                "user-agent",
-                "editor-version",
-                "editor-plugin-version",
-                "copilot-integration-id",
-                "x-github-api-version",
-                "openai-intent",
-                // 新增 headers
-                "x-initiator",
-                "x-interaction-type",
-                "x-interaction-id",
-                "x-vscode-user-agent-library-version",
-                "x-request-id",
-                "x-agent-task-id",
-            ]
-        } else {
-            &[]
-        };
-
-        // 预计算上游 host 值（用于在原位替换 host header）
-        let upstream_host = url
-            .parse::<http::Uri>()
-            .ok()
-            .and_then(|u| u.authority().map(|a| a.to_string()));
-
-        let should_send_anthropic_headers = (adapter.name() == "Claude"
-            && matches!(resolved_claude_api_format.as_deref(), Some("anthropic")))
-            || additive_anthropic;
-
-        // 预计算 anthropic-beta 值（仅 Claude）；透传路径原样保留客户端的值，
-        // 不注入 Claude Code 标记
-        let anthropic_beta_value = if additive_passthrough {
-            headers
-                .get("anthropic-beta")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
-        } else {
-            outbound_anthropic_beta(
-                headers,
-                should_send_anthropic_headers,
-                codex_impersonate_claude_code,
-                codex_anthropic_one_m,
-            )
-        };
-
-        // ============================================================
-        // 构建有序 HeaderMap — 内联替换，保持客户端原始顺序
-        // ============================================================
-        let mut ordered_headers = build_outbound_headers(OutboundHeaderInputs {
-            headers,
-            upstream_host: upstream_host.as_deref(),
-            auth_headers: &auth_headers,
-            codex_official_auth_passthrough,
-            codex_impersonate_claude_code,
-            codex_responses_to_anthropic,
-            force_identity_encoding,
-            is_copilot,
-            copilot_fingerprint_headers,
-            custom_user_agent: custom_user_agent.as_ref(),
-            anthropic_beta_value: anthropic_beta_value.as_deref(),
-            should_send_anthropic_headers,
-            codex_oauth_session_headers,
-        });
+        let auth = self
+            .outbound_auth(adapter, provider, copilot_optimization.as_ref())
+            .await?;
 
         // 序列化请求体。GET/HEAD 是 idempotent/safe 方法，按 HTTP 语义不应携带 body；
         // 强行附带 JSON body 会让某些上游（如 Google Gemini 的 models.list）拒绝请求。
         let body_bytes = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
             Vec::new()
         } else {
-            serde_json::to_vec(&filtered_body).map_err(|e| {
+            serde_json::to_vec(&prepared.body).map_err(|e| {
                 ProxyError::Internal(format!("Failed to serialize request body: {e}"))
             })?
         };
 
-        // 确保 content-type 存在
-        if !ordered_headers.contains_key(http::header::CONTENT_TYPE) {
-            ordered_headers.insert(
-                http::header::CONTENT_TYPE,
-                http::HeaderValue::from_static("application/json"),
-            );
-        }
-
-        apply_local_proxy_header_overrides(
-            &mut ordered_headers,
-            provider
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.local_proxy_request_overrides.as_ref()),
-            is_copilot,
-        );
-
-        reject_proxy_placeholder_for_managed_account_upstream(&url, &ordered_headers)?;
+        let ordered_headers = assemble_outbound_headers(
+            headers,
+            adapter.name(),
+            provider,
+            &flags,
+            &prepared,
+            auth,
+            force_identity_encoding,
+        )?;
 
         // 请求检查器（PRX-F3）：记录定稿后的出站请求（凭据脱敏，正文受 logProxyBodies 管辖）
         let inspect_guard = self.inspector.as_ref().map(|inspector| {
@@ -1943,188 +1214,48 @@ impl RequestForwarder {
                 provider_name: &provider.name,
                 method,
                 endpoint,
-                url: &url,
+                url: &prepared.url,
                 outbound_headers: &ordered_headers,
-                outbound_body: &filtered_body,
+                outbound_body: &prepared.body,
                 client_headers: headers,
                 client_body: body,
             })
         });
 
-        // 输出请求信息日志
-        let tag = adapter.name();
-        let request_model = filtered_body
-            .get("model")
-            .and_then(|v| v.as_str())
-            .unwrap_or("<none>");
-        log::info!(
-            "[{tag}] >>> 请求 URL: {} (model={request_model})",
-            redact_url_for_log(&url)
-        );
-        if super::body_log::should_log_bodies() {
-            if let Ok(body_str) = serde_json::to_string(&filtered_body) {
-                log::debug!(
-                    "[{tag}] >>> 请求体内容 ({}字节): {}",
-                    body_str.len(),
-                    super::body_log::redact_for_log(&body_str)
-                );
-            }
-        }
-
-        // 确定超时
-        let timeout = if self.non_streaming_timeout.is_zero() {
-            std::time::Duration::from_secs(600) // 默认 600 秒
-        } else {
-            self.non_streaming_timeout
-        };
-
-        // 流式请求等待响应头的超时：两条发送路径共用（PRX-10，hyper 路径此前误用非流式超时）
-        let streaming_header_timeout = if self.streaming_first_byte_timeout.is_zero() {
-            timeout
-        } else {
-            self.streaming_first_byte_timeout
-        };
-
-        // 获取全局代理 URL
-        let upstream_proxy_url: Option<String> = super::http_client::get_current_proxy_url();
-
-        // SOCKS5 代理不支持 CONNECT 隧道，需要用 reqwest
-        let is_socks_proxy = upstream_proxy_url
-            .as_deref()
-            .map(|u| u.starts_with("socks5"))
-            .unwrap_or(false);
+        log_outbound_request(adapter.name(), &prepared.url, &prepared.body);
 
         let preserve_exact_header_case = should_preserve_exact_header_case(
             adapter.name(),
             provider,
-            resolved_claude_api_format.as_deref(),
-            is_copilot,
+            prepared.resolved_claude_api_format.as_deref(),
+            flags.is_copilot,
         );
-
-        // 发送请求
-        let response = if is_socks_proxy || !preserve_exact_header_case {
-            // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写；走 reqwest
-            // 连接池，避免 raw TCP/TLS path 每次请求都重新握手。SOCKS5 也只能走 reqwest。
-            log::debug!(
-                "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, socks_proxy={is_socks_proxy})"
-            );
-            let client = super::http_client::get();
-            let mut request = client.request(method.clone(), &url);
-            if request_is_streaming {
-                // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
-                // 的首包/静默期超时控制，避免长流被总时长误杀。
-                request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
-            } else if !self.non_streaming_timeout.is_zero() {
-                request = request.timeout(self.non_streaming_timeout);
-            }
-            for (key, value) in &ordered_headers {
-                request = request.header(key, value);
-            }
-            let send = request.body(body_bytes).send();
-            let send_result = if request_is_streaming {
-                let header_timeout = streaming_header_timeout;
-                tokio::time::timeout(header_timeout, send)
-                    .await
-                    .map_err(|_| {
-                        ProxyError::Timeout(format!(
-                            "流式响应首包超时: {}s（上游未返回响应头）",
-                            header_timeout.as_secs()
-                        ))
-                    })?
-            } else {
-                send.await
-            };
-            let reqwest_resp = send_result.map_err(map_reqwest_send_error)?;
-            ProxyResponse::Reqwest(reqwest_resp)
-        } else {
-            // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
-            // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
-            let uri: http::Uri = url
-                .parse()
-                .map_err(|e| ProxyError::ForwardFailed(format!("Invalid URL '{url}': {e}")))?;
-            super::hyper_client::send_request(
-                uri,
-                method.clone(),
-                ordered_headers,
-                extensions.clone(),
+        let response = self
+            .send_upstream(UpstreamSend {
+                method,
+                url: &prepared.url,
+                headers: ordered_headers,
+                extensions,
                 body_bytes,
-                if request_is_streaming {
-                    streaming_header_timeout
-                } else {
-                    timeout
-                },
-                upstream_proxy_url.as_deref(),
-            )
-            .await?
-        };
-
-        // 检查响应状态
-        let status = response.status();
-
-        if status.is_success() {
-            if let Some(guard) = inspect_guard {
-                guard.finish(status.as_u16(), response.headers(), None);
-            }
-            let mut response = self
-                .prepare_success_response_for_failover(response, request_is_streaming)
-                .await?;
-            // Streaming requests normally return SSE. If a compatible gateway
-            // explicitly returns JSON instead, buffer and validate it inside the retry
-            // loop as well so a 2xx Anthropic error envelope can still fail over. Do
-            // not buffer unknown content types: some gateways omit the SSE header.
-            if codex_responses_to_anthropic && (!request_is_streaming || response.is_json()) {
-                response = self
-                    .validate_codex_anthropic_success_response(response)
-                    .await?;
-            } else if matches!(
-                resolved_claude_api_format.as_deref(),
-                Some("openai_responses")
-            ) {
-                if !request_is_streaming || response.is_json() {
-                    // Claude→Responses gateways can also return a semantic failure in an
-                    // HTTP 2xx Response object. Validate buffered/JSON bodies inside the
-                    // retry loop so an early failure can still select another provider.
-                    response = self.validate_responses_success_response(response).await?;
-                } else {
-                    // Delay committing the downstream stream until the upstream emits
-                    // either productive output or a valid non-failure terminal event.
-                    // A response.failed/error before output remains failover-safe.
-                    response = self.validate_responses_stream_start(response).await?;
-                }
-            }
-            Ok((response, resolved_claude_api_format, outbound_model))
-        } else {
-            let status_code = status.as_u16();
-            let forwarded_headers = forwardable_error_headers(response.headers());
-            let inspect_headers = if inspect_guard.is_some() {
-                response.headers().clone()
-            } else {
-                http::HeaderMap::new()
-            };
-            // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
-            // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
-            // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
-            let encoding = get_content_encoding(response.headers());
-            let raw = response.bytes().await?;
-            let decoded = match encoding {
-                Some(encoding) => match decompress_body(&encoding, &raw) {
-                    Ok(Some(decompressed)) => decompressed,
-                    // 不支持的编码 / 解压失败：退回原始字节，尽量保留可读信息
-                    _ => raw.to_vec(),
-                },
-                None => raw.to_vec(),
-            };
-            let body_text = String::from_utf8(decoded).ok();
-            if let Some(guard) = inspect_guard {
-                guard.finish(status_code, &inspect_headers, body_text.as_deref());
-            }
-
-            Err(ProxyError::UpstreamError {
-                status: status_code,
-                body: body_text,
-                headers: forwarded_headers,
+                request_is_streaming,
+                preserve_exact_header_case,
             })
-        }
+            .await?;
+
+        let response = self
+            .finish_upstream_response(
+                response,
+                inspect_guard,
+                request_is_streaming,
+                flags.codex_responses_to_anthropic,
+                prepared.resolved_claude_api_format.as_deref(),
+            )
+            .await?;
+        Ok((
+            response,
+            prepared.resolved_claude_api_format,
+            prepared.outbound_model,
+        ))
     }
 
     /// 故障转移开启时，成功不能只看上游响应头。
@@ -2490,8 +1621,14 @@ impl RequestForwarder {
 
 mod helpers;
 pub(crate) use helpers::is_request_hop_by_hop_or_private;
+mod request_build;
+mod retry;
+use request_build::{assemble_outbound_headers, RouteFlags};
+use retry::{Admission, FailoverState, RectifierRetries};
+mod send;
 #[allow(unused_imports)]
 use helpers::*;
+use send::{log_outbound_request, UpstreamSend};
 
 #[cfg(test)]
 mod tests;

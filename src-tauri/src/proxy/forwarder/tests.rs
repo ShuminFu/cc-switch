@@ -916,6 +916,57 @@ fn invalid_client_history_is_not_retryable() {
     );
 }
 
+/// REF-12: which upstream statuses and error kinds fail over to the next provider.
+#[test]
+fn failover_decision_table_by_status_and_error_kind() {
+    let forwarder = test_forwarder(Duration::ZERO, Duration::ZERO);
+    let provider = test_provider_with_type(None);
+    let upstream = |status| ProxyError::UpstreamError {
+        status,
+        body: None,
+        headers: Vec::new(),
+    };
+    for status in [400, 405, 406, 413, 414, 415, 422, 501] {
+        assert_eq!(
+            forwarder.categorize_proxy_error(&upstream(status), &provider),
+            ErrorCategory::NonRetryable,
+            "status {status} is the client's fault on every provider"
+        );
+    }
+    for status in [401, 403, 404, 408, 409, 429, 451, 500, 502, 503, 504, 529] {
+        assert_eq!(
+            forwarder.categorize_proxy_error(&upstream(status), &provider),
+            ErrorCategory::Retryable,
+            "status {status} may succeed on another provider"
+        );
+    }
+    for error in [
+        ProxyError::Timeout("t".into()),
+        ProxyError::ForwardFailed("f".into()),
+        ProxyError::ProviderUnhealthy("u".into()),
+        ProxyError::ConfigError("c".into()),
+        ProxyError::TransformError("x".into()),
+        ProxyError::AuthError("a".into()),
+        ProxyError::StreamIdleTimeout(30),
+    ] {
+        assert_eq!(
+            forwarder.categorize_proxy_error(&error, &provider),
+            ErrorCategory::Retryable,
+            "{error:?}"
+        );
+    }
+    for error in [
+        ProxyError::NoAvailableProvider,
+        ProxyError::Internal("i".into()),
+    ] {
+        assert_eq!(
+            forwarder.categorize_proxy_error(&error, &provider),
+            ErrorCategory::NonRetryable,
+            "{error:?}"
+        );
+    }
+}
+
 #[test]
 fn official_codex_auth_failures_are_not_retryable() {
     let forwarder = test_forwarder(Duration::ZERO, Duration::ZERO);
