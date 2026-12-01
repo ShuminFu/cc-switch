@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { renderHook } from "@testing-library/react";
+import postcss from "postcss";
 import { useReducedMotionConfig } from "framer-motion";
 import type { ReactNode } from "react";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -46,6 +47,75 @@ describe("reduced motion (A11Y-05)", () => {
     expect(block).toMatch(/animation-duration:\s*0\.01ms !important/);
     expect(block).toMatch(/animation-iteration-count:\s*1 !important/);
     expect(block).toMatch(/transition-duration:\s*0\.01ms !important/);
+  });
+});
+
+/**
+ * The value of `property` for `el` from the rules inside the
+ * prefers-reduced-motion block of index.css (that block decides the
+ * outcome: every declaration there is !important). Cascade: highest
+ * specificity wins, later rule on a tie.
+ */
+function reducedMotionValue(el: Element, property: string): string | null {
+  const css = fs.readFileSync(path.resolve("src/index.css"), "utf8");
+  const root = postcss.parse(css);
+  let best: { spec: number[]; order: number; value: string } | null = null;
+  let order = 0;
+  root.walkAtRules("media", (media) => {
+    if (!media.params.includes("prefers-reduced-motion: reduce")) return;
+    media.walkRules((rule) => {
+      for (const selector of rule.selectors) {
+        order++;
+        if (!el.matches(selector.replace(/::(before|after)$/, ""))) continue;
+        if (/::(before|after)$/.test(selector)) continue;
+        const spec = specificity(selector);
+        rule.walkDecls(property, (decl) => {
+          const wins =
+            !best ||
+            compareSpec(spec, best.spec) > 0 ||
+            (compareSpec(spec, best.spec) === 0 && order >= best.order);
+          if (wins) best = { spec, order, value: decl.value };
+        });
+      }
+    });
+  });
+  return (best as { value: string } | null)?.value ?? null;
+}
+
+function specificity(selector: string): number[] {
+  const ids = (selector.match(/#[\w-]+/g) ?? []).length;
+  const classes = (selector.match(/\.[\w-]+|\[[^\]]+\]|:(?!:)[\w-]+/g) ?? [])
+    .length;
+  const types = (
+    selector.replace(/[.#:[][^\s>+~]*/g, "").match(/[a-z]+/gi) ?? []
+  ).length;
+  return [ids, classes, types];
+}
+
+function compareSpec(a: number[], b: number[]): number {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+
+describe("spinners keep turning under reduced motion", () => {
+  it("animate-spin keeps an infinite, slow rotation (busy cue)", () => {
+    const spinner = document.createElement("svg");
+    spinner.setAttribute("class", "h-4 w-4 animate-spin");
+    expect(reducedMotionValue(spinner, "animation-iteration-count")).toBe(
+      "infinite",
+    );
+    const duration = reducedMotionValue(spinner, "animation-duration");
+    expect(duration).toMatch(/^\d+(\.\d+)?s$/);
+    expect(parseFloat(duration!)).toBeGreaterThanOrEqual(1);
+  });
+
+  it("other animations (pulse skeletons, transitions) still stop", () => {
+    const pulse = document.createElement("div");
+    pulse.setAttribute("class", "animate-pulse");
+    expect(reducedMotionValue(pulse, "animation-iteration-count")).toBe("1");
+    expect(reducedMotionValue(pulse, "animation-duration")).toBe("0.01ms");
+    const plain = document.createElement("div");
+    expect(reducedMotionValue(plain, "transition-duration")).toBe("0.01ms");
   });
 });
 
