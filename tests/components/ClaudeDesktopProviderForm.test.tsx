@@ -1,9 +1,17 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeDesktopProviderForm } from "@/components/providers/forms/ClaudeDesktopProviderForm";
 import { createTestQueryClient } from "../utils/testQueryClient";
+
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
+}));
+vi.mock("sonner", () => ({ toast: toastMock }));
 
 vi.mock("@/lib/api/providers", () => ({
   providersApi: {
@@ -262,6 +270,152 @@ describe("ClaudeDesktopProviderForm", () => {
       "claude-sonnet-5": {
         model: "claude-sonnet-5",
       },
+    });
+  });
+
+  // REF-26: submit validation and payloads pinned before the split into a
+  // state hook and presentational parts.
+  describe("submit", () => {
+    const base = {
+      name: "Relay",
+      settingsConfig: {
+        env: {
+          ANTHROPIC_BASE_URL: "https://api.example.com/",
+          ANTHROPIC_AUTH_TOKEN: "sk-test",
+        },
+      },
+    };
+
+    beforeEach(() => {
+      Object.values(toastMock).forEach((fn) => fn.mockReset());
+    });
+
+    const save = () =>
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    it.each([
+      [{ ...base, name: " " }, "providerForm.fillSupplierName"],
+      [
+        { ...base, settingsConfig: { env: { ANTHROPIC_AUTH_TOKEN: "sk" } } },
+        "providerForm.fetchModelsNeedEndpoint",
+      ],
+      [
+        {
+          ...base,
+          settingsConfig: {
+            env: { ANTHROPIC_BASE_URL: "https://api.example.com" },
+          },
+        },
+        "providerForm.fetchModelsNeedApiKey",
+      ],
+    ])("rejects an incomplete form (%#)", async (initialData, message) => {
+      const { onSubmit } = renderForm(initialData);
+      save();
+      await waitFor(() =>
+        expect(toastMock.error).toHaveBeenCalledWith(message),
+      );
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it("rejects a direct model ID Claude Desktop would refuse", async () => {
+      const { onSubmit } = renderForm({
+        ...base,
+        meta: {
+          claudeDesktopMode: "direct",
+          claudeDesktopModelRoutes: {
+            "claude-sonnet-5": { model: "claude-sonnet-5" },
+          },
+        },
+      });
+      fireEvent.change(screen.getByPlaceholderText("claude-sonnet-4-6"), {
+        target: { value: "gpt-5" },
+      });
+      save();
+      await waitFor(() =>
+        expect(toastMock.error).toHaveBeenCalledWith(
+          "claudeDesktop.directModelInvalid",
+        ),
+      );
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it("requires at least one upstream model in proxy mode", async () => {
+      const { onSubmit } = renderForm({
+        ...base,
+        meta: {
+          claudeDesktopMode: "proxy",
+          claudeDesktopModelRoutes: { "claude-sonnet-5": { model: "" } },
+        },
+      });
+      save();
+      await waitFor(() =>
+        expect(toastMock.error).toHaveBeenCalledWith(
+          "claudeDesktop.routesRequired",
+        ),
+      );
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it("saves a direct provider with a trimmed base URL and its key", async () => {
+      const { onSubmit } = renderForm({
+        ...base,
+        meta: {
+          claudeDesktopMode: "direct",
+          claudeDesktopModelRoutes: {
+            "claude-sonnet-5": { model: "claude-sonnet-5" },
+          },
+        },
+      });
+      save();
+      await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+      const submitted = onSubmit.mock.calls[0][0];
+      expect(JSON.parse(submitted.settingsConfig).env).toEqual({
+        ANTHROPIC_BASE_URL: "https://api.example.com",
+        ANTHROPIC_AUTH_TOKEN: "sk-test",
+      });
+      expect(submitted.meta).toMatchObject({
+        claudeDesktopMode: "direct",
+        apiFormat: "anthropic",
+        claudeDesktopModelRoutes: {
+          "claude-sonnet-5": { model: "claude-sonnet-5" },
+        },
+      });
+    });
+
+    it("saves an official provider with an empty env and no routing meta", async () => {
+      const { onSubmit } = renderForm({
+        name: "Claude Official",
+        category: "official",
+        settingsConfig: { env: { ANTHROPIC_BASE_URL: "x" } },
+        meta: { claudeDesktopMode: "direct", apiFormat: "anthropic" },
+      });
+      save();
+      await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+      const submitted = onSubmit.mock.calls[0][0];
+      expect(JSON.parse(submitted.settingsConfig)).toEqual({ env: {} });
+      expect(submitted.meta.claudeDesktopMode).toBeUndefined();
+      expect(submitted.meta.apiFormat).toBeUndefined();
+      expect(submitted.presetCategory).toBe("official");
+    });
+
+    it("switches to model mapping and back", () => {
+      renderForm({
+        ...base,
+        meta: {
+          claudeDesktopMode: "direct",
+          claudeDesktopModelRoutes: {
+            "claude-sonnet-5": { model: "claude-sonnet-5" },
+          },
+        },
+      });
+      const toggle = screen.getByRole("switch", {
+        name: "claudeDesktop.modelMappingToggle",
+      });
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-checked", "false");
     });
   });
 });
