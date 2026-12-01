@@ -7,6 +7,8 @@ import type { Plugin } from "vite";
  * (entry + its static imports) and its largest modules. CI uploads it as an
  * artifact; `pnpm build:renderer` prints the initial-JS total.
  *
+ * Each chunk also lists its facade module, imports and modules (CCS-1105).
+ *
  * `initialModules` lists every module of the startup chunks, as a package
  * path (`cmdk/dist/index.mjs`) or a project path (`src/App.tsx`), for the
  * forbidden-module check in scripts/check-bundle-budget.mjs (CCS-1104).
@@ -47,6 +49,14 @@ export function bundleReport(): Plugin {
           file: c.fileName,
           bytes: Buffer.byteLength(c.code, "utf8"),
           initial: initial.has(c.fileName),
+          // CCS-1105: the module graph of lazy chunks, for per-chunk
+          // budgets and isolation checks (check-bundle-budget.mjs).
+          facade: c.facadeModuleId ? moduleId(c.facadeModuleId) : null,
+          imports: c.imports,
+          dynamicImports: c.dynamicImports,
+          modules: Object.entries(c.modules)
+            .filter(([, m]) => m.renderedLength > 0)
+            .map(([id]) => moduleId(id)),
           topModules: Object.entries(c.modules)
             .map(([id, m]) => ({
               id: moduleId(id),

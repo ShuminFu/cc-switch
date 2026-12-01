@@ -5,6 +5,9 @@
 // dist/bundle-report.json written by scripts/bundle-report-plugin.ts during
 // `pnpm build:renderer`.
 //
+// CCS-1105: lazy views have their own budgets (LAZY_VIEW_BUDGETS) and
+// must not fetch other views' code (LAZY_VIEW_ISOLATION).
+//
 // CCS-1104: also fail when a module that was moved out of the startup
 // bundle returns to an initial chunk. FORBIDDEN_IN_INITIAL is the default
 // list; `--forbid <module id or prefix>` (repeatable) adds to it.
@@ -33,6 +36,85 @@ export const FORBIDDEN_IN_INITIAL = [
   "framer-motion/dist/es/projection/node/create-projection-node.mjs",
   "framer-motion/dist/es/gestures/drag/",
 ];
+
+/**
+ * CCS-1105: what opening a lazy view fetches, i.e. the chunks of its entry
+ * modules plus their static imports, minus the startup chunks.
+ */
+export const LAZY_VIEW_BUDGETS = [
+  {
+    name: "Settings → General",
+    entries: ["src/components/settings/SettingsPage.tsx"],
+    maxBytes: 200 * 1024,
+  },
+];
+
+/** Modules a lazy view must not fetch (CCS-1105). */
+export const LAZY_VIEW_ISOLATION = [
+  {
+    name: "Claude provider form",
+    entries: [
+      "src/components/providers/forms/ProviderForm.tsx",
+      "src/components/providers/forms/sections/ClaudeSection.tsx",
+    ],
+    forbid: [
+      "src/components/providers/forms/OmoFormFields.tsx",
+      "src/components/providers/forms/OpenCodeFormFields.tsx",
+      "src/components/providers/forms/sections/OpenCodeSection.tsx",
+      "src/components/providers/forms/sections/OpenClawSection.tsx",
+      "src/components/providers/forms/sections/HermesSection.tsx",
+    ],
+  },
+];
+
+/** Non-startup chunks fetched when `entries` (module ids) load. */
+export function lazyViewChunks(report, entries) {
+  const byFile = new Map(report.chunks.map((c) => [c.file, c]));
+  const seen = new Set();
+  const visit = (file) => {
+    const chunk = byFile.get(file);
+    if (!chunk || chunk.initial || seen.has(file)) return;
+    seen.add(file);
+    (chunk.imports ?? []).forEach(visit);
+  };
+  for (const entry of entries) {
+    const chunk = report.chunks.find(
+      (c) => c.facade === entry || (c.modules ?? []).includes(entry),
+    );
+    if (!chunk) throw new Error(`no chunk contains ${entry}`);
+    visit(chunk.file);
+  }
+  return [...seen].map((file) => byFile.get(file));
+}
+
+const viewBytes = (report, entries) =>
+  lazyViewChunks(report, entries).reduce((sum, c) => sum + c.bytes, 0);
+
+/** Budget and isolation failures of the lazy views, as messages. */
+export function lazyViewFailures(
+  report,
+  budgets = LAZY_VIEW_BUDGETS,
+  isolation = LAZY_VIEW_ISOLATION,
+) {
+  const failures = [];
+  for (const { name, entries, maxBytes } of budgets) {
+    const bytes = viewBytes(report, entries);
+    if (bytes > maxBytes) {
+      failures.push(
+        `${name}: ${(bytes / 1024).toFixed(0)} KB > ${(maxBytes / 1024).toFixed(0)} KB`,
+      );
+    }
+  }
+  for (const { name, entries, forbid } of isolation) {
+    const modules = new Set(
+      lazyViewChunks(report, entries).flatMap((c) => c.modules ?? []),
+    );
+    for (const id of forbid) {
+      if (modules.has(id)) failures.push(`${name} fetches ${id}`);
+    }
+  }
+  return failures;
+}
 
 /** Forbidden patterns matched by the report's initial modules. */
 export function forbiddenInitialModules(initialModules, forbidden) {
@@ -105,6 +187,20 @@ function main() {
       for (const { pattern, id } of hits) {
         console.error(`  ${id}${id === pattern ? "" : ` (${pattern})`}`);
       }
+    }
+  }
+
+  if (report.chunks.some((c) => Array.isArray(c.modules))) {
+    for (const { name, entries } of LAZY_VIEW_BUDGETS) {
+      console.log(
+        `${name}: ${(viewBytes(report, entries) / 1024).toFixed(0)} KB`,
+      );
+    }
+    const failures = lazyViewFailures(report);
+    if (failures.length > 0) {
+      failed = true;
+      console.error("Lazy view budget or isolation failed (CCS-1105):");
+      for (const failure of failures) console.error(`  ${failure}`);
     }
   }
 

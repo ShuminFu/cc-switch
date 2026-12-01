@@ -1,4 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useForm } from "react-hook-form";
 import { useDirtyGuard } from "@/hooks/useDirtyGuard";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -29,15 +38,7 @@ import type {
   ProviderFormSectionProps,
   SectionHandle,
 } from "./sections/types";
-import { ClaudeSection } from "./sections/ClaudeSection";
-import { CodexSection } from "./sections/CodexSection";
-import { GeminiSection } from "./sections/GeminiSection";
-import { HermesSection } from "./sections/HermesSection";
-import { OpenClawSection } from "./sections/OpenClawSection";
-import { OpenCodeSection } from "./sections/OpenCodeSection";
 import { BasicFormFields } from "./BasicFormFields";
-import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
-import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
 import { defaultSettingsConfigFor, formAdapters } from "./adapters";
 export { normalizeCodexCatalogModelsForSave } from "./adapters";
 import {
@@ -49,6 +50,49 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useSettingsQuery } from "@/lib/query";
 import { normalizePricingSource } from "./helpers/opencodeFormUtils";
 import { logError } from "@/lib/log";
+
+// CCS-1105: each app's fields are a lazy chunk keyed on the app id, so a
+// Claude form fetches no OpenCode / OMO / OpenClaw / Hermes code.
+const ClaudeSection = lazy(() =>
+  import("./sections/ClaudeSection").then((mod) => ({
+    default: mod.ClaudeSection,
+  })),
+);
+const CodexSection = lazy(() =>
+  import("./sections/CodexSection").then((mod) => ({
+    default: mod.CodexSection,
+  })),
+);
+const GeminiSection = lazy(() =>
+  import("./sections/GeminiSection").then((mod) => ({
+    default: mod.GeminiSection,
+  })),
+);
+const OpenCodeSection = lazy(() =>
+  import("./sections/OpenCodeSection").then((mod) => ({
+    default: mod.OpenCodeSection,
+  })),
+);
+const OpenClawSection = lazy(() =>
+  import("./sections/OpenClawSection").then((mod) => ({
+    default: mod.OpenClawSection,
+  })),
+);
+const HermesSection = lazy(() =>
+  import("./sections/HermesSection").then((mod) => ({
+    default: mod.HermesSection,
+  })),
+);
+const ClaudeDesktopProviderForm = lazy(() =>
+  import("./ClaudeDesktopProviderForm").then((mod) => ({
+    default: mod.ClaudeDesktopProviderForm,
+  })),
+);
+const GrokBuildProviderForm = lazy(() =>
+  import("./GrokBuildProviderForm").then((mod) => ({
+    default: mod.GrokBuildProviderForm,
+  })),
+);
 
 export interface ProviderFormProps {
   appId: AppId;
@@ -66,10 +110,18 @@ export interface ProviderFormProps {
 
 export function ProviderForm(props: ProviderFormProps) {
   if (props.appId === "claude-desktop") {
-    return <ClaudeDesktopProviderForm {...props} />;
+    return (
+      <Suspense fallback={null}>
+        <ClaudeDesktopProviderForm {...props} />
+      </Suspense>
+    );
   }
   if (props.appId === "grokbuild") {
-    return <GrokBuildProviderForm {...props} />;
+    return (
+      <Suspense fallback={null}>
+        <GrokBuildProviderForm {...props} />
+      </Suspense>
+    );
   }
 
   return <ProviderFormFull {...props} />;
@@ -243,7 +295,22 @@ function ProviderFormFull({
     formWebsiteUrl: form.watch("websiteUrl") || "",
   });
 
-  const sectionRef = useRef<SectionHandle>(null);
+  const sectionRef = useRef<SectionHandle | null>(null);
+  // The section is a lazy chunk: a preset picked before it mounted is
+  // applied once its handle attaches.
+  const pendingPresetRef = useRef<{ entry: PresetEntry | null } | null>(null);
+  const attachSection = useCallback((handle: SectionHandle | null) => {
+    sectionRef.current = handle;
+    const pending = pendingPresetRef.current;
+    if (handle && pending) {
+      pendingPresetRef.current = null;
+      handle.applyPreset(pending.entry);
+    }
+  }, []);
+  const applySectionPreset = (entry: PresetEntry | null) => {
+    if (sectionRef.current) sectionRef.current.applyPreset(entry);
+    else pendingPresetRef.current = { entry };
+  };
   const { handleSubmit, performSubmit } = useProviderFormSubmit({
     sectionRef,
     activePreset,
@@ -262,7 +329,7 @@ function ProviderFormFull({
     if (value === "custom") {
       setActivePreset(null);
       form.reset(defaultValues);
-      sectionRef.current?.applyPreset(null);
+      applySectionPreset(null);
       return;
     }
 
@@ -276,7 +343,7 @@ function ProviderFormFull({
       isPartner: entry.preset.isPartner,
       partnerPromotionKey: entry.preset.partnerPromotionKey,
     });
-    sectionRef.current?.applyPreset(entry);
+    applySectionPreset(entry);
   };
 
   const settingsConfigErrorField = (
@@ -292,7 +359,7 @@ function ProviderFormFull({
   );
 
   const sectionProps: ProviderFormSectionProps = {
-    handleRef: sectionRef,
+    handleRef: attachSection,
     form,
     appId,
     providerId,
@@ -362,7 +429,7 @@ function ProviderFormFull({
           )}
 
           {!isAdditiveApp && renderBasicFields()}
-          {appSection}
+          <Suspense fallback={null}>{appSection}</Suspense>
 
           {!isAdditiveApp && (
             <ProviderAdvancedConfig
