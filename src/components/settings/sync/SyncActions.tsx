@@ -1,5 +1,13 @@
-import { Check, DownloadCloud, Link2, Save, UploadCloud } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  DownloadCloud,
+  Link2,
+  Save,
+  UploadCloud,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
 import { ActionButton } from "./syncShared";
 import type { SyncBackendState } from "./useSyncBackend";
 
@@ -7,14 +15,17 @@ interface SyncStatusProps {
   backend: SyncBackendState;
   lastSyncDisplay: string | null;
   showAutoSyncError: boolean;
+  /** FIX-24: the last upload was refused because the remote changed. */
+  showConflict?: boolean;
   lastError?: string;
 }
 
-/** Last sync time and the last auto-sync error, if any. */
+/** Last sync time, the last auto-sync error and a sync conflict, if any. */
 export function SyncStatus({
   backend,
   lastSyncDisplay,
   showAutoSyncError,
+  showConflict,
   lastError,
 }: SyncStatusProps) {
   const { t } = useTranslation();
@@ -25,6 +36,41 @@ export function SyncStatus({
         <p className="text-xs text-muted-foreground">
           {t(`${prefix}.lastSync`, { time: lastSyncDisplay })}
         </p>
+      )}
+      {showConflict && (
+        <div
+          role="alert"
+          data-testid="sync-conflict-banner"
+          className="rounded-lg border border-amber-300/70 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/50 dark:bg-amber-950/30 dark:text-amber-200"
+        >
+          <p className="flex items-center gap-1.5 font-medium">
+            <AlertTriangle className="h-3.5 w-3.5" />
+            {t("settings.syncConflict.bannerTitle")}
+          </p>
+          {lastError && (
+            <p className="mt-1 break-all whitespace-pre-wrap">{lastError}</p>
+          )}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={backend.isLoading}
+              onClick={() => void backend.handleConflictKeepLocal()}
+            >
+              {t("settings.syncConflict.keepLocal")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={backend.isLoading}
+              onClick={() => void backend.handleConflictTakeRemote()}
+            >
+              {t("settings.syncConflict.takeRemote")}
+            </Button>
+          </div>
+        </div>
       )}
       {showAutoSyncError && (
         <div className="rounded-lg border border-red-300/70 bg-red-50/80 px-3 py-2 text-xs text-red-900 dark:border-red-500/50 dark:bg-red-950/30 dark:text-red-200">

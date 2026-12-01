@@ -179,6 +179,7 @@ const userScript: UsageTestStrategy = async ({
     script.accessToken,
     script.userId,
     selectedTemplate as "custom" | "general" | "newapi" | undefined,
+    script.allowPrivateNetwork,
   );
   if (!result.success || !result.data || result.data.length === 0) {
     return noResult(t, result.error);

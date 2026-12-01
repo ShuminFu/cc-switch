@@ -41,6 +41,7 @@ const { settingsApiMock } = vi.hoisted(() => ({
     getToolVersions: vi.fn(),
     probeToolInstallations: vi.fn(),
     runToolLifecycleAction: vi.fn(),
+    previewToolLifecycleCommand: vi.fn(),
     openExternal: vi.fn(),
     checkUpdates: vi.fn(),
     installUpdateAndRestart: vi.fn(),
@@ -73,6 +74,17 @@ describe("AboutSection tool manager", () => {
     settingsApiMock.getToolVersions.mockReset();
     settingsApiMock.probeToolInstallations.mockReset();
     settingsApiMock.runToolLifecycleAction.mockReset();
+    settingsApiMock.previewToolLifecycleCommand.mockReset();
+    settingsApiMock.previewToolLifecycleCommand.mockImplementation(
+      async (tools: string[], action: string) =>
+        action === "install"
+          ? {
+              command:
+                "bash -c 'curl -fsSL https://raw.githubusercontent.com/x/y/0123456789abcdef0123456789abcdef01234567/install.sh'",
+              sources: ["raw.githubusercontent.com"],
+            }
+          : { command: `npm i -g ${tools[0]}@latest`, sources: [] },
+    );
     settingsApiMock.getToolVersions.mockImplementation(
       async (tools: string[]) =>
         tools.map((name) =>
@@ -149,5 +161,43 @@ describe("AboutSection tool manager", () => {
         }),
       );
     });
+  });
+
+  it("SEC-11: shows the exact install command and its source before running", async () => {
+    render(<AboutSection isPortable={false} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "settings.toolInstall" }),
+    );
+
+    const preview = await screen.findByTestId("tool-command-preview");
+    expect(preview).toHaveTextContent("install.sh");
+    expect(screen.getByText("raw.githubusercontent.com")).toBeInTheDocument();
+    // Nothing runs until the user confirms.
+    expect(settingsApiMock.runToolLifecycleAction).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.toolInstallConfirm.run" }),
+    );
+    await waitFor(() => {
+      expect(settingsApiMock.runToolLifecycleAction).toHaveBeenCalledWith(
+        ["gemini"],
+        "install",
+        {},
+      );
+    });
+  });
+
+  it("SEC-11: cancelling the install confirmation runs nothing", async () => {
+    render(<AboutSection isPortable={false} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "settings.toolInstall" }),
+    );
+    await screen.findByTestId("tool-command-preview");
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("tool-command-preview")).toBeNull();
+    });
+    expect(settingsApiMock.runToolLifecycleAction).not.toHaveBeenCalled();
   });
 });

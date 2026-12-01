@@ -957,7 +957,8 @@
         },
         "proxy": {
           "running": "本地代理",
-          "port": "代理端口（可连接 / 未被占用）"
+          "port": "代理端口（可连接 / 未被占用）",
+          "capture": "流量抓取"
         },
         "env": {
           "claude": "环境变量（Claude）",
@@ -982,14 +983,19 @@
           "openclaw": "OpenClaw CLI 版本",
           "hermes": "Hermes CLI 版本"
         }
-      }
+      },
+      "exportDiagnostics": "导出诊断包",
+      "diagnosticsSaved": "诊断包已保存（已移除密钥）：{{path}}"
     },
     "syncEndpointChanges": {
       "title": "同步修改了 {{count}} 个供应商的端点，请确认这些地址符合预期：",
       "reviewTitle": "确认端点变更",
       "reviewContent": "远端快照会把 {{count}} 个现有供应商指向不同的主机，目前尚未应用任何更改。",
       "reviewHint": "如果你不认识这些主机，请取消：被入侵的同步远端可能借此窃取你的 API Key。",
-      "reviewConfirm": "应用快照"
+      "reviewConfirm": "应用快照",
+      "added": "新增供应商",
+      "current": "将成为当前供应商",
+      "defaultHost": "（默认 / 无）"
     },
     "providerSecrets": {
       "title": "在系统钥匙串中保存 API Key",
@@ -999,6 +1005,31 @@
       "statusOff": "已关闭",
       "enabledToast": "已将 API Key 迁移到钥匙串（{{count}} 处）",
       "disabledToast": "已将 API Key 写回数据库（{{count}} 处）"
+    },
+    "syncConflict": {
+      "title": "同步冲突",
+      "content": "在本设备上次同步之后，远端快照已在另一台设备上被修改。本次未上传任何内容。",
+      "remoteDevice": "远端设备",
+      "remoteTime": "远端快照时间",
+      "keepLocal": "保留本地",
+      "takeRemote": "采用远端",
+      "keepLocalHint": "保留本地：上传本设备的数据并覆盖远端快照（另一台设备的修改会丢失）。",
+      "takeRemoteHint": "采用远端：下载远端快照并替换本设备的数据（会先进行常规审查）。",
+      "bannerTitle": "同步已暂停：远端已在另一台设备上被修改"
+    },
+    "syncMcpChanges": {
+      "content": "远端快照会新增或修改 {{count}} 个 MCP 服务器命令。它们会在下次启动 CLI 时在本机运行：",
+      "added": "新增",
+      "changed": "已修改",
+      "risky": "会运行 shell 或下载并运行脚本",
+      "hint": "如果你不认识这些供应商或命令，请取消：被入侵的同步远端可能借此运行代码或窃取你的 API Key。"
+    },
+    "toolInstallConfirm": {
+      "title": "为 {{tools}} 运行安装程序？",
+      "hint": "以下命令将原样在本机运行。脚本只会从下列主机下载。",
+      "sources": "下载来源",
+      "run": "运行",
+      "previewFailed": "无法生成安装命令"
     }
   },
   "apps": {
@@ -1818,7 +1849,9 @@
     "tip2": "• extractor 函数在沙箱环境中执行，支持 ES2020+ 语法",
     "tip3": "• 整个配置必须用 () 包裹，形成对象字面量表达式",
     "untrustedNotice": "该用量脚本通过链接导入，尚未经过你的审阅，因此不会自动执行。请检查下方代码并点击保存以信任它。",
-    "lastTestDuration": "上次测试耗时 {{ms}} 毫秒"
+    "lastTestDuration": "上次测试耗时 {{ms}} 毫秒",
+    "allowPrivateNetwork": "允许访问私有网络",
+    "allowPrivateNetworkHint": "允许该自定义脚本访问局域网、链路本地或云元数据地址（如 192.168.x.x、169.254.169.254）。默认关闭。"
   },
   "dbUpgrade": {
     "title": "数据库版本过新",
@@ -2839,6 +2872,10 @@
       "clientCreated": "已为 {{name}} 创建令牌",
       "clientRevoked": "已吊销 {{name}} 的令牌",
       "revoke": "吊销 {{name}} 的令牌"
+    },
+    "captureActive": {
+      "badge": "抓取中",
+      "tooltip": "流量抓取已开启（CC_SWITCH_BRIDGE_CAPTURE_DIR）：脱敏后的请求内容正在写入磁盘。"
     }
   },
   "streamCheck": {

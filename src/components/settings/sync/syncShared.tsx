@@ -21,6 +21,7 @@ export type DialogType =
   | "upload"
   | "download"
   | "endpoint_review"
+  | "conflict"
   | "mutual_exclusion"
   | null;
 

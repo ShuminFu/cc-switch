@@ -33,15 +33,60 @@ export interface SyncEndpointChange {
   providerName: string;
   before: string[];
   after: string[];
+  /** SEC-07: `changed` (also from no host) or `added` (new provider) */
+  kind?: "changed" | "added" | string;
+  /** SEC-07: the provider is current in the snapshot (written to live config) */
+  isCurrent?: boolean;
+}
+
+/** SEC-07: an MCP server a downloaded snapshot adds or whose command changes */
+export interface SyncMcpChange {
+  id: string;
+  name: string;
+  kind: "added" | "changed" | string;
+  command?: string | null;
+  args: string[];
+  env: Record<string, string>;
+  url?: string | null;
+  apps: string[];
+}
+
+/** FIX-24: the remote snapshot an upload refused to overwrite */
+export interface SyncConflictRemote {
+  deviceName?: string;
+  createdAt?: string;
+  snapshotId?: string;
+}
+
+/** FIX-24: how an upload may treat the remote snapshot */
+export interface SyncUploadOptions {
+  /** "Keep local": overwrite whatever the remote holds */
+  force?: boolean;
+  /** The remote snapshot the user confirmed overwriting */
+  expectedSnapshotId?: string;
 }
 
 export interface WebDavSyncResult {
   /** `confirmation_required`: nothing was applied; the snapshot would change
-   * the endpoints listed in `endpointChanges` (SEC-02). Re-run the download
-   * with `fingerprint` to approve exactly that set. */
-  status: "uploaded" | "downloaded" | "confirmation_required" | string;
+   * the endpoints / MCP commands listed (SEC-02, SEC-07). Re-run the download
+   * with `fingerprint` to approve exactly that set.
+   * `conflict` (FIX-24): nothing was uploaded; `remote` changed elsewhere. */
+  status:
+    | "uploaded"
+    | "downloaded"
+    | "confirmation_required"
+    | "conflict"
+    | string;
   endpointChanges?: SyncEndpointChange[];
+  mcpChanges?: SyncMcpChange[];
   fingerprint?: string;
+  remote?: SyncConflictRemote;
+}
+
+/** SEC-11: the exact installer command shown before it runs */
+export interface ToolLifecyclePreview {
+  command: string;
+  sources: string[];
 }
 
 /** Mirrors `CopilotOptimizerConfig` in src-tauri/src/proxy/types.rs */
@@ -250,8 +295,13 @@ export const settingsApi = {
     });
   },
 
-  async webdavSyncUpload(): Promise<WebDavSyncResult> {
-    return await invoke("webdav_sync_upload");
+  async webdavSyncUpload(
+    options: SyncUploadOptions = {},
+  ): Promise<WebDavSyncResult> {
+    return await invoke("webdav_sync_upload", {
+      force: options.force ?? null,
+      expectedSnapshotId: options.expectedSnapshotId ?? null,
+    });
   },
 
   async webdavSyncDownload(
@@ -290,8 +340,13 @@ export const settingsApi = {
     });
   },
 
-  async s3SyncUpload(): Promise<WebDavSyncResult> {
-    return await invoke("s3_sync_upload");
+  async s3SyncUpload(
+    options: SyncUploadOptions = {},
+  ): Promise<WebDavSyncResult> {
+    return await invoke("s3_sync_upload", {
+      force: options.force ?? null,
+      expectedSnapshotId: options.expectedSnapshotId ?? null,
+    });
   },
 
   async s3SyncDownload(
@@ -376,6 +431,22 @@ export const settingsApi = {
     >,
   ): Promise<void> {
     await invoke("run_tool_lifecycle_action", {
+      tools,
+      action,
+      wslShellByTool,
+    });
+  },
+
+  /** SEC-11: the command `runToolLifecycleAction` would run, for review */
+  async previewToolLifecycleCommand(
+    tools: string[],
+    action: "install" | "update",
+    wslShellByTool?: Record<
+      string,
+      { wslShell?: string | null; wslShellFlag?: string | null }
+    >,
+  ): Promise<ToolLifecyclePreview> {
+    return await invoke("preview_tool_lifecycle_command", {
       tools,
       action,
       wslShellByTool,

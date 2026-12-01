@@ -115,19 +115,35 @@ pub async fn get_health_report_text(
 
 /// FEAT-12：导出诊断包（脱敏的健康报告 + 日志尾部 + 崩溃摘要 + 版本信息，zip）
 #[tauri::command]
+///
+/// 先弹出保存对话框（.zip）；用户取消时返回 `None`。
 pub async fn export_diagnostics(
+    app: AppHandle,
     state: tauri::State<'_, crate::store::AppState>,
-    #[allow(non_snake_case)] filePath: String,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let default_name = format!(
+        "cc-switch-diagnostics-{}.zip",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    );
+    let Some(picked) = app
+        .dialog()
+        .file()
+        .add_filter("ZIP", &["zip"])
+        .set_file_name(&default_name)
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let dest = picked.into_path().map_err(|e| e.to_string())?;
     let report = crate::services::health_check::run(&state).await.to_text();
-    let dest = std::path::PathBuf::from(filePath);
     tokio::task::spawn_blocking(move || {
         crate::services::diagnostics::write_bundle(
             &dest,
             &report,
             &crate::services::diagnostics::DiagnosticsSources::current(),
         )
-        .map(|()| dest.display().to_string())
+        .map(|()| Some(dest.display().to_string()))
         .map_err(|e| e.to_string())
     })
     .await

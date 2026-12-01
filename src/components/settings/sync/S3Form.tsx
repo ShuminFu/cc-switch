@@ -171,6 +171,7 @@ export function S3Form({ state }: { state: S3SyncState }) {
         backend={backend}
         lastSyncDisplay={state.lastSyncDisplay}
         showAutoSyncError={state.showAutoSyncError}
+        showConflict={state.showConflict}
         lastError={state.lastError}
       />
 

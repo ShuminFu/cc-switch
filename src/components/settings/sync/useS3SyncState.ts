@@ -10,7 +10,7 @@ const S3_API: SyncBackendApi<S3SyncSettings> = {
   saveSettings: (settings, secretTouched) =>
     settingsApi.s3SyncSaveSettings(settings, secretTouched),
   fetchRemoteInfo: () => settingsApi.s3SyncFetchRemoteInfo(),
-  upload: () => settingsApi.s3SyncUpload(),
+  upload: (options) => settingsApi.s3SyncUpload(options),
   download: (fingerprint) => settingsApi.s3SyncDownload(fingerprint),
 };
 
@@ -142,6 +142,8 @@ export function useS3SyncState({ s3Config }: { s3Config?: S3SyncSettings }) {
     lastError,
     showAutoSyncError:
       !!lastError && s3Config?.status?.lastErrorSource === "auto",
+    /** FIX-24: the last upload was refused because the remote changed. */
+    showConflict: s3Config?.status?.lastErrorSource === "conflict",
     remotePath: `${form.bucket.trim() || "bucket"}/${form.remoteRoot.trim() || "cc-switch-sync"}/v2/db-v6/${form.profile.trim() || "default"}`,
   };
 }

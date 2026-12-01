@@ -957,7 +957,8 @@
         },
         "proxy": {
           "running": "Local proxy",
-          "port": "Proxy port (reachable / free)"
+          "port": "Proxy port (reachable / free)",
+          "capture": "Traffic capture"
         },
         "env": {
           "claude": "Environment variables (Claude)",
@@ -982,14 +983,19 @@
           "openclaw": "OpenClaw CLI version",
           "hermes": "Hermes CLI version"
         }
-      }
+      },
+      "exportDiagnostics": "Export diagnostics",
+      "diagnosticsSaved": "Diagnostics saved (secrets removed): {{path}}"
     },
     "syncEndpointChanges": {
       "title": "Sync changed the endpoint of {{count}} provider(s). Check that these hosts are expected:",
       "reviewTitle": "Review endpoint changes",
       "reviewContent": "The remote snapshot would point {{count}} existing provider(s) at different hosts. Nothing has been applied yet.",
       "reviewHint": "If you don't recognise these hosts, cancel: a compromised sync remote could use them to capture your API keys.",
-      "reviewConfirm": "Apply snapshot"
+      "reviewConfirm": "Apply snapshot",
+      "added": "new provider",
+      "current": "becomes current",
+      "defaultHost": "(default / none)"
     },
     "providerSecrets": {
       "title": "Keep API keys in the system keychain",
@@ -999,6 +1005,31 @@
       "statusOff": "Off",
       "enabledToast": "API keys moved to the keychain ({{count}})",
       "disabledToast": "API keys written back to the database ({{count}})"
+    },
+    "syncConflict": {
+      "title": "Sync conflict",
+      "content": "The remote snapshot was changed on another device after this device last synced. Nothing was uploaded.",
+      "remoteDevice": "Remote device",
+      "remoteTime": "Remote snapshot time",
+      "keepLocal": "Keep local",
+      "takeRemote": "Take remote",
+      "keepLocalHint": "Keep local: upload this device's data and overwrite the remote snapshot (the other device's changes are lost).",
+      "takeRemoteHint": "Take remote: download the remote snapshot and replace this device's data (after the usual review).",
+      "bannerTitle": "Sync paused: the remote changed on another device"
+    },
+    "syncMcpChanges": {
+      "content": "The remote snapshot would add or change {{count}} MCP server command(s). They run on your machine the next time the CLI starts:",
+      "added": "new",
+      "changed": "changed",
+      "risky": "Runs a shell or downloads and runs a script",
+      "hint": "If you don't recognise these providers or commands, cancel: a compromised sync remote could use them to run code or capture your API keys."
+    },
+    "toolInstallConfirm": {
+      "title": "Run installer for {{tools}}?",
+      "hint": "This exact command runs on your machine. Scripts are downloaded only from the hosts listed below.",
+      "sources": "Downloads from",
+      "run": "Run",
+      "previewFailed": "Could not prepare the install command"
     }
   },
   "apps": {
@@ -1818,7 +1849,9 @@
     "tip2": "• Extractor function runs in sandbox environment, supports ES2020+ syntax",
     "tip3": "• Entire config must be wrapped in () to form object literal expression",
     "untrustedNotice": "This usage script was imported from a link and has not been reviewed yet, so it won't run automatically. Check the code below and click Save to trust it.",
-    "lastTestDuration": "Last test took {{ms}} ms"
+    "lastTestDuration": "Last test took {{ms}} ms",
+    "allowPrivateNetwork": "Allow private network",
+    "allowPrivateNetworkHint": "Let this custom script query LAN, link-local or cloud-metadata addresses (e.g. 192.168.x.x, 169.254.169.254). Off by default."
   },
   "dbUpgrade": {
     "title": "Database version is too new",
@@ -2839,6 +2872,10 @@
       "clientCreated": "Token created for {{name}}",
       "clientRevoked": "Token for {{name}} revoked",
       "revoke": "Revoke token for {{name}}"
+    },
+    "captureActive": {
+      "badge": "REC",
+      "tooltip": "Traffic capture is on (CC_SWITCH_BRIDGE_CAPTURE_DIR): redacted request bodies are written to disk."
     }
   },
   "streamCheck": {

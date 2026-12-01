@@ -957,7 +957,8 @@
         },
         "proxy": {
           "running": "本機代理",
-          "port": "代理連接埠（可連線 / 未被佔用）"
+          "port": "代理連接埠（可連線 / 未被佔用）",
+          "capture": "流量擷取"
         },
         "env": {
           "claude": "環境變數（Claude）",
@@ -982,14 +983,19 @@
           "openclaw": "OpenClaw CLI 版本",
           "hermes": "Hermes CLI 版本"
         }
-      }
+      },
+      "exportDiagnostics": "匯出診斷包",
+      "diagnosticsSaved": "診斷包已儲存（已移除金鑰）：{{path}}"
     },
     "syncEndpointChanges": {
       "title": "同步修改了 {{count}} 個供應商的端點，請確認這些位址符合預期：",
       "reviewTitle": "確認端點變更",
       "reviewContent": "遠端快照會把 {{count}} 個現有供應商指向不同的主機，目前尚未套用任何變更。",
       "reviewHint": "如果你不認得這些主機，請取消：遭入侵的同步遠端可能藉此竊取你的 API Key。",
-      "reviewConfirm": "套用快照"
+      "reviewConfirm": "套用快照",
+      "added": "新增供應商",
+      "current": "將成為目前供應商",
+      "defaultHost": "（預設 / 無）"
     },
     "providerSecrets": {
       "title": "在系統鑰匙圈中儲存 API Key",
@@ -999,6 +1005,31 @@
       "statusOff": "已關閉",
       "enabledToast": "已將 API Key 移至鑰匙圈（{{count}} 處）",
       "disabledToast": "已將 API Key 寫回資料庫（{{count}} 處）"
+    },
+    "syncConflict": {
+      "title": "同步衝突",
+      "content": "在本裝置上次同步之後，遠端快照已在另一台裝置上被修改。本次未上傳任何內容。",
+      "remoteDevice": "遠端裝置",
+      "remoteTime": "遠端快照時間",
+      "keepLocal": "保留本機",
+      "takeRemote": "採用遠端",
+      "keepLocalHint": "保留本機：上傳本裝置的資料並覆寫遠端快照（另一台裝置的修改會遺失）。",
+      "takeRemoteHint": "採用遠端：下載遠端快照並取代本裝置的資料（會先進行一般審查）。",
+      "bannerTitle": "同步已暫停：遠端已在另一台裝置上被修改"
+    },
+    "syncMcpChanges": {
+      "content": "遠端快照會新增或修改 {{count}} 個 MCP 伺服器命令。它們會在下次啟動 CLI 時在本機執行：",
+      "added": "新增",
+      "changed": "已修改",
+      "risky": "會執行 shell 或下載並執行腳本",
+      "hint": "如果你不認得這些供應商或命令，請取消：遭入侵的同步遠端可能藉此執行程式碼或竊取你的 API Key。"
+    },
+    "toolInstallConfirm": {
+      "title": "為 {{tools}} 執行安裝程式？",
+      "hint": "以下命令將原樣在本機執行。腳本只會從下列主機下載。",
+      "sources": "下載來源",
+      "run": "執行",
+      "previewFailed": "無法產生安裝命令"
     }
   },
   "apps": {
@@ -1818,7 +1849,9 @@
     "tip2": "• extractor 函式在沙盒環境中執行，支援 ES2020+ 語法",
     "tip3": "• 整個設定必須用 () 包覆，形成物件實字運算式",
     "untrustedNotice": "此用量腳本透過連結匯入，尚未經過你的審閱，因此不會自動執行。請檢查下方程式碼，並點選「儲存」以信任它。",
-    "lastTestDuration": "上次測試耗時 {{ms}} 毫秒"
+    "lastTestDuration": "上次測試耗時 {{ms}} 毫秒",
+    "allowPrivateNetwork": "允許存取私有網路",
+    "allowPrivateNetworkHint": "允許此自訂腳本存取區域網路、鏈路本機或雲端中繼資料位址（如 192.168.x.x、169.254.169.254）。預設關閉。"
   },
   "dbUpgrade": {
     "title": "資料庫版本過新",
@@ -2839,6 +2872,10 @@
       "clientCreated": "已為 {{name}} 建立權杖",
       "clientRevoked": "已撤銷 {{name}} 的權杖",
       "revoke": "撤銷 {{name}} 的權杖"
+    },
+    "captureActive": {
+      "badge": "擷取中",
+      "tooltip": "流量擷取已開啟（CC_SWITCH_BRIDGE_CAPTURE_DIR）：遮罩後的請求內容正寫入磁碟。"
     }
   },
   "streamCheck": {
