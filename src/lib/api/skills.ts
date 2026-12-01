@@ -1,6 +1,6 @@
 import { commands as importexportCommands } from "./bindings/import_export";
 import { commands as skillCommands } from "./bindings/skill";
-import { unwrap, trustArg } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 
 import type { AppId } from "@/lib/api/types";
 
@@ -75,9 +75,7 @@ export const skillsApi = {
     skill: DiscoverableSkill,
     currentApp: AppId,
   ): Promise<InstalledSkill> {
-    return await unwrap(
-      skillCommands.installSkillUnified(trustArg(skill), currentApp),
-    );
+    return await unwrap(skillCommands.installSkillUnified(skill, currentApp));
   },
 
   /** 卸载 Skill（统一卸载） */

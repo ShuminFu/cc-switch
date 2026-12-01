@@ -1,6 +1,6 @@
 import { commands as proxyCommands } from "./bindings/proxy";
 import { commands as failoverCommands } from "./bindings/failover";
-import { unwrap, unwrapAs, denseRecord } from "@/lib/api/invoke";
+import { unwrap, denseRecord } from "@/lib/api/invoke";
 
 /** 由 Rust 生成（REF-02） */
 export type RoutingStrategy = import("./bindings/failover").RoutingStrategy;
@@ -11,19 +11,8 @@ import type {
   FailoverQueueItem,
 } from "@/types/proxy";
 
-export interface Provider {
-  id: string;
-  name: string;
-  settingsConfig: unknown;
-  websiteUrl?: string;
-  category?: string;
-  createdAt?: number;
-  sortIndex?: number;
-  notes?: string;
-  meta?: unknown;
-  icon?: string;
-  iconColor?: string;
-}
+/** 可加入故障转移队列的供应商（生成类型，REF-02） */
+export type Provider = import("./bindings/failover").Provider;
 
 export const failoverApi = {
   // ========== 熔断器 API ==========
@@ -105,7 +94,7 @@ export const failoverApi = {
 
   // 获取可添加到队列的供应商（不在队列中的）
   async getAvailableProvidersForFailover(appType: string): Promise<Provider[]> {
-    return unwrapAs(failoverCommands.getAvailableProvidersForFailover(appType));
+    return unwrap(failoverCommands.getAvailableProvidersForFailover(appType));
   },
 
   // 添加供应商到故障转移队列

@@ -14,12 +14,7 @@ import type {
 import type { AppId } from "./types";
 
 /** 导入时发现的规格冲突：同 id 在应用 live 与 CC Switch 中定义不同（MCP-11） */
-export interface McpImportConflict {
-  id: string;
-  app: string;
-  existing: Record<string, unknown>;
-  live: Record<string, unknown>;
-}
+export type McpImportConflict = import("./bindings/mcp").McpImportConflict;
 
 export const mcpApi = {
   async getStatus(): Promise<McpStatus> {
@@ -172,6 +167,6 @@ export const mcpApi = {
 
   /** 最近一次导入发现的规格冲突（MCP-11） */
   async importConflicts(): Promise<McpImportConflict[]> {
-    return await unwrapAs(mcpCommands.getMcpImportConflicts());
+    return await unwrap(mcpCommands.getMcpImportConflicts());
   },
 };
