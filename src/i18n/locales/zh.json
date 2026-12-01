@@ -856,6 +856,18 @@
     "installCommandsCopyFailed": "复制失败，请手动复制。",
     "importFailedError": "导入配置失败：{{message}}",
     "exportFailedError": "导出配置失败：{{message}}",
+    "exportEncryption": {
+      "toggle": "使用密码保护导出文件",
+      "hint": "导出文件包含你的 API Key。设置密码后文件会被加密，导入时需要输入相同的密码；密码遗失后无法找回。",
+      "passphrase": "密码",
+      "confirm": "确认密码",
+      "tooShort": "至少需要 {{min}} 个字符",
+      "mismatch": "两次输入的密码不一致",
+      "importTitle": "加密的导出文件",
+      "importDescription": "该文件已加密，请输入导出时设置的密码。",
+      "wrong": "密码错误或文件已损坏，未导入任何内容。",
+      "submit": "解密并导入"
+    },
     "restartRequired": "需要重启应用",
     "restartRequiredMessage": "修改 CC Switch 配置目录后需要重启应用才能生效，是否立即重启？",
     "restartNow": "立即重启",

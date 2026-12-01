@@ -856,6 +856,18 @@
     "installCommandsCopyFailed": "Copy failed, please copy manually.",
     "importFailedError": "Import config failed: {{message}}",
     "exportFailedError": "Export config failed: {{message}}",
+    "exportEncryption": {
+      "toggle": "Protect the export with a passphrase",
+      "hint": "The export contains your API keys. With a passphrase it is encrypted and can only be imported with the same passphrase, which cannot be recovered if lost.",
+      "passphrase": "Passphrase",
+      "confirm": "Confirm passphrase",
+      "tooShort": "Use at least {{min}} characters",
+      "mismatch": "Passphrases do not match",
+      "importTitle": "Encrypted export",
+      "importDescription": "This file is encrypted. Enter the passphrase that was used when it was exported.",
+      "wrong": "Wrong passphrase, or the file is damaged. Nothing was imported.",
+      "submit": "Decrypt and import"
+    },
     "restartRequired": "Restart Required",
     "restartRequiredMessage": "Modifying the CC Switch configuration directory requires restarting the application to take effect. Restart now?",
     "restartNow": "Restart Now",

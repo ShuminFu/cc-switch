@@ -856,6 +856,18 @@
     "installCommandsCopyFailed": "コピーに失敗しました。手動でコピーしてください。",
     "importFailedError": "設定のインポートに失敗しました: {{message}}",
     "exportFailedError": "設定のエクスポートに失敗しました: {{message}}",
+    "exportEncryption": {
+      "toggle": "エクスポートをパスフレーズで保護する",
+      "hint": "エクスポートには API キーが含まれます。パスフレーズを設定すると暗号化され、同じパスフレーズでのみインポートできます。パスフレーズを忘れると復元できません。",
+      "passphrase": "パスフレーズ",
+      "confirm": "パスフレーズの確認",
+      "tooShort": "{{min}} 文字以上にしてください",
+      "mismatch": "パスフレーズが一致しません",
+      "importTitle": "暗号化されたエクスポート",
+      "importDescription": "このファイルは暗号化されています。エクスポート時に設定したパスフレーズを入力してください。",
+      "wrong": "パスフレーズが違うか、ファイルが破損しています。何もインポートされていません。",
+      "submit": "復号してインポート"
+    },
     "restartRequired": "再起動が必要です",
     "restartRequiredMessage": "CC Switch の設定ディレクトリを変更すると再起動が必要です。今すぐ再起動しますか？",
     "restartNow": "今すぐ再起動",

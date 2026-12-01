@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,8 +8,15 @@ import {
   XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useTranslation } from "react-i18next";
-import type { ImportStatus } from "@/hooks/useImportExport";
+import type { ImportStatus, PassphrasePrompt } from "@/hooks/useImportExport";
+import { ImportPassphraseDialog } from "@/components/settings/ImportPassphraseDialog";
+
+/** SEC-12: same minimum as the sync passphrase (FEAT-02). */
+const MIN_PASSPHRASE_LENGTH = 8;
 
 interface ImportExportSectionProps {
   status: ImportStatus;
@@ -19,8 +26,13 @@ interface ImportExportSectionProps {
   isImporting: boolean;
   onSelectFile: () => Promise<void>;
   onImport: () => Promise<void>;
-  onExport: () => Promise<void>;
+  /** A non-empty `passphrase` encrypts the export (SEC-12). */
+  onExport: (passphrase?: string) => Promise<void>;
   onClear: () => void;
+  /** SEC-12: the selected file is encrypted and needs its passphrase. */
+  passphrasePrompt?: PassphrasePrompt;
+  onSubmitPassphrase?: (passphrase: string) => Promise<void>;
+  onCancelPassphrase?: () => void;
 }
 
 export function ImportExportSection({
@@ -33,8 +45,20 @@ export function ImportExportSection({
   onImport,
   onExport,
   onClear,
+  passphrasePrompt = null,
+  onSubmitPassphrase,
+  onCancelPassphrase,
 }: ImportExportSectionProps) {
   const { t } = useTranslation();
+  const [encrypt, setEncrypt] = useState(false);
+  const [passphrase, setPassphrase] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const tooShort =
+    passphrase.length > 0 && passphrase.length < MIN_PASSPHRASE_LENGTH;
+  const mismatch = confirm.length > 0 && confirm !== passphrase;
+  const exportBlocked =
+    encrypt &&
+    (passphrase.length < MIN_PASSPHRASE_LENGTH || confirm !== passphrase);
 
   const selectedFileName = useMemo(() => {
     if (!selectedFile) return "";
@@ -105,12 +129,69 @@ export function ImportExportSection({
             <Button
               type="button"
               className="w-full h-full py-3 px-4 bg-blue-500 hover:bg-blue-600 dark:bg-blue-600 dark:hover:bg-blue-700 text-white items-center"
-              onClick={onExport}
+              onClick={() => void onExport(encrypt ? passphrase : undefined)}
+              disabled={exportBlocked}
             >
               <Save className="mr-2 h-4 w-4" />
               {t("settings.exportConfig")}
             </Button>
           </div>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="export-encrypt"
+              checked={encrypt}
+              onCheckedChange={(checked) => setEncrypt(checked === true)}
+            />
+            <Label htmlFor="export-encrypt" className="text-sm font-normal">
+              {t("settings.exportEncryption.toggle")}
+            </Label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.exportEncryption.hint")}
+          </p>
+          {encrypt && (
+            <div className="grid gap-2 md:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="export-passphrase">
+                  {t("settings.exportEncryption.passphrase")}
+                </Label>
+                <Input
+                  id="export-passphrase"
+                  type="password"
+                  autoComplete="new-password"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                />
+                {tooShort && (
+                  <p className="text-xs text-red-500">
+                    {t("settings.exportEncryption.tooShort", {
+                      min: MIN_PASSPHRASE_LENGTH,
+                    })}
+                  </p>
+                )}
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="export-passphrase-confirm">
+                  {t("settings.exportEncryption.confirm")}
+                </Label>
+                <Input
+                  id="export-passphrase-confirm"
+                  type="password"
+                  autoComplete="new-password"
+                  value={confirm}
+                  onChange={(e) => setConfirm(e.target.value)}
+                />
+                {mismatch && (
+                  <p className="text-xs text-red-500">
+                    {t("settings.exportEncryption.mismatch")}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <ImportStatusMessage
@@ -119,6 +200,12 @@ export function ImportExportSection({
           backupId={backupId}
         />
       </div>
+      <ImportPassphraseDialog
+        prompt={passphrasePrompt}
+        busy={isImporting}
+        onSubmit={(value) => onSubmitPassphrase?.(value)}
+        onCancel={() => onCancelPassphrase?.()}
+      />
     </section>
   );
 }
