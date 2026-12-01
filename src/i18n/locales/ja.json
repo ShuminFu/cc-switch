@@ -969,7 +969,12 @@
       "restored": "{{count}} 件のキーをデータベースに戻しました",
       "partial": "{{count}} 件は変更されませんでした: {{names}}",
       "migrateFailed": "キーをシステムのキーチェーンに移動できませんでした",
-      "restoreFailed": "キーをデータベースに戻せませんでした"
+      "restoreFailed": "キーをデータベースに戻せませんでした",
+      "scrub": "古いバックアップを消去",
+      "scrubHint": "キーチェーン保存を有効にする前に作成したバックアップ（および旧 config.json.migrated）には平文のキーが残っている場合があります。キーチェーン参照に置き換えます。バックアップはこのデバイスで引き続き復元できます。有効化時にも一度自動で実行されます。",
+      "scrubbed": "{{files}} 個のバックアップファイルで平文キー {{count}} 個を置き換えました",
+      "scrubPartial": "{{count}} 個のファイルに平文キーが残っています: {{names}}",
+      "scrubFailed": "古いバックアップを消去できませんでした"
     },
     "syncCategories": {
       "label": "同期する内容",
@@ -3554,7 +3559,8 @@
       "autoLaunchMissing": "ログイン時の起動がオンですが、システムに登録されていません",
       "autoLaunchUnknown": "ログイン時の起動の登録状態を確認できません",
       "singleInstanceNoBus": "D-Bus セッションバスがありません。CC Switch を再度開くと 2 つ目が起動します",
-      "windowOffscreen": "ウィンドウが接続中のどのモニターにもありません"
+      "windowOffscreen": "ウィンドウが接続中のどのモニターにもありません",
+      "backupPlaintextSecrets": "キーチェーン保存が有効ですが、古いバックアップに平文の API キーが残っています: {{detail}}"
     },
     "fixes": {
       "chmod600": "権限を制限（chmod 600）",
@@ -3563,6 +3569,7 @@
       "openFolder": "フォルダを開く",
       "repairAutoLaunch": "再登録",
       "centerWindow": "ウィンドウを戻す",
+      "scrubBackups": "バックアップを消去",
       "startProxy": "プロキシを起動",
       "removeEnvVars": "変数を削除",
       "reapplyProvider": "プロバイダーを再適用",

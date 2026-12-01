@@ -216,7 +216,11 @@ export type DoctorFix =
 /**
  * Move the main window back onto the primary monitor.
  */
-"centerWindow" | "startProxy" | "removeEnvVars" | "reapplyProvider" | "openApp"
+"centerWindow" | 
+/**
+ * Replace plaintext keys in old backups with keychain references (FEAT-12).
+ */
+"scrubBackups" | "startProxy" | "removeEnvVars" | "reapplyProvider" | "openApp"
 /**
  * Everything the Doctor panel shows.
  */

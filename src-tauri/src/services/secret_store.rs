@@ -12,6 +12,7 @@
 //! secret://universal/<json path>                           settings['universal_providers']
 //! secret://live-backup/<app_type>/<json path>              proxy_live_backup.original_config
 //! secret://skill-auth/<json path>                          settings['skill_github_auth'] (SKILL-F2)
+//! secret://backup/<scope>/<one of the above, without prefix> old backups scrubbed later
 //! ```
 //!
 //! Each segment is percent-encoded and the JSON path is the list of object
@@ -39,13 +40,20 @@ pub(crate) const KIND_UNIVERSAL: &str = "universal";
 pub(crate) const KIND_LIVE_BACKUP: &str = "live-backup";
 /// GitHub token for private skill repositories (SKILL-F2).
 pub(crate) const KIND_SKILL_AUTH: &str = "skill-auth";
+/// Entries written for old backups whose plaintext was scrubbed (FEAT-12):
+/// `secret://backup/<scope>/<kind>/…`, never shared with live rows.
+pub(crate) const KIND_BACKUP: &str = "backup";
 const REF_KINDS: &[&str] = &[
     KIND_PROVIDER,
     KIND_MCP,
     KIND_UNIVERSAL,
     KIND_LIVE_BACKUP,
     KIND_SKILL_AUTH,
+    KIND_BACKUP,
 ];
+
+/// Collision suffixes tried for one backup scope before giving up.
+const MAX_ARCHIVE_SCOPES: usize = 99;
 
 /// Device-local DB setting that turns externalisation on (never synced).
 pub(crate) const SECRETS_IN_KEYCHAIN_KEY: &str = "secrets_in_keychain";
@@ -650,6 +658,71 @@ impl SecretVault {
     /// was nothing to move, or the first error (the caller then keeps the
     /// plaintext value).
     pub fn externalize(&self, base: &str, value: &Value) -> Result<Option<(Value, usize)>, String> {
+        self.externalize_by(value, &mut |suffix, secret| {
+            let reference = format!("{base}{suffix}");
+            self.store_verified(&reference, secret)?;
+            Ok(reference)
+        })
+    }
+
+    /// [`Self::externalize`] for an archived copy of a row (an old binary
+    /// backup or `config.json.migrated`, FEAT-12): each plaintext secret is
+    /// replaced by the reference the live database would use for it
+    /// (`canonical_base` + path) when the keychain already holds exactly that
+    /// value there; otherwise it is written to a backup-scoped entry
+    /// `secret://backup/<scope>/<rest>` + path, where `<rest>` is
+    /// `canonical_base` without its prefix (or `fallback_rest`). Existing
+    /// entries are never overwritten: a scope whose entry holds a different
+    /// value is skipped for `<scope>~2`, `<scope>~3`, …
+    ///
+    /// Returns the rewritten value and the number of secrets replaced, or
+    /// `Ok(None)` when there was nothing to move.
+    pub fn externalize_archived(
+        &self,
+        canonical_base: Option<&str>,
+        scope: &str,
+        fallback_rest: &str,
+        value: &Value,
+    ) -> Result<Option<(Value, usize)>, String> {
+        let rest = canonical_base
+            .and_then(|b| b.strip_prefix(REF_PREFIX))
+            .unwrap_or(fallback_rest)
+            .to_string();
+        self.externalize_by(value, &mut |suffix, secret| {
+            if let Some(base) = canonical_base {
+                let reference = format!("{base}{suffix}");
+                if self.store.get(&reference)?.as_deref() == Some(secret) {
+                    return Ok(reference);
+                }
+            }
+            for n in 1..=MAX_ARCHIVE_SCOPES {
+                let scope_n = if n == 1 {
+                    scope.to_string()
+                } else {
+                    format!("{scope}~{n}")
+                };
+                let reference = format!("{}/{rest}{suffix}", ref_base(KIND_BACKUP, &[&scope_n]));
+                match self.store.get(&reference)? {
+                    Some(existing) if existing == secret => return Ok(reference),
+                    Some(_) => continue,
+                    None => {
+                        self.store_verified(&reference, secret)?;
+                        return Ok(reference);
+                    }
+                }
+            }
+            Err("no free backup-scoped keychain entry name".to_string())
+        })
+    }
+
+    /// Shared walk of [`Self::externalize`] / [`Self::externalize_archived`]:
+    /// `place(suffix, secret)` stores one secret (`suffix` is the encoded
+    /// path, `/env/KEY` or `/config/@0000`) and returns the reference to use.
+    fn externalize_by(
+        &self,
+        value: &Value,
+        place: &mut dyn FnMut(&str, &str) -> Result<String, String>,
+    ) -> Result<Option<(Value, usize)>, String> {
         let mut out = value.clone();
         let mut written: Vec<(String, String)> = Vec::new();
         let mut error: Option<String> = None;
@@ -657,9 +730,9 @@ impl SecretVault {
             if error.is_some() || !should_externalize(s) {
                 return;
             }
-            let reference = make_reference(base, path);
-            match self.store_verified(&reference, s) {
-                Ok(()) => {
+            let suffix = make_reference("", path);
+            match place(&suffix, s) {
+                Ok(reference) => {
                     written.push((reference.clone(), std::mem::replace(s, reference)));
                 }
                 Err(e) => error = Some(format!("{}: {e}", path.join("."))),
@@ -673,15 +746,17 @@ impl SecretVault {
             if secrets.is_empty() {
                 return;
             }
-            let field = make_reference(base, path);
+            let field = make_reference("", path);
             let mut pairs = Vec::with_capacity(secrets.len());
             for (i, secret) in secrets.into_iter().enumerate() {
-                let token = format!("{field}/{TOKEN_MARK}{i:0width$}", width = TOKEN_DIGITS);
-                if let Err(e) = self.store_verified(&token, &secret) {
-                    error = Some(format!("{}: {e}", path.join(".")));
-                    return;
+                let suffix = format!("{field}/{TOKEN_MARK}{i:0width$}", width = TOKEN_DIGITS);
+                match place(&suffix, &secret) {
+                    Ok(token) => pairs.push((secret, token)),
+                    Err(e) => {
+                        error = Some(format!("{}: {e}", path.join(".")));
+                        return;
+                    }
                 }
-                pairs.push((secret, token));
             }
             *s = substitute_secrets(s, &pairs);
             written.extend(pairs.into_iter().map(|(secret, token)| (token, secret)));

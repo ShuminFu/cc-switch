@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -22,6 +23,7 @@ export function KeychainSecretsField() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
+  const [scrubbing, setScrubbing] = useState(false);
   const { data: status } = useQuery<SecretStorageStatus>({
     queryKey: STATUS_KEY,
     queryFn: () => settingsApi.getSecretStorageStatus(),
@@ -70,6 +72,34 @@ export function KeychainSecretsField() {
     }
   };
 
+  const handleScrub = async () => {
+    setScrubbing(true);
+    try {
+      const r = await settingsApi.scrubBackupSecrets();
+      if (r.failures.length > 0) {
+        toast.warning(
+          t("settings.keychainSecrets.scrubPartial", {
+            count: r.failures.length,
+            names: r.failures.map((f) => f.file).join(", "),
+          }),
+          { description: r.failures[0]?.error },
+        );
+      } else {
+        toast.success(
+          t("settings.keychainSecrets.scrubbed", {
+            count: r.secrets,
+            files: r.filesScrubbed,
+          }),
+          { closeButton: true },
+        );
+      }
+    } catch (error) {
+      notifyError(t("settings.keychainSecrets.scrubFailed"), error);
+    } finally {
+      setScrubbing(false);
+    }
+  };
+
   return (
     <div className="mt-6 space-y-2 border-t border-border/50 pt-4">
       <div className="flex items-center justify-between gap-4">
@@ -97,6 +127,25 @@ export function KeychainSecretsField() {
             database: status.databaseSecrets,
           })}
         </p>
+      ) : null}
+      {status?.enabled ? (
+        <div className="flex items-center justify-between gap-4 pt-1">
+          <p className="text-xs text-muted-foreground">
+            {t("settings.keychainSecrets.scrubHint")}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy || scrubbing}
+            onClick={() => void handleScrub()}
+          >
+            {scrubbing ? (
+              <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+            ) : null}
+            {t("settings.keychainSecrets.scrub")}
+          </Button>
+        </div>
       ) : null}
     </div>
   );

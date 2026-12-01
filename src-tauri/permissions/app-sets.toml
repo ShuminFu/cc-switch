@@ -296,6 +296,7 @@ permissions = [
   "allow-scan-local-proxies",
   "allow-scan-openclaw-config-health",
   "allow-scan-unmanaged-skills",
+  "allow-scrub-backup-secrets",
   "allow-search-daily-memory-files",
   "allow-search-mcp-registry",
   "allow-search-skills-sh",

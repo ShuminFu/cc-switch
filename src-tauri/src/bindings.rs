@@ -485,6 +485,7 @@ mod tests {
                 crate::commands::import_export::get_secret_storage_status,
                 crate::commands::import_export::migrate_secrets_to_keychain,
                 crate::commands::import_export::restore_secrets_from_keychain,
+                crate::commands::import_export::scrub_backup_secrets,
                 crate::commands::import_export::create_db_backup,
                 crate::commands::import_export::list_db_backups,
                 crate::commands::import_export::list_codex_migration_backups,

@@ -969,7 +969,12 @@
       "restored": "已将 {{count}} 个密钥移回数据库",
       "partial": "{{count}} 项未改动：{{names}}",
       "migrateFailed": "无法将密钥移入系统钥匙串",
-      "restoreFailed": "无法将密钥移回数据库"
+      "restoreFailed": "无法将密钥移回数据库",
+      "scrub": "清理旧备份",
+      "scrubHint": "开启钥匙串存储之前生成的备份（以及旧版 config.json.migrated）可能仍含明文密钥。此操作把它们替换为钥匙串引用，备份在本机仍可恢复。开启后也会自动执行一次。",
+      "scrubbed": "已替换 {{files}} 个备份文件中的 {{count}} 个明文密钥",
+      "scrubPartial": "{{count}} 个文件仍含明文密钥：{{names}}",
+      "scrubFailed": "清理旧备份失败"
     },
     "syncCategories": {
       "label": "同步内容",
@@ -3554,7 +3559,8 @@
       "autoLaunchMissing": "已开启开机自启，但系统中没有注册",
       "autoLaunchUnknown": "无法检查开机自启注册状态",
       "singleInstanceNoBus": "没有 D-Bus 会话总线：再次打开 CC Switch 会启动第二个实例",
-      "windowOffscreen": "窗口不在任何已连接的显示器上"
+      "windowOffscreen": "窗口不在任何已连接的显示器上",
+      "backupPlaintextSecrets": "已开启钥匙串存储，但旧备份中仍有明文 API 密钥：{{detail}}"
     },
     "fixes": {
       "chmod600": "收紧权限（chmod 600）",
@@ -3563,6 +3569,7 @@
       "openFolder": "打开文件夹",
       "repairAutoLaunch": "重新注册",
       "centerWindow": "移回窗口",
+      "scrubBackups": "清理备份",
       "startProxy": "启动代理",
       "removeEnvVars": "删除变量",
       "reapplyProvider": "重新应用供应商",

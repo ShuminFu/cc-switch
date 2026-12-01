@@ -66,6 +66,11 @@ pub(crate) async fn build_report(app: &AppHandle, state: &AppState) -> DoctorRep
                 Vec::new()
             },
             session_scan_issues: crate::session_manager::last_scan_issues(),
+            archived_plaintext_secrets: db
+                .archived_plaintext_secrets()
+                .into_iter()
+                .map(|a| (a.file, a.secrets))
+                .collect(),
         };
         checks.extend(doctor::collect_runtime_checks(&inputs));
 
@@ -160,6 +165,7 @@ fn known_folder(target: Option<&str>) -> Result<PathBuf, AppError> {
 #[specta::specta]
 pub async fn apply_doctor_fix(
     app: AppHandle,
+    state: State<'_, AppState>,
     fix: DoctorFix,
     target: Option<String>,
 ) -> Result<Option<String>, AppError> {
@@ -203,6 +209,21 @@ pub async fn apply_doctor_fix(
             window
                 .center()
                 .map_err(|e| AppError::from(format!("center window: {e}")))?;
+            Ok(None)
+        }
+        DoctorFix::ScrubBackups => {
+            let db = state.db.clone();
+            let report = tokio::task::spawn_blocking(move || db.scrub_backup_secrets())
+                .await
+                .map_err(|e| AppError::from(format!("scrub backups: {e}")))??;
+            if let Some(first) = report.failures.first() {
+                return Err(AppError::from(format!(
+                    "{} file(s) not scrubbed; {}: {}",
+                    report.failures.len(),
+                    first.file,
+                    first.error
+                )));
+            }
             Ok(None)
         }
         DoctorFix::StartProxy

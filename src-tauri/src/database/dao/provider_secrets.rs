@@ -49,17 +49,17 @@ pub enum SecretKind {
 }
 
 /// Where one kind of row lives.
-struct KindTable {
-    table: &'static str,
+pub(super) struct KindTable {
+    pub(super) table: &'static str,
     key_cols: &'static [&'static str],
     /// SQL expression for the display name.
     name_expr: &'static str,
-    json_col: &'static str,
-    filter: &'static str,
+    pub(super) json_col: &'static str,
+    pub(super) filter: &'static str,
 }
 
 impl SecretKind {
-    const ALL: [SecretKind; 5] = [
+    pub(super) const ALL: [SecretKind; 5] = [
         SecretKind::Provider,
         SecretKind::McpServer,
         SecretKind::UniversalProviders,
@@ -67,7 +67,7 @@ impl SecretKind {
         SecretKind::SkillAuth,
     ];
 
-    fn table(self) -> KindTable {
+    pub(super) fn table(self) -> KindTable {
         match self {
             SecretKind::Provider => KindTable {
                 table: "providers",
@@ -110,17 +110,17 @@ impl SecretKind {
 
 /// One row that may hold secrets.
 #[derive(Debug, Clone)]
-struct SecretRow {
-    kind: SecretKind,
+pub(super) struct SecretRow {
+    pub(super) kind: SecretKind,
     /// Values of the kind's key columns, in order.
-    keys: Vec<String>,
+    pub(super) keys: Vec<String>,
     name: String,
-    raw: String,
+    pub(super) raw: String,
 }
 
 impl SecretRow {
     /// Prefix of the references this row owns.
-    fn base(&self) -> String {
+    pub(super) fn base(&self) -> String {
         match self.kind {
             SecretKind::Provider => provider_ref_base(&self.keys[1], &self.keys[0]),
             SecretKind::McpServer => ref_base(KIND_MCP, &[&self.keys[0]]),
@@ -203,7 +203,7 @@ impl SecretMigrationReport {
     }
 }
 
-fn kind_rows(
+pub(super) fn kind_rows(
     conn: &Connection,
     kind: SecretKind,
     only_refs: bool,
@@ -252,7 +252,7 @@ fn all_rows(conn: &Connection, only_refs: bool) -> Result<Vec<SecretRow>, AppErr
 }
 
 /// `UPDATE <table> SET <json> = ?1 WHERE <keys> [AND <json> = <old>]`
-fn update_sql(kind: SecretKind, compare: bool) -> String {
+pub(super) fn update_sql(kind: SecretKind, compare: bool) -> String {
     let t = kind.table();
     let mut conds: Vec<String> = t
         .key_cols
@@ -340,6 +340,21 @@ impl Database {
         let refs: Vec<String> = dropped_references(old, new)
             .into_iter()
             .filter(|r| r.starts_with(&prefix) && !self.secret_still_referenced(r))
+            .collect();
+        self.forget_unless_archived(&refs);
+    }
+
+    /// Delete keychain entries, except those an old backup or
+    /// `config.json.migrated` still references (restoring it must keep working).
+    pub(crate) fn forget_unless_archived(&self, refs: &[String]) {
+        if refs.is_empty() {
+            return;
+        }
+        let held = self.refs_held_by_archives(refs);
+        let refs: Vec<String> = refs
+            .iter()
+            .filter(|r| !held.contains(*r))
+            .cloned()
             .collect();
         if !refs.is_empty() {
             self.secrets.forget(&refs);
@@ -486,6 +501,8 @@ impl Database {
     /// entries. Rows whose references cannot be read keep them.
     pub fn restore_secrets_from_keychain(&self) -> Result<SecretMigrationReport, AppError> {
         self.set_secrets_in_keychain(false)?;
+        // The next enable scrubs old backups again.
+        self.clear_backup_scrub_marker();
         let rows = {
             let conn = lock_conn!(self.conn);
             all_rows(&conn, true)?
@@ -502,7 +519,7 @@ impl Database {
                         .map_err(|e| AppError::Database(e.to_string()))?;
                     if self.swap_secret_row(&row, &new)? {
                         report.count(row.kind, refs.len());
-                        self.secrets.forget(&refs);
+                        self.forget_unless_archived(&refs);
                     } else {
                         report
                             .failures

@@ -48,7 +48,7 @@ pub use dao::usage_rollup::RollupTimezoneInfo;
 pub use dao::FailoverQueueItem;
 pub use dao::Profile;
 pub use dao::SessionAnnotation;
-pub use dao::{SecretMigrationReport, SecretStorageStatus};
+pub use dao::{BackupScrubReport, SecretMigrationReport, SecretStorageStatus};
 pub(crate) use schema::PricingSeed;
 
 use crate::config::get_app_config_dir;

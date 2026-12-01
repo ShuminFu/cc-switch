@@ -232,9 +232,33 @@ pub async fn migrate_secrets_to_keychain(
     state: State<'_, AppState>,
 ) -> Result<crate::database::SecretMigrationReport, AppError> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || db.migrate_secrets_to_keychain())
+    tauri::async_runtime::spawn_blocking(move || {
+        let report = db.migrate_secrets_to_keychain()?;
+        // Old backups and config.json.migrated still hold plaintext: scrub them
+        // now (best effort; the Doctor reports what is left).
+        match db.scrub_backup_secrets() {
+            Ok(r) if !r.failures.is_empty() => {
+                log::warn!("旧备份中仍有 {} 个文件含明文密钥", r.failures.len())
+            }
+            Ok(_) => {}
+            Err(e) => log::warn!("清理旧备份中的明文密钥失败: {e}"),
+        }
+        Ok(report)
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("Keychain migration failed: {e}")))?
+}
+
+/// Replace plaintext API keys in old database backups and `config.json.migrated` with keychain references (keychain mode only)
+#[tauri::command]
+#[specta::specta]
+pub async fn scrub_backup_secrets(
+    state: State<'_, AppState>,
+) -> Result<crate::database::BackupScrubReport, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.scrub_backup_secrets())
         .await
-        .map_err(|e| AppError::Message(format!("Keychain migration failed: {e}")))?
+        .map_err(|e| AppError::Message(format!("Backup scrub failed: {e}")))?
 }
 
 /// Opt out: move API keys and tokens from the OS keychain back into the database

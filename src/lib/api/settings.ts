@@ -43,6 +43,8 @@ export type SecretStorageStatus =
 /** 由 Rust 生成（FEAT-12） */
 export type SecretMigrationReport =
   import("./bindings/import_export").SecretMigrationReport;
+export type BackupScrubReport =
+  import("./bindings/import_export").BackupScrubReport;
 
 export const settingsApi = {
   async get(): Promise<Settings> {
@@ -175,6 +177,11 @@ export const settingsApi = {
   /** 把供应商密钥从系统钥匙串移回数据库（FEAT-12） */
   async restoreSecretsFromKeychain(): Promise<SecretMigrationReport> {
     return await unwrap(importexportCommands.restoreSecretsFromKeychain());
+  },
+
+  /** 把旧备份 / config.json.migrated 中的明文密钥替换为钥匙串引用（仅钥匙串模式，FEAT-12） */
+  async scrubBackupSecrets(): Promise<BackupScrubReport> {
+    return await unwrap(importexportCommands.scrubBackupSecrets());
   },
 
   /** 上次运行崩溃时返回摘要并清除标记（只提示一次，PLAT-07） */

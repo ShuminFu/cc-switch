@@ -399,6 +399,13 @@ pub(crate) fn spawn_startup_recovery(app_handle: tauri::AppHandle) {
             log::warn!("Periodic backup failed on startup: {e}");
         }
 
+        // FEAT-12: with keychain mode on, scrub plaintext keys from old backups
+        // and config.json.migrated once (recorded in settings; off = no-op).
+        let db_for_scrub = state.db.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            db_for_scrub.scrub_backup_secrets_if_pending()
+        });
+
         // Periodic maintenance timer: run once per day while the app is running
         let db_for_timer = state.db.clone();
         tauri::async_runtime::spawn(async move {

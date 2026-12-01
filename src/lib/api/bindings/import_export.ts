@@ -136,6 +136,17 @@ async restoreSecretsFromKeychain() : Promise<Result<SecretMigrationReport, Comma
 }
 },
 /**
+ * Replace plaintext API keys in old database backups and `config.json.migrated` with keychain references (keychain mode only)
+ */
+async scrubBackupSecrets() : Promise<Result<BackupScrubReport, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("scrub_backup_secrets") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Manually create a database backup
  */
 async createDbBackup() : Promise<Result<string, CommandErrorPayload>> {
@@ -274,6 +285,31 @@ containsLogs: boolean;
  * 备份中的供应商 / MCP 等数量（DB-F1）；无法读取时为 None
  */
 summary: ContentSummary | null }
+export type BackupScrubFailure = { 
+/**
+ * File name inside the config directory (`backups/x.db`, `config.json.migrated`).
+ */
+file: string; error: string }
+/**
+ * Outcome of scrubbing old backups.
+ */
+export type BackupScrubReport = { 
+/**
+ * Backup files (and `config.json.migrated`) looked at.
+ */
+filesChecked: number; 
+/**
+ * Files rewritten because they held plaintext secrets.
+ */
+filesScrubbed: number; 
+/**
+ * Secret fields replaced by references.
+ */
+secrets: number; 
+/**
+ * Files left unchanged because of an error.
+ */
+failures: BackupScrubFailure[] }
 /**
  * 一次 Codex 会话迁移留下的备份目录（DB-02）
  */

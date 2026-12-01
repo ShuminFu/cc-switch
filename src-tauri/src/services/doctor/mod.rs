@@ -70,6 +70,8 @@ pub enum DoctorFix {
     RepairAutoLaunch,
     /// Move the main window back onto the primary monitor.
     CenterWindow,
+    /// Replace plaintext keys in old backups with keychain references (FEAT-12).
+    ScrubBackups,
     StartProxy,
     RemoveEnvVars,
     ReapplyProvider,
@@ -240,6 +242,9 @@ pub struct RuntimeInputs {
     pub openclaw_warnings: Vec<crate::openclaw_config::OpenClawHealthWarning>,
     pub unhealthy_providers: Vec<UnhealthyProvider>,
     pub session_scan_issues: Vec<crate::session_manager::ProviderScanIssue>,
+    /// Old backups / `config.json.migrated` that still hold plaintext keys
+    /// while keychain mode is on: (file, secret count). FEAT-12.
+    pub archived_plaintext_secrets: Vec<(String, usize)>,
 }
 
 /// A provider whose circuit breaker considers it unhealthy.
@@ -402,6 +407,30 @@ pub fn collect_runtime_checks(inputs: &RuntimeInputs) -> Vec<DoctorCheck> {
         );
     }
 
+    if !inputs.archived_plaintext_secrets.is_empty() {
+        let secrets: usize = inputs
+            .archived_plaintext_secrets
+            .iter()
+            .map(|(_, n)| n)
+            .sum();
+        let files = inputs
+            .archived_plaintext_secrets
+            .iter()
+            .map(|(file, n)| format!("{file} ({n})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        checks.push(
+            DoctorCheck::new(
+                "config.backups.plaintextSecrets",
+                C::Config,
+                S::Warning,
+                "backupPlaintextSecrets",
+            )
+            .detail(format!("{secrets}: {files}"))
+            .fixes(&[DoctorFix::ScrubBackups]),
+        );
+    }
+
     for issue in &inputs.session_scan_issues {
         checks.push(
             DoctorCheck::new(
@@ -482,7 +511,27 @@ mod tests {
             openclaw_warnings: Vec::new(),
             unhealthy_providers: Vec::new(),
             session_scan_issues: Vec::new(),
+            archived_plaintext_secrets: Vec::new(),
         }
+    }
+
+    #[test]
+    fn plaintext_in_old_backups_is_one_fixable_warning() {
+        let mut inputs = empty_inputs();
+        assert!(collect_runtime_checks(&inputs).is_empty());
+        inputs.archived_plaintext_secrets = vec![
+            ("backups/db_backup_1.db".into(), 3),
+            ("config.json.migrated".into(), 2),
+        ];
+        let checks = collect_runtime_checks(&inputs);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].code, "backupPlaintextSecrets");
+        assert_eq!(checks[0].severity, DoctorSeverity::Warning);
+        assert_eq!(checks[0].fixes, vec![DoctorFix::ScrubBackups]);
+        assert_eq!(
+            checks[0].detail.as_deref(),
+            Some("5: backups/db_backup_1.db (3), config.json.migrated (2)")
+        );
     }
 
     fn takeover(claude: bool, codex: bool) -> ProxyTakeoverStatus {

@@ -969,7 +969,12 @@
       "restored": "Moved {{count}} key(s) back into the database",
       "partial": "{{count}} item(s) were left unchanged: {{names}}",
       "migrateFailed": "Could not move keys into the system keychain",
-      "restoreFailed": "Could not move keys back into the database"
+      "restoreFailed": "Could not move keys back into the database",
+      "scrub": "Scrub old backups",
+      "scrubHint": "Backups made before keychain storage was turned on (and the legacy config.json.migrated) can still contain plaintext keys. This replaces them with keychain references; the backups stay restorable on this device. It also runs once automatically.",
+      "scrubbed": "Replaced {{count}} plaintext key(s) in {{files}} backup file(s)",
+      "scrubPartial": "{{count}} file(s) still contain plaintext keys: {{names}}",
+      "scrubFailed": "Could not scrub old backups"
     },
     "syncCategories": {
       "label": "What to sync",
@@ -3554,7 +3559,8 @@
       "autoLaunchMissing": "Launch at login is on, but it is not registered with the system",
       "autoLaunchUnknown": "Could not check the launch-at-login registration",
       "singleInstanceNoBus": "No D-Bus session bus: opening CC Switch twice starts a second copy",
-      "windowOffscreen": "The window is outside every connected monitor"
+      "windowOffscreen": "The window is outside every connected monitor",
+      "backupPlaintextSecrets": "{{detail}} plaintext API key(s) remain in old backups while keychain storage is on"
     },
     "fixes": {
       "chmod600": "Restrict (chmod 600)",
@@ -3563,6 +3569,7 @@
       "openFolder": "Open folder",
       "repairAutoLaunch": "Re-register",
       "centerWindow": "Move window back",
+      "scrubBackups": "Scrub backups",
       "startProxy": "Start proxy",
       "removeEnvVars": "Remove variables",
       "reapplyProvider": "Re-apply provider",
