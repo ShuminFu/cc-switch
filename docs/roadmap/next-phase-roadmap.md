@@ -95,7 +95,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | INFRA-11 ✅ | Fill unit-test gaps in untested backend modules | test | P2 | M | 1 |
 | INFRA-12 ✅ | Frontend test gaps (hooks, payload builders, preset consistency) | test | P2 | M | 1 |
 | REF-01 ✅ | Typed, serialisable `AppError` across all commands | refactor | P1 | L | 1 |
-| REF-02 | Generate TS bindings with tauri-specta | refactor | P1 | L | 1 |
+| REF-02 🟡 | Generate TS bindings with tauri-specta | refactor | P1 | L | 1 |
 | REF-03 🟡 | Frontend data layer: query-key factory, sane defaults, no raw `invoke` — no raw `invoke` remains outside `src/lib/api` (App, DatabaseUpgrade, theme-provider, useProxyConfig and clipboard now use typed wrappers; `no-restricted-imports` reports 0) | refactor | P1 | M | 1 |
 | REF-04 🟡 | SQLite: WAL, busy_timeout, off-hot-path reads, config cache (release p95 bench open) | refactor/perf | P1 | M | 1 |
 | REF-05 ✅ | DB: single-source migrations, pricing seed as resource, numeric costs | refactor | P2 | M | 1 |
@@ -105,10 +105,10 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | REF-13 🟡 | `ProtocolBridge` + canonical IR, shared stop-reason & SSE codec (PRs 1–4 done; quirk collapse + −40% open) | refactor | P1 | XL | 2 |
 | REF-14 ✅ | Split `commands/misc.rs`; unify terminal launchers | refactor | P1 | M | 2 |
 | REF-15 ✅ | Break up `lib.rs::run()` bootstrap | refactor | P2 | M | 2 |
-| REF-16 | `AdditiveProviderStore` trait (Hermes/OpenClaw/OpenCode) | refactor | P2 | M | 2 |
-| REF-17 | Async-first service layer (remove `futures::executor::block_on`) | refactor | P2 | L | 2 |
-| REF-18 | Vendor registry + per-app preset projection | refactor | P1 | L | 2 |
-| REF-19 | `ProviderForm` per-app adapter registry | refactor | P1 | L | 2 |
+| REF-16 ✅ | `AdditiveProviderStore` trait (Hermes/OpenClaw/OpenCode) | refactor | P2 | M | 2 |
+| REF-17 ✅ | Async-first service layer (remove `futures::executor::block_on`) | refactor | P2 | L | 2 |
+| REF-18 🟡 | Vendor registry + per-app preset projection | refactor | P1 | L | 2 |
+| REF-19 🟡 | `ProviderForm` per-app adapter registry | refactor | P1 | L | 2 |
 | REF-20 ✅ | Decompose `App.tsx` | refactor | P2 | M | 2 |
 | REF-21 ✅ | `WebdavSyncSection` state machine + split | refactor | P2 | M | 2 |
 | REF-22 ✅ | Decompose `SessionManagerPage` | refactor | P2 | M | 2 |
@@ -131,7 +131,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | FEAT-09 🟡 | Proxy takeover for OpenCode, OpenClaw, Hermes (done; real-client smoke passed for OpenCode + Hermes, OpenClaw needs Node 24 to run) | feature | P2 | L | 3 |
 | FEAT-10 ⛔ | OpenClaw MCP sync | feature | P2 | M | 3 |
 | FEAT-11 🟡 | Grok Build parity pack (docs done; local usage parser blocked on log format) | feature | P1 | M | 3 |
-| FEAT-12 | Secrets in OS keychain + encrypted sync payloads | feature/security | P1 | L | 3 |
+| FEAT-12 🟡 | Secrets in OS keychain + encrypted sync payloads | feature/security | P1 | L | 3 |
 | FEAT-13 ✅ | `cc-switch` CLI / headless proxy daemon | feature | P3 | L | 3 |
 | FEAT-14 ✅ | Update channels (stable / beta) | feature | P3 | S | 3 |
 | FEAT-15 🟡 | Pluggable quota adapters | feature | P3 | L | 3 |
