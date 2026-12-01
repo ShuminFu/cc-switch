@@ -39,7 +39,47 @@ const withJson = async <T>(request: Request): Promise<T> => {
 
 const success = <T>(payload: T) => HttpResponse.json(payload as any);
 
+/** AX-05: a quiet home overview (no budgets, proxy stopped). */
+export const HOME_OVERVIEW_FIXTURE = {
+  apps: [
+    {
+      app: "claude",
+      currentProviderId: "claude-1",
+      currentProviderName: "Claude Default",
+      providerCount: 2,
+      additive: false,
+      takeover: false,
+    },
+    {
+      app: "opencode",
+      currentProviderId: null,
+      currentProviderName: null,
+      providerCount: 3,
+      additive: true,
+      takeover: false,
+    },
+  ],
+  proxy: {
+    running: false,
+    address: "127.0.0.1",
+    port: 15721,
+    uptimeSeconds: 0,
+    totalRequests: 0,
+    successRate: 0,
+    alerts: [],
+  },
+  todaySpendUsd: 0,
+  budgets: [],
+  drifts: [],
+};
+
 export const handlers = [
+  http.post(`${TAURI_ENDPOINT}/get_home_overview`, () =>
+    success(HOME_OVERVIEW_FIXTURE),
+  ),
+  http.post(`${TAURI_ENDPOINT}/get_palette_hotkey_status`, () =>
+    success({ shortcut: null, registered: false, error: null }),
+  ),
   http.post(`${TAURI_ENDPOINT}/get_migration_result`, () => success(false)),
   http.post(`${TAURI_ENDPOINT}/get_skills_migration_result`, () =>
     success(null),

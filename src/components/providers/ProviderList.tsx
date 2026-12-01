@@ -1,8 +1,3 @@
-import { DndContext, closestCenter } from "@dnd-kit/core";
-import {
-  SortableContext,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertTriangle, CheckSquare, Search, X } from "lucide-react";
@@ -23,6 +18,7 @@ import {
 } from "@/hooks/useHermes";
 import { useStreamCheck } from "@/hooks/useStreamCheck";
 import { SortableProviderCard } from "@/components/providers/SortableProviderCard";
+import { SortableProviderStack } from "@/components/providers/SortableProviderStack";
 import { ProviderEmptyState } from "@/components/providers/ProviderEmptyState";
 import {
   useAutoFailoverEnabled,
@@ -412,90 +408,84 @@ export function ProviderList({
     );
   }
 
+  const renderProviderCard = (provider: Provider) => {
+    const isOmo = provider.category === "omo";
+    const isOmoSlim = provider.category === "omo-slim";
+    const isOmoCurrent = isOmo && provider.id === (currentOmoId || "");
+    const isOmoSlimCurrent =
+      isOmoSlim && provider.id === (currentOmoSlimId || "");
+    const isHermesCurrent =
+      appId === "hermes" && hermesCurrentProviderId === provider.id;
+    return (
+      <SortableProviderCard
+        key={provider.id}
+        provider={provider}
+        isCurrent={
+          isOmo
+            ? isOmoCurrent
+            : isOmoSlim
+              ? isOmoSlimCurrent
+              : appId === "hermes"
+                ? isHermesCurrent
+                : provider.id === currentProviderId
+        }
+        appId={appId}
+        isInConfig={isProviderInConfig(provider.id)}
+        isOmo={isOmo}
+        isOmoSlim={isOmoSlim}
+        onSwitch={onSwitch}
+        onEdit={onEdit}
+        onDelete={onDelete}
+        onRemoveFromConfig={onRemoveFromConfig}
+        onDisableOmo={onDisableOmo}
+        onDisableOmoSlim={onDisableOmoSlim}
+        onDuplicate={onDuplicate}
+        onConfigureUsage={onConfigureUsage}
+        onOpenWebsite={onOpenWebsite}
+        onOpenTerminal={onOpenTerminal}
+        onTest={handleTest}
+        isTesting={isChecking(provider.id)}
+        isProxyRunning={isProxyRunning}
+        isProxyTakeover={isProxyTakeover}
+        isAutoFailoverEnabled={isFailoverModeActive}
+        failoverPriority={getFailoverPriority(provider.id)}
+        isInFailoverQueue={isInFailoverQueue(provider.id)}
+        onToggleFailover={(enabled) =>
+          handleToggleFailover(provider.id, enabled)
+        }
+        activeProviderId={activeProviderId}
+        // OpenClaw: default model / Hermes: model.provider === provider.id
+        isDefaultModel={
+          appId === "hermes"
+            ? isHermesCurrent
+            : isProviderDefaultModel(provider.id)
+        }
+        onSetAsDefault={
+          onSetAsDefault ? () => onSetAsDefault(provider) : undefined
+        }
+        runtimeStatus={statuses[provider.id]}
+        selection={
+          selectionMode
+            ? {
+                checked: selectedIds.has(provider.id),
+                onToggle: () => toggleSelected(provider.id),
+                label: t("ux.bulk.selectProvider", {
+                  name: provider.name,
+                }),
+              }
+            : undefined
+        }
+      />
+    );
+  };
+
   const renderProviderList = () => (
-    <DndContext
+    <SortableProviderStack
+      providers={filteredProviders}
       sensors={sensors}
-      collisionDetection={closestCenter}
       onDragEnd={handleDragEnd}
-    >
-      <SortableContext
-        items={filteredProviders.map((provider) => provider.id)}
-        strategy={verticalListSortingStrategy}
-      >
-        <div className="space-y-3">
-          {filteredProviders.map((provider) => {
-            const isOmo = provider.category === "omo";
-            const isOmoSlim = provider.category === "omo-slim";
-            const isOmoCurrent = isOmo && provider.id === (currentOmoId || "");
-            const isOmoSlimCurrent =
-              isOmoSlim && provider.id === (currentOmoSlimId || "");
-            const isHermesCurrent =
-              appId === "hermes" && hermesCurrentProviderId === provider.id;
-            return (
-              <SortableProviderCard
-                key={provider.id}
-                provider={provider}
-                isCurrent={
-                  isOmo
-                    ? isOmoCurrent
-                    : isOmoSlim
-                      ? isOmoSlimCurrent
-                      : appId === "hermes"
-                        ? isHermesCurrent
-                        : provider.id === currentProviderId
-                }
-                appId={appId}
-                isInConfig={isProviderInConfig(provider.id)}
-                isOmo={isOmo}
-                isOmoSlim={isOmoSlim}
-                onSwitch={onSwitch}
-                onEdit={onEdit}
-                onDelete={onDelete}
-                onRemoveFromConfig={onRemoveFromConfig}
-                onDisableOmo={onDisableOmo}
-                onDisableOmoSlim={onDisableOmoSlim}
-                onDuplicate={onDuplicate}
-                onConfigureUsage={onConfigureUsage}
-                onOpenWebsite={onOpenWebsite}
-                onOpenTerminal={onOpenTerminal}
-                onTest={handleTest}
-                isTesting={isChecking(provider.id)}
-                isProxyRunning={isProxyRunning}
-                isProxyTakeover={isProxyTakeover}
-                isAutoFailoverEnabled={isFailoverModeActive}
-                failoverPriority={getFailoverPriority(provider.id)}
-                isInFailoverQueue={isInFailoverQueue(provider.id)}
-                onToggleFailover={(enabled) =>
-                  handleToggleFailover(provider.id, enabled)
-                }
-                activeProviderId={activeProviderId}
-                // OpenClaw: default model / Hermes: model.provider === provider.id
-                isDefaultModel={
-                  appId === "hermes"
-                    ? isHermesCurrent
-                    : isProviderDefaultModel(provider.id)
-                }
-                onSetAsDefault={
-                  onSetAsDefault ? () => onSetAsDefault(provider) : undefined
-                }
-                runtimeStatus={statuses[provider.id]}
-                selection={
-                  selectionMode
-                    ? {
-                        checked: selectedIds.has(provider.id),
-                        onToggle: () => toggleSelected(provider.id),
-                        label: t("ux.bulk.selectProvider", {
-                          name: provider.name,
-                        }),
-                      }
-                    : undefined
-                }
-              />
-            );
-          })}
-        </div>
-      </SortableContext>
-    </DndContext>
+      renderCard={renderProviderCard}
+    />
   );
 
   return (

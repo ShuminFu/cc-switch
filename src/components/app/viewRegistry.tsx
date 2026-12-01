@@ -1,5 +1,6 @@
 import { lazy, type ReactNode, type RefObject } from "react";
 import type { AppId } from "@/lib/api";
+import type { VisibleApps } from "@/types";
 import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
 import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
 import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
@@ -47,6 +48,7 @@ const MoreAppsPage = lazy(() =>
 const AgentConfigPage = lazy(
   () => import("@/components/agentConfig/AgentConfigPage"),
 );
+const HomeView = lazy(() => import("@/components/home/HomeView"));
 const HermesMemoryPanel = lazy(
   () => import("@/components/hermes/HermesMemoryPanel"),
 );
@@ -65,6 +67,11 @@ export interface ViewRenderContext {
   settingsDefaultTab: string;
   refs: ViewPanelRefs;
   goHome: () => void;
+  /** AX-05: the home overview links into other views and settings tabs. */
+  navigate: (view: View) => void;
+  openSettings: (tab: string) => void;
+  switchApp: (app: AppId) => void;
+  visibleApps: VisibleApps;
   onImportSuccess: () => Promise<void>;
   onOpenSkillsDiscovery: () => void;
   onSkillsDiscoverySourceChange: (source: SkillsPageSource) => void;
@@ -84,6 +91,14 @@ export const VIEW_RENDERERS: Record<
   Exclude<View, "providers">,
   ViewRenderer
 > = {
+  home: (ctx) => (
+    <HomeView
+      visibleApps={ctx.visibleApps}
+      navigate={ctx.navigate}
+      openSettings={ctx.openSettings}
+      switchApp={ctx.switchApp}
+    />
+  ),
   settings: (ctx) => (
     <SettingsPage
       open={true}

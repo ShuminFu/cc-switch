@@ -987,6 +987,29 @@
         "confirmMessage": "CC Switch 將關閉、還原舊版本並重新啟動。你的資料保持不變。",
         "failed": "回復失敗"
       }
+    },
+    "display": {
+      "motion": "動畫效果",
+      "motionHint": "減少動畫會關閉檢視切換、滑入提示等動畫。「跟隨系統」使用作業系統的輔助使用設定。",
+      "motionSystem": "跟隨系統",
+      "motionReduce": "減少動畫",
+      "motionFull": "完整動畫",
+      "zoom": "介面大小",
+      "zoomHint": "在此裝置上將文字和控制項縮放至 90%–150%。快速鍵：Ctrl/Cmd + 和 − 調整，Ctrl/Cmd 0 重設。",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "zoomReset": "重設",
+      "startHome": "啟動時開啟概覽",
+      "startHomeHint": "啟動時顯示首頁概覽（各應用的供應商、代理、今日花費和提醒），而非上次開啟的頁面。"
+    },
+    "paletteHotkey": {
+      "title": "命令面板全域快速鍵",
+      "description": "在任何應用程式中都能使用：顯示 CC Switch 並開啟命令面板（切換供應商、暫停代理），操作完成後再次隱藏。預設關閉。",
+      "saved": "全域快速鍵已設為 {{shortcut}}",
+      "disabled": "已關閉全域快速鍵",
+      "recordPrompt": "請按下新的快速鍵…",
+      "change": "變更快速鍵",
+      "conflict": "快速鍵未生效：{{detail}}。請選擇其他組合。"
     }
   },
   "apps": {
@@ -4338,5 +4361,37 @@
       "openai": "OpenAI",
       "gemini": "Gemini"
     }
+  },
+  "home": {
+    "title": "概覽",
+    "loadFailed": "無法載入概覽。",
+    "appsTitle": "各應用目前供應商",
+    "viaProxy": "經代理",
+    "providerCount": "{{count}} 個供應商",
+    "noProvider": "未選擇供應商",
+    "proxyTitle": "代理",
+    "openProxy": "代理設定",
+    "proxyRunning": "執行中：{{address}}",
+    "proxyStopped": "已停止",
+    "proxyStats": "{{requests}} 個請求，成功率 {{rate}}%",
+    "breakerAlert": "{{provider}}（{{app}}）：{{state}}",
+    "state": {
+      "unknown": "未知",
+      "healthy": "正常",
+      "degraded": "近期失敗",
+      "open": "熔斷器已開啟",
+      "halfOpen": "正在探測恢復",
+      "rateLimited": "被限流"
+    },
+    "allHealthy": "所有供應商狀態正常。",
+    "spendTitle": "今日花費",
+    "openUsage": "用量",
+    "noBudgets": "尚未設定預算。",
+    "driftTitle": "設定在 CC Switch 之外被修改",
+    "openDrift": "查看",
+    "driftBody": "以下應用的 Live 設定已變更：{{apps}}。",
+    "updateTitle": "有可用更新",
+    "openUpdate": "詳情",
+    "updateBody": "版本 {{version}} 可以安裝。"
   }
 }

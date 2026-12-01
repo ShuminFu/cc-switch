@@ -6,7 +6,6 @@ import { useDeleteSessionMutation, useSessionsQuery } from "@/lib/query";
 import { sessionsApi } from "@/lib/api";
 import type { SessionMeta } from "@/types";
 import { Card, CardHeader, CardContent } from "@/components/ui/card";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -410,28 +409,26 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                 </div>
               )}
               <CardContent className="flex-1 min-h-0 p-0">
-                <ScrollArea className="h-full">
-                  <SessionList
-                    isLoading={isLoading}
-                    filteredSessions={filteredSessions}
-                    groupedSessions={groupedSessions}
-                    listViewMode={listViewMode}
-                    expandedProviderGroups={expandedProviderGroups}
-                    expandedDirectoryGroups={expandedDirectoryGroups}
-                    toggleProviderGroup={toggleProviderGroup}
-                    toggleDirectoryGroup={toggleDirectoryGroup}
-                    selectedKey={selectedKey}
-                    setSelectedKey={setSelectedKey}
-                    selectionMode={selectionMode}
-                    search={search}
-                    contentHits={contentHits}
-                    costs={sessionCosts}
-                    annotations={annotations}
-                    selectedSessionKeys={selectedSessionKeys}
-                    toggleSessionChecked={toggleSessionChecked}
-                    toggleSessionGroupChecked={toggleSessionGroupChecked}
-                  />
-                </ScrollArea>
+                <SessionList
+                  isLoading={isLoading}
+                  filteredSessions={filteredSessions}
+                  groupedSessions={groupedSessions}
+                  listViewMode={listViewMode}
+                  expandedProviderGroups={expandedProviderGroups}
+                  expandedDirectoryGroups={expandedDirectoryGroups}
+                  toggleProviderGroup={toggleProviderGroup}
+                  toggleDirectoryGroup={toggleDirectoryGroup}
+                  selectedKey={selectedKey}
+                  setSelectedKey={setSelectedKey}
+                  selectionMode={selectionMode}
+                  search={search}
+                  contentHits={contentHits}
+                  costs={sessionCosts}
+                  annotations={annotations}
+                  selectedSessionKeys={selectedSessionKeys}
+                  toggleSessionChecked={toggleSessionChecked}
+                  toggleSessionGroupChecked={toggleSessionGroupChecked}
+                />
               </CardContent>
             </Card>
 

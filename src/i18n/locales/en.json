@@ -987,6 +987,29 @@
         "confirmMessage": "CC Switch closes, restores the previous version and starts it again. Your data stays as it is.",
         "failed": "Rollback failed"
       }
+    },
+    "display": {
+      "motion": "Motion",
+      "motionHint": "Reduce motion turns off view transitions, sliding toasts and other animations. \"System\" follows your OS accessibility setting.",
+      "motionSystem": "System",
+      "motionReduce": "Reduce motion",
+      "motionFull": "Full motion",
+      "zoom": "Interface size",
+      "zoomHint": "Scales text and controls from 90% to 150% on this device. Shortcuts: Ctrl/Cmd + and − to change, Ctrl/Cmd 0 to reset.",
+      "zoomIn": "Larger",
+      "zoomOut": "Smaller",
+      "zoomReset": "Reset",
+      "startHome": "Open the overview on start",
+      "startHomeHint": "Start with the home overview (providers of every app, proxy, today's spend and notices) instead of the last open screen."
+    },
+    "paletteHotkey": {
+      "title": "Global shortcut for the command palette",
+      "description": "Works in any application: shows CC Switch with the command palette open (switch provider, pause the proxy) and hides it again after the action. Off by default.",
+      "saved": "Global shortcut set to {{shortcut}}",
+      "disabled": "Global shortcut turned off",
+      "recordPrompt": "Press the new shortcut…",
+      "change": "Change shortcut",
+      "conflict": "The shortcut is not active: {{detail}}. Choose another combination."
     }
   },
   "apps": {
@@ -4338,5 +4361,37 @@
       "openai": "OpenAI",
       "gemini": "Gemini"
     }
+  },
+  "home": {
+    "title": "Overview",
+    "loadFailed": "The overview could not be loaded.",
+    "appsTitle": "Current provider per app",
+    "viaProxy": "via proxy",
+    "providerCount": "{{count}} providers",
+    "noProvider": "No provider selected",
+    "proxyTitle": "Proxy",
+    "openProxy": "Proxy settings",
+    "proxyRunning": "Running on {{address}}",
+    "proxyStopped": "Stopped",
+    "proxyStats": "{{requests}} requests, {{rate}}% successful",
+    "breakerAlert": "{{provider}} ({{app}}): {{state}}",
+    "state": {
+      "unknown": "unknown",
+      "healthy": "healthy",
+      "degraded": "recent failures",
+      "open": "circuit breaker open",
+      "halfOpen": "testing recovery",
+      "rateLimited": "rate limited"
+    },
+    "allHealthy": "All providers are healthy.",
+    "spendTitle": "Today's spend",
+    "openUsage": "Usage",
+    "noBudgets": "No budgets set.",
+    "driftTitle": "Config edited outside CC Switch",
+    "openDrift": "Review",
+    "driftBody": "Live config changed for: {{apps}}.",
+    "updateTitle": "Update available",
+    "openUpdate": "Details",
+    "updateBody": "Version {{version}} is ready to install."
   }
 }

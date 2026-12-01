@@ -75,3 +75,12 @@ jobs:
 
       - name: Run smoke specs
         run: xvfb-run -a pnpm --dir tests/e2e-desktop test
+
+      # AX-02: screenshots of the main views at 150 % zoom.
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-desktop-screenshots
+          path: tests/e2e-desktop/artifacts
+          if-no-files-found: ignore

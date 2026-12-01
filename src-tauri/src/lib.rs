@@ -36,6 +36,7 @@ mod mcp;
 mod model_capabilities;
 mod openclaw_config;
 mod opencode_config;
+mod palette_hotkey;
 mod panic_hook;
 mod portable;
 mod process_util;
@@ -313,6 +314,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(palette_hotkey::plugin())
         .plugin(tauri_plugin_store::Builder::new().build());
     // PL-09: the window-state plugin writes into the per-user config dir;
     // portable mode does without it so nothing lands in the user profile.
@@ -660,6 +662,9 @@ pub fn run() {
             commands::export_usage,
             commands::get_project_stats,
             commands::get_latency_report,
+            commands::get_home_overview,
+            palette_hotkey::get_palette_hotkey_status,
+            palette_hotkey::set_palette_hotkey,
             commands::get_cache_savings,
             commands::get_unpriced_usage,
             commands::get_usage_quotas,

@@ -65,6 +65,17 @@ export const SETTINGS_REGISTRY: SettingEntry[] = [
   general("highContrast", "settings.highContrast", "settings.highContrastHint"),
   general("accentColor", "settings.accentColor", "settings.accentColorHint"),
   general(
+    "reduceMotion",
+    "settings.display.motion",
+    "settings.display.motionHint",
+  ),
+  general("uiZoom", "settings.display.zoom", "settings.display.zoomHint"),
+  general(
+    "startView",
+    "settings.display.startHome",
+    "settings.display.startHomeHint",
+  ),
+  general(
     "onboarding",
     "ux.onboarding.settingsTitle",
     "ux.onboarding.settingsHint",
@@ -142,6 +153,11 @@ export const SETTINGS_REGISTRY: SettingEntry[] = [
     "settings.skipClaudeOnboarding",
     "settings.skipClaudeOnboardingDescription",
     "windowBehavior",
+  ),
+  general(
+    "paletteHotkey",
+    "settings.paletteHotkey.title",
+    "settings.paletteHotkey.description",
   ),
   general(
     "terminal",

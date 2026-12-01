@@ -75,6 +75,13 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `library.invalid_name` / `library.name_exists` | the item name is not a safe file name / another item has that name |
 | `project_pin.unsupported_app` / `project_pin.project_missing` | pins exist for Claude Code, Codex and Gemini CLI only / the project folder does not exist (AG-01) |
 
+### Accessibility and navigation (M5)
+
+| Code | Meaning |
+|---|---|
+| `hotkey.invalid` | the palette shortcut could not be parsed, or has no Ctrl/Cmd/Alt modifier (AX-03) |
+| `hotkey.conflict` | the OS refused the palette shortcut (usually another application owns it); the previous shortcut stays active (AX-03) |
+
 Commands still returning `Result<_, String>` reject with a plain string (`code` undefined). New commands should return `AppError`.
 
 ## In the UI (DX-09)

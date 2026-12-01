@@ -987,6 +987,29 @@
         "confirmMessage": "CC Switch se ferme, restaure la version précédente et la redémarre. Vos données restent inchangées.",
         "failed": "Échec du retour en arrière"
       }
+    },
+    "display": {
+      "motion": "Animations",
+      "motionHint": "Réduire les animations désactive les transitions entre vues, les notifications glissantes et les autres animations. « Système » suit le réglage d'accessibilité du système.",
+      "motionSystem": "Système",
+      "motionReduce": "Réduire les animations",
+      "motionFull": "Animations complètes",
+      "zoom": "Taille de l'interface",
+      "zoomHint": "Met à l'échelle le texte et les commandes de 90 % à 150 % sur cet appareil. Raccourcis : Ctrl/Cmd + et − pour modifier, Ctrl/Cmd 0 pour réinitialiser.",
+      "zoomIn": "Agrandir",
+      "zoomOut": "Réduire",
+      "zoomReset": "Réinitialiser",
+      "startHome": "Ouvrir la vue d'ensemble au démarrage",
+      "startHomeHint": "Démarrer sur la vue d'ensemble (fournisseurs de chaque application, proxy, dépenses du jour et notifications) plutôt que sur le dernier écran ouvert."
+    },
+    "paletteHotkey": {
+      "title": "Raccourci global pour la palette de commandes",
+      "description": "Fonctionne depuis n'importe quelle application : affiche CC Switch avec la palette de commandes ouverte (changer de fournisseur, mettre le proxy en pause) puis le masque après l'action. Désactivé par défaut.",
+      "saved": "Raccourci global défini sur {{shortcut}}",
+      "disabled": "Raccourci global désactivé",
+      "recordPrompt": "Appuyez sur le nouveau raccourci…",
+      "change": "Modifier le raccourci",
+      "conflict": "Le raccourci n'est pas actif : {{detail}}. Choisissez une autre combinaison."
     }
   },
   "apps": {
@@ -4338,5 +4361,37 @@
       "openai": "OpenAI",
       "gemini": "Gemini"
     }
+  },
+  "home": {
+    "title": "Vue d'ensemble",
+    "loadFailed": "Impossible de charger la vue d'ensemble.",
+    "appsTitle": "Fournisseur actuel par application",
+    "viaProxy": "via le proxy",
+    "providerCount": "{{count}} fournisseurs",
+    "noProvider": "Aucun fournisseur sélectionné",
+    "proxyTitle": "Proxy",
+    "openProxy": "Réglages du proxy",
+    "proxyRunning": "En cours sur {{address}}",
+    "proxyStopped": "Arrêté",
+    "proxyStats": "{{requests}} requêtes, {{rate}} % réussies",
+    "breakerAlert": "{{provider}} ({{app}}) : {{state}}",
+    "state": {
+      "unknown": "inconnu",
+      "healthy": "sain",
+      "degraded": "échecs récents",
+      "open": "disjoncteur ouvert",
+      "halfOpen": "test de rétablissement",
+      "rateLimited": "limité en débit"
+    },
+    "allHealthy": "Tous les fournisseurs sont sains.",
+    "spendTitle": "Dépenses du jour",
+    "openUsage": "Utilisation",
+    "noBudgets": "Aucun budget défini.",
+    "driftTitle": "Configuration modifiée hors de CC Switch",
+    "openDrift": "Examiner",
+    "driftBody": "Configuration active modifiée pour : {{apps}}.",
+    "updateTitle": "Mise à jour disponible",
+    "openUpdate": "Détails",
+    "updateBody": "La version {{version}} est prête à être installée."
   }
 }

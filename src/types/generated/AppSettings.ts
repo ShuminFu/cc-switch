@@ -62,6 +62,11 @@ preserveCodexOfficialAuthOnSwitch: boolean,
  */
 unifyCodexSessionHistory: boolean, 
 /**
+ * AX-03: system-wide shortcut that opens the command palette (`None` =
+ * off). Changed only through `set_palette_hotkey`, which registers it.
+ */
+paletteHotkey?: string, 
+/**
  * User opted in (via the enable dialog checkbox) to migrate existing
  * official sessions ("openai" bucket) into the shared bucket. Persisted so
  * a failed migration retries at startup; cleared when the toggle turns off.

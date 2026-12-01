@@ -982,6 +982,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 
     // UX-08: watch live configs for edits made outside CC Switch.
     crate::services::live_watch::start(app.handle().clone());
+    // AX-03: the saved palette shortcut (off unless the user set one).
+    crate::palette_hotkey::register_saved(&crate::palette_hotkey::PluginBackend(app.handle()));
 
     Ok(())
 }

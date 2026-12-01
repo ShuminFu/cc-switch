@@ -12,6 +12,7 @@ pub mod declarative_apps;
 pub mod env_checker;
 pub mod env_manager;
 pub mod git_export;
+pub mod home_overview;
 pub mod importers;
 pub mod key_rotation;
 pub mod launch;
