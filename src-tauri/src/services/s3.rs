@@ -489,6 +489,38 @@ pub(crate) async fn get_object(
     Ok(Some((bytes, etag)))
 }
 
+/// FIX-24: delete an S3 object; an object that is already gone is fine.
+pub(crate) async fn delete_object(creds: &S3Credentials, key: &str) -> Result<(), AppError> {
+    let url_str = build_object_url(creds, key);
+    let url = Url::parse(&url_str)
+        .map_err(|e| AppError::localized("s3.url.invalid", crate::tr!("s3.urlInvalid", e)))?;
+
+    let client = http_client::get();
+    let body_hash = sha256_hex(b"");
+    let mut headers = reqwest::header::HeaderMap::new();
+    sign_request(
+        "DELETE",
+        &url,
+        &mut headers,
+        &body_hash,
+        creds,
+        chrono::Utc::now(),
+    )?;
+
+    let resp = client
+        .delete(url.as_str())
+        .headers(headers)
+        .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+        .send()
+        .await
+        .map_err(|e| s3_transport_error("s3.delete_failed", &crate::tr!("net.op.delete"), &e))?;
+
+    if resp.status().is_success() || resp.status() == StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    Err(s3_status_error("DELETE", resp.status(), &url_str))
+}
+
 /// Retrieve the ETag of an S3 object via HEAD. Returns `None` on 404.
 pub(crate) async fn head_object(
     creds: &S3Credentials,
