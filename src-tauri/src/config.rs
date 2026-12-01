@@ -561,15 +561,41 @@ pub fn sweep_stale_temp_files_at_startup() {
         dirs.push(parent.to_path_buf());
     }
     dirs.push(home.clone());
-    dirs.sort();
-    dirs.dedup();
-    let removed: usize = dirs
-        .iter()
-        .map(|d| sweep_stale_temp_files(d, MAX_AGE))
-        .sum();
+    let removed = sweep_stale_temp_files_in(dirs, MAX_AGE);
     if removed > 0 {
         log::info!("removed {removed} stale temp file(s) left by interrupted writes");
     }
+}
+
+/// Sweep `dirs` and, because writes go through symlinks (dotfile managers),
+/// also the directory of every symlinked file's final target in them, where
+/// the interrupted write left its temp file (FIX-23).
+fn sweep_stale_temp_files_in(mut dirs: Vec<PathBuf>, max_age: std::time::Duration) -> usize {
+    let targets: Vec<PathBuf> = dirs.iter().flat_map(|d| symlink_target_dirs(d)).collect();
+    dirs.extend(targets);
+    dirs.sort();
+    dirs.dedup();
+    dirs.iter()
+        .map(|d| sweep_stale_temp_files(d, max_age))
+        .sum()
+}
+
+/// Directories holding the final targets of the symlinked files in `dir`.
+fn symlink_target_dirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+        .filter_map(|e| {
+            let target = resolve_symlink_target(&e.path());
+            if !target.is_file() {
+                return None;
+            }
+            target.parent().map(Path::to_path_buf)
+        })
+        .collect()
 }
 
 /// SEC-12: remove group/other access from `path` (a file or directory). No-op on
@@ -720,6 +746,38 @@ mod tests {
         assert!(fresh.exists(), "younger than 1 h");
         assert!(unrelated.exists());
         assert!(user.exists());
+    }
+
+    /// FIX-23: a write through a symlink leaves its temp file next to the
+    /// target, so the sweep covers the target's directory too.
+    #[cfg(unix)]
+    #[test]
+    fn fix23_sweep_covers_symlink_target_dirs() {
+        let config = tempfile::tempdir().unwrap();
+        let dotfiles = tempfile::tempdir().unwrap();
+        let target = dotfiles.path().join("settings.json");
+        fs::write(&target, b"{}").unwrap();
+        std::os::unix::fs::symlink(&target, config.path().join("settings.json")).unwrap();
+        let stale = dotfiles
+            .path()
+            .join(".settings.json.tmp.1234.1700000000000000000");
+        fs::write(&stale, b"x").unwrap();
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(two_hours_ago)
+            .unwrap();
+
+        let removed = sweep_stale_temp_files_in(
+            vec![config.path().to_path_buf()],
+            std::time::Duration::from_secs(3600),
+        );
+
+        assert_eq!(removed, 1);
+        assert!(!stale.exists());
+        assert!(target.exists());
     }
 
     #[cfg(unix)]
