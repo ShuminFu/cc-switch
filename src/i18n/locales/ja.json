@@ -1846,7 +1846,8 @@
       "unpricedRatePlaceholder": "計上しない",
       "unpricedNote": "未設定価格の使用量を {{rate}} / 100 万トークンで計上",
       "latestSession": "最新のセッション {{id}}",
-      "noSession": "この期間のセッションなし"
+      "noSession": "この期間のセッションなし",
+      "lockedByTeam": "チーム {{team}} によりロック中"
     },
     "forecast": {
       "title": "月末予測",
@@ -3709,7 +3710,9 @@
       "key_rotated": "{{providers}} 件のプロバイダーで API キーをローテーションしました",
       "apply_rolled_back": "{{app}}: {{provider}} の設定を書き込み中に {{file}} で失敗したため、すべてのファイルを元に戻しました（{{error}}）",
       "skill_updates_available": "{{count}} 個のスキルに更新があります: {{skills}}",
-      "secret_detected": "{{app}}: プロンプトにシークレットらしき内容がありました（{{kinds}}）"
+      "secret_detected": "{{app}}: プロンプトにシークレットらしき内容がありました（{{kinds}}）",
+      "team_bundle_update": "チーム「{{service}}」がバンドルのバージョン {{to}} を公開しました",
+      "team_bundle_invalid": "チーム「{{service}}」のバンドルが署名の検証に失敗しました: {{error}}"
     },
     "notifyTitle": "システム通知も表示する項目",
     "kindLabels": {
@@ -3729,7 +3732,9 @@
       "key_rotated": "API キーのローテーション",
       "apply_rolled_back": "ロールバックされた設定書き込み",
       "skill_updates_available": "スキルの更新",
-      "secret_detected": "プロンプト内のシークレット"
+      "secret_detected": "プロンプト内のシークレット",
+      "team_bundle_update": "チームバンドルの更新",
+      "team_bundle_invalid": "無効なチームバンドル"
     },
     "openInspector": "リクエストログで表示",
     "digestUptime": "{{name}}（{{app}}）：稼働率 {{pct}}%、{{requests}} 件のリクエスト"
@@ -4036,8 +4041,7 @@
     },
     "merge": {
       "title": "項目ごとに変更をマージ",
-      "descriptionOn": "プロバイダー、MCP サーバー、スキル、プロンプト、プロファイルを 1 件ずつマージするため、別々のデバイスでの編集が両方残ります。同じ項目が両方で変更された場合は、残すバージョンを選びます。",
-      "descriptionOff": "従来モード: アップロードとダウンロードは設定全体を置き換えます。2 台で同時に編集すると変更が失われることがあります。このオプションは今後のリリースで削除されます。"
+      "descriptionOn": "プロバイダー、MCP サーバー、スキル、プロンプト、プロファイルを 1 件ずつマージするため、別々のデバイスでの編集が両方残ります。同じ項目が両方で変更された場合は、残すバージョンを選びます。"
     },
     "background": {
       "title": "他のデバイスの変更をバックグラウンドで確認",
@@ -4054,7 +4058,10 @@
       "skill_repo": "スキルリポジトリ",
       "setting": "設定",
       "agent": "サブエージェント",
-      "command": "スラッシュコマンド"
+      "command": "スラッシュコマンド",
+      "routing_rule": "ルーティングルール",
+      "provider_hook": "プロバイダーフック",
+      "prompt_version": "プロンプトのバージョン"
     },
     "conflicts": {
       "title": "同期の競合を解決",
@@ -4133,7 +4140,10 @@
       "keepLocal": "自分の版を残す",
       "secretFor": "{{field}} 用の自分のキー",
       "unchangedCount": "{{count}} 件は変更ありません。",
-      "apply": "選択した項目を適用"
+      "apply": "選択した項目を適用",
+      "updateAvailable": "バージョン {{version}} があります。「更新を確認」で内容を確認してください",
+      "checkAll": "すべてのチームを今すぐ確認",
+      "checkedAll": "チームバンドルを確認しました"
     },
     "git": {
       "title": "Git リポジトリ",
@@ -4181,6 +4191,64 @@
       "rotate": "キーを置き換える",
       "done": "{{count}} 件のプロバイダーでキーを置き換えました",
       "partial": "{{count}} 件のプロバイダーでキーを置き換えましたが、一部失敗しました: {{errors}}"
+    },
+    "folder": {
+      "title": "フォルダー経由で同期",
+      "description": "iCloud Drive、Dropbox、OneDrive、またはネットワーク共有でコンピューター間を同期しているフォルダーを使用します。変更は項目ごとにマージされ、同期パスフレーズで暗号化されます。WebDAV または S3 同期が無効な場合に使われます。",
+      "enabled": "フォルダー同期を有効にする",
+      "path": "同期フォルダー",
+      "browse": "フォルダーを選択",
+      "autoSync": "変更後に自動で同期",
+      "saved": "フォルダー同期の設定を保存しました",
+      "lastSync": "前回の同期: {{time}}",
+      "conflictCopies": "クラウドクライアントがフォルダーに {{count}} 個の競合コピーを残しました。CC Switch はこれらを無視します。両方のコンピューターが同期したら削除してください。"
+    },
+    "policy": {
+      "title": "チームポリシー",
+      "description": "購読中は、チームが求める予算、ルーティングルール、プロキシ設定はロックされます。ポリシーに沿っていない項目はここに表示され、自動では変更されません。",
+      "active": "チームポリシー適用中",
+      "lockedCounts": "ロック中: 予算 {{budgets}} 件、ルーティングルール {{rules}} 件、プロキシ設定 {{proxy}} 件",
+      "compliant": "設定はすべてのチームポリシーに沿っています。",
+      "violations": "ポリシー違反",
+      "violation": {
+        "base_url": "{{team}}: プロバイダー {{detail}} はチームが許可していないベース URL を使っています",
+        "budget": "{{team}}: 予算「{{detail}}」がないか、ポリシーと異なります",
+        "routing_rule": "{{team}}: ルーティングルール「{{detail}}」がないか、ポリシーと異なります",
+        "proxy": "{{team}}: プロキシ設定 {{item}} は {{detail}} ですが、ポリシーは別の値を求めています"
+      },
+      "summaryTitle": "このバンドルにはチームポリシーが含まれています",
+      "allowedBaseUrls": "許可されたベース URL",
+      "budgets": "必須の予算",
+      "routingRules": "ルーティングルール",
+      "proxy": "プロキシ設定",
+      "listenAddress": "待ち受けアドレス",
+      "listenPort": "ポート",
+      "enableLogging": "ログ",
+      "autoFailover": "自動フェイルオーバー（{{app}}）",
+      "lockNote": "購読中はロックされ、購読を解除するとロックが外れます。"
+    },
+    "signing": {
+      "title": "チーム署名鍵（チーム管理者）",
+      "description": "minisign を使わずにここでバンドルに署名するための鍵ペアを作成します。秘密鍵はパスフレーズで暗号化され、システムのキーチェーンに保存されます。共有するのは公開鍵または参加リンクだけです。",
+      "passphrase": "署名鍵のパスフレーズ（8 文字以上）",
+      "keyId": "鍵 ID: {{id}}",
+      "publicKey": "チームの公開鍵",
+      "copyPublicKey": "公開鍵をコピー",
+      "replace": "鍵を置き換える",
+      "generate": "署名鍵を作成",
+      "generated": "チーム署名鍵を作成しました",
+      "exportSigned": "バンドルをエクスポートして署名",
+      "exported": "バンドルを {{path}}、署名を {{sig}} に書き込みました",
+      "signFile": "バンドルファイルに署名…",
+      "signed": "署名を {{sig}} に書き込みました",
+      "bundleUrl": "公開したバンドルの URL（参加リンク用）",
+      "copyJoinLink": "参加リンクをコピー",
+      "copied": "コピーしました"
+    },
+    "join": {
+      "failed": "チームバンドルを開けませんでした: {{error}}",
+      "joined": "{{team}} に参加し、{{count}} 件を適用しました",
+      "confirm": "チームに参加して選択項目を適用"
     }
   },
   "dbIntegrity": {

@@ -14,6 +14,8 @@ pub enum Ty {
     String,
     Bool,
     StringArray,
+    /// An array of JSON objects.
+    ObjectArray,
     /// A string from a fixed set.
     OneOf(&'static [&'static str]),
 }
@@ -250,9 +252,19 @@ pub const METHODS: &[Method] = &[
         mutation: false,
         summary: "Budgets with their spend in the current period (OB-01).",
         params: &[],
-        result: "`{ budgets: [{ budget, spentUsd, remainingUsd, percent, periodKey, exceeded, sessionId? }] }`",
+        result: "`{ budgets: [{ budget, spentUsd, remainingUsd, percent, periodKey, exceeded, sessionId?, lockedByTeam }] }`",
         errors: &[],
         cli: "budgets",
+    },
+    Method {
+        name: "budgets.save",
+        since: 2,
+        mutation: true,
+        summary: "Replace the whole budget list. Budgets locked by a team policy (CL-02) cannot be changed or removed.",
+        params: &[req("budgets", Ty::ObjectArray, "The complete list of budgets, as `budgets.list` returns them under `budget`")],
+        result: "Same as `budgets.list`",
+        errors: &["team.policy_locked"],
+        cli: "budgets save <FILE>",
     },
     Method {
         name: "sessions.cost",
@@ -383,6 +395,7 @@ fn ty_text(ty: Ty) -> String {
         Ty::String => "string".into(),
         Ty::Bool => "boolean".into(),
         Ty::StringArray => "string[]".into(),
+        Ty::ObjectArray => "object[]".into(),
         Ty::OneOf(values) => values
             .iter()
             .map(|v| format!("`{v}`"))
@@ -448,6 +461,7 @@ fn ty_schema(ty: Ty, doc: &str) -> Value {
         Ty::String => json!({ "type": "string" }),
         Ty::Bool => json!({ "type": "boolean" }),
         Ty::StringArray => json!({ "type": "array", "items": { "type": "string" } }),
+        Ty::ObjectArray => json!({ "type": "array", "items": { "type": "object" } }),
         Ty::OneOf(values) => json!({ "type": "string", "enum": values }),
     };
     v["description"] = json!(doc);

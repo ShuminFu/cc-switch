@@ -126,6 +126,8 @@ pub async fn update_global_proxy_config(
     config: GlobalProxyConfig,
 ) -> Result<(), AppError> {
     let db = &state.db;
+    // CL-02: team policies lock some proxy settings.
+    crate::services::team_bundle::policy::check_global_proxy(db, &config)?;
     db.update_global_proxy_config(config).await
 }
 
@@ -150,6 +152,7 @@ pub async fn update_proxy_config_for_app(
     config: AppProxyConfig,
 ) -> Result<(), AppError> {
     let db = &state.db;
+    crate::services::team_bundle::policy::check_app_proxy(db, &config)?;
     let app_type = config.app_type.clone();
     let circuit_config = CircuitBreakerConfig::from(&config);
 

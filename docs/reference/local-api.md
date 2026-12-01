@@ -70,6 +70,7 @@ Protocol version **2** (clients of version 1 keep working).
 | [`prompts.list`](#promptslist) | v2 | no | `prompts list <APP>` |
 | [`prompts.enable`](#promptsenable) | v2 | yes | `prompts enable\|disable <APP> <PROMPT>` |
 | [`budgets.list`](#budgetslist) | v2 | no | `budgets` |
+| [`budgets.save`](#budgetssave) | v2 | yes | `budgets save <FILE>` |
 | [`sessions.cost`](#sessionscost) | v2 | no | `session cost <SESSION>` |
 | [`pins.list`](#pinslist) | v2 | no | `pin list [--dir DIR]` |
 | [`pins.set`](#pinsset) | v2 | yes | `pin set <APP> <PROVIDER> [--dir DIR]` |
@@ -256,9 +257,23 @@ Budgets with their spend in the current period (OB-01).
 
 Params: none.
 
-Result: `{ budgets: [{ budget, spentUsd, remainingUsd, percent, periodKey, exceeded, sessionId? }] }`
+Result: `{ budgets: [{ budget, spentUsd, remainingUsd, percent, periodKey, exceeded, sessionId?, lockedByTeam }] }`
 
 CLI: `cc-switch-cli budgets`
+
+### `budgets.save`
+
+Replace the whole budget list. Budgets locked by a team policy (CL-02) cannot be changed or removed.
+
+| Param | Type | Required | |
+|---|---|---|---|
+| `budgets` | object[] | yes | The complete list of budgets, as `budgets.list` returns them under `budget` |
+
+Result: Same as `budgets.list`
+
+Errors: `team.policy_locked`
+
+CLI: `cc-switch-cli budgets save <FILE>`
 
 ### `sessions.cost`
 

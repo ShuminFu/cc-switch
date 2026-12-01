@@ -114,6 +114,36 @@ pub(crate) const KINDS: &[KindSpec] = &[
         }],
         local_prefixes: &[],
     },
+    // CL-01: routing rules (with their RT-05 project/session conditions).
+    KindSpec {
+        kind: "routing_rule",
+        table: "routing_rules",
+        keys: &["id"],
+        ignore: &[],
+        children: &[],
+        local_prefixes: &[],
+    },
+    // CL-01: proxy request/response hooks (PX-10), one per provider. The
+    // live-config overlay (ADR-0015) is a file and stays on the device.
+    KindSpec {
+        kind: "provider_hook",
+        table: "provider_hooks",
+        keys: &["app_type", "provider_id"],
+        ignore: &[],
+        children: &[],
+        local_prefixes: &[],
+    },
+    // CL-01: prompt edit history. Versions never change once written; the
+    // content-derived `uid` (v31) is the same on every device, `id` is only
+    // a local row id.
+    KindSpec {
+        kind: "prompt_version",
+        table: "prompt_versions",
+        keys: &["uid"],
+        ignore: &["id"],
+        children: &[],
+        local_prefixes: &[],
+    },
     KindSpec {
         kind: "prompt",
         table: "prompts",
@@ -649,16 +679,17 @@ fn write_entry(conn: &Connection, key: &str, e: &ChangeEntry) -> Result<(), AppE
     Ok(())
 }
 
-/// Bring the change log up to date with `records` (the current local
-/// content): new or changed records are stamped with `now` and this device,
-/// vanished records become tombstones. Returns the updated log.
-pub(crate) fn refresh_changelog(
-    conn: &Connection,
+/// Bring `log` up to date with `records` (the current local content): new
+/// or changed records are stamped with `now` and this device, vanished
+/// records become tombstones. Returns the keys whose entry changed. Pure, so
+/// the sync property tests (QA-02) run the same rules without a database.
+pub(crate) fn refresh_log(
+    log: &mut HashMap<String, ChangeEntry>,
     records: &Records,
     device_id: &str,
     now: i64,
-) -> Result<HashMap<String, ChangeEntry>, AppError> {
-    let mut log = read_changelog(conn)?;
+) -> Vec<String> {
+    let mut changed = Vec::new();
     for (key, rec) in records {
         let entry = log.entry(key.clone()).or_insert_with(|| ChangeEntry {
             content_hash: None,
@@ -670,21 +701,30 @@ pub(crate) fn refresh_changelog(
             entry.content_hash = Some(rec.hash.clone());
             entry.updated_at = now;
             entry.device_id = device_id.to_string();
-            write_entry(conn, key, entry)?;
+            changed.push(key.clone());
         }
     }
-    let gone: Vec<String> = log
-        .iter()
-        .filter(|(k, e)| e.content_hash.is_some() && !records.contains_key(*k))
-        .map(|(k, _)| k.clone())
-        .collect();
-    for key in gone {
-        if let Some(entry) = log.get_mut(&key) {
+    for (key, entry) in log.iter_mut() {
+        if entry.content_hash.is_some() && !records.contains_key(key) {
             entry.content_hash = None;
             entry.updated_at = now;
             entry.device_id = device_id.to_string();
-            write_entry(conn, &key, entry)?;
+            changed.push(key.clone());
         }
+    }
+    changed
+}
+
+/// [`refresh_log`] on the `sync_changelog` table. Returns the updated log.
+pub(crate) fn refresh_changelog(
+    conn: &Connection,
+    records: &Records,
+    device_id: &str,
+    now: i64,
+) -> Result<HashMap<String, ChangeEntry>, AppError> {
+    let mut log = read_changelog(conn)?;
+    for key in refresh_log(&mut log, records, device_id, now) {
+        write_entry(conn, &key, &log[&key])?;
     }
     Ok(log)
 }

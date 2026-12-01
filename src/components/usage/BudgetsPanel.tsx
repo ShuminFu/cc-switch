@@ -1,11 +1,13 @@
 import { useTranslation } from "react-i18next";
-import { Trash2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Lock, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useBudgets, useSaveBudgets } from "@/lib/query/usageControls";
 import { useProfilesQuery } from "@/lib/query/profiles";
 import type { Budget, BudgetStatus } from "@/lib/api/usageControls";
 import { cn } from "@/lib/utils";
+import { collabApi, POLICY_STATUS_KEY } from "@/lib/api/collab";
 import { fmtUsd } from "./format";
 import { BudgetForm } from "./BudgetForm";
 
@@ -62,6 +64,12 @@ export function BudgetsPanel() {
   const { data: statuses = [] } = useBudgets();
   const { data: profileData } = useProfilesQuery();
   const save = useSaveBudgets();
+  // CL-02: budgets required by a team policy cannot be edited or deleted.
+  const { data: policy } = useQuery({
+    queryKey: POLICY_STATUS_KEY,
+    queryFn: collabApi.policyStatus,
+  });
+  const lockedIds = new Set(policy?.locks.budgetIds ?? []);
 
   const budgets = statuses.map((s) => s.budget);
   const update = (id: string, patch: Partial<Budget>) =>
@@ -112,6 +120,7 @@ export function BudgetsPanel() {
         <ul className="space-y-3">
           {statuses.map((status) => {
             const b = status.budget;
+            const locked = lockedIds.has(b.id);
             return (
               <li
                 key={b.id}
@@ -120,6 +129,17 @@ export function BudgetsPanel() {
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="font-medium truncate">{b.name}</div>
+                    {locked && (
+                      <div
+                        className="flex items-center gap-1 text-xs text-violet-600 dark:text-violet-400"
+                        data-testid="budget-locked"
+                      >
+                        <Lock className="h-3 w-3" />
+                        {t("usage.budgets.lockedByTeam", {
+                          team: policy?.locks.budgetTeams[b.id] ?? "",
+                        })}
+                      </div>
+                    )}
                     <div className="text-xs text-muted-foreground">
                       {scopeLabel(b)} · {periodLabel(b)} ·{" "}
                       {t(`usage.budgets.action.${b.action}`)} ·{" "}
@@ -139,14 +159,14 @@ export function BudgetsPanel() {
                       checked={b.enabled}
                       aria-label={t("usage.budgets.enabled")}
                       onCheckedChange={(enabled) => update(b.id, { enabled })}
-                      disabled={save.isPending}
+                      disabled={save.isPending || locked}
                     />
                     <Button
                       variant="ghost"
                       size="icon"
                       aria-label={t("usage.budgets.delete")}
                       onClick={() => remove(b.id)}
-                      disabled={save.isPending}
+                      disabled={save.isPending || locked}
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>

@@ -91,6 +91,10 @@ Newer scenarios live in submodules of `e2e_tests/` (they see the parent's harnes
 * `src-tauri/tests/db_init_safety.rs`: newer DB untouched, pre-migration backup, WAL, integrity.
 * `database/tests.rs`: v1 → current migration chain with `integrity_check` / `foreign_key_check`.
 
+## Property tests (QA-02)
+
+`proptest` (dev-dependency) drives two-device histories through the real merge rules (`services/sync_props_tests.rs`: convergence, no lost one-sided edits, idempotent re-sync) and member/bundle histories through the real team-bundle diff (`services/team_bundle/props_tests.rs`). Each property runs 1,000 cases in `cargo test` (well under a second). A failing case is shrunk and saved under `src-tauri/proptest-regressions/`; commit that file so the case is replayed first on every run. Scenarios worth keeping as readable fixtures go into `services/sync_fixtures/scenarios.json`, which the folder-transport tests (CL-06) also replay against real databases. The transport contract suite (`services/sync_folder_tests.rs`) runs against the memory and folder transports; add new transports there.
+
 ## Notes
 
 * Tests that touch HOME use `CC_SWITCH_TEST_HOME`; never point them at a real profile. CI runs the Rust tests as a non-root user, so writing to root-only paths fails the test.

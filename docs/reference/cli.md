@@ -23,6 +23,7 @@ Exit codes: `0` success, `1` error, `2` wrong usage or confirmation refused, `3`
 | `proxy stop [--restore]` | Stop the local proxy (--restore: end takeovers and restore live configs) | `proxy.stop` |
 | `usage today [APP]` | Show today's usage | `usage.today` |
 | `budgets` | Show budgets and their spend in the current period | `budgets.list` |
+| `budgets save <FILE>` | Replace all budgets with the JSON list in FILE (team-locked budgets cannot change) | `budgets.save` |
 | `session cost <SESSION>` | Show requests, tokens and cost logged for a session id | `sessions.cost` |
 | `mcp list` | List MCP servers and the apps they are enabled for | `mcp.list` |
 | `mcp enable\|disable <SERVER> <APP>` | Enable / disable an MCP server for APP | `mcp.toggle` |

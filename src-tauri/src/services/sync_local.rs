@@ -3,7 +3,7 @@
 //! Stored in `~/.cc-switch/sync-local.json`, next to (not inside) the
 //! database, because none of it may travel with a sync snapshot: the device
 //! id identifies *this* machine in the per-record change log, and the backup
-//! folder / git repository paths only make sense here.
+//! folder / git repository / sync folder paths only make sense here.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -15,20 +15,21 @@ use crate::error::AppError;
 const FILE_NAME: &str = "sync-local.json";
 const BACKUP_PASSPHRASE_ACCOUNT: &str = "settings/backup_passphrase";
 
-/// How WebDAV/S3 sync reconciles two devices (TS-01).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// CL-06: sync through a folder that a cloud client (iCloud Drive, Dropbox,
+/// OneDrive) or a network share keeps in step between machines. The path is
+/// specific to this machine, so it lives here and never travels.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(
-    test,
-    derive(ts_rs::TS),
-    ts(export, export_to = "../../src/types/generated/")
-)]
-pub enum SyncMode {
-    /// Record-by-record three-way merge (default).
-    #[default]
-    Merge,
-    /// Legacy whole-database snapshot (kept for one release).
-    Snapshot,
+pub struct FolderSyncConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub path: String,
+    /// Merge-sync after local changes (like WebDAV/S3 auto sync).
+    #[serde(default = "default_true")]
+    pub auto_sync: bool,
+    #[serde(default)]
+    pub status: crate::settings::WebDavSyncStatus,
 }
 
 /// Scheduled encrypted backups to a user folder (TS-06).
@@ -87,13 +88,15 @@ pub struct GitExportConfig {
     pub last_error: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSyncConfig {
     #[serde(default)]
     pub device_id: String,
-    #[serde(default)]
-    pub sync_mode: SyncMode,
+    /// CA-12: the removed `syncMode` preference (`"merge"` / `"snapshot"`).
+    /// Read only so [`migrate_legacy`] can drop it; never written back.
+    #[serde(default, rename = "syncMode", skip_serializing)]
+    pub legacy_sync_mode: Option<String>,
     /// TS-02: poll the remote manifest in the background.
     #[serde(default = "default_true")]
     pub background_poll: bool,
@@ -107,6 +110,8 @@ pub struct LocalSyncConfig {
     pub scheduled_backup: ScheduledBackupConfig,
     #[serde(default)]
     pub git_export: GitExportConfig,
+    #[serde(default)]
+    pub folder_sync: FolderSyncConfig,
 }
 
 fn default_true() -> bool {
@@ -120,12 +125,13 @@ impl Default for LocalSyncConfig {
     fn default() -> Self {
         Self {
             device_id: String::new(),
-            sync_mode: SyncMode::default(),
+            legacy_sync_mode: None,
             background_poll: true,
             poll_interval_minutes: default_poll_minutes(),
             known_passphrase_rotation: None,
             scheduled_backup: ScheduledBackupConfig::default(),
             git_export: GitExportConfig::default(),
+            folder_sync: FolderSyncConfig::default(),
         }
     }
 }
@@ -140,7 +146,6 @@ impl Default for LocalSyncConfig {
 )]
 pub struct SyncPreferences {
     pub device_id: String,
-    pub sync_mode: SyncMode,
     pub background_poll: bool,
     pub poll_interval_minutes: u32,
 }
@@ -171,14 +176,34 @@ fn write_file(cfg: &LocalSyncConfig) -> Result<(), AppError> {
     crate::config::atomic_write(&p, json.as_bytes())
 }
 
-/// Current config; generates and persists a device id on first use.
+/// CA-12: the whole-snapshot sync mode was removed one release after TS-01.
+/// A config that still names it is moved to the record merge (the only
+/// mode). Returns whether anything changed.
+pub(crate) fn migrate_legacy(cfg: &mut LocalSyncConfig) -> bool {
+    match cfg.legacy_sync_mode.take() {
+        Some(mode) => {
+            if mode == "snapshot" {
+                log::info!("[sync] snapshot sync mode was removed; using merge sync");
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+/// Current config; generates and persists a device id on first use and
+/// migrates removed preferences (CA-12).
 pub fn load() -> LocalSyncConfig {
     let _g = lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = read_file();
+    let mut dirty = migrate_legacy(&mut cfg);
     if cfg.device_id.is_empty() {
         cfg.device_id = uuid::Uuid::new_v4().to_string();
+        dirty = true;
+    }
+    if dirty {
         if let Err(e) = write_file(&cfg) {
-            log::warn!("[sync] failed to persist device id: {e}");
+            log::warn!("[sync] failed to persist sync config: {e}");
         }
     }
     cfg
@@ -188,6 +213,7 @@ pub fn load() -> LocalSyncConfig {
 pub fn update<R>(f: impl FnOnce(&mut LocalSyncConfig) -> R) -> Result<R, AppError> {
     let _g = lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = read_file();
+    migrate_legacy(&mut cfg);
     if cfg.device_id.is_empty() {
         cfg.device_id = uuid::Uuid::new_v4().to_string();
     }
@@ -200,15 +226,10 @@ pub fn device_id() -> String {
     load().device_id
 }
 
-pub fn sync_mode() -> SyncMode {
-    load().sync_mode
-}
-
 pub fn preferences() -> SyncPreferences {
     let cfg = load();
     SyncPreferences {
         device_id: cfg.device_id,
-        sync_mode: cfg.sync_mode,
         background_poll: cfg.background_poll,
         poll_interval_minutes: cfg.poll_interval_minutes,
     }
@@ -216,7 +237,6 @@ pub fn preferences() -> SyncPreferences {
 
 pub fn set_preferences(p: &SyncPreferences) -> Result<SyncPreferences, AppError> {
     update(|cfg| {
-        cfg.sync_mode = p.sync_mode;
         cfg.background_poll = p.background_poll;
         cfg.poll_interval_minutes = p.poll_interval_minutes.clamp(1, 24 * 60);
     })?;
@@ -261,13 +281,11 @@ mod tests {
         assert_eq!(device_id(), a);
         let prefs = set_preferences(&SyncPreferences {
             device_id: "ignored".into(),
-            sync_mode: SyncMode::Snapshot,
             background_poll: false,
             poll_interval_minutes: 0,
         })
         .unwrap();
         assert_eq!(prefs.device_id, a);
-        assert_eq!(prefs.sync_mode, SyncMode::Snapshot);
         assert_eq!(prefs.poll_interval_minutes, 1);
     }
 

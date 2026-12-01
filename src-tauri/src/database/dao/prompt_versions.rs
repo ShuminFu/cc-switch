@@ -50,6 +50,22 @@ fn row_to_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<PromptVersion> {
 
 const SELECT_COLS: &str = "id, prompt_id, name, content, source, created_at";
 
+/// CL-01 (v31): stable id of a version, the same on every device (versions
+/// never change once written), so the history syncs record by record.
+pub(crate) fn prompt_version_uid(
+    app_type: &str,
+    prompt_id: &str,
+    name: &str,
+    content: &str,
+    source: &str,
+    created_at: i64,
+) -> String {
+    let text = format!("{app_type}\n{prompt_id}\n{created_at}\n{source}\n{name}\n{content}");
+    let mut hex = crate::services::sync_protocol::sha256_hex(text.as_bytes());
+    hex.truncate(32);
+    hex
+}
+
 impl Database {
     /// Append a version unless it equals the newest one. Returns the new row id.
     pub(crate) fn insert_prompt_version_on_conn(
@@ -64,7 +80,7 @@ impl Database {
         let latest: Option<(String, String)> = conn
             .query_row(
                 "SELECT name, content FROM prompt_versions
-                 WHERE app_type = ?1 AND prompt_id = ?2 ORDER BY id DESC LIMIT 1",
+                 WHERE app_type = ?1 AND prompt_id = ?2 ORDER BY created_at DESC, id DESC LIMIT 1",
                 params![app_type, prompt_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -73,17 +89,23 @@ impl Database {
         if latest.as_ref().map(|(n, c)| (n.as_str(), c.as_str())) == Some((name, content)) {
             return Ok(None);
         }
+        let uid = prompt_version_uid(app_type, prompt_id, name, content, source, created_at);
         conn.execute(
-            "INSERT INTO prompt_versions (app_type, prompt_id, name, content, source, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![app_type, prompt_id, name, content, source, created_at],
+            "INSERT OR IGNORE INTO prompt_versions
+               (app_type, prompt_id, name, content, source, created_at, uid)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![app_type, prompt_id, name, content, source, created_at, uid],
         )
         .map_err(db_err)?;
+        if conn.changes() == 0 {
+            return Ok(None); // the same version already exists
+        }
         let id = conn.last_insert_rowid();
+        // Synced versions keep their own timestamps: newest by time, not id.
         conn.execute(
             "DELETE FROM prompt_versions WHERE app_type = ?1 AND prompt_id = ?2 AND id NOT IN (
                 SELECT id FROM prompt_versions WHERE app_type = ?1 AND prompt_id = ?2
-                ORDER BY id DESC LIMIT ?3)",
+                ORDER BY created_at DESC, id DESC LIMIT ?3)",
             params![app_type, prompt_id, MAX_VERSIONS_PER_PROMPT],
         )
         .map_err(db_err)?;
@@ -120,7 +142,7 @@ impl Database {
         let mut stmt = conn
             .prepare(&format!(
                 "SELECT {SELECT_COLS} FROM prompt_versions
-                 WHERE app_type = ?1 AND prompt_id = ?2 ORDER BY id DESC"
+                 WHERE app_type = ?1 AND prompt_id = ?2 ORDER BY created_at DESC, id DESC"
             ))
             .map_err(db_err)?;
         let rows = stmt
@@ -148,6 +170,7 @@ impl Database {
     /// per existing prompt, so the first edit after the upgrade has a base.
     pub(crate) fn migrate_v23_to_v24(conn: &Connection) -> Result<(), AppError> {
         Self::create_prompt_versions_table(conn)?;
+        Self::ensure_prompt_version_uids(conn)?;
         if !Self::table_exists(conn, "prompts")? {
             return Ok(());
         }

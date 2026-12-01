@@ -414,10 +414,31 @@ export const SETTINGS_REGISTRY: SettingEntry[] = [
   ),
   inSection(
     "advanced",
+    "cloudSync",
+    "folderSync",
+    "teamSync.folder.title",
+    "teamSync.folder.description",
+  ),
+  inSection(
+    "advanced",
     "teams",
     "teamBundles",
     "teamSync.team.title",
     "teamSync.team.subtitle",
+  ),
+  inSection(
+    "advanced",
+    "teams",
+    "teamPolicy",
+    "teamSync.policy.title",
+    "teamSync.policy.description",
+  ),
+  inSection(
+    "advanced",
+    "teams",
+    "teamSigning",
+    "teamSync.signing.title",
+    "teamSync.signing.description",
   ),
   inSection(
     "advanced",

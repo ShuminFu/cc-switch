@@ -237,6 +237,24 @@ fn template(lang: NotifyLang, kind: ActivityKind, weekly: bool) -> &'static str 
         (K::SecretDetected, L::Es) => "{app}: un prompt contenía un posible secreto ({kinds})",
         (K::SecretDetected, L::Ko) => "{app}: 프롬프트에 비밀 정보로 보이는 내용이 있었습니다({kinds})",
         (K::SecretDetected, L::PtBr) => "{app}: um prompt continha um possível segredo ({kinds})",
+
+        (K::TeamBundleUpdate, L::En) => "Team \"{service}\" published bundle version {to}",
+        (K::TeamBundleUpdate, L::Zh) => "团队「{service}」发布了配置包版本 {to}",
+        (K::TeamBundleUpdate, L::Ja) => "チーム「{service}」がバンドルのバージョン {to} を公開しました",
+        (K::TeamBundleUpdate, L::De) => "Team „{service}“ hat Bundle-Version {to} veröffentlicht",
+        (K::TeamBundleUpdate, L::Fr) => "L'équipe « {service} » a publié la version {to} du bundle",
+        (K::TeamBundleUpdate, L::Es) => "El equipo «{service}» publicó la versión {to} del paquete",
+        (K::TeamBundleUpdate, L::Ko) => "팀 \"{service}\"이(가) 번들 버전 {to}을(를) 게시했습니다",
+        (K::TeamBundleUpdate, L::PtBr) => "A equipe \"{service}\" publicou a versão {to} do pacote",
+
+        (K::TeamBundleInvalid, L::En) => "Team \"{service}\" bundle failed the signature check: {error}",
+        (K::TeamBundleInvalid, L::Zh) => "团队「{service}」的配置包未通过签名校验：{error}",
+        (K::TeamBundleInvalid, L::Ja) => "チーム「{service}」のバンドルが署名の検証に失敗しました: {error}",
+        (K::TeamBundleInvalid, L::De) => "Bundle von Team „{service}“ hat die Signaturprüfung nicht bestanden: {error}",
+        (K::TeamBundleInvalid, L::Fr) => "Le bundle de l'équipe « {service} » a échoué à la vérification de signature : {error}",
+        (K::TeamBundleInvalid, L::Es) => "El paquete del equipo «{service}» no superó la verificación de firma: {error}",
+        (K::TeamBundleInvalid, L::Ko) => "팀 \"{service}\" 번들의 서명 확인에 실패했습니다: {error}",
+        (K::TeamBundleInvalid, L::PtBr) => "O pacote da equipe \"{service}\" falhou na verificação de assinatura: {error}",
     }
 }
 

@@ -711,6 +711,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     let _tray = tray_builder.build(app)?;
     crate::services::webdav_auto_sync::start_worker(app_state.db.clone(), app.handle().clone());
     crate::services::s3_auto_sync::start_worker(app_state.db.clone(), app.handle().clone());
+    crate::services::sync_folder::start_worker(app_state.db.clone(), app.handle().clone());
+    crate::services::team_bundle::updates::start_worker(app_state.db.clone());
     // TS-02 / TS-04 / TS-06 background workers.
     crate::services::sync_poll::start_worker(app_state.db.clone(), app.handle().clone());
     crate::services::git_export::start_worker(app_state.db.clone());

@@ -63,6 +63,7 @@ import { CrashReportingSettings } from "@/components/settings/CrashReportingSett
 import { SessionSearchSettings } from "@/components/settings/SessionSearchSettings";
 import { SyncEncryptionSettings } from "@/components/settings/SyncEncryptionSettings";
 import { SyncMergePanel } from "@/components/settings/sync/SyncMergePanel";
+import { FolderSyncSection } from "@/components/settings/sync/FolderSyncSection";
 import { TeamBundlesSection } from "@/components/settings/team/TeamBundlesSection";
 import { GitExportSection } from "@/components/settings/team/GitExportSection";
 import { ScheduledBackupSection } from "@/components/settings/team/ScheduledBackupSection";
@@ -506,6 +507,7 @@ export function SettingsPage({
                               handleAutoSave({ syncPassphrase })
                             }
                           />
+                          <FolderSyncSection />
                           <SyncMergePanel />
                         </AccordionContent>
                       </AccordionItem>

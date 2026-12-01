@@ -1846,7 +1846,8 @@
       "unpricedRatePlaceholder": "不计入",
       "unpricedNote": "未定价用量按 {{rate}} / 百万 token 计",
       "latestSession": "最近会话 {{id}}",
-      "noSession": "本周期内没有会话"
+      "noSession": "本周期内没有会话",
+      "lockedByTeam": "已被团队 {{team}} 锁定"
     },
     "forecast": {
       "title": "月末预测",
@@ -3709,7 +3710,9 @@
       "key_rotated": "已在 {{providers}} 个供应商中轮换 API 密钥",
       "apply_rolled_back": "{{app}}：写入 {{provider}} 的配置时在 {{file}} 失败，已回滚所有文件（{{error}}）",
       "skill_updates_available": "有 {{count}} 个 Skill 可更新：{{skills}}",
-      "secret_detected": "{{app}}：提示词中疑似包含密钥（{{kinds}}）"
+      "secret_detected": "{{app}}：提示词中疑似包含密钥（{{kinds}}）",
+      "team_bundle_update": "团队「{{service}}」发布了配置包版本 {{to}}",
+      "team_bundle_invalid": "团队「{{service}}」的配置包未通过签名校验：{{error}}"
     },
     "notifyTitle": "同时发送系统通知",
     "kindLabels": {
@@ -3729,7 +3732,9 @@
       "key_rotated": "API 密钥轮换",
       "apply_rolled_back": "已回滚的配置写入",
       "skill_updates_available": "Skill 更新",
-      "secret_detected": "提示词中的密钥"
+      "secret_detected": "提示词中的密钥",
+      "team_bundle_update": "团队配置包更新",
+      "team_bundle_invalid": "无效的团队配置包"
     },
     "openInspector": "在请求日志中查看",
     "digestUptime": "{{name}}（{{app}}）：可用率 {{pct}}%，{{requests}} 个请求"
@@ -4036,8 +4041,7 @@
     },
     "merge": {
       "title": "按项目合并更改",
-      "descriptionOn": "供应商、MCP 服务器、Skills、提示词和项目逐项合并，不同设备上的修改都会保留。同一项目在两台设备上都被修改时，由你选择保留哪个版本。",
-      "descriptionOff": "旧模式：上传和下载会替换整个配置，两台设备同时修改时可能丢失更改。此选项将在后续版本中移除。"
+      "descriptionOn": "供应商、MCP 服务器、Skills、提示词和项目逐项合并，不同设备上的修改都会保留。同一项目在两台设备上都被修改时，由你选择保留哪个版本。"
     },
     "background": {
       "title": "在后台检查其他设备的更改",
@@ -4054,7 +4058,10 @@
       "skill_repo": "Skill 仓库",
       "setting": "设置",
       "agent": "子代理",
-      "command": "斜杠命令"
+      "command": "斜杠命令",
+      "routing_rule": "路由规则",
+      "provider_hook": "供应商钩子",
+      "prompt_version": "提示词版本"
     },
     "conflicts": {
       "title": "处理同步冲突",
@@ -4133,7 +4140,10 @@
       "keepLocal": "保留我的版本",
       "secretFor": "你的 {{field}} 密钥",
       "unchangedCount": "{{count}} 个项目未变化。",
-      "apply": "应用所选项"
+      "apply": "应用所选项",
+      "updateAvailable": "有新版本 {{version}}，请通过“检查更新”查看",
+      "checkAll": "立即检查所有团队",
+      "checkedAll": "已检查团队配置包"
     },
     "git": {
       "title": "Git 仓库",
@@ -4181,6 +4191,64 @@
       "rotate": "替换密钥",
       "done": "已在 {{count}} 个供应商中替换密钥",
       "partial": "已在 {{count}} 个供应商中替换密钥，部分失败：{{errors}}"
+    },
+    "folder": {
+      "title": "通过文件夹同步",
+      "description": "使用由 iCloud Drive、Dropbox、OneDrive 或网络共享在多台电脑之间保持同步的文件夹。更改会逐项合并，并使用同步口令加密。仅在未启用 WebDAV 或 S3 同步时使用。",
+      "enabled": "启用文件夹同步",
+      "path": "同步文件夹",
+      "browse": "选择文件夹",
+      "autoSync": "更改后自动同步",
+      "saved": "文件夹同步设置已保存",
+      "lastSync": "上次同步：{{time}}",
+      "conflictCopies": "云同步客户端在文件夹中留下了 {{count}} 个冲突副本。CC Switch 会忽略它们；两台电脑都同步后可将其删除。"
+    },
+    "policy": {
+      "title": "团队策略",
+      "description": "订阅期间，团队要求的预算、路由规则和代理设置保持锁定。不符合策略的项目会列在这里，不会被自动修改。",
+      "active": "团队策略已生效",
+      "lockedCounts": "已锁定：{{budgets}} 个预算、{{rules}} 条路由规则、{{proxy}} 项代理设置",
+      "compliant": "你的配置符合所有团队策略。",
+      "violations": "违反策略的项目",
+      "violation": {
+        "base_url": "{{team}}：供应商 {{detail}} 使用了团队不允许的 Base URL",
+        "budget": "{{team}}：预算“{{detail}}”缺失或与策略不一致",
+        "routing_rule": "{{team}}：路由规则“{{detail}}”缺失或与策略不一致",
+        "proxy": "{{team}}：代理设置 {{item}} 当前为 {{detail}}，策略要求其他值"
+      },
+      "summaryTitle": "此配置包包含团队策略",
+      "allowedBaseUrls": "允许的 Base URL",
+      "budgets": "要求的预算",
+      "routingRules": "路由规则",
+      "proxy": "代理设置",
+      "listenAddress": "监听地址",
+      "listenPort": "端口",
+      "enableLogging": "日志",
+      "autoFailover": "自动故障转移（{{app}}）",
+      "lockNote": "订阅期间这些设置保持锁定，退订后即可解锁。"
+    },
+    "signing": {
+      "title": "团队签名密钥（团队管理员）",
+      "description": "创建密钥对，直接在这里为配置包签名，无需 minisign。私钥使用你的口令加密并保存在系统钥匙串中；只需分享公钥或加入链接。",
+      "passphrase": "签名密钥口令（至少 8 个字符）",
+      "keyId": "密钥 ID：{{id}}",
+      "publicKey": "团队公钥",
+      "copyPublicKey": "复制公钥",
+      "replace": "更换密钥",
+      "generate": "创建签名密钥",
+      "generated": "已创建团队签名密钥",
+      "exportSigned": "导出并签名配置包",
+      "exported": "配置包已写入 {{path}}，签名已写入 {{sig}}",
+      "signFile": "为配置包文件签名…",
+      "signed": "签名已写入 {{sig}}",
+      "bundleUrl": "已发布配置包的 URL（用于加入链接）",
+      "copyJoinLink": "复制加入链接",
+      "copied": "已复制"
+    },
+    "join": {
+      "failed": "无法打开团队配置包：{{error}}",
+      "joined": "已加入 {{team}} 并应用了 {{count}} 项",
+      "confirm": "加入团队并应用所选项"
     }
   },
   "dbIntegrity": {

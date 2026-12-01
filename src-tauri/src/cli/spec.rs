@@ -94,6 +94,12 @@ pub const COMMANDS: &[CliCommand] = &[
         &["budgets"],
     ),
     cmd(
+        "budgets save <FILE>",
+        "Replace all budgets with the JSON list in FILE (team-locked budgets cannot change)",
+        &["budgets.save"],
+        &["budgets", "save", "budgets.json"],
+    ),
+    cmd(
         "session cost <SESSION>",
         "Show requests, tokens and cost logged for a session id",
         &["sessions.cost"],

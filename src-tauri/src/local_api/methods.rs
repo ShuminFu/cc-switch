@@ -5,6 +5,9 @@
 //! (generated into `docs/reference/local-api.md`); `dispatch` refuses
 //! anything not listed there. Protocol v2 methods live in
 //! [`super::methods_v2`].
+//!
+//! Budgets locked by a team policy (CL-02) cannot be changed or removed
+//! through `budgets.save` (`team.policy_locked`), exactly as in the UI.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -115,9 +118,24 @@ pub async fn dispatch(ctx: &ApiContext, method: &str, params: Value) -> Result<V
         // Handled per connection by the server; reaching here means the
         // CLI's database mode, which has no running app to listen to.
         "events.subscribe" | "events.unsubscribe" => Err(v2::events_need_app()),
+        "budgets.save" => blocking(ctx, move |c| save_budgets(&c, &params)).await,
         _ => return Err(MethodError::NotFound),
     };
     result.map_err(MethodError::App)
+}
+
+fn save_budgets(ctx: &ApiContext, params: &Value) -> Result<Value, AppError> {
+    use crate::services::usage_controls::budget::{self, Budget};
+    let raw = params
+        .get("budgets")
+        .cloned()
+        .ok_or_else(|| AppError::InvalidInput("missing parameter: budgets".into()))?;
+    let budgets: Vec<Budget> = serde_json::from_value(raw)
+        .map_err(|e| AppError::InvalidInput(format!("invalid budgets: {e}")))?;
+    budget::save_budgets(&ctx.state.db, &budgets)?;
+    ctx.state.proxy_service.invalidate_limit_cache();
+    ctx.events.refresh_tray();
+    v2::budgets_list(&ctx.state)
 }
 
 fn list_providers(state: &AppState, params: &Value) -> Result<Value, AppError> {

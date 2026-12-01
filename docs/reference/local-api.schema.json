@@ -684,9 +684,53 @@
       },
       "x-since": 2,
       "x-mutation": false,
-      "x-result": "`{ budgets: [{ budget, spentUsd, remainingUsd, percent, periodKey, exceeded, sessionId? }] }`",
+      "x-result": "`{ budgets: [{ budget, spentUsd, remainingUsd, percent, periodKey, exceeded, sessionId?, lockedByTeam }] }`",
       "x-errors": [],
       "x-cli": "cc-switch-cli budgets"
+    },
+    "budgets_save": {
+      "description": "Replace the whole budget list. Budgets locked by a team policy (CL-02) cannot be changed or removed.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "budgets.save"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "budgets": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "The complete list of budgets, as `budgets.list` returns them under `budget`"
+            }
+          },
+          "required": [
+            "budgets"
+          ]
+        }
+      },
+      "x-since": 2,
+      "x-mutation": true,
+      "x-result": "Same as `budgets.list`",
+      "x-errors": [
+        "team.policy_locked"
+      ],
+      "x-cli": "cc-switch-cli budgets save <FILE>"
     },
     "sessions_cost": {
       "description": "Requests, tokens and cost logged for one session id.",
@@ -1002,6 +1046,9 @@
         },
         {
           "$ref": "#/$defs/budgets_list"
+        },
+        {
+          "$ref": "#/$defs/budgets_save"
         },
         {
           "$ref": "#/$defs/sessions_cost"

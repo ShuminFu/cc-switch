@@ -58,8 +58,14 @@ fn parse_unsigned(url_str: &str) -> Result<DeepLinkImportRequest, AppError> {
         )));
     }
 
-    // Extract path (should be "/import")
+    // CL-04: `ccswitch://v1/team?url=…&pubkey=…&name=…`
     let path = url.path();
+    if path == "/team" {
+        let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        return super::team::parse_team_deeplink(&params, version, cfg!(debug_assertions));
+    }
+
+    // Extract path (should be "/import")
     if path != "/import" {
         return Err(AppError::InvalidInput(format!(
             "Invalid path: expected '/import', got '{path}'"
@@ -265,6 +271,8 @@ fn parse_provider_deeplink(
         scope: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
     })
 }
 
@@ -337,6 +345,8 @@ fn parse_prompt_deeplink(
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     })
@@ -407,6 +417,8 @@ fn parse_mcp_deeplink(
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     })
@@ -466,6 +478,8 @@ fn parse_skill_deeplink(
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     })

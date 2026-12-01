@@ -185,7 +185,20 @@ pub fn budgets_list(state: &AppState) -> Result<Value, AppError> {
         .iter()
         .map(|b| budget::status_of(&state.db, b, &now))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({ "budgets": serialize(&statuses)? }))
+    // CL-02: budgets installed by a team policy are read-only.
+    let locked = crate::services::team_bundle::policy::locks(&state.db).budget_ids;
+    let mut budgets = serialize(&statuses)?;
+    if let Some(items) = budgets.as_array_mut() {
+        for (item, status) in items.iter_mut().zip(&statuses) {
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert(
+                    "lockedByTeam".into(),
+                    json!(locked.contains(&status.budget.id)),
+                );
+            }
+        }
+    }
+    Ok(json!({ "budgets": budgets }))
 }
 
 pub fn session_cost(state: &AppState, params: &Value) -> Result<Value, AppError> {

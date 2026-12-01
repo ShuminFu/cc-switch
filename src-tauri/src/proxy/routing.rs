@@ -341,8 +341,63 @@ pub fn list_rules(db: &Database, app_type: &str) -> Result<Vec<RoutingRule>, App
         .map_err(|e| AppError::Database(e.to_string()))
 }
 
-/// Replace the rules of one app (list order = evaluation order).
+/// The stored columns of a rule that a save can change.
+#[derive(PartialEq)]
+struct StoredRow {
+    name: String,
+    enabled: bool,
+    sort_index: i64,
+    conditions: String,
+    target: String,
+    rewrite: Option<String>,
+}
+
+type PreviousRows = std::collections::HashMap<String, (StoredRow, i64, i64)>;
+
+fn previous_rows(conn: &rusqlite::Connection, app_type: &str) -> Result<PreviousRows, AppError> {
+    let db_err = |e: rusqlite::Error| AppError::Database(e.to_string());
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, name, enabled, sort_index, conditions, target_provider_id, model_rewrite,
+                    created_at, updated_at
+             FROM routing_rules WHERE app_type = ?1",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([app_type], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (
+                    StoredRow {
+                        name: r.get(1)?,
+                        enabled: r.get::<_, i64>(2)? != 0,
+                        sort_index: r.get(3)?,
+                        conditions: r.get(4)?,
+                        target: r.get(5)?,
+                        rewrite: r.get(6)?,
+                    },
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, i64>(8)?,
+                ),
+            ))
+        })
+        .map_err(db_err)?;
+    rows.collect::<Result<PreviousRows, _>>().map_err(db_err)
+}
+
+/// Replace the rules of one app (list order = evaluation order). Rules
+/// locked by a team policy (CL-02) must be kept unchanged.
 pub fn save_rules(
+    db: &Database,
+    app_type: &str,
+    rules: &[RoutingRule],
+) -> Result<Vec<RoutingRule>, AppError> {
+    crate::services::team_bundle::policy::check_routing_rules(db, app_type, rules)?;
+    store_rules(db, app_type, rules)
+}
+
+/// [`save_rules`] without the policy check (installing a team policy).
+pub(crate) fn store_rules(
     db: &Database,
     app_type: &str,
     rules: &[RoutingRule],
@@ -356,6 +411,9 @@ pub fn save_rules(
         let tx = conn
             .transaction()
             .map_err(|e| AppError::Database(e.to_string()))?;
+        // CL-01: unchanged rules keep their timestamps, so saving one rule
+        // does not make every rule of the app a sync change (or conflict).
+        let previous = previous_rows(&tx, app_type)?;
         tx.execute("DELETE FROM routing_rules WHERE app_type = ?1", [app_type])
             .map_err(|e| AppError::Database(e.to_string()))?;
         for (index, rule) in rules.iter().enumerate() {
@@ -370,11 +428,24 @@ pub fn save_rules(
                 .as_deref()
                 .map(str::trim)
                 .filter(|m| !m.is_empty());
+            let row = StoredRow {
+                name: rule.name.trim().to_string(),
+                enabled: rule.enabled,
+                sort_index: index as i64,
+                conditions: conditions.clone(),
+                target: rule.target_provider_id.clone(),
+                rewrite: rewrite.map(str::to_string),
+            };
+            let (created, updated) = match previous.get(&id) {
+                Some((old, c, u)) if *old == row => (*c, *u),
+                Some((_, c, _)) => (*c, now),
+                None => (now, now),
+            };
             tx.execute(
                 "INSERT OR REPLACE INTO routing_rules
                     (id, app_type, name, enabled, sort_index, conditions, target_provider_id,
                      model_rewrite, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 rusqlite::params![
                     id,
                     app_type,
@@ -384,7 +455,8 @@ pub fn save_rules(
                     conditions,
                     rule.target_provider_id,
                     rewrite,
-                    now,
+                    created,
+                    updated,
                 ],
             )
             .map_err(|e| AppError::Database(e.to_string()))?;

@@ -36,6 +36,12 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `team.signature_invalid` | team bundle signature does not verify with the subscription's key |
 | `team.bundle_contains_secret` | a team bundle carried an API key and was rejected |
 | `team.bundle_invalid` / `team.public_key_invalid` / `team.subscription_not_found` / `team.bundle_changed` | bundle / subscription problems |
+| `sync.folder_locked` | another machine holds the sync folder's lock file (CL-06); retry shortly |
+| `sync.folder_missing` / `sync.folder_invalid` / `sync.remote_too_large` | the sync folder is gone / not an absolute path / a sync file exceeds the size limit |
+| `team.policy_locked` | a team policy locks this budget, routing rule or proxy setting (CL-02); unsubscribe to change it |
+| `team.signing_key_missing` / `team.signing_key_exists` / `team.signing_key_unavailable` | no team signing key / one already exists / the keychain entry cannot be read (CL-05) |
+| `team.signing_passphrase_wrong` / `team.signing_passphrase_too_short` | wrong signing key passphrase / under 8 characters |
+| `deeplink.team_invalid` | a team join link has a non-HTTPS bundle URL, a malformed public key or a bad name (CL-04) |
 | `git_export.git_failed` / `git_export.path_required` | git CLI failed / no repository folder |
 | `backup.passphrase_required` / `backup.passphrase_wrong` / `backup.passphrase_too_short` / `backup.archive_invalid` / `backup.folder_required` | scheduled backup errors (TS-06) |
 | `key_rotation.key_not_found` / `key_rotation.same_key` / `key_rotation.new_key_required` | key rotation errors (TS-07) |

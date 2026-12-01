@@ -116,3 +116,10 @@ Settings keys: `prompt_compose.<app>` (`"true"`: several prompts between `<!-- c
 * Derived data, rebuilt idempotently from `proxy_request_logs`: every hour the raw logs still cover is recomputed (`rebuild_provider_uptime`) at startup, for the last two hours by the periodic job and by `get_provider_uptime`.
 * Retention (CO-10): right before raw logs are pruned, the rollup is rebuilt and the hours before the cutoff are frozen (`settings.provider_uptime_frozen_before`), so a later rebuild never recomputes them from the partial remainder; hourly rows are kept 90 days. The table is listed in the storage panel and is local-only (`SYNC_SKIP_TABLES` / `SYNC_PRESERVE_TABLES`).
 * The provider card shows a 30-day bar (`ProviderUptimeBar`), and the usage digest (CO-08) lists the busiest providers of the period, lowest uptime first, with their 30-day history (`DigestSummary.uptime`).
+
+## Synced prompt history (CL-01, v31)
+
+* `prompt_versions.uid TEXT` with a unique index: a content-derived id (first 32 hex digits of SHA-256 over app, prompt id, `created_at`, source, name and content; `dao::prompt_versions::prompt_version_uid`). The same version gets the same id on every device, so the history syncs record by record (`prompt_version:<uid>`) and merges as a set. Two identical rows on one device get `<uid>-<row id>` for the second one.
+* `ensure_prompt_version_uids` adds the column, fills it and creates the index; it runs from `create_tables` (before any migration inserts history rows) and as the v30 → v31 step. Idempotent.
+* History is read and pruned by `created_at DESC, id DESC` (synced rows are inserted later than they were written).
+* `routing_rules` and `provider_hooks` sync as records too (no schema change); `routing::save_rules` keeps the timestamps of unchanged rules.

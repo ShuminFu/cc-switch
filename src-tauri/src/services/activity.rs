@@ -38,11 +38,15 @@ pub enum ActivityKind {
     SkillUpdatesAvailable,
     /// RT-08: an outbound prompt contained what looks like a secret.
     SecretDetected,
+    /// CL-03: a team published a newer, correctly signed bundle.
+    TeamBundleUpdate,
+    /// CL-03: a team bundle failed its signature (or format) check.
+    TeamBundleInvalid,
 }
 
 impl ActivityKind {
     #[cfg(test)]
-    pub const ALL: [ActivityKind; 17] = [
+    pub const ALL: [ActivityKind; 19] = [
         ActivityKind::FailoverSwitched,
         ActivityKind::BreakerOpened,
         ActivityKind::LimitReached,
@@ -60,6 +64,8 @@ impl ActivityKind {
         ActivityKind::ApplyRolledBack,
         ActivityKind::SkillUpdatesAvailable,
         ActivityKind::SecretDetected,
+        ActivityKind::TeamBundleUpdate,
+        ActivityKind::TeamBundleInvalid,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -81,6 +87,8 @@ impl ActivityKind {
             ActivityKind::ApplyRolledBack => "apply_rolled_back",
             ActivityKind::SkillUpdatesAvailable => "skill_updates_available",
             ActivityKind::SecretDetected => "secret_detected",
+            ActivityKind::TeamBundleUpdate => "team_bundle_update",
+            ActivityKind::TeamBundleInvalid => "team_bundle_invalid",
         }
     }
 }

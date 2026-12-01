@@ -1846,7 +1846,8 @@
       "unpricedRatePlaceholder": "Nicht gezählt",
       "unpricedNote": "unbepreiste Nutzung zu {{rate}} / 1 Mio. Token",
       "latestSession": "letzte Sitzung {{id}}",
-      "noSession": "keine Sitzung in diesem Zeitraum"
+      "noSession": "keine Sitzung in diesem Zeitraum",
+      "lockedByTeam": "Vom Team {{team}} gesperrt"
     },
     "forecast": {
       "title": "Prognose zum Monatsende",
@@ -3709,7 +3710,9 @@
       "key_rotated": "API-Schlüssel in {{providers}} Anbietern rotiert",
       "apply_rolled_back": "{{app}}: Schreiben der Konfiguration für {{provider}} ist bei {{file}} fehlgeschlagen; alle Dateien wurden zurückgesetzt ({{error}})",
       "skill_updates_available": "Updates für {{count}} Skills verfügbar: {{skills}}",
-      "secret_detected": "{{app}}: Ein Prompt enthielt ein mögliches Geheimnis ({{kinds}})"
+      "secret_detected": "{{app}}: Ein Prompt enthielt ein mögliches Geheimnis ({{kinds}})",
+      "team_bundle_update": "Team „{{service}}“ hat Bundle-Version {{to}} veröffentlicht",
+      "team_bundle_invalid": "Bundle von Team „{{service}}“ hat die Signaturprüfung nicht bestanden: {{error}}"
     },
     "notifyTitle": "Zusätzlich eine Systembenachrichtigung anzeigen bei",
     "kindLabels": {
@@ -3729,7 +3732,9 @@
       "key_rotated": "API-Schlüssel-Rotationen",
       "apply_rolled_back": "Zurückgesetzte Konfigurationsänderungen",
       "skill_updates_available": "Skill-Updates",
-      "secret_detected": "Geheimnisse in Prompts"
+      "secret_detected": "Geheimnisse in Prompts",
+      "team_bundle_update": "Team-Bundle-Updates",
+      "team_bundle_invalid": "Ungültige Team-Bundles"
     },
     "openInspector": "Im Anfrageprotokoll öffnen",
     "digestUptime": "{{name}} ({{app}}): {{pct}} % Verfügbarkeit, {{requests}} Anfragen"
@@ -4036,8 +4041,7 @@
     },
     "merge": {
       "title": "Änderungen eintragsweise zusammenführen",
-      "descriptionOn": "Anbieter, MCP-Server, Skills, Prompts und Profile werden einzeln zusammengeführt, sodass Änderungen auf verschiedenen Geräten erhalten bleiben. Wurde derselbe Eintrag auf beiden Geräten geändert, wählst du die Version.",
-      "descriptionOff": "Alter Modus: Hoch- und Herunterladen ersetzen die gesamte Konfiguration. Gleichzeitige Änderungen auf zwei Geräten können verloren gehen. Diese Option wird in einer späteren Version entfernt."
+      "descriptionOn": "Anbieter, MCP-Server, Skills, Prompts und Profile werden einzeln zusammengeführt, sodass Änderungen auf verschiedenen Geräten erhalten bleiben. Wurde derselbe Eintrag auf beiden Geräten geändert, wählst du die Version."
     },
     "background": {
       "title": "Im Hintergrund nach Änderungen anderer Geräte suchen",
@@ -4054,7 +4058,10 @@
       "skill_repo": "Skill-Repository",
       "setting": "Einstellung",
       "agent": "Subagent",
-      "command": "Slash-Befehl"
+      "command": "Slash-Befehl",
+      "routing_rule": "Routing-Regel",
+      "provider_hook": "Anbieter-Hook",
+      "prompt_version": "Prompt-Version"
     },
     "conflicts": {
       "title": "Synchronisierungskonflikte auflösen",
@@ -4133,7 +4140,10 @@
       "keepLocal": "Meine Version behalten",
       "secretFor": "Dein Schlüssel für {{field}}",
       "unchangedCount": "{{count}} Einträge sind unverändert.",
-      "apply": "Auswahl übernehmen"
+      "apply": "Auswahl übernehmen",
+      "updateAvailable": "Version {{version}} ist verfügbar – mit „Nach Updates suchen“ prüfen",
+      "checkAll": "Alle Teams jetzt prüfen",
+      "checkedAll": "Team-Bundles geprüft"
     },
     "git": {
       "title": "Git-Repository",
@@ -4181,6 +4191,64 @@
       "rotate": "Schlüssel ersetzen",
       "done": "Schlüssel in {{count}} Anbietern ersetzt",
       "partial": "Schlüssel in {{count}} Anbietern ersetzt, einige fehlgeschlagen: {{errors}}"
+    },
+    "folder": {
+      "title": "Über einen Ordner synchronisieren",
+      "description": "Verwendet einen Ordner, den iCloud Drive, Dropbox, OneDrive oder eine Netzwerkfreigabe zwischen Ihren Computern abgleicht. Änderungen werden Element für Element zusammengeführt und mit der Sync-Passphrase verschlüsselt. Wird verwendet, wenn keine WebDAV- oder S3-Synchronisierung aktiv ist.",
+      "enabled": "Ordner-Synchronisierung aktivieren",
+      "path": "Sync-Ordner",
+      "browse": "Ordner wählen",
+      "autoSync": "Nach Änderungen automatisch synchronisieren",
+      "saved": "Einstellungen der Ordner-Synchronisierung gespeichert",
+      "lastSync": "Letzte Synchronisierung: {{time}}",
+      "conflictCopies": "Der Cloud-Client hat {{count}} Konfliktkopien im Ordner hinterlassen. CC Switch ignoriert sie; löschen Sie sie, sobald beide Computer synchronisiert haben."
+    },
+    "policy": {
+      "title": "Team-Richtlinien",
+      "description": "Von einem Team vorgegebene Budgets, Routing-Regeln und Proxy-Einstellungen bleiben gesperrt, solange Sie abonniert sind. Alles, was einer Richtlinie nicht entspricht, wird hier aufgeführt; nichts wird für Sie geändert.",
+      "active": "Team-Richtlinie aktiv",
+      "lockedCounts": "Gesperrt: {{budgets}} Budgets, {{rules}} Routing-Regeln, {{proxy}} Proxy-Einstellungen",
+      "compliant": "Ihre Konfiguration entspricht allen Team-Richtlinien.",
+      "violations": "Richtlinienverstöße",
+      "violation": {
+        "base_url": "{{team}}: Anbieter {{detail}} verwendet eine Basis-URL, die das Team nicht erlaubt",
+        "budget": "{{team}}: Das Budget „{{detail}}“ fehlt oder weicht von der Richtlinie ab",
+        "routing_rule": "{{team}}: Die Routing-Regel „{{detail}}“ fehlt oder weicht von der Richtlinie ab",
+        "proxy": "{{team}}: Proxy-Einstellung {{item}} ist {{detail}}, die Richtlinie verlangt einen anderen Wert"
+      },
+      "summaryTitle": "Dieses Bundle enthält eine Team-Richtlinie",
+      "allowedBaseUrls": "Erlaubte Basis-URLs",
+      "budgets": "Vorgegebene Budgets",
+      "routingRules": "Routing-Regeln",
+      "proxy": "Proxy-Einstellungen",
+      "listenAddress": "Listen-Adresse",
+      "listenPort": "Port",
+      "enableLogging": "Protokollierung",
+      "autoFailover": "Automatischer Failover ({{app}})",
+      "lockNote": "Diese bleiben gesperrt, solange Sie abonniert sind; das Abbestellen entsperrt sie."
+    },
+    "signing": {
+      "title": "Team-Signaturschlüssel (Team-Admins)",
+      "description": "Erstellen Sie ein Schlüsselpaar, um Bundles hier statt mit minisign zu signieren. Der geheime Schlüssel wird mit Ihrer Passphrase verschlüsselt und im System-Schlüsselbund gespeichert; teilen Sie nur den öffentlichen Schlüssel oder einen Beitrittslink.",
+      "passphrase": "Passphrase des Signaturschlüssels (mindestens 8 Zeichen)",
+      "keyId": "Schlüssel-ID: {{id}}",
+      "publicKey": "Öffentlicher Team-Schlüssel",
+      "copyPublicKey": "Öffentlichen Schlüssel kopieren",
+      "replace": "Schlüssel ersetzen",
+      "generate": "Signaturschlüssel erstellen",
+      "generated": "Team-Signaturschlüssel erstellt",
+      "exportSigned": "Bundle exportieren und signieren",
+      "exported": "Bundle nach {{path}} und Signatur nach {{sig}} geschrieben",
+      "signFile": "Bundle-Datei signieren…",
+      "signed": "Signatur nach {{sig}} geschrieben",
+      "bundleUrl": "URL des veröffentlichten Bundles (für den Beitrittslink)",
+      "copyJoinLink": "Beitrittslink kopieren",
+      "copied": "Kopiert"
+    },
+    "join": {
+      "failed": "Team-Bundle konnte nicht geöffnet werden: {{error}}",
+      "joined": "{{team}} beigetreten und {{count}} Elemente angewendet",
+      "confirm": "Team beitreten und Auswahl anwenden"
     }
   },
   "dbIntegrity": {

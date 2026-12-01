@@ -231,6 +231,8 @@ fn test_build_gemini_provider_with_model() {
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     };
@@ -288,6 +290,8 @@ fn test_build_gemini_provider_without_model() {
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     };
@@ -338,6 +342,8 @@ fn test_deeplink_usage_script_does_not_copy_provider_credentials() {
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     };
@@ -391,6 +397,8 @@ fn test_deeplink_usage_script_omits_explicit_credentials_that_match_provider() {
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     };
@@ -443,6 +451,8 @@ fn test_deeplink_usage_script_preserves_distinct_usage_credentials() {
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     };
@@ -500,6 +510,8 @@ fn test_parse_and_merge_config_claude() {
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     };
@@ -627,6 +639,8 @@ fn test_parse_and_merge_config_url_override() {
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     };
@@ -694,6 +708,8 @@ fn test_build_claude_provider_preserves_custom_env_fields() {
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     };
@@ -753,6 +769,8 @@ fn test_build_claude_provider_without_config_unchanged() {
         usage_auto_interval: None,
         signature_status: None,
         signer_key_id: None,
+        team_url: None,
+        public_key: None,
         action: None,
         scope: None,
     };

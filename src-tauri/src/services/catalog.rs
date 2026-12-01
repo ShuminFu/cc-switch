@@ -83,6 +83,14 @@ fn decode_b64_text(field: &str, b64: &str) -> Result<String, AppError> {
     String::from_utf8(bytes).map_err(|e| AppError::InvalidInput(format!("{field}: {e}")))
 }
 
+/// Check that `pubkey_b64` is a usable minisign public key (base64 of the
+/// key file, as `tauri signer generate` prints it).
+pub fn validate_public_key(pubkey_b64: &str) -> Result<(), AppError> {
+    minisign_verify::PublicKey::decode(&decode_b64_text("pubkey", pubkey_b64)?)
+        .map(|_| ())
+        .map_err(|e| AppError::InvalidInput(format!("invalid public key: {e}")))
+}
+
 /// Verify `data` against a `tauri signer` signature (base64 of a minisign
 /// signature file) and public key (base64 of a minisign public key file).
 pub fn verify(data: &[u8], signature_b64: &str, pubkey_b64: &str) -> Result<(), AppError> {

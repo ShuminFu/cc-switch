@@ -13,7 +13,7 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter};
 
 use crate::database::Database;
-use crate::services::sync_local::{self, SyncMode};
+use crate::services::sync_local;
 use crate::services::sync_merge::{self, SyncOutcomeStatus};
 
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -36,12 +36,16 @@ fn enabled() -> Option<Duration> {
     ))
 }
 
-async fn poll_once(db: &Arc<Database>, app: &AppHandle) -> Result<(), crate::error::AppError> {
+/// One background poll: a pull-only record merge (CA-12: the only mode).
+pub(crate) async fn poll_outcome(
+    db: &Arc<Database>,
+) -> Result<sync_merge::SyncOutcome, crate::error::AppError> {
     let empty = std::collections::HashMap::new();
-    let outcome = match sync_local::sync_mode() {
-        SyncMode::Merge => sync_merge::run_active(db, &empty, "poll", true).await?,
-        SyncMode::Snapshot => snapshot_pull(db).await?,
-    };
+    sync_merge::run_active(db, &empty, "poll", true).await
+}
+
+async fn poll_once(db: &Arc<Database>, app: &AppHandle) -> Result<(), crate::error::AppError> {
+    let outcome = poll_outcome(db).await?;
     if matches!(
         outcome.status,
         SyncOutcomeStatus::RemoteApplied | SyncOutcomeStatus::Conflicts
@@ -58,76 +62,28 @@ async fn poll_once(db: &Arc<Database>, app: &AppHandle) -> Result<(), crate::err
     Ok(())
 }
 
-/// Snapshot mode: download the whole remote snapshot when its manifest
-/// changed and nothing local is waiting to be uploaded.
-async fn snapshot_pull(
-    db: &Arc<Database>,
-) -> Result<sync_merge::SyncOutcome, crate::error::AppError> {
-    use crate::services::sync_transport::TransportKind;
-    let mut none = sync_merge::SyncOutcome {
-        status: SyncOutcomeStatus::Unchanged,
-        applied_remote: 0,
-        kept_local: 0,
-        conflicts: Vec::new(),
-        manifest_hash: None,
-    };
-    let Some(active) = crate::services::sync_transport::active() else {
-        return Ok(none);
-    };
-    let Some(remote) = sync_merge::fetch_manifest(active.transport.as_ref()).await? else {
-        return Ok(none);
-    };
-    if active.status.last_remote_manifest_hash.as_deref() == Some(remote.hash.as_str()) {
-        return Ok(none);
-    }
-    let device = sync_local::device_id();
-    if crate::services::sync_records::unsynced_changes(db, &device)? > 0 {
-        none.status = SyncOutcomeStatus::LocalChangesPending;
-        return Ok(none);
-    }
-    let _w = crate::services::webdav_auto_sync::AutoSyncSuppressionGuard::new();
-    let _s = crate::services::s3_auto_sync::AutoSyncSuppressionGuard::new();
-    match active.kind {
-        TransportKind::WebDav => {
-            let Some(mut s) = crate::settings::get_webdav_sync_settings() else {
-                return Ok(none);
-            };
-            crate::services::webdav_sync::run_with_sync_lock(
-                crate::services::webdav_sync::download(db, &mut s),
-            )
-            .await?;
-        }
-        TransportKind::S3 => {
-            let Some(mut s) = crate::settings::get_s3_sync_settings() else {
-                return Ok(none);
-            };
-            crate::services::s3_sync::run_with_sync_lock(crate::services::s3_sync::download(
-                db, &mut s,
-            ))
-            .await?;
-        }
-    }
-    sync_merge::post_apply_sync(db);
-    crate::services::activity::record(
-        db,
-        crate::services::activity::ActivityKind::SyncRemoteApplied,
-        None,
-        json!({ "service": active.transport.label(), "changes": 1, "source": "poll" }),
-    );
-    none.status = SyncOutcomeStatus::RemoteApplied;
-    none.applied_remote = 1;
-    Ok(none)
-}
-
-/// Auto sync after a local change in merge mode (used by the WebDAV/S3
-/// auto-sync workers).
+/// Auto sync after a local change (used by the WebDAV/S3/folder auto-sync
+/// workers).
 pub(crate) async fn auto_merge(
     db: &Arc<Database>,
     app: &AppHandle,
 ) -> Result<(), crate::error::AppError> {
     let empty = std::collections::HashMap::new();
+    let active = crate::services::sync_transport::active();
+    let had_error = active
+        .as_ref()
+        .is_some_and(|a| a.status.last_error.is_some());
     match sync_merge::run_active(db, &empty, "auto", false).await {
         Ok(outcome) => {
+            // FEAT-15: auto sync runs often; only report a recovery.
+            if had_error {
+                crate::services::activity::record(
+                    db,
+                    crate::services::activity::ActivityKind::SyncDone,
+                    None,
+                    json!({ "service": active.map(|a| a.transport.label()).unwrap_or("Sync") }),
+                );
+            }
             let _ = app.emit(
                 "webdav-sync-status-updated",
                 json!({ "source": "auto", "status": "success" }),

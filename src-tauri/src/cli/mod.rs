@@ -75,6 +75,9 @@ pub enum Command {
     ProxyStart,
     ProxyStop,
     Budgets,
+    BudgetsSave {
+        file: String,
+    },
     SessionCost {
         session: String,
     },
@@ -220,6 +223,10 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
         ["proxy", "stop"] => Command::ProxyStop,
         ["proxy", ..] => return Err("usage: proxy status | start | stop [--restore]".into()),
         ["budgets"] | ["budgets", "list"] => Command::Budgets,
+        ["budgets", "save", file] => Command::BudgetsSave {
+            file: file.to_string(),
+        },
+        ["budgets", ..] => return Err("usage: budgets [list] | budgets save <FILE>".into()),
         ["session", "cost", session] => Command::SessionCost {
             session: session.to_string(),
         },
@@ -651,6 +658,15 @@ async fn run_command(
                 .await
         }
         Command::Budgets => backend.call("budgets.list", json!({})).await,
+        Command::BudgetsSave { file } => {
+            let text =
+                std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?;
+            let budgets: Value =
+                serde_json::from_str(&text).map_err(|e| format!("{file}: invalid JSON: {e}"))?;
+            backend
+                .call("budgets.save", json!({ "budgets": budgets }))
+                .await
+        }
         Command::SessionCost { session } => {
             backend
                 .call("sessions.cost", json!({ "sessionId": session }))

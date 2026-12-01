@@ -35,6 +35,7 @@ import type { ExportDataset } from "./ExportDataset";
 import type { ExportFilter } from "./ExportFilter";
 import type { ExportFormat } from "./ExportFormat";
 import type { FailoverPolicy } from "./FailoverPolicy";
+import type { FolderSyncSettings } from "./FolderSyncSettings";
 import type { GitExportResult } from "./GitExportResult";
 import type { GitExportSettings } from "./GitExportSettings";
 import type { GitImportResult } from "./GitImportResult";
@@ -112,6 +113,8 @@ import type { StorageInfo } from "./StorageInfo";
 import type { SyncDevice } from "./SyncDevice";
 import type { SyncOutcome } from "./SyncOutcome";
 import type { SyncPreferences } from "./SyncPreferences";
+import type { TeamPolicyStatus } from "./TeamPolicyStatus";
+import type { TeamSigningKey } from "./TeamSigningKey";
 import type { TeamSubscription } from "./TeamSubscription";
 import type { UnpricedUsage } from "./UnpricedUsage";
 import type { WebhookSettings } from "./WebhookSettings";
@@ -271,6 +274,16 @@ export const commands = {
   getCodexOauthModels: <R = unknown>(args?: { accountId?: string | null }) => invoke<R>("get_codex_oauth_models", args),
   getCodexOauthQuota: <R = unknown>(args?: { accountId?: string | null }) => invoke<R>("get_codex_oauth_quota", args),
   getCodingPlanQuota: <R = unknown>(args: { baseUrl: string; apiKey: string; accessKeyId?: string | null; secretAccessKey?: string | null; codingPlanProvider?: string | null; teamOrganizationId?: string | null; teamProjectId?: string | null }) => invoke<R>("get_coding_plan_quota", args),
+  checkTeamBundleUpdates: () => invoke<TeamSubscription[]>("check_team_bundle_updates"),
+  deleteTeamSigningKey: () => invoke<void>("delete_team_signing_key"),
+  exportSignedTeamBundle: (args: { team: string; bundleVersion: number; path: string; passphrase: string }) => invoke<string>("export_signed_team_bundle", args),
+  generateTeamSigningKey: (args: { passphrase: string; replace: boolean }) => invoke<TeamSigningKey>("generate_team_signing_key", args),
+  getFolderSyncSettings: () => invoke<FolderSyncSettings>("get_folder_sync_settings"),
+  getTeamPolicyStatus: () => invoke<TeamPolicyStatus>("get_team_policy_status"),
+  getTeamSigningKey: () => invoke<TeamSigningKey | null>("get_team_signing_key"),
+  previewTeamJoin: (args: { url: string; publicKey: string }) => invoke<BundlePreview>("preview_team_join", args),
+  setFolderSyncSettings: (args: { enabled: boolean; path: string; autoSync: boolean }) => invoke<FolderSyncSettings>("set_folder_sync_settings", args),
+  signTeamBundleFile: (args: { path: string; passphrase: string }) => invoke<string>("sign_team_bundle_file", args),
   extractCommonConfigSnippet: (args: { appType: string; settingsConfig?: string | null }) => invoke<string>("extract_common_config_snippet", args),
   getAppConfigPath: () => invoke<string>("get_app_config_path"),
   getClaudeCodeConfigPath: () => invoke<string>("get_claude_code_config_path"),

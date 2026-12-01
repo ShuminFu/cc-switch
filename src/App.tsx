@@ -67,6 +67,7 @@ const EditProviderDialog = lazy(() =>
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
+import { TeamJoinDialog } from "@/components/settings/team/TeamJoinDialog";
 import { DatabaseIntegrityDialog } from "@/components/DatabaseIntegrityDialog";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 
@@ -512,6 +513,7 @@ function App() {
       />
 
       <DeepLinkImportDialog />
+      <TeamJoinDialog />
       <DatabaseIntegrityDialog />
       <OnboardingWizard />
       <CommandPalette

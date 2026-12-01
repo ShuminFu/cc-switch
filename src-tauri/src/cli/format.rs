@@ -180,6 +180,7 @@ pub fn human(cmd: &Command, v: &Value, remote: bool) -> String {
             },
         ),
         Command::Budgets
+        | Command::BudgetsSave { .. }
         | Command::SessionCost { .. }
         | Command::McpList
         | Command::McpToggle { .. }
@@ -215,7 +216,7 @@ fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
 /// EX-05 commands.
 fn v2(cmd: &Command, v: &Value, out: &mut String) {
     match cmd {
-        Command::Budgets => {
+        Command::Budgets | Command::BudgetsSave { .. } => {
             if list(v, "budgets").next().is_none() {
                 out.push_str("no budgets\n");
             }

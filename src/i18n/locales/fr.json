@@ -1846,7 +1846,8 @@
       "unpricedRatePlaceholder": "Non compté",
       "unpricedNote": "usage sans prix à {{rate}} / 1 M jetons",
       "latestSession": "dernière session {{id}}",
-      "noSession": "aucune session sur cette période"
+      "noSession": "aucune session sur cette période",
+      "lockedByTeam": "Verrouillé par l'équipe {{team}}"
     },
     "forecast": {
       "title": "Prévision de fin de mois",
@@ -3709,7 +3710,9 @@
       "key_rotated": "Clé API renouvelée dans {{providers}} fournisseurs",
       "apply_rolled_back": "{{app}} : l'écriture de la configuration pour {{provider}} a échoué sur {{file}} ; tous les fichiers ont été restaurés ({{error}})",
       "skill_updates_available": "Mises à jour disponibles pour {{count}} skills : {{skills}}",
-      "secret_detected": "{{app}} : un prompt contenait un secret possible ({{kinds}})"
+      "secret_detected": "{{app}} : un prompt contenait un secret possible ({{kinds}})",
+      "team_bundle_update": "L'équipe « {{service}} » a publié la version {{to}} du bundle",
+      "team_bundle_invalid": "Le bundle de l'équipe « {{service}} » a échoué à la vérification de signature : {{error}}"
     },
     "notifyTitle": "Afficher aussi une notification système pour",
     "kindLabels": {
@@ -3729,7 +3732,9 @@
       "key_rotated": "Renouvellements de clé API",
       "apply_rolled_back": "Écritures de configuration annulées",
       "skill_updates_available": "Mises à jour de skills",
-      "secret_detected": "Secrets dans les prompts"
+      "secret_detected": "Secrets dans les prompts",
+      "team_bundle_update": "Mises à jour des bundles d'équipe",
+      "team_bundle_invalid": "Bundles d'équipe invalides"
     },
     "openInspector": "Ouvrir dans l'inspecteur",
     "digestUptime": "{{name}} ({{app}}) : {{pct}} % de disponibilité, {{requests}} requêtes"
@@ -4036,8 +4041,7 @@
     },
     "merge": {
       "title": "Fusionner les modifications élément par élément",
-      "descriptionOn": "Fournisseurs, serveurs MCP, skills, prompts et profils sont fusionnés un par un, ce qui conserve les modifications faites sur différents appareils. Si le même élément a changé sur les deux appareils, vous choisissez la version qui l'emporte.",
-      "descriptionOff": "Mode hérité : l'envoi et le téléchargement remplacent toute la configuration. Des modifications simultanées sur deux appareils peuvent être perdues. Cette option sera supprimée dans une version future."
+      "descriptionOn": "Fournisseurs, serveurs MCP, skills, prompts et profils sont fusionnés un par un, ce qui conserve les modifications faites sur différents appareils. Si le même élément a changé sur les deux appareils, vous choisissez la version qui l'emporte."
     },
     "background": {
       "title": "Vérifier en arrière-plan les modifications des autres appareils",
@@ -4054,7 +4058,10 @@
       "skill_repo": "Dépôt de skills",
       "setting": "Paramètre",
       "agent": "Sous-agent",
-      "command": "Commande slash"
+      "command": "Commande slash",
+      "routing_rule": "Règle de routage",
+      "provider_hook": "Hook de fournisseur",
+      "prompt_version": "Version de prompt"
     },
     "conflicts": {
       "title": "Résoudre les conflits de synchronisation",
@@ -4133,7 +4140,10 @@
       "keepLocal": "Garder ma version",
       "secretFor": "Votre clé pour {{field}}",
       "unchangedCount": "{{count}} éléments sont inchangés.",
-      "apply": "Appliquer la sélection"
+      "apply": "Appliquer la sélection",
+      "updateAvailable": "La version {{version}} est disponible — examinez-la avec « Rechercher des mises à jour »",
+      "checkAll": "Vérifier toutes les équipes maintenant",
+      "checkedAll": "Bundles d'équipe vérifiés"
     },
     "git": {
       "title": "Dépôt Git",
@@ -4181,6 +4191,64 @@
       "rotate": "Remplacer la clé",
       "done": "Clé remplacée dans {{count}} fournisseurs",
       "partial": "Clé remplacée dans {{count}} fournisseurs ; certains ont échoué : {{errors}}"
+    },
+    "folder": {
+      "title": "Synchroniser via un dossier",
+      "description": "Utilise un dossier qu'iCloud Drive, Dropbox, OneDrive ou un partage réseau maintient synchronisé entre vos ordinateurs. Les modifications sont fusionnées élément par élément et chiffrées avec la phrase secrète de synchronisation. Utilisé lorsqu'aucune synchronisation WebDAV ou S3 n'est activée.",
+      "enabled": "Activer la synchronisation par dossier",
+      "path": "Dossier de synchronisation",
+      "browse": "Choisir un dossier",
+      "autoSync": "Synchroniser automatiquement après les modifications",
+      "saved": "Paramètres de synchronisation par dossier enregistrés",
+      "lastSync": "Dernière synchronisation : {{time}}",
+      "conflictCopies": "Le client cloud a laissé {{count}} copies en conflit dans le dossier. CC Switch les ignore ; supprimez-les une fois les deux ordinateurs synchronisés."
+    },
+    "policy": {
+      "title": "Politiques d'équipe",
+      "description": "Les budgets, règles de routage et paramètres de proxy imposés par une équipe restent verrouillés tant que vous êtes abonné. Tout ce qui ne respecte pas une politique est listé ici ; rien n'est modifié à votre place.",
+      "active": "Politique d'équipe active",
+      "lockedCounts": "Verrouillés : {{budgets}} budgets, {{rules}} règles de routage, {{proxy}} paramètres de proxy",
+      "compliant": "Votre configuration respecte toutes les politiques d'équipe.",
+      "violations": "Non-conformités",
+      "violation": {
+        "base_url": "{{team}} : le fournisseur {{detail}} utilise une URL de base que l'équipe n'autorise pas",
+        "budget": "{{team}} : le budget « {{detail}} » est absent ou diffère de la politique",
+        "routing_rule": "{{team}} : la règle de routage « {{detail}} » est absente ou diffère de la politique",
+        "proxy": "{{team}} : le paramètre de proxy {{item}} vaut {{detail}}, la politique exige une autre valeur"
+      },
+      "summaryTitle": "Ce bundle contient une politique d'équipe",
+      "allowedBaseUrls": "URL de base autorisées",
+      "budgets": "Budgets requis",
+      "routingRules": "Règles de routage",
+      "proxy": "Paramètres de proxy",
+      "listenAddress": "Adresse d'écoute",
+      "listenPort": "Port",
+      "enableLogging": "Journalisation",
+      "autoFailover": "Basculement automatique ({{app}})",
+      "lockNote": "Ils restent verrouillés tant que vous êtes abonné ; se désabonner les déverrouille."
+    },
+    "signing": {
+      "title": "Clé de signature de l'équipe (administrateurs)",
+      "description": "Créez une paire de clés pour signer les bundles ici plutôt qu'avec minisign. La clé secrète est chiffrée avec votre phrase secrète et conservée dans le trousseau du système ; ne partagez que la clé publique ou un lien d'adhésion.",
+      "passphrase": "Phrase secrète de la clé de signature (8 caractères minimum)",
+      "keyId": "ID de clé : {{id}}",
+      "publicKey": "Clé publique de l'équipe",
+      "copyPublicKey": "Copier la clé publique",
+      "replace": "Remplacer la clé",
+      "generate": "Créer la clé de signature",
+      "generated": "Clé de signature de l'équipe créée",
+      "exportSigned": "Exporter et signer le bundle",
+      "exported": "Bundle écrit dans {{path}}, signature dans {{sig}}",
+      "signFile": "Signer un fichier de bundle…",
+      "signed": "Signature écrite dans {{sig}}",
+      "bundleUrl": "URL du bundle publié (pour le lien d'adhésion)",
+      "copyJoinLink": "Copier le lien d'adhésion",
+      "copied": "Copié"
+    },
+    "join": {
+      "failed": "Impossible d'ouvrir le bundle de l'équipe : {{error}}",
+      "joined": "Vous avez rejoint {{team}} et appliqué {{count}} éléments",
+      "confirm": "Rejoindre l'équipe et appliquer la sélection"
     }
   },
   "dbIntegrity": {

@@ -26,7 +26,6 @@ function wrap(node: ReactNode) {
 
 const prefs = {
   deviceId: "dev-a",
-  syncMode: "merge",
   backgroundPoll: true,
   pollIntervalMinutes: 10,
 };
@@ -86,7 +85,7 @@ describe("TS-01/02/05 sync panel", () => {
     );
   });
 
-  it("switches to snapshot mode and asks for a rotated passphrase", async () => {
+  it("has no snapshot toggle, saves preferences and asks for a rotated passphrase", async () => {
     const saved: unknown[] = [];
     const accepted: unknown[] = [];
     server.use(
@@ -110,11 +109,17 @@ describe("TS-01/02/05 sync panel", () => {
       }),
     );
     wrap(<SyncMergePanel />);
+    // CA-12: merge is the only mode; the legacy toggle is gone.
     fireEvent.click(
-      await screen.findByRole("switch", { name: "teamSync.merge.title" }),
+      await screen.findByRole("switch", {
+        name: "teamSync.background.title",
+      }),
     );
+    expect(
+      screen.queryByRole("switch", { name: "teamSync.merge.title" }),
+    ).not.toBeInTheDocument();
     await waitFor(() =>
-      expect(saved).toEqual([{ ...prefs, syncMode: "snapshot" }]),
+      expect(saved).toEqual([{ ...prefs, backgroundPoll: false }]),
     );
 
     emitTauriEvent("sync-background-updated", { status: "passphraseRotated" });
