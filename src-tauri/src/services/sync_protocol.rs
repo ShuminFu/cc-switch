@@ -588,6 +588,10 @@ pub(crate) fn endpoint_hosts(settings: &serde_json::Value) -> std::collections::
                         }
                     }
                 }
+    // FIX-33: the writes below are the download itself; they never trigger
+    // an upload, while edits made on other threads meanwhile still do once
+    // the download finishes.
+    let _applying = super::auto_sync::ApplyingDownloadGuard::new();
             }
             _ => {}
         }

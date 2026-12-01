@@ -20,8 +20,7 @@
 use std::cell::Cell;
 use std::future::Future;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -55,29 +54,88 @@ pub(crate) fn is_local_only_setting(key: &str) -> bool {
 
 // ─── Suppression ─────────────────────────────────────────────
 
-static DOWNLOAD_SUPPRESS_DEPTH: AtomicUsize = AtomicUsize::new(0);
+/// Downloads in progress, and the first sync-table change that arrived from
+/// outside a download meanwhile (see [`should_enqueue`]).
+struct DownloadState {
+    depth: usize,
+    pending: Option<String>,
+}
+
+static DOWNLOAD_STATE: Mutex<DownloadState> = Mutex::new(DownloadState {
+    depth: 0,
+    pending: None,
+});
+
+fn download_state() -> std::sync::MutexGuard<'static, DownloadState> {
+    DOWNLOAD_STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 thread_local! {
     static LOCAL_ONLY_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static APPLYING_DOWNLOAD_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Held while a downloaded snapshot is applied: no backend uploads the
-/// resulting changes.
+/// Held while a download is in progress: no backend uploads while it runs.
+///
+/// FIX-33: a change the user makes meanwhile (any sync-table write that is
+/// not the snapshot being applied, see [`ApplyingDownloadGuard`]) is marked
+/// pending and uploaded when the last download finishes, instead of being
+/// dropped until the next edit.
 pub(crate) struct DownloadSuppressionGuard(());
 
 impl DownloadSuppressionGuard {
     pub(crate) fn new() -> Self {
-        DOWNLOAD_SUPPRESS_DEPTH.fetch_add(1, Ordering::SeqCst);
+        download_state().depth += 1;
         Self(())
     }
 }
 
 impl Drop for DownloadSuppressionGuard {
     fn drop(&mut self) {
-        let _ = DOWNLOAD_SUPPRESS_DEPTH.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
-            Some(v.saturating_sub(1))
-        });
+        let pending = {
+            let mut state = download_state();
+            state.depth = state.depth.saturating_sub(1);
+            if state.depth == 0 {
+                state.pending.take()
+            } else {
+                None
+            }
+        };
+        if let Some(table) = pending {
+            log::info!("[AutoSync] uploading a change made during the download (table={table})");
+            flush_pending_change(&table);
+        }
     }
+}
+
+/// Held (on the applying thread) while a downloaded snapshot is written to
+/// the database: these writes are the download itself and never sync.
+pub(crate) struct ApplyingDownloadGuard(());
+
+impl ApplyingDownloadGuard {
+    pub(crate) fn new() -> Self {
+        APPLYING_DOWNLOAD_DEPTH.with(|d| d.set(d.get() + 1));
+        Self(())
+    }
+}
+
+impl Drop for ApplyingDownloadGuard {
+    fn drop(&mut self) {
+        APPLYING_DOWNLOAD_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Pending changes flushed when a download finished (tests).
+    pub(crate) static FLUSHED: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn flush_pending_change(table: &str) {
+    #[cfg(test)]
+    FLUSHED.with(|f| f.borrow_mut().push(table.to_string()));
+    route_change(table, &[WEBDAV.sender(), S3.sender()]);
 }
 
 /// Held (on the writing thread) around a write of a local-only setting.
@@ -96,8 +154,15 @@ impl Drop for LocalOnlyWriteGuard {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn is_auto_sync_suppressed() -> bool {
-    DOWNLOAD_SUPPRESS_DEPTH.load(Ordering::SeqCst) > 0 || LOCAL_ONLY_DEPTH.with(|d| d.get() > 0)
+    download_state().depth > 0 || is_local_or_download_write()
+}
+
+/// Whether the current thread is writing local-only data or applying a
+/// downloaded snapshot.
+fn is_local_or_download_write() -> bool {
+    LOCAL_ONLY_DEPTH.with(|d| d.get() > 0) || APPLYING_DOWNLOAD_DEPTH.with(|d| d.get() > 0)
 }
 
 /// Tables whose changes are part of a sync snapshot.
@@ -116,9 +181,19 @@ pub fn should_trigger_for_table(table: &str) -> bool {
     )
 }
 
-/// Whether a change to `table` (on the current thread) should be uploaded.
+/// Whether a change to `table` (on the current thread) should be uploaded
+/// now. A change made while a download runs is not, but it is remembered and
+/// uploaded once the download finishes (FIX-33).
 pub(crate) fn should_enqueue(table: &str) -> bool {
-    !is_auto_sync_suppressed() && should_trigger_for_table(table)
+    if !should_trigger_for_table(table) || is_local_or_download_write() {
+        return false;
+    }
+    let mut state = download_state();
+    if state.depth > 0 {
+        state.pending.get_or_insert_with(|| table.to_string());
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -476,14 +551,20 @@ mod tests {
 
         let target = Database::memory().unwrap();
         DECISIONS.with(|d| d.borrow_mut().clear());
+        FLUSHED.with(|f| f.borrow_mut().clear());
         {
             let _download = DownloadSuppressionGuard::new();
+            let _applying = ApplyingDownloadGuard::new();
             target.import_sql_string_for_sync(&sql).unwrap();
         }
         let during: Vec<(String, bool)> = DECISIONS.with(|d| d.borrow_mut().drain(..).collect());
         assert!(
             during.iter().all(|(_, enqueued)| !enqueued),
             "download writes were enqueued: {during:?}"
+        );
+        assert!(
+            FLUSHED.with(|f| f.borrow().is_empty()),
+            "the download's own writes must not be uploaded afterwards"
         );
 
         target.set_setting("user_edit", "1").unwrap();
@@ -492,6 +573,42 @@ mod tests {
             after.iter().any(|(t, e)| t == "settings" && *e),
             "{after:?}"
         );
+    }
+
+    /// FIX-33: an edit the user makes while a download runs (on another
+    /// thread than the one applying the snapshot) is not uploaded during the
+    /// download, but it is marked and uploaded once the download finishes.
+    #[test]
+    #[serial]
+    fn edit_during_download_is_uploaded_after_it() {
+        let db = Arc::new(Database::memory().unwrap());
+        FLUSHED.with(|f| f.borrow_mut().clear());
+        let download = DownloadSuppressionGuard::new();
+
+        let writer = db.clone();
+        let decisions = std::thread::spawn(move || {
+            writer.set_setting("rectifier_config", "{}").unwrap();
+            DECISIONS.with(|d| d.borrow_mut().drain(..).collect::<Vec<_>>())
+        })
+        .join()
+        .unwrap();
+        assert!(!decisions.is_empty(), "the hook should have fired");
+        assert!(
+            decisions.iter().all(|(_, e)| !e),
+            "uploaded during the download: {decisions:?}"
+        );
+        assert!(FLUSHED.with(|f| f.borrow().is_empty()));
+
+        // A nested download keeps it pending until the last one ends.
+        let nested = DownloadSuppressionGuard::new();
+        drop(nested);
+        assert!(FLUSHED.with(|f| f.borrow().is_empty()));
+
+        drop(download);
+        // One upload for the marked change (other tests running in parallel
+        // may have written a different sync table first; any one triggers
+        // the same full-snapshot upload).
+        assert_eq!(FLUSHED.with(|f| f.borrow_mut().drain(..).count()), 1);
     }
 
     /// FIX-33 AC: maintenance writes don't trigger a sync.
@@ -518,7 +635,7 @@ mod tests {
         let _guard = LocalOnlyWriteGuard::new();
         assert!(is_auto_sync_suppressed());
         let other = std::thread::spawn(is_auto_sync_suppressed).join().unwrap();
-        assert!(!other || DOWNLOAD_SUPPRESS_DEPTH.load(Ordering::SeqCst) > 0);
+        assert!(!other || download_state().depth > 0);
     }
 
     #[test]
