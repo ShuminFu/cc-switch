@@ -147,7 +147,7 @@ function useCodexAppState(ctx: AppStateContext): AppFormState {
     codexConfig,
     onConfigChange: handleConfigChange,
     initialData,
-    initialEnabled: meta?.commonConfigEnabled,
+    initialEnabled: meta?.commonConfigEnabled ?? undefined,
     selectedPresetId: selectedPresetId ?? undefined,
   });
 

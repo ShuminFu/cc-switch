@@ -117,7 +117,7 @@ function useClaudeAppState(ctx: AppStateContext): AppFormState {
     settingsConfig,
     onConfigChange: ctx.setSettingsConfig,
     initialData,
-    initialEnabled: initialData?.meta?.commonConfigEnabled,
+    initialEnabled: initialData?.meta?.commonConfigEnabled ?? undefined,
     selectedPresetId: selectedPresetId ?? undefined,
     enabled: true,
   });

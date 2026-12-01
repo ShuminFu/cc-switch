@@ -296,7 +296,12 @@ export function ClaudeDesktopProviderForm({
     requiresOAuth?: boolean;
   } | null>(null);
   const [routes, setRoutes] = useState<RouteRow[]>(() => {
-    const rows = initialRouteRows(initialData?.meta?.claudeDesktopModelRoutes);
+    const rows = initialRouteRows(
+      // JSON maps have no undefined values
+      initialData?.meta?.claudeDesktopModelRoutes as
+        | Record<string, ClaudeDesktopModelRoute>
+        | undefined,
+    );
     // proxy 模式归一化成固定三档；但初始无任何 route 时保持空数组，交给 seed
     // effect 用默认路由回填（默认 1M 声明、ANTHROPIC_MODEL 预填），避免过早
     // normalize 成空三档把 routes.length 撑到 3、永久挡住 seed。

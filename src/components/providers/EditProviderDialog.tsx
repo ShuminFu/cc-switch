@@ -156,13 +156,13 @@ export function EditProviderDialog({
     if (!provider) return null;
     return {
       name: provider.name,
-      notes: provider.notes,
-      websiteUrl: provider.websiteUrl,
+      notes: provider.notes ?? undefined,
+      websiteUrl: provider.websiteUrl ?? undefined,
       settingsConfig: initialSettingsConfig,
-      category: provider.category,
-      meta: provider.meta,
-      icon: provider.icon,
-      iconColor: provider.iconColor,
+      category: provider.category ?? undefined,
+      meta: provider.meta ?? undefined,
+      icon: provider.icon ?? undefined,
+      iconColor: provider.iconColor ?? undefined,
     };
   }, [
     open, // 修复：编辑保存后再次打开显示旧数据，依赖 open 确保每次打开时重新读取最新 provider 数据

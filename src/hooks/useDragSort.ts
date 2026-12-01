@@ -27,7 +27,7 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
           ? "zh-TW"
           : "en-US";
     return Object.values(providers).sort((a, b) => {
-      if (a.sortIndex !== undefined && b.sortIndex !== undefined) {
+      if (a.sortIndex != null && b.sortIndex != null) {
         return a.sortIndex - b.sortIndex;
       }
       if (a.sortIndex !== undefined) return -1;

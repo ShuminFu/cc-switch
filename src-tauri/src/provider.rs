@@ -19,6 +19,7 @@ pub struct Provider {
     #[serde(rename = "websiteUrl")]
     pub website_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<ProviderCategoryShape>)]
     pub category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "createdAt")]
@@ -226,6 +227,7 @@ pub struct ProviderManager {
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct UsageScript {
     pub enabled: bool,
+    #[specta(type = UsageScriptLanguageShape)]
     pub language: String,
     pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -249,6 +251,7 @@ pub struct UsageScript {
     /// 模板类型（用于后端判断验证规则）
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "templateType")]
+    #[specta(type = Option<UsageTemplateTypeShape>)]
     pub template_type: Option<String>,
     /// 自动查询间隔（单位：分钟，0 表示禁用自动查询）
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -357,6 +360,147 @@ pub struct ClaudeDesktopModelRoute {
     pub supports_1m: Option<bool>,
 }
 
+// ── TS-only value sets of string fields (REF-02) ─────────────────────────
+// These fields stay `String` in Rust so any value already stored in the
+// database or config (including legacy or unknown ones) still loads and
+// round-trips unchanged; the enums below only give the generated TS a
+// string-literal union. The serde spellings are pinned by
+// `tests::string_field_shapes_match_their_wire_values`.
+
+/// `Provider.category` in the generated TS.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "ProviderCategory")]
+#[allow(dead_code)]
+pub enum ProviderCategoryShape {
+    #[serde(rename = "official")]
+    Official,
+    #[serde(rename = "cn_official")]
+    CnOfficial,
+    #[serde(rename = "cloud_provider")]
+    CloudProvider,
+    #[serde(rename = "aggregator")]
+    Aggregator,
+    #[serde(rename = "third_party")]
+    ThirdParty,
+    #[serde(rename = "custom")]
+    Custom,
+    #[serde(rename = "omo")]
+    Omo,
+    #[serde(rename = "omo-slim")]
+    OmoSlim,
+}
+
+/// `ProviderMeta.limitPolicy`: what happens once a spending limit is reached.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "LimitPolicy", rename_all = "lowercase")]
+#[allow(dead_code)]
+pub enum LimitPolicyShape {
+    Warn,
+    Failover,
+    Block,
+}
+
+/// `ProviderMeta.apiFormat`: upstream API format of Claude / Codex providers.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "ProviderApiFormat", rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum ApiFormatShape {
+    Anthropic,
+    OpenaiChat,
+    OpenaiResponses,
+    GeminiNative,
+}
+
+/// `ProviderMeta.apiKeyField`: env key that carries the Anthropic credential.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "ClaudeApiKeyField", rename_all = "SCREAMING_SNAKE_CASE")]
+#[allow(dead_code)]
+pub enum ApiKeyFieldShape {
+    AnthropicAuthToken,
+    AnthropicApiKey,
+}
+
+/// `ProviderMeta.promptCacheRouting`.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "PromptCacheRoutingMode", rename_all = "lowercase")]
+#[allow(dead_code)]
+pub enum PromptCacheRoutingShape {
+    Auto,
+    Enabled,
+    Disabled,
+}
+
+/// `UsageScript.language`: scripts are JavaScript.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "UsageScriptLanguage", rename_all = "lowercase")]
+#[allow(dead_code)]
+pub enum UsageScriptLanguageShape {
+    Javascript,
+}
+
+/// `UsageScript.templateType`.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "UsageTemplateType", rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum UsageTemplateTypeShape {
+    Custom,
+    General,
+    #[serde(rename = "newapi")]
+    NewApi,
+    GithubCopilot,
+    TokenPlan,
+    Balance,
+    OfficialSubscription,
+}
+
+/// `CodexChatReasoningConfig.thinkingParam`.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "CodexChatThinkingParam", rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum CodexChatThinkingParamShape {
+    None,
+    Thinking,
+    EnableThinking,
+    ReasoningSplit,
+}
+
+/// `CodexChatReasoningConfig.effortParam`.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "CodexChatEffortParam")]
+#[allow(dead_code)]
+pub enum CodexChatEffortParamShape {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "reasoning_effort")]
+    ReasoningEffort,
+    /// OpenRouter's normalized `reasoning: { effort }` object
+    #[serde(rename = "reasoning.effort")]
+    ReasoningDotEffort,
+}
+
+/// `CodexChatReasoningConfig.effortValueMode`.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "CodexChatEffortValueMode", rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum CodexChatEffortValueModeShape {
+    Passthrough,
+    LowHigh,
+    Deepseek,
+    Openrouter,
+}
+
+/// `CodexChatReasoningConfig.outputFormat`.
+#[derive(Serialize, specta::Type)]
+#[serde(rename = "CodexChatReasoningOutputFormat", rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum CodexChatReasoningOutputFormatShape {
+    Auto,
+    ReasoningContent,
+    Reasoning,
+    ReasoningDetails,
+    ThinkTags,
+}
+
 /// Codex Responses -> Chat Completions 的 reasoning 能力描述。
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
 pub struct CodexChatReasoningConfig {
@@ -365,15 +509,19 @@ pub struct CodexChatReasoningConfig {
     #[serde(rename = "supportsEffort", skip_serializing_if = "Option::is_none")]
     pub supports_effort: Option<bool>,
     #[serde(rename = "thinkingParam", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<CodexChatThinkingParamShape>)]
     pub thinking_param: Option<String>,
     #[serde(rename = "effortParam", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<CodexChatEffortParamShape>)]
     pub effort_param: Option<String>,
     #[serde(rename = "effortValueMode", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<CodexChatEffortValueModeShape>)]
     pub effort_value_mode: Option<String>,
     /// 声明性字段：标注上游 reasoning 的回传位置（reasoning_content / reasoning /
     /// reasoning_details / think_tags）。当前响应侧 `extract_reasoning_field_text`
     /// 靠穷举字段提取、并不读取本字段；保留作文档说明与未来按格式分发（如 think_tags）的预留。
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<CodexChatReasoningOutputFormatShape>)]
     pub output_format: Option<String>,
 }
 
@@ -446,12 +594,14 @@ pub struct ProviderMeta {
     pub limit_monthly_usd: Option<String>,
     /// 超出限额时的代理策略（FEAT-01）："warn"（默认，仅提示）/ "failover"（跳过）/ "block"（拒绝）
     #[serde(rename = "limitPolicy", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<LimitPolicyShape>)]
     pub limit_policy: Option<String>,
     /// Claude API 格式（仅 Claude 供应商使用）
     /// - "anthropic": 原生 Anthropic Messages API，直接透传
     /// - "openai_chat": OpenAI Chat Completions 格式，需要转换
     /// - "openai_responses": OpenAI Responses API 格式，需要转换
     #[serde(rename = "apiFormat", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<ApiFormatShape>)]
     pub api_format: Option<String>,
     /// 通用认证绑定（provider_config / managed_account）
     ///
@@ -460,6 +610,7 @@ pub struct ProviderMeta {
     pub auth_binding: Option<AuthBinding>,
     /// Claude 认证字段名（"ANTHROPIC_AUTH_TOKEN" 或 "ANTHROPIC_API_KEY"）
     #[serde(rename = "apiKeyField", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<ApiKeyFieldShape>)]
     pub api_key_field: Option<String>,
     /// 是否将 base_url 视为完整 API 端点（不拼接 endpoint 路径）
     #[serde(rename = "isFullUrl", skip_serializing_if = "Option::is_none")]
@@ -473,6 +624,7 @@ pub struct ProviderMeta {
     /// Session-based prompt-cache routing for Codex Responses -> Chat conversions.
     /// "auto" enables known-compatible upstreams; "enabled" / "disabled" are overrides.
     #[serde(rename = "promptCacheRouting", skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<PromptCacheRoutingShape>)]
     pub prompt_cache_routing: Option<String>,
     /// Codex OAuth FAST mode: inject `service_tier = "priority"` for ChatGPT Codex requests.
     #[serde(rename = "codexFastMode", skip_serializing_if = "Option::is_none")]
@@ -597,13 +749,12 @@ impl ProviderManager {
 // ============================================================================
 
 /// 统一供应商的应用启用状态
+/// 结构体级 `default`（与逐字段 `default` 反序列化相同），使 specta 导出必填字段（REF-02）
 #[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
+#[serde(default)]
 pub struct UniversalProviderApps {
-    #[serde(default)]
     pub claude: bool,
-    #[serde(default)]
     pub codex: bool,
-    #[serde(default)]
     pub gemini: bool,
 }
 
@@ -989,6 +1140,197 @@ mod tests {
     };
     use serde_json::json;
     use std::collections::HashMap;
+
+    /// The TS-only shapes (REF-02) must spell exactly the strings the frontend
+    /// writes and the backend compares against.
+    #[test]
+    fn string_field_shapes_match_their_wire_values() {
+        use super::*;
+        let wire = |v: &dyn erased_wire::Wire| v.wire();
+        let cases: Vec<(Vec<String>, &[&str])> = vec![
+            (
+                vec![
+                    wire(&ProviderCategoryShape::Official),
+                    wire(&ProviderCategoryShape::CnOfficial),
+                    wire(&ProviderCategoryShape::CloudProvider),
+                    wire(&ProviderCategoryShape::Aggregator),
+                    wire(&ProviderCategoryShape::ThirdParty),
+                    wire(&ProviderCategoryShape::Custom),
+                    wire(&ProviderCategoryShape::Omo),
+                    wire(&ProviderCategoryShape::OmoSlim),
+                ],
+                &[
+                    "official",
+                    "cn_official",
+                    "cloud_provider",
+                    "aggregator",
+                    "third_party",
+                    "custom",
+                    "omo",
+                    "omo-slim",
+                ],
+            ),
+            (
+                vec![
+                    wire(&LimitPolicyShape::Warn),
+                    wire(&LimitPolicyShape::Failover),
+                    wire(&LimitPolicyShape::Block),
+                ],
+                &["warn", "failover", "block"],
+            ),
+            (
+                vec![
+                    wire(&ApiFormatShape::Anthropic),
+                    wire(&ApiFormatShape::OpenaiChat),
+                    wire(&ApiFormatShape::OpenaiResponses),
+                    wire(&ApiFormatShape::GeminiNative),
+                ],
+                &[
+                    "anthropic",
+                    "openai_chat",
+                    "openai_responses",
+                    "gemini_native",
+                ],
+            ),
+            (
+                vec![
+                    wire(&ApiKeyFieldShape::AnthropicAuthToken),
+                    wire(&ApiKeyFieldShape::AnthropicApiKey),
+                ],
+                &["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"],
+            ),
+            (
+                vec![
+                    wire(&PromptCacheRoutingShape::Auto),
+                    wire(&PromptCacheRoutingShape::Enabled),
+                    wire(&PromptCacheRoutingShape::Disabled),
+                ],
+                &["auto", "enabled", "disabled"],
+            ),
+            (
+                vec![wire(&UsageScriptLanguageShape::Javascript)],
+                &["javascript"],
+            ),
+            (
+                vec![
+                    wire(&UsageTemplateTypeShape::Custom),
+                    wire(&UsageTemplateTypeShape::General),
+                    wire(&UsageTemplateTypeShape::NewApi),
+                    wire(&UsageTemplateTypeShape::GithubCopilot),
+                    wire(&UsageTemplateTypeShape::TokenPlan),
+                    wire(&UsageTemplateTypeShape::Balance),
+                    wire(&UsageTemplateTypeShape::OfficialSubscription),
+                ],
+                &[
+                    "custom",
+                    "general",
+                    "newapi",
+                    "github_copilot",
+                    "token_plan",
+                    "balance",
+                    "official_subscription",
+                ],
+            ),
+            (
+                vec![
+                    wire(&CodexChatThinkingParamShape::None),
+                    wire(&CodexChatThinkingParamShape::Thinking),
+                    wire(&CodexChatThinkingParamShape::EnableThinking),
+                    wire(&CodexChatThinkingParamShape::ReasoningSplit),
+                ],
+                &["none", "thinking", "enable_thinking", "reasoning_split"],
+            ),
+            (
+                vec![
+                    wire(&CodexChatEffortParamShape::None),
+                    wire(&CodexChatEffortParamShape::ReasoningEffort),
+                    wire(&CodexChatEffortParamShape::ReasoningDotEffort),
+                ],
+                &["none", "reasoning_effort", "reasoning.effort"],
+            ),
+            (
+                vec![
+                    wire(&CodexChatEffortValueModeShape::Passthrough),
+                    wire(&CodexChatEffortValueModeShape::LowHigh),
+                    wire(&CodexChatEffortValueModeShape::Deepseek),
+                    wire(&CodexChatEffortValueModeShape::Openrouter),
+                ],
+                &["passthrough", "low_high", "deepseek", "openrouter"],
+            ),
+            (
+                vec![
+                    wire(&CodexChatReasoningOutputFormatShape::Auto),
+                    wire(&CodexChatReasoningOutputFormatShape::ReasoningContent),
+                    wire(&CodexChatReasoningOutputFormatShape::Reasoning),
+                    wire(&CodexChatReasoningOutputFormatShape::ReasoningDetails),
+                    wire(&CodexChatReasoningOutputFormatShape::ThinkTags),
+                ],
+                &[
+                    "auto",
+                    "reasoning_content",
+                    "reasoning",
+                    "reasoning_details",
+                    "think_tags",
+                ],
+            ),
+        ];
+        for (actual, expected) in cases {
+            assert_eq!(actual, expected);
+        }
+    }
+
+    mod erased_wire {
+        pub trait Wire {
+            fn wire(&self) -> String;
+        }
+        impl<T: serde::Serialize> Wire for T {
+            fn wire(&self) -> String {
+                serde_json::to_value(self)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            }
+        }
+    }
+
+    /// Typed only in TS (REF-02): stored values outside the TS unions, e.g.
+    /// from older or newer versions, still load and are written back unchanged.
+    #[test]
+    fn unknown_string_field_values_round_trip_unchanged() {
+        let stored = json!({
+            "id": "p1",
+            "name": "Legacy",
+            "settingsConfig": {},
+            "category": "partner_legacy",
+            "meta": {
+                "limitPolicy": "throttle",
+                "apiFormat": "openai_legacy",
+                "apiKeyField": "CUSTOM_KEY",
+                "promptCacheRouting": "sometimes",
+                "usage_script": {
+                    "enabled": true,
+                    "language": "lua",
+                    "code": "",
+                    "templateType": "future_template"
+                },
+                "codexChatReasoning": {
+                    "thinkingParam": "think",
+                    "effortParam": "effort",
+                    "effortValueMode": "custom",
+                    "outputFormat": "xml"
+                }
+            },
+            "inFailoverQueue": false
+        });
+        let provider: Provider = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(provider.category.as_deref(), Some("partner_legacy"));
+        assert_eq!(serde_json::to_value(&provider).unwrap(), stored);
+        assert_eq!(
+            serde_json::to_string(&provider).unwrap(),
+            serde_json::to_string(&serde_json::from_value::<Provider>(stored).unwrap()).unwrap()
+        );
+    }
 
     #[test]
     fn provider_meta_serializes_pricing_model_source() {

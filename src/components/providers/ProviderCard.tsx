@@ -351,7 +351,7 @@ export function ProviderCard({
                 provider.iconColor,
               )}
               name={provider.name}
-              color={provider.iconColor}
+              color={provider.iconColor ?? undefined}
               size={20}
             />
           </div>
@@ -508,13 +508,13 @@ export function ProviderCard({
             <div className="flex items-center gap-1">
               {isCopilot ? (
                 <CopilotQuotaFooter
-                  meta={provider.meta}
+                  meta={provider.meta ?? undefined}
                   inline={true}
                   isCurrent={isCurrent}
                 />
               ) : isCodexOauth ? (
                 <CodexOauthQuotaFooter
-                  meta={provider.meta}
+                  meta={provider.meta ?? undefined}
                   inline={true}
                   isCurrent={isCurrent}
                 />

@@ -123,7 +123,8 @@ export function buildSubmitPayload(
     baseMeta,
     // 新建时从预设获取，编辑时从现有数据获取
     providerType:
-      app.managedAuth.presetProviderType || input.initialMeta?.providerType,
+      (app.managedAuth.presetProviderType || input.initialMeta?.providerType) ??
+      undefined,
     endpointAutoSelect: input.endpointAutoSelect,
     copilot: {
       enabled: input.managedAuth.isCopilot,

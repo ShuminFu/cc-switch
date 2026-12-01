@@ -111,7 +111,7 @@ function useGeminiAppState(ctx: AppStateContext): AppFormState {
     envStringToObj,
     envObjToString,
     initialData,
-    initialEnabled: initialData?.meta?.commonConfigEnabled,
+    initialEnabled: initialData?.meta?.commonConfigEnabled ?? undefined,
     selectedPresetId: ctx.selectedPresetId ?? undefined,
   });
 

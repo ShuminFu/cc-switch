@@ -150,7 +150,7 @@ export function parseHeaderOverrideJson(
 }
 
 export function formatRequestOverrideObject(
-  value: Record<string, unknown> | undefined,
+  value: Partial<Record<string, unknown>> | null | undefined,
 ): string {
   if (!value || Object.keys(value).length === 0) return "";
   return JSON.stringify(value, null, 2);

@@ -8,8 +8,8 @@ import type { AppId } from "@/lib/api/types";
  */
 export function resolveProviderIcon(
   appId: AppId,
-  icon?: string,
-  iconColor?: string,
+  icon?: string | null,
+  iconColor?: string | null,
 ): string | undefined {
   const normalizedIcon = icon?.trim();
   if (!normalizedIcon) return undefined;

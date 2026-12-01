@@ -14,12 +14,12 @@ export const subscriptionApi = {
     baseUrl: string,
     apiKey: string,
     // 火山方舟用账号 AK/SK 签名查询用量；其他供应商不传。
-    accessKeyId?: string,
-    secretAccessKey?: string,
+    accessKeyId?: string | null,
+    secretAccessKey?: string | null,
     // 智谱团队版（zhipu_team）靠显式标识路由（base_url 与个人版相同无法区分）。
-    codingPlanProvider?: string,
-    teamOrganizationId?: string,
-    teamProjectId?: string,
+    codingPlanProvider?: string | null,
+    teamOrganizationId?: string | null,
+    teamProjectId?: string | null,
   ): Promise<SubscriptionQuota> =>
     unwrap(
       codingplanCommands.getCodingPlanQuota(

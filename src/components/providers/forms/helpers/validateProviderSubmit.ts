@@ -21,7 +21,7 @@ export type SubmitValidation =
 /** 托管认证供应商识别（Copilot / Codex OAuth），提交校验与构造 payload 共用 */
 export function detectManagedAuth(input: {
   presetProviderType: string | undefined;
-  initialProviderType: string | undefined;
+  initialProviderType: string | null | undefined;
   baseUrl: string;
 }): { isCopilot: boolean; isCodexOauth: boolean } {
   return {

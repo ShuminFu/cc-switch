@@ -37,12 +37,12 @@ export const usageApi = {
     providerId: string,
     appId: AppId,
     scriptCode: string,
-    timeout?: number,
-    apiKey?: string,
-    baseUrl?: string,
-    accessToken?: string,
-    userId?: string,
-    templateType?: TemplateType,
+    timeout?: number | null,
+    apiKey?: string | null,
+    baseUrl?: string | null,
+    accessToken?: string | null,
+    userId?: string | null,
+    templateType?: TemplateType | null,
   ): Promise<UsageResult> => {
     return unwrap(
       providerCommands.testUsageScript(

@@ -22,13 +22,15 @@ const initialPricing = (meta?: ProviderMeta): PricingConfig => ({
   enabled:
     meta?.costMultiplier !== undefined ||
     meta?.pricingModelSource !== undefined,
-  costMultiplier: meta?.costMultiplier,
-  pricingModelSource: normalizePricingSource(meta?.pricingModelSource),
+  costMultiplier: meta?.costMultiplier ?? undefined,
+  pricingModelSource: normalizePricingSource(
+    meta?.pricingModelSource ?? undefined,
+  ),
 });
 
 const initialBudget = (meta?: ProviderMeta): ProviderBudgetConfig => ({
-  limitDailyUsd: meta?.limitDailyUsd,
-  limitMonthlyUsd: meta?.limitMonthlyUsd,
+  limitDailyUsd: meta?.limitDailyUsd ?? undefined,
+  limitMonthlyUsd: meta?.limitMonthlyUsd ?? undefined,
   limitPolicy: meta?.limitPolicy ?? "warn",
 });
 

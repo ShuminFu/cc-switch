@@ -3,7 +3,7 @@ import { commands as providerCommands } from "./bindings/provider";
 import { commands as hermesCommands } from "./bindings/hermes";
 import { commands as miscCommands } from "./bindings/misc";
 import { commands as openclawCommands } from "./bindings/openclaw";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { denseRecord, unwrap } from "@/lib/api/invoke";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Provider,
@@ -54,8 +54,8 @@ export interface ClaudeDesktopDefaultRoute {
 
 export const providersApi = {
   async getAll(appId: AppId): Promise<Record<string, Provider>> {
-    const providers = await unwrapAs<Record<string, Provider>>(
-      providerCommands.getProviders(appId),
+    const providers = denseRecord(
+      await unwrap(providerCommands.getProviders(appId)),
     );
     // REF-24: warn (never reject or rewrite) when a settingsConfig drifts
     return checkProvidersSettings(appId, providers);
@@ -225,14 +225,14 @@ export const universalProvidersApi = {
    * 获取所有统一供应商
    */
   async getAll(): Promise<UniversalProvidersMap> {
-    return await unwrapAs(providerCommands.getUniversalProviders());
+    return denseRecord(await unwrap(providerCommands.getUniversalProviders()));
   },
 
   /**
    * 获取单个统一供应商
    */
   async get(id: string): Promise<UniversalProvider | null> {
-    return await unwrapAs(providerCommands.getUniversalProvider(id));
+    return await unwrap(providerCommands.getUniversalProvider(id));
   },
 
   /**

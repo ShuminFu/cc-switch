@@ -15,8 +15,7 @@ export function buildDuplicateProvider(provider: Provider): DuplicatedProvider {
     settingsConfig: deepClone(provider.settingsConfig),
     websiteUrl: provider.websiteUrl,
     category: provider.category,
-    sortIndex:
-      provider.sortIndex !== undefined ? provider.sortIndex + 1 : undefined,
+    sortIndex: provider.sortIndex != null ? provider.sortIndex + 1 : undefined,
     meta: provider.meta ? deepClone(provider.meta) : undefined,
     icon: provider.icon,
     iconColor: provider.iconColor,
@@ -48,7 +47,7 @@ export function sortIndexShiftForCopy(
   return Object.values(providers)
     .filter(
       (p) =>
-        p.sortIndex !== undefined &&
+        p.sortIndex != null &&
         p.sortIndex >= newSortIndex &&
         p.id !== original.id,
     )

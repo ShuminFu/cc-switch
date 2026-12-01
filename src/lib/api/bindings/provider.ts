@@ -276,6 +276,10 @@ export type AuthBindingSource =
  * 使用托管账号认证（如 GitHub Copilot OAuth）
  */
 "managed_account"
+/**
+ * `ProviderMeta.apiKeyField`: env key that carries the Anthropic credential.
+ */
+export type ClaudeApiKeyField = "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY"
 export type ClaudeDesktopDefaultRoute = { routeId: string; envKey: string; supports1m: boolean }
 /**
  * Claude Desktop 3P 写入模式。
@@ -319,15 +323,35 @@ sonnetModel?: string | null;
  */
 opusModel?: string | null }
 /**
+ * `CodexChatReasoningConfig.effortParam`.
+ */
+export type CodexChatEffortParam = "none" | "reasoning_effort" | 
+/**
+ * OpenRouter's normalized `reasoning: { effort }` object
+ */
+"reasoning.effort"
+/**
+ * `CodexChatReasoningConfig.effortValueMode`.
+ */
+export type CodexChatEffortValueMode = "passthrough" | "low_high" | "deepseek" | "openrouter"
+/**
  * Codex Responses -> Chat Completions 的 reasoning 能力描述。
  */
-export type CodexChatReasoningConfig = { supportsThinking?: boolean | null; supportsEffort?: boolean | null; thinkingParam?: string | null; effortParam?: string | null; effortValueMode?: string | null; 
+export type CodexChatReasoningConfig = { supportsThinking?: boolean | null; supportsEffort?: boolean | null; thinkingParam?: CodexChatThinkingParam | null; effortParam?: CodexChatEffortParam | null; effortValueMode?: CodexChatEffortValueMode | null; 
 /**
  * 声明性字段：标注上游 reasoning 的回传位置（reasoning_content / reasoning /
  * reasoning_details / think_tags）。当前响应侧 `extract_reasoning_field_text`
  * 靠穷举字段提取、并不读取本字段；保留作文档说明与未来按格式分发（如 think_tags）的预留。
  */
-outputFormat?: string | null }
+outputFormat?: CodexChatReasoningOutputFormat | null }
+/**
+ * `CodexChatReasoningConfig.outputFormat`.
+ */
+export type CodexChatReasoningOutputFormat = "auto" | "reasoning_content" | "reasoning" | "reasoning_details" | "think_tags"
+/**
+ * `CodexChatReasoningConfig.thinkingParam`.
+ */
+export type CodexChatThinkingParam = "none" | "thinking" | "enable_thinking" | "reasoning_split"
 /**
  * Codex 模型配置
  */
@@ -370,6 +394,10 @@ export type GeminiModelConfig = {
 model?: string | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
+ * `ProviderMeta.limitPolicy`: what happens once a spending limit is reached.
+ */
+export type LimitPolicy = "warn" | "failover" | "block"
+/**
  * Local proxy request overrides applied after route/protocol transforms.
  */
 export type LocalProxyRequestOverrides = { headers?: Partial<{ [key in string]: string }>; 
@@ -404,13 +432,17 @@ providerOverride?: string | null;
  */
 stripOneM?: boolean; enabled?: boolean }
 /**
+ * `ProviderMeta.promptCacheRouting`.
+ */
+export type PromptCacheRoutingMode = "auto" | "enabled" | "disabled"
+/**
  * 供应商结构体
  */
 export type Provider = { id: string; name: string; 
 /**
  * 形状取决于所属应用，生成的 TS 中是不透明的 JSON 对象（REF-24）
  */
-settingsConfig: Partial<{ [key in string]: unknown }>; websiteUrl?: string | null; category?: string | null; createdAt?: number | null; sortIndex?: number | null; 
+settingsConfig: Partial<{ [key in string]: unknown }>; websiteUrl?: string | null; category?: ProviderCategory | null; createdAt?: number | null; sortIndex?: number | null; 
 /**
  * 备注信息
  */
@@ -431,6 +463,14 @@ iconColor?: string | null;
  * 是否加入故障转移队列
  */
 inFailoverQueue?: boolean }
+/**
+ * `ProviderMeta.apiFormat`: upstream API format of Claude / Codex providers.
+ */
+export type ProviderApiFormat = "anthropic" | "openai_chat" | "openai_responses" | "gemini_native"
+/**
+ * `Provider.category` in the generated TS.
+ */
+export type ProviderCategory = "official" | "cn_official" | "cloud_provider" | "aggregator" | "third_party" | "custom" | "omo" | "omo-slim"
 /**
  * 供应商元数据
  */
@@ -486,14 +526,14 @@ limitMonthlyUsd?: string | null;
 /**
  * 超出限额时的代理策略（FEAT-01）："warn"（默认，仅提示）/ "failover"（跳过）/ "block"（拒绝）
  */
-limitPolicy?: string | null; 
+limitPolicy?: LimitPolicy | null; 
 /**
  * Claude API 格式（仅 Claude 供应商使用）
  * - "anthropic": 原生 Anthropic Messages API，直接透传
  * - "openai_chat": OpenAI Chat Completions 格式，需要转换
  * - "openai_responses": OpenAI Responses API 格式，需要转换
  */
-apiFormat?: string | null; 
+apiFormat?: ProviderApiFormat | null; 
 /**
  * 通用认证绑定（provider_config / managed_account）
  * 
@@ -503,7 +543,7 @@ authBinding?: AuthBinding | null;
 /**
  * Claude 认证字段名（"ANTHROPIC_AUTH_TOKEN" 或 "ANTHROPIC_API_KEY"）
  */
-apiKeyField?: string | null; 
+apiKeyField?: ClaudeApiKeyField | null; 
 /**
  * 是否将 base_url 视为完整 API 端点（不拼接 endpoint 路径）
  */
@@ -519,7 +559,7 @@ promptCacheKey?: string | null;
  * Session-based prompt-cache routing for Codex Responses -> Chat conversions.
  * "auto" enables known-compatible upstreams; "enabled" / "disabled" are overrides.
  */
-promptCacheRouting?: string | null; 
+promptCacheRouting?: PromptCacheRoutingMode | null; 
 /**
  * Codex OAuth FAST mode: inject `service_tier = "priority"` for ChatGPT Codex requests.
  */
@@ -654,8 +694,9 @@ createdAt?: number | null;
 sortIndex?: number | null }
 /**
  * 统一供应商的应用启用状态
+ * 结构体级 `default`（与逐字段 `default` 反序列化相同），使 specta 导出必填字段（REF-02）
  */
-export type UniversalProviderApps = { claude?: boolean; codex?: boolean; gemini?: boolean }
+export type UniversalProviderApps = { claude: boolean; codex: boolean; gemini: boolean }
 /**
  * 各应用的模型配置
  */
@@ -671,7 +712,7 @@ export type UsageResult = { success: boolean; data?: UsageData[] | null; error?:
 /**
  * 用量查询脚本配置
  */
-export type UsageScript = { enabled: boolean; language: string; code: string; timeout?: number | null; 
+export type UsageScript = { enabled: boolean; language: UsageScriptLanguage; code: string; timeout?: number | null; 
 /**
  * 用量查询专用的 API Key（通用模板使用）
  */
@@ -691,7 +732,7 @@ userId?: string | null;
 /**
  * 模板类型（用于后端判断验证规则）
  */
-templateType?: string | null; 
+templateType?: UsageTemplateType | null; 
 /**
  * 自动查询间隔（单位：分钟，0 表示禁用自动查询）
  */
@@ -716,6 +757,14 @@ teamOrganizationId?: string | null;
  * 智谱团队套餐（Team Plan）的项目 ID（用量查询请求头 bigmodel-project）
  */
 teamProjectId?: string | null }
+/**
+ * `UsageScript.language`: scripts are JavaScript.
+ */
+export type UsageScriptLanguage = "javascript"
+/**
+ * `UsageScript.templateType`.
+ */
+export type UsageTemplateType = "custom" | "general" | "newapi" | "github_copilot" | "token_plan" | "balance" | "official_subscription"
 
 /** tauri-specta globals **/
 

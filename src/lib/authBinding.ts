@@ -1,7 +1,7 @@
 import type { ProviderMeta } from "@/types";
 
 export function resolveManagedAccountId(
-  meta: ProviderMeta | undefined,
+  meta: ProviderMeta | null | undefined,
   authProvider: string,
 ): string | null {
   const binding = meta?.authBinding;
