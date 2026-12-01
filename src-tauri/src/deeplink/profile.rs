@@ -7,7 +7,7 @@
 //! servers arrive disabled.
 
 use super::utils::decode_base64_param;
-use super::DeepLinkImportRequest;
+use super::{DeepLinkImportRequest, DeepLinkResource};
 use crate::error::AppError;
 use crate::services::profile_bundle::{ProfileBundle, BUNDLE_FORMAT};
 use base64::Engine;
@@ -20,7 +20,7 @@ pub const MAX_PROFILE_BUNDLE_BYTES: usize = 64 * 1024;
 pub(super) fn parse_profile_deeplink(
     params: &HashMap<String, String>,
     version: String,
-    resource: String,
+    resource: DeepLinkResource,
 ) -> Result<DeepLinkImportRequest, AppError> {
     let config = params
         .get("config")
@@ -95,7 +95,7 @@ mod tests {
         let link = profile_share_link(&bundle("Work 项目")).unwrap();
         assert!(link.starts_with("ccswitch://v1/import?resource=profile&config="));
         let request = crate::deeplink::parse_deeplink_url(&link).unwrap();
-        assert_eq!(request.resource, "profile");
+        assert_eq!(request.resource, DeepLinkResource::Profile);
         assert_eq!(request.name.as_deref(), Some("Work 项目"));
         let decoded = decode_profile_bundle(request.config.as_deref().unwrap()).unwrap();
         assert_eq!(decoded.name, "Work 项目");

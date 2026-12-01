@@ -2,7 +2,7 @@
 //!
 //! Handles importing skill repository configurations via ccswitch:// URLs.
 
-use super::DeepLinkImportRequest;
+use super::{DeepLinkImportRequest, DeepLinkResource};
 use crate::error::AppError;
 use crate::services::skill::SkillRepo;
 use crate::store::AppState;
@@ -13,7 +13,7 @@ pub fn import_skill_from_deeplink(
     request: DeepLinkImportRequest,
 ) -> Result<String, AppError> {
     // Verify this is a skill request
-    if request.resource != "skill" {
+    if request.resource != DeepLinkResource::Skill {
         return Err(AppError::InvalidInput(format!(
             "Expected skill resource, got '{}'",
             request.resource

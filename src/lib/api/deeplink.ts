@@ -1,54 +1,10 @@
 import { commands as deeplinkCommands } from "./bindings/deeplink";
-import { unwrap, unwrapAs } from "@/lib/api/invoke";
+import { unwrap } from "@/lib/api/invoke";
 
-export type ResourceType = "provider" | "prompt" | "mcp" | "skill" | "profile";
-
-export interface DeepLinkImportRequest {
-  version: string;
-  resource: ResourceType;
-
-  // Common fields
-  app?: "claude" | "codex" | "gemini";
-  name?: string;
-  enabled?: boolean;
-
-  // Provider fields
-  homepage?: string;
-  endpoint?: string;
-  apiKey?: string;
-  icon?: string;
-  model?: string;
-  notes?: string;
-  haikuModel?: string;
-  sonnetModel?: string;
-  opusModel?: string;
-
-  // Prompt fields
-  content?: string;
-  description?: string;
-
-  // MCP fields
-  apps?: string; // "claude,codex,gemini"
-
-  // Skill fields
-  repo?: string;
-  directory?: string;
-  branch?: string;
-
-  // Config file fields
-  config?: string;
-  configFormat?: string;
-  configUrl?: string;
-
-  // Usage script fields (v3.9+)
-  usageEnabled?: boolean;
-  usageScript?: string;
-  usageApiKey?: string;
-  usageBaseUrl?: string;
-  usageAccessToken?: string;
-  usageUserId?: string;
-  usageAutoInterval?: number;
-}
+/** 由 Rust 生成（REF-02）：`resource` / `app` 是字符串字面量联合 */
+export type ResourceType = import("./bindings/deeplink").DeepLinkResource;
+export type DeepLinkImportRequest =
+  import("./bindings/deeplink").DeepLinkImportRequest;
 
 /** 由 Rust 生成（REF-02），按 `type` 区分 */
 export type ImportResult = import("./bindings/deeplink").DeepLinkImportResult;
@@ -60,7 +16,7 @@ export const deeplinkApi = {
    * @returns Parsed deep link request
    */
   parseDeeplink: async (url: string): Promise<DeepLinkImportRequest> => {
-    return unwrapAs(deeplinkCommands.parseDeeplink(url));
+    return unwrap(deeplinkCommands.parseDeeplink(url));
   },
 
   /**
@@ -72,7 +28,7 @@ export const deeplinkApi = {
   mergeDeeplinkConfig: async (
     request: DeepLinkImportRequest,
   ): Promise<DeepLinkImportRequest> => {
-    return unwrapAs(deeplinkCommands.mergeDeeplinkConfig(request));
+    return unwrap(deeplinkCommands.mergeDeeplinkConfig(request));
   },
 
   /**

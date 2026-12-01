@@ -3,7 +3,7 @@
 //! Handles batch import of MCP server configurations via ccswitch:// URLs.
 
 use super::utils::decode_base64_param;
-use super::DeepLinkImportRequest;
+use super::{DeepLinkImportRequest, DeepLinkResource};
 use crate::app_config::{McpApps, McpServer};
 use crate::error::AppError;
 use crate::services::McpService;
@@ -42,7 +42,7 @@ pub fn import_mcp_from_deeplink(
     request: DeepLinkImportRequest,
 ) -> Result<McpImportResult, AppError> {
     // Verify this is an MCP request
-    if request.resource != "mcp" {
+    if request.resource != DeepLinkResource::Mcp {
         return Err(AppError::InvalidInput(format!(
             "Expected mcp resource, got '{}'",
             request.resource

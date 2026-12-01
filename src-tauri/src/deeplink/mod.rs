@@ -29,6 +29,100 @@ pub use prompt::import_prompt_from_deeplink;
 pub use provider::{import_provider_from_deeplink, parse_and_merge_config, resolve_remote_config};
 pub use skill::import_skill_from_deeplink;
 
+/// Resource kind of a deep link (`resource=` query parameter). Serialized as
+/// the same lowercase strings the field carried while it was a `String` (REF-02).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum DeepLinkResource {
+    #[default]
+    Provider,
+    Prompt,
+    Mcp,
+    Skill,
+    Profile,
+}
+
+impl DeepLinkResource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::Prompt => "prompt",
+            Self::Mcp => "mcp",
+            Self::Skill => "skill",
+            Self::Profile => "profile",
+        }
+    }
+
+    /// The resource named by a `resource=` parameter, if supported.
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Provider,
+            Self::Prompt,
+            Self::Mcp,
+            Self::Skill,
+            Self::Profile,
+        ]
+        .into_iter()
+        .find(|resource| resource.as_str() == value)
+    }
+}
+
+impl std::fmt::Display for DeepLinkResource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Target app of a provider / prompt / skill deep link (`app=` query
+/// parameter). Claude Desktop is not a deep link target. Serialized as the same
+/// strings the field carried while it was a `String` (REF-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum DeepLinkApp {
+    Claude,
+    Codex,
+    Gemini,
+    GrokBuild,
+    OpenCode,
+    OpenClaw,
+    Hermes,
+}
+
+impl DeepLinkApp {
+    pub const ALL: [Self; 7] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Gemini,
+        Self::GrokBuild,
+        Self::OpenCode,
+        Self::OpenClaw,
+        Self::Hermes,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Gemini => "gemini",
+            Self::GrokBuild => "grokbuild",
+            Self::OpenCode => "opencode",
+            Self::OpenClaw => "openclaw",
+            Self::Hermes => "hermes",
+        }
+    }
+
+    /// The app named by an `app=` parameter (exact match), if it is a deep link target.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|app| app.as_str() == value)
+    }
+}
+
+impl std::fmt::Display for DeepLinkApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Deep link import request model
 ///
 /// Represents a parsed ccswitch:// URL ready for processing.
@@ -38,13 +132,13 @@ pub use skill::import_skill_from_deeplink;
 pub struct DeepLinkImportRequest {
     /// Protocol version (e.g., "v1")
     pub version: String,
-    /// Resource type to import: "provider" | "prompt" | "mcp" | "skill"
-    pub resource: String,
+    /// Resource type to import
+    pub resource: DeepLinkResource,
 
     // ============ Common fields ============
     /// Target application (claude/codex/gemini) - for provider, prompt, skill
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub app: Option<String>,
+    pub app: Option<DeepLinkApp>,
     /// Resource name
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

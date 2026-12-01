@@ -164,7 +164,7 @@ export function DeepLinkImportDialog() {
       if ("type" in result) {
         if (result.type === "provider") {
           await queryClient.invalidateQueries({
-            queryKey: queryKeys.providers(request.app),
+            queryKey: queryKeys.providers(request.app ?? undefined),
           });
           toast.success(t("deeplink.importSuccess"), {
             description: t("deeplink.importSuccessDescription", {
@@ -228,7 +228,7 @@ export function DeepLinkImportDialog() {
       } else {
         // Legacy return type (string ID) - assume provider
         await queryClient.invalidateQueries({
-          queryKey: queryKeys.providers(request.app),
+          queryKey: queryKeys.providers(request.app ?? undefined),
         });
         toast.success(t("deeplink.importSuccess"), {
           description: t("deeplink.importSuccessDescription", {

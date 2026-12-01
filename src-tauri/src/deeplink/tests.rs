@@ -5,7 +5,7 @@ use super::parser::parse_deeplink_url;
 use super::prompt::import_prompt_from_deeplink;
 use super::provider::parse_and_merge_config;
 use super::utils::{infer_homepage_from_endpoint, validate_url};
-use super::DeepLinkImportRequest;
+use super::{DeepLinkApp, DeepLinkImportRequest, DeepLinkResource};
 use crate::AppType;
 use crate::{store::AppState, Database};
 use base64::prelude::*;
@@ -66,8 +66,8 @@ fn test_parse_valid_claude_deeplink() {
     let request = parse_deeplink_url(url).unwrap();
 
     assert_eq!(request.version, "v1");
-    assert_eq!(request.resource, "provider");
-    assert_eq!(request.app, Some("claude".to_string()));
+    assert_eq!(request.resource, DeepLinkResource::Provider);
+    assert_eq!(request.app, Some(DeepLinkApp::Claude));
     assert_eq!(request.name, Some("Test Provider".to_string()));
     assert_eq!(request.homepage, Some("https://example.com".to_string()));
     assert_eq!(
@@ -95,7 +95,7 @@ fn test_parse_grokbuild_provider() {
 
     let request = parse_deeplink_url(url).unwrap();
 
-    assert_eq!(request.app.as_deref(), Some("grokbuild"));
+    assert_eq!(request.app.map(DeepLinkApp::as_str), Some("grokbuild"));
     assert_eq!(request.name.as_deref(), Some("Grok Relay"));
     assert_eq!(
         request.endpoint.as_deref(),
@@ -200,8 +200,8 @@ fn test_build_gemini_provider_with_model() {
 
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("gemini".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Gemini),
         name: Some("Test Gemini".to_string()),
         homepage: Some("https://example.com".to_string()),
         endpoint: Some("https://api.example.com".to_string()),
@@ -253,8 +253,8 @@ fn test_build_gemini_provider_without_model() {
 
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("gemini".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Gemini),
         name: Some("Test Gemini".to_string()),
         homepage: Some("https://example.com".to_string()),
         endpoint: Some("https://api.example.com".to_string()),
@@ -299,8 +299,8 @@ fn test_deeplink_usage_script_does_not_copy_provider_credentials() {
 
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("claude".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Claude),
         name: Some("Test Claude".to_string()),
         homepage: Some("https://example.com".to_string()),
         endpoint: Some("https://api.example.com/v1/".to_string()),
@@ -348,8 +348,8 @@ fn test_deeplink_usage_script_omits_explicit_credentials_that_match_provider() {
 
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("claude".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Claude),
         name: Some("Test Claude".to_string()),
         homepage: Some("https://example.com".to_string()),
         endpoint: Some("https://api.example.com/v1/".to_string()),
@@ -396,8 +396,8 @@ fn test_deeplink_usage_script_preserves_distinct_usage_credentials() {
 
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("claude".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Claude),
         name: Some("Test Claude".to_string()),
         homepage: Some("https://example.com".to_string()),
         endpoint: Some("https://api.example.com/v1".to_string()),
@@ -449,8 +449,8 @@ fn test_parse_and_merge_config_claude() {
 
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("claude".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Claude),
         name: Some("Test".to_string()),
         homepage: None,
         endpoint: None,
@@ -511,8 +511,8 @@ experimental_bearer_token = "sk-rightcode"
 
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("codex".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Codex),
         name: Some("RightCode".to_string()),
         config: Some(config_b64),
         config_format: Some("json".to_string()),
@@ -549,8 +549,8 @@ context_window = 500000
     let config_json = serde_json::json!({ "config": config_toml }).to_string();
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("grokbuild".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::GrokBuild),
         name: Some("Grok Relay".to_string()),
         config: Some(BASE64_STANDARD.encode(config_json.as_bytes())),
         config_format: Some("json".to_string()),
@@ -572,8 +572,8 @@ fn test_parse_and_merge_config_url_override() {
 
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("claude".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Claude),
         name: Some("Test".to_string()),
         homepage: None,
         endpoint: None,
@@ -634,8 +634,8 @@ fn test_build_claude_provider_preserves_custom_env_fields() {
 
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("claude".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Claude),
         name: Some("My Provider".to_string()),
         homepage: Some("https://example.com".to_string()),
         endpoint: Some("https://api.example.com".to_string()),
@@ -690,8 +690,8 @@ fn test_build_claude_provider_without_config_unchanged() {
 
     let request = DeepLinkImportRequest {
         version: "v1".to_string(),
-        resource: "provider".to_string(),
-        app: Some("claude".to_string()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Claude),
         name: Some("Plain".to_string()),
         homepage: Some("https://example.com".to_string()),
         endpoint: Some("https://api.example.com".to_string()),
@@ -793,8 +793,8 @@ fn test_parse_prompt_deeplink() {
     );
 
     let request = parse_deeplink_url(&url).unwrap();
-    assert_eq!(request.resource, "prompt");
-    assert_eq!(request.app.unwrap(), "claude");
+    assert_eq!(request.resource, DeepLinkResource::Prompt);
+    assert_eq!(request.app.unwrap().as_str(), "claude");
     assert_eq!(request.name.unwrap(), "test");
     assert_eq!(request.content.unwrap(), content_b64);
     assert_eq!(request.description.unwrap(), "desc");
@@ -810,7 +810,7 @@ fn test_parse_grokbuild_prompt_deeplink() {
 
     let request = parse_deeplink_url(&url).expect("parse Grok Build prompt deeplink");
 
-    assert_eq!(request.app.as_deref(), Some("grokbuild"));
+    assert_eq!(request.app.map(DeepLinkApp::as_str), Some("grokbuild"));
 }
 
 #[test]
@@ -823,7 +823,7 @@ fn test_parse_mcp_deeplink() {
     );
 
     let request = parse_deeplink_url(&url).unwrap();
-    assert_eq!(request.resource, "mcp");
+    assert_eq!(request.resource, DeepLinkResource::Mcp);
     assert_eq!(request.apps.unwrap(), "claude,codex");
     assert_eq!(request.config.unwrap(), config_b64);
     assert!(request.enabled.unwrap());
@@ -847,7 +847,7 @@ fn test_parse_skill_deeplink() {
     let url = "ccswitch://v1/import?resource=skill&repo=owner/repo&directory=skills&branch=dev";
     let request = parse_deeplink_url(url).unwrap();
 
-    assert_eq!(request.resource, "skill");
+    assert_eq!(request.resource, DeepLinkResource::Skill);
     assert_eq!(request.repo.unwrap(), "owner/repo");
     assert_eq!(request.directory.unwrap(), "skills");
     assert_eq!(request.branch.unwrap(), "dev");
@@ -919,8 +919,8 @@ async fn remote_config_url_is_ssrf_guarded() {
         "file:///etc/passwd",
     ] {
         let request = DeepLinkImportRequest {
-            resource: "provider".into(),
-            app: Some("claude".into()),
+            resource: DeepLinkResource::Provider,
+            app: Some(DeepLinkApp::Claude),
             config_url: Some(url.into()),
             ..Default::default()
         };
@@ -933,8 +933,8 @@ async fn inline_config_wins_over_config_url_without_fetching() {
     use super::provider::resolve_remote_config;
     let config = BASE64_STANDARD.encode(r#"{"env":{}}"#);
     let request = DeepLinkImportRequest {
-        resource: "provider".into(),
-        app: Some("claude".into()),
+        resource: DeepLinkResource::Provider,
+        app: Some(DeepLinkApp::Claude),
         config: Some(config.clone()),
         // would be refused if it were fetched
         config_url: Some("https://127.0.0.1/c.json".into()),
@@ -942,4 +942,74 @@ async fn inline_config_wins_over_config_url_without_fetching() {
     };
     let resolved = resolve_remote_config(&request).await.unwrap();
     assert_eq!(resolved.config.as_deref(), Some(config.as_str()));
+}
+
+/// `resource` / `app` are enums now (REF-02) but keep the exact JSON strings
+/// they had as `String`s, in both directions.
+#[test]
+fn resource_and_app_enums_keep_their_wire_strings() {
+    use std::str::FromStr;
+    for (resource, wire) in [
+        (DeepLinkResource::Provider, "provider"),
+        (DeepLinkResource::Prompt, "prompt"),
+        (DeepLinkResource::Mcp, "mcp"),
+        (DeepLinkResource::Skill, "skill"),
+        (DeepLinkResource::Profile, "profile"),
+    ] {
+        assert_eq!(serde_json::to_value(resource).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<DeepLinkResource>(wire.into()).unwrap(),
+            resource
+        );
+        assert_eq!(DeepLinkResource::parse(wire), Some(resource));
+        assert_eq!(resource.to_string(), wire);
+    }
+    for app in DeepLinkApp::ALL {
+        let wire = app.as_str();
+        assert_eq!(serde_json::to_value(app).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<DeepLinkApp>(wire.into()).unwrap(),
+            app
+        );
+        // Same spelling the request accepted and AppType understands
+        assert_eq!(AppType::from_str(wire).unwrap().as_str(), wire);
+    }
+    // Only exact spellings are deep link targets; Claude Desktop never was one
+    for rejected in ["Claude", "claude-desktop", "grok", ""] {
+        assert_eq!(DeepLinkApp::parse(rejected), None, "{rejected}");
+    }
+    assert_eq!(DeepLinkResource::parse("Provider"), None);
+
+    let request = DeepLinkImportRequest {
+        version: "v1".into(),
+        resource: DeepLinkResource::Skill,
+        app: Some(DeepLinkApp::GrokBuild),
+        repo: Some("o/r".into()),
+        ..Default::default()
+    };
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "version": "v1",
+            "resource": "skill",
+            "app": "grokbuild",
+            "repo": "o/r",
+        })
+    );
+    let back: DeepLinkImportRequest = serde_json::from_value(json).unwrap();
+    assert_eq!(back.resource, DeepLinkResource::Skill);
+    assert_eq!(back.app, Some(DeepLinkApp::GrokBuild));
+}
+
+#[test]
+fn unsupported_resource_and_app_keep_their_parse_errors() {
+    let err = parse_deeplink_url("ccswitch://v1/import?resource=theme").unwrap_err();
+    assert!(err.to_string().contains("Unsupported resource type: theme"));
+    let err =
+        parse_deeplink_url("ccswitch://v1/import?resource=provider&app=claude-desktop&name=x")
+            .unwrap_err();
+    assert!(err.to_string().contains(
+        "Invalid app type: must be 'claude', 'codex', 'gemini', 'grokbuild', 'opencode', 'openclaw', or 'hermes', got 'claude-desktop'"
+    ));
 }

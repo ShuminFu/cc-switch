@@ -85,6 +85,12 @@ export type CommandErrorPayload = { code: string; message: string; key: string |
  */
 detail: string | null }
 /**
+ * Target app of a provider / prompt / skill deep link (`app=` query
+ * parameter). Claude Desktop is not a deep link target. Serialized as the same
+ * strings the field carried while it was a `String` (REF-02).
+ */
+export type DeepLinkApp = "claude" | "codex" | "gemini" | "grokbuild" | "opencode" | "openclaw" | "hermes"
+/**
  * Deep link import request model
  * 
  * Represents a parsed ccswitch:// URL ready for processing.
@@ -96,13 +102,13 @@ export type DeepLinkImportRequest = {
  */
 version: string; 
 /**
- * Resource type to import: "provider" | "prompt" | "mcp" | "skill"
+ * Resource type to import
  */
-resource: string; 
+resource: DeepLinkResource; 
 /**
  * Target application (claude/codex/gemini) - for provider, prompt, skill
  */
-app?: string | null; 
+app?: DeepLinkApp | null; 
 /**
  * Resource name
  */
@@ -212,6 +218,11 @@ usageAutoInterval?: number | null }
  * Only describes the TS type; the command still builds the JSON with `json!`.
  */
 export type DeepLinkImportResult = { type: "provider"; id: string } | { type: "prompt"; id: string } | { type: "mcp"; importedCount: number; importedIds: string[]; failed: McpImportError[] } | { type: "profile"; result: BundleImportResult } | { type: "skill"; key: string }
+/**
+ * Resource kind of a deep link (`resource=` query parameter). Serialized as
+ * the same lowercase strings the field carried while it was a `String` (REF-02).
+ */
+export type DeepLinkResource = "provider" | "prompt" | "mcp" | "skill" | "profile"
 /**
  * One failed server in an MCP deep-link import
  */

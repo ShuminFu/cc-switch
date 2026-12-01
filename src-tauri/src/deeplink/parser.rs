@@ -3,7 +3,7 @@
 //! Parses ccswitch:// URLs into DeepLinkImportRequest structures.
 
 use super::utils::validate_url;
-use super::DeepLinkImportRequest;
+use super::{DeepLinkApp, DeepLinkImportRequest, DeepLinkResource};
 use crate::error::AppError;
 use std::collections::HashMap;
 use url::Url;
@@ -56,23 +56,34 @@ pub fn parse_deeplink_url(url_str: &str) -> Result<DeepLinkImportRequest, AppErr
         .clone();
 
     // Dispatch to appropriate parser based on resource type
-    match resource.as_str() {
-        "provider" => parse_provider_deeplink(&params, version, resource),
-        "prompt" => parse_prompt_deeplink(&params, version, resource),
-        "mcp" => parse_mcp_deeplink(&params, version, resource),
-        "skill" => parse_skill_deeplink(&params, version, resource),
-        "profile" => super::profile::parse_profile_deeplink(&params, version, resource),
-        _ => Err(AppError::InvalidInput(format!(
+    match DeepLinkResource::parse(&resource) {
+        Some(r @ DeepLinkResource::Provider) => parse_provider_deeplink(&params, version, r),
+        Some(r @ DeepLinkResource::Prompt) => parse_prompt_deeplink(&params, version, r),
+        Some(r @ DeepLinkResource::Mcp) => parse_mcp_deeplink(&params, version, r),
+        Some(r @ DeepLinkResource::Skill) => parse_skill_deeplink(&params, version, r),
+        Some(r @ DeepLinkResource::Profile) => {
+            super::profile::parse_profile_deeplink(&params, version, r)
+        }
+        None => Err(AppError::InvalidInput(format!(
             "Unsupported resource type: {resource}"
         ))),
     }
+}
+
+/// The deep link target named by an `app=` parameter.
+fn parse_app(app: &str) -> Result<DeepLinkApp, AppError> {
+    DeepLinkApp::parse(app).ok_or_else(|| {
+        AppError::InvalidInput(format!(
+            "Invalid app type: must be 'claude', 'codex', 'gemini', 'grokbuild', 'opencode', 'openclaw', or 'hermes', got '{app}'"
+        ))
+    })
 }
 
 /// Parse provider deep link parameters
 fn parse_provider_deeplink(
     params: &HashMap<String, String>,
     version: String,
-    resource: String,
+    resource: DeepLinkResource,
 ) -> Result<DeepLinkImportRequest, AppError> {
     let app = params
         .get("app")
@@ -80,14 +91,7 @@ fn parse_provider_deeplink(
         .clone();
 
     // Validate app type
-    if !matches!(
-        app.as_str(),
-        "claude" | "codex" | "gemini" | "grokbuild" | "opencode" | "openclaw" | "hermes"
-    ) {
-        return Err(AppError::InvalidInput(format!(
-            "Invalid app type: must be 'claude', 'codex', 'gemini', 'grokbuild', 'opencode', 'openclaw', or 'hermes', got '{app}'"
-        )));
-    }
+    let app = parse_app(&app)?;
 
     let name = params
         .get("name")
@@ -181,7 +185,7 @@ fn parse_provider_deeplink(
 fn parse_prompt_deeplink(
     params: &HashMap<String, String>,
     version: String,
-    resource: String,
+    resource: DeepLinkResource,
 ) -> Result<DeepLinkImportRequest, AppError> {
     let app = params
         .get("app")
@@ -189,14 +193,7 @@ fn parse_prompt_deeplink(
         .clone();
 
     // Validate app type
-    if !matches!(
-        app.as_str(),
-        "claude" | "codex" | "gemini" | "grokbuild" | "opencode" | "openclaw" | "hermes"
-    ) {
-        return Err(AppError::InvalidInput(format!(
-            "Invalid app type: must be 'claude', 'codex', 'gemini', 'grokbuild', 'opencode', 'openclaw', or 'hermes', got '{app}'"
-        )));
-    }
+    let app = parse_app(&app)?;
 
     let name = params
         .get("name")
@@ -251,7 +248,7 @@ fn parse_prompt_deeplink(
 fn parse_mcp_deeplink(
     params: &HashMap<String, String>,
     version: String,
-    resource: String,
+    resource: DeepLinkResource,
 ) -> Result<DeepLinkImportRequest, AppError> {
     let apps = params
         .get("apps")
@@ -323,7 +320,7 @@ fn parse_mcp_deeplink(
 fn parse_skill_deeplink(
     params: &HashMap<String, String>,
     version: String,
-    resource: String,
+    resource: DeepLinkResource,
 ) -> Result<DeepLinkImportRequest, AppError> {
     let repo = params
         .get("repo")
@@ -347,7 +344,7 @@ fn parse_skill_deeplink(
         directory,
         branch,
         icon: None,
-        app: Some("claude".to_string()), // Skills are Claude-only
+        app: Some(DeepLinkApp::Claude), // Skills are Claude-only
         name: None,
         enabled: None,
         homepage: None,
@@ -386,8 +383,8 @@ mod tests {
         )
         .expect("valid provider link");
         assert_eq!(req.version, "v1");
-        assert_eq!(req.resource, "provider");
-        assert_eq!(req.app.as_deref(), Some("claude"));
+        assert_eq!(req.resource, DeepLinkResource::Provider);
+        assert_eq!(req.app.map(DeepLinkApp::as_str), Some("claude"));
         assert_eq!(req.name.as_deref(), Some("Demo"));
         assert_eq!(req.enabled, Some(true));
         assert_eq!(

@@ -3,7 +3,7 @@
 //! Handles importing provider configurations via ccswitch:// URLs.
 
 use super::utils::{decode_base64_param, infer_homepage_from_endpoint};
-use super::DeepLinkImportRequest;
+use super::{DeepLinkApp, DeepLinkImportRequest, DeepLinkResource};
 use crate::error::AppError;
 use crate::provider::{ClaudeDesktopMode, Provider, ProviderMeta, UsageScript};
 use crate::services::ProviderService;
@@ -25,7 +25,7 @@ pub async fn import_provider_from_deeplink(
     request: DeepLinkImportRequest,
 ) -> Result<String, AppError> {
     // Verify this is a provider request
-    if request.resource != "provider" {
+    if request.resource != DeepLinkResource::Provider {
         return Err(AppError::InvalidInput(format!(
             "Expected provider resource, got '{}'",
             request.resource
@@ -94,7 +94,7 @@ pub async fn import_provider_from_deeplink(
         .ok_or_else(|| AppError::InvalidInput("Missing 'name' field for provider".to_string()))?;
 
     // Parse app type
-    let app_type = AppType::from_str(&app_str)
+    let app_type = AppType::from_str(app_str.as_str())
         .map_err(|_| AppError::InvalidInput(format!("Invalid app type: {app_str}")))?;
 
     // Build provider configuration based on app type
@@ -657,11 +657,11 @@ pub fn parse_and_merge_config(
     let mut merged = request.clone();
 
     // MCP, Skill and other resource types don't need config merging
-    if request.resource != "provider" {
+    if request.resource != DeepLinkResource::Provider {
         return Ok(merged);
     }
 
-    match request.app.as_deref().unwrap_or("") {
+    match request.app.map(DeepLinkApp::as_str).unwrap_or("") {
         "claude" => merge_claude_config(&mut merged, &config_value)?,
         "codex" => merge_codex_config(&mut merged, &config_value)?,
         "gemini" => merge_gemini_config(&mut merged, &config_value)?,
@@ -950,8 +950,8 @@ mod tests {
 
     fn hermes_request() -> DeepLinkImportRequest {
         DeepLinkImportRequest {
-            resource: "provider".to_string(),
-            app: Some("hermes".to_string()),
+            resource: DeepLinkResource::Provider,
+            app: Some(DeepLinkApp::Hermes),
             name: Some("MyHermes".to_string()),
             endpoint: Some("https://api.example.com/v1".to_string()),
             api_key: Some("sk-test".to_string()),
@@ -993,8 +993,8 @@ mod tests {
     #[test]
     fn build_hermes_settings_skips_missing_optional_fields() {
         let request = DeepLinkImportRequest {
-            resource: "provider".to_string(),
-            app: Some("hermes".to_string()),
+            resource: DeepLinkResource::Provider,
+            app: Some(DeepLinkApp::Hermes),
             name: Some("Minimal".to_string()),
             endpoint: None,
             api_key: None,
@@ -1014,8 +1014,8 @@ mod tests {
     #[test]
     fn build_codex_settings_uses_custom_key_and_preserves_display_name() {
         let request = DeepLinkImportRequest {
-            resource: "provider".to_string(),
-            app: Some("codex".to_string()),
+            resource: DeepLinkResource::Provider,
+            app: Some(DeepLinkApp::Codex),
             name: Some("My \"Relay\"".to_string()),
             endpoint: Some("https://api.example.com/v1/".to_string()),
             api_key: Some("sk-test".to_string()),
@@ -1057,8 +1057,8 @@ mod tests {
         // OpenClaw's live config natively uses camelCase; guard against a
         // refactor accidentally flipping it to snake_case.
         let request = DeepLinkImportRequest {
-            resource: "provider".to_string(),
-            app: Some("openclaw".to_string()),
+            resource: DeepLinkResource::Provider,
+            app: Some(DeepLinkApp::OpenClaw),
             name: Some("c".to_string()),
             endpoint: Some("https://api.example.com".to_string()),
             api_key: Some("k".to_string()),

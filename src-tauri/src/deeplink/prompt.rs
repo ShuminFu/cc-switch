@@ -3,7 +3,7 @@
 //! Handles importing prompt configurations via ccswitch:// URLs.
 
 use super::utils::decode_base64_param;
-use super::DeepLinkImportRequest;
+use super::{DeepLinkImportRequest, DeepLinkResource};
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::services::PromptService;
@@ -17,7 +17,7 @@ pub fn import_prompt_from_deeplink(
     request: DeepLinkImportRequest,
 ) -> Result<String, AppError> {
     // Verify this is a prompt request
-    if request.resource != "prompt" {
+    if request.resource != DeepLinkResource::Prompt {
         return Err(AppError::InvalidInput(format!(
             "Expected prompt resource, got '{}'",
             request.resource
@@ -35,7 +35,7 @@ pub fn import_prompt_from_deeplink(
         .ok_or_else(|| AppError::InvalidInput("Missing 'name' field for prompt".to_string()))?;
 
     // Parse app type
-    let app_type = AppType::from_str(app_str)
+    let app_type = AppType::from_str(app_str.as_str())
         .map_err(|_| AppError::InvalidInput(format!("Invalid app type: {app_str}")))?;
 
     // Decode content
