@@ -2068,7 +2068,8 @@
         "grokbuild": "Grok Build",
         "opencode": "OpenCode",
         "openclaw": "OpenClaw",
-        "hermes": "Hermes"
+        "hermes": "Hermes",
+        "claude-desktop": "Claude Desktop"
       }
     },
     "userLevelPath": "MCP-Pfad auf Benutzerebene",
@@ -2225,8 +2226,28 @@
       "status": {
         "ok": "Funktioniert",
         "failed": "Fehlgeschlagen",
-        "timeout": "Zeitüberschreitung"
-      }
+        "timeout": "Zeitüberschreitung",
+        "needsSignIn": "Anmeldung nötig"
+      },
+      "signIn": "Anmelden",
+      "signInHint": "Der Server ist mit OAuth geschützt. Melden Sie sich im Browser an; das Token wird im System-Schlüsselbund gespeichert und nur zum Testen des Servers und Auflisten seiner Tools verwendet.",
+      "signInFailed": "Anmeldung fehlgeschlagen",
+      "signOut": "Von diesem Server abmelden"
+    },
+    "project": {
+      "open": "Projekt-Server",
+      "title": "MCP-Server für ein Projekt",
+      "description": "Server nur für ein Repository aktivieren: CC Switch schreibt sie in die .mcp.json (Claude Code) und .gemini/settings.json (Gemini CLI) des Projekts. Geheimnisse werden als ${VAR}-Verweise geschrieben, nie als Werte. Von Hand eingetragene Server bleiben unverändert.",
+      "folder": "Projektordner",
+      "noFolder": "Kein Ordner ausgewählt",
+      "choose": "Ordner wählen",
+      "app": {
+        "claude": "Claude Code",
+        "gemini": "Gemini CLI"
+      },
+      "handWritten": "Von Hand hinzugefügt (wird nicht geändert): {{names}}",
+      "requiredEnv": "Setzen Sie diese Umgebungsvariablen, bevor Sie die CLI in diesem Projekt starten:",
+      "saveFailed": "Die Projektdatei konnte nicht aktualisiert werden"
     }
   },
   "prompts": {
@@ -2773,6 +2794,40 @@
       "successSingle": "Skill {{name}} installiert",
       "successMultiple": "{{count}} Skills erfolgreich installiert",
       "noSkillsFound": "Keine Skills in der ZIP-Datei gefunden (SKILL.md-Datei erforderlich)"
+    },
+    "editor": {
+      "new": "Neuer Skill",
+      "edit": "SKILL.md bearbeiten",
+      "title": "Neuer Skill",
+      "editTitle": "Skill bearbeiten",
+      "description": "Schreiben Sie die SKILL.md des Skills. Der Front-Matter-Block braucht einen name (Kleinbuchstaben, Ziffern, Bindestriche) und eine description, was der Skill tut und wann er gilt.",
+      "content": "Inhalt der SKILL.md",
+      "enableFor": "Aktivieren für:",
+      "saved": "Skill gespeichert",
+      "saveFailed": "Der Skill konnte nicht gespeichert werden",
+      "loadFailed": "SKILL.md konnte nicht gelesen werden",
+      "errors": {
+        "frontMatterMissing": "Beginnen Sie die Datei mit einem Front-Matter-Block zwischen zwei Zeilen mit ---.",
+        "frontMatterInvalid": "Der Front-Matter-Block ist keine YAML-Zuordnung.",
+        "nameMissing": "Der Front-Matter-Block braucht einen name.",
+        "nameInvalid": "Der name darf nur Kleinbuchstaben, Ziffern und Bindestriche enthalten (höchstens 64 Zeichen).",
+        "nameReserved": "Der name darf die reservierten Wörter \"anthropic\" und \"claude\" nicht enthalten.",
+        "descriptionMissing": "Der Front-Matter-Block braucht eine description.",
+        "descriptionTooLong": "Die description ist länger als 1024 Zeichen.",
+        "descriptionXml": "Die description darf keine XML-Tags enthalten."
+      }
+    },
+    "export": "Als ZIP exportieren",
+    "exported": "Exportiert nach {{path}}",
+    "exportFailed": "Export fehlgeschlagen",
+    "project": {
+      "open": "Zu einem Projekt hinzufügen",
+      "title": "„{{name}}“ zu einem Projekt hinzufügen",
+      "description": "Kopiert den Skill in den Skills-Ordner des Projekts (z. B. .claude/skills), damit er mit dem Repository eingecheckt werden kann.",
+      "overwrite": "Einen gleichnamigen Skill-Ordner ersetzen",
+      "install": "Zum Projekt hinzufügen",
+      "installed": "Hinzugefügt: {{path}}",
+      "failed": "Der Skill konnte nicht zum Projekt hinzugefügt werden"
     }
   },
   "deeplink": {

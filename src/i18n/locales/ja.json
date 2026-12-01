@@ -2068,7 +2068,8 @@
         "grokbuild": "Grok Build",
         "opencode": "OpenCode",
         "openclaw": "OpenClaw",
-        "hermes": "Hermes"
+        "hermes": "Hermes",
+        "claude-desktop": "Claude Desktop"
       }
     },
     "userLevelPath": "ユーザーレベルの MCP パス",
@@ -2225,8 +2226,28 @@
       "status": {
         "ok": "正常",
         "failed": "失敗",
-        "timeout": "タイムアウト"
-      }
+        "timeout": "タイムアウト",
+        "needsSignIn": "サインインが必要"
+      },
+      "signIn": "サインイン",
+      "signInHint": "このサーバーは OAuth で保護されています。ブラウザーでサインインしてください。トークンはシステムのキーチェーンに保存され、サーバーのテストとツール一覧の取得にのみ使われます。",
+      "signInFailed": "サインインに失敗しました",
+      "signOut": "このサーバーからサインアウト"
+    },
+    "project": {
+      "open": "プロジェクトのサーバー",
+      "title": "プロジェクト用 MCP サーバー",
+      "description": "1 つのリポジトリだけでサーバーを有効にします。CC Switch はプロジェクトの .mcp.json（Claude Code）と .gemini/settings.json（Gemini CLI）に書き込みます。シークレットは値ではなく ${VAR} 参照として書き込まれます。これらのファイルに手動で追加したサーバーは変更しません。",
+      "folder": "プロジェクトフォルダー",
+      "noFolder": "フォルダーが選択されていません",
+      "choose": "フォルダーを選択",
+      "app": {
+        "claude": "Claude Code",
+        "gemini": "Gemini CLI"
+      },
+      "handWritten": "手動で追加（変更しません）：{{names}}",
+      "requiredEnv": "このプロジェクトで CLI を起動する前に、次の環境変数を設定してください：",
+      "saveFailed": "プロジェクトファイルを更新できませんでした"
     }
   },
   "prompts": {
@@ -2773,6 +2794,40 @@
       "successSingle": "スキル {{name}} をインストールしました",
       "successMultiple": "{{count}} 件のスキルをインストールしました",
       "noSkillsFound": "ZIP ファイルにスキルが見つかりません（SKILL.md が必要です）"
+    },
+    "editor": {
+      "new": "新しいスキル",
+      "edit": "SKILL.md を編集",
+      "title": "新しいスキル",
+      "editTitle": "スキルを編集",
+      "description": "スキルの SKILL.md を書きます。フロントマターには name（小文字・数字・ハイフン）と、スキルの内容と使うタイミングを説明する description が必要です。",
+      "content": "SKILL.md の内容",
+      "enableFor": "有効にするアプリ：",
+      "saved": "スキルを保存しました",
+      "saveFailed": "スキルを保存できませんでした",
+      "loadFailed": "SKILL.md を読み込めませんでした",
+      "errors": {
+        "frontMatterMissing": "ファイルの先頭に --- で囲んだフロントマターが必要です。",
+        "frontMatterInvalid": "フロントマターが YAML のマッピングではありません。",
+        "nameMissing": "フロントマターに name が必要です。",
+        "nameInvalid": "name には小文字・数字・ハイフンのみ使えます（最大 64 文字）。",
+        "nameReserved": "name に予約語 \"anthropic\" や \"claude\" を含めることはできません。",
+        "descriptionMissing": "フロントマターに description が必要です。",
+        "descriptionTooLong": "description が 1024 文字を超えています。",
+        "descriptionXml": "description に XML タグを含めることはできません。"
+      }
+    },
+    "export": "ZIP としてエクスポート",
+    "exported": "{{path}} にエクスポートしました",
+    "exportFailed": "エクスポートに失敗しました",
+    "project": {
+      "open": "プロジェクトに追加",
+      "title": "「{{name}}」をプロジェクトに追加",
+      "description": "スキルをプロジェクトの skills フォルダー（例：.claude/skills）にコピーし、リポジトリと一緒にコミットできるようにします。",
+      "overwrite": "同じ名前のスキルフォルダーを置き換える",
+      "install": "プロジェクトに追加",
+      "installed": "{{path}} に追加しました",
+      "failed": "スキルをプロジェクトに追加できませんでした"
     }
   },
   "deeplink": {

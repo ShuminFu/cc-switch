@@ -31,7 +31,10 @@ impl Database {
                 let docs: Option<String> = row.get(5)?;
                 let tags_str: String = row.get(6)?;
 
-                let server = serde_json::from_str(&server_config_str).unwrap_or_default();
+                let mut server: serde_json::Value =
+                    serde_json::from_str(&server_config_str).unwrap_or_default();
+                // EX-01: env / headers secrets live in the keychain.
+                crate::secrets::reveal_mcp_spec(&mut server);
                 let tags = serde_json::from_str(&tags_str).unwrap_or_default();
 
                 Ok((
@@ -68,6 +71,10 @@ impl Database {
     /// 保存 MCP 服务器
     pub fn save_mcp_server(&self, server: &McpServer) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        let old_refs = stored_refs(&conn, &server.id);
+        // EX-01: secret env / headers values go to the keychain.
+        let mut spec = server.server.clone();
+        crate::secrets::protect_mcp_spec(&mut spec, &server.id);
         conn.execute(
             "INSERT OR REPLACE INTO mcp_servers (
                 id, name, server_config, description, homepage, docs, tags
@@ -75,7 +82,7 @@ impl Database {
             params![
                 server.id,
                 server.name,
-                serde_json::to_string(&server.server).map_err(|e| AppError::Database(format!(
+                serde_json::to_string(&spec).map_err(|e| AppError::Database(format!(
                     "Failed to serialize server config: {e}"
                 )))?,
                 server.description,
@@ -89,15 +96,36 @@ impl Database {
         enablement::store(&conn, enablement::RESOURCE_MCP, &server.id, |app| {
             server.apps.is_enabled_for(app)
         })?;
+        let new_refs = crate::secrets::mcp_refs(&spec);
+        for r in old_refs.iter().filter(|r| !new_refs.contains(r)) {
+            crate::secrets::forget(r);
+        }
         Ok(())
     }
 
     /// 删除 MCP 服务器
     pub fn delete_mcp_server(&self, id: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        let refs = stored_refs(&conn, id);
         conn.execute("DELETE FROM mcp_servers WHERE id = ?1", params![id])
             .map_err(|e| AppError::Database(e.to_string()))?;
         enablement::delete(&conn, enablement::RESOURCE_MCP, id)?;
+        for r in refs {
+            crate::secrets::forget(&r);
+        }
         Ok(())
     }
+}
+
+/// Keychain references in the stored spec of server `id` (EX-01).
+fn stored_refs(conn: &rusqlite::Connection, id: &str) -> Vec<String> {
+    conn.query_row(
+        "SELECT server_config FROM mcp_servers WHERE id = ?1",
+        params![id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+    .map(|v| crate::secrets::mcp_refs(&v))
+    .unwrap_or_default()
 }

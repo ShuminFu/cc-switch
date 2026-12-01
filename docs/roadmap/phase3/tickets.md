@@ -1352,8 +1352,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] After migration the database contains no MCP secret values (test greps the DB file).
-- [ ] Live configs still receive plaintext; git export and bundles contain references or nothing.
+- [x] After migration the database contains no MCP secret values (test greps the DB file).
+- [x] Live configs still receive plaintext; git export and bundles contain references or nothing.
 
 **Depends on:** —
 
@@ -1374,7 +1374,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Round trip keeps user-added servers in `.mcp.json`; no secret value is written into the repository (test).
+- [x] Round trip keeps user-added servers in `.mcp.json`; no secret value is written into the repository (test).
 
 **Depends on:** EX-01
 
@@ -1395,7 +1395,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Capabilities flip to `mcp: true`; enabling a server writes it, disabling removes only CC Switch-managed entries.
+- [x] Capabilities flip to `mcp: true`; enabling a server writes it, disabling removes only CC Switch-managed entries.
 
 **Depends on:** —
 
@@ -1416,7 +1416,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A fake OAuth MCP server shows "needs sign-in", then healthy after sign-in (integration test).
+- [x] A fake OAuth MCP server shows "needs sign-in", then healthy after sign-in (integration test).
 
 **Depends on:** EX-01
 
@@ -1480,7 +1480,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Round-trip tests keep comments and unknown keys in both formats; existing plugins validate unchanged.
+- [x] Round-trip tests keep comments and unknown keys in both formats; existing plugins validate unchanged.
 
 **Depends on:** —
 
@@ -1501,7 +1501,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Each spec passes the validation, switch and MCP round-trip tests; the manual lists the CLI version the format was checked against.
+- [x] Each spec passes the validation, switch and MCP round-trip tests; the manual lists the CLI version the format was checked against.
 
 **Depends on:** EX-07; owner (which CLIs)
 
@@ -1522,7 +1522,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A skill created in the editor installs, appears in the target CLI's folder and exports as a zip that `install_skills_from_zip` accepts.
+- [x] A skill created in the editor installs, appears in the target CLI's folder and exports as a zip that `install_skills_from_zip` accepts.
 
 **Depends on:** —
 

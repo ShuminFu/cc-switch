@@ -7,7 +7,9 @@ import {
   Brain,
   Cpu,
   Download,
+  FilePlus2,
   FolderArchive,
+  FolderGit2,
   FolderOpen,
   History,
   KeyRound,
@@ -138,6 +140,11 @@ export function AppHeaderActions(props: AppHeaderActionsProps) {
       return (
         <>
           <ActionButton
+            icon={icon(FolderGit2)}
+            label={t("mcp.project.open")}
+            onClick={() => refs.mcp.current?.openProject()}
+          />
+          <ActionButton
             icon={icon(Library)}
             label={t("mcp.registry.browse")}
             onClick={() => refs.mcp.current?.openRegistry()}
@@ -161,6 +168,11 @@ export function AppHeaderActions(props: AppHeaderActionsProps) {
             icon={icon(History)}
             label={t("skills.restoreFromBackup.button")}
             onClick={() => refs.unifiedSkills.current?.openRestoreFromBackup()}
+          />
+          <ActionButton
+            icon={icon(FilePlus2)}
+            label={t("skills.editor.new")}
+            onClick={() => refs.unifiedSkills.current?.openCreate()}
           />
           <ActionButton
             icon={icon(FolderArchive)}

@@ -13,6 +13,7 @@ import type { McpServer } from "@/types";
 import type { AppId } from "@/lib/api/types";
 import McpFormModal from "./McpFormModal";
 import { McpRegistryDialog } from "./McpRegistryDialog";
+import { McpProjectDialog } from "./McpProjectDialog";
 import { McpHealthControl } from "./McpHealthBadge";
 import { registryEntryToServer } from "@/lib/api/mcpRegistry";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -34,6 +35,7 @@ export interface UnifiedMcpPanelHandle {
   openAdd: () => void;
   openImport: () => void;
   openRegistry: () => void;
+  openProject: () => void;
 }
 
 const UnifiedMcpPanel = React.forwardRef<
@@ -46,6 +48,7 @@ const UnifiedMcpPanel = React.forwardRef<
   // PL-12: a registry entry being added (prefills the form, no app enabled).
   const [registryDraft, setRegistryDraft] = useState<McpServer | null>(null);
   const [isRegistryOpen, setIsRegistryOpen] = useState(false);
+  const [isProjectOpen, setIsProjectOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
     title: string;
@@ -128,6 +131,7 @@ const UnifiedMcpPanel = React.forwardRef<
     openAdd: handleAdd,
     openImport: handleImport,
     openRegistry: () => setIsRegistryOpen(true),
+    openProject: () => setIsProjectOpen(true),
   }));
 
   const handleDelete = (id: string) => {
@@ -229,6 +233,7 @@ const UnifiedMcpPanel = React.forwardRef<
           }
           existingIds={serversMap ? Object.keys(serversMap) : []}
           defaultFormat="json"
+          mcpAppIds={mcpAppIds}
           onSave={async () => {
             handleCloseForm();
           }}
@@ -246,6 +251,13 @@ const UnifiedMcpPanel = React.forwardRef<
             setRegistryDraft(registryEntryToServer(entry));
             setIsFormOpen(true);
           }}
+        />
+      )}
+
+      {isProjectOpen && (
+        <McpProjectDialog
+          servers={serverEntries}
+          onClose={() => setIsProjectOpen(false)}
         />
       )}
 

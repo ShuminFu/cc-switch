@@ -2068,7 +2068,8 @@
         "grokbuild": "Grok Build",
         "opencode": "OpenCode",
         "openclaw": "OpenClaw",
-        "hermes": "Hermes"
+        "hermes": "Hermes",
+        "claude-desktop": "Claude Desktop"
       }
     },
     "userLevelPath": "Caminho de MCP no nível do usuário",
@@ -2225,8 +2226,28 @@
       "status": {
         "ok": "Funcionando",
         "failed": "Falhou",
-        "timeout": "Tempo esgotado"
-      }
+        "timeout": "Tempo esgotado",
+        "needsSignIn": "Requer login"
+      },
+      "signIn": "Entrar",
+      "signInHint": "O servidor é protegido por OAuth. Entre pelo navegador; o token fica no chaveiro do sistema e é usado apenas para testar o servidor e listar suas ferramentas.",
+      "signInFailed": "Falha ao entrar",
+      "signOut": "Sair deste servidor"
+    },
+    "project": {
+      "open": "Servidores do projeto",
+      "title": "Servidores MCP de um projeto",
+      "description": "Ative servidores apenas para um repositório: o CC Switch os grava no .mcp.json (Claude Code) e no .gemini/settings.json (Gemini CLI) do projeto. Segredos são gravados como referências ${VAR}, nunca como valores. Servidores adicionados manualmente a esses arquivos não são alterados.",
+      "folder": "Pasta do projeto",
+      "noFolder": "Nenhuma pasta selecionada",
+      "choose": "Escolher pasta",
+      "app": {
+        "claude": "Claude Code",
+        "gemini": "Gemini CLI"
+      },
+      "handWritten": "Adicionados manualmente (não alterados): {{names}}",
+      "requiredEnv": "Defina estas variáveis de ambiente antes de iniciar a CLI neste projeto:",
+      "saveFailed": "Não foi possível atualizar o arquivo do projeto"
     }
   },
   "prompts": {
@@ -2773,6 +2794,40 @@
       "successSingle": "Skill {{name}} instalado",
       "successMultiple": "{{count}} skills instalados",
       "noSkillsFound": "Nenhum skill encontrado no arquivo ZIP (é necessário um arquivo SKILL.md)"
+    },
+    "editor": {
+      "new": "Nova skill",
+      "edit": "Editar SKILL.md",
+      "title": "Nova skill",
+      "editTitle": "Editar skill",
+      "description": "Escreva o SKILL.md da skill. O cabeçalho precisa de um name (letras minúsculas, dígitos e hífens) e de uma description do que a skill faz e quando usá-la.",
+      "content": "Conteúdo do SKILL.md",
+      "enableFor": "Ativar para:",
+      "saved": "Skill salva",
+      "saveFailed": "Não foi possível salvar a skill",
+      "loadFailed": "Não foi possível ler o SKILL.md",
+      "errors": {
+        "frontMatterMissing": "Comece o arquivo com um bloco de cabeçalho entre linhas ---.",
+        "frontMatterInvalid": "O cabeçalho não é um mapeamento YAML.",
+        "nameMissing": "O cabeçalho precisa de um name.",
+        "nameInvalid": "O name só pode usar letras minúsculas, dígitos e hífens (no máximo 64 caracteres).",
+        "nameReserved": "O name não pode conter as palavras reservadas \"anthropic\" ou \"claude\".",
+        "descriptionMissing": "O cabeçalho precisa de uma description.",
+        "descriptionTooLong": "A description passa de 1024 caracteres.",
+        "descriptionXml": "A description não pode conter tags XML."
+      }
+    },
+    "export": "Exportar como ZIP",
+    "exported": "Exportado para {{path}}",
+    "exportFailed": "Falha ao exportar",
+    "project": {
+      "open": "Adicionar a um projeto",
+      "title": "Adicionar \"{{name}}\" a um projeto",
+      "description": "Copia a skill para a pasta skills do projeto (por exemplo .claude/skills) para que possa ser versionada com o repositório.",
+      "overwrite": "Substituir uma pasta de skill com o mesmo nome",
+      "install": "Adicionar ao projeto",
+      "installed": "Adicionada em {{path}}",
+      "failed": "Não foi possível adicionar a skill ao projeto"
     }
   },
   "deeplink": {

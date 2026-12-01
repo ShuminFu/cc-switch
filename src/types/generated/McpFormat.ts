@@ -3,4 +3,4 @@
 /**
  * How MCP server specs are shaped in the app's file.
  */
-export type McpFormat = "standard" | "gemini" | "typed";
+export type McpFormat = "standard" | "gemini" | "typed" | "goose";

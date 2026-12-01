@@ -560,6 +560,78 @@ pub fn strip_json(value: &mut Value) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// MCP server specs (EX-01): secret-looking `env` / `headers` values.
+// ---------------------------------------------------------------------------
+
+/// Sections of an MCP server spec whose values may hold credentials.
+const MCP_SECRET_SECTIONS: [&str; 3] = ["env", "headers", "http_headers"];
+
+/// Visit the secret-looking string values (key rule of [`is_secret_key`]) and
+/// references in the `env` / `headers` sections of an MCP server spec.
+fn walk_mcp(spec: &mut Value, f: &mut dyn FnMut(&str, &str, &mut String)) {
+    let Some(obj) = spec.as_object_mut() else {
+        return;
+    };
+    for section in MCP_SECRET_SECTIONS {
+        let Some(map) = obj.get_mut(section).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for (k, v) in map.iter_mut() {
+            if let Value::String(s) = v {
+                if is_secret_key(k) || is_ref(s) {
+                    f(section, k, s);
+                }
+            }
+        }
+    }
+}
+
+/// Keychain scope of an MCP server's secrets.
+pub fn mcp_scope(server_id: &str) -> String {
+    format!("mcp/{server_id}")
+}
+
+/// Replace secret `env` / `headers` values of an MCP server spec by keychain
+/// references (no-op when secure storage is inactive).
+pub fn protect_mcp_spec(spec: &mut Value, server_id: &str) {
+    if !status().active() {
+        return;
+    }
+    let scope = mcp_scope(server_id);
+    walk_mcp(spec, &mut |section, key, s| {
+        if !s.is_empty() && !is_ref(s) {
+            *s = protect_str(&format!("{scope}/{section}.{key}"), s);
+        }
+    });
+}
+
+/// Resolve the references in an MCP server spec.
+pub fn reveal_mcp_spec(spec: &mut Value) {
+    walk_mcp(spec, &mut |_, _, s| {
+        if is_ref(s) {
+            *s = reveal_str(s);
+        }
+    });
+}
+
+/// Blank secret `env` / `headers` values and references of an MCP server
+/// spec (exports without secrets).
+pub fn strip_mcp_spec(spec: &mut Value) {
+    walk_mcp(spec, &mut |_, _, s| s.clear());
+}
+
+/// References held by an MCP server spec.
+pub fn mcp_refs(spec: &Value) -> Vec<String> {
+    let mut refs = Vec::new();
+    walk_mcp(&mut spec.clone(), &mut |_, _, s| {
+        if is_ref(s) {
+            refs.push(s.clone());
+        }
+    });
+    refs
+}
+
 /// Provider `meta` keeps usage-script credentials (`usage_script.apiKey`,
 /// `usage_script.accessToken`). Only that subtree is protected: other meta
 /// keys such as `apiKeyField` name a field, they are not secrets.

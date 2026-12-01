@@ -1,6 +1,14 @@
 import React, { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Trash2, ExternalLink, RefreshCw, Loader2 } from "lucide-react";
+import {
+  Trash2,
+  ExternalLink,
+  RefreshCw,
+  Loader2,
+  Pencil,
+  FileArchive,
+  FolderGit2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { type InstalledSkill } from "@/hooks/useSkills";
@@ -17,6 +25,10 @@ interface InstalledSkillListItemProps {
   onToggleApp: (id: string, app: AppId, enabled: boolean) => void;
   onUninstall: () => void;
   onUpdate?: () => void;
+  /** EX-09: edit SKILL.md, export a zip, copy into a project. */
+  onEdit?: () => void;
+  onExport?: () => void;
+  onAddToProject?: () => void;
   isLast?: boolean;
 }
 
@@ -27,6 +39,9 @@ export const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
   onToggleApp,
   onUninstall,
   onUpdate,
+  onEdit,
+  onExport,
+  onAddToProject,
   isLast,
 }) => {
   const { t } = useTranslation();
@@ -112,6 +127,31 @@ export const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
               <RefreshCw size={14} />
             )}
           </Button>
+        )}
+        {[
+          { on: onEdit, Icon: Pencil, label: t("skills.editor.edit") },
+          { on: onExport, Icon: FileArchive, label: t("skills.export") },
+          {
+            on: onAddToProject,
+            Icon: FolderGit2,
+            label: t("skills.project.open"),
+          },
+        ].map(
+          ({ on, Icon, label }) =>
+            on && (
+              <Button
+                key={label}
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                onClick={on}
+                aria-label={label}
+                title={label}
+              >
+                <Icon size={14} />
+              </Button>
+            ),
         )}
         <Button
           type="button"

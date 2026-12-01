@@ -40,6 +40,16 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `backup.passphrase_required` / `backup.passphrase_wrong` / `backup.passphrase_too_short` / `backup.archive_invalid` / `backup.folder_required` | scheduled backup errors (TS-06) |
 | `key_rotation.key_not_found` / `key_rotation.same_key` / `key_rotation.new_key_required` | key rotation errors (TS-07) |
 
+### Extensions (M4)
+
+| Code | Meaning |
+|---|---|
+| `mcp.claude_desktop_stdio_only` | a remote (http/sse) MCP server was enabled for Claude Desktop, which runs local stdio servers only (EX-03) |
+| `mcp.project_conflict` | a project `.mcp.json` / `.gemini/settings.json` already has a hand-written server with that id; nothing was changed (EX-02) |
+| `skill.invalid_skill_md` | the SKILL.md front matter breaks the editor rules (name / description); the message lists the problems (EX-09) |
+| `skill.already_exists` / `skill.rename_not_supported` | a skill with that name exists / an edit changed the name (EX-09) |
+| `skill.project_exists` | the project already has a skill folder with that name and **Replace** was not ticked (EX-09) |
+
 ### Updates (N4)
 
 | Code | Meaning |

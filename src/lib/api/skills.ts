@@ -287,4 +287,30 @@ export const skillsApi = {
   ): Promise<InstalledSkill[]> {
     return await commands.installSkillsFromZip({ filePath, currentApp });
   },
+
+  // ========== EX-09: editor and project skills ==========
+
+  /** Check SKILL.md front matter (errors are i18n keys). */
+  validateSkillMd: (content: string) => commands.validateSkillMd({ content }),
+
+  /** Create a skill from SKILL.md text, enabled for `apps`. */
+  createSkill: (content: string, apps: AppId[]) =>
+    commands.createSkill<InstalledSkill>({ content, apps }),
+
+  getSkillContent: (id: string) => commands.getSkillContent({ id }),
+
+  updateSkillContent: (id: string, content: string) =>
+    commands.updateSkillContent<InstalledSkill>({ id, content }),
+
+  /** Write a zip that "Install from ZIP" accepts. */
+  exportSkillZip: (id: string, filePath: string) =>
+    commands.exportSkillZip({ id, filePath }),
+
+  /** Copy a skill into a project; returns the folder written. */
+  installToProject: (
+    id: string,
+    projectDir: string,
+    app: AppId,
+    overwrite: boolean,
+  ) => commands.installSkillToProject({ id, projectDir, app, overwrite }),
 };

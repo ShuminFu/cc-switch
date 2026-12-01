@@ -90,6 +90,8 @@ pub fn import_from_gemini(config: &mut MultiAppConfig) -> Result<usize, AppError
                         grokbuild: false,
                         opencode: false,
                         hermes: false,
+                        claude_desktop: false,
+                        openclaw: false,
                     },
                     description: None,
                     homepage: None,

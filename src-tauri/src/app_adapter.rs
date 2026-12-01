@@ -94,8 +94,8 @@ static ADAPTERS: [StaticAdapter; 8] = [
         app: AppType::ClaudeDesktop,
         id: "claude-desktop",
         aliases: &["claude_desktop", "claudedesktop"],
-        // FEAT-10: providers can be imported via deeplink.
-        caps: caps(false, false, false, false, true, false),
+        // FEAT-10: providers can be imported via deeplink. EX-03: MCP (stdio).
+        caps: caps(false, true, false, false, true, false),
     },
     StaticAdapter {
         app: AppType::Codex,
@@ -125,7 +125,7 @@ static ADAPTERS: [StaticAdapter; 8] = [
         app: AppType::OpenClaw,
         id: "openclaw",
         aliases: &[],
-        caps: caps(true, false, true, false, true, true),
+        caps: caps(true, true, true, false, true, true),
     },
     StaticAdapter {
         app: AppType::Hermes,
@@ -220,7 +220,79 @@ const CRUSH: &str = r#"{
   "mcp": { "file": "config", "path": "mcp", "format": "typed" }
 }"#;
 
-const DECLARATIVE_APPS: [&str; 2] = [QWEN_CODE, CRUSH];
+/// Goose (block/goose, EX-08; format checked against Goose 1.x docs). The
+/// OpenAI provider settings go into `config.yaml` (`GOOSE_PROVIDER`,
+/// `GOOSE_MODEL`, `OPENAI_HOST`, `OPENAI_BASE_PATH`), the key into
+/// `secrets.yaml` (read when the system keyring is disabled), MCP servers
+/// into `config.yaml` → `extensions` (Goose shape: `cmd` / `envs` / `uri`).
+const GOOSE: &str = r#"{
+  "id": "goose",
+  "name": "Goose",
+  "homepage": "https://github.com/block/goose",
+  "files": [
+    { "id": "config", "path": "~/.config/goose/config.yaml",
+      "windowsPath": "~/AppData/Roaming/Block/goose/config/config.yaml", "format": "yaml" },
+    { "id": "secrets", "path": "~/.config/goose/secrets.yaml",
+      "windowsPath": "~/AppData/Roaming/Block/goose/config/secrets.yaml", "format": "yaml" }
+  ],
+  "provider": {
+    "fields": [
+      { "key": "apiKey", "required": true },
+      { "key": "baseUrl", "required": true, "placeholder": "https://api.openai.com" },
+      { "key": "model", "required": true, "placeholder": "gpt-4o" }
+    ],
+    "writes": [
+      { "file": "config", "path": "GOOSE_PROVIDER", "value": "openai" },
+      { "file": "config", "path": "GOOSE_MODEL", "value": "{{model}}" },
+      { "file": "config", "path": "OPENAI_HOST", "value": "{{baseUrl}}" },
+      { "file": "config", "path": "OPENAI_BASE_PATH", "value": "v1/chat/completions" },
+      { "file": "secrets", "path": "OPENAI_API_KEY", "value": "{{apiKey}}" }
+    ]
+  },
+  "presets": [
+    { "name": "OpenAI", "website": "https://platform.openai.com/",
+      "values": { "baseUrl": "https://api.openai.com", "model": "gpt-4o" } },
+    { "name": "DeepSeek", "website": "https://platform.deepseek.com/",
+      "values": { "baseUrl": "https://api.deepseek.com", "model": "deepseek-chat" } }
+  ],
+  "mcp": { "file": "config", "path": "extensions", "format": "goose" }
+}"#;
+
+/// Aider (Aider-AI/aider, EX-08; format checked against aider 0.86 docs).
+/// OpenAI-compatible settings go into `~/.aider.conf.yml` (`openai-api-key`,
+/// `openai-api-base`, `model: openai/<model>`). Aider has no MCP support.
+const AIDER: &str = r#"{
+  "id": "aider",
+  "name": "Aider",
+  "homepage": "https://aider.chat",
+  "files": [
+    { "id": "config", "path": "~/.aider.conf.yml", "format": "yaml" }
+  ],
+  "provider": {
+    "fields": [
+      { "key": "apiKey", "required": true },
+      { "key": "baseUrl", "required": true, "placeholder": "https://api.deepseek.com/v1" },
+      { "key": "model", "required": true, "placeholder": "deepseek-chat" }
+    ],
+    "writes": [
+      { "file": "config", "path": "openai-api-key", "value": "{{apiKey}}" },
+      { "file": "config", "path": "openai-api-base", "value": "{{baseUrl}}" },
+      { "file": "config", "path": "model", "value": "openai/{{model}}" }
+    ]
+  },
+  "presets": [
+    { "name": "DeepSeek", "website": "https://platform.deepseek.com/",
+      "values": { "baseUrl": "https://api.deepseek.com/v1", "model": "deepseek-chat" } },
+    { "name": "OpenRouter", "website": "https://openrouter.ai/",
+      "values": { "baseUrl": "https://openrouter.ai/api/v1", "model": "qwen/qwen3-coder" } }
+  ]
+}"#;
+
+/// Built-in declarative apps whose CLI has no MCP support.
+#[cfg(test)]
+const WITHOUT_MCP: [&str; 1] = ["aider"];
+
+const DECLARATIVE_APPS: [&str; 4] = [QWEN_CODE, CRUSH, GOOSE, AIDER];
 
 /// Specs of the built-in declarative apps (validated by tests).
 pub fn declarative_app_specs() -> Vec<crate::services::declarative_apps::AppSpec> {
@@ -306,7 +378,12 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{}: {e}", spec.id));
             assert!(resolve_app_id(&spec.id).is_none(), "{} clashes", spec.id);
             assert!(ids.insert(spec.id.clone()));
-            assert!(spec.mcp.is_some(), "{} declares MCP", spec.id);
+            assert_eq!(
+                spec.mcp.is_some(),
+                !WITHOUT_MCP.contains(&spec.id.as_str()),
+                "{} declares MCP",
+                spec.id
+            );
         }
     }
 

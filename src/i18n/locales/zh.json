@@ -2068,7 +2068,8 @@
         "grokbuild": "Grok Build",
         "opencode": "OpenCode",
         "openclaw": "OpenClaw",
-        "hermes": "Hermes"
+        "hermes": "Hermes",
+        "claude-desktop": "Claude Desktop"
       }
     },
     "userLevelPath": "用户级 MCP 配置路径",
@@ -2225,8 +2226,28 @@
       "status": {
         "ok": "正常",
         "failed": "失败",
-        "timeout": "超时"
-      }
+        "timeout": "超时",
+        "needsSignIn": "需要登录"
+      },
+      "signIn": "登录",
+      "signInHint": "该服务器受 OAuth 保护。请在浏览器中登录；令牌保存在系统钥匙串中，仅用于测试服务器和列出其工具。",
+      "signInFailed": "登录失败",
+      "signOut": "退出此服务器的登录"
+    },
+    "project": {
+      "open": "项目服务器",
+      "title": "项目级 MCP 服务器",
+      "description": "仅为单个仓库启用服务器：CC Switch 会将其写入项目的 .mcp.json（Claude Code）和 .gemini/settings.json（Gemini CLI）。密钥以 ${VAR} 引用形式写入，绝不写入明文。手动添加到这些文件中的服务器保持不变。",
+      "folder": "项目文件夹",
+      "noFolder": "未选择文件夹",
+      "choose": "选择文件夹",
+      "app": {
+        "claude": "Claude Code",
+        "gemini": "Gemini CLI"
+      },
+      "handWritten": "手动添加（不会修改）：{{names}}",
+      "requiredEnv": "在此项目中启动命令行工具前，请设置以下环境变量：",
+      "saveFailed": "无法更新项目文件"
     }
   },
   "prompts": {
@@ -2773,6 +2794,40 @@
       "successSingle": "技能 {{name}} 已安装",
       "successMultiple": "成功安装 {{count}} 个技能",
       "noSkillsFound": "ZIP 文件中未找到技能（需包含 SKILL.md 文件）"
+    },
+    "editor": {
+      "new": "新建 Skill",
+      "edit": "编辑 SKILL.md",
+      "title": "新建 Skill",
+      "editTitle": "编辑 Skill",
+      "description": "编写 Skill 的 SKILL.md。前置元数据需要 name（小写字母、数字和连字符）以及说明该 Skill 用途和使用时机的 description。",
+      "content": "SKILL.md 内容",
+      "enableFor": "启用于：",
+      "saved": "Skill 已保存",
+      "saveFailed": "无法保存 Skill",
+      "loadFailed": "无法读取 SKILL.md",
+      "errors": {
+        "frontMatterMissing": "文件需以两行 --- 之间的前置元数据开头。",
+        "frontMatterInvalid": "前置元数据不是 YAML 映射。",
+        "nameMissing": "前置元数据需要 name。",
+        "nameInvalid": "name 只能使用小写字母、数字和连字符（最多 64 个字符）。",
+        "nameReserved": "name 不能包含保留词 \"anthropic\" 或 \"claude\"。",
+        "descriptionMissing": "前置元数据需要 description。",
+        "descriptionTooLong": "description 超过 1024 个字符。",
+        "descriptionXml": "description 不能包含 XML 标签。"
+      }
+    },
+    "export": "导出为 ZIP",
+    "exported": "已导出到 {{path}}",
+    "exportFailed": "导出失败",
+    "project": {
+      "open": "添加到项目",
+      "title": "将“{{name}}”添加到项目",
+      "description": "将 Skill 复制到项目的 skills 文件夹（例如 .claude/skills），以便随仓库一起提交。",
+      "overwrite": "替换同名的 Skill 文件夹",
+      "install": "添加到项目",
+      "installed": "已添加到 {{path}}",
+      "failed": "无法将 Skill 添加到项目"
     }
   },
   "deeplink": {

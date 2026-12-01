@@ -52,6 +52,8 @@ import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
 import type { PluginInfo } from "./PluginInfo";
 import type { PresetStatus } from "./PresetStatus";
+import type { ProjectMcpApp } from "./ProjectMcpApp";
+import type { ProjectMcpState } from "./ProjectMcpState";
 import type { ProjectStats } from "./ProjectStats";
 import type { PromptSettings } from "./PromptSettings";
 import type { PromptVersion } from "./PromptVersion";
@@ -79,6 +81,7 @@ import type { SessionSearchResult } from "./SessionSearchResult";
 import type { SessionSearchStatus } from "./SessionSearchStatus";
 import type { ShadowComparisonRow } from "./ShadowComparisonRow";
 import type { ShadowSettings } from "./ShadowSettings";
+import type { SkillMdCheck } from "./SkillMdCheck";
 import type { SkillStorageLocation } from "./SkillStorageLocation";
 import type { StorageInfo } from "./StorageInfo";
 import type { SyncDevice } from "./SyncDevice";
@@ -312,6 +315,10 @@ export const commands = {
   upsertMcpServer: (args: { server: unknown }) => invoke<void>("upsert_mcp_server", args),
   upsertMcpServerInConfig: (args: { app: string; id: string; spec: unknown; syncOtherSide?: boolean | null }) => invoke<boolean>("upsert_mcp_server_in_config", args),
   validateMcpCommand: (args: { cmd: string }) => invoke<boolean>("validate_mcp_command", args),
+  mcpOauthSignIn: (args: { id: string }) => invoke<McpHealthResult>("mcp_oauth_sign_in", args),
+  mcpOauthSignOut: (args: { id: string }) => invoke<void>("mcp_oauth_sign_out", args),
+  getProjectMcp: (args: { projectDir: string }) => invoke<ProjectMcpState>("get_project_mcp", args),
+  setProjectMcp: (args: { projectDir: string; app: ProjectMcpApp; serverIds: string[] }) => invoke<ProjectMcpState>("set_project_mcp", args),
   checkForUpdates: () => invoke<boolean>("check_for_updates"),
   copyTextToClipboard: (args: { text: string }) => invoke<boolean>("copy_text_to_clipboard", args),
   getInitError: <R = unknown>() => invoke<R>("get_init_error"),
@@ -464,6 +471,12 @@ export const commands = {
   installSkillForApp: (args: { app: string; directory: string }) => invoke<boolean>("install_skill_for_app", args),
   installSkillUnified: <R = unknown>(args: { skill: unknown; currentApp: string }) => invoke<R>("install_skill_unified", args),
   installSkillsFromZip: <R = unknown>(args: { filePath: string; currentApp: string }) => invoke<R>("install_skills_from_zip", args),
+  validateSkillMd: (args: { content: string }) => invoke<SkillMdCheck>("validate_skill_md", args),
+  createSkill: <R = unknown>(args: { content: string; apps: string[] }) => invoke<R>("create_skill", args),
+  getSkillContent: (args: { id: string }) => invoke<string>("get_skill_content", args),
+  updateSkillContent: <R = unknown>(args: { id: string; content: string }) => invoke<R>("update_skill_content", args),
+  exportSkillZip: (args: { id: string; filePath: string }) => invoke<void>("export_skill_zip", args),
+  installSkillToProject: (args: { id: string; projectDir: string; app: string; overwrite: boolean }) => invoke<string>("install_skill_to_project", args),
   migrateSkillStorage: <R = unknown>(args: { target: SkillStorageLocation }) => invoke<R>("migrate_skill_storage", args),
   removeSkillRepo: (args: { owner: string; name: string }) => invoke<boolean>("remove_skill_repo", args),
   restoreSkillBackup: <R = unknown>(args: { backupId: string; currentApp: string }) => invoke<R>("restore_skill_backup", args),

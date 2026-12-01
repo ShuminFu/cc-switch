@@ -318,6 +318,8 @@ pub fn import_from_hermes(config: &mut MultiAppConfig) -> Result<usize, AppError
                         grokbuild: false,
                         opencode: false,
                         hermes: true,
+                        claude_desktop: false,
+                        openclaw: false,
                     },
                     description: None,
                     homepage: None,

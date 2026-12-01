@@ -12,13 +12,19 @@
 //! - `hermes` - Hermes MCP 同步和导入
 
 mod claude;
+mod claude_desktop;
 mod codex;
 mod gemini;
 mod grokbuild;
 mod hermes;
+mod managed;
+mod openclaw;
 mod opencode;
 mod target;
 mod validation;
+#[cfg(test)]
+pub use claude_desktop::config_path as claude_desktop_config_path;
+pub use claude_desktop::supports as claude_desktop_supports;
 pub use target::{mcp_target, mcp_targets};
 pub use validation::validate_server_spec;
 

@@ -2068,7 +2068,8 @@
         "grokbuild": "Grok Build",
         "opencode": "OpenCode",
         "openclaw": "OpenClaw",
-        "hermes": "Hermes"
+        "hermes": "Hermes",
+        "claude-desktop": "Claude Desktop"
       }
     },
     "userLevelPath": "Chemin MCP au niveau utilisateur",
@@ -2225,8 +2226,28 @@
       "status": {
         "ok": "Fonctionne",
         "failed": "Échec",
-        "timeout": "Délai dépassé"
-      }
+        "timeout": "Délai dépassé",
+        "needsSignIn": "Connexion requise"
+      },
+      "signIn": "Se connecter",
+      "signInHint": "Ce serveur est protégé par OAuth. Connectez-vous dans votre navigateur ; le jeton est conservé dans le trousseau du système et sert uniquement à tester le serveur et à lister ses outils.",
+      "signInFailed": "Échec de la connexion",
+      "signOut": "Se déconnecter de ce serveur"
+    },
+    "project": {
+      "open": "Serveurs du projet",
+      "title": "Serveurs MCP d’un projet",
+      "description": "Activez des serveurs pour un seul dépôt : CC Switch les écrit dans le .mcp.json (Claude Code) et le .gemini/settings.json (Gemini CLI) du projet. Les secrets sont écrits sous forme de références ${VAR}, jamais en clair. Les serveurs ajoutés à la main dans ces fichiers ne sont pas modifiés.",
+      "folder": "Dossier du projet",
+      "noFolder": "Aucun dossier sélectionné",
+      "choose": "Choisir un dossier",
+      "app": {
+        "claude": "Claude Code",
+        "gemini": "Gemini CLI"
+      },
+      "handWritten": "Ajoutés à la main (non modifiés) : {{names}}",
+      "requiredEnv": "Définissez ces variables d’environnement avant de lancer la CLI dans ce projet :",
+      "saveFailed": "Impossible de mettre à jour le fichier du projet"
     }
   },
   "prompts": {
@@ -2773,6 +2794,40 @@
       "successSingle": "Skill {{name}} installé",
       "successMultiple": "{{count}} skills installés",
       "noSkillsFound": "Aucun skill trouvé dans le fichier ZIP (un fichier SKILL.md est requis)"
+    },
+    "editor": {
+      "new": "Nouvelle compétence",
+      "edit": "Modifier SKILL.md",
+      "title": "Nouvelle compétence",
+      "editTitle": "Modifier la compétence",
+      "description": "Rédigez le SKILL.md de la compétence. Le bloc d’en-tête doit contenir un name (minuscules, chiffres et tirets) et une description de ce que fait la compétence et quand l’utiliser.",
+      "content": "Contenu de SKILL.md",
+      "enableFor": "Activer pour :",
+      "saved": "Compétence enregistrée",
+      "saveFailed": "Impossible d’enregistrer la compétence",
+      "loadFailed": "Impossible de lire SKILL.md",
+      "errors": {
+        "frontMatterMissing": "Commencez le fichier par un bloc d’en-tête entre deux lignes ---.",
+        "frontMatterInvalid": "Le bloc d’en-tête n’est pas un dictionnaire YAML.",
+        "nameMissing": "Le bloc d’en-tête doit contenir un name.",
+        "nameInvalid": "Le name ne peut contenir que des minuscules, des chiffres et des tirets (64 caractères au plus).",
+        "nameReserved": "Le name ne doit pas contenir les mots réservés \"anthropic\" ou \"claude\".",
+        "descriptionMissing": "Le bloc d’en-tête doit contenir une description.",
+        "descriptionTooLong": "La description dépasse 1024 caractères.",
+        "descriptionXml": "La description ne doit pas contenir de balises XML."
+      }
+    },
+    "export": "Exporter en ZIP",
+    "exported": "Exporté vers {{path}}",
+    "exportFailed": "Échec de l’export",
+    "project": {
+      "open": "Ajouter à un projet",
+      "title": "Ajouter « {{name}} » à un projet",
+      "description": "Copie la compétence dans le dossier skills du projet (par exemple .claude/skills) pour qu’elle puisse être versionnée avec le dépôt.",
+      "overwrite": "Remplacer un dossier de compétence du même nom",
+      "install": "Ajouter au projet",
+      "installed": "Ajoutée dans {{path}}",
+      "failed": "Impossible d’ajouter la compétence au projet"
     }
   },
   "deeplink": {
