@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/tooltip";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { getProviderIconName } from "./utils";
+import { SESSION_APP_IDS, appProductName } from "@/config/appLabels";
 import type {
   ProviderFilter,
   SessionListViewMode,
@@ -301,7 +302,7 @@ export function SessionListHeader({
                   <TooltipContent>
                     {providerFilter === "all"
                       ? t("sessionManager.providerFilterAll")
-                      : providerFilter}
+                      : appProductName(providerFilter)}
                   </TooltipContent>
                 </Tooltip>
                 <SelectContent>
@@ -311,42 +312,19 @@ export function SessionListHeader({
                       <span>{t("sessionManager.providerFilterAll")}</span>
                     </div>
                   </SelectItem>
-                  <SelectItem value="codex">
-                    <div className="flex items-center gap-2">
-                      <ProviderIcon icon="openai" name="codex" size={14} />
-                      <span>Codex</span>
-                    </div>
-                  </SelectItem>
-                  <SelectItem value="grokbuild">
-                    <div className="flex items-center gap-2">
-                      <ProviderIcon icon="grok" name="grokbuild" size={14} />
-                      <span>Grok Build</span>
-                    </div>
-                  </SelectItem>
-                  <SelectItem value="claude">
-                    <div className="flex items-center gap-2">
-                      <ProviderIcon icon="claude" name="claude" size={14} />
-                      <span>Claude Code</span>
-                    </div>
-                  </SelectItem>
-                  <SelectItem value="opencode">
-                    <div className="flex items-center gap-2">
-                      <ProviderIcon icon="opencode" name="opencode" size={14} />
-                      <span>OpenCode</span>
-                    </div>
-                  </SelectItem>
-                  <SelectItem value="openclaw">
-                    <div className="flex items-center gap-2">
-                      <ProviderIcon icon="openclaw" name="openclaw" size={14} />
-                      <span>OpenClaw</span>
-                    </div>
-                  </SelectItem>
-                  <SelectItem value="gemini">
-                    <div className="flex items-center gap-2">
-                      <ProviderIcon icon="gemini" name="gemini" size={14} />
-                      <span>Gemini CLI</span>
-                    </div>
-                  </SelectItem>
+                  {/* REF-27: from the app registry, not a hard-coded list */}
+                  {SESSION_APP_IDS.map((appId) => (
+                    <SelectItem key={appId} value={appId}>
+                      <div className="flex items-center gap-2">
+                        <ProviderIcon
+                          icon={getProviderIconName(appId)}
+                          name={appId}
+                          size={14}
+                        />
+                        <span>{appProductName(appId)}</span>
+                      </div>
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
 

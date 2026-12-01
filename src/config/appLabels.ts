@@ -43,3 +43,17 @@ export function appLabel(appId: string): string {
 export const PROXY_TAKEOVER_APP_IDS: readonly AppId[] = APP_ORDER.filter(
   (id) => getAppCapabilities(id).proxyTakeover,
 );
+
+/**
+ * Apps whose sessions the session manager browses, in display order. Mirrors
+ * the backend registry's session hooks (`session_hooks_come_from_the_registry`
+ * in session_manager/mod.rs): every app except Claude Desktop.
+ */
+export const SESSION_APP_IDS: readonly AppId[] = APP_ORDER.filter(
+  (id) => id !== "claude-desktop",
+);
+
+/** Product name for an app id from the backend (falls back to the id). */
+export function appProductName(appId: string): string {
+  return (APP_PRODUCT_NAMES as Record<string, string>)[appId] ?? appId;
+}

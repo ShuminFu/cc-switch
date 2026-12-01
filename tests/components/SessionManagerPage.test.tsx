@@ -14,6 +14,7 @@ import { sessionsApi } from "@/lib/api/sessions";
 import type { SessionMessage, SessionMeta } from "@/types";
 import { setSessionFixtures } from "../msw/state";
 import { useRealZhLocale } from "../utils/realLocale";
+import { APP_PRODUCT_NAMES, SESSION_APP_IDS } from "@/config/appLabels";
 
 useRealZhLocale();
 
@@ -222,6 +223,27 @@ describe("SessionManagerPage", () => {
     };
 
     setSessionFixtures(sessions, messages);
+  });
+
+  it("lists the app filter from the app registry (REF-27)", async () => {
+    renderPage();
+    await userEvent.click(
+      await screen.findByRole("combobox", { name: /供应商筛选/i }),
+    );
+    const options = (await screen.findAllByRole("option")).map(
+      (o) => o.textContent,
+    );
+    expect(options.slice(1)).toEqual(
+      SESSION_APP_IDS.map((id) => APP_PRODUCT_NAMES[id]),
+    );
+    // every app with session hooks, including Hermes; never Claude Desktop
+    expect(options).toContain("Hermes");
+    expect(options).toContain("Claude Code");
+    expect(options).not.toContain("Claude Desktop");
+    await userEvent.click(screen.getByRole("option", { name: "Hermes" }));
+    expect(
+      screen.getByRole("combobox", { name: /供应商筛选/i }),
+    ).toBeInTheDocument();
   });
 
   it("deletes the selected session and selects the next visible session", async () => {
