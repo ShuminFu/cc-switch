@@ -1,0 +1,1 @@
+ccswitch://v1/import?resource=prompt&app=claude&name=P&content=SGVsbG8

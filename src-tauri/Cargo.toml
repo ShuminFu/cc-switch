@@ -22,6 +22,8 @@ doctest = false
 [features]
 default = []
 test-hooks = []
+# CCS-1409: exposes `fuzz_api` to the cargo-fuzz crate in fuzz/.
+fuzzing = []
 
 [build-dependencies]
 tauri-build = { version = "2.4.0", features = [] }
@@ -132,6 +134,7 @@ panic = "unwind"
 strip = "debuginfo"
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 serial_test = "3"
 tempfile = "3"
 # CCS-616: TypeScript bindings for IPC types, derived only under cfg(test).

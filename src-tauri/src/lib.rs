@@ -17,6 +17,11 @@ mod database;
 mod deeplink;
 pub mod dry_run;
 mod error;
+#[cfg(test)]
+mod property_tests;
+// CCS-1409: entry points of the fuzz targets (src-tauri/fuzz).
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzz_api;
 mod gemini_config;
 mod gemini_mcp;
 mod grok_config;
