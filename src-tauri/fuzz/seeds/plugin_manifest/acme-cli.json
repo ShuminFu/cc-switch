@@ -1,0 +1,47 @@
+{
+  "format": "cc-switch-plugin",
+  "schemaVersion": 1,
+  "id": "acme-cli",
+  "name": "Acme CLI",
+  "version": "1.0.0",
+  "description": "Sample plugin: adds the fictional Acme CLI (providers + MCP) and one Claude Code preset.",
+  "app": {
+    "id": "acme-cli",
+    "name": "Acme CLI",
+    "homepage": "https://example.com/acme-cli",
+    "files": [
+      { "id": "config", "path": "~/.acme/config.json", "format": "json" },
+      { "id": "env", "path": "~/.acme/.env", "format": "env" }
+    ],
+    "provider": {
+      "fields": [
+        { "key": "apiKey", "required": true },
+        { "key": "baseUrl", "required": true, "placeholder": "https://api.example.com/v1" },
+        { "key": "model", "placeholder": "acme-large" }
+      ],
+      "writes": [
+        { "file": "env", "path": "ACME_API_KEY", "value": "{{apiKey}}" },
+        { "file": "config", "path": "llm.endpoint", "value": "{{baseUrl}}" },
+        { "file": "config", "path": "llm.model", "value": "{{model}}" }
+      ]
+    },
+    "presets": [
+      { "name": "Acme Cloud", "values": { "baseUrl": "https://api.example.com/v1", "model": "acme-large" } }
+    ],
+    "mcp": { "file": "config", "path": "tools.mcpServers", "format": "standard" }
+  },
+  "presets": {
+    "claude": [
+      {
+        "name": "Acme Gateway",
+        "websiteUrl": "https://example.com/acme-gateway",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://gateway.example.com/anthropic",
+            "ANTHROPIC_AUTH_TOKEN": ""
+          }
+        }
+      }
+    ]
+  }
+}

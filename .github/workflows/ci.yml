@@ -122,6 +122,53 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # CA-10: every Ladle story in light and dark, in Chromium: a screenshot diff
+  # against tests/visual/baselines/ and axe with `color-contrast` (which
+  # jsdom cannot check). Baselines are rendered on Ubuntu 24.04 with the
+  # DejaVu fonts; on a pixel diff, the actual and diff images are uploaded.
+  visual:
+    name: Visual snapshots + contrast (Ladle)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.12.3
+          run_install: false
+
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --ignore-workspace --dir tests/visual
+
+      - name: Install Chromium and fonts
+        run: |
+          sudo apt-get install -y fonts-dejavu-core
+          pnpm --dir tests/visual exec playwright install --with-deps chromium
+
+      - name: Build stories
+        run: pnpm ladle:build
+
+      - name: Screenshot diff and contrast
+        run: pnpm --dir tests/visual test
+
+      - name: Upload diffs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-diffs
+          path: tests/visual/artifacts
+          if-no-files-found: ignore
+          retention-days: 14
+
   # PL-03: the VS Code extension is its own npm package (not in the pnpm workspace).
   vscode-extension:
     name: VS Code Extension
@@ -235,18 +282,76 @@ jobs:
       - name: Create frontend dist placeholder
         run: mkdir -p dist
 
+      # QA-01: the tests run once, instrumented (cargo-llvm-cov).
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+
       # NX-11: tests must never need (or silently use) root. The runner user
       # is unprivileged, so a test writing outside its temp dir into a
       # root-only path fails instead of polluting the machine.
       - name: Run tests as a non-root user
         shell: bash
+        env:
+          # Coverage maps do not need debug info; keeps the build small.
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           if [ "$(id -u)" -eq 0 ]; then
             echo "::error::cargo test must run as a non-root user"
             exit 1
           fi
           test ! -e /nonexistent || { echo "::error::/nonexistent exists before the tests"; exit 1; }
-          cargo test --manifest-path src-tauri/Cargo.toml
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --manifest-path src-tauri/Cargo.toml --no-report
+
+      # QA-01: line coverage in the job summary; a PR fails below the floor
+      # in scripts/check-rust-coverage.mjs or > 0.5 points below main.
+      - name: Rust coverage report
+        shell: bash
+        run: |
+          cargo llvm-cov report --manifest-path src-tauri/Cargo.toml --lcov --output-path rust-lcov.info
+          cargo llvm-cov report --manifest-path src-tauri/Cargo.toml --json --summary-only --output-path rust-coverage.json
+
+      - name: Store Rust coverage baseline (main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-coverage-baseline
+          path: rust-coverage.json
+          retention-days: 90
+
+      - name: Download Rust coverage baseline (main)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: ci.yml
+          branch: main
+          event: push
+          name: rust-coverage-baseline
+          path: rust-coverage-baseline
+          if_no_artifact_found: warn
+
+      - name: Rust coverage gate
+        run: node scripts/check-rust-coverage.mjs rust-coverage.json rust-coverage-baseline/rust-coverage.json
+
+      - name: Upload Rust coverage (lcov)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-coverage
+          path: |
+            rust-lcov.info
+            rust-coverage.json
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: No stray files outside temp dirs
         shell: bash
@@ -278,7 +383,9 @@ jobs:
           "$promtool" check rules cc-switch.rules.yml
           "$promtool" test rules cc-switch.rules.test.yml
           cd "$GITHUB_WORKSPACE"
-          CC_SWITCH_METRICS_SAMPLE="$RUNNER_TEMP/metrics.prom" cargo test --manifest-path src-tauri/Cargo.toml --lib proxy::metrics::tests::exposition_is_valid_and_counts_requests -- --exact
+          # Reuses the instrumented build of the test step (QA-01).
+          CC_SWITCH_METRICS_SAMPLE="$RUNNER_TEMP/metrics.prom" CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 \
+            cargo llvm-cov test --manifest-path src-tauri/Cargo.toml --no-report --lib proxy::metrics::tests::exposition_is_valid_and_counts_requests -- --exact
           "$promtool" check metrics < "$RUNNER_TEMP/metrics.prom"
 
       # REF-04: TypeScript types generated from Rust DTOs (ts-rs, written by

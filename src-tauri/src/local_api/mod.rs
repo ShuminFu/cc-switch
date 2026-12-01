@@ -28,7 +28,7 @@ pub mod client;
 pub mod events;
 pub mod methods;
 mod methods_v2;
-mod server;
+pub(crate) mod server;
 pub mod spec;
 mod transport;
 

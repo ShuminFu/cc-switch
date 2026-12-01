@@ -29,3 +29,4 @@ We record significant technical decisions here (DX-06). Copy [0000-template.md](
 | [0023](0023-local-api-v2-events-and-reference.md) | Local API v2: event subscriptions on the API connection, one method description generating the reference |
 | [0024](0024-remote-companion.md) | Headless proxy, named client keys, web dashboard and remote CLI |
 | [0025](0025-latency-day-cache.md) | Exact latency percentiles from a per-day cache of the log (QA-07) |
+| [0028](0028-test-gates-coverage-fuzzing-visual-e2e.md) | Test gates: Rust coverage, invariant-checking fuzz targets, visual snapshots, quarantined desktop E2E (QA-01, QA-03, CA-10, CA-11) |

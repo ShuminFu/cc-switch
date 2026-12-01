@@ -16,7 +16,8 @@
 * `frontend`: typecheck, lint (`--max-warnings 0`), format, i18n, file sizes, unit tests with coverage, and the Ladle stories (type-check + build).
 * `rust-lint` and `rust-test` run in parallel on Linux and share a `Swatinem/rust-cache` key; the cache is only written on main.
 * `rust-test` also installs `promtool` (official Prometheus release tarball, checksum-verified) and runs `promtool check rules` / `promtool test rules` on `integrations/prometheus/`, plus `promtool check metrics` on the `/metrics` exposition written by `proxy::metrics` tests (`CC_SWITCH_METRICS_SAMPLE=<path>`), PX-12.
-* `rust-test` runs `cargo test` as the unprivileged runner user and fails if a test left `/nonexistent` or files in the real `$HOME` behind (NX-11).
+* `rust-test` runs the tests once, instrumented with `cargo llvm-cov` (QA-01), as the unprivileged runner user and fails if a test left `/nonexistent` or files in the real `$HOME` behind (NX-11). The job summary shows Rust line / function / region coverage; `scripts/check-rust-coverage.mjs` fails a PR more than 0.5 points below main's stored summary (artifact `rust-coverage-baseline`) or below `RUST_LINE_FLOOR`; lcov is uploaded as `rust-coverage`. Locally: `cargo install cargo-llvm-cov`, `rustup component add llvm-tools-preview`, `CARGO_PROFILE_TEST_DEBUG=0 cargo llvm-cov --manifest-path src-tauri/Cargo.toml --summary-only` (needs ~10 GB free for the instrumented build).
+* `visual` (CA-10): Ladle screenshot diffs and axe contrast in Chromium, see below.
 * `rust-cross` (Windows x64, macOS, and native ARM64 on `ubuntu-24.04-arm` and `windows-11-arm`, PL-11) runs only when `src-tauri/` changed (always on main). The ARM64 legs run the Rust tests only (clippy runs on the other legs). `Backend Checks` is the single required status for all Rust jobs, so the ARM64 legs are required too. The Windows legs also check that the portable-mode test (PL-09) leaves nothing in `%USERPROFILE%`.
 * NX-10: the macOS leg runs clippy `--tests -D warnings` on `aarch64-apple-darwin` (macOS-only code: Keychain, AppleScript launchers) and `secrets::tests::os_keychain_round_trip` against a throwaway unlocked keychain. `keychain-linux` runs the same test against gnome-keyring in `dbus-run-session` (not yet part of `Backend Checks`). The test is a no-op unless `CC_SWITCH_KEYCHAIN_TESTS=1`, so local `cargo test` never touches your keychain.
 * `bench.yml` runs the criterion benches on main (stored as the baseline) and on PRs touching `src-tauri/`; a bench more than 10% slower than main gets a PR comment.
@@ -33,6 +34,23 @@
 * `.ladle/vite.config.ts` reuses the app's Tailwind theme and the `@/` alias; the app's `vite.config.ts` is untouched.
 
 Accessibility: component tests call `expectNoSeriousA11yViolations()` (`tests/utils/axe.ts`, axe-core); see [accessibility.md](accessibility.md).
+
+### Visual snapshots and contrast (CA-10)
+
+`tests/visual/` (standalone package like `tests/e2e-desktop/`) opens every story of the `pnpm ladle:build` output in Chromium (Playwright), in the light and the dark theme, and
+
+* compares a 1024×768 full-page screenshot with `tests/visual/baselines/<story>--<theme>.png` (pixelmatch, fails above 0.2 % differing pixels; `VISUAL_MAX_DIFF_RATIO` overrides). Rendering is pinned: DejaVu fonts, no animations or caret, scale 1, UTC, `en-US`. Baselines are rendered on Ubuntu 24.04 (the CI job's image);
+* runs axe-core with `color-contrast` **enabled** (real layout engine) and fails on any contrast violation and any other serious / critical one. Contrast debt that existed when the check was added is listed in `tests/visual/known-violations.json` (see [accessibility.md](accessibility.md)); a new violation fails, and so does a listed one that is gone (remove it), so the list only shrinks.
+
+```bash
+pnpm ladle:build
+pnpm install --ignore-workspace --dir tests/visual
+pnpm --dir tests/visual test                 # check; diffs in tests/visual/artifacts/
+pnpm --dir tests/visual update               # rewrite baselines after an intended UI change
+node tests/visual/run.mjs --story=primitives--buttons   # one story
+```
+
+CI: the `visual` job in `ci.yml` (uploads `visual-diffs` on failure). If CI renders differently from a local machine, download the artifact's `*.actual.png` files as the new baselines.
 
 ## Proxy end-to-end tests
 
@@ -75,8 +93,9 @@ Newer scenarios live in submodules of `e2e_tests/` (they see the parent's harnes
 
 `tests/e2e-desktop/` is a standalone package (own `package.json`, lockfile and `tsconfig.json`; excluded from the root `tsc`, ESLint and Vitest) whose specs drive the real app window through [`tauri-driver`](https://v2.tauri.app/develop/tests/webdriver/) and WebKitWebDriver. It only runs on Linux (no WebDriver for macOS WKWebView) and is meant for CI (`.github/workflows/e2e-desktop.yml`, on PRs touching `src/`, `src-tauri/` or the specs).
 
-* `wdio.conf.ts` creates a throwaway HOME (`support/home.ts`) seeded with two Claude providers via the legacy `~/.cc-switch/config.json` (migrated into the DB on first start) and a `settings.json` that skips the first-run wizard and pins English. tauri-driver, WebKitWebDriver and the app inherit `HOME`, `CC_SWITCH_TEST_HOME` and `XDG_*` pointing there, so a run never touches a real profile.
-* Smoke specs (run in file order, one app session each): `01-app-starts` (window + seeded providers), `02-switch-provider` (Enable → card becomes current and `~/.claude/settings.json` gets the new base URL), `03-open-settings` (header button → settings tabs). Provider cards expose `data-testid="provider-card-<id>"` and `data-current`.
+* `wdio.conf.ts` gives **every spec file its own** throwaway HOME (`support/home.ts`, created in `beforeSession`, CA-11) seeded with three Claude providers via the legacy `~/.cc-switch/config.json` (migrated into the DB on first start), one Claude Code session under `~/.claude/projects/`, and a `settings.json` that skips the first-run wizard, pins English and shows the proxy switch. tauri-driver, WebKitWebDriver and the app inherit `HOME`, `CC_SWITCH_TEST_HOME` and `XDG_*` pointing there, so a run never touches a real profile and no spec depends on another. Provider variables of the host (`ANTHROPIC_*`, `OPENAI_*`, …) are removed from the app's environment (they would show the env-conflict banner over the header). The capabilities set `wdio:enforceWebDriverClassic` (WebKitWebDriver has no BiDi). A failing test saves a screenshot to `tests/e2e-desktop/artifacts/`.
+* Specs (one app session each): `01-app-starts` (window + seeded providers), `02-switch-provider` (Enable → card becomes current and `~/.claude/settings.json` gets the new base URL), `03-open-settings` (header button → settings tabs), `04-zoom` (AX-02), `05-proxy-takeover` (header switch starts the proxy on :15721 and rewrites the live config; a `/v1/messages` request reaches a fake upstream on :18765; switching off restores the URL and stops the proxy), `06-mcp-add-sync` (preset → listed and written to `~/.claude.json`), `07-session-search` (seeded session found by content), `08-import-export` (SQL export without secrets, delete a provider, import → it is back in the list; the Data buttons open GTK file dialogs WebDriver cannot drive and Tauri's `__TAURI_INTERNALS__` is frozen, so the spec calls `export_config_to_file` / `import_config_from_file` through the page's IPC bridge, `support/app.ts` → `ipc()`). Provider cards expose `data-testid="provider-card-<id>"` and `data-current`.
+* Flaky specs are **quarantined, not retried**: list them in `tests/e2e-desktop/quarantine.json` with the issue and symptom. The gating run excludes them (`specFileRetries: 0`); `pnpm --dir tests/e2e-desktop test:quarantine` runs only them, in a separate non-gating CI step, so the flake stays visible until it is fixed and removed from the list.
 * Locally on Linux:
 
   ```bash

@@ -36,3 +36,11 @@ coverage/
 
 # PL-08: generated package manifests
 packaging/out/
+
+# CA-10 / CA-11 / QA-03: test outputs
+tests/visual/artifacts/
+tests/e2e-desktop/artifacts/
+src-tauri/fuzz/target/
+src-tauri/fuzz/corpus/
+src-tauri/fuzz/artifacts/
+src-tauri/fuzz/Cargo.lock

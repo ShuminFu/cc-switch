@@ -2,6 +2,10 @@ name: Fuzz
 
 # SR-02: nightly cargo-fuzz run, 10 minutes per target. A crash fails the job
 # and uploads the reproducer (src-tauri/fuzz/artifacts/<target>/).
+# QA-03: targets for the local API, plugin documents and declarative formats,
+# the signed catalog, team bundles and the proxy's inbound JSON reader, seeded
+# from src-tauri/fuzz/seeds/<target>/. A fixed crash goes into
+# src-tauri/fuzz/regressions/<target>/ (replayed by `cargo test --lib fuzz_api`).
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -26,7 +30,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [sse, deeplink, config_merge]
+        target:
+          - sse
+          - deeplink
+          - config_merge
+          - local_api
+          - plugin_manifest
+          - declarative_formats
+          - catalog
+          - team_bundle
+          - inbound_json
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -65,7 +78,13 @@ jobs:
         shell: bash
         run: |
           secs="${{ github.event.inputs.seconds || '600' }}"
-          cargo +nightly fuzz run ${{ matrix.target }} -- \
+          target="${{ matrix.target }}"
+          mkdir -p "fuzz/corpus/$target"
+          extra=()
+          for dir in "fuzz/seeds/$target" "fuzz/regressions/$target"; do
+            if [ -d "$dir" ]; then extra+=("$dir"); fi
+          done
+          cargo +nightly fuzz run "$target" "fuzz/corpus/$target" "${extra[@]}" -- \
             -max_total_time="$secs" -rss_limit_mb=4096 -max_len=65536
 
       - name: Save corpus
