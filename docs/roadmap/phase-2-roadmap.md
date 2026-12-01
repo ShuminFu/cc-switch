@@ -1282,3 +1282,33 @@ CCS-401 ─► CCS-711, 707
 5. **Windows signing (CCS-802)** needs an organisation identity and budget decision.
 6. **Decision needed:** is the CLI companion (CCS-718) a separate binary in the release, or a mode of
    the app binary (`cc-switch --cli …`)? The latter avoids a second artifact per platform.
+
+## 10. Implementation status
+
+Every ticket in the index above has landed on the development branch with tests, passing the full gate
+(typecheck, lint, format, i18n, docs, unit tests, startup-bundle budget, rustfmt, clippy `-D warnings`,
+the full Rust test suite and the repository check scripts). The table lists only tickets whose
+acceptance criteria are met differently from the text above, partly, or cannot be verified in CI.
+
+| Ticket | Status | Notes |
+|---|---|---|
+| CCS-529 | Done, threshold open | Cold start is measured; no regression threshold is enforced yet. The startup-JS budget (1.20 MB) is enforced by `check:bundle`; copy for lazy features lives in `src/i18n/features/`. |
+| CCS-605 | Done | Adding a quota vendor takes one file plus one registry line, not zero edits. |
+| CCS-607 | Done for Rust | Rust files over 1,500 lines that remain are test files or were outside scope (`services/provider/live.rs`, `services/sync_engine.rs`); large frontend files are covered by CCS-609. |
+| CCS-702 | Done | Routing rules travel in the routing-policy JSON (import/export in the editor), not inside team bundles. |
+| CCS-707 | Done | The exposition format is checked by a unit-test validator; `promtool` was not run in CI. The model label is capped at the first 20 models seen (`other` beyond), not a rolling top-N. |
+| CCS-708 | Done | Verified against a local OTLP collector stub rather than Jaeger. |
+| CCS-709 | Done | Local estimates are heuristic; ±10 % is not guaranteed without a real tokenizer. The `x-cc-switch-token-count` header says whether a count is upstream or estimated. |
+| CCS-712 | Done | The comparison report is kept in memory and resets when the app restarts. |
+| CCS-717 | Done, deviation | Auto-switch binds a provider per app rather than a profile; project-local mode writes each CLI's project config. The watcher pass that performs the switch has no automated test. |
+| CCS-722 | Done, partial | Trash and restore work for file-based sessions; SQLite-backed sessions cannot be restored from trash. |
+| CCS-723 | Done, deviation | Bundles hold typed provider / MCP / prompt entities rather than `SyncBundle` rows. |
+| CCS-724 | Done | Tombstones are never pruned yet. |
+| CCS-725, CCS-730 | Done | Covered by component tests rather than end-to-end tests. |
+| CCS-728, CCS-729 | Done | Tray menu, global hotkey and mini switcher are unit-tested only; not exercised in a running desktop app. Tray strings follow the existing tray convention (no German). |
+| CCS-735 | Done | Trusted publishers are the release key plus keys the user chooses to trust; there is no vendor key list. |
+| CCS-801, CCS-802, CCS-803 | Implemented, unverified | Need a real release run and signing secrets (and, for CCS-802, the organisation identity decision in §9). |
+| CCS-812 | Partial | Lint rules landed; removing the dead commented-out JSX in `CodexConfigSections.tsx` is left for a maintainer. |
+
+**Open decision resolved:** the CLI companion (CCS-718) is a mode of the app binary, not a separate
+release artifact.
