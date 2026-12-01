@@ -75,8 +75,10 @@ const CLIENTS = {
     }),
     args: ["exec", "--skip-git-repo-check", "--sandbox", "read-only", PROMPT],
     env: {},
-    liveKey: (home) =>
-      readJson(path.join(home, ".codex", "auth.json")).OPENAI_API_KEY,
+    // The app writes a provider's key into config.toml (the active
+    // provider's `experimental_bearer_token`), not auth.json, which stays the
+    // user's ChatGPT login cache; takeover swaps the token in the same place.
+    liveKey: (home) => codexLiveKey(home),
     upstreamPath: /\/v1\/responses$/,
   },
   gemini: {
@@ -94,6 +96,17 @@ const CLIENTS = {
     }),
     args: ["-p", PROMPT],
     env: { GEMINI_CLI_NO_RELAUNCH: "true" },
+    // Gemini CLI (0.30+) reads ~/.gemini/.env only in a trusted folder
+    // (folder trust is on by default); an untrusted headless run sees no
+    // GEMINI_API_KEY. Trust the work dir the way a user does on first run.
+    setup: (home, workDir) => {
+      const file = path.join(home, ".gemini", "trustedFolders.json");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ [workDir]: "TRUST_FOLDER" }, null, 2),
+      );
+    },
     liveKey: (home) => {
       const text = fs.readFileSync(path.join(home, ".gemini", ".env"), "utf8");
       return text.match(/^GEMINI_API_KEY=(.*)$/m)?.[1]?.trim();
@@ -102,15 +115,44 @@ const CLIENTS = {
   },
 };
 
+/** The Codex key as the CLI will send it (see CLIENTS.codex.liveKey). */
+function codexLiveKey(home) {
+  const configPath = path.join(home, ".codex", "config.toml");
+  const text = fs.existsSync(configPath)
+    ? fs.readFileSync(configPath, "utf8")
+    : "";
+  const active = text.match(/^\s*model_provider\s*=\s*"([^"]+)"/m)?.[1];
+  const sections = text.split(/^(?=\s*\[)/m);
+  const section =
+    (active &&
+      sections.find((s) =>
+        new RegExp(`^\\s*\\[model_providers\\.("?)${active}\\1\\]`).test(s),
+      )) ||
+    "";
+  const bearer = section.match(
+    /^\s*experimental_bearer_token\s*=\s*"([^"]*)"/m,
+  )?.[1];
+  if (bearer) return bearer;
+  const header = section.match(
+    /"?Authorization"?\s*=\s*"Bearer ([^"]*)"/i,
+  )?.[1];
+  if (header) return header;
+  const authPath = path.join(home, ".codex", "auth.json");
+  return fs.existsSync(authPath)
+    ? readJson(authPath).OPENAI_API_KEY
+    : undefined;
+}
+
 function onPath(bin) {
   const which = process.platform === "win32" ? "where" : "which";
   return spawnSync(which, [bin], { stdio: "ignore" }).status === 0;
 }
 
-function runCli(bin, args, env, timeoutMs = 180000) {
+function runCli(bin, args, env, cwd, timeoutMs = 180000) {
   return new Promise((resolve) => {
     const child = spawn(bin, args, {
       env,
+      cwd,
       stdio: ["ignore", "pipe", "pipe"],
       shell: process.platform === "win32",
     });
@@ -192,7 +234,10 @@ try {
         async () => {
           mock.requests.length = 0;
           const env = isolatedEnv(home, client.env);
-          const r = await runCli(client.bin, client.args, env);
+          const workDir = path.join(home, "work");
+          fs.mkdirSync(workDir, { recursive: true });
+          client.setup?.(home, workDir);
+          const r = await runCli(client.bin, client.args, env, workDir);
           const log = `exit ${r.code ?? r.signal}\n--- stdout\n${r.stdout}\n--- stderr\n${r.stderr.slice(-4000)}`;
           assert.equal(r.code, 0, log);
           assert.match(r.stdout, new RegExp(MOCK_REPLY), log);
