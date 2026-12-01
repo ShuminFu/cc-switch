@@ -868,6 +868,9 @@ pub fn create_tray_menu(
                 ProfileScope::Codex => "Codex",
                 ProfileScope::Gemini => "Gemini CLI",
                 ProfileScope::GrokBuild => "Grok Build",
+                ProfileScope::OpenCode => "OpenCode",
+                ProfileScope::OpenClaw => "OpenClaw",
+                ProfileScope::Hermes => "Hermes",
             };
             let mut scope_builder = SubmenuBuilder::with_id(
                 app,

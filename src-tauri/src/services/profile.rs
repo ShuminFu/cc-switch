@@ -39,16 +39,26 @@ pub enum ProfileScope {
     Gemini,
     #[serde(rename = "grokbuild")]
     GrokBuild,
+    /// FEAT-06：累加模式应用（多个供应商同时写在 live 配置里），快照记录
+    /// 「哪些供应商在 live 配置中」而不是单一当前供应商
+    #[serde(rename = "opencode")]
+    OpenCode,
+    #[serde(rename = "openclaw")]
+    OpenClaw,
+    Hermes,
 }
 
 impl ProfileScope {
     /// 全部分组（扩展新分组时同步扩展 apps/for_app 与前端 scope.ts 镜像）
-    pub const ALL: [ProfileScope; 5] = [
+    pub const ALL: [ProfileScope; 8] = [
         ProfileScope::Claude,
         ProfileScope::ClaudeDesktop,
         ProfileScope::Codex,
         ProfileScope::Gemini,
         ProfileScope::GrokBuild,
+        ProfileScope::OpenCode,
+        ProfileScope::OpenClaw,
+        ProfileScope::Hermes,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -58,6 +68,9 @@ impl ProfileScope {
             ProfileScope::Codex => "codex",
             ProfileScope::Gemini => "gemini",
             ProfileScope::GrokBuild => "grokbuild",
+            ProfileScope::OpenCode => "opencode",
+            ProfileScope::OpenClaw => "openclaw",
+            ProfileScope::Hermes => "hermes",
         }
     }
 
@@ -68,6 +81,9 @@ impl ProfileScope {
             "codex" => Ok(ProfileScope::Codex),
             "gemini" => Ok(ProfileScope::Gemini),
             "grokbuild" => Ok(ProfileScope::GrokBuild),
+            "opencode" => Ok(ProfileScope::OpenCode),
+            "openclaw" => Ok(ProfileScope::OpenClaw),
+            "hermes" => Ok(ProfileScope::Hermes),
             other => Err(AppError::InvalidInput(format!(
                 "Unknown profile scope: {other}"
             ))),
@@ -82,6 +98,9 @@ impl ProfileScope {
             ProfileScope::Codex => &[AppType::Codex],
             ProfileScope::Gemini => &[AppType::Gemini],
             ProfileScope::GrokBuild => &[AppType::GrokBuild],
+            ProfileScope::OpenCode => &[AppType::OpenCode],
+            ProfileScope::OpenClaw => &[AppType::OpenClaw],
+            ProfileScope::Hermes => &[AppType::Hermes],
         }
     }
 
@@ -93,7 +112,9 @@ impl ProfileScope {
             AppType::Codex => Some(ProfileScope::Codex),
             AppType::Gemini => Some(ProfileScope::Gemini),
             AppType::GrokBuild => Some(ProfileScope::GrokBuild),
-            _ => None,
+            AppType::OpenCode => Some(ProfileScope::OpenCode),
+            AppType::OpenClaw => Some(ProfileScope::OpenClaw),
+            AppType::Hermes => Some(ProfileScope::Hermes),
         }
     }
 }
@@ -108,6 +129,9 @@ pub struct PerApp<T> {
     pub codex: T,
     pub gemini: T,
     pub grokbuild: T,
+    pub opencode: T,
+    pub openclaw: T,
+    pub hermes: T,
 }
 
 impl<T> PerApp<T> {
@@ -118,7 +142,9 @@ impl<T> PerApp<T> {
             AppType::Codex => Some(&self.codex),
             AppType::Gemini => Some(&self.gemini),
             AppType::GrokBuild => Some(&self.grokbuild),
-            _ => None,
+            AppType::OpenCode => Some(&self.opencode),
+            AppType::OpenClaw => Some(&self.openclaw),
+            AppType::Hermes => Some(&self.hermes),
         }
     }
 
@@ -129,7 +155,9 @@ impl<T> PerApp<T> {
             AppType::Codex => Some(&mut self.codex),
             AppType::Gemini => Some(&mut self.gemini),
             AppType::GrokBuild => Some(&mut self.grokbuild),
-            _ => None,
+            AppType::OpenCode => Some(&mut self.opencode),
+            AppType::OpenClaw => Some(&mut self.openclaw),
+            AppType::Hermes => Some(&mut self.hermes),
         }
     }
 }
@@ -157,6 +185,10 @@ pub struct ProfilePayload {
     /// 旧载荷没有此字段（默认 false），行为保持不变。
     #[serde(default, rename = "promptsCaptured")]
     pub prompts_captured: PerApp<bool>,
+    /// 累加模式应用：live 配置中启用的供应商 id 集合（FEAT-06）。
+    /// None = 未拍过；只管理数据库中存在的供应商，live 里的手写条目不动。
+    #[serde(default, rename = "liveProviders")]
+    pub live_providers: PerApp<Option<Vec<String>>>,
 }
 
 impl ProfilePayload {
@@ -184,6 +216,12 @@ impl ProfilePayload {
             ) {
                 *dst = *src;
             }
+            if let (Some(dst), Some(src)) = (
+                self.live_providers.get_mut(app),
+                other.live_providers.get(app),
+            ) {
+                *dst = src.clone();
+            }
         }
     }
 
@@ -195,6 +233,7 @@ impl ProfilePayload {
                 || self.skills.get(app).is_some_and(|s| s.is_some())
                 || self.prompts.get(app).is_some_and(|s| s.is_some())
                 || self.prompts_captured.get(app).copied().unwrap_or(false)
+                || self.live_providers.get(app).is_some_and(|s| s.is_some())
         })
     }
 }
@@ -234,6 +273,14 @@ pub fn diff_payload_scope(
                 changed.push(format!("{name}.skills"));
             }
         }
+        if let (Some(Some(want)), Some(Some(have))) = (
+            stored.live_providers.get(app),
+            current.live_providers.get(app),
+        ) {
+            if !same_set(want, have) {
+                changed.push(format!("{name}.providers"));
+            }
+        }
         let prompt_captured = stored.prompts_captured.get(app).copied().unwrap_or(false);
         if let (Some(want), Some(have)) = (stored.prompts.get(app), current.prompts.get(app)) {
             if (want.is_some() || prompt_captured) && want != have {
@@ -242,6 +289,80 @@ pub fn diff_payload_scope(
         }
     }
     changed
+}
+
+/// 累加模式应用 live 配置中、且由数据库管理的供应商 id（排序后返回）。
+/// OMO / OMO Slim 不在 live 供应商列表里，由各自的激活机制管理，这里不包含。
+fn managed_live_provider_ids(state: &AppState, app: &AppType) -> Result<Vec<String>, AppError> {
+    let live: HashSet<String> = match app {
+        AppType::OpenCode => crate::opencode_config::get_providers()
+            .map(|p| p.keys().cloned().collect())
+            .unwrap_or_default(),
+        AppType::OpenClaw => crate::openclaw_config::get_providers()
+            .map(|p| p.keys().cloned().collect())
+            .unwrap_or_default(),
+        AppType::Hermes => crate::hermes_config::get_providers()
+            .map(|p| p.keys().cloned().collect())
+            .unwrap_or_default(),
+        _ => HashSet::new(),
+    };
+    let mut ids: Vec<String> = state
+        .db
+        .get_all_providers(app.as_str())?
+        .keys()
+        .filter(|id| live.contains(*id))
+        .cloned()
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
+/// 把累加模式应用的 live 供应商集合调整为 `target_ids`：缺的加入、多的移出；
+/// 只动数据库中存在的非 OMO 供应商。返回警告（失败不中断其余条目）。
+fn apply_live_provider_set(state: &AppState, app: &AppType, target_ids: &[String]) -> Vec<String> {
+    let app_str = app.as_str();
+    let mut warnings = Vec::new();
+    let providers = match state.db.get_all_providers(app_str) {
+        Ok(p) => p,
+        Err(e) => {
+            warnings.push(format!("[{app_str}] read providers failed: {e}"));
+            return warnings;
+        }
+    };
+    let current: HashSet<String> = match managed_live_provider_ids(state, app) {
+        Ok(ids) => ids.into_iter().collect(),
+        Err(e) => {
+            warnings.push(format!("[{app_str}] read live config failed: {e}"));
+            return warnings;
+        }
+    };
+    let target: HashSet<&str> = target_ids.iter().map(String::as_str).collect();
+    for id in target_ids {
+        if !providers.contains_key(id) {
+            warnings.push(format!(
+                "[{app_str}] provider '{id}' no longer exists, skipped"
+            ));
+        }
+    }
+    for (id, provider) in providers.iter() {
+        if matches!(provider.category.as_deref(), Some("omo") | Some("omo-slim")) {
+            continue;
+        }
+        let want = target.contains(id.as_str());
+        let have = current.contains(id);
+        let result = match (want, have) {
+            (true, false) => ProviderService::add_to_live_config(state, app.clone(), id),
+            (false, true) => ProviderService::remove_from_live_config(state, app.clone(), id),
+            _ => Ok(()),
+        };
+        if let Err(e) = result {
+            warnings.push(format!(
+                "[{app_str}] {} provider '{id}' failed: {e}",
+                if want { "add" } else { "remove" }
+            ));
+        }
+    }
+    warnings
 }
 
 /// 计算从当前启用状态到目标集合的最小 toggle 集
@@ -282,10 +403,17 @@ impl ProfileService {
         let skills = state.db.get_all_installed_skills()?;
 
         for app in scope.apps().iter() {
-            if let Some(slot) = payload.providers.get_mut(app) {
+            let caps = app.capabilities();
+            if app.is_additive_mode() {
+                if let Some(slot) = payload.live_providers.get_mut(app) {
+                    *slot = Some(managed_live_provider_ids(state, app)?);
+                }
+            } else if let Some(slot) = payload.providers.get_mut(app) {
                 *slot = crate::settings::get_effective_current_provider(&state.db, app)?;
             }
-            if let Some(slot) = payload.mcp.get_mut(app) {
+            if !caps.mcp {
+                // 不支持的能力不拍快照（None = 应用时不动）
+            } else if let Some(slot) = payload.mcp.get_mut(app) {
                 *slot = Some(
                     mcp_servers
                         .values()
@@ -294,7 +422,8 @@ impl ProfileService {
                         .collect(),
                 );
             }
-            if let Some(slot) = payload.skills.get_mut(app) {
+            if !caps.skills {
+            } else if let Some(slot) = payload.skills.get_mut(app) {
                 *slot = Some(
                     skills
                         .values()
@@ -302,6 +431,9 @@ impl ProfileService {
                         .map(|s| s.id.clone())
                         .collect(),
                 );
+            }
+            if !caps.prompts {
+                continue;
             }
             if let Some(slot) = payload.prompts.get_mut(app) {
                 *slot = state
@@ -558,6 +690,11 @@ impl ProfileService {
                 }
             }
 
+            // 2b. 累加模式应用：按快照增删 live 配置中的供应商（FEAT-06）
+            if let Some(Some(target_ids)) = payload.live_providers.get(app) {
+                warnings.extend(apply_live_provider_set(state, app, target_ids));
+            }
+
             // 3. MCP diff（最小 toggle：仅动目标态≠当前态的条目；None = 该侧未拍过，不动）
             if let Some(Some(target_ids)) = payload.mcp.get(app) {
                 let servers = state.db.get_all_mcp_servers()?;
@@ -730,8 +867,14 @@ mod tests {
                 codex: true,
                 ..Default::default()
             },
+            live_providers: PerApp {
+                opencode: Some(ids(&["oc1", "oc2"])),
+                hermes: Some(vec![]),
+                ..Default::default()
+            },
         };
         let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains("\"liveProviders\""));
         // per-app key 必须与 AppType 的 serde 形式一致（claude-desktop 是连字符）
         assert!(json.contains("\"claude\""));
         assert!(json.contains("\"claude-desktop\""));
@@ -835,8 +978,10 @@ mod tests {
         assert!(per.get(&AppType::Codex).is_some());
         assert!(per.get(&AppType::Gemini).is_some());
         assert!(per.get(&AppType::GrokBuild).is_some());
-        // 累加模式的应用没有「当前供应商」，不纳入项目（FEAT-06）
-        assert!(per.get(&AppType::OpenCode).is_none());
+        // FEAT-06：累加模式应用也纳入项目（记录 live 中的供应商集合）
+        for app in AppType::all() {
+            assert!(per.get(&app).is_some(), "{app:?}");
+        }
     }
 
     #[test]
@@ -849,8 +994,12 @@ mod tests {
             );
             assert_eq!(ProfileScope::parse(scope.as_str()).unwrap(), scope);
         }
-        assert!(ProfileScope::parse("opencode").is_err());
+        assert_eq!(
+            ProfileScope::parse("opencode").unwrap(),
+            ProfileScope::OpenCode
+        );
         assert!(ProfileScope::parse("").is_err());
+        assert!(ProfileScope::parse("vscode").is_err());
     }
 
     #[test]
@@ -872,7 +1021,10 @@ mod tests {
             ProfileScope::for_app(&AppType::Gemini),
             Some(ProfileScope::Gemini)
         );
-        assert_eq!(ProfileScope::for_app(&AppType::Hermes), None);
+        // FEAT-06：每个应用都有自己的分组
+        for app in AppType::all() {
+            assert!(ProfileScope::for_app(&app).is_some(), "{app:?}");
+        }
     }
 
     #[test]

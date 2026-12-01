@@ -12,6 +12,9 @@ export const APP_PROFILE_SCOPE: Partial<Record<AppId, ProfileScope>> = {
   codex: "codex",
   gemini: "gemini",
   grokbuild: "grokbuild",
+  opencode: "opencode",
+  openclaw: "openclaw",
+  hermes: "hermes",
 };
 
 /** 分组内的 payload 槽位 key（后端 ProfileScope::apps 的前端镜像） */
@@ -21,6 +24,9 @@ const SCOPE_SLOT_KEYS: Record<ProfileScope, (keyof PerApp<unknown>)[]> = {
   codex: ["codex"],
   gemini: ["gemini"],
   grokbuild: ["grokbuild"],
+  opencode: ["opencode"],
+  openclaw: ["openclaw"],
+  hermes: ["hermes"],
 };
 
 /**
@@ -29,13 +35,15 @@ const SCOPE_SLOT_KEYS: Record<ProfileScope, (keyof PerApp<unknown>)[]> = {
  * 未拍过的项目在该分组应用时不改动配置，只绑定 current 标记。
  */
 export function hasScopeSnapshot(profile: Profile, scope: ProfileScope) {
-  const { providers, mcp, skills, prompts, promptsCaptured } = profile.payload;
+  const { providers, mcp, skills, prompts, promptsCaptured, liveProviders } =
+    profile.payload;
   return SCOPE_SLOT_KEYS[scope].some(
     (app) =>
       providers[app] !== null ||
       mcp[app] !== null ||
       skills[app] !== null ||
       prompts[app] !== null ||
-      promptsCaptured?.[app] === true,
+      promptsCaptured?.[app] === true ||
+      (liveProviders?.[app] ?? null) !== null,
   );
 }

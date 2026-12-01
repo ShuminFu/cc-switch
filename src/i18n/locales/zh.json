@@ -2091,7 +2091,10 @@
       "claude-desktop": "项目：一键切换 Claude Desktop 的供应商",
       "codex": "项目：一键切换 Codex 的供应商 / MCP / Skills / 记忆文件",
       "gemini": "项目：一键切换 Gemini CLI 的供应商 / MCP / Skills / 记忆文件",
-      "grokbuild": "项目：一键切换 Grok Build 的供应商 / MCP / Skills / 记忆文件"
+      "grokbuild": "项目：一键切换 Grok Build 的供应商 / MCP / Skills / 记忆文件",
+      "opencode": "项目：一键切换 OpenCode 启用的供应商以及 MCP / Skills / 记忆文件",
+      "openclaw": "项目：一键切换 OpenClaw 启用的供应商以及记忆文件",
+      "hermes": "项目：一键切换 Hermes 启用的供应商以及 MCP / Skills / 记忆文件"
     },
     "none": "不使用项目",
     "searchPlaceholder": "搜索项目",

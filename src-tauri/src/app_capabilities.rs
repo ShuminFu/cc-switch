@@ -44,10 +44,10 @@ impl AppType {
             AppType::Codex => (true, true, true, true, true),
             AppType::Gemini => (true, true, true, true, true),
             AppType::GrokBuild => (true, true, true, true, true),
-            AppType::OpenCode => (false, true, true, true, false),
+            AppType::OpenCode => (false, true, true, true, true),
             // OpenClaw 不支持 MCP 与 Skills
-            AppType::OpenClaw => (false, false, false, true, false),
-            AppType::Hermes => (false, true, true, true, false),
+            AppType::OpenClaw => (false, false, false, true, true),
+            AppType::Hermes => (false, true, true, true, true),
         };
         AppCapabilities {
             proxy_takeover,

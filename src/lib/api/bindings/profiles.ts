@@ -122,12 +122,12 @@ export type CommandErrorPayload = { code: string; message: string; key: string |
 /**
  * 每个分组当前激活的项目 id（未使用项目时为 null）
  */
-export type CurrentProfileIds = { claude: string | null; claudeDesktop: string | null; codex: string | null; gemini: string | null; grokbuild: string | null }
+export type CurrentProfileIds = { claude: string | null; claudeDesktop: string | null; codex: string | null; gemini: string | null; grokbuild: string | null; opencode: string | null; openclaw: string | null; hermes: string | null }
 export type MissingSecrets = { app: string; providerId: string; providerName: string; fields: string[] }
 /**
  * 按 app 分槽的载荷容器；字段名与 AppType 的 serde 形式一致
  */
-export type PerApp<T> = { claude: T; "claude-desktop": T; codex: T; gemini: T; grokbuild: T }
+export type PerApp<T> = { claude: T; "claude-desktop": T; codex: T; gemini: T; grokbuild: T; opencode: T; openclaw: T; hermes: T }
 export type ProfileDto = { id: string; name: string; payload: ProfilePayload; 
 /**
  * 载荷无法解析（PROF-03）：UI 标出，而不是悄悄当成空项目
@@ -164,7 +164,12 @@ prompts: PerApp<string | null>;
  * 该标记为 true 且 prompt 为 None 时，应用项目会关闭当前激活的 prompt。
  * 旧载荷没有此字段（默认 false），行为保持不变。
  */
-promptsCaptured?: PerApp<boolean> }
+promptsCaptured?: PerApp<boolean>; 
+/**
+ * 累加模式应用：live 配置中启用的供应商 id 集合（FEAT-06）。
+ * None = 未拍过；只管理数据库中存在的供应商，live 里的手写条目不动。
+ */
+liveProviders?: PerApp<string[] | null> }
 /**
  * 当前分组激活项目的偏离状态（PROF-03）
  */

@@ -651,6 +651,32 @@ impl ProviderService {
         Ok(())
     }
 
+    /// Add a DB provider to an additive app's live config without the side effects
+    /// of `switch` (for Hermes, `switch` also repoints the default model). Used when
+    /// applying a profile's provider set (FEAT-06).
+    pub fn add_to_live_config(
+        state: &AppState,
+        app_type: AppType,
+        id: &str,
+    ) -> Result<(), AppError> {
+        if !app_type.is_additive_mode() {
+            return Err(AppError::Unsupported(format!(
+                "App {} does not support adding to live config",
+                app_type.as_str()
+            )));
+        }
+        let mut provider = state
+            .db
+            .get_provider_by_id(id, app_type.as_str())?
+            .ok_or_else(|| AppError::NotFound(format!("供应商 {id} 不存在")))?;
+        write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
+        if Self::provider_live_config_managed(&provider) != Some(true) {
+            Self::set_provider_live_config_managed(&mut provider, true);
+            state.db.save_provider(app_type.as_str(), &provider)?;
+        }
+        Ok(())
+    }
+
     /// Switch to a provider
     ///
     /// Switch flow:

@@ -2091,7 +2091,10 @@
       "claude-desktop": "プロジェクト：Claude Desktop のプロバイダーをワンクリックで切り替え",
       "codex": "プロジェクト：Codex のプロバイダー / MCP / Skills / メモリファイルをワンクリックで切り替え",
       "gemini": "プロジェクト：Gemini CLI のプロバイダー / MCP / Skills / メモリファイルをワンクリックで切り替え",
-      "grokbuild": "プロジェクト：Grok Build のプロバイダー / MCP / Skills / メモリファイルをワンクリックで切り替え"
+      "grokbuild": "プロジェクト：Grok Build のプロバイダー / MCP / Skills / メモリファイルをワンクリックで切り替え",
+      "opencode": "プロジェクト：OpenCode で有効なプロバイダーと MCP / Skills / メモリファイルをワンクリックで切り替え",
+      "openclaw": "プロジェクト：OpenClaw で有効なプロバイダーとメモリファイルをワンクリックで切り替え",
+      "hermes": "プロジェクト：Hermes で有効なプロバイダーと MCP / Skills / メモリファイルをワンクリックで切り替え"
     },
     "none": "プロジェクトを使用しない",
     "searchPlaceholder": "プロジェクトを検索",

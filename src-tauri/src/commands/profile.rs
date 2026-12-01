@@ -57,6 +57,9 @@ pub struct CurrentProfileIds {
     pub codex: Option<String>,
     pub gemini: Option<String>,
     pub grokbuild: Option<String>,
+    pub opencode: Option<String>,
+    pub openclaw: Option<String>,
+    pub hermes: Option<String>,
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -127,6 +130,18 @@ pub fn list_profiles(state: State<'_, AppState>) -> Result<ProfilesResponse, App
         grokbuild: state
             .db
             .get_current_profile_id(ProfileScope::GrokBuild.as_str())
+            .map_err(|e| e.to_string())?,
+        opencode: state
+            .db
+            .get_current_profile_id(ProfileScope::OpenCode.as_str())
+            .map_err(|e| e.to_string())?,
+        openclaw: state
+            .db
+            .get_current_profile_id(ProfileScope::OpenClaw.as_str())
+            .map_err(|e| e.to_string())?,
+        hermes: state
+            .db
+            .get_current_profile_id(ProfileScope::Hermes.as_str())
             .map_err(|e| e.to_string())?,
     };
     Ok(ProfilesResponse {

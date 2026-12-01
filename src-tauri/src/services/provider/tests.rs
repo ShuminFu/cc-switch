@@ -1889,3 +1889,63 @@ fn additive_app_live_files_match_snapshots() {
         "live snapshots were out of date and have been regenerated; review and commit: {stale:?}"
     );
 }
+
+/// FEAT-06: a profile for an additive app records which DB providers are in the
+/// live config and restores exactly that set; hand-written live entries are not
+/// touched.
+#[test]
+#[serial]
+fn additive_profile_restores_live_provider_set() {
+    use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService};
+    type Case = (AppType, fn(&str) -> Provider, ProfileScope);
+    let cases: Vec<Case> = vec![
+        (AppType::OpenCode, opencode_provider, ProfileScope::OpenCode),
+        (AppType::OpenClaw, openclaw_provider, ProfileScope::OpenClaw),
+        (AppType::Hermes, hermes_provider, ProfileScope::Hermes),
+    ];
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    for (app, make_provider, scope) in cases {
+        with_test_home(|state, _| {
+            let name = app.as_str();
+            for id in ["alpha", "beta", "gamma"] {
+                ProviderService::add(state, app.clone(), make_provider(id), true)
+                    .unwrap_or_else(|e| panic!("{name}: add {id}: {e}"));
+            }
+            ProviderService::remove_from_live_config(state, app.clone(), "gamma")
+                .unwrap_or_else(|e| panic!("{name}: remove gamma: {e}"));
+
+            let profile = ProfileService::create(state, "Work", scope)
+                .unwrap_or_else(|e| panic!("{name}: create profile: {e}"));
+            let payload: ProfilePayload = serde_json::from_str(&profile.payload).unwrap();
+            assert_eq!(
+                payload.live_providers.get(&app).cloned().flatten(),
+                Some(vec!["alpha".to_string(), "beta".to_string()]),
+                "{name}: captured set"
+            );
+            assert_eq!(payload.providers.get(&app).cloned().flatten(), None);
+
+            // drift: drop beta, add gamma
+            ProviderService::remove_from_live_config(state, app.clone(), "beta").unwrap();
+            ProviderService::add_to_live_config(state, app.clone(), "gamma").unwrap();
+            let now = ProfileService::snapshot_current(state, scope).unwrap();
+            let drift = crate::services::profile::diff_payload_scope(&payload, &now, scope);
+            assert_eq!(drift, vec![format!("{name}.providers")], "{name}: drift");
+
+            let (warnings, _) = rt
+                .block_on(ProfileService::apply(state, &profile.id, scope))
+                .unwrap_or_else(|e| panic!("{name}: apply: {e}"));
+            assert!(warnings.is_empty(), "{name}: warnings {warnings:?}");
+            let mut live: Vec<String> = match app {
+                AppType::OpenCode => crate::opencode_config::get_providers(),
+                AppType::OpenClaw => crate::openclaw_config::get_providers(),
+                _ => crate::hermes_config::get_providers(),
+            }
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+            live.sort();
+            assert_eq!(live, vec!["alpha", "beta"], "{name}: live set restored");
+        });
+    }
+}

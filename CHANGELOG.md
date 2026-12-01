@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Projects for OpenCode, OpenClaw and Hermes** (FEAT-06): a project remembers which providers are enabled in the app's config (plus MCP / Skills / memory files where the app supports them) and restores that set in one click.
 - **`cc-switch-cli` downloads**: each release now includes standalone CLI archives for Linux (x86_64, arm64), macOS (universal) and Windows (x86_64, arm64) (FEAT-13).
 - **CLI: `proxy status` and `proxy serve`** (FEAT-13): `cc-switch-cli proxy status [--json]` shows whether the local proxy is running and which apps are taken over; `cc-switch-cli proxy serve` runs the proxy headless (SSH / dev boxes) until Ctrl-C.
 - **Proxy failover: "Cheapest" routing strategy** (FEAT-08): prefers the provider with the lowest cost multiplier (default ×1), keeps queue order for equal multipliers, and keeps a conversation on one provider so prompt caches stay warm.
