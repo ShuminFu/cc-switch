@@ -3,6 +3,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { providersApi, type ProviderSwitchEvent } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
+import { invalidateAfterDataReplace } from "@/lib/query/invalidation";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import {
   budgetScopeLabel,
@@ -133,7 +134,7 @@ export function useAppEventBridge() {
   // CCS-1018: an upload merged another device's rows into the database and
   // re-synced the live files; everything shown may be stale.
   useTauriEvent("sync-remote-merged", async () => {
-    await queryClient.invalidateQueries();
+    await invalidateAfterDataReplace(queryClient);
   });
 
   // Tray switches have no window to report into (CCS-524).
