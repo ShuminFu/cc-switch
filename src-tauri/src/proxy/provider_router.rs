@@ -159,6 +159,8 @@ struct HealthTracker {
     flush_scheduled: AtomicBool,
     last_flush: std::sync::Mutex<Option<Instant>>,
     writes: AtomicU64,
+    /// Held while a flush takes and writes rows, and while health is cleared.
+    flush_lock: std::sync::Mutex<()>,
 }
 
 struct HealthEntry {
@@ -232,6 +234,22 @@ impl HealthTracker {
             .remove(&(app_type.to_string(), provider_id.to_string()));
     }
 
+    fn lock_flush(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.flush_lock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// PERF-07: forget the in-memory health of one app (or every app) and
+    /// delete its rows, atomically with respect to a flush (blocking).
+    fn clear(&self, db: &Database, app_type: Option<&str>) -> Result<(), AppError> {
+        let _flush = self.lock_flush();
+        self.lock_entries()
+            .retain(|(app, _), _| app_type.is_some_and(|cleared| cleared != app));
+        match app_type {
+            Some(app) => db.clear_provider_health_for_app(app),
+            None => db.clear_all_provider_health(),
+        }
+    }
+
     #[cfg(test)]
     fn get(&self, provider_id: &str, app_type: &str) -> Option<ProviderHealth> {
         self.lock_entries()
@@ -261,17 +279,27 @@ impl HealthTracker {
                 if !wait.is_zero() {
                     tokio::time::sleep(wait).await;
                 }
-                let rows = tracker.take_dirty();
-                if !rows.is_empty() {
-                    *tracker.last_flush.lock().unwrap_or_else(|p| p.into_inner()) =
-                        Some(Instant::now());
-                    tracker.writes.fetch_add(1, Ordering::Relaxed);
-                    let result = db
-                        .run_blocking(move |db| db.write_provider_health_batch(&rows))
-                        .await;
-                    if let Err(e) = result {
-                        log::warn!("更新供应商健康状态失败: {e}");
-                    }
+                // Taking the rows and writing them happen under `flush_lock`,
+                // so a concurrent `clear` can never be overwritten by rows
+                // taken before it (PERF-07).
+                let flushing = tracker.clone();
+                let result = db
+                    .run_blocking(move |db| {
+                        let _flush = flushing.lock_flush();
+                        let rows = flushing.take_dirty();
+                        if rows.is_empty() {
+                            return Ok(false);
+                        }
+                        *flushing
+                            .last_flush
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+                        flushing.writes.fetch_add(1, Ordering::Relaxed);
+                        db.write_provider_health_batch(&rows).map(|()| true)
+                    })
+                    .await;
+                if let Err(e) = result {
+                    log::warn!("更新供应商健康状态失败: {e}");
                 }
                 tracker.flush_scheduled.store(false, Ordering::Release);
                 // A result recorded after `take_dirty` saw the flag still set;
@@ -534,6 +562,25 @@ impl ProviderRouter {
         let circuit_key = format!("{app_type}:{provider_id}");
         self.reset_circuit_breaker(&circuit_key).await;
         self.health.reset(provider_id, app_type);
+    }
+
+    /// PERF-07: reset provider health of one app (or every app): the
+    /// breakers, the in-memory health and its database rows. Used when
+    /// takeover is turned off or the proxy stops.
+    pub async fn clear_health(&self, app_type: Option<&str>) -> Result<(), AppError> {
+        {
+            let prefix = app_type.map(|app| format!("{app}:"));
+            let breakers = self.circuit_breakers.read().await;
+            for (key, breaker) in breakers.iter() {
+                if prefix.as_deref().is_none_or(|p| key.starts_with(p)) {
+                    breaker.reset().await;
+                }
+            }
+        }
+        let (health, app) = (self.health.clone(), app_type.map(str::to_string));
+        self.db
+            .run_blocking(move |db| health.clear(db, app.as_deref()))
+            .await
     }
 
     /// FIX-32: live breaker statistics (`None` until the provider was routed).
@@ -1045,5 +1092,63 @@ mod tests {
                 .consecutive_failures,
             0
         );
+    }
+
+    /// PERF-07: clearing an app's health (takeover off) forgets the
+    /// in-memory counters and breaker state as well as the rows, so the next
+    /// failure counts from one and no pending flush brings old rows back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[serial]
+    async fn clear_health_resets_memory_breakers_and_rows() {
+        let _home = TempHome::new();
+        let db = failover_db(&["claude", "codex"]).await;
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
+        config.circuit_failure_threshold = 2;
+        config.circuit_min_requests = 2;
+        db.update_proxy_config_for_app(config).unwrap();
+        let router = Arc::new(ProviderRouter::new(db.clone()));
+        for _ in 0..3 {
+            router
+                .record_result("a", "claude", None, false, Some("boom".into()))
+                .await
+                .unwrap();
+        }
+        router
+            .record_result("a", "codex", None, false, None)
+            .await
+            .unwrap();
+        assert!(!router.breaker_for("claude", "a").await.is_available().await);
+
+        // Clear while a flush may still be pending.
+        router.clear_health(Some("claude")).await.unwrap();
+        assert!(router.health_of("a", "claude").is_none());
+        assert!(router.health_of("a", "codex").is_some(), "other apps kept");
+        assert!(router.breaker_for("claude", "a").await.is_available().await);
+
+        // Let any flush scheduled before the clear run: no stale row returns.
+        let deadline = std::time::Instant::now() + HEALTH_FLUSH_INTERVAL * 3;
+        while std::time::Instant::now() < deadline {
+            assert_eq!(
+                db.get_provider_health("a", "claude")
+                    .unwrap()
+                    .consecutive_failures,
+                0
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        router
+            .record_result("a", "claude", None, false, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            router
+                .health_of("a", "claude")
+                .unwrap()
+                .consecutive_failures,
+            1
+        );
+
+        router.clear_health(None).await.unwrap();
+        assert!(router.health_of("a", "codex").is_none());
     }
 }

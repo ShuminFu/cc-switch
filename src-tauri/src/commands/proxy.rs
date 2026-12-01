@@ -539,6 +539,33 @@ pub async fn revoke_proxy_client_token(
         .map_err(|e| e.to_string())
 }
 
+/// SEC-09: the LAN TLS listener's state and certificate pins.
+#[tauri::command]
+pub async fn get_proxy_lan_tls_info(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<crate::proxy::lan_tls::LanTlsInfo, String> {
+    super::run_blocking(|| {
+        let listen_port = state.db.get_global_proxy_config()?.listen_port;
+        crate::proxy::lan_tls::info(state.db.as_ref(), listen_port)
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// SEC-09: turn the LAN TLS listener on or off (the certificate is created
+/// on first use); it takes effect when the proxy next starts.
+#[tauri::command]
+pub async fn set_proxy_lan_tls_enabled(
+    state: tauri::State<'_, crate::store::AppState>,
+    enabled: bool,
+) -> Result<crate::proxy::lan_tls::LanTlsInfo, String> {
+    super::run_blocking(|| {
+        crate::proxy::lan_tls::set_enabled(state.db.as_ref(), enabled)?;
+        let listen_port = state.db.get_global_proxy_config()?.listen_port;
+        crate::proxy::lan_tls::info(state.db.as_ref(), listen_port)
+    })
+    .map_err(|e| e.to_string())
+}
+
 /// REF-06: this domain's commands, combined in `commands::invoke_handler`.
 pub(super) fn handlers() -> super::DomainHandlers {
     super::domain_handlers![
@@ -555,6 +582,8 @@ pub(super) fn handlers() -> super::DomainHandlers {
         list_proxy_client_tokens,
         create_proxy_client_token,
         revoke_proxy_client_token,
+        get_proxy_lan_tls_info,
+        set_proxy_lan_tls_enabled,
         get_proxy_config,
         update_proxy_config,
         get_global_proxy_config,

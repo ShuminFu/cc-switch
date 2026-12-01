@@ -28,6 +28,8 @@ const { api } = vi.hoisted(() => ({
     listClientTokens: vi.fn(),
     createClientToken: vi.fn(),
     revokeClientToken: vi.fn(),
+    getLanTlsInfo: vi.fn(),
+    setLanTlsEnabled: vi.fn(),
   },
 }));
 vi.mock("@/lib/api/proxy", () => ({ proxyApi: api }));
@@ -49,6 +51,11 @@ describe("ProxyAccessTokens", () => {
     api.getAccessToken.mockResolvedValue("PROXY_MANAGED-aaa");
     api.getLanClientsEnabled.mockResolvedValue(false);
     api.listClientTokens.mockResolvedValue([]);
+    api.getLanTlsInfo.mockResolvedValue({
+      enabled: false,
+      port: 15722,
+      running: false,
+    });
   });
 
   it("shows the access token and regenerates it", async () => {
@@ -131,5 +138,32 @@ describe("ProxyAccessTokens", () => {
     expect(
       screen.getByText("proxy.accessToken.notUsedYet"),
     ).toBeInTheDocument();
+  });
+
+  it("turns on the TLS listener and shows the pins (SEC-09)", async () => {
+    api.getLanClientsEnabled.mockResolvedValue(true);
+    api.setLanTlsEnabled.mockResolvedValue({
+      enabled: true,
+      port: 15722,
+      running: false,
+      certSha256: "AB:CD",
+      spkiSha256: "sha256//pin=",
+    });
+    renderIt();
+    const toggle = await screen.findByLabelText("proxy.lanTls.label");
+    await waitFor(() => expect(toggle).not.toBeDisabled());
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(api.setLanTlsEnabled).toHaveBeenCalledWith(true),
+    );
+    expect(await screen.findByText("AB:CD")).toBeInTheDocument();
+    expect(screen.getByText("sha256//pin=")).toBeInTheDocument();
+    expect(screen.getByText("proxy.lanTls.restartToApply")).toBeInTheDocument();
+    // With TLS on, the plain-HTTP warning gives way to the pins.
+    await waitFor(() =>
+      expect(
+        screen.queryByText("proxy.accessToken.plaintextWarning"),
+      ).not.toBeInTheDocument(),
+    );
   });
 });

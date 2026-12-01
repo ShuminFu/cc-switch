@@ -291,3 +291,45 @@ async fn takeover_urls_need_a_running_server_when_the_port_is_ephemeral() {
     assert!(!urls.proxy_url.ends_with(":0"), "{}", urls.proxy_url);
     service.stop().await.expect("stop");
 }
+
+/// PERF-07: turning takeover off resets the running router's in-memory
+/// provider health, not only the database rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn takeover_off_clears_in_memory_provider_health() {
+    let _home = TempHome::new();
+    crate::settings::reload_settings().expect("reload settings");
+    let (db, service) = service_on_free_port().await;
+    seed_all_apps(&service, &db);
+    service
+        .set_takeover_for_app("claude", true)
+        .await
+        .expect("takeover on");
+    let router = service.current_router().await.expect("running");
+    for _ in 0..3 {
+        router
+            .record_result("claude-a", "claude", None, false, Some("boom".into()))
+            .await
+            .expect("record");
+    }
+    assert_eq!(
+        router
+            .health_of("claude-a", "claude")
+            .expect("in-memory health")
+            .consecutive_failures,
+        3
+    );
+
+    service
+        .set_takeover_for_app("claude", false)
+        .await
+        .expect("takeover off");
+    assert!(router.health_of("claude-a", "claude").is_none());
+    assert_eq!(
+        db.get_provider_health("claude-a", "claude")
+            .expect("health row")
+            .consecutive_failures,
+        0
+    );
+    let _ = service.stop().await;
+}

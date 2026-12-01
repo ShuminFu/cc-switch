@@ -215,6 +215,8 @@ impl ProxyService {
     ///
     /// 会清除 settings 表中的代理状态，下次启动不会自动恢复。
     pub async fn stop_with_restore(&self) -> Result<(), String> {
+        // PERF-07: keep the router so its in-memory health is cleared too.
+        let router = self.current_router().await;
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
         if let Err(e) = self.stop().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
@@ -250,7 +252,8 @@ impl ProxyService {
             .map_err(|e| crate::tr!("proxy.deleteBackupFailed", e))?;
 
         // 6. 重置健康状态（让健康徽章恢复为正常）
-        crate::commands::run_blocking(|| self.db.clear_all_provider_health())
+        self.clear_provider_health(router, None)
+            .await
             .map_err(|e| crate::tr!("proxy.resetHealthFailed", e))?;
 
         // 注意：不清除故障转移队列和开关状态，保留供下次开启代理时使用
@@ -262,6 +265,8 @@ impl ProxyService {
     ///
     /// 用于程序正常退出时，保留代理状态以便下次启动时自动恢复
     pub async fn stop_with_restore_keep_state(&self) -> Result<(), String> {
+        // PERF-07: keep the router so its in-memory health is cleared too.
+        let router = self.current_router().await;
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
         if let Err(e) = self.stop().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
@@ -282,7 +287,8 @@ impl ProxyService {
             .map_err(|e| crate::tr!("proxy.deleteBackupFailed", e))?;
 
         // 5. 重置健康状态
-        crate::commands::run_blocking(|| self.db.clear_all_provider_health())
+        self.clear_provider_health(router, None)
+            .await
             .map_err(|e| crate::tr!("proxy.resetHealthFailed", e))?;
 
         log::info!("代理已停止，Live 配置已恢复（保留代理状态，下次启动将自动恢复）");

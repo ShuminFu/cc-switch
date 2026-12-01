@@ -237,7 +237,9 @@ impl ProxyService {
             .map_err(|e| crate::tr!("takeover.clearEnabledFailed", app_type_str, e))?;
 
         // 4) 清除该应用的健康状态（关闭代理时重置队列状态）
-        crate::commands::run_blocking(|| self.db.clear_provider_health_for_app(app_type_str))
+        let router = self.current_router().await;
+        self.clear_provider_health(router, Some(app_type_str))
+            .await
             .map_err(|e| crate::tr!("takeover.clearHealthFailed", app_type_str, e))?;
 
         // 5) 若无其它接管，更新旧标志，并停止代理服务
@@ -295,7 +297,9 @@ impl ProxyService {
         }
 
         // 4) 清除该应用的健康状态
-        crate::commands::run_blocking(|| self.db.clear_provider_health_for_app(app_type_str))
+        let router = self.current_router().await;
+        self.clear_provider_health(router, Some(app_type_str))
+            .await
             .map_err(|e| crate::tr!("takeover.clearHealthFailed", app_type_str, e))?;
 
         // 5) 清旧标志

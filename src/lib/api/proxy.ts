@@ -20,6 +20,19 @@ export interface ProxyClientToken {
   lastPeer?: string;
 }
 
+/** SEC-09: self-signed TLS listener for other devices. */
+export interface ProxyLanTlsInfo {
+  enabled: boolean;
+  /** Port the TLS listener is (or will be) bound to. */
+  port: number;
+  running: boolean;
+  /** SHA-256 of the certificate (colon-separated hex), for pinning. */
+  certSha256?: string;
+  /** `sha256//…` public-key pin (curl `--pinnedpubkey`). */
+  spkiSha256?: string;
+  certPath?: string;
+}
+
 export const proxyApi = {
   // ========== FEAT-03: proxy access tokens ==========
 
@@ -51,6 +64,15 @@ export const proxyApi = {
 
   async revokeClientToken(id: string): Promise<void> {
     return invoke("revoke_proxy_client_token", { id });
+  },
+
+  /** SEC-09: the optional TLS listener for other devices. */
+  async getLanTlsInfo(): Promise<ProxyLanTlsInfo> {
+    return invoke("get_proxy_lan_tls_info");
+  },
+
+  async setLanTlsEnabled(enabled: boolean): Promise<ProxyLanTlsInfo> {
+    return invoke("set_proxy_lan_tls_enabled", { enabled });
   },
 
   // ========== 代理服务器控制 API ==========

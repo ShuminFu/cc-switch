@@ -1010,6 +1010,7 @@ mod tests {
             app_handle: None,
             failover_manager: Arc::new(FailoverSwitchManager::new(db)),
             guard: Arc::new(crate::proxy::request_guard::GuardState::default()),
+            lan_tls_port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
         }
     }
 

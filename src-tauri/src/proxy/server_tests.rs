@@ -780,6 +780,84 @@ async fn request_after_spend_limit_is_refused_with_429() {
     service.stop().await.expect("stop");
 }
 
+// ─── SEC-09: LAN HTTPS listener ──────────────────────────────
+
+/// SEC-09: with LAN clients and TLS on, the proxy serves HTTPS with the
+/// stored self-signed certificate; a client trusting only that certificate
+/// (pinning it) gets through, and the shown fingerprint is the served one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn lan_tls_listener_serves_https_with_the_pinned_certificate() {
+    let _home = TestHome::new();
+    let upstream = MockUpstream::spawn("a").await;
+    let db = db_with_claude_providers(&[upstream.claude_provider("a")]).await;
+    crate::settings::set_current_provider(&crate::app_config::AppType::Claude, Some("a")).unwrap();
+    crate::proxy::access_token::set_lan_clients_enabled(&db, true).unwrap();
+    crate::proxy::lan_tls::set_enabled(&db, true).unwrap();
+    let token = token(&db);
+    let service = ProxyService::new(db.clone());
+    service.start().await.expect("start");
+
+    let info = crate::proxy::lan_tls::info(&db, 0).unwrap();
+    assert!(info.running && info.port != 0, "{info:?}");
+    let cert_pem = std::fs::read(info.cert_path.as_deref().unwrap()).unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&cert_pem).unwrap())
+        .build()
+        .unwrap();
+    let resp = client
+        .post(format!("https://127.0.0.1:{}/v1/messages", info.port))
+        .header("content-type", "application/json")
+        .header("x-api-key", &token)
+        .header("anthropic-version", "2023-06-01")
+        .body(r#"{"model":"claude-test","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#)
+        .send()
+        .await
+        .expect("HTTPS request");
+    assert_eq!(response_text(resp).await, "hello from a");
+
+    // The fingerprint shown in the UI is the SHA-256 of the served certificate.
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(
+        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates({
+            use rustls::pki_types::pem::PemObject;
+            let mut roots = rustls::RootCertStore::empty();
+            roots
+                .add(rustls::pki_types::CertificateDer::from_pem_slice(&cert_pem).unwrap())
+                .unwrap();
+            roots
+        })
+        .with_no_client_auth(),
+    ));
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", info.port))
+        .await
+        .unwrap();
+    let tls = connector
+        .connect(
+            rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap(),
+            tcp,
+        )
+        .await
+        .expect("TLS handshake");
+    let served = tls.get_ref().1.peer_certificates().unwrap()[0].clone();
+    use sha2::Digest;
+    let fingerprint = sha2::Sha256::digest(served.as_ref())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    assert_eq!(Some(fingerprint), info.cert_sha256);
+
+    service.stop().await.expect("stop");
+    assert!(!crate::proxy::lan_tls::info(&db, 0).unwrap().running);
+}
+
 /// Wait until background DB work (usage logs, health flushes) goes quiet:
 /// the access counter is unchanged for 300 ms, bounded by 5 s (QA-12).
 async fn settle_db_accesses(db: &crate::database::Database) {

@@ -10,10 +10,12 @@ import { Switch } from "@/components/ui/switch";
 import { proxyApi, type ProxyClientToken } from "@/lib/api/proxy";
 import { queryKeys } from "@/lib/query/keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { ProxyLanTls } from "./ProxyLanTls";
 
 const ACCESS_TOKEN_KEY = queryKeys.proxy.accessToken;
 const LAN_ENABLED_KEY = queryKeys.proxy.lanClientsEnabled;
 const CLIENT_TOKENS_KEY = queryKeys.proxy.clientTokens;
+const LAN_TLS_KEY = queryKeys.proxy.lanTls;
 
 async function copyToClipboard(value: string, done: string) {
   try {
@@ -112,6 +114,11 @@ export function ProxyAccessTokens() {
     queryKey: CLIENT_TOKENS_KEY,
     queryFn: () => proxyApi.listClientTokens(),
   });
+  const { data: lanTls } = useQuery({
+    queryKey: LAN_TLS_KEY,
+    queryFn: () => proxyApi.getLanTlsInfo(),
+    enabled: lanEnabled,
+  });
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -198,12 +205,15 @@ export function ProxyAccessTokens() {
 
       {lanEnabled && (
         <div className="space-y-2" data-testid="proxy-client-tokens">
-          <p
-            role="alert"
-            className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400"
-          >
-            {t("proxy.accessToken.plaintextWarning")}
-          </p>
+          {!lanTls?.enabled && (
+            <p
+              role="alert"
+              className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400"
+            >
+              {t("proxy.accessToken.plaintextWarning")}
+            </p>
+          )}
+          <ProxyLanTls />
           <Label>{t("proxy.accessToken.clientsTitle")}</Label>
           {clients.length === 0 && (
             <p className="text-xs text-muted-foreground">

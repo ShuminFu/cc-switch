@@ -106,6 +106,37 @@ impl ProxyService {
         });
     }
 
+    /// The running server's provider router, if the proxy is running.
+    pub(crate) async fn current_router(
+        &self,
+    ) -> Option<Arc<crate::proxy::provider_router::ProviderRouter>> {
+        self.server
+            .read()
+            .await
+            .as_ref()
+            .map(ProxyServer::provider_router)
+    }
+
+    /// PERF-07: reset provider health in the database and, when the proxy is
+    /// (or was just) running, in its router's memory and breakers, so a
+    /// pending health flush cannot bring stale rows back.
+    pub(crate) async fn clear_provider_health(
+        &self,
+        router: Option<Arc<crate::proxy::provider_router::ProviderRouter>>,
+        app_type: Option<&str>,
+    ) -> Result<(), crate::error::AppError> {
+        if let Some(router) = router {
+            return router.clear_health(app_type).await;
+        }
+        let app = app_type.map(str::to_string);
+        self.db
+            .run_blocking(move |db| match app {
+                Some(app) => db.clear_provider_health_for_app(&app),
+                None => db.clear_all_provider_health(),
+            })
+            .await
+    }
+
     pub(crate) async fn lock_switch_for_app(
         &self,
         app_type: &str,
