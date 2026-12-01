@@ -27,12 +27,19 @@ export default defineConfig({
       // drops below these. They are the achieved numbers, rounded down; raise
       // them when coverage goes up, never lower them to land a change.
       thresholds: {
-        lines: 74,
-        statements: 74,
-        branches: 79,
-        functions: 59,
+        lines: 79,
+        statements: 79,
+        branches: 80,
+        functions: 64,
         // The riskiest UI (QA-09 list): per-file line floors.
         "src/components/providers/ProviderCard.tsx": { lines: 97 },
+        // REF-26: the parts split out of ProviderCard / ProxyPanel / SessionList
+        // keep the floors of the file they came from (achieved, rounded down).
+        "src/components/providers/ProviderCardBadges.tsx": { lines: 94 },
+        "src/components/proxy/ProxyPanelParts.tsx": { lines: 99 },
+        "src/components/proxy/useProxyPanelState.ts": { lines: 98 },
+        "src/components/sessions/SessionListHeader.tsx": { lines: 97 },
+        "src/components/sessions/useSessionListView.ts": { lines: 99 },
         "src/components/providers/ProviderActions.tsx": { lines: 100 },
         "src/components/mcp/McpWizardModal.tsx": { lines: 99 },
         "src/components/DatabaseUpgrade.tsx": { lines: 100 },
@@ -48,6 +55,32 @@ export default defineConfig({
         "src/components/sessions/SessionList.tsx": { lines: 98 },
         "src/components/FirstRunNoticeDialog.tsx": { lines: 80 },
         "src/lib/query/failover.ts": { lines: 100 },
+        // REF-26: components split after their behaviour was pinned by tests.
+        "src/components/DeepLinkImportDialog.tsx": { lines: 95 },
+        "src/components/useDeepLinkImport.ts": { lines: 94 },
+        "src/components/skills/SkillsPage.tsx": { lines: 92 },
+        "src/components/skills/useSkillsPageState.ts": { lines: 93 },
+        "src/components/skills/UnifiedSkillsPanel.tsx": { lines: 87 },
+        "src/components/skills/SkillsPanelDialogs.tsx": { lines: 80 },
+        "src/components/providers/forms/OmoFormFields.tsx": { lines: 96 },
+        "src/components/providers/forms/OmoFormParts.tsx": { lines: 97 },
+        "src/components/providers/forms/useOmoFormFieldsState.ts": {
+          lines: 87,
+        },
+        "src/components/providers/forms/OpenCodeFormFields.tsx": { lines: 98 },
+        "src/components/providers/forms/useOpenCodeFormFieldsState.ts": {
+          lines: 93,
+        },
+        "src/components/providers/forms/ClaudeModelSelector.tsx": { lines: 94 },
+        "src/components/providers/forms/useClaudeFormFieldsState.ts": {
+          lines: 97,
+        },
+        "src/components/providers/forms/ClaudeDesktopProviderForm.tsx": {
+          lines: 85,
+        },
+        "src/components/providers/forms/useClaudeDesktopFormState.ts": {
+          lines: 82,
+        },
       },
     },
   },
