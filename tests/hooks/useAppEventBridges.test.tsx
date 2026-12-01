@@ -25,10 +25,12 @@ vi.mock("@/lib/api", () => ({
 
 const toastError = vi.fn();
 const toastWarning = vi.fn();
+const toastInfo = vi.fn();
 vi.mock("sonner", () => ({
   toast: {
     error: (...a: unknown[]) => toastError(...a),
     warning: (...a: unknown[]) => toastWarning(...a),
+    info: (...a: unknown[]) => toastInfo(...a),
   },
 }));
 vi.mock("react-i18next", () => ({
@@ -48,7 +50,7 @@ function setup(app: "claude" | "codex" = "claude") {
     wrapper,
     initialProps: { a: app },
   });
-  return { invalidate, refetch, hook };
+  return { invalidate, refetch, hook, client };
 }
 
 describe("useAppEventBridges (REF-20)", () => {
@@ -101,12 +103,27 @@ describe("useAppEventBridges (REF-20)", () => {
     spy.mockRestore();
   });
 
+  it("stores scheduled skill update results and notifies (SKILL-F1)", () => {
+    const { client } = setup();
+    const updates = [{ id: "o/r:s", name: "s", remoteHash: "h" }];
+    handlers.get("skill-updates-available")!(updates);
+    expect(client.getQueryData(["skills", "updates"])).toEqual(updates);
+    expect(toastInfo).toHaveBeenCalledWith(
+      "skills.autoCheck.found",
+      expect.anything(),
+    );
+    toastInfo.mockClear();
+    handlers.get("skill-updates-available")!([]);
+    expect(toastInfo).not.toHaveBeenCalled();
+  });
+
   it("registers every bridged event", () => {
     setup();
     expect([...handlers.keys()].sort()).toEqual([
       "profile-applied",
       "proxy-official-warning",
       "s3-sync-status-updated",
+      "skill-updates-available",
       "universal-provider-synced",
       "webdav-sync-status-updated",
     ]);

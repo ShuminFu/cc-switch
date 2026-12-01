@@ -133,6 +133,8 @@ impl SkillService {
                 installed_at: chrono::Utc::now().timestamp(),
                 content_hash,
                 updated_at: 0,
+                pinned_ref: None,
+                commit_sha: None,
             };
 
             // 保存到数据库

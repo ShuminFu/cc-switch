@@ -262,6 +262,131 @@ pub struct SkillUpdateInfo {
     /// 磁盘上的文件与安装时记录的哈希不同：更新会覆盖用户的本地修改（SKILL-02）
     #[serde(default)]
     pub locally_modified: bool,
+    /// 当前安装的提交（SKILL-F1；旧安装记录可能没有）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_commit: Option<String>,
+    /// 远程分支最新提交
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_commit: Option<String>,
+    /// 本地与远程之间变化的文件（最多 200 条）
+    #[serde(default)]
+    pub changed_files: Vec<SkillFileChange>,
+}
+
+/// 更新前后单个文件的变化（SKILL-F1）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillFileChange {
+    /// 相对技能目录的路径（`/` 分隔）
+    pub path: String,
+    /// `added` | `removed` | `modified`
+    pub change: String,
+}
+
+/// 一次提交（SKILL-F1 更新日志）
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCommit {
+    pub sha: String,
+    /// 提交说明的第一行
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// 技能更新日志：已安装提交之后、触及该技能目录的提交（SKILL-F1）
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillChangelog {
+    pub commits: Vec<SkillCommit>,
+    /// 已安装提交不在返回的列表中（未知或超出范围），列表可能不完整
+    pub truncated: bool,
+    /// GitHub API 剩余配额（响应头 `x-ratelimit-remaining`）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limit_remaining: Option<u32>,
+}
+
+/// 下载并解压后的仓库（SKILL-F1）
+pub(crate) struct RepoDownload {
+    /// 临时目录（调用方负责删除）
+    pub path: PathBuf,
+    /// 实际下载的分支，或固定的 ref
+    pub branch: String,
+    /// 归档对应的提交 SHA
+    pub commit: Option<String>,
+}
+
+/// GitHub / `git archive` 生成的 ZIP 以 40 位提交 SHA 作为归档注释
+pub(crate) fn archive_commit(comment: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(comment).ok()?.trim();
+    (text.len() == 40 && text.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| text.to_ascii_lowercase())
+}
+
+/// 校验固定版本的 ref（tag、分支或提交 SHA），规则与分支名相同
+pub fn validate_pin_ref(git_ref: &str) -> Result<(), String> {
+    validate_skill_repo_identifiers("o", "r", git_ref)
+        .map_err(|_| format!("Invalid tag or commit: '{git_ref}'"))
+}
+
+/// 比较两个技能目录，列出新增 / 删除 / 修改的文件（最多 200 条）
+pub(crate) fn diff_skill_dirs(local: &Path, remote: &Path) -> Vec<SkillFileChange> {
+    use sha2::{Digest, Sha256};
+    fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(".git") {
+                continue;
+            }
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else if let Ok(bytes) = fs::read(&path) {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.insert(rel, Sha256::digest(&bytes).to_vec());
+            }
+        }
+    }
+    let mut a = std::collections::BTreeMap::new();
+    let mut b = std::collections::BTreeMap::new();
+    walk(local, local, &mut a);
+    walk(remote, remote, &mut b);
+    let mut changes = Vec::new();
+    for (path, hash) in &b {
+        match a.get(path) {
+            None => changes.push(SkillFileChange {
+                path: path.clone(),
+                change: "added".into(),
+            }),
+            Some(h) if h != hash => changes.push(SkillFileChange {
+                path: path.clone(),
+                change: "modified".into(),
+            }),
+            _ => {}
+        }
+    }
+    for path in a.keys() {
+        if !b.contains_key(path) {
+            changes.push(SkillFileChange {
+                path: path.clone(),
+                change: "removed".into(),
+            });
+        }
+    }
+    changes.sort_by(|x, y| x.path.cmp(&y.path));
+    changes.truncate(200);
+    changes
 }
 
 /// Skill 存储位置迁移结果
@@ -733,6 +858,7 @@ impl SkillService {
         let dest = ssot_dir.join(&install_name);
 
         let mut repo_branch = skill.repo_branch.clone();
+        let mut commit_sha: Option<String> = None;
 
         // 存储目录里已有同名文件夹但数据库没有记录（残留或用户自己放的）：不能直接
         // 当作来自该仓库的技能“收编”，否则来源与哈希都会记录错误（SKILL-04）
@@ -761,7 +887,7 @@ impl SkillService {
             };
 
             // 下载仓库
-            let (temp_dir, used_branch) = timeout(
+            let download = timeout(
                 std::time::Duration::from_secs(60),
                 self.download_repo(&repo),
             )
@@ -777,7 +903,9 @@ impl SkillService {
                     Some("checkNetwork"),
                 ))
             })??;
-            repo_branch = used_branch;
+            let temp_dir = download.path;
+            repo_branch = download.branch;
+            commit_sha = download.commit;
 
             // 复制到 SSOT
             let source =
@@ -867,6 +995,8 @@ impl SkillService {
             installed_at: chrono::Utc::now().timestamp(),
             content_hash,
             updated_at: 0,
+            pinned_ref: None,
+            commit_sha,
         };
 
         // 保存到数据库
@@ -988,6 +1118,10 @@ impl SkillService {
             HashMap::new();
 
         for skill in skills.into_values() {
+            // 固定版本的技能不参与更新检查（SKILL-F1）
+            if skill.pinned_ref.is_some() {
+                continue;
+            }
             let (owner, name, branch) =
                 match (&skill.repo_owner, &skill.repo_name, &skill.repo_branch) {
                     (Some(o), Some(n), Some(b)) => (o.clone(), n.clone(), b.clone()),
@@ -1011,7 +1145,11 @@ impl SkillService {
             };
 
             // 下载仓库 ZIP
-            let (temp_dir, _used_branch) = match timeout(
+            let RepoDownload {
+                path: temp_dir,
+                commit: remote_commit,
+                ..
+            } = match timeout(
                 std::time::Duration::from_secs(60),
                 self.download_repo(&repo),
             )
@@ -1088,12 +1226,17 @@ impl SkillService {
                 };
 
                 if local_hash.as_deref() != Some(&remote_hash) {
+                    let changed_files =
+                        diff_skill_dirs(&ssot_dir.join(&skill.directory), &remote_skill_dir);
                     updates.push(SkillUpdateInfo {
                         id: skill.id.clone(),
                         name: skill.name.clone(),
                         current_hash: local_hash,
                         remote_hash,
                         locally_modified,
+                        current_commit: skill.commit_sha.clone(),
+                        remote_commit: remote_commit.clone(),
+                        changed_files,
                     });
                 }
             }
@@ -1104,11 +1247,48 @@ impl SkillService {
         Ok(updates)
     }
 
-    /// 更新单个 Skill（重新下载并替换本地文件）
+    /// 更新单个 Skill（重新下载并替换本地文件）。已固定版本的技能重新下载固定的 ref。
     pub async fn update_skill(&self, db: &Arc<Database>, skill_id: &str) -> Result<InstalledSkill> {
+        self.update_skill_to(db, skill_id, None).await
+    }
+
+    /// 固定到 tag / 提交 SHA（下载并替换为该版本），或取消固定（SKILL-F1）。
+    ///
+    /// 取消固定只清除记录，不改动文件；之后的更新检查会与分支最新提交比较。
+    pub async fn set_skill_pin(
+        &self,
+        db: &Arc<Database>,
+        skill_id: &str,
+        git_ref: Option<&str>,
+    ) -> Result<InstalledSkill> {
+        match git_ref.map(str::trim).filter(|r| !r.is_empty()) {
+            Some(r) => {
+                validate_pin_ref(r).map_err(|e| anyhow!(e))?;
+                self.update_skill_to(db, skill_id, Some(r)).await
+            }
+            None => {
+                let mut skill = db
+                    .get_installed_skill(skill_id)?
+                    .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
+                skill.pinned_ref = None;
+                db.save_skill(&skill)?;
+                Ok(skill)
+            }
+        }
+    }
+
+    /// 下载 `pin`（为空时沿用已固定的 ref，否则跟随分支）并替换本地文件
+    async fn update_skill_to(
+        &self,
+        db: &Arc<Database>,
+        skill_id: &str,
+        pin: Option<&str>,
+    ) -> Result<InstalledSkill> {
         let skill = db
             .get_installed_skill(skill_id)?
             .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
+        let pinned_ref: Option<String> =
+            pin.map(str::to_string).or_else(|| skill.pinned_ref.clone());
 
         let (owner, name, branch) = match (&skill.repo_owner, &skill.repo_name) {
             (Some(o), Some(n)) => (
@@ -1132,9 +1312,13 @@ impl SkillService {
         let ssot_dir = Self::get_ssot_dir()?;
 
         // 下载仓库
-        let (temp_dir, used_branch) = timeout(
+        let RepoDownload {
+            path: temp_dir,
+            branch: used_branch,
+            commit: new_commit,
+        } = timeout(
             std::time::Duration::from_secs(60),
-            self.download_repo(&repo),
+            self.download_repo_ref(&repo, pinned_ref.as_deref()),
         )
         .await
         .map_err(|_| {
@@ -1253,12 +1437,19 @@ impl SkillService {
             directory: skill.directory.clone(),
             repo_owner: skill.repo_owner.clone(),
             repo_name: skill.repo_name.clone(),
-            repo_branch: Some(used_branch),
+            // 固定版本时保留原分支，readme 链接指向固定的 ref
+            repo_branch: if pinned_ref.is_some() {
+                skill.repo_branch.clone()
+            } else {
+                Some(used_branch)
+            },
             readme_url,
             apps: skill.apps.clone(),
             installed_at: skill.installed_at,
             content_hash: new_hash,
             updated_at: chrono::Utc::now().timestamp(),
+            pinned_ref: pinned_ref.clone(),
+            commit_sha: new_commit,
         };
 
         db.save_skill(&updated_skill)?;
@@ -1692,6 +1883,8 @@ impl SkillService {
                 installed_at: chrono::Utc::now().timestamp(),
                 content_hash,
                 updated_at: 0,
+                pinned_ref: None,
+                commit_sha: None,
             };
 
             // 保存到数据库
@@ -1893,6 +2086,8 @@ pub fn migrate_skills_to_ssot(db: &Arc<Database>) -> Result<usize> {
             installed_at: chrono::Utc::now().timestamp(),
             content_hash,
             updated_at: 0,
+            pinned_ref: None,
+            commit_sha: None,
         };
 
         db.save_skill(&skill)?;
@@ -1908,6 +2103,7 @@ pub fn migrate_skills_to_ssot(db: &Arc<Database>) -> Result<usize> {
 
 mod app_sync;
 mod discovery;
+pub mod versions;
 mod zip_install;
 
 #[cfg(test)]

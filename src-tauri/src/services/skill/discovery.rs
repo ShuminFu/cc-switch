@@ -109,20 +109,23 @@ impl SkillService {
         &self,
         repo: &SkillRepo,
     ) -> Result<Vec<DiscoverableSkill>> {
-        let (temp_dir, resolved_branch) =
-            timeout(std::time::Duration::from_secs(60), self.download_repo(repo))
-                .await
-                .map_err(|_| {
-                    anyhow!(format_skill_error(
-                        "DOWNLOAD_TIMEOUT",
-                        &[
-                            ("owner", &repo.owner),
-                            ("name", &repo.name),
-                            ("timeout", "60")
-                        ],
-                        Some("checkNetwork"),
-                    ))
-                })??;
+        let RepoDownload {
+            path: temp_dir,
+            branch: resolved_branch,
+            ..
+        } = timeout(std::time::Duration::from_secs(60), self.download_repo(repo))
+            .await
+            .map_err(|_| {
+                anyhow!(format_skill_error(
+                    "DOWNLOAD_TIMEOUT",
+                    &[
+                        ("owner", &repo.owner),
+                        ("name", &repo.name),
+                        ("timeout", "60")
+                    ],
+                    Some("checkNetwork"),
+                ))
+            })??;
 
         let mut skills = Vec::new();
         let scan_dir = temp_dir.clone();
@@ -395,26 +398,54 @@ impl SkillService {
         });
     }
 
-    /// 下载仓库
-    pub(super) async fn download_repo(&self, repo: &SkillRepo) -> Result<(PathBuf, String)> {
+    /// 下载仓库（分支最新提交）
+    pub(super) async fn download_repo(&self, repo: &SkillRepo) -> Result<RepoDownload> {
+        self.download_repo_ref(repo, None).await
+    }
+
+    /// 下载仓库；`pinned` 为 tag / 提交 SHA 时下载该版本（SKILL-F1）
+    pub(super) async fn download_repo_ref(
+        &self,
+        repo: &SkillRepo,
+        pinned: Option<&str>,
+    ) -> Result<RepoDownload> {
         // TempDir 守卫：下载失败或外层 timeout 丢弃本 future 时自动删除临时目录，
         // 只有成功后才交给调用方（调用方负责 remove_dir_all，SKILL-03）。
         let temp_dir = tempfile::tempdir()?;
         let temp_path = temp_dir.path().to_path_buf();
 
-        let branches = candidate_branches(&repo.branch);
+        let candidates: Vec<(String, String)> = match pinned {
+            Some(git_ref) => vec![(
+                git_ref.to_string(),
+                format!(
+                    "https://github.com/{}/{}/archive/{}.zip",
+                    repo.owner, repo.name, git_ref
+                ),
+            )],
+            None => candidate_branches(&repo.branch)
+                .into_iter()
+                .map(|branch| {
+                    (
+                        branch.to_string(),
+                        format!(
+                            "https://github.com/{}/{}/archive/refs/heads/{}.zip",
+                            repo.owner, repo.name, branch
+                        ),
+                    )
+                })
+                .collect(),
+        };
 
         let mut last_error = None;
-        for branch in branches {
-            let url = format!(
-                "https://github.com/{}/{}/archive/refs/heads/{}.zip",
-                repo.owner, repo.name, branch
-            );
-
+        for (git_ref, url) in candidates {
             match self.download_and_extract(&url, &temp_path).await {
-                Ok(_) => {
+                Ok(commit) => {
                     let _ = temp_dir.keep();
-                    return Ok((temp_path, branch.to_string()));
+                    return Ok(RepoDownload {
+                        path: temp_path,
+                        branch: git_ref,
+                        commit,
+                    });
                 }
                 Err(e) => {
                     last_error = Some(e);
@@ -426,8 +457,12 @@ impl SkillService {
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("所有分支下载失败")))
     }
 
-    /// 下载并解压 ZIP
-    pub(super) async fn download_and_extract(&self, url: &str, dest: &Path) -> Result<()> {
+    /// 下载并解压 ZIP；返回归档注释里的提交 SHA（GitHub 归档由 `git archive` 生成）
+    pub(super) async fn download_and_extract(
+        &self,
+        url: &str,
+        dest: &Path,
+    ) -> Result<Option<String>> {
         let client = crate::proxy::http_client::get();
         let response = client.get(url).send().await?;
         if !response.status().is_success() {
@@ -477,15 +512,16 @@ impl SkillService {
 
     /// 解压仓库 ZIP（剥离顶层目录），拒绝任何逃逸出目标目录的条目（zip-slip）
     #[cfg(test)]
-    pub(super) fn extract_repo_archive(bytes: Vec<u8>, dest: &Path) -> Result<()> {
+    pub(super) fn extract_repo_archive(bytes: Vec<u8>, dest: &Path) -> Result<Option<String>> {
         Self::extract_repo_archive_from(std::io::Cursor::new(bytes), dest)
     }
 
     pub(super) fn extract_repo_archive_from<R: std::io::Read + std::io::Seek>(
         reader: R,
         dest: &Path,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let mut archive = zip::ZipArchive::new(reader)?;
+        let commit = archive_commit(archive.comment());
         if archive.len() > MAX_SKILL_ARCHIVE_ENTRIES {
             return Err(anyhow::anyhow!(
                 "Skill archive has too many entries: {} (limit {MAX_SKILL_ARCHIVE_ENTRIES})",
@@ -559,7 +595,7 @@ impl SkillService {
         // 第二遍：解析 symlink，将目标内容复制到 symlink 位置
         Self::resolve_symlinks_in_dir(dest, &symlinks)?;
 
-        Ok(())
+        Ok(commit)
     }
 
     /// 递归复制目录

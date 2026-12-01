@@ -241,7 +241,9 @@ This is the same root cause as LIVE-21; the two tickets should be fixed together
 
 **P3 · L.** Search the official MCP registry, show the transport and required env, and install in one click through the existing presets (`src/config/mcpPresets`).
 
-### SKILL-F1 · Skill version pinning and auto-update
+### SKILL-F1 · Skill version pinning and auto-update · ✅ Done
+> Schema v21 (`migrate_v20_to_v21_skill_pinning`) adds `skills.pinned_ref` and `skills.commit_sha`. Every download records the commit from the GitHub archive comment (`git archive` writes the SHA there), so installs and updates store the exact commit without an API call. `set_skill_pin(id, ref)` validates the tag / SHA, backs up the current files and replaces them with that version (`/archive/<ref>.zip`); pinned skills are skipped by `check_updates`, and `update_skill` on a pinned skill re-downloads the pinned ref; `set_skill_pin(id, null)` only clears the pin. `SkillUpdateInfo` now carries `currentCommit`, `remoteCommit` and `changedFiles` (added / removed / modified, computed from the downloaded archive). `get_skill_changelog(id)` lists the commits touching the skill folder since the installed commit (GitHub commits API, path-filtered, max 30) with the remaining API quota. The scheduled check (`skill_auto_check_updates` setting, off by default; first run 5 min after start, then every 6 h) emits `skill-updates-available`; the UI fills the update list and shows a toast, so "Update all" (already present) picks them up. UI: auto-check switch in the Skills header, pinned badge per row, and a version dialog (installed commit, pin/unpin, changed files, commit log).
+
 **P2 · M · depends on SKILL-02/03.** Pin a skill to a tag or SHA and store the commit. Add an optional scheduled `check_updates` with a changelog diff, and "Update all".
 
 ### SKILL-F2 · Private GitHub skill repos

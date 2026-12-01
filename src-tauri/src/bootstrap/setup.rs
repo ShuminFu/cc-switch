@@ -119,6 +119,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     crate::bootstrap::tray::build_tray(app, &app_state)?;
     crate::services::webdav_auto_sync::start_worker(app_state.db.clone(), app.handle().clone());
     crate::services::s3_auto_sync::start_worker(app_state.db.clone(), app.handle().clone());
+    // 定时检查 Skill 更新（SKILL-F1，默认关闭）
+    crate::services::skill::versions::start_auto_check(app_state.db.clone(), app.handle().clone());
     // 会话目录变更 → 前端实时刷新会话列表（SESS-08）
     crate::session_manager::watcher::start(app.handle().clone());
     // 将同一个实例注入到全局状态，避免重复创建导致的不一致

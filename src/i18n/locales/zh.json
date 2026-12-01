@@ -2535,7 +2535,9 @@
         "checkPermission": "请检查目录权限",
         "uninstallFirst": "请先卸载已安装的同名技能",
         "checkZipContent": "请确认 ZIP 文件包含有效的技能目录（含 SKILL.md 文件）"
-      }
+      },
+      "rateLimited": "已达到 GitHub 速率限制（剩余 {{rateLimitRemaining}}，{{rateLimitReset}} 重置）。在仓库管理中添加 GitHub 令牌可提高限额。",
+      "checkToken": "GitHub 拒绝了令牌，请在仓库管理中检查或更换。"
     },
     "repo": {
       "title": "管理技能仓库",
@@ -2638,6 +2640,33 @@
       "confirmMessage": "「{{name}}」的文件在本地被修改过。更新会用仓库中的最新版本覆盖这些修改（旧版本会保留备份）。",
       "confirmAllMessage": "以下 Skill 在本地被修改过，更新会覆盖这些修改：{{names}}",
       "overwrite": "覆盖并更新"
+    },
+    "autoCheck": {
+      "label": "自动检查",
+      "hint": "CC Switch 运行时每 6 小时检查一次技能更新",
+      "found": "有 {{count}} 个技能可更新"
+    },
+    "version": {
+      "open": "版本与固定",
+      "title": "{{name}} — 版本",
+      "branch": "分支",
+      "commit": "已安装提交",
+      "unknown": "未知（在版本记录功能之前安装）",
+      "pinnedTo": "固定到",
+      "notPinned": "未固定（跟随分支）",
+      "pinHint": "固定到 tag 或提交 SHA。会下载该版本（保留当前文件的备份），并在检查更新时跳过。",
+      "pinPlaceholder": "tag 或提交 SHA，例如 v1.2.0",
+      "pin": "固定",
+      "unpin": "取消固定",
+      "pinned": "已固定到 {{ref}}",
+      "unpinned": "已取消固定，技能重新跟随分支",
+      "pinFailed": "固定技能失败",
+      "pendingUpdate": "可更新：{{from}} → {{to}}",
+      "loadChangelog": "显示已安装版本之后的提交",
+      "changelogFailed": "加载提交记录失败",
+      "noNewCommits": "该技能没有新的提交",
+      "changelogTruncated": "已安装的提交不在此列表中，列表可能不完整。",
+      "rateLimit": "本小时剩余 GitHub API 请求次数：{{count}}"
     }
   },
   "deeplink": {

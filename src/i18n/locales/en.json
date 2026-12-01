@@ -2535,7 +2535,9 @@
         "checkPermission": "Please check directory permissions",
         "uninstallFirst": "Please uninstall the existing skill with the same name first",
         "checkZipContent": "Please verify the ZIP file contains valid skill directories (with SKILL.md files)"
-      }
+      },
+      "rateLimited": "GitHub rate limit reached (remaining {{rateLimitRemaining}}, resets at {{rateLimitReset}}). Add a GitHub token in the repository manager to raise the limit.",
+      "checkToken": "GitHub rejected the token. Check or replace it in the repository manager."
     },
     "repo": {
       "title": "Manage Skill Repositories",
@@ -2638,6 +2640,33 @@
       "confirmMessage": "The files of \"{{name}}\" were modified locally. Updating replaces them with the latest version from the repository (the old version is kept as a backup).",
       "confirmAllMessage": "These skills were modified locally and updating will overwrite the changes: {{names}}",
       "overwrite": "Overwrite and update"
+    },
+    "autoCheck": {
+      "label": "Auto-check",
+      "hint": "Check for skill updates every 6 hours while CC Switch is running",
+      "found": "{{count}} skill update(s) available"
+    },
+    "version": {
+      "open": "Version and pinning",
+      "title": "{{name}} — version",
+      "branch": "Branch",
+      "commit": "Installed commit",
+      "unknown": "Unknown (installed before version tracking)",
+      "pinnedTo": "Pinned to",
+      "notPinned": "Not pinned (follows the branch)",
+      "pinHint": "Pin to a tag or commit SHA. The skill is downloaded at that version (a backup of the current files is kept) and skipped by update checks.",
+      "pinPlaceholder": "Tag or commit SHA, e.g. v1.2.0",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "pinned": "Pinned to {{ref}}",
+      "unpinned": "Unpinned; the skill follows its branch again",
+      "pinFailed": "Failed to pin the skill",
+      "pendingUpdate": "Update available: {{from}} → {{to}}",
+      "loadChangelog": "Show commits since the installed version",
+      "changelogFailed": "Failed to load the commit log",
+      "noNewCommits": "No new commits for this skill",
+      "changelogTruncated": "The installed commit is not in this list, so it may be incomplete.",
+      "rateLimit": "GitHub API requests left this hour: {{count}}"
     }
   },
   "deeplink": {

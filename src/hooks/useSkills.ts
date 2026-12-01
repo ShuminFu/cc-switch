@@ -333,6 +333,51 @@ export function useUpdateSkill() {
   });
 }
 
+/**
+ * 固定 / 取消固定 Skill 版本（SKILL-F1）
+ */
+export function useSetSkillPin() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, gitRef }: { id: string; gitRef: string | null }) =>
+      skillsApi.setPin(id, gitRef),
+    onSuccess: (updatedSkill) => {
+      queryClient.setQueryData<InstalledSkill[]>(
+        ["skills", "installed"],
+        (oldData) =>
+          oldData?.map((s) => (s.id === updatedSkill.id ? updatedSkill : s)),
+      );
+      // 固定版本的技能不参与更新检查
+      if (updatedSkill.pinnedRef) {
+        queryClient.setQueryData<SkillUpdateInfo[]>(
+          ["skills", "updates"],
+          (oldData) => oldData?.filter((u) => u.id !== updatedSkill.id),
+        );
+      }
+    },
+  });
+}
+
+/**
+ * 定时检查 Skill 更新的开关（SKILL-F1）
+ */
+export function useSkillAutoCheckUpdates() {
+  return useQuery({
+    queryKey: ["skills", "autoCheckUpdates"],
+    queryFn: () => skillsApi.getAutoCheckUpdates(),
+  });
+}
+
+export function useSetSkillAutoCheckUpdates() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => skillsApi.setAutoCheckUpdates(enabled),
+    onSuccess: (_, enabled) => {
+      queryClient.setQueryData(["skills", "autoCheckUpdates"], enabled);
+    },
+  });
+}
+
 // ========== skills.sh 搜索 ==========
 
 /**

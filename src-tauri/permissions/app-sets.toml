@@ -27,6 +27,7 @@ permissions = [
   "allow-check-for-update",
   "allow-check-for-updates",
   "allow-check-live-external-edits",
+  "allow-check-mcp-server-health",
   "allow-check-provider-limits",
   "allow-check-provider-reachability",
   "allow-check-skill-updates",
@@ -169,7 +170,9 @@ permissions = [
   "allow-get-session-messages-page",
   "allow-get-session-scan-issues",
   "allow-get-settings",
+  "allow-get-skill-auto-check-updates",
   "allow-get-skill-backups",
+  "allow-get-skill-changelog",
   "allow-get-skill-repos",
   "allow-get-skills",
   "allow-get-skills-for-app",
@@ -302,6 +305,8 @@ permissions = [
   "allow-set-routing-strategy",
   "allow-set-session-annotation",
   "allow-set-tray-health",
+  "allow-set-skill-auto-check-updates",
+  "allow-set-skill-pin",
   "allow-set-window-theme",
   "allow-start-proxy-server",
   "allow-stop-proxy-server",
@@ -350,7 +355,6 @@ permissions = [
 identifier = "app-high-risk"
 description = "Commands that run external programs, open links or send requests to arbitrary hosts."
 permissions = [
-  "allow-check-mcp-server-health",
   "allow-install-update-and-restart",
   "allow-launch-hermes-dashboard",
   "allow-launch-session-terminal",

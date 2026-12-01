@@ -23,7 +23,8 @@ impl Database {
             .prepare(
                 "SELECT id, name, description, directory, repo_owner, repo_name, repo_branch,
                         readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild,
-                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at
+                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at,
+                        pinned_ref, commit_sha
                  FROM skills ORDER BY name ASC",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -50,6 +51,8 @@ impl Database {
                     installed_at: row.get(14)?,
                     content_hash: row.get(15)?,
                     updated_at: row.get::<_, i64>(16).unwrap_or(0),
+                    pinned_ref: row.get(17)?,
+                    commit_sha: row.get(18)?,
                 })
             })
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -69,7 +72,8 @@ impl Database {
             .prepare(
                 "SELECT id, name, description, directory, repo_owner, repo_name, repo_branch,
                         readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild,
-                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at
+                        enabled_opencode, enabled_hermes, installed_at, content_hash, updated_at,
+                        pinned_ref, commit_sha
                  FROM skills WHERE id = ?1",
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -95,6 +99,8 @@ impl Database {
                 installed_at: row.get(14)?,
                 content_hash: row.get(15)?,
                 updated_at: row.get::<_, i64>(16).unwrap_or(0),
+                pinned_ref: row.get(17)?,
+                commit_sha: row.get(18)?,
             })
         });
 
@@ -112,8 +118,8 @@ impl Database {
             "INSERT OR REPLACE INTO skills
              (id, name, description, directory, repo_owner, repo_name, repo_branch,
               readme_url, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode, enabled_hermes,
-              installed_at, content_hash, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+              installed_at, content_hash, updated_at, pinned_ref, commit_sha)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             params![
                 skill.id,
                 skill.name,
@@ -132,6 +138,8 @@ impl Database {
                 skill.installed_at,
                 skill.content_hash,
                 skill.updated_at,
+                skill.pinned_ref,
+                skill.commit_sha,
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
@@ -284,6 +292,8 @@ mod tests {
             installed_at: 1,
             content_hash: None,
             updated_at: 0,
+            pinned_ref: None,
+            commit_sha: None,
         }
     }
 
@@ -311,6 +321,21 @@ mod tests {
         assert!(!db.update_skill_apps("missing", &apps)?);
         assert!(db.delete_skill("acme/skills:a")?);
         assert!(!db.delete_skill("acme/skills:a")?);
+        Ok(())
+    }
+
+    #[test]
+    fn pin_and_commit_round_trip() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let mut s = skill("acme/skills:p");
+        s.pinned_ref = Some("v1.0.0".into());
+        s.commit_sha = Some("0123456789abcdef0123456789abcdef01234567".into());
+        db.save_skill(&s)?;
+        let loaded = db.get_installed_skill("acme/skills:p")?.unwrap();
+        assert_eq!(loaded.pinned_ref.as_deref(), Some("v1.0.0"));
+        assert_eq!(loaded.commit_sha, s.commit_sha);
+        let all = db.get_all_installed_skills()?;
+        assert_eq!(all["acme/skills:p"].pinned_ref.as_deref(), Some("v1.0.0"));
         Ok(())
     }
 

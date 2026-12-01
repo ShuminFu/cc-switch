@@ -99,7 +99,9 @@ impl Database {
             enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
             installed_at INTEGER NOT NULL DEFAULT 0,
             content_hash TEXT,
-            updated_at INTEGER NOT NULL DEFAULT 0
+            updated_at INTEGER NOT NULL DEFAULT 0,
+            pinned_ref TEXT,
+            commit_sha TEXT
         )",
             [],
         )
@@ -623,6 +625,11 @@ impl Database {
                         log::info!("迁移数据库从 v19 到 v20（请求日志按项目归因）");
                         Self::migrate_v19_to_v20_project_attribution(conn)?;
                         Self::set_user_version(conn, 20)?;
+                    }
+                    20 => {
+                        log::info!("迁移数据库从 v20 到 v21（Skills 版本固定与提交记录）");
+                        Self::migrate_v20_to_v21_skill_pinning(conn)?;
+                        Self::set_user_version(conn, 21)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1539,6 +1546,16 @@ impl Database {
         }
         Self::rebuild_proxy_config_table(conn)?;
         Self::seed_additive_proxy_config_rows(conn)
+    }
+
+    /// v20 -> v21 (SKILL-F1): skills remember a pinned tag / SHA and the commit
+    /// they were installed from.
+    fn migrate_v20_to_v21_skill_pinning(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "skills")? {
+            Self::add_column_if_missing(conn, "skills", "pinned_ref", "TEXT")?;
+            Self::add_column_if_missing(conn, "skills", "commit_sha", "TEXT")?;
+        }
+        Ok(())
     }
 
     fn seed_additive_proxy_config_rows(conn: &Connection) -> Result<(), AppError> {

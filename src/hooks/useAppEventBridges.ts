@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { queryKeys } from "@/lib/query/keys";
+import type { SkillUpdateInfo } from "@/lib/api/skills";
 
 interface SyncStatusUpdatedPayload {
   source?: string;
@@ -125,4 +126,13 @@ export function useAppEventBridges(
       );
     },
   );
+
+  // 定时检查发现 Skill 更新（SKILL-F1）：写入更新缓存，技能页随即显示“全部更新”
+  useTauriEvent<SkillUpdateInfo[]>("skill-updates-available", (updates) => {
+    if (!Array.isArray(updates) || updates.length === 0) return;
+    queryClient.setQueryData(["skills", "updates"], updates);
+    toast.info(t("skills.autoCheck.found", { count: updates.length }), {
+      closeButton: true,
+    });
+  });
 }

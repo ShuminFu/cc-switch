@@ -2535,7 +2535,9 @@
         "checkPermission": "ディレクトリの権限を確認してください",
         "uninstallFirst": "同名のスキルを先にアンインストールしてください",
         "checkZipContent": "ZIP ファイルに有効なスキルディレクトリ（SKILL.md を含む）が含まれていることを確認してください"
-      }
+      },
+      "rateLimited": "GitHub のレート制限に達しました（残り {{rateLimitRemaining}}、{{rateLimitReset}} にリセット）。リポジトリ管理で GitHub トークンを追加すると上限が上がります。",
+      "checkToken": "GitHub がトークンを拒否しました。リポジトリ管理で確認または差し替えてください。"
     },
     "repo": {
       "title": "スキルリポジトリを管理",
@@ -2638,6 +2640,33 @@
       "confirmMessage": "「{{name}}」のファイルはローカルで変更されています。更新するとリポジトリの最新版で上書きされます（旧版はバックアップとして保持されます）。",
       "confirmAllMessage": "次の Skill はローカルで変更されており、更新すると変更が上書きされます：{{names}}",
       "overwrite": "上書きして更新"
+    },
+    "autoCheck": {
+      "label": "自動チェック",
+      "hint": "CC Switch の実行中、6 時間ごとにスキルの更新を確認します",
+      "found": "{{count}} 件のスキル更新があります"
+    },
+    "version": {
+      "open": "バージョンと固定",
+      "title": "{{name}} — バージョン",
+      "branch": "ブランチ",
+      "commit": "インストール済みコミット",
+      "unknown": "不明（バージョン記録以前にインストール）",
+      "pinnedTo": "固定先",
+      "notPinned": "固定なし（ブランチに追従）",
+      "pinHint": "タグまたはコミット SHA に固定します。そのバージョンをダウンロードし（現在のファイルはバックアップされます）、更新チェックの対象外になります。",
+      "pinPlaceholder": "タグまたはコミット SHA（例: v1.2.0）",
+      "pin": "固定",
+      "unpin": "固定を解除",
+      "pinned": "{{ref}} に固定しました",
+      "unpinned": "固定を解除しました。スキルは再びブランチに追従します",
+      "pinFailed": "スキルの固定に失敗しました",
+      "pendingUpdate": "更新あり: {{from}} → {{to}}",
+      "loadChangelog": "インストール済みバージョン以降のコミットを表示",
+      "changelogFailed": "コミット履歴の読み込みに失敗しました",
+      "noNewCommits": "このスキルに新しいコミットはありません",
+      "changelogTruncated": "インストール済みのコミットがこの一覧にないため、不完全な可能性があります。",
+      "rateLimit": "この 1 時間の GitHub API 残りリクエスト数: {{count}}"
     }
   },
   "deeplink": {

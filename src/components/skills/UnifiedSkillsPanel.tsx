@@ -6,6 +6,8 @@ import {
   ExternalLink,
   RefreshCw,
   Loader2,
+  GitCommitHorizontal,
+  Pin,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +26,8 @@ import {
   useInstallSkillsFromZip,
   useCheckSkillUpdates,
   useUpdateSkill,
+  useSkillAutoCheckUpdates,
+  useSetSkillAutoCheckUpdates,
   type InstalledSkill,
   type SkillUpdateInfo,
 } from "@/hooks/useSkills";
@@ -35,6 +39,8 @@ import { SKILLS_APP_IDS } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
 import { AppToggleGroup } from "@/components/common/AppToggleGroup";
 import { ListItemRow } from "@/components/common/ListItemRow";
+import { Switch } from "@/components/ui/switch";
+import { SkillVersionDialog } from "./SkillVersionDialog";
 import {
   Dialog,
   DialogContent,
@@ -102,6 +108,10 @@ const UnifiedSkillsPanel = React.forwardRef<
   } = useCheckSkillUpdates();
   const updateSkillMutation = useUpdateSkill();
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
+  // 版本详情 / 固定版本（SKILL-F1）
+  const [versionSkillId, setVersionSkillId] = useState<string | null>(null);
+  const { data: autoCheckUpdates } = useSkillAutoCheckUpdates();
+  const setAutoCheckMutation = useSetSkillAutoCheckUpdates();
 
   const updatesMap = useMemo(() => {
     const map: Record<string, SkillUpdateInfo> = {};
@@ -421,6 +431,24 @@ const UnifiedSkillsPanel = React.forwardRef<
                 : t("skills.updateAll", { count: skillUpdates?.length ?? 0 })}
             </Button>
           </div>
+          <label
+            className="flex items-center gap-1.5 text-xs text-muted-foreground"
+            title={t("skills.autoCheck.hint")}
+          >
+            <Switch
+              checked={!!autoCheckUpdates}
+              onCheckedChange={(enabled) =>
+                setAutoCheckMutation.mutate(enabled, {
+                  onError: (error) =>
+                    toast.error(t("common.error"), {
+                      description: String(error),
+                    }),
+                })
+              }
+              aria-label={t("skills.autoCheck.label")}
+            />
+            {t("skills.autoCheck.label")}
+          </label>
           <Button
             type="button"
             variant="ghost"
@@ -474,6 +502,7 @@ const UnifiedSkillsPanel = React.forwardRef<
                   onToggleApp={handleToggleApp}
                   onUninstall={() => handleUninstall(skill)}
                   onUpdate={() => handleUpdateSkill(skill)}
+                  onShowVersion={() => setVersionSkillId(skill.id)}
                   isLast={index === skills.length - 1}
                 />
               ))}
@@ -492,6 +521,14 @@ const UnifiedSkillsPanel = React.forwardRef<
           zIndex="top"
           onConfirm={confirmDialog.onConfirm}
           onCancel={() => setConfirmDialog(null)}
+        />
+      )}
+
+      {versionSkillId && skills?.some((s) => s.id === versionSkillId) && (
+        <SkillVersionDialog
+          skill={skills.find((s) => s.id === versionSkillId)!}
+          update={updatesMap[versionSkillId]}
+          onClose={() => setVersionSkillId(null)}
         />
       )}
 
@@ -528,6 +565,7 @@ interface InstalledSkillListItemProps {
   onToggleApp: (id: string, app: AppId, enabled: boolean) => void;
   onUninstall: () => void;
   onUpdate?: () => void;
+  onShowVersion?: () => void;
   isLast?: boolean;
 }
 
@@ -539,6 +577,7 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
   onToggleApp,
   onUninstall,
   onUpdate,
+  onShowVersion,
   isLast,
 }) => {
   const { t } = useTranslation();
@@ -586,6 +625,18 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
               {t("skills.updateAvailable")}
             </Badge>
           )}
+          {skill.pinnedRef && (
+            <Badge
+              variant="outline"
+              className="shrink-0 text-[10px] px-1.5 py-0 h-4 gap-0.5"
+              title={t("skills.version.pinnedTo")}
+            >
+              <Pin size={9} />
+              {skill.pinnedRef.length > 12
+                ? skill.pinnedRef.slice(0, 7)
+                : skill.pinnedRef}
+            </Badge>
+          )}
           {locallyModified && (
             <Badge
               variant="outline"
@@ -631,6 +682,18 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
             ) : (
               <RefreshCw size={14} />
             )}
+          </Button>
+        )}
+        {onShowVersion && skill.repoOwner && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            onClick={onShowVersion}
+            title={t("skills.version.open")}
+          >
+            <GitCommitHorizontal size={14} />
           </Button>
         )}
         <Button

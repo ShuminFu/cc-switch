@@ -173,6 +173,59 @@ pub async fn update_skill(
         .map_err(AppError::from_anyhow_skill)
 }
 
+/// 固定 Skill 到 tag / 提交 SHA（下载该版本），`git_ref` 为空时取消固定（SKILL-F1）
+#[tauri::command]
+#[specta::specta]
+pub async fn set_skill_pin(
+    id: String,
+    git_ref: Option<String>,
+    service: State<'_, SkillServiceState>,
+    app_state: State<'_, AppState>,
+) -> Result<InstalledSkill, AppError> {
+    service
+        .0
+        .set_skill_pin(&app_state.db, &id, git_ref.as_deref())
+        .await
+        .map_err(AppError::from_anyhow_skill)
+}
+
+/// 已安装提交之后触及该 Skill 的提交列表（SKILL-F1）
+#[tauri::command]
+#[specta::specta]
+pub async fn get_skill_changelog(
+    id: String,
+    service: State<'_, SkillServiceState>,
+    app_state: State<'_, AppState>,
+) -> Result<crate::services::skill::SkillChangelog, AppError> {
+    service
+        .0
+        .changelog(&app_state.db, &id)
+        .await
+        .map_err(AppError::from_anyhow_skill)
+}
+
+/// 是否定时检查 Skill 更新（SKILL-F1）
+#[tauri::command]
+#[specta::specta]
+pub fn get_skill_auto_check_updates(app_state: State<'_, AppState>) -> Result<bool, AppError> {
+    app_state
+        .db
+        .get_bool_flag(crate::services::skill::versions::AUTO_CHECK_KEY)
+}
+
+/// 开启 / 关闭定时检查 Skill 更新（SKILL-F1）
+#[tauri::command]
+#[specta::specta]
+pub fn set_skill_auto_check_updates(
+    enabled: bool,
+    app_state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    app_state.db.set_setting(
+        crate::services::skill::versions::AUTO_CHECK_KEY,
+        if enabled { "true" } else { "false" },
+    )
+}
+
 /// 迁移 Skill 存储位置
 #[tauri::command]
 #[specta::specta]

@@ -59,6 +59,8 @@ function getSuggestionI18nKey(suggestion: string): string {
     http403: "skills.error.http403",
     http404: "skills.error.http404",
     http429: "skills.error.http429",
+    rateLimited: "skills.error.rateLimited",
+    checkToken: "skills.error.checkToken",
   };
 
   return mapping[suggestion] || suggestion;
@@ -97,7 +99,8 @@ export function formatSkillError(
   // 如果有建议，追加到描述中
   if (suggestion) {
     const suggestionKey = getSuggestionI18nKey(suggestion);
-    const suggestionText = t(suggestionKey);
+    // 建议文案也可引用上下文（如 GitHub 速率限制剩余次数与重置时间）
+    const suggestionText = t(suggestionKey, context);
     description += `\n\n${suggestionText}`;
   }
 

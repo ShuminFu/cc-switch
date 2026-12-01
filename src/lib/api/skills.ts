@@ -44,6 +44,10 @@ export type SkillsShSearchResult =
 
 export type SkillRepo = import("./bindings/skill").SkillRepo;
 
+export type SkillChangelog = import("./bindings/skill").SkillChangelog;
+
+export type SkillFileChange = import("./bindings/skill").SkillFileChange;
+
 // ========== API ==========
 
 export const skillsApi = {
@@ -117,6 +121,25 @@ export const skillsApi = {
   /** 更新单个 Skill */
   async updateSkill(id: string): Promise<InstalledSkill> {
     return await unwrap(skillCommands.updateSkill(id));
+  },
+
+  /** 固定到 tag / 提交 SHA；传 null 取消固定（SKILL-F1） */
+  async setPin(id: string, gitRef: string | null): Promise<InstalledSkill> {
+    return await unwrap(skillCommands.setSkillPin(id, gitRef));
+  },
+
+  /** 已安装提交之后触及该 Skill 的提交（SKILL-F1） */
+  async getChangelog(id: string): Promise<SkillChangelog> {
+    return await unwrap(skillCommands.getSkillChangelog(id));
+  },
+
+  /** 是否定时检查 Skill 更新（SKILL-F1） */
+  async getAutoCheckUpdates(): Promise<boolean> {
+    return await unwrap(skillCommands.getSkillAutoCheckUpdates());
+  },
+
+  async setAutoCheckUpdates(enabled: boolean): Promise<void> {
+    await unwrap(skillCommands.setSkillAutoCheckUpdates(enabled));
   },
 
   /** 迁移 Skill 存储位置 */

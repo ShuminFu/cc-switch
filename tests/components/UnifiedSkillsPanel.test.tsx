@@ -73,6 +73,9 @@ vi.mock("@/hooks/useSkills", () => ({
     mutateAsync: vi.fn(),
     isPending: false,
   }),
+  useSkillAutoCheckUpdates: () => ({ data: false }),
+  useSetSkillAutoCheckUpdates: () => ({ mutate: vi.fn() }),
+  useSetSkillPin: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
 
 describe("UnifiedSkillsPanel", () => {

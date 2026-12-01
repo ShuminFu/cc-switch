@@ -134,6 +134,50 @@ async updateSkill(id: string) : Promise<Result<InstalledSkill, CommandErrorPaylo
 }
 },
 /**
+ * 固定 Skill 到 tag / 提交 SHA（下载该版本），`git_ref` 为空时取消固定（SKILL-F1）
+ */
+async setSkillPin(id: string, gitRef: string | null) : Promise<Result<InstalledSkill, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_skill_pin", { id, gitRef }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 已安装提交之后触及该 Skill 的提交列表（SKILL-F1）
+ */
+async getSkillChangelog(id: string) : Promise<Result<SkillChangelog, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_skill_changelog", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 是否定时检查 Skill 更新（SKILL-F1）
+ */
+async getSkillAutoCheckUpdates() : Promise<Result<boolean, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_skill_auto_check_updates") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 开启 / 关闭定时检查 Skill 更新（SKILL-F1）
+ */
+async setSkillAutoCheckUpdates(enabled: boolean) : Promise<Result<null, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_skill_auto_check_updates", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * 迁移 Skill 存储位置
  */
 async migrateSkillStorage(target: SkillStorageLocation) : Promise<Result<MigrationResult, CommandErrorPayload>> {
@@ -372,7 +416,15 @@ contentHash?: string | null;
 /**
  * 最近更新时间（Unix 时间戳，0 = 从未更新）
  */
-updatedAt?: number }
+updatedAt?: number; 
+/**
+ * 固定到的 tag / 提交 SHA（SKILL-F1）；固定后检查更新会跳过该技能
+ */
+pinnedRef?: string | null; 
+/**
+ * 安装 / 更新时下载的提交 SHA（来自 GitHub 归档注释）
+ */
+commitSha?: string | null }
 /**
  * Skill 存储位置迁移结果
  */
@@ -422,6 +474,38 @@ repoBranch: string | null }
  */
 export type SkillApps = { claude: boolean; codex: boolean; gemini: boolean; grokbuild: boolean; opencode: boolean; hermes: boolean }
 export type SkillBackupEntry = { backupId: string; backupPath: string; createdAt: number; skill: InstalledSkill }
+/**
+ * 技能更新日志：已安装提交之后、触及该技能目录的提交（SKILL-F1）
+ */
+export type SkillChangelog = { commits: SkillCommit[]; 
+/**
+ * 已安装提交不在返回的列表中（未知或超出范围），列表可能不完整
+ */
+truncated: boolean; 
+/**
+ * GitHub API 剩余配额（响应头 `x-ratelimit-remaining`）
+ */
+rateLimitRemaining?: number | null }
+/**
+ * 一次提交（SKILL-F1 更新日志）
+ */
+export type SkillCommit = { sha: string; 
+/**
+ * 提交说明的第一行
+ */
+message: string; author?: string | null; date?: string | null; url?: string | null }
+/**
+ * 更新前后单个文件的变化（SKILL-F1）
+ */
+export type SkillFileChange = { 
+/**
+ * 相对技能目录的路径（`/` 分隔）
+ */
+path: string; 
+/**
+ * `added` | `removed` | `modified`
+ */
+change: string }
 /**
  * 仓库配置
  */
@@ -481,7 +565,19 @@ remoteHash: string;
 /**
  * 磁盘上的文件与安装时记录的哈希不同：更新会覆盖用户的本地修改（SKILL-02）
  */
-locallyModified?: boolean }
+locallyModified?: boolean; 
+/**
+ * 当前安装的提交（SKILL-F1；旧安装记录可能没有）
+ */
+currentCommit?: string | null; 
+/**
+ * 远程分支最新提交
+ */
+remoteCommit?: string | null; 
+/**
+ * 本地与远程之间变化的文件（最多 200 条）
+ */
+changedFiles?: SkillFileChange[] }
 /**
  * skills.sh 可安装技能（返回给前端）
  */
