@@ -129,10 +129,8 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | FEAT-07 ✅ | Shareable / team profile bundles | feature | P3 | L | 3 |
 | FEAT-08 ✅ | Proxy routing strategies (weighted, latency, cost) | feature | P2 | L | 3 |
 | FEAT-09 ✅ | Proxy takeover for OpenCode, OpenClaw, Hermes (done; real-client smoke passed for all three: OpenCode 1.19.6, Hermes 0.19.0, OpenClaw 2026.11.13 on Node 24) | feature | P2 | L | 3 |
-| FEAT-10 ⛔ | OpenClaw MCP sync | feature | P2 | M | 3 |
 | FEAT-12 ✅ | Secrets in OS keychain + encrypted sync payloads — done incl. old-backup scrub, encrypted-file fallback without a keychain and values > 1 KiB; hardware-only: real macOS Keychain prompts / Windows DPAPI round trip not run (mock-store and cross-compile only) | feature/security | P1 | L | 3 |
 | FEAT-10 ✅ | OpenClaw MCP sync (`mcp.servers`, OpenClaw 2026.11+; checked with a real openclaw@2026.11.13 CLI) | feature | P2 | M | 3 |
-| FEAT-12 🟡 | Secrets in OS keychain + encrypted sync payloads — done incl. old-backup scrub; no encrypted-file fallback without a keychain, values > 1 KiB stay in the DB, macOS reviewed by reading only | feature/security | P1 | L | 3 |
 | FEAT-11 🟡 | Grok Build parity pack (docs and local usage parser done — format from ccusage's open-source Grok adapter, not yet checked against a real log; subscription quota blocked on an endpoint) | feature | P1 | M | 3 |
 | FEAT-13 ✅ | `cc-switch` CLI / headless proxy daemon | feature | P3 | L | 3 |
 | FEAT-14 ✅ | Update channels (stable / beta) | feature | P3 | S | 3 |
