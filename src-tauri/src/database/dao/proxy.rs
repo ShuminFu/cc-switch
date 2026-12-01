@@ -698,16 +698,20 @@ impl Database {
             .transaction()
             .map_err(|e| AppError::Database(e.to_string()))?;
         {
+            // FIX-38: a provider deleted after its result was recorded has no
+            // row to reference any more; skip it instead of failing the
+            // whole batch (the other providers' health must still land).
             let mut stmt = tx
                 .prepare(
                     "INSERT OR REPLACE INTO provider_health
                      (provider_id, app_type, is_healthy, consecutive_failures,
                       last_success_at, last_failure_at, last_error, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+                     WHERE EXISTS (SELECT 1 FROM providers WHERE id = ?1 AND app_type = ?2)",
                 )
                 .map_err(|e| AppError::Database(e.to_string()))?;
             for row in rows {
-                stmt.execute(rusqlite::params![
+                let written = stmt.execute(rusqlite::params![
                     row.provider_id,
                     row.app_type,
                     row.is_healthy as i64,
@@ -716,8 +720,21 @@ impl Database {
                     row.last_failure_at,
                     row.last_error,
                     row.updated_at,
-                ])
-                .map_err(|e| AppError::Database(e.to_string()))?;
+                ]);
+                match written {
+                    Ok(0) => log::debug!(
+                        "skipped health of deleted provider {}/{}",
+                        row.app_type,
+                        row.provider_id
+                    ),
+                    Ok(_) => {}
+                    // One bad row must not lose the others (FIX-38).
+                    Err(e) => log::warn!(
+                        "failed to write health of provider {}/{}: {e}",
+                        row.app_type,
+                        row.provider_id
+                    ),
+                }
             }
         }
         tx.commit().map_err(|e| AppError::Database(e.to_string()))

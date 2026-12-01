@@ -594,9 +594,11 @@ impl ProviderRouter {
         Some(breaker.stats().await)
     }
 
-    /// Drop the in-memory breaker of a deleted provider (FIX-38). Returns whether
-    /// one existed.
+    /// Drop the in-memory breaker and health of a deleted provider (FIX-38),
+    /// so no later batched flush writes a row for it. Returns whether a
+    /// breaker existed.
     pub async fn remove_provider_breaker(&self, provider_id: &str, app_type: &str) -> bool {
+        self.health.reset(provider_id, app_type);
         let circuit_key = format!("{app_type}:{provider_id}");
         self.circuit_breakers
             .write()
