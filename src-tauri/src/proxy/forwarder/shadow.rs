@@ -1,11 +1,18 @@
 //! Shadow requests (CCS-712): mirror a sampled non-streaming request to a
 //! candidate provider in the background and compare the answers.
 //!
-//! The mirror is planned before forwarding (sampling, request copy) and
-//! launched once the client's own response headers arrived. The client's
-//! body is passed through a tee that only copies bytes; the mirror runs on
-//! its own task with its own forwarder (no failover, no status counters,
-//! separate session stores) and never touches the client response.
+//! The mirror is planned before forwarding (sampling, a mirror slot, then
+//! the request copy) and launched once the client's own response headers
+//! arrived. The client's body is passed through a tee that only copies
+//! bytes; the mirror runs on its own task with its own forwarder (no
+//! failover, no status counters, separate session stores) and never touches
+//! the client response.
+//!
+//! CCS-1010: a mirror is spent for real, so its usage is written like any
+//! request (`data_source = 'shadow'`: hidden from the dashboards, counted
+//! in the spend counters and the inbound key's budget) and priced by the
+//! usage calculator. A mirror's 429 or exhausted-quota headers cool the
+//! candidate down only when the app's `shadowCoolsCandidate` is set.
 
 use super::*;
 use crate::proxy::handler_context::RequestContext;
@@ -29,6 +36,18 @@ pub(crate) struct ShadowPlan {
     snapshot: Arc<crate::proxy::routing::RoutingSnapshot>,
     started: Instant,
     timeout: Duration,
+    /// The app's mirror slot, taken before the request was copied.
+    _slot: shadow::InFlight<'static>,
+    /// Model the client asked for.
+    request_model: String,
+    /// Inbound key of the client request (the mirror is charged to it).
+    inbound_key_id: Option<String>,
+    /// Whether usage rows are stored (usage logging on).
+    persist: bool,
+    /// Whether the mirror's rate-limit signals reach the shared router.
+    cools_candidate: bool,
+    /// Prompt token estimate of the request (CCS-1107: computed once).
+    token_estimate: u64,
 }
 
 /// Samples the app's shadow shares for a non-streaming request; `None`
@@ -56,6 +75,13 @@ pub(crate) async fn plan(
         return None;
     }
     let candidate = snapshot.app(app).providers.get(&share.provider_id)?.clone();
+    // CCS-1107: take the slot before copying the request.
+    let store = shadow::store();
+    let Some(slot) = store.begin(app) else {
+        store.record_skip(app, &candidate.id);
+        return None;
+    };
+    let cools_candidate = policy.shadow_cools_candidate;
     Some(ShadowPlan {
         app: ctx.app_type.clone(),
         candidate,
@@ -66,6 +92,12 @@ pub(crate) async fn plan(
         snapshot,
         started: Instant::now(),
         timeout: ctx.timeouts.total_non_stream,
+        _slot: slot,
+        request_model: ctx.request_model.clone(),
+        inbound_key_id: ctx.inbound_key_id.clone(),
+        persist: crate::proxy::usage::recorder::logging_enabled(state),
+        cools_candidate,
+        token_estimate: ctx.token_estimate(),
     })
 }
 
@@ -162,12 +194,7 @@ impl ShadowPlan {
         if primary.id == self.candidate.id || response.is_sse() {
             return response;
         }
-        let store = shadow::store();
         let app_str = self.app.as_str().to_string();
-        let Some(slot) = store.begin(&app_str) else {
-            store.record_skip(&app_str, &self.candidate.id);
-            return response;
-        };
         let (tx, rx) = tokio::sync::oneshot::channel::<PrimaryBody>();
         let response = match response {
             ProxyResponse::Buffered {
@@ -193,9 +220,8 @@ impl ShadowPlan {
         let primary_id = primary.id.clone();
         let endpoint = endpoint.to_string();
         // A plain spawn: the mirror runs outside the client's trace, so the
-        // request inspector and usage log never see it.
+        // request inspector never sees it; its usage row is its own.
         tokio::spawn(async move {
-            let _slot = slot;
             self.run(app_str, primary_id, primary_model, endpoint, rx)
                 .await;
         });
@@ -224,7 +250,7 @@ impl ShadowPlan {
         let _permit = match limits.filter(|l| !l.is_empty()) {
             Some(limits) => {
                 let key = crate::proxy::kinds::BreakerKey::new(&app, &candidate_id);
-                let estimate = crate::proxy::routing::limits::estimate_request_tokens(&self.body);
+                let estimate = self.token_estimate;
                 match self
                     .forwarder
                     .router
@@ -246,7 +272,7 @@ impl ShadowPlan {
         let outcome = async {
             let (response, _format, outbound) = self
                 .forwarder
-                .forward(
+                .forward_with(
                     &self.app,
                     &self.method,
                     &self.candidate,
@@ -256,6 +282,8 @@ impl ShadowPlan {
                     &Extensions::new(),
                     adapter.as_ref(),
                     false,
+                    // CCS-1010: cooldowns from mirrors only when asked for.
+                    self.cools_candidate,
                 )
                 .await?;
             let status = response.status().as_u16();
@@ -274,9 +302,6 @@ impl ShadowPlan {
             .ok()
             .and_then(Result::ok);
 
-        let multiplier = |id: &str| {
-            rust_decimal::prelude::ToPrimitive::to_f64(&routing.pricing_for(id).0).unwrap_or(1.0)
-        };
         let primary_json = primary
             .as_ref()
             .and_then(|(bytes, _)| serde_json::from_slice::<Value>(bytes).ok());
@@ -285,9 +310,10 @@ impl ShadowPlan {
             let model = primary_model.clone().or_else(|| usage.model.clone())?;
             shadow::cost_of(
                 &self.snapshot.prices,
+                &app,
                 &model,
                 &usage,
-                multiplier(&primary_id),
+                routing.pricing_for(&primary_id).0,
             )
         });
 
@@ -311,15 +337,13 @@ impl ShadowPlan {
                 if !(200..300).contains(&status) {
                     sample.error = Some(format!("HTTP {status}"));
                 } else if let Some(shadow_json) = &shadow_json {
-                    sample.shadow_cost_usd = shadow::usage_of(shadow_json).and_then(|usage| {
-                        let model = outbound.clone().or_else(|| usage.model.clone())?;
-                        shadow::cost_of(
-                            &self.snapshot.prices,
-                            &model,
-                            &usage,
-                            multiplier(&candidate_id),
-                        )
-                    });
+                    // CCS-1010: the mirror's usage is written and priced like
+                    // any request; the report shows that logged cost.
+                    if let Some(usage) = shadow::usage_of(shadow_json) {
+                        sample.shadow_cost_usd = self
+                            .write_usage(&app, usage, outbound.clone(), status, shadow_latency)
+                            .await;
+                    }
                     sample.similarity = primary_json.as_ref().and_then(|primary| {
                         shadow::similarity(
                             &shadow::response_text(primary),
@@ -346,6 +370,75 @@ impl ShadowPlan {
             sample.error
         );
         store.record(&app, &candidate_id, sample);
+    }
+}
+
+impl ShadowPlan {
+    /// Writes the mirror's usage row (`data_source = 'shadow'`) through the
+    /// batched writer: priced by the usage calculator, added to the spend
+    /// counters and charged to the client's inbound key. Returns the logged
+    /// cost.
+    async fn write_usage(
+        &self,
+        app: &str,
+        usage: crate::proxy::usage::parser::TokenUsage,
+        outbound: Option<String>,
+        status: u16,
+        latency: Duration,
+    ) -> Option<f64> {
+        use crate::proxy::kinds::PricingSource;
+        let (multiplier, source) = self.snapshot.app(app).pricing_for(&self.candidate.id);
+        let outbound_model = outbound.unwrap_or_else(|| self.request_model.clone());
+        let model = usage
+            .model
+            .clone()
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| outbound_model.clone());
+        let pricing_model = if source == PricingSource::Request {
+            outbound_model
+        } else {
+            model.clone()
+        };
+        let row = crate::proxy::usage::writer::UsageWrite {
+            request_id: format!("shadow:{}", uuid::Uuid::new_v4().simple()),
+            provider_id: self.candidate.id.clone(),
+            app_type: app.to_string(),
+            model,
+            request_model: self.request_model.clone(),
+            pricing_model,
+            usage,
+            multiplier,
+            latency_ms: latency.as_millis() as u64,
+            first_token_ms: None,
+            status_code: status,
+            session_id: None,
+            is_streaming: false,
+            inbound_key_id: self.inbound_key_id.clone(),
+            persist: self.persist,
+            data_source: crate::proxy::usage::writer::DATA_SOURCE_SHADOW,
+        };
+        let router = &self.forwarder.router;
+        let routing = router.on_usage_written(self.snapshot.clone());
+        let key = self.inbound_key_id.clone();
+        let cost = Arc::new(std::sync::Mutex::new(None));
+        let seen = cost.clone();
+        let on_written: crate::proxy::usage::writer::OnWritten =
+            Box::new(move |log: &crate::proxy::usage::logger::RequestLog| {
+                if let Some(callback) = routing {
+                    callback(log);
+                }
+                let usd = log
+                    .cost
+                    .as_ref()
+                    .and_then(|c| rust_decimal::prelude::ToPrimitive::to_f64(&c.total_cost));
+                if let (Some(key), Some(usd)) = (&key, usd) {
+                    crate::proxy::inbound_keys::add_spend(key, usd);
+                }
+                *seen.lock().unwrap_or_else(|e| e.into_inner()) = usd;
+            });
+        router.writer().usage(row, Some(on_written)).await.ok()?;
+        let logged = *cost.lock().unwrap_or_else(|e| e.into_inner());
+        logged
     }
 }
 

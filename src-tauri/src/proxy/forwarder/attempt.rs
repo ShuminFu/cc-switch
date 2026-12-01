@@ -1013,6 +1013,8 @@ impl RequestForwarder {
 
         // 检查响应状态
         let status = response.status();
+        // CCS-1009: an upstream answered for this model.
+        self.note_outbound_model(outbound_model.as_deref());
 
         if status.is_success() {
             // CCS-714: quota headers (`*-remaining: 0`) demote the provider

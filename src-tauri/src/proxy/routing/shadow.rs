@@ -315,18 +315,21 @@ pub fn usage_of(body: &Value) -> Option<TokenUsage> {
         .or_else(|| TokenUsage::from_gemini_response(body))
 }
 
-/// USD cost of a response from the pricing snapshot.
+/// USD cost of a response from the pricing snapshot: the usage writer's
+/// calculator with cache tiers and Decimal prices (CCS-1213), so a mirror's
+/// reported cost equals what billing logs for the same usage.
 pub fn cost_of(
-    prices: &crate::proxy::routing::snapshot::ModelPrices,
+    prices: &crate::proxy::usage::calculator::PricingTable,
+    app_type: &str,
     model: &str,
     usage: &TokenUsage,
-    multiplier: f64,
+    multiplier: rust_decimal::Decimal,
 ) -> Option<f64> {
-    let (input, output) = prices.split(model)?;
-    Some(
-        (usage.input_tokens as f64 * input + usage.output_tokens as f64 * output) / 1_000_000.0
-            * multiplier,
-    )
+    use rust_decimal::prelude::ToPrimitive;
+    prices
+        .cost(app_type, model, usage, multiplier)?
+        .total_cost
+        .to_f64()
 }
 
 #[cfg(test)]

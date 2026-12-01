@@ -11,12 +11,31 @@
 //! (try it only after every provider within budget) or *warn* (route as
 //! usual). App and global budgets apply to every provider of the app. 80 %
 //! and 100 % crossings emit one `budget-alert` event per period.
+//!
+//! CCS-1007: admission reserves the request's estimated cost
+//! ([`SpendCounters::reserve`]) under the same lock that checks the budget,
+//! so parallel requests cannot all be admitted at 99 %. The reservation is
+//! released when the request's usage was added (or the request failed or
+//! was aborted: the [`Reservation`] is dropped). Seeding from the request
+//! log records the writer batch it read up to; spend callbacks of batches
+//! already in the seed are skipped, so a row is never counted twice or
+//! lost to the race between the seed query and the writer.
+//!
+//! CCS-1011: an exhausted budget answers 429 with `retry-after` = seconds
+//! until the period ends ([`secs_until_reset`]) and `x-cc-switch-budget`.
 
 use crate::proxy::kinds::BreakerKey;
 use chrono::{Datelike, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+/// Header naming the exhausted budget on a 429 (CCS-1011): `key`,
+/// `global`, `app <id>` or `provider <id>`.
+pub const BUDGET_HEADER: &str = "x-cc-switch-budget";
+
+/// Amounts this close to a limit count as reaching it.
+pub const BUDGET_EPSILON_USD: f64 = 1e-9;
 
 /// What the router does with a provider whose budget is used up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -105,7 +124,8 @@ pub struct BudgetUsage {
 
 impl BudgetUsage {
     pub fn exhausted(&self) -> bool {
-        self.spent_usd >= self.limit_usd
+        // Sums of reserved estimates carry float noise (10 × 0.1 < 1.0).
+        self.spent_usd >= self.limit_usd - BUDGET_EPSILON_USD
     }
 }
 
@@ -148,6 +168,51 @@ impl<K: std::hash::Hash + Eq + Clone> Period<K> {
     }
 }
 
+/// Cost reserved by admitted requests still in flight (CCS-1007). Not per
+/// period: an in-flight request counts against every period.
+#[derive(Debug, Default)]
+struct Reserved {
+    providers: HashMap<BreakerKey, f64>,
+    apps: HashMap<String, f64>,
+    global: f64,
+}
+
+impl Reserved {
+    fn get(&self, scope: &BudgetScope) -> f64 {
+        match scope {
+            BudgetScope::Provider { app, provider_id } => self
+                .providers
+                .get(&BreakerKey::new(app, provider_id))
+                .copied()
+                .unwrap_or(0.0),
+            BudgetScope::App { app } => self.apps.get(app).copied().unwrap_or(0.0),
+            BudgetScope::Global => self.global,
+        }
+    }
+
+    fn change(&mut self, app: &str, provider: &str, delta: f64) {
+        fn apply(value: &mut f64, delta: f64) {
+            *value += delta;
+            // Releases leave float residue (0.1 + 0.2 - 0.1 - 0.2 != 0).
+            if *value < BUDGET_EPSILON_USD {
+                *value = 0.0;
+            }
+        }
+        apply(
+            self.providers
+                .entry(BreakerKey::new(app, provider))
+                .or_default(),
+            delta,
+        );
+        apply(self.apps.entry(app.to_string()).or_default(), delta);
+        apply(&mut self.global, delta);
+        if delta < 0.0 {
+            self.providers.retain(|_, v| *v > 0.0);
+            self.apps.retain(|_, v| *v > 0.0);
+        }
+    }
+}
+
 #[derive(Debug)]
 struct State {
     day: NaiveDate,
@@ -157,6 +222,10 @@ struct State {
     global: Period<()>,
     /// (scope, period, threshold) already alerted in the current period.
     alerted: HashSet<(BudgetScope, BudgetPeriod, u8)>,
+    /// In-flight reservations (CCS-1007); they survive a period roll.
+    reserved: Reserved,
+    /// Last writer batch included in the seed (CCS-1007).
+    seeded_batch: u64,
 }
 
 impl State {
@@ -168,13 +237,19 @@ impl State {
             apps: Period::default(),
             global: Period::default(),
             alerted: HashSet::new(),
+            reserved: Reserved::default(),
+            seeded_batch: 0,
         }
     }
 
     /// Resets the counters whose period ended.
     fn roll(&mut self, today: NaiveDate) {
         if (today.year(), today.month()) != self.month {
+            let reserved = std::mem::take(&mut self.reserved);
+            let seeded_batch = self.seeded_batch;
             *self = Self::new(today);
+            self.reserved = reserved;
+            self.seeded_batch = seeded_batch;
             return;
         }
         if today != self.day {
@@ -202,6 +277,39 @@ pub struct SpendCounters {
     state: Mutex<State>,
 }
 
+/// A reserved amount of a budget (CCS-1007), released on drop: when the
+/// request's usage was added, or when it failed or the client went away.
+pub struct Reservation {
+    release: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Reservation {
+    pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            release: Mutex::new(Some(Box::new(release))),
+        }
+    }
+}
+
+impl std::fmt::Debug for Reservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reservation")
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let release = self
+            .release
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(release) = release {
+            release();
+        }
+    }
+}
+
 impl Default for SpendCounters {
     fn default() -> Self {
         Self {
@@ -220,12 +328,16 @@ impl SpendCounters {
         state
     }
 
-    /// Replaces the counters with spend read from the request log.
-    pub fn seed(&self, rows: &[SeedRow], today: NaiveDate) {
+    /// Replaces the counters with spend read from the request log up to
+    /// writer batch `batch` (see [`crate::proxy::usage::writer::committed_batches`]).
+    pub fn seed(&self, rows: &[SeedRow], today: NaiveDate, batch: u64) {
         let mut state = self.lock(today);
         let alerted = std::mem::take(&mut state.alerted);
+        let reserved = std::mem::take(&mut state.reserved);
         *state = State::new(today);
         state.alerted = alerted;
+        state.reserved = reserved;
+        state.seeded_batch = batch;
         for (app, provider, day, month) in rows {
             let key = BreakerKey::new(app, provider);
             *state.providers.day.entry(key.clone()).or_default() += day;
@@ -237,12 +349,16 @@ impl SpendCounters {
         }
     }
 
-    /// Adds the cost of one stored request.
+    /// Adds the cost of one stored request. Inside a writer callback the
+    /// row's batch is known: a batch the seed already read is skipped.
     pub fn add(&self, app: &str, provider: &str, cost: f64, today: NaiveDate) {
         if !(cost.is_finite() && cost > 0.0) {
             return;
         }
         let mut state = self.lock(today);
+        if crate::proxy::usage::writer::current_batch().is_some_and(|b| b <= state.seeded_batch) {
+            return;
+        }
         state.providers.add(&BreakerKey::new(app, provider), cost);
         state.apps.add(&app.to_string(), cost);
         state.global.add(&(), cost);
@@ -277,6 +393,65 @@ impl SpendCounters {
             })
         })
         .collect()
+    }
+
+    /// Like [`Self::usage`], with in-flight reservations counted as spent
+    /// (admission decisions, CCS-1007).
+    pub fn committed_usage(
+        &self,
+        scope: &BudgetScope,
+        limits: &BudgetLimits,
+        today: NaiveDate,
+    ) -> Vec<BudgetUsage> {
+        let state = self.lock(today);
+        committed(&state, scope, limits)
+    }
+
+    /// Reserves `cost` for a request routed to `provider` of `app`, unless
+    /// one of the `blocking` budgets is used up counting what is already
+    /// reserved; then returns that budget's usage. Check and reservation
+    /// happen under one lock (CCS-1007).
+    pub fn reserve(
+        self: &Arc<Self>,
+        app: &str,
+        provider: &str,
+        cost: f64,
+        blocking: &[(BudgetScope, BudgetLimits)],
+        today: NaiveDate,
+    ) -> Result<Reservation, BudgetUsage> {
+        let cost = if cost.is_finite() { cost.max(0.0) } else { 0.0 };
+        let mut state = self.lock(today);
+        for (scope, limits) in blocking {
+            if let Some(usage) = committed(&state, scope, limits)
+                .into_iter()
+                .find(BudgetUsage::exhausted)
+            {
+                return Err(usage);
+            }
+        }
+        state.reserved.change(app, provider, cost);
+        drop(state);
+        let counters = Arc::downgrade(self);
+        let (app, provider) = (app.to_string(), provider.to_string());
+        Ok(Reservation::new(move || {
+            if let Some(counters) = counters.upgrade() {
+                counters
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reserved
+                    .change(&app, &provider, -cost);
+            }
+        }))
+    }
+
+    /// Cost reserved by in-flight requests in `scope`.
+    pub fn reserved(&self, scope: &BudgetScope) -> f64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reserved
+            .get(scope)
     }
 
     /// 80 % / 100 % crossings of `usages` not alerted yet this period.
@@ -325,6 +500,59 @@ impl SpendCounters {
             || state.alerted.iter().any(|(scope, _, _)| {
                 matches!(scope, BudgetScope::Provider { provider_id, .. } if provider_id == provider)
             })
+    }
+}
+
+/// Usage of `scope` with its reservations counted as spent.
+fn committed(state: &State, scope: &BudgetScope, limits: &BudgetLimits) -> Vec<BudgetUsage> {
+    let reserved = state.reserved.get(scope);
+    [
+        (BudgetPeriod::Daily, limits.daily_usd),
+        (BudgetPeriod::Monthly, limits.monthly_usd),
+    ]
+    .into_iter()
+    .filter_map(|(period, limit)| {
+        let limit = limit.filter(|l| *l > 0.0)?;
+        let spent = state.spent(scope, period) + reserved;
+        Some(BudgetUsage {
+            scope: scope.clone(),
+            period,
+            spent_usd: spent,
+            limit_usd: limit,
+            percent: spent / limit * 100.0,
+        })
+    })
+    .collect()
+}
+
+/// Seconds from `now` until `period` resets: the next local midnight for a
+/// daily budget, the first of next month for a monthly one (CCS-1011).
+pub fn secs_until_reset(period: BudgetPeriod, now: chrono::DateTime<Local>) -> u64 {
+    let today = now.date_naive();
+    let next = match period {
+        BudgetPeriod::Daily => today.succ_opt(),
+        BudgetPeriod::Monthly => {
+            let (y, m) = if today.month() == 12 {
+                (today.year() + 1, 1)
+            } else {
+                (today.year(), today.month() + 1)
+            };
+            NaiveDate::from_ymd_opt(y, m, 1)
+        }
+    };
+    let Some(next) = next else {
+        return 1;
+    };
+    let (start, _) = period_starts(next);
+    (start - now.timestamp()).max(1) as u64
+}
+
+impl BudgetPeriod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Monthly => "monthly",
+        }
     }
 }
 
@@ -424,11 +652,56 @@ mod tests {
         let c = SpendCounters::default();
         let day = d(2026, 5, 2);
         c.add("claude", "a", 1.0, day);
-        c.seed(&[("claude".into(), "a".into(), 4.0, 9.0)], day);
+        c.seed(&[("claude".into(), "a".into(), 4.0, 9.0)], day, 0);
         assert_eq!(c.spent(&provider("a"), BudgetPeriod::Daily, day), 4.0);
         assert_eq!(
             c.spent(&BudgetScope::Global, BudgetPeriod::Monthly, day),
             9.0
+        );
+    }
+
+    /// CCS-1007: a reservation counts against a blocking budget until it is
+    /// dropped; 20 concurrent $0.10 reservations against $1 admit 10.
+    #[test]
+    fn reservations_are_checked_and_taken_under_one_lock() {
+        let c = Arc::new(SpendCounters::default());
+        let day = d(2026, 5, 2);
+        let app = BudgetScope::App {
+            app: "claude".into(),
+        };
+        let blocking = [(app.clone(), BudgetLimits::new(Some(1.0), None))];
+        let admitted: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..20)
+                .map(|_| s.spawn(|| c.reserve("claude", "a", 0.10, &blocking, day)))
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().unwrap().ok())
+                .collect()
+        });
+        assert_eq!(admitted.len(), 10);
+        assert!((c.reserved(&app) - 1.0).abs() < 1e-9);
+        let denied = c.reserve("claude", "a", 0.10, &blocking, day).unwrap_err();
+        assert!(denied.exhausted());
+        // Released on drop (completion, error or client abort).
+        drop(admitted);
+        assert_eq!(c.reserved(&app), 0.0);
+        assert!(c.reserve("claude", "a", 0.10, &blocking, day).is_ok());
+    }
+
+    #[test]
+    fn secs_until_reset_reaches_the_next_period() {
+        use chrono::TimeZone;
+        let now = Local.with_ymd_and_hms(2026, 3, 31, 23, 0, 0).unwrap();
+        let midnight = Local.with_ymd_and_hms(2026, 4, 1, 0, 0, 0).unwrap();
+        let expected = (midnight.timestamp() - now.timestamp()) as u64;
+        assert_eq!(secs_until_reset(BudgetPeriod::Daily, now), expected);
+        assert_eq!(secs_until_reset(BudgetPeriod::Monthly, now), expected);
+        let dec = Local.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
+        let jan = Local.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap();
+        assert_eq!(
+            secs_until_reset(BudgetPeriod::Monthly, dec),
+            (jan.timestamp() - dec.timestamp()) as u64
         );
     }
 }

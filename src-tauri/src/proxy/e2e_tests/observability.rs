@@ -873,7 +873,25 @@ async fn over_budget_key_is_refused() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 403);
+    // CCS-1011: the same answer as an exhausted router budget.
+    assert_eq!(resp.status().as_u16(), 429);
+    assert_eq!(
+        resp.headers()
+            .get(crate::proxy::routing::budget::BUDGET_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("key")
+    );
+    let retry_after: u64 = resp
+        .headers()
+        .get(http::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .expect("retry-after");
+    let until_midnight = crate::proxy::routing::budget::secs_until_reset(
+        crate::proxy::routing::budget::BudgetPeriod::Daily,
+        chrono::Local::now(),
+    );
+    assert!(retry_after.abs_diff(until_midnight) <= 2, "{retry_after}");
     assert!(resp.text().await.unwrap().contains("budget"));
     assert!(upstream.requests.lock().unwrap().is_empty());
     super::super::inbound_keys::delete(&harness.db, &created.key.id).unwrap();

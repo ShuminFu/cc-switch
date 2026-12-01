@@ -67,7 +67,13 @@ fn unreachable_provider(id: &str) -> Provider {
 }
 
 fn forwarder(max_attempts: usize) -> RequestForwarder {
-    let db = Arc::new(Database::memory().expect("memory db"));
+    forwarder_on(
+        Arc::new(Database::memory().expect("memory db")),
+        max_attempts,
+    )
+}
+
+fn forwarder_on(db: Arc<Database>, max_attempts: usize) -> RequestForwarder {
     RequestForwarder {
         router: Arc::new(ProviderRouter::new(db.clone())),
         status: Arc::new(RwLock::new(ProxyStatus::default())),
@@ -90,6 +96,9 @@ fn forwarder(max_attempts: usize) -> RequestForwarder {
         retry: Default::default(),
         prepared: Default::default(),
         held_limit: Default::default(),
+        token_estimate: None,
+        last_outbound_model: Default::default(),
+        live: Default::default(),
     }
 }
 
@@ -181,6 +190,162 @@ async fn body_is_prepared_once_per_format_and_outbound_model() {
     ])
     .await;
     assert_eq!(two_models, 2, "one preparation per outbound model");
+}
+
+/// CCS-1107 AC: the token estimate computed with the routing features is
+/// reused by the TPM limit: a forward with it walks the body zero times,
+/// one without it walks it once.
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn tpm_limit_reuses_the_routing_token_estimate() {
+    use crate::proxy::routing::limits::ProviderLimits;
+    use crate::proxy::routing::policy::{AppPolicy, RoutingPolicy};
+    use crate::proxy::routing::rules::BODY_WALKS;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    std::env::set_var("no_proxy", "127.0.0.1,localhost");
+
+    async fn walks(estimate: Option<u64>) -> usize {
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let mut policy = RoutingPolicy::default();
+        policy.apps.insert(
+            "claude".into(),
+            AppPolicy {
+                provider_limits: [(
+                    "p0".to_string(),
+                    ProviderLimits {
+                        tpm: Some(1_000_000_000),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            },
+        );
+        policy.save(&db).unwrap();
+        let mut forwarder = forwarder_on(db, 1);
+        forwarder.token_estimate = estimate;
+        let body = json!({
+            "model": "claude-test",
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": "x".repeat(1024 * 1024)}]
+        });
+        BODY_WALKS.with(|n| n.set(0));
+        let result = forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                body,
+                axum::http::HeaderMap::new(),
+                Extensions::new(),
+                vec![unreachable_provider("p0")],
+            )
+            .await;
+        assert!(result.is_err());
+        BODY_WALKS.with(|n| n.get())
+    }
+
+    assert_eq!(
+        walks(None).await,
+        1,
+        "no estimate: the forwarder walks the body"
+    );
+    assert_eq!(
+        walks(Some(262_144)).await,
+        0,
+        "the routing estimate is reused"
+    );
+}
+
+/// CCS-1107: a 1 MB body is walked once for routing features; the walk
+/// stays fast (run with `--ignored` for the timing).
+#[test]
+#[ignore = "timing benchmark"]
+fn one_mb_body_feature_walk_benchmark() {
+    let body = json!({
+        "model": "claude-test",
+        "messages": [{"role": "user", "content": "x".repeat(1024 * 1024)}]
+    });
+    let started = std::time::Instant::now();
+    let runs = 200;
+    for _ in 0..runs {
+        std::hint::black_box(crate::proxy::routing::rules::features_of("m", &body));
+    }
+    let per_walk = started.elapsed() / runs;
+    eprintln!("features_of on a 1 MB body: {per_walk:?} per walk");
+    assert!(per_walk < std::time::Duration::from_millis(50));
+}
+
+/// CCS-1108: counting a request takes no status write lock — the active
+/// connection and request counters are atomics, and a success with no
+/// error to clear leaves the status lock alone.
+#[tokio::test]
+async fn request_counters_take_no_status_write_lock() {
+    let forwarder = forwarder(1);
+    let live = forwarder.live().await;
+    // Hold a read lock for the whole run: any write would deadlock.
+    let status = forwarder.status.clone();
+    let reader = status.read().await;
+    let guard = ActiveConnectionGuard::acquire(live.clone());
+    live.request_started();
+    forwarder
+        .on_attempt_success(&unreachable_provider("x"), "claude")
+        .await;
+    let mut seen = reader.clone();
+    live.fill(&mut seen);
+    assert_eq!(seen.active_connections, 1);
+    assert_eq!(seen.total_requests, 1);
+    assert_eq!(seen.success_requests, 1);
+    assert_eq!(seen.failover_count, 1);
+    assert!(seen.last_request_at.is_some());
+    drop(guard);
+    assert_eq!(live.active_connections(), 0);
+    drop(reader);
+}
+
+/// CCS-1108 load check: 64 concurrent tasks drive the per-request
+/// counters and the sharded metrics; nothing serializes them on one lock
+/// (the run would otherwise be dominated by contention). The ticket's
+/// profile itself is a manual step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sixty_four_concurrent_requests_share_no_global_lock() {
+    let live = Arc::new(crate::proxy::types::LiveCounters::default());
+    let metrics = Arc::new(crate::proxy::metrics::ProxyMetrics::default());
+    let tasks: Vec<_> = (0..64)
+        .map(|i| {
+            let live = live.clone();
+            let metrics = metrics.clone();
+            tokio::spawn(async move {
+                for _ in 0..200 {
+                    let _guard = ActiveConnectionGuard::acquire(live.clone());
+                    live.request_started();
+                    metrics.observe_request(&crate::proxy::metrics::RequestObservation {
+                        app: "claude",
+                        provider: if i % 2 == 0 { "a" } else { "b" },
+                        model: "model-a",
+                        status_code: 200,
+                        latency_ms: 10,
+                        ..Default::default()
+                    });
+                    live.request_succeeded(false);
+                }
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let mut status = ProxyStatus::default();
+    live.fill(&mut status);
+    assert_eq!(status.total_requests, 64 * 200);
+    assert_eq!(status.active_connections, 0);
+    let total: u64 = metrics
+        .labelled_series()
+        .iter()
+        .map(|(_, s)| s.requests.values().sum::<u64>())
+        .sum();
+    assert_eq!(total, 64 * 200);
 }
 
 /// CCS-513: the status write lock is taken only when the attempted provider

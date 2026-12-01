@@ -239,11 +239,32 @@ struct Spend {
     day_usd: f64,
     month: (i32, u32),
     month_usd: f64,
+    /// Last writer batch the seed read (CCS-1007).
+    batch: u64,
 }
 
-fn spend_map() -> &'static Mutex<HashMap<String, Spend>> {
-    static SPEND: OnceLock<Mutex<HashMap<String, Spend>>> = OnceLock::new();
-    SPEND.get_or_init(Default::default)
+/// A key's counters: being seeded from the database (spend reported
+/// meanwhile is kept with its writer batch), or seeded.
+#[derive(Debug)]
+enum KeySpend {
+    Seeding(Vec<(Option<u64>, f64)>),
+    Seeded(Spend),
+}
+
+/// Spend counters and in-flight reservations of every key, under one lock
+/// (CCS-1007: seeding, `add_spend` and admission never race).
+#[derive(Debug, Default)]
+struct Ledger {
+    spend: HashMap<String, KeySpend>,
+    reserved: HashMap<String, f64>,
+}
+
+fn ledger() -> std::sync::MutexGuard<'static, Ledger> {
+    static LEDGER: OnceLock<Mutex<Ledger>> = OnceLock::new();
+    LEDGER
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 fn local_starts() -> ((i32, u32, u32), i64, (i32, u32), i64) {
@@ -265,91 +286,192 @@ fn local_starts() -> ((i32, u32, u32), i64, (i32, u32), i64) {
 pub struct BudgetExceeded {
     pub period: &'static str,
     pub limit_usd: f64,
+    /// Seconds until the period resets (CCS-1011).
+    pub retry_after_secs: u64,
 }
 
-/// Today's and this month's spend of `key_id`, seeded from the database on
-/// first use (and at each new day / month).
-async fn current_spend(key_id: &str) -> (f64, f64) {
+impl BudgetExceeded {
+    fn new(period: crate::proxy::routing::budget::BudgetPeriod, limit_usd: f64) -> Self {
+        Self {
+            period: period.as_str(),
+            limit_usd,
+            retry_after_secs: crate::proxy::routing::budget::secs_until_reset(period, Local::now()),
+        }
+    }
+}
+
+/// The seeded counters of `key_id` for the current day and month.
+fn seeded(ledger: &Ledger, key_id: &str) -> Option<Spend> {
+    let (day, _, month, _) = local_starts();
+    match ledger.spend.get(key_id) {
+        Some(KeySpend::Seeded(s)) if s.day == day && s.month == month => Some(*s),
+        _ => None,
+    }
+}
+
+/// Seeds `key_id`'s counters from the database unless they are current.
+/// The database read and the writer's spend callbacks are ordered by writer
+/// batch: callbacks of batches the read already includes are skipped, later
+/// ones (also those arriving while the read runs) are added.
+async fn ensure_seeded(key_id: &str) {
     let (day, day_start, month, month_start) = local_starts();
-    let cached = spend_map().lock().ok().and_then(|m| m.get(key_id).copied());
-    if let Some(s) = cached.filter(|s| s.day == day && s.month == month) {
-        return (s.day_usd, s.month_usd);
+    {
+        let mut ledger = ledger();
+        if seeded(&ledger, key_id).is_some() {
+            return;
+        }
+        if !matches!(ledger.spend.get(key_id), Some(KeySpend::Seeding(_))) {
+            ledger
+                .spend
+                .insert(key_id.to_string(), KeySpend::Seeding(Vec::new()));
+        }
     }
     let db = snapshot()
         .read()
         .ok()
         .and_then(|s| s.as_ref().map(|s| s.db.clone()));
-    let Some(db) = db else {
-        return (0.0, 0.0);
+    let read = match db {
+        Some(db) => {
+            let id = key_id.to_string();
+            tokio::task::spawn_blocking(move || {
+                db.inbound_key_spend_seed(&id, day_start, month_start)
+                    .unwrap_or((0.0, 0.0, 0))
+            })
+            .await
+            .unwrap_or((0.0, 0.0, 0))
+        }
+        None => (0.0, 0.0, 0),
     };
-    let id = key_id.to_string();
-    let (day_usd, month_usd) = tokio::task::spawn_blocking(move || {
-        (
-            db.inbound_key_spend_since(&id, day_start).unwrap_or(0.0),
-            db.inbound_key_spend_since(&id, month_start).unwrap_or(0.0),
-        )
-    })
-    .await
-    .unwrap_or((0.0, 0.0));
-    if let Ok(mut map) = spend_map().lock() {
-        map.insert(
-            key_id.to_string(),
-            Spend {
-                day,
-                day_usd,
-                month,
-                month_usd,
-            },
-        );
+    let (mut day_usd, mut month_usd, batch) = read;
+    let mut ledger = ledger();
+    if seeded(&ledger, key_id).is_some() {
+        // A concurrent seed finished first.
+        return;
     }
-    (day_usd, month_usd)
+    if let Some(KeySpend::Seeding(pending)) = ledger.spend.remove(key_id) {
+        for (row_batch, usd) in pending {
+            if row_batch.is_none_or(|b| b > batch) {
+                day_usd += usd;
+                month_usd += usd;
+            }
+        }
+    }
+    ledger.spend.insert(
+        key_id.to_string(),
+        KeySpend::Seeded(Spend {
+            day,
+            day_usd,
+            month,
+            month_usd,
+            batch,
+        }),
+    );
 }
 
-/// Whether `identity` still has budget left.
+/// The budget of `identity` that is used up counting `reserved_extra` on
+/// top of spend and reservations, if any.
+fn exceeded(identity: &InboundIdentity, spend: Spend, reserved: f64) -> Option<BudgetExceeded> {
+    use crate::proxy::routing::budget::BudgetPeriod;
+    use crate::proxy::routing::budget::BUDGET_EPSILON_USD;
+    if let Some(limit) = identity
+        .daily_budget_usd
+        .filter(|l| spend.day_usd + reserved >= *l - BUDGET_EPSILON_USD)
+    {
+        return Some(BudgetExceeded::new(BudgetPeriod::Daily, limit));
+    }
+    identity
+        .monthly_budget_usd
+        .filter(|l| spend.month_usd + reserved >= *l - BUDGET_EPSILON_USD)
+        .map(|limit| BudgetExceeded::new(BudgetPeriod::Monthly, limit))
+}
+
+/// Whether `identity` still has budget left, counting in-flight
+/// reservations.
 pub async fn check_budget(identity: &InboundIdentity) -> Result<(), BudgetExceeded> {
     if identity.daily_budget_usd.is_none() && identity.monthly_budget_usd.is_none() {
         return Ok(());
     }
-    let (day, month) = current_spend(&identity.id).await;
-    if let Some(limit) = identity.daily_budget_usd.filter(|l| day >= *l) {
-        return Err(BudgetExceeded {
-            period: "daily",
-            limit_usd: limit,
-        });
-    }
-    if let Some(limit) = identity.monthly_budget_usd.filter(|l| month >= *l) {
-        return Err(BudgetExceeded {
-            period: "monthly",
-            limit_usd: limit,
-        });
-    }
-    Ok(())
+    ensure_seeded(&identity.id).await;
+    let ledger = ledger();
+    let Some(spend) = seeded(&ledger, &identity.id) else {
+        return Ok(());
+    };
+    let reserved = ledger.reserved.get(&identity.id).copied().unwrap_or(0.0);
+    exceeded(identity, spend, reserved).map_or(Ok(()), Err)
 }
 
-/// Adds the cost of a finished request to the key's counters.
+/// Admits a request of `identity` estimated at `estimate_usd` (CCS-1007):
+/// checks the budget and reserves the estimate under one lock. The
+/// reservation is released when dropped (usage added, error or abort).
+pub async fn reserve(
+    identity: &InboundIdentity,
+    estimate_usd: f64,
+) -> Result<Option<crate::proxy::routing::budget::Reservation>, BudgetExceeded> {
+    if identity.daily_budget_usd.is_none() && identity.monthly_budget_usd.is_none() {
+        return Ok(None);
+    }
+    ensure_seeded(&identity.id).await;
+    let estimate = if estimate_usd.is_finite() {
+        estimate_usd.max(0.0)
+    } else {
+        0.0
+    };
+    let mut book = ledger();
+    let Some(spend) = seeded(&book, &identity.id) else {
+        return Ok(None);
+    };
+    let reserved = book.reserved.entry(identity.id.clone()).or_default();
+    if let Some(exceeded) = exceeded(identity, spend, *reserved) {
+        return Err(exceeded);
+    }
+    *reserved += estimate;
+    let id = identity.id.clone();
+    Ok(Some(crate::proxy::routing::budget::Reservation::new(
+        move || {
+            let mut ledger = ledger();
+            if let Some(reserved) = ledger.reserved.get_mut(&id) {
+                *reserved -= estimate;
+                if *reserved < crate::proxy::routing::budget::BUDGET_EPSILON_USD {
+                    ledger.reserved.remove(&id);
+                }
+            }
+        },
+    )))
+}
+
+/// Adds the cost of a finished request to the key's counters (called by the
+/// usage writer after the row's batch committed).
 pub fn add_spend(key_id: &str, usd: f64) {
     if !(usd.is_finite() && usd > 0.0) {
         return;
     }
+    let batch = crate::proxy::usage::writer::current_batch();
     let (day, _, month, _) = local_starts();
-    if let Ok(mut map) = spend_map().lock() {
-        // Not seeded yet: the next budget check reads the row from the DB.
-        if let Some(s) = map.get_mut(key_id) {
-            if s.day == day && s.month == month {
-                s.day_usd += usd;
-                s.month_usd += usd;
+    let mut ledger = ledger();
+    match ledger.spend.get_mut(key_id) {
+        Some(KeySpend::Seeding(pending)) => pending.push((batch, usd)),
+        Some(KeySpend::Seeded(s)) if s.day == day && s.month == month => {
+            // A batch the seed already read is in the counters.
+            let added = if batch.is_none_or(|b| b > s.batch) {
+                usd
             } else {
-                map.remove(key_id);
-            }
+                0.0
+            };
+            s.day_usd += added;
+            s.month_usd += added;
         }
+        Some(KeySpend::Seeded(_)) => {
+            // A new day or month: the next check seeds again.
+            ledger.spend.remove(key_id);
+        }
+        // Not seeded yet: the next budget check reads the row from the DB.
+        None => {}
     }
 }
 
 /// Forgets cached spend (after a key changed or was deleted).
 pub fn reset_spend(key_id: &str) {
-    if let Ok(mut map) = spend_map().lock() {
-        map.remove(key_id);
-    }
+    ledger().spend.remove(key_id);
 }
 
 // ---------------------------------------------------------------------------
@@ -626,13 +748,8 @@ mod tests {
         add_spend("k-budget", 0.6);
         assert_eq!(check_budget(&identity).await, Ok(()));
         add_spend("k-budget", 0.6);
-        assert_eq!(
-            check_budget(&identity).await,
-            Err(BudgetExceeded {
-                period: "daily",
-                limit_usd: 1.0
-            })
-        );
+        let exceeded = check_budget(&identity).await.unwrap_err();
+        assert_eq!((exceeded.period, exceeded.limit_usd), ("daily", 1.0));
 
         // Counters are seeded from the database (they survive a restart).
         reset_spend("k-budget");
@@ -661,5 +778,63 @@ mod tests {
             Some("k".to_string())
         );
         reset_spend("k-budget");
+    }
+
+    /// CCS-1007 AC: 20 concurrent requests against a $1 key with a $0.10
+    /// estimate each: at most 10 are admitted; an aborted request releases
+    /// its reservation. CCS-1011: the refusal carries the time to midnight.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[serial_test::serial]
+    async fn concurrent_requests_cannot_overshoot_a_key_budget() {
+        let db = Arc::new(Database::memory().unwrap());
+        let secret = generate_secret();
+        let record = InboundKeyRecord {
+            id: "k-reserve".into(),
+            name: "Reserve".into(),
+            key_prefix: display_prefix(&secret),
+            enabled: true,
+            daily_budget_usd: Some(1.0),
+            monthly_budget_usd: None,
+            allowed_models: vec![],
+            created_at: 0,
+        };
+        db.insert_inbound_key(&record, &hash_secret(&secret))
+            .unwrap();
+        reload(&db);
+        reset_spend("k-reserve");
+        let identity = InboundIdentity::from(&record);
+        let tasks: Vec<_> = (0..20)
+            .map(|_| {
+                let identity = identity.clone();
+                tokio::spawn(async move { reserve(&identity, 0.10).await })
+            })
+            .collect();
+        let mut admitted = Vec::new();
+        let mut refused = Vec::new();
+        for task in tasks {
+            match task.await.unwrap() {
+                Ok(reservation) => admitted.push(reservation.expect("budgeted key")),
+                Err(exceeded) => refused.push(exceeded),
+            }
+        }
+        assert_eq!(admitted.len(), 10);
+        let until_midnight = crate::proxy::routing::budget::secs_until_reset(
+            crate::proxy::routing::budget::BudgetPeriod::Daily,
+            Local::now(),
+        );
+        assert!(refused
+            .iter()
+            .all(|e| e.period == "daily" && e.retry_after_secs.abs_diff(until_midnight) <= 2));
+        assert!(check_budget(&identity).await.is_err());
+
+        // The client went away: its reservation is released.
+        admitted.pop();
+        assert!(check_budget(&identity).await.is_ok());
+        // A finished request's actual cost replaces its estimate.
+        add_spend("k-reserve", 0.05);
+        admitted.pop();
+        assert!(reserve(&identity, 0.10).await.is_ok());
+        drop(admitted);
+        reset_spend("k-reserve");
     }
 }

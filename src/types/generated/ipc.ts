@@ -18,6 +18,7 @@ export type AppPolicy = {
   retry: RetryPolicy,
   providerLimits?: { [key in string]: ProviderLimits },
   shadow?: Array<TrafficShare>,
+  shadowCoolsCandidate?: boolean,
   split?: Array<TrafficShare>,
 };
 export type AppProxyConfig = {

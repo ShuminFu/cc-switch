@@ -157,11 +157,11 @@ pub async fn get_budget_status(
                 .await
                 .map_err(|e| e.to_string())?;
             let today = budget::today();
-            let rows = tokio::task::spawn_blocking(move || seed_rows(&db, today))
+            let (rows, batch) = tokio::task::spawn_blocking(move || seed_rows(&db, today))
                 .await
                 .map_err(|e| e.to_string())?;
             let spend = SpendCounters::default();
-            spend.seed(&rows, today);
+            spend.seed(&rows, today, batch);
             (snapshot, std::sync::Arc::new(spend))
         }
     };
@@ -296,6 +296,7 @@ pub(crate) async fn preview(
         context_tokens: request.context_tokens,
         now,
         dry_run: true,
+        ..Default::default()
     };
     match router.select(app_type, &route).await {
         Ok(selection) => {
