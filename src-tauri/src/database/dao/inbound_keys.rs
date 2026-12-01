@@ -288,6 +288,11 @@ impl Database {
                     date >= ?3, date >= ?4, NULL
                 FROM usage_daily_rollups
                 WHERE inbound_key_id <> ''
+                UNION ALL
+                SELECT inbound_key_id, request_count, CAST(total_cost_usd AS REAL),
+                    date >= ?3, date >= ?4, NULL
+                FROM usage_daily_shadow_rollups
+                WHERE inbound_key_id <> ''
              )
              GROUP BY k",
         )?;
@@ -340,6 +345,8 @@ fn inbound_key_spend_since_on(
             COALESCE((SELECT SUM(CAST(total_cost_usd AS REAL)) FROM proxy_request_logs
                       WHERE inbound_key_id = ?1 AND created_at >= ?2), 0)
           + COALESCE((SELECT SUM(CAST(total_cost_usd AS REAL)) FROM usage_daily_rollups
+                      WHERE inbound_key_id = ?1 AND date >= ?3), 0)
+          + COALESCE((SELECT SUM(CAST(total_cost_usd AS REAL)) FROM usage_daily_shadow_rollups
                       WHERE inbound_key_id = ?1 AND date >= ?3), 0)",
         params![key_id, since, local_date(since)],
         |r| r.get(0),
