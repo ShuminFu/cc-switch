@@ -25,13 +25,7 @@ else env.CC_SWITCH_UPDATE_IPC_TYPES = "1";
 
 const result = spawnSync(
   "cargo",
-  [
-    "test",
-    "--manifest-path",
-    "src-tauri/Cargo.toml",
-    "--lib",
-    "ipc_types::",
-  ],
+  ["test", "--manifest-path", "src-tauri/Cargo.toml", "--lib", "ipc_types::"],
   { cwd: root, env, stdio: "inherit" },
 );
 if (result.error) {

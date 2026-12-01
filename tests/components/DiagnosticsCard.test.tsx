@@ -29,9 +29,7 @@ describe("DiagnosticsCard", () => {
       files: ["system.json", "settings.json"],
     });
     render(<DiagnosticsCard />);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Export diagnostics" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Export diagnostics" }));
     await waitFor(() =>
       expect(toastMock.success).toHaveBeenCalledWith(
         "Saved 2 files to /tmp/diag.zip",
@@ -44,9 +42,7 @@ describe("DiagnosticsCard", () => {
   it("stays quiet when the dialog is cancelled", async () => {
     exportBundle.mockResolvedValue(null);
     render(<DiagnosticsCard />);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Export diagnostics" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Export diagnostics" }));
     await waitFor(() => expect(exportBundle).toHaveBeenCalled());
     await waitFor(() =>
       expect(
@@ -60,9 +56,7 @@ describe("DiagnosticsCard", () => {
   it("shows the error when the export fails", async () => {
     exportBundle.mockRejectedValue(new Error("disk full"));
     render(<DiagnosticsCard />);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Export diagnostics" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Export diagnostics" }));
     await waitFor(() =>
       expect(toastMock.error).toHaveBeenCalledWith(
         "Could not export diagnostics: disk full",
