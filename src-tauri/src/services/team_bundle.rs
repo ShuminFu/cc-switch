@@ -10,7 +10,10 @@
 //! variable, plus consent for unusual environment variables.
 //!
 //! Secrets (provider API keys, MCP env / header values) are left out unless
-//! the exporter opts in. Routing rules and aliases (CCS-702) travel per app;
+//! the exporter opts in; a bundle with secrets is then also encrypted with a
+//! passphrase (CCS-1317): the signed file is sealed in an envelope (Argon2id
+//! key, XChaCha20-Poly1305, the `sync_crypto` primitives) and cannot be read
+//! without it. Routing rules and aliases (CCS-702) travel per app;
 //! importing them replaces that app's rules and aliases (budgets, strategy
 //! and limits stay local) and is opt-in in the review. The signing key is generated on demand; its secret
 //! half lives in the OS keychain (file fallback, 0600), its public half in
@@ -37,6 +40,11 @@ pub const PAYLOAD_FORMAT: &str = "cc-switch-team-bundle";
 pub const VERSION: u32 = 1;
 /// Largest bundle file accepted.
 pub const MAX_BUNDLE_BYTES: u64 = 10 * 1024 * 1024;
+/// Format of a passphrase-encrypted bundle (CCS-1317).
+pub const ENCRYPTED_FORMAT: &str = "cc-switch-encrypted-team-bundle";
+/// Snapshot id bound into the associated data of the envelope.
+const ENVELOPE_AAD: &str = "team-bundle";
+const ENVELOPE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -99,6 +107,18 @@ pub struct SignedTeamBundle {
     pub public_key: String,
     /// minisign signature (text form).
     pub signature: String,
+}
+
+/// A signed bundle sealed with a passphrase (CCS-1317).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EncryptedTeamBundle {
+    pub format: String,
+    pub version: u32,
+    /// Key derivation parameters (salt, Argon2id cost, key check).
+    pub encryption: crate::services::sync_crypto::EncryptionInfo,
+    /// base64 of the sealed `SignedTeamBundle` JSON.
+    pub ciphertext: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -173,19 +193,13 @@ fn key_store() -> Arc<dyn SecureTokenStore> {
 }
 
 fn key_id_of(public_key: &str) -> Result<String, AppError> {
-    let pk = minisign::PublicKey::from_base64(public_key).map_err(|e| {
+    crate::trust::key_id(public_key).ok_or_else(|| {
         err(
             "team_bundle.bad_public_key",
-            format!("公钥无效: {e}"),
-            format!("Invalid public key: {e}"),
+            "公钥无效",
+            "Invalid public key",
         )
-    })?;
-    Ok(pk
-        .keynum()
-        .iter()
-        .rev()
-        .map(|b| format!("{b:02X}"))
-        .collect())
+    })
 }
 
 /// This device's signing key, if one was generated.
@@ -275,19 +289,12 @@ pub fn verify(signed: &SignedTeamBundle) -> Result<TeamBundle, AppError> {
             ),
         )
     };
-    let pk =
-        minisign::PublicKey::from_base64(&signed.public_key).map_err(|e| invalid(e.to_string()))?;
-    let sig = minisign::SignatureBox::from_string(&signed.signature)
-        .map_err(|e| invalid(e.to_string()))?;
-    minisign::verify(
-        &pk,
-        &sig,
-        std::io::Cursor::new(signed.payload.as_bytes()),
-        true,
-        false,
-        false,
+    crate::trust::verify_signature(
+        &signed.public_key,
+        signed.payload.as_bytes(),
+        &signed.signature,
     )
-    .map_err(|e| invalid(e.to_string()))?;
+    .map_err(invalid)?;
     let bundle: TeamBundle =
         serde_json::from_str(&signed.payload).map_err(|e| invalid(format!("payload: {e}")))?;
     if bundle.format != PAYLOAD_FORMAT || bundle.version != VERSION {
@@ -434,14 +441,88 @@ pub fn build(
     })
 }
 
-/// Builds, signs and writes the bundle to `path`.
+fn passphrase_required() -> AppError {
+    err(
+        "team_bundle.passphrase_required",
+        "此配置包已加密，需要口令",
+        "This bundle is encrypted; enter its passphrase",
+    )
+}
+
+/// Seals a signed bundle with `passphrase` (CCS-1317).
+pub(crate) fn seal(
+    signed: &SignedTeamBundle,
+    passphrase: &str,
+) -> Result<EncryptedTeamBundle, AppError> {
+    crate::services::sync_crypto::validate_passphrase(passphrase)?;
+    let crypto = crate::services::sync_crypto::SyncCrypto::create(passphrase)?;
+    seal_with(&crypto, signed)
+}
+
+fn seal_with(
+    crypto: &crate::services::sync_crypto::SyncCrypto,
+    signed: &SignedTeamBundle,
+) -> Result<EncryptedTeamBundle, AppError> {
+    use base64::Engine as _;
+    let plain = zeroize::Zeroizing::new(
+        serde_json::to_vec(signed).map_err(|e| AppError::JsonSerialize { source: e })?,
+    );
+    let sealed = crypto.seal_artifact(ENVELOPE_VERSION, ENVELOPE_AAD, ENCRYPTED_FORMAT, &plain)?;
+    Ok(EncryptedTeamBundle {
+        format: ENCRYPTED_FORMAT.to_string(),
+        version: ENVELOPE_VERSION,
+        encryption: crypto.info.clone(),
+        ciphertext: base64::engine::general_purpose::STANDARD.encode(sealed),
+    })
+}
+
+/// Opens an encrypted bundle. A wrong passphrase or a modified file fails.
+pub(crate) fn open(
+    envelope: &EncryptedTeamBundle,
+    passphrase: &str,
+) -> Result<SignedTeamBundle, AppError> {
+    use base64::Engine as _;
+    let wrong = || {
+        err(
+            "team_bundle.wrong_passphrase",
+            "口令错误或配置包已损坏",
+            "Wrong passphrase, or the bundle is damaged",
+        )
+    };
+    if envelope.format != ENCRYPTED_FORMAT || envelope.version != ENVELOPE_VERSION {
+        return Err(err(
+            "team_bundle.unsupported_version",
+            "不支持的加密配置包版本",
+            "Unsupported encrypted bundle version",
+        ));
+    }
+    let crypto = crate::services::sync_crypto::SyncCrypto::unlock(passphrase, &envelope.encryption)
+        .map_err(|_| wrong())?;
+    let sealed = base64::engine::general_purpose::STANDARD
+        .decode(&envelope.ciphertext)
+        .map_err(|_| wrong())?;
+    let plain = zeroize::Zeroizing::new(
+        crypto
+            .open_artifact(ENVELOPE_VERSION, ENVELOPE_AAD, ENCRYPTED_FORMAT, &sealed)
+            .map_err(|_| wrong())?,
+    );
+    serde_json::from_slice(&plain).map_err(|_| wrong())
+}
+
+/// Builds, signs and writes the bundle to `path`. A bundle with secrets
+/// needs `passphrase` and is written encrypted (CCS-1317).
 pub fn export_to_file(
     state: &AppState,
     path: &str,
     name: &str,
     selection: &BundleSelection,
     include_secrets: bool,
+    passphrase: Option<&str>,
 ) -> Result<SigningKeyInfo, AppError> {
+    let passphrase = passphrase.filter(|p| !p.is_empty());
+    if include_secrets && passphrase.is_none() {
+        return Err(passphrase_required());
+    }
     let key = signing_key().ok_or_else(|| {
         err(
             "team_bundle.no_signing_key",
@@ -453,15 +534,19 @@ pub fn export_to_file(
     let payload =
         serde_json::to_string_pretty(&bundle).map_err(|e| AppError::JsonSerialize { source: e })?;
     let signed = sign_payload(&payload, &load_secret_key()?, &key.public_key)?;
-    let json =
-        serde_json::to_vec_pretty(&signed).map_err(|e| AppError::JsonSerialize { source: e })?;
+    let json = match passphrase {
+        Some(passphrase) => serde_json::to_vec_pretty(&seal(&signed, passphrase)?),
+        None => serde_json::to_vec_pretty(&signed),
+    }
+    .map_err(|e| AppError::JsonSerialize { source: e })?;
     crate::config::atomic_write_with_mode(&PathBuf::from(path), &json, 0o600)?;
     Ok(key)
 }
 
 // ---- import ----------------------------------------------------------------
 
-pub fn read_file(path: &str) -> Result<SignedTeamBundle, AppError> {
+/// Reads a bundle file; an encrypted one needs `passphrase` (CCS-1317).
+pub fn read_file(path: &str, passphrase: Option<&str>) -> Result<SignedTeamBundle, AppError> {
     let path = PathBuf::from(path);
     let size = std::fs::metadata(&path)
         .map_err(|e| AppError::io(&path, e))?
@@ -474,7 +559,29 @@ pub fn read_file(path: &str) -> Result<SignedTeamBundle, AppError> {
         ));
     }
     let text = std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
-    serde_json::from_str(&text).map_err(|e| {
+    parse_file(&text, passphrase)
+}
+
+/// Parses bundle file text, opening an encrypted envelope with `passphrase`.
+pub fn parse_file(text: &str, passphrase: Option<&str>) -> Result<SignedTeamBundle, AppError> {
+    let is_encrypted = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|v| v.get("format").and_then(Value::as_str).map(str::to_string))
+        .is_some_and(|f| f == ENCRYPTED_FORMAT);
+    if is_encrypted {
+        let envelope: EncryptedTeamBundle = serde_json::from_str(text).map_err(|e| {
+            err(
+                "team_bundle.not_a_bundle",
+                format!("不是 cc-switch 团队配置包: {e}"),
+                format!("Not a cc-switch team bundle: {e}"),
+            )
+        })?;
+        let passphrase = passphrase
+            .filter(|p| !p.is_empty())
+            .ok_or_else(passphrase_required)?;
+        return open(&envelope, passphrase);
+    }
+    serde_json::from_str(text).map_err(|e| {
         err(
             "team_bundle.not_a_bundle",
             format!("不是 cc-switch 团队配置包: {e}"),
@@ -484,10 +591,7 @@ pub fn read_file(path: &str) -> Result<SignedTeamBundle, AppError> {
 }
 
 fn is_trusted(public_key: &str) -> bool {
-    crate::settings::get_settings()
-        .trusted_bundle_keys
-        .iter()
-        .any(|k| k.public_key == public_key)
+    crate::trust::is_trusted(public_key, crate::trust::KeyPurpose::Bundle)
 }
 
 fn unusual_env_keys(bundle: &TeamBundle, selection: Option<&BundleSelection>) -> Vec<String> {
@@ -563,12 +667,11 @@ pub fn import(
     }
     let result = apply(state, preview.bundle, selection)?;
     if !preview.trusted && trust_signer {
-        let mut keys = crate::settings::get_settings().trusted_bundle_keys;
-        keys.push(crate::settings::TrustedBundleKey {
-            key_id: preview.key_id.clone(),
-            public_key: preview.public_key.clone(),
-        });
-        crate::settings::set_trusted_bundle_keys(keys)?;
+        crate::trust::add(
+            &preview.key_id,
+            &preview.public_key,
+            crate::trust::KeyPurpose::Bundle,
+        )?;
     }
     Ok(result)
 }
@@ -1303,5 +1406,91 @@ mod tests {
         assert_eq!(mcp["env"]["TOKEN"], "");
         assert_eq!(mcp["headers"]["Authorization"], "");
         assert_eq!(mcp["command"], "x");
+    }
+
+    /// CCS-1204: one store decides bundle and pack trust; removing a key
+    /// revokes it for both.
+    #[test]
+    #[serial_test::serial]
+    fn removing_a_key_revokes_bundle_and_pack_trust() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let (sk, pk) = keypair();
+        let payload = serde_json::to_string(&sample()).unwrap();
+        let signed = sign_payload(&payload, &sk, &pk).unwrap();
+        assert!(!preview(&signed).unwrap().trusted);
+
+        crate::trust::add("Team", &pk, crate::trust::KeyPurpose::Bundle).unwrap();
+        crate::trust::add("Team", &pk, crate::trust::KeyPurpose::Pack).unwrap();
+        let id = key_id_of(&pk).unwrap();
+        assert!(preview(&signed).unwrap().trusted);
+        assert!(crate::packs::configured_vendor_keys()
+            .iter()
+            .any(|k| k.key_id == id));
+
+        assert!(crate::trust::remove(&id).unwrap());
+        assert!(!preview(&signed).unwrap().trusted);
+        assert!(!crate::packs::configured_vendor_keys()
+            .iter()
+            .any(|k| k.key_id == id));
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    /// CCS-1317: a bundle with secrets is unreadable without the passphrase.
+    #[test]
+    fn bundle_with_secrets_is_unreadable_without_the_passphrase() {
+        let (sk, pk) = keypair();
+        let mut bundle = sample();
+        bundle.secrets_included = true;
+        bundle.providers[0].provider.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"] =
+            json!("sk-team-secret-123");
+        let payload = serde_json::to_string(&bundle).unwrap();
+        let signed = sign_payload(&payload, &sk, &pk).unwrap();
+        let crypto =
+            crate::services::sync_crypto::SyncCrypto::create_with_cost("team passphrase", 64, 1, 1)
+                .unwrap();
+        let text = serde_json::to_string(&seal_with(&crypto, &signed).unwrap()).unwrap();
+        assert!(!text.contains("sk-team-secret-123"));
+        assert!(!text.contains("relay.test"), "the whole bundle is sealed");
+
+        let code = |r: Result<SignedTeamBundle, AppError>| r.unwrap_err().code();
+        assert_eq!(
+            code(parse_file(&text, None)),
+            Some("team_bundle.passphrase_required")
+        );
+        assert_eq!(
+            code(parse_file(&text, Some("wrong passphrase"))),
+            Some("team_bundle.wrong_passphrase")
+        );
+        let tampered = text.replacen("\"ciphertext\":\"", "\"ciphertext\":\"AAAA", 1);
+        assert_ne!(tampered, text);
+        assert!(parse_file(&tampered, Some("team passphrase")).is_err());
+
+        let opened = parse_file(&text, Some("team passphrase")).unwrap();
+        assert_eq!(opened, signed);
+        assert!(verify(&opened).unwrap().secrets_included);
+        // Unencrypted bundles still read without a passphrase.
+        let plain = serde_json::to_string(&signed).unwrap();
+        assert_eq!(parse_file(&plain, None).unwrap(), signed);
+    }
+
+    #[test]
+    fn exporting_secrets_needs_a_passphrase() {
+        let state = memory_state();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("b.json");
+        let result = export_to_file(
+            &state,
+            path.to_str().unwrap(),
+            "team",
+            &BundleSelection::default(),
+            true,
+            None,
+        );
+        assert_eq!(
+            result.unwrap_err().code(),
+            Some("team_bundle.passphrase_required")
+        );
+        assert!(!path.exists());
     }
 }

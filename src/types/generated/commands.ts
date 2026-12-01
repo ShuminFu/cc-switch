@@ -43,6 +43,8 @@ import type {
   EnvConflict,
   FailoverQueueItem,
   FetchedModel,
+  FullExportSummary,
+  FullRestoreReport,
   GeminiSettingsDiagnosis,
   GitHubAccount,
   GlobalProxyConfig,
@@ -83,9 +85,10 @@ import type {
   OpenClawWriteOutcome,
   OperationPreview,
   OptimizerConfig,
+  OutdatedPackScript,
   PackPreset,
+  PackScriptUpdateReport,
   PackSummary,
-  PackVendorKey,
   PaginatedLogs,
   PreviewOp,
   Profile,
@@ -153,9 +156,11 @@ import type {
   TeamBundlePreview,
   ToolInstallationReport,
   ToolVersion,
-  TrustedBundleKey,
+  TrustPurpose,
+  TrustedSigningKey,
   UniversalProvider,
   UnmanagedSkill,
+  UnresolvedKeyRef,
   UpstreamProxyStatus,
   UsageExportFormat,
   UsageExportKind,
@@ -172,10 +177,6 @@ export interface GeneratedCommands {
     args: { app: AppType; providerId: string; url: string };
     result: void;
   };
-  add_pack_vendor_key: {
-    args: { name: string; publicKey: string };
-    result: Array<PackVendorKey>;
-  };
   add_provider: {
     args: { app: AppType; provider: Provider; addToLive?: boolean | null };
     result: boolean;
@@ -187,6 +188,10 @@ export interface GeneratedCommands {
   add_to_failover_queue: {
     args: { appType: AppType; providerId: string };
     result: void;
+  };
+  add_trusted_key: {
+    args: { name: string; publicKey: string; purpose: TrustPurpose };
+    result: Array<TrustedSigningKey>;
   };
   apply_claude_onboarding_skip: {
     args: void;
@@ -476,6 +481,10 @@ export interface GeneratedCommands {
     args: void;
     result: DiagnosticsExport | null;
   };
+  export_full_backup: {
+    args: { passphrase: string; filePath?: string | null };
+    result: FullExportSummary | null;
+  };
   export_inspected_requests: {
     args: void;
     result: unknown;
@@ -489,7 +498,7 @@ export interface GeneratedCommands {
     result: string | null;
   };
   export_team_bundle: {
-    args: { path: string; name: string; selection: BundleSelection; includeSecrets: boolean };
+    args: { path: string; name: string; selection: BundleSelection; includeSecrets: boolean; passphrase?: string | null };
     result: SigningKeyInfo;
   };
   export_usage: {
@@ -1001,7 +1010,7 @@ export interface GeneratedCommands {
     result: Array<InstalledSkill>;
   };
   import_team_bundle: {
-    args: { path: string; selection: BundleSelection; trustSigner: boolean; allowUnusualEnv: boolean };
+    args: { path: string; selection: BundleSelection; trustSigner: boolean; allowUnusualEnv: boolean; passphrase?: string | null };
     result: TeamBundleImportResult;
   };
   install_skill: {
@@ -1021,7 +1030,7 @@ export interface GeneratedCommands {
     result: Array<InstalledSkill>;
   };
   install_staged_pack: {
-    args: { sha256: string };
+    args: { sha256: string; allowDowngrade?: boolean | null };
     result: PackSummary;
   };
   install_update_and_restart: {
@@ -1072,9 +1081,9 @@ export interface GeneratedCommands {
     args: void;
     result: Array<InspectorSummary>;
   };
-  list_pack_vendor_keys: {
+  list_outdated_pack_scripts: {
     args: void;
-    result: Array<PackVendorKey>;
+    result: Array<OutdatedPackScript>;
   };
   list_packs: {
     args: void;
@@ -1104,9 +1113,13 @@ export interface GeneratedCommands {
     args: { app?: AppType | null };
     result: Array<SwitchHistoryEntry>;
   };
-  list_trusted_bundle_keys: {
+  list_trusted_keys: {
     args: void;
-    result: Array<TrustedBundleKey>;
+    result: Array<TrustedSigningKey>;
+  };
+  list_unresolved_key_refs: {
+    args: void;
+    result: Array<UnresolvedKeyRef>;
   };
   merge_deeplink_config: {
     args: { request: DeepLinkImportRequest };
@@ -1181,7 +1194,7 @@ export interface GeneratedCommands {
     result: SwitchPreview;
   };
   preview_team_bundle: {
-    args: { path: string };
+    args: { path: string; passphrase?: string | null };
     result: TeamBundlePreview;
   };
   probe_tool_installations: {
@@ -1228,6 +1241,10 @@ export interface GeneratedCommands {
     args: { filename: string };
     result: string | null;
   };
+  reenter_provider_key: {
+    args: { app: string; providerId: string; refId: string; key: string };
+    result: void;
+  };
   remove_custom_endpoint: {
     args: { app: AppType; providerId: string; url: string };
     result: void;
@@ -1235,10 +1252,6 @@ export interface GeneratedCommands {
   remove_from_failover_queue: {
     args: { appType: AppType; providerId: string };
     result: void;
-  };
-  remove_pack_vendor_key: {
-    args: { keyId: string };
-    result: Array<PackVendorKey>;
   };
   remove_provider_from_live_config: {
     args: { app: AppType; id: string };
@@ -1248,7 +1261,7 @@ export interface GeneratedCommands {
     args: { owner: string; name: string };
     result: boolean;
   };
-  remove_trusted_bundle_key: {
+  remove_trusted_key: {
     args: { keyId: string };
     result: boolean;
   };
@@ -1279,6 +1292,10 @@ export interface GeneratedCommands {
   restore_env_backup: {
     args: { backupPath: string };
     result: void;
+  };
+  restore_full_backup: {
+    args: { passphrase?: string | null; filePath?: string | null };
+    result: FullRestoreReport | null;
   };
   restore_remote_snapshot: {
     args: { target: string; snapshotId: string };
@@ -1595,6 +1612,10 @@ export interface GeneratedCommands {
   update_model_pricing: {
     args: { modelId: string; displayName: string; inputCost: string; outputCost: string; cacheReadCost: string; cacheCreationCost: string };
     result: void;
+  };
+  update_pack_attached_scripts: {
+    args: { packId?: string | null };
+    result: PackScriptUpdateReport;
   };
   update_profile: {
     args: { id: string; name?: string | null; resnapshot?: boolean | null; scope?: string | null };

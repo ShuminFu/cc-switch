@@ -228,6 +228,10 @@ ipc_types! {
     crate::openclaw_config::OpenClawWriteOutcome,
     crate::packs::PackPreset,
     crate::packs::PackSummary,
+    crate::services::full_backup::FullExportSummary,
+    crate::services::full_backup::FullRestoreReport,
+    crate::packs::attached::OutdatedPackScript,
+    crate::packs::attached::PackScriptUpdateReport,
     crate::prompt::Prompt,
     crate::provider::AuthBinding,
     crate::provider::AuthBindingSource,
@@ -403,7 +407,7 @@ ipc_types! {
     crate::services::sync_engine::SnapshotHistoryEntry,
     crate::services::tool_lifecycle::ToolVersion,
     crate::session_manager::trash::TrashEntry,
-    crate::packs::VendorKey,
+    crate::trust::TrustedSigningKey,
     crate::hermes_config::MemoryKind,
     crate::services::switch_history::RevertTarget,
     crate::services::tool_lifecycle::WslShellPreferenceInput,
@@ -411,7 +415,7 @@ ipc_types! {
 }
 
 /// The Tauri events the backend emits and their payload types (CCS-1206),
-/// rendered as the `Events` map. tests/lib/tauriEvents.test.ts checks the
+/// rendered as the `Events` map. tests/lib/tauriEvents.test.mjs checks the
 /// names against the `emit` sites.
 macro_rules! ipc_events {
     ($($name:expr => $ty:ty),* $(,)?) => {

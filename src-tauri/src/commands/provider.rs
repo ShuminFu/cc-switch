@@ -1112,6 +1112,7 @@ mod native_query_credentials_tests {
             team_project_id: None,
             origin: None,
             approved_private_hosts: None,
+            pack_source: None,
         }
     }
 

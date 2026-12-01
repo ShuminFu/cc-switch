@@ -7,6 +7,11 @@
  */
 import type { BackupScheduleStatus } from "../backupSchedule";
 import type {
+  FullExportSummary,
+  FullRestoreReport,
+  UnresolvedKeyRef,
+} from "../fullBackup";
+import type {
   BackupEntry,
   ConfigTransferResult,
   RemoteSnapshotHistoryEntry,
@@ -38,6 +43,10 @@ export interface SyncCommands {
     args: { filePath: string };
     result: ConfigTransferResult;
   };
+  export_full_backup: {
+    args: { passphrase: string; filePath?: string };
+    result: FullExportSummary | null;
+  };
   get_backup_schedule_status: {
     args: void;
     result: BackupScheduleStatus;
@@ -62,6 +71,10 @@ export interface SyncCommands {
     args: { target: SyncTarget };
     result: RemoteSnapshotHistoryEntry[];
   };
+  list_unresolved_key_refs: {
+    args: void;
+    result: UnresolvedKeyRef[];
+  };
   open_file_dialog: {
     args: void;
     result: string | null;
@@ -70,6 +83,10 @@ export interface SyncCommands {
     args: void;
     result: string | null;
   };
+  reenter_provider_key: {
+    args: { app: string; providerId: string; refId: string; key: string };
+    result: void;
+  };
   rename_db_backup: {
     args: { oldFilename: string; newName: string };
     result: string;
@@ -77,6 +94,10 @@ export interface SyncCommands {
   restore_db_backup: {
     args: { filename: string };
     result: string;
+  };
+  restore_full_backup: {
+    args: { passphrase?: string; filePath?: string };
+    result: FullRestoreReport | null;
   };
   restore_remote_snapshot: {
     args: { target: SyncTarget; snapshotId: string };

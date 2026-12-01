@@ -4,19 +4,24 @@
  * Part of the typed command map (src/lib/api/commands/index.ts); keep the
  * entries in alphabetical order.
  */
-import type { PackPreset, PackSummary, PackVendorKey } from "../packs";
+import type {
+  OutdatedPackScript,
+  PackPreset,
+  PackScriptUpdateReport,
+  PackSummary,
+} from "../packs";
 import type {
   BundleSelection,
   SigningKeyInfo,
   TeamBundleImportResult,
   TeamBundlePreview,
-  TrustedBundleKey,
 } from "../teamBundles";
+import type { TrustedSigningKey, TrustPurpose } from "../trust";
 
 export interface BundlesCommands {
-  add_pack_vendor_key: {
-    args: { name: string; publicKey: string };
-    result: PackVendorKey[];
+  add_trusted_key: {
+    args: { name: string; publicKey: string; purpose: TrustPurpose };
+    result: TrustedSigningKey[];
   };
   apply_pack_usage_script: {
     args: { packId: string; scriptId: string; app: string; providerId: string };
@@ -28,6 +33,7 @@ export interface BundlesCommands {
       name: string;
       selection: BundleSelection;
       includeSecrets: boolean;
+      passphrase?: string;
     };
     result: SigningKeyInfo;
   };
@@ -49,24 +55,25 @@ export interface BundlesCommands {
       selection: BundleSelection;
       trustSigner: boolean;
       allowUnusualEnv: boolean;
+      passphrase?: string;
     };
     result: TeamBundleImportResult;
   };
   install_staged_pack: {
-    args: { sha256: string };
+    args: { sha256: string; allowDowngrade?: boolean };
     result: PackSummary;
   };
-  list_pack_vendor_keys: {
+  list_outdated_pack_scripts: {
     args: void;
-    result: PackVendorKey[];
+    result: OutdatedPackScript[];
   };
   list_packs: {
     args: void;
     result: PackSummary[];
   };
-  list_trusted_bundle_keys: {
+  list_trusted_keys: {
     args: void;
-    result: TrustedBundleKey[];
+    result: TrustedSigningKey[];
   };
   preview_pack_file: {
     args: void;
@@ -77,19 +84,19 @@ export interface BundlesCommands {
     result: PackSummary;
   };
   preview_team_bundle: {
-    args: { path: string };
+    args: { path: string; passphrase?: string };
     result: TeamBundlePreview;
   };
-  remove_pack_vendor_key: {
-    args: { keyId: string };
-    result: PackVendorKey[];
-  };
-  remove_trusted_bundle_key: {
+  remove_trusted_key: {
     args: { keyId: string };
     result: boolean;
   };
   uninstall_pack: {
     args: { id: string };
     result: void;
+  };
+  update_pack_attached_scripts: {
+    args: { packId?: string };
+    result: PackScriptUpdateReport;
   };
 }

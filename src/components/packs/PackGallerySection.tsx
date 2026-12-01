@@ -19,12 +19,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { packsApi, type PackSummary } from "@/lib/api/packs";
+import {
+  packsApi,
+  type OutdatedPackScript,
+  type PackSummary,
+} from "@/lib/api/packs";
 import type { AppId } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
 import { providersListOptions } from "@/lib/query/queries";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { PackPreviewCard } from "./PackPreviewCard";
+import { DowngradeConfirm, installAllowed } from "./DowngradeConfirm";
 
 const SCRIPT_APPS: AppId[] = [
   "claude",
@@ -119,92 +124,41 @@ function AttachScript({ pack }: { pack: PackSummary }) {
   );
 }
 
-function VendorKeys() {
+/** CCS-1317: attached scripts from an older version of this pack. */
+function AttachedScriptUpdates({
+  outdated,
+  pending,
+  onUpdate,
+}: {
+  outdated: OutdatedPackScript[];
+  pending: boolean;
+  onUpdate: () => void;
+}) {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const [name, setName] = useState("");
-  const [publicKey, setPublicKey] = useState("");
-  const { data: keys = [] } = useQuery({
-    queryKey: queryKeys.packs.vendorKeys,
-    queryFn: () => packsApi.vendorKeys(),
-  });
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: queryKeys.packs.all });
-  const add = useAppMutation({
-    mutationFn: () => packsApi.addVendorKey(name, publicKey),
-    onSuccess: async () => {
-      setName("");
-      setPublicKey("");
-      await refresh();
-    },
-    onError: (error) => toast.error(extractErrorMessage(error)),
-  });
-  const remove = useAppMutation({
-    mutationFn: (keyId: string) => packsApi.removeVendorKey(keyId),
-    onSuccess: refresh,
-    onError: (error) => toast.error(extractErrorMessage(error)),
-  });
+  if (outdated.length === 0) return null;
+  const updatable = outdated.filter((o) => !o.modified).length;
   return (
-    <div className="space-y-2">
-      <h4 className="flex items-center gap-1.5 text-sm font-medium">
-        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-        {t("packs.vendorKeys")}
-      </h4>
-      <p className="text-xs text-muted-foreground">
-        {t("packs.vendorKeysHint")}
-      </p>
-      <ul className="space-y-1">
-        {keys.map((k) => (
-          <li
-            key={k.keyId}
-            className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
-            data-testid="pack-vendor-key"
-          >
-            <span className="font-medium">{k.name}</span>
-            <span className="font-mono text-muted-foreground">{k.keyId}</span>
-            {k.builtin ? (
-              <span className="ml-auto text-muted-foreground">
-                {t("packs.builtinKey")}
-              </span>
-            ) : (
-              <Button
-                size="icon"
-                variant="ghost"
-                className="ml-auto h-6 w-6"
-                aria-label={t("packs.removeKey")}
-                onClick={() => remove.mutate(k.keyId)}
-              >
-                <Trash2 className="h-3 w-3" />
-              </Button>
-            )}
-          </li>
-        ))}
-      </ul>
-      <div className="grid gap-2 sm:grid-cols-[1fr_2fr_auto]">
-        <Input
-          className="h-8 text-xs"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={t("packs.keyName")}
-          aria-label={t("packs.keyName")}
-        />
-        <Input
-          className="h-8 font-mono text-xs"
-          value={publicKey}
-          onChange={(e) => setPublicKey(e.target.value)}
-          placeholder={t("packs.publicKey")}
-          aria-label={t("packs.publicKey")}
-        />
+    <div
+      className="flex flex-wrap items-center gap-2 text-xs"
+      data-testid="pack-outdated-scripts"
+    >
+      <span className="text-muted-foreground">
+        {t("packs.scriptsOutdated", {
+          count: outdated.length,
+          providers: outdated.map((o) => o.providerName).join(", "),
+        })}
+      </span>
+      {updatable > 0 && (
         <Button
           size="sm"
           variant="outline"
-          className="h-8 text-xs"
-          disabled={!name.trim() || !publicKey.trim() || add.isPending}
-          onClick={() => add.mutate()}
+          className="h-7 text-xs"
+          disabled={pending}
+          onClick={onUpdate}
         >
-          {t("packs.trustKey")}
+          {t("packs.updateScripts", { count: updatable })}
         </Button>
-      </div>
+      )}
     </div>
   );
 }
@@ -214,9 +168,14 @@ export default function PackGallerySection() {
   const queryClient = useQueryClient();
   const [url, setUrl] = useState("");
   const [staged, setStaged] = useState<PackSummary | null>(null);
+  const [downgradeConfirmed, setDowngradeConfirmed] = useState(false);
   const { data: packs = [], isLoading } = useQuery({
     queryKey: queryKeys.packs.installed,
     queryFn: () => packsApi.list(),
+  });
+  const { data: outdated = [] } = useQuery({
+    queryKey: queryKeys.packs.outdatedScripts,
+    queryFn: () => packsApi.outdatedScripts(),
   });
 
   const refresh = () =>
@@ -224,7 +183,10 @@ export default function PackGallerySection() {
 
   const previewUrl = useAppMutation({
     mutationFn: () => packsApi.previewUrl(url.trim()),
-    onSuccess: setStaged,
+    onSuccess: (pack) => {
+      setDowngradeConfirmed(false);
+      setStaged(pack);
+    },
     onError: (error) =>
       toast.error(t("packs.rejected"), {
         description: extractErrorMessage(error),
@@ -232,14 +194,19 @@ export default function PackGallerySection() {
   });
   const previewFile = useAppMutation({
     mutationFn: () => packsApi.previewFile(),
-    onSuccess: (pack) => pack && setStaged(pack),
+    onSuccess: (pack) => {
+      if (!pack) return;
+      setDowngradeConfirmed(false);
+      setStaged(pack);
+    },
     onError: (error) =>
       toast.error(t("packs.rejected"), {
         description: extractErrorMessage(error),
       }),
   });
   const install = useAppMutation({
-    mutationFn: (sha256: string) => packsApi.install(sha256),
+    mutationFn: (sha256: string) =>
+      packsApi.install(sha256, downgradeConfirmed),
     onSuccess: async (pack) => {
       setStaged(null);
       setUrl("");
@@ -250,6 +217,19 @@ export default function PackGallerySection() {
       toast.error(t("packs.installFailed"), {
         description: extractErrorMessage(error),
       }),
+  });
+  const updateScripts = useAppMutation({
+    mutationFn: (packId: string) => packsApi.updateAttachedScripts(packId),
+    onSuccess: async (report) => {
+      await refresh();
+      toast.success(
+        t("packs.scriptsUpdated", {
+          updated: report.updated,
+          skipped: report.skippedModified,
+        }),
+      );
+    },
+    onError: (error) => toast.error(extractErrorMessage(error)),
   });
   const uninstall = useAppMutation({
     mutationFn: (id: string) => packsApi.uninstall(id),
@@ -298,11 +278,19 @@ export default function PackGallerySection() {
                 {t("packs.replaces", { version: staged.installedVersion })}
               </p>
             )}
+            <DowngradeConfirm
+              pack={staged}
+              confirmed={downgradeConfirmed}
+              onConfirmedChange={setDowngradeConfirmed}
+            />
             <div className="flex gap-2">
               <Button
                 size="sm"
                 className="h-8 text-xs"
-                disabled={install.isPending}
+                disabled={
+                  install.isPending ||
+                  !installAllowed(staged, downgradeConfirmed)
+                }
                 onClick={() => install.mutate(staged.sha256)}
               >
                 {install.isPending ? t("packs.installing") : t("packs.install")}
@@ -333,6 +321,11 @@ export default function PackGallerySection() {
           >
             <PackPreviewCard pack={pack} />
             <AttachScript pack={pack} />
+            <AttachedScriptUpdates
+              outdated={outdated.filter((o) => o.packId === pack.id)}
+              pending={updateScripts.isPending}
+              onUpdate={() => updateScripts.mutate(pack.id)}
+            />
             <Button
               size="sm"
               variant="ghost"
@@ -346,7 +339,10 @@ export default function PackGallerySection() {
         ))}
       </div>
 
-      <VendorKeys />
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+        {t("packs.trustedKeysMoved")}
+      </p>
     </div>
   );
 }

@@ -1,0 +1,17 @@
+{
+  "fullBackup": {
+    "title": "完整备份",
+    "hint": "一个加密文件，包含数据库（含钥匙串中的供应商密钥）、不含同步凭据的设置、切换历史和已安装的预设包。远程备份使用同样的格式。",
+    "passphrase": "导出口令",
+    "export": "全部导出…",
+    "exported": "完整备份已保存：{{providers}} 个供应商、{{history}} 条历史记录、{{packs}} 个预设包",
+    "exportedWithMissingKeys": "完整备份已保存，但有 {{n}} 个供应商密钥无法从钥匙串读取，备份中缺少它们",
+    "restorePassphrase": "备份口令（留空则使用同步口令）",
+    "restore": "恢复完整备份…",
+    "restored": "备份已恢复：{{history}} 条历史记录、{{packs}} 个预设包；{{missing}} 个密钥需要重新输入",
+    "missingKeys": "有 {{n}} 个供应商密钥不在本设备的钥匙串中，请重新输入：",
+    "keyFor": "{{provider}}（{{app}}）· {{field}}",
+    "saveKey": "保存密钥",
+    "keySaved": "已保存 {{provider}} 的密钥"
+  }
+}

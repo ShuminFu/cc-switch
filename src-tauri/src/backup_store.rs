@@ -520,6 +520,32 @@ impl BackupStore {
         Ok(())
     }
 
+    /// Stores `bytes` as backup `id`, encrypted with this device's key when
+    /// the namespace is encrypted. Used to bring back the backups of a full
+    /// export (CCS-1318); an existing backup of that name is left alone and
+    /// `false` returned.
+    pub(crate) fn put_exact(&self, id: &str, bytes: &[u8]) -> Result<bool, AppError> {
+        let valid = !id.is_empty()
+            && id != PINS_FILE
+            && !id.starts_with('.')
+            && Path::new(id).file_name().and_then(|n| n.to_str()) == Some(id);
+        if !valid {
+            return Err(AppError::InvalidInput(format!("invalid backup id: {id}")));
+        }
+        let path = self.dir.join(id);
+        if path.exists() {
+            return Ok(false);
+        }
+        crate::database::private_fs::create_private_dir_all(&self.dir)?;
+        let stored = if self.encrypted {
+            sealed::key()?.seal(bytes, self.aad(id).as_bytes())?
+        } else {
+            bytes.to_vec()
+        };
+        crate::config::atomic_write_with_mode(&path, &stored, 0o600)?;
+        Ok(true)
+    }
+
     /// Reads backup `id` (decrypted).
     pub fn read(&self, id: &str) -> Result<Vec<u8>, AppError> {
         let path = self.checked_path(id)?;

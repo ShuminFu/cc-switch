@@ -212,13 +212,13 @@ export function checkSharedFileWrites(
 
 // ---------------------------------------------------------------------------
 // Per-app behaviour lives in the app adapters (CCS-608): AppAdapter and its
-// capabilities in services/provider/adapters.rs, not `match app_type {
+// capabilities in services/provider/adapters/, not `match app_type {
 // AppType::X => … }` arms spread over the codebase. Counts arms in
 // production code (test modules and test files excluded).
 
 /** Files that may contain `AppType::X =>` arms, with the reason. */
 export const APP_TYPE_ALLOWED = {
-  "services/provider/adapters.rs": "adapter implementations",
+  "services/provider/adapters/mod.rs": "adapter implementations",
   "app_config.rs": "AppType definition and per-app persisted fields",
   "settings.rs": "per-app fields of the settings schema",
   "services/profile.rs": "persisted per-scope profile schema",

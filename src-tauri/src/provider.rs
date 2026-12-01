@@ -221,6 +221,25 @@ pub struct UsageScript {
     #[serde(rename = "approvedPrivateHosts")]
     #[cfg_attr(test, ts(optional))]
     pub approved_private_hosts: Option<Vec<String>>,
+    /// The installed pack the script was attached from (CCS-1317), so pack
+    /// updates can reach it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "packSource")]
+    #[cfg_attr(test, ts(optional))]
+    pub pack_source: Option<PackScriptSource>,
+}
+
+/// Provenance of a usage script attached from a preset pack (CCS-1317):
+/// `pack_id@version`, the script id and the SHA-256 of the attached code
+/// (a script edited since is not overwritten by an update).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PackScriptSource {
+    pub pack_id: String,
+    pub version: String,
+    pub script_id: String,
+    pub code_sha256: String,
 }
 
 /// 用量数据

@@ -168,6 +168,7 @@ fn usage_script_with_credentials(
         team_project_id: None,
         origin: None,
         approved_private_hosts: None,
+        pack_source: None,
     }
 }
 

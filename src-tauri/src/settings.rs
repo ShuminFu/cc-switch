@@ -428,6 +428,39 @@ pub(crate) fn set_project_bindings(bindings: Vec<ProjectBinding>) -> Result<(), 
     mutate_settings(|settings| settings.project_bindings = bindings)
 }
 
+/// `settings.json` for a full export (CCS-1318): everything except the sync
+/// credentials and other secrets kept in the keychain.
+pub(crate) fn settings_for_export() -> AppSettings {
+    let mut settings = get_settings();
+    if let Some(sync) = settings.webdav_sync.as_mut() {
+        sync.password.clear();
+    }
+    if let Some(s3) = settings.s3_sync.as_mut() {
+        s3.secret_access_key.clear();
+    }
+    settings.webdav_backup = None;
+    settings.proxy_otel_headers = None;
+    settings
+}
+
+/// Applies the settings of a full export (CCS-1318). What belongs to this
+/// device stays: the sync remotes and their credentials, keychain-held
+/// secrets, the keychain setting, local migrations and the bundle signing
+/// key (its secret half lives in this device's keychain).
+pub(crate) fn restore_from_export(exported: AppSettings) -> Result<(), AppError> {
+    mutate_settings(|current| {
+        let mut next = exported;
+        next.webdav_sync = current.webdav_sync.take();
+        next.s3_sync = current.s3_sync.take();
+        next.webdav_backup = current.webdav_backup.take();
+        next.proxy_otel_headers = current.proxy_otel_headers.take();
+        next.provider_keys_in_keychain = current.provider_keys_in_keychain;
+        next.local_migrations = current.local_migrations.take();
+        next.team_bundle_public_key = current.team_bundle_public_key.take();
+        *current = next;
+    })
+}
+
 /// 应用设置结构
 ///
 /// 存储设备级别设置，保存在本地 `~/.cc-switch/settings.json`，不随数据库同步。
