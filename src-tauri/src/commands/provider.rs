@@ -20,30 +20,39 @@ const COPILOT_UNIT_PREMIUM: &str = "requests";
 
 /// 获取所有供应商
 #[tauri::command]
-pub fn get_providers(
+pub async fn get_providers(
     state: State<'_, AppState>,
     app: String,
 ) -> Result<IndexMap<String, Provider>, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::list(state.inner(), app_type).map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        ProviderService::list(state.inner(), app_type).map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
-pub fn get_current_provider(state: State<'_, AppState>, app: String) -> Result<String, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::current(state.inner(), app_type).map_err(|e| e.to_string())
+pub async fn get_current_provider(
+    state: State<'_, AppState>,
+    app: String,
+) -> Result<String, String> {
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        ProviderService::current(state.inner(), app_type).map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
-pub fn add_provider(
+pub async fn add_provider(
     state: State<'_, AppState>,
     app: String,
     provider: Provider,
     #[allow(non_snake_case)] addToLive: Option<bool>,
 ) -> Result<bool, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::add(state.inner(), app_type, provider, addToLive.unwrap_or(true))
-        .map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        ProviderService::add(state.inner(), app_type, provider, addToLive.unwrap_or(true))
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
@@ -60,7 +69,16 @@ pub async fn update_provider(
 }
 
 #[tauri::command]
-pub fn delete_provider(
+pub async fn delete_provider(
+    state: State<'_, AppState>,
+    app: String,
+    id: String,
+) -> Result<bool, String> {
+    // FIX-35: off the main thread; the body stays in `delete_provider_blocking`.
+    super::run_blocking(|| delete_provider_blocking(state, app, id))
+}
+
+fn delete_provider_blocking(
     state: State<'_, AppState>,
     app: String,
     id: String,
@@ -72,15 +90,17 @@ pub fn delete_provider(
 }
 
 #[tauri::command]
-pub fn remove_provider_from_live_config(
+pub async fn remove_provider_from_live_config(
     state: tauri::State<'_, AppState>,
     app: String,
     id: String,
 ) -> Result<bool, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::remove_from_live_config(state.inner(), app_type, &id)
-        .map(|_| true)
-        .map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        ProviderService::remove_from_live_config(state.inner(), app_type, &id)
+            .map(|_| true)
+            .map_err(|e| e.to_string())
+    })
 }
 
 async fn switch_provider_internal(
@@ -156,9 +176,14 @@ pub fn import_default_config_test_hook(
 }
 
 #[tauri::command]
-pub fn import_default_config(state: State<'_, AppState>, app: String) -> Result<bool, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    import_default_config_internal(&state, app_type).map_err(Into::into)
+pub async fn import_default_config(
+    state: State<'_, AppState>,
+    app: String,
+) -> Result<bool, String> {
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        import_default_config_internal(&state, app_type).map_err(Into::into)
+    })
 }
 
 #[tauri::command]
@@ -171,82 +196,90 @@ pub async fn get_claude_desktop_status(
 }
 
 #[tauri::command]
-pub fn get_claude_desktop_default_routes(
+pub async fn get_claude_desktop_default_routes(
 ) -> Vec<crate::claude_desktop_config::ClaudeDesktopDefaultRoute> {
-    crate::claude_desktop_config::default_proxy_routes()
+    super::run_blocking(crate::claude_desktop_config::default_proxy_routes)
 }
 
 #[tauri::command]
-pub fn import_claude_desktop_providers_from_claude(
+pub async fn import_claude_desktop_providers_from_claude(
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
-    let claude_providers = state
-        .db
-        .get_all_providers(AppType::Claude.as_str())
-        .map_err(|e| e.to_string())?;
-    let existing_ids = state
-        .db
-        .get_provider_ids(AppType::ClaudeDesktop.as_str())
-        .map_err(|e| e.to_string())?;
-
-    let mut imported = 0usize;
-    for provider in claude_providers.values() {
-        if existing_ids.contains(&provider.id) {
-            continue;
-        }
-
-        let mut desktop_provider = provider.clone();
-        desktop_provider.in_failover_queue = false;
-        let meta = desktop_provider.meta.get_or_insert_with(Default::default);
-
-        if crate::claude_desktop_config::is_compatible_direct_provider(provider)
-            && claude_provider_models_are_claude_safe(provider)
-        {
-            meta.claude_desktop_mode = Some(ClaudeDesktopMode::Direct);
-        } else if let Some(routes) = suggested_claude_desktop_routes(provider) {
-            meta.claude_desktop_mode = Some(ClaudeDesktopMode::Proxy);
-            meta.claude_desktop_model_routes = routes;
-        } else {
-            continue;
-        }
-
-        state
+    super::run_blocking(|| {
+        let claude_providers = state
             .db
-            .save_provider(AppType::ClaudeDesktop.as_str(), &desktop_provider)
+            .get_all_providers(AppType::Claude.as_str())
             .map_err(|e| e.to_string())?;
-        imported += 1;
-    }
+        let existing_ids = state
+            .db
+            .get_provider_ids(AppType::ClaudeDesktop.as_str())
+            .map_err(|e| e.to_string())?;
 
-    // Safety net: 用户可能手动删除过 claude-desktop-official seed。
-    // 用户主动点 import 是"重新整理 ClaudeDesktop 表"的隐式信号，把官方入口补回来。
-    // 失败只 warn，不影响 imported 主流程；imported 计数语义保持纯净。
-    if let Err(e) = state.db.ensure_official_seed_by_id(
-        crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID,
-        AppType::ClaudeDesktop,
-    ) {
-        log::warn!("Failed to ensure claude-desktop-official seed during import: {e}");
-    }
+        let mut imported = 0usize;
+        for provider in claude_providers.values() {
+            if existing_ids.contains(&provider.id) {
+                continue;
+            }
 
-    Ok(imported)
-}
+            let mut desktop_provider = provider.clone();
+            desktop_provider.in_failover_queue = false;
+            let meta = desktop_provider.meta.get_or_insert_with(Default::default);
 
-#[tauri::command]
-pub fn ensure_claude_desktop_official_provider(state: State<'_, AppState>) -> Result<bool, String> {
-    state
-        .db
-        .ensure_official_seed_by_id(
+            if crate::claude_desktop_config::is_compatible_direct_provider(provider)
+                && claude_provider_models_are_claude_safe(provider)
+            {
+                meta.claude_desktop_mode = Some(ClaudeDesktopMode::Direct);
+            } else if let Some(routes) = suggested_claude_desktop_routes(provider) {
+                meta.claude_desktop_mode = Some(ClaudeDesktopMode::Proxy);
+                meta.claude_desktop_model_routes = routes;
+            } else {
+                continue;
+            }
+
+            state
+                .db
+                .save_provider(AppType::ClaudeDesktop.as_str(), &desktop_provider)
+                .map_err(|e| e.to_string())?;
+            imported += 1;
+        }
+
+        // Safety net: 用户可能手动删除过 claude-desktop-official seed。
+        // 用户主动点 import 是"重新整理 ClaudeDesktop 表"的隐式信号，把官方入口补回来。
+        // 失败只 warn，不影响 imported 主流程；imported 计数语义保持纯净。
+        if let Err(e) = state.db.ensure_official_seed_by_id(
             crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID,
             AppType::ClaudeDesktop,
-        )
-        .map_err(|e| e.to_string())
+        ) {
+            log::warn!("Failed to ensure claude-desktop-official seed during import: {e}");
+        }
+
+        Ok(imported)
+    })
 }
 
 #[tauri::command]
-pub fn ensure_codex_official_provider(state: State<'_, AppState>) -> Result<bool, String> {
-    state
-        .db
-        .ensure_official_seed_by_id(crate::database::CODEX_OFFICIAL_PROVIDER_ID, AppType::Codex)
-        .map_err(|e| e.to_string())
+pub async fn ensure_claude_desktop_official_provider(
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    super::run_blocking(|| {
+        state
+            .db
+            .ensure_official_seed_by_id(
+                crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID,
+                AppType::ClaudeDesktop,
+            )
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[tauri::command]
+pub async fn ensure_codex_official_provider(state: State<'_, AppState>) -> Result<bool, String> {
+    super::run_blocking(|| {
+        state
+            .db
+            .ensure_official_seed_by_id(crate::database::CODEX_OFFICIAL_PROVIDER_ID, AppType::Codex)
+            .map_err(|e| e.to_string())
+    })
 }
 
 fn claude_provider_models_are_claude_safe(provider: &Provider) -> bool {
@@ -716,9 +749,11 @@ pub async fn testUsageScript(
 }
 
 #[tauri::command]
-pub fn read_live_provider_settings(app: String) -> Result<serde_json::Value, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::read_live_settings(app_type).map_err(|e| e.to_string())
+pub async fn read_live_provider_settings(app: String) -> Result<serde_json::Value, String> {
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        ProviderService::read_live_settings(app_type).map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
@@ -732,60 +767,71 @@ pub async fn test_api_endpoints(
 }
 
 #[tauri::command]
-pub fn get_custom_endpoints(
+pub async fn get_custom_endpoints(
     state: State<'_, AppState>,
     app: String,
     #[allow(non_snake_case)] providerId: String,
 ) -> Result<Vec<crate::settings::CustomEndpoint>, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::get_custom_endpoints(state.inner(), app_type, &providerId)
-        .map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        ProviderService::get_custom_endpoints(state.inner(), app_type, &providerId)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
-pub fn add_custom_endpoint(
+pub async fn add_custom_endpoint(
     state: State<'_, AppState>,
     app: String,
     #[allow(non_snake_case)] providerId: String,
     url: String,
 ) -> Result<(), String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::add_custom_endpoint(state.inner(), app_type, &providerId, url)
-        .map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        ProviderService::add_custom_endpoint(state.inner(), app_type, &providerId, url)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
-pub fn remove_custom_endpoint(
+pub async fn remove_custom_endpoint(
     state: State<'_, AppState>,
     app: String,
     #[allow(non_snake_case)] providerId: String,
     url: String,
 ) -> Result<(), String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::remove_custom_endpoint(state.inner(), app_type, &providerId, url)
-        .map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        ProviderService::remove_custom_endpoint(state.inner(), app_type, &providerId, url)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
-pub fn update_endpoint_last_used(
+pub async fn update_endpoint_last_used(
     state: State<'_, AppState>,
     app: String,
     #[allow(non_snake_case)] providerId: String,
     url: String,
 ) -> Result<(), String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::update_endpoint_last_used(state.inner(), app_type, &providerId, url)
-        .map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        ProviderService::update_endpoint_last_used(state.inner(), app_type, &providerId, url)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
-pub fn update_providers_sort_order(
+pub async fn update_providers_sort_order(
     state: State<'_, AppState>,
     app: String,
     updates: Vec<ProviderSortUpdate>,
 ) -> Result<bool, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::update_sort_order(state.inner(), app_type, updates).map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+        ProviderService::update_sort_order(state.inner(), app_type, updates)
+            .map_err(|e| e.to_string())
+    })
 }
 
 use crate::provider::UniversalProvider;
@@ -809,74 +855,90 @@ fn emit_universal_provider_synced(app: &AppHandle, action: &str, id: &str) {
 }
 
 #[tauri::command]
-pub fn get_universal_providers(
+pub async fn get_universal_providers(
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, UniversalProvider>, String> {
-    ProviderService::list_universal(state.inner()).map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        ProviderService::list_universal(state.inner()).map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
-pub fn get_universal_provider(
+pub async fn get_universal_provider(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Option<UniversalProvider>, String> {
-    ProviderService::get_universal(state.inner(), &id).map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        ProviderService::get_universal(state.inner(), &id).map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
-pub fn upsert_universal_provider(
+pub async fn upsert_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: UniversalProvider,
 ) -> Result<bool, String> {
-    let id = provider.id.clone();
-    let result =
-        ProviderService::upsert_universal(state.inner(), provider).map_err(|e| e.to_string())?;
+    super::run_blocking(|| {
+        let id = provider.id.clone();
+        let result = ProviderService::upsert_universal(state.inner(), provider)
+            .map_err(|e| e.to_string())?;
 
-    emit_universal_provider_synced(&app, "upsert", &id);
+        emit_universal_provider_synced(&app, "upsert", &id);
 
-    Ok(result)
+        Ok(result)
+    })
 }
 
 #[tauri::command]
-pub fn delete_universal_provider(
+pub async fn delete_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, String> {
-    let result =
-        ProviderService::delete_universal(state.inner(), &id).map_err(|e| e.to_string())?;
+    super::run_blocking(|| {
+        let result =
+            ProviderService::delete_universal(state.inner(), &id).map_err(|e| e.to_string())?;
 
-    emit_universal_provider_synced(&app, "delete", &id);
+        emit_universal_provider_synced(&app, "delete", &id);
 
-    Ok(result)
+        Ok(result)
+    })
 }
 
 #[tauri::command]
-pub fn sync_universal_provider(
+pub async fn sync_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<bool, String> {
-    let result =
-        ProviderService::sync_universal_to_apps(state.inner(), &id).map_err(|e| e.to_string())?;
+    super::run_blocking(|| {
+        let result = ProviderService::sync_universal_to_apps(state.inner(), &id)
+            .map_err(|e| e.to_string())?;
 
-    emit_universal_provider_synced(&app, "sync", &id);
+        emit_universal_provider_synced(&app, "sync", &id);
 
-    Ok(result)
+        Ok(result)
+    })
 }
 
 #[tauri::command]
-pub fn import_opencode_providers_from_live(state: State<'_, AppState>) -> Result<usize, String> {
-    crate::services::provider::import_opencode_providers_from_live(state.inner())
-        .map_err(|e| e.to_string())
+pub async fn import_opencode_providers_from_live(
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    super::run_blocking(|| {
+        crate::services::provider::import_opencode_providers_from_live(state.inner())
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
-pub fn get_opencode_live_provider_ids() -> Result<Vec<String>, String> {
-    crate::opencode_config::get_providers()
-        .map(|providers| providers.keys().cloned().collect())
-        .map_err(|e| e.to_string())
+pub async fn get_opencode_live_provider_ids() -> Result<Vec<String>, String> {
+    super::run_blocking(|| {
+        crate::opencode_config::get_providers()
+            .map(|providers| providers.keys().cloned().collect())
+            .map_err(|e| e.to_string())
+    })
 }
 
 // ============================================================================

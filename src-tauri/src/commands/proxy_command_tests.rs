@@ -204,27 +204,41 @@ fn global_proxy_url_commands_validate_persist_and_apply() {
     let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
     let app = app_with(db);
 
-    assert_eq!(get_global_proxy_url(app.state()).unwrap(), None);
+    assert_eq!(
+        futures::executor::block_on(get_global_proxy_url(app.state())).unwrap(),
+        None
+    );
     assert!(!get_upstream_proxy_status().enabled);
 
-    let err = set_global_proxy_url(app.state(), "ftp://127.0.0.1:21".into()).unwrap_err();
+    let err = futures::executor::block_on(set_global_proxy_url(
+        app.state(),
+        "ftp://127.0.0.1:21".into(),
+    ))
+    .unwrap_err();
     assert!(
         err.to_lowercase().contains("scheme") || err.contains("ftp"),
         "{err}"
     );
     assert_eq!(
-        get_global_proxy_url(app.state()).unwrap(),
+        futures::executor::block_on(get_global_proxy_url(app.state())).unwrap(),
         None,
         "invalid URL not saved"
     );
 
-    set_global_proxy_url(app.state(), "http://user:pw@127.0.0.1:18080".into()).unwrap();
-    let saved = get_global_proxy_url(app.state()).unwrap();
+    futures::executor::block_on(set_global_proxy_url(
+        app.state(),
+        "http://user:pw@127.0.0.1:18080".into(),
+    ))
+    .unwrap();
+    let saved = futures::executor::block_on(get_global_proxy_url(app.state())).unwrap();
     // Restore direct connection before asserting, so a failure cannot leave
     // the process-wide client pointing at a dead proxy.
-    set_global_proxy_url(app.state(), "  ".into()).unwrap();
+    futures::executor::block_on(set_global_proxy_url(app.state(), "  ".into())).unwrap();
     assert_eq!(saved.as_deref(), Some("http://user:pw@127.0.0.1:18080"));
-    assert_eq!(get_global_proxy_url(app.state()).unwrap(), None);
+    assert_eq!(
+        futures::executor::block_on(get_global_proxy_url(app.state())).unwrap(),
+        None
+    );
     assert!(!get_upstream_proxy_status().enabled);
 }
 

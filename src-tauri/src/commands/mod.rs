@@ -2,6 +2,8 @@
 
 mod auth;
 mod balance;
+mod blocking;
+pub(crate) use blocking::run_blocking;
 mod codex_oauth;
 mod codex_toml;
 mod coding_plan;

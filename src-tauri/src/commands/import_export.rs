@@ -138,8 +138,8 @@ pub async fn create_db_backup(state: State<'_, AppState>) -> Result<String, Stri
 
 /// List all database backup files
 #[tauri::command]
-pub fn list_db_backups() -> Result<Vec<BackupEntry>, String> {
-    Database::list_backups().map_err(|e| e.to_string())
+pub async fn list_db_backups() -> Result<Vec<BackupEntry>, String> {
+    super::run_blocking(|| Database::list_backups().map_err(|e| e.to_string()))
 }
 
 /// Restore database from a backup file
@@ -157,17 +157,19 @@ pub async fn restore_db_backup(
 
 /// Rename a database backup file
 #[tauri::command]
-pub fn rename_db_backup(
+pub async fn rename_db_backup(
     #[allow(non_snake_case)] oldFilename: String,
     #[allow(non_snake_case)] newName: String,
 ) -> Result<String, String> {
-    Database::rename_backup(&oldFilename, &newName).map_err(|e| e.to_string())
+    super::run_blocking(|| {
+        Database::rename_backup(&oldFilename, &newName).map_err(|e| e.to_string())
+    })
 }
 
 /// Delete a database backup file
 #[tauri::command]
-pub fn delete_db_backup(filename: String) -> Result<(), String> {
-    Database::delete_backup(&filename).map_err(|e| e.to_string())
+pub async fn delete_db_backup(filename: String) -> Result<(), String> {
+    super::run_blocking(|| Database::delete_backup(&filename).map_err(|e| e.to_string()))
 }
 
 /// REF-06: this domain's commands, combined in `commands::invoke_handler`.
