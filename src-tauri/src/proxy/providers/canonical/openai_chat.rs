@@ -635,6 +635,9 @@ const INFINITE_WHITESPACE_THRESHOLD: usize = 500;
 
 #[derive(Debug)]
 struct ToolBlockState {
+    /// 首次见到该 tool call 的顺序；块索引在块真正开始时才分配，被中止或从未
+    /// 开始的调用不占索引（Anthropic 的块索引连续且按开始顺序递增）
+    order: u32,
     block_index: u32,
     id: String,
     name: String,
@@ -791,13 +794,11 @@ impl StreamState {
     }
 
     fn on_tool_call_delta(&mut self, tool_call: &DeltaToolCall, out: &mut Vec<StreamEvent>) {
-        let next_block_index = &mut self.next_block_index;
-        // 首次见到该 tool call 时就分配块索引（即使之后被中止或从未开始）
+        let order = self.tools.len() as u32;
         let state = self.tools.entry(tool_call.index).or_insert_with(|| {
-            let block_index = *next_block_index;
-            *next_block_index += 1;
             ToolBlockState {
-                block_index,
+                order,
+                block_index: 0,
                 id: String::new(),
                 name: String::new(),
                 started: false,
@@ -819,6 +820,8 @@ impl StreamState {
         let should_start = !state.started && !state.id.is_empty() && !state.name.is_empty();
         if should_start {
             state.started = true;
+            state.block_index = self.next_block_index;
+            self.next_block_index += 1;
         }
         let pending_after_start = (should_start && !state.pending_args.is_empty())
             .then(|| std::mem::take(&mut state.pending_args));
@@ -912,15 +915,20 @@ impl StreamState {
                     state.name.clone()
                 };
                 (
-                    state.block_index,
+                    state.order,
                     id,
                     name,
                     std::mem::take(&mut state.pending_args),
                 )
             })
             .collect();
-        late_starts.sort_unstable_by_key(|(index, ..)| *index);
-        for (index, id, name, pending) in late_starts {
+        late_starts.sort_unstable_by_key(|(order, ..)| *order);
+        for (order, id, name, pending) in late_starts {
+            let index = self.next_block_index;
+            self.next_block_index += 1;
+            if let Some(state) = self.tools.values_mut().find(|state| state.order == order) {
+                state.block_index = index;
+            }
             out.push(StreamEvent::BlockStart {
                 index,
                 block: BlockStart::ToolUse {

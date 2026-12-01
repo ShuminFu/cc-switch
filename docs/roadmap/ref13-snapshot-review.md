@@ -81,3 +81,18 @@ are capped); the rest of the chunk is unaffected.
 | Suite / case | Old → new | Why more correct |
 |---|---|---|
 | `chat__stream_corpus_matches_snapshot` `corpus #6` (all 8 variants) | text `"x"` only, `message_start` taken from the third chunk (`id:"c7b"`, cache bucket 9) → text `"lost"` + `"kept"` + `"x"`, `message_start` from the first chunk (`id:"c7"`, usage 0/0); `message_delta` unchanged | the first two chunks' text was silently lost; the message now starts at the first chunk, as it does for well-formed streams |
+
+## 6. Claude → OpenAI Chat streams: content block indices are contiguous and in start order
+
+Spec: Anthropic Messages streaming. A content block's `index` is its position in the
+final `content` array, so blocks start in index order without gaps. The Chat stream
+decoder gave a tool call its block index the first time the call appeared, even when the
+call only started later (its id or name came in a later chunk, or it was started at
+`finish_reason`) or never started (aborted by the Copilot whitespace guard). That left
+gaps and blocks starting out of order (PR 2 divergence 3). Tool blocks now get their
+index when they start.
+
+| Suite / case | Old → new | Why more correct |
+|---|---|---|
+| `chat__stream_corpus_matches_snapshot` `corpus #2` (all 8 variants) | block starts in the order 0, 4, 1, 2 (index 3 never used) → 0, 1, 2, 3 | indices follow the content order the client builds |
+| `chat__stream_corpus_matches_snapshot` `corpus #5` (all 8 variants; the aborted whitespace tool) | text block index 2 (1 left unused by the aborted call) → 1 | no gap for a block that was never sent |
