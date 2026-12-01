@@ -17,6 +17,7 @@ use crate::services::sql_helpers::usd_to_micros;
 use crate::services::usage_stats::{
     effective_usage_log_filter, find_model_pricing, should_skip_session_insert, DedupKey,
 };
+use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -205,18 +206,18 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
     let mut current_session_id: Option<String> = None;
 
-    for line_result in reader.lines() {
+    for (line, complete) in JsonlLines::new(reader) {
+        // FIX-26: a trailing line without '\n' is still being written. Stop before
+        // it so the stored offset never moves past it; the next sync reads it whole.
+        if !complete {
+            break;
+        }
         line_offset += 1;
 
         // 跳过已处理的行
         if line_offset <= last_offset {
             continue;
         }
-
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
 
         if line.trim().is_empty() {
             continue;
@@ -310,9 +311,15 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         }
     }
 
-    // 写入数据库
+    // 写入数据库：FIX-26 一个文件一个事务（一次加锁），同步进度在同一事务里提交
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
+    let mut changed = false;
+
+    let mut conn = lock_conn!(db.conn);
+    let tx = conn
+        .transaction()
+        .map_err(|e| AppError::Database(e.to_string()))?;
 
     for msg in messages.values() {
         // 只要产生了真实计费 token 就导入，不再强制要求 stop_reason 或 output>0。
@@ -341,9 +348,12 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
             msg.message_id
         );
 
-        match insert_session_log_entry(db, &request_id, msg) {
-            Ok(true) => imported += 1,
-            Ok(false) => skipped += 1,
+        match insert_session_log_entry(&tx, &request_id, msg) {
+            Ok(RowOutcome::Inserted | RowOutcome::Updated) => {
+                imported += 1;
+                changed = true;
+            }
+            Ok(RowOutcome::Skipped) => skipped += 1,
             Err(e) => {
                 log::warn!("[SESSION-SYNC] 插入失败 ({}): {e}", msg.message_id);
                 skipped += 1;
@@ -352,9 +362,68 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     }
 
     // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    update_sync_state_on(&tx, &file_path_str, file_modified, line_offset)?;
+    tx.commit()
+        .map_err(|e| AppError::Database(crate::tr!("sessionUsage.updateSyncStateFailed", e)))?;
+    drop(conn);
+
+    // 仅在确实写入时通知前端
+    if changed {
+        crate::usage_events::notify_log_recorded();
+    }
 
     Ok((imported, skipped))
+}
+
+/// What happened to one session-log row (FIX-26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowOutcome {
+    Inserted,
+    /// An earlier, smaller snapshot of the same message was replaced.
+    Updated,
+    Skipped,
+}
+
+/// JSONL lines, each with whether it was terminated by `\n` (FIX-26). A missing
+/// terminator means the writer has not finished the line yet. `\r\n` is accepted.
+/// Invalid UTF-8 is replaced rather than dropping the line.
+pub(crate) struct JsonlLines<R> {
+    reader: R,
+    buf: Vec<u8>,
+}
+
+impl<R: BufRead> JsonlLines<R> {
+    pub(crate) fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buf: Vec::new(),
+        }
+    }
+}
+
+impl<R: BufRead> Iterator for JsonlLines<R> {
+    type Item = (String, bool);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.buf.clear();
+        match self.reader.read_until(b'\n', &mut self.buf) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => {
+                let complete = self.buf.last() == Some(&b'\n');
+                let mut end = self.buf.len();
+                if complete {
+                    end -= 1;
+                    if end > 0 && self.buf[end - 1] == b'\r' {
+                        end -= 1;
+                    }
+                }
+                Some((
+                    String::from_utf8_lossy(&self.buf[..end]).into_owned(),
+                    complete,
+                ))
+            }
+        }
+    }
 }
 
 /// 获取 session_log_sync 表中某条目的同步进度。
@@ -392,12 +461,22 @@ pub(crate) fn update_sync_state(
     last_modified: i64,
     last_offset: i64,
 ) -> Result<(), AppError> {
+    let conn = lock_conn!(db.conn);
+    update_sync_state_on(&conn, file_path, last_modified, last_offset)
+}
+
+/// [`update_sync_state`] on a connection / transaction the caller already holds.
+pub(crate) fn update_sync_state_on(
+    conn: &rusqlite::Connection,
+    file_path: &str,
+    last_modified: i64,
+    last_offset: i64,
+) -> Result<(), AppError> {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    let conn = lock_conn!(db.conn);
     conn.execute(
         "INSERT OR REPLACE INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at)
          VALUES (?1, ?2, ?3, ?4)",
@@ -407,13 +486,62 @@ pub(crate) fn update_sync_state(
     Ok(())
 }
 
-/// 插入单条会话日志到 proxy_request_logs，返回是否成功插入 (true=新插入, false=已存在)
+/// Insert one session-log row, or upgrade an earlier snapshot of the same message
+/// (FIX-26: Claude Code first writes the `message_start` snapshot, later the final
+/// usage; the final counts must win). Runs on the caller's transaction.
 fn insert_session_log_entry(
-    db: &Database,
+    conn: &rusqlite::Connection,
     request_id: &str,
     msg: &ParsedAssistantUsage,
-) -> Result<bool, AppError> {
-    let conn = lock_conn!(db.conn);
+) -> Result<RowOutcome, AppError> {
+    let existing: Option<(String, i64, i64, i64, i64)> = conn
+        .query_row(
+            "SELECT COALESCE(data_source, 'proxy'), input_tokens, output_tokens,
+                    cache_read_tokens, cache_creation_tokens
+             FROM proxy_request_logs WHERE request_id = ?1",
+            rusqlite::params![request_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    if let Some((source, input, output, cache_read, cache_creation)) = existing {
+        let same = (input, output, cache_read, cache_creation)
+            == (
+                i64::from(msg.input_tokens),
+                i64::from(msg.output_tokens),
+                i64::from(msg.cache_read_tokens),
+                i64::from(msg.cache_creation_tokens),
+            );
+        let newer = msg.stop_reason.is_some() || i64::from(msg.output_tokens) > output;
+        if source != "session_log" || same || !newer {
+            return Ok(RowOutcome::Skipped);
+        }
+        let costs = session_costs(conn, msg);
+        conn.execute(
+            "UPDATE proxy_request_logs SET
+                model = ?2, request_model = ?2,
+                input_tokens = ?3, output_tokens = ?4, cache_read_tokens = ?5,
+                cache_creation_tokens = ?6, input_cost_micros = ?7, output_cost_micros = ?8,
+                cache_read_cost_micros = ?9, cache_creation_cost_micros = ?10,
+                total_cost_micros = ?11
+             WHERE request_id = ?1 AND data_source = 'session_log'",
+            rusqlite::params![
+                request_id,
+                msg.model,
+                msg.input_tokens,
+                msg.output_tokens,
+                msg.cache_read_tokens,
+                msg.cache_creation_tokens,
+                costs.0,
+                costs.1,
+                costs.2,
+                costs.3,
+                costs.4,
+            ],
+        )
+        .map_err(|e| AppError::Database(crate::tr!("sessionUsage.insertLogFailed", e)))?;
+        return Ok(RowOutcome::Updated);
+    }
 
     let created_at = msg
         .timestamp
@@ -439,36 +567,13 @@ fn insert_session_log_entry(
         cache_creation_tokens: msg.cache_creation_tokens,
         created_at,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
-        return Ok(false);
+    if should_skip_session_insert(conn, request_id, &dedup_key)? {
+        return Ok(RowOutcome::Skipped);
     }
 
     // 计算费用
-    let usage = TokenUsage {
-        input_tokens: msg.input_tokens,
-        output_tokens: msg.output_tokens,
-        cache_read_tokens: msg.cache_read_tokens,
-        cache_creation_tokens: msg.cache_creation_tokens,
-        model: Some(msg.model.clone()),
-        message_id: None,
-    };
-
-    let pricing = find_model_pricing_for_session(&conn, &msg.model);
-    let multiplier = Decimal::from(1);
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
-    {
-        Some(p) => {
-            let cost = CostCalculator::calculate(&usage, &p, multiplier);
-            (
-                usd_to_micros(cost.input_cost),
-                usd_to_micros(cost.output_cost),
-                usd_to_micros(cost.cache_read_cost),
-                usd_to_micros(cost.cache_creation_cost),
-                usd_to_micros(cost.total_cost),
-            )
-        }
-        None => (0, 0, 0, 0, 0),
-    };
+    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
+        session_costs(conn, msg);
 
     let inserted_rows = conn
         .execute(
@@ -508,12 +613,39 @@ fn insert_session_log_entry(
         )
         .map_err(|e| AppError::Database(crate::tr!("sessionUsage.insertLogFailed", e)))?;
 
-    // 仅在确实写入新行时通知前端，避免 INSERT OR IGNORE 跳过时产生空刷新
-    if inserted_rows > 0 {
-        crate::usage_events::notify_log_recorded();
-    }
+    Ok(if inserted_rows > 0 {
+        RowOutcome::Inserted
+    } else {
+        RowOutcome::Skipped
+    })
+}
 
-    Ok(true)
+/// Costs (input, output, cache read, cache creation, total) in micro-USD.
+fn session_costs(
+    conn: &rusqlite::Connection,
+    msg: &ParsedAssistantUsage,
+) -> (i64, i64, i64, i64, i64) {
+    let usage = TokenUsage {
+        input_tokens: msg.input_tokens,
+        output_tokens: msg.output_tokens,
+        cache_read_tokens: msg.cache_read_tokens,
+        cache_creation_tokens: msg.cache_creation_tokens,
+        model: Some(msg.model.clone()),
+        message_id: None,
+    };
+    match find_model_pricing_for_session(conn, &msg.model) {
+        Some(p) => {
+            let cost = CostCalculator::calculate(&usage, &p, Decimal::from(1));
+            (
+                usd_to_micros(cost.input_cost),
+                usd_to_micros(cost.output_cost),
+                usd_to_micros(cost.cache_read_cost),
+                usd_to_micros(cost.cache_creation_cost),
+                usd_to_micros(cost.total_cost),
+            )
+        }
+        None => (0, 0, 0, 0, 0),
+    }
 }
 
 /// 从 model_pricing 表查找模型定价（支持模糊匹配）
@@ -680,8 +812,11 @@ mod tests {
             session_id: Some("session-1".to_string()),
         };
 
-        let inserted = insert_session_log_entry(&db, "session:msg_1", &msg)?;
-        assert!(!inserted);
+        let outcome = {
+            let conn = lock_conn!(db.conn);
+            insert_session_log_entry(&conn, "session:msg_1", &msg)?
+        };
+        assert_eq!(outcome, RowOutcome::Skipped);
 
         let conn = lock_conn!(db.conn);
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
@@ -748,6 +883,106 @@ mod tests {
         );
 
         fs::remove_dir_all(&tmp).ok();
+    }
+
+    fn assistant_line(id: &str, output: u32, stop: Option<&str>) -> String {
+        let mut message = serde_json::json!({
+            "id": id,
+            "model": "claude-opus-4-8",
+            "usage": {"input_tokens": 10, "output_tokens": output,
+                      "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20}
+        });
+        if let Some(stop) = stop {
+            message["stop_reason"] = serde_json::Value::String(stop.into());
+        }
+        serde_json::json!({
+            "type": "assistant", "message": message,
+            "timestamp": "2026-06-07T13:01:23Z", "sessionId": "s-split"
+        })
+        .to_string()
+    }
+
+    fn bump_mtime(path: &Path, secs: u64) {
+        let later = SystemTime::now() + std::time::Duration::from_secs(secs);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+    }
+
+    /// FIX-26: a file synced while Claude Code is mid-write imports every message
+    /// exactly once, and the final token counts replace the `message_start` snapshot.
+    #[test]
+    fn fix26_file_written_in_two_halves_imports_every_message_once() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+
+        let a = assistant_line("msg_a", 50, Some("end_turn"));
+        let b_start = assistant_line("msg_b", 1, None);
+        let c = assistant_line("msg_c", 70, Some("end_turn"));
+        let b_final = assistant_line("msg_b", 900, Some("end_turn"));
+
+        // First half: a, the snapshot of b, and c cut in the middle.
+        let first = format!("{a}\n{b_start}\n{}", &c[..c.len() / 2]);
+        fs::write(&file, &first).unwrap();
+        let (imported, _) = sync_single_file(&db, &file)?;
+        assert_eq!(imported, 2, "a and b's snapshot");
+
+        // Second half: the rest of c, then b's final usage.
+        fs::write(&file, format!("{a}\n{b_start}\n{c}\n{b_final}\n")).unwrap();
+        bump_mtime(&file, 5);
+        let (imported, _) = sync_single_file(&db, &file)?;
+        assert_eq!(imported, 2, "c inserted, b upgraded");
+
+        // Nothing new: nothing re-imported.
+        bump_mtime(&file, 10);
+        assert_eq!(sync_single_file(&db, &file)?.0, 0);
+
+        let conn = lock_conn!(db.conn);
+        let rows: Vec<(String, i64)> = conn
+            .prepare(
+                "SELECT request_id, output_tokens FROM proxy_request_logs ORDER BY request_id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(
+            rows,
+            vec![
+                ("session:msg_a".to_string(), 50),
+                ("session:msg_b".to_string(), 900),
+                ("session:msg_c".to_string(), 70),
+            ],
+            "every message once; final counts win"
+        );
+        let cost_b: i64 = conn.query_row(
+            "SELECT output_cost_micros FROM proxy_request_logs WHERE request_id = 'session:msg_b'",
+            [],
+            |r| r.get(0),
+        )?;
+        let cost_a: i64 = conn.query_row(
+            "SELECT output_cost_micros FROM proxy_request_logs WHERE request_id = 'session:msg_a'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(cost_b > cost_a, "cost follows the final token count");
+        Ok(())
+    }
+
+    #[test]
+    fn jsonl_lines_reports_incomplete_trailing_line() {
+        let got: Vec<_> =
+            JsonlLines::new(std::io::Cursor::new(b"a\r\nb\n\xffc".to_vec())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("a".to_string(), true),
+                ("b".to_string(), true),
+                ("\u{fffd}c".to_string(), false),
+            ]
+        );
     }
 
     #[test]
