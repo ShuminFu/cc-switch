@@ -45,6 +45,7 @@ import {
   ProxyProfileControls,
 } from "@/app/ProviderHeaderControls";
 import { HermesLaunchDialog } from "@/app/HermesLaunchDialog";
+import { AppCommandPalette } from "@/app/AppCommandPalette";
 import {
   DEFAULT_VISIBLE_APPS,
   fallbackVisibleApp,
@@ -71,6 +72,7 @@ function App() {
     useState<SettingsTab>("general");
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   useEffect(() => {
     persistView(currentView);
@@ -225,6 +227,7 @@ function App() {
     currentView,
     openSettings: () => setCurrentView("settings"),
     openShortcutsHelp: () => setShortcutsOpen(true),
+    toggleCommandPalette: () => setPaletteOpen((open) => !open),
     goBack: (view) =>
       setCurrentView(view === "skillsDiscovery" ? "skills" : "providers"),
   });
@@ -391,6 +394,32 @@ function App() {
       <FirstRunNoticeDialog />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <CrashRecoveryDialog summary={crashSummary} onClose={dismissCrash} />
+      <AppCommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        activeApp={activeApp}
+        visibleApps={visibleApps}
+        currentView={currentView}
+        hasSkillsSupport={hasSkillsSupport}
+        hasSessionSupport={hasSessionSupport}
+        providers={providers}
+        currentProviderId={currentProviderId}
+        switchProvider={switchProvider}
+        enableLocalProxy={Boolean(settingsData?.enableLocalProxy)}
+        enableFailoverToggle={Boolean(settingsData?.enableFailoverToggle)}
+        onNavigate={setCurrentView}
+        onSwitchApp={setActiveApp}
+        onOpenSettings={(tab) => {
+          setSettingsDefaultTab(tab);
+          setCurrentView("settings");
+        }}
+        onAddProvider={() => {
+          setCurrentView("providers");
+          setIsAddOpen(true);
+        }}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenHermesWebUI={() => void openHermesWebUI()}
+      />
     </div>
   );
 }

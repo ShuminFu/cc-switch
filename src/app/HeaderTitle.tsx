@@ -7,7 +7,14 @@ import { cn } from "@/lib/utils";
 import { backTarget, viewTitle, type View } from "./views";
 
 /** 设置页可直接打开的标签 */
-export type SettingsTab = "general" | "about" | "usage" | "doctor";
+export type SettingsTab =
+  | "general"
+  | "proxy"
+  | "auth"
+  | "advanced"
+  | "usage"
+  | "doctor"
+  | "about";
 
 interface HeaderTitleProps {
   currentView: View;

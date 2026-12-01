@@ -3340,7 +3340,8 @@
     "search": "Search the current list",
     "submitWizard": "Submit the MCP wizard",
     "back": "Go back / close",
-    "showHelp": "Show this help"
+    "showHelp": "Show this help",
+    "commandPalette": "Open the command palette"
   },
   "doctor": {
     "tab": "Doctor",
@@ -3526,5 +3527,29 @@
     "exportedHint": "The JSON includes API keys. Handle it with care.",
     "exportFailed": "Could not copy the providers",
     "partialFailure": "{{count}} provider(s) failed: {{names}}"
+  },
+  "commandPalette": {
+    "title": "Command palette",
+    "description": "Type to search views, apps, providers and actions. Use the arrow keys and Enter to run one.",
+    "placeholder": "Type a command or search…",
+    "empty": "No matching commands.",
+    "groups": {
+      "navigation": "Go to",
+      "apps": "Apps",
+      "actions": "Actions",
+      "projects": "Projects",
+      "providers": "Switch provider"
+    },
+    "goToProviders": "Providers",
+    "openSettingsTab": "Settings: {{tab}}",
+    "switchApp": "Switch to {{app}}",
+    "switchProvider": "Use {{name}}",
+    "testCurrent": "Test current provider ({{name}})",
+    "takeoverOn": "Turn on proxy takeover for {{app}}",
+    "takeoverOff": "Turn off proxy takeover for {{app}}",
+    "failoverOn": "Turn on failover for {{app}}",
+    "failoverOff": "Turn off failover for {{app}}",
+    "addProvider": "Add a {{app}} provider",
+    "applyProject": "Apply project: {{name}}"
   }
 }

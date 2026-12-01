@@ -198,7 +198,8 @@ Paired with USE-17.
 ### UX-F1 · Guided takeover wizard
 **P1 · M.** Today, enabling takeover means: proxy toggle → confirm → per-app takeover → failover toggle → build the queue. Replace that with a 3-step wizard (start the proxy, pick the apps, pick the failover providers), a status checklist, and a "Restore everything" exit.
 
-### UX-F2 · Command palette (Ctrl/Cmd+K)
+### UX-F2 · Command palette (Ctrl/Cmd+K) · ✅ Done
+> status: Ctrl/Cmd+K (`useAppShortcuts`, also listed in the "?" sheet) toggles `AppCommandPalette`, a cmdk palette in a labelled dialog (arrow keys + Enter, Esc / click outside closes, fuzzy search over titles, app names, notes and URLs). Commands: go to the providers view, the active app's tool views (same list as the header buttons, incl. Hermes WebUI) and each settings tab (general / proxy / auth / advanced / usage / about); switch to any visible app; switch the provider of **any** visible app (other apps' lists load through the shared `queryKeys.providers` cache only while the palette is open; picking one moves to that app and then runs its normal `switchProvider` flow); test the current provider (reachability check); turn proxy takeover on/off, start a stopped proxy for a broken takeover, turn failover on/off (same hooks as the header toggles, honouring the enable-proxy / enable-failover settings); apply another project to the active app; add a provider; open the shortcuts sheet. No backend changes. Tests: `tests/app/AppCommandPalette.test.tsx`, `tests/hooks/useAppShortcuts.test.tsx`.
 **P2 · M.** `ui/command.tsx` (cmdk) is already in the repo. Actions: switch the provider for any app, jump to a view, toggle takeover or failover, test the current provider, open a settings section.
 
 ### UX-F3 · Live provider health badges

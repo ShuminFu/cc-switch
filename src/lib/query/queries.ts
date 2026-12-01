@@ -69,29 +69,34 @@ export const useProvidersQuery = (
     // 当代理服务运行时，每 10 秒刷新一次供应商列表
     // 这样可以自动反映后端熔断器自动禁用代理目标的变更
     refetchInterval: isProxyRunning ? 10000 : false,
-    queryFn: async () => {
-      let providers: Record<string, Provider> = {};
-      let currentProviderId = "";
-
-      try {
-        providers = await providersApi.getAll(appId);
-      } catch (error) {
-        console.error("获取供应商列表失败:", error);
-      }
-
-      try {
-        currentProviderId = await providersApi.getCurrent(appId);
-      } catch (error) {
-        console.error("获取当前供应商失败:", error);
-      }
-
-      return {
-        providers: sortProviders(providers),
-        currentProviderId,
-      };
-    },
+    queryFn: () => fetchProvidersData(appId),
   });
 };
+
+/** `queryKeys.providers(appId)` 的取数函数；命令面板等需要多个应用列表时复用（UX-F2） */
+export async function fetchProvidersData(
+  appId: AppId,
+): Promise<ProvidersQueryData> {
+  let providers: Record<string, Provider> = {};
+  let currentProviderId = "";
+
+  try {
+    providers = await providersApi.getAll(appId);
+  } catch (error) {
+    console.error("获取供应商列表失败:", error);
+  }
+
+  try {
+    currentProviderId = await providersApi.getCurrent(appId);
+  } catch (error) {
+    console.error("获取当前供应商失败:", error);
+  }
+
+  return {
+    providers: sortProviders(providers),
+    currentProviderId,
+  };
+}
 
 export const useSettingsQuery = (): UseQueryResult<Settings> => {
   return useQuery({

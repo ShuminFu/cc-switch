@@ -3340,7 +3340,8 @@
     "search": "搜索当前列表",
     "submitWizard": "提交 MCP 向导",
     "back": "返回 / 关闭",
-    "showHelp": "显示此帮助"
+    "showHelp": "显示此帮助",
+    "commandPalette": "打开命令面板"
   },
   "doctor": {
     "tab": "诊断",
@@ -3526,5 +3527,29 @@
     "exportedHint": "JSON 中包含 API 密钥，请妥善保管。",
     "exportFailed": "复制供应商失败",
     "partialFailure": "{{count}} 个供应商操作失败：{{names}}"
+  },
+  "commandPalette": {
+    "title": "命令面板",
+    "description": "输入以搜索视图、应用、供应商与操作，方向键选择、回车执行。",
+    "placeholder": "输入命令或搜索…",
+    "empty": "没有匹配的命令。",
+    "groups": {
+      "navigation": "跳转",
+      "apps": "应用",
+      "actions": "操作",
+      "projects": "项目",
+      "providers": "切换供应商"
+    },
+    "goToProviders": "供应商",
+    "openSettingsTab": "设置：{{tab}}",
+    "switchApp": "切换到 {{app}}",
+    "switchProvider": "使用 {{name}}",
+    "testCurrent": "测试当前供应商（{{name}}）",
+    "takeoverOn": "开启 {{app}} 的代理接管",
+    "takeoverOff": "关闭 {{app}} 的代理接管",
+    "failoverOn": "开启 {{app}} 的故障转移",
+    "failoverOff": "关闭 {{app}} 的故障转移",
+    "addProvider": "添加 {{app}} 供应商",
+    "applyProject": "应用项目：{{name}}"
   }
 }

@@ -3340,7 +3340,8 @@
     "search": "現在のリストを検索",
     "submitWizard": "MCP ウィザードを送信",
     "back": "戻る / 閉じる",
-    "showHelp": "このヘルプを表示"
+    "showHelp": "このヘルプを表示",
+    "commandPalette": "コマンドパレットを開く"
   },
   "doctor": {
     "tab": "診断",
@@ -3526,5 +3527,29 @@
     "exportedHint": "JSON には API キーが含まれます。取り扱いに注意してください。",
     "exportFailed": "プロバイダーをコピーできませんでした",
     "partialFailure": "{{count}} 件が失敗しました：{{names}}"
+  },
+  "commandPalette": {
+    "title": "コマンドパレット",
+    "description": "ビュー、アプリ、プロバイダー、操作を検索します。矢印キーで選択し Enter で実行します。",
+    "placeholder": "コマンドを入力または検索…",
+    "empty": "一致するコマンドはありません。",
+    "groups": {
+      "navigation": "移動",
+      "apps": "アプリ",
+      "actions": "操作",
+      "projects": "プロジェクト",
+      "providers": "プロバイダーを切り替え"
+    },
+    "goToProviders": "プロバイダー",
+    "openSettingsTab": "設定：{{tab}}",
+    "switchApp": "{{app}} に切り替え",
+    "switchProvider": "{{name}} を使用",
+    "testCurrent": "現在のプロバイダーをテスト（{{name}}）",
+    "takeoverOn": "{{app}} のプロキシテイクオーバーをオン",
+    "takeoverOff": "{{app}} のプロキシテイクオーバーをオフ",
+    "failoverOn": "{{app}} のフェイルオーバーをオン",
+    "failoverOff": "{{app}} のフェイルオーバーをオフ",
+    "addProvider": "{{app}} のプロバイダーを追加",
+    "applyProject": "プロジェクトを適用：{{name}}"
   }
 }

@@ -3340,7 +3340,8 @@
     "search": "搜尋目前清單",
     "submitWizard": "送出 MCP 精靈",
     "back": "返回 / 關閉",
-    "showHelp": "顯示此說明"
+    "showHelp": "顯示此說明",
+    "commandPalette": "開啟命令面板"
   },
   "doctor": {
     "tab": "診斷",
@@ -3526,5 +3527,29 @@
     "exportedHint": "JSON 中包含 API 金鑰，請妥善保管。",
     "exportFailed": "複製供應商失敗",
     "partialFailure": "{{count}} 個供應商操作失敗：{{names}}"
+  },
+  "commandPalette": {
+    "title": "命令面板",
+    "description": "輸入以搜尋視圖、應用程式、供應商與操作，方向鍵選擇、Enter 執行。",
+    "placeholder": "輸入命令或搜尋…",
+    "empty": "沒有符合的命令。",
+    "groups": {
+      "navigation": "跳轉",
+      "apps": "應用程式",
+      "actions": "操作",
+      "projects": "專案",
+      "providers": "切換供應商"
+    },
+    "goToProviders": "供應商",
+    "openSettingsTab": "設定：{{tab}}",
+    "switchApp": "切換到 {{app}}",
+    "switchProvider": "使用 {{name}}",
+    "testCurrent": "測試目前供應商（{{name}}）",
+    "takeoverOn": "開啟 {{app}} 的代理接管",
+    "takeoverOff": "關閉 {{app}} 的代理接管",
+    "failoverOn": "開啟 {{app}} 的故障轉移",
+    "failoverOff": "關閉 {{app}} 的故障轉移",
+    "addProvider": "新增 {{app}} 供應商",
+    "applyProject": "套用專案：{{name}}"
   }
 }

@@ -17,6 +17,7 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
   const { t } = useTranslation();
   const mod = modLabel();
   const rows: Array<[string, string]> = [
+    [`${mod} + K`, t("shortcuts.commandPalette")],
     [`${mod} + ,`, t("shortcuts.openSettings")],
     [`${mod} + F`, t("shortcuts.search")],
     [`${mod} + Enter`, t("shortcuts.submitWizard")],
