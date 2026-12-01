@@ -11,6 +11,7 @@ import type {
   UniversalProvidersMap,
 } from "@/types";
 import type { AppId } from "./types";
+import { checkProvidersSettings } from "@/lib/schemas/providerSettings";
 
 export interface ProviderSortUpdate {
   id: string;
@@ -53,7 +54,11 @@ export interface ClaudeDesktopDefaultRoute {
 
 export const providersApi = {
   async getAll(appId: AppId): Promise<Record<string, Provider>> {
-    return await unwrapAs(providerCommands.getProviders(appId));
+    const providers = await unwrapAs<Record<string, Provider>>(
+      providerCommands.getProviders(appId),
+    );
+    // REF-24: warn (never reject or rewrite) when a settingsConfig drifts
+    return checkProvidersSettings(appId, providers);
   },
 
   async getCurrent(appId: AppId): Promise<string> {

@@ -6,13 +6,31 @@ import {
 import { unwrap } from "@/lib/api/invoke";
 import type { CustomEndpoint } from "@/types";
 import type { AppId } from "./types";
+import { checkProviderSettings } from "@/lib/schemas/providerSettings";
 
 /** 端点测速结果（由 Rust 生成，REF-02） */
 export type EndpointLatencyResult = EndpointLatency;
 
+const LIVE_SETTINGS_APPS = new Set<AppId>([
+  "claude",
+  "codex",
+  "gemini",
+  "grokbuild",
+]);
+
 export const vscodeApi = {
   async getLiveProviderSettings(appId: AppId) {
-    return await unwrap(providerCommands.readLiveProviderSettings(appId));
+    const settings = await unwrap(
+      providerCommands.readLiveProviderSettings(appId),
+    );
+    // REF-24: warn (never reject or rewrite) when the live shape drifts.
+    // Additive apps (OpenCode/OpenClaw/Hermes) return their whole config file
+    // here rather than one provider's settings, so only switch-mode apps are
+    // checked.
+    if (LIVE_SETTINGS_APPS.has(appId)) {
+      checkProviderSettings(appId, settings, { providerId: "(live)" });
+    }
+    return settings;
   },
 
   async testApiEndpoints(
