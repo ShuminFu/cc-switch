@@ -5,6 +5,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { failoverApi } from "@/lib/api/failover";
 import { providersListOptions, useSettingsQuery } from "@/lib/query";
 import type { AppId } from "@/lib/api";
+import { APP_REGISTRY, isAppId } from "@/config/appRegistry";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import {
   NotificationService,
@@ -59,7 +60,8 @@ const providerName = (
 
 /**
  * Display name of a budget scope (CCS-1039): "All apps", the app's product
- * name ("Claude Code", not "claude") or the provider's name.
+ * name from the app registry ("Claude Code", not "claude" or "Claude"; a
+ * brand name, the same in every language) or the provider's name.
  */
 export function budgetScopeLabel(
   scope: BudgetAlert["usage"]["scope"],
@@ -70,7 +72,7 @@ export function budgetScopeLabel(
     case "global":
       return t("routing.budget.global");
     case "app":
-      return t(`apps.${scope.app}`);
+      return isAppId(scope.app) ? APP_REGISTRY[scope.app].label : scope.app;
     default:
       return providerName(queryClient, scope.app, scope.providerId);
   }
