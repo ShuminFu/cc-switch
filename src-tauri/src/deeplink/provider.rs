@@ -40,7 +40,6 @@ pub async fn import_provider_from_deeplink(
     // Extract required fields (now as Option)
     let app_str = merged_request
         .app
-        .clone()
         .ok_or_else(|| AppError::InvalidInput("Missing 'app' field for provider".to_string()))?;
 
     let api_key = merged_request.api_key.as_ref().ok_or_else(|| {
