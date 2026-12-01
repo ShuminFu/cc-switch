@@ -1,0 +1,4 @@
+{
+  "$comment": "CA-11: flaky desktop specs, excluded from the gating run and run on their own by `pnpm test:quarantine` (non-gating CI step). Entry: { \"spec\": \"./specs/NN-name.e2e.ts\", \"reason\": \"<issue link and symptom>\" }. Fix and remove; never add retries instead.",
+  "specs": []
+}

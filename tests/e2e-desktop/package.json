@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "wdio run wdio.conf.ts",
+    "test:quarantine": "CC_SWITCH_E2E_QUARANTINE=1 wdio run wdio.conf.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {

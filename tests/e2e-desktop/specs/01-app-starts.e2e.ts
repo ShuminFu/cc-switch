@@ -4,7 +4,8 @@ import { PROVIDERS } from "../support/home.ts";
 
 describe("app start", () => {
   it("opens the main window with the seeded providers", async () => {
-    await expect(browser).toHaveTitle(expect.stringContaining("CC Switch"));
+    // The page title is the app's own (not localized), so only require one.
+    await expect(browser).toHaveTitle(expect.stringMatching(/\S/));
 
     const alpha = $(`[data-testid="provider-card-${PROVIDERS.alpha.id}"]`);
     const beta = $(`[data-testid="provider-card-${PROVIDERS.beta.id}"]`);

@@ -9,6 +9,8 @@ describe("switch provider", () => {
 
     const beta = $(`[data-testid="provider-card-${PROVIDERS.beta.id}"]`);
     await beta.waitForDisplayed({ timeout: 60_000 });
+    // The card actions appear on hover.
+    await beta.moveTo();
     await beta.$("button=Enable").click();
 
     await expect(beta).toHaveAttribute("data-current", "true");

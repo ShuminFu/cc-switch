@@ -14,7 +14,9 @@ axe runs on:
 * the real app shell with the provider list, Settings, MCP, Prompts and Skills views (`tests/a11y/mainPanels.a11y.test.tsx`, reached through the command palette);
 * the command palette, global search, onboarding wizard (every step), change-review dialog, drift banner, provider status dot and the bulk-action toolbar (their own tests in `tests/components/`).
 
-`color-contrast` is disabled in jsdom (no layout engine), so contrast is part of the manual checklist below. When you add a panel or dialog, call `expectNoSeriousA11yViolations()` in its test.
+`color-contrast` is disabled in jsdom (no layout engine). CA-10 checks it in a real engine instead: the `visual` CI job runs axe with `color-contrast` on every Ladle story in light and dark Chromium (`tests/visual/`, [testing.md](testing.md#visual-snapshots-and-contrast-ca-10)). Screens without a story stay on the manual checklist below. When you add a panel or dialog, call `expectNoSeriousA11yViolations()` in its test, and add a story for reusable components.
+
+**Known contrast debt** (`tests/visual/known-violations.json`, measured when the check was added; the job fails on anything new and on entries that disappear): white text on the brand blue `#0a84ff` / `bg-blue-500` buttons (3.64:1) and on `bg-red-500` (3.76:1), `bg-primary` / `bg-destructive` badges (3.3–3.6:1), `text-blue-500` links on white (3.64:1), inactive tab triggers (2.2:1 light, 2.9:1 dark) and the muted provider-card avatar initials (4.39:1). All are below 4.5:1 for normal-size text; the high-contrast palette (UX-10) is the workaround until the default palette is changed.
 
 ### Conventions
 

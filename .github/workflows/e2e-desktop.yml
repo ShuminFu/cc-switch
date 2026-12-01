@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   e2e:
-    name: WebdriverIO smoke (Linux, xvfb)
+    name: WebdriverIO desktop specs (Linux, xvfb)
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -73,8 +73,22 @@ jobs:
       - name: Type-check specs
         run: pnpm --dir tests/e2e-desktop typecheck
 
-      - name: Run smoke specs
+      # CA-11: every spec gets its own HOME; no retries (specFileRetries 0).
+      - name: Run specs
         run: xvfb-run -a pnpm --dir tests/e2e-desktop test
+
+      # CA-11: flaky specs listed in tests/e2e-desktop/quarantine.json run
+      # here, visibly and without gating, until they are fixed.
+      - name: Run quarantined specs (not gating)
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          if node -e 'process.exit(require("./tests/e2e-desktop/quarantine.json").specs.length ? 0 : 1)'; then
+            xvfb-run -a pnpm --dir tests/e2e-desktop test:quarantine
+          else
+            echo "No quarantined specs."
+          fi
 
       # AX-02: screenshots of the main views at 150 % zoom.
       - name: Upload screenshots
