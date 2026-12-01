@@ -428,10 +428,19 @@ pub(crate) fn insert_request_log(
 
 /// 写入后的副作用：先于本行写入的同一请求的会话日志，现在可判定为重复（USE-07）
 pub(crate) fn after_request_logged(conn: &rusqlite::Connection, log: &RequestLog, created_at: i64) {
-    if (200..300).contains(&log.status_code) {
-        if let Err(e) = crate::services::usage_stats::refresh_dedup_window(conn, created_at) {
-            log::warn!("标记重复会话用量失败: {e}");
-        }
+    if after_request_needs_refresh(log) {
+        refresh_after_logged(conn, created_at);
+    }
+}
+
+/// Only successful requests can supersede session rows.
+pub(crate) fn after_request_needs_refresh(log: &RequestLog) -> bool {
+    (200..300).contains(&log.status_code)
+}
+
+pub(crate) fn refresh_after_logged(conn: &rusqlite::Connection, created_at: i64) {
+    if let Err(e) = crate::services::usage_stats::refresh_dedup_window(conn, created_at) {
+        log::warn!("标记重复会话用量失败: {e}");
     }
 }
 

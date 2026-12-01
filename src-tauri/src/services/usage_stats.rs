@@ -370,17 +370,20 @@ pub(crate) fn refresh_dedup_window(
     conn: &rusqlite::Connection,
     center: i64,
 ) -> rusqlite::Result<usize> {
-    let predicate = session_superseded_predicate("proxy_request_logs");
-    conn.execute(
-        &format!(
+    // Runs after every logged proxy request: build the (large) SQL once and
+    // reuse the prepared statement instead of re-parsing it each time (REF-04).
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let sql = SQL.get_or_init(|| {
+        let predicate = session_superseded_predicate("proxy_request_logs");
+        format!(
             "UPDATE proxy_request_logs SET dedup_superseded = 1
              WHERE COALESCE(dedup_superseded, 0) = 0
                AND created_at BETWEEN ?1 - {w} AND ?1 + {w}
                AND {predicate}",
             w = 2 * SESSION_PROXY_DEDUP_WINDOW_SECONDS
-        ),
-        [center],
-    )
+        )
+    });
+    conn.prepare_cached(sql)?.execute([center])
 }
 
 /// 一次性标记全部历史行（v17 迁移，USE-07）

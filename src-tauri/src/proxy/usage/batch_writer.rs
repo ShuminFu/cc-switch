@@ -5,7 +5,9 @@
 //! 写入。每行的 `created_at` 在投递时取得，因此批量写入不改变时间戳；写入后的去重
 //! 刷新与前端通知语义不变（通知每批一次，前端本来就做 200 ms 防抖）。
 
-use super::logger::{after_request_logged, insert_request_log, RequestLog};
+use super::logger::{
+    after_request_needs_refresh, insert_request_log, refresh_after_logged, RequestLog,
+};
 use crate::database::Database;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -109,11 +111,22 @@ fn write_batch(db: &Database, buf: &mut Vec<(Box<RequestLog>, i64)>) {
             return;
         }
     };
+    // The dedup refresh looks at a window around each row's time, and a batch
+    // (250 ms) mostly shares one second: refresh once per distinct time, after
+    // all inserts. Marking is monotonic, so the result is the same as per row.
+    let mut refreshed = std::collections::BTreeSet::new();
     for (log, created_at) in &rows {
         match insert_request_log(&tx, log, *created_at) {
-            Ok(()) => after_request_logged(&tx, log, *created_at),
+            Ok(()) => {
+                if after_request_needs_refresh(log) {
+                    refreshed.insert(*created_at);
+                }
+            }
             Err(e) => log::warn!("[USG-001] 记录使用量失败: {e}"),
         }
+    }
+    for created_at in refreshed {
+        refresh_after_logged(&tx, created_at);
     }
     if let Err(e) = tx.commit() {
         log::warn!("[USG-001] 提交用量写入事务失败: {e}");

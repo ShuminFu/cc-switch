@@ -129,20 +129,39 @@ pub(crate) fn is_placeholder_pricing_model(model_id: &str) -> bool {
     normalized.is_empty() || matches!(normalized.as_str(), "unknown" | "null" | "none")
 }
 
+// Every proxied request prices its usage, so these run on the hot path:
+// keep the SQL text fixed and the prepared statements cached (REF-04).
+fn exact_pricing_sql() -> &'static str {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SQL.get_or_init(|| {
+        format!(
+            "SELECT {} FROM model_pricing WHERE model_id = ?1",
+            PricingRow::COLUMNS
+        )
+    })
+}
+
+fn prefix_pricing_sql() -> &'static str {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SQL.get_or_init(|| {
+        format!(
+            "SELECT {} FROM model_pricing
+             WHERE model_id LIKE ?1
+             ORDER BY LENGTH(model_id) ASC
+             LIMIT 1",
+            PricingRow::COLUMNS
+        )
+    })
+}
+
 pub(super) fn query_model_pricing_exact(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<PricingRow>, AppError> {
-    conn.query_row(
-        &format!(
-            "SELECT {} FROM model_pricing WHERE model_id = ?1",
-            PricingRow::COLUMNS
-        ),
-        [model_id],
-        PricingRow::from_row,
-    )
-    .optional()
-    .map_err(|e| AppError::Database(format!("查询模型定价失败: {e}")))
+    conn.prepare_cached(exact_pricing_sql())
+        .and_then(|mut stmt| stmt.query_row([model_id], PricingRow::from_row))
+        .optional()
+        .map_err(|e| AppError::Database(format!("查询模型定价失败: {e}")))
 }
 
 pub(super) fn query_model_pricing_prefix(
@@ -150,19 +169,10 @@ pub(super) fn query_model_pricing_prefix(
     model_id: &str,
 ) -> Result<Option<PricingRow>, AppError> {
     let pattern = format!("{model_id}-%");
-    conn.query_row(
-        &format!(
-            "SELECT {} FROM model_pricing
-             WHERE model_id LIKE ?1
-             ORDER BY LENGTH(model_id) ASC
-             LIMIT 1",
-            PricingRow::COLUMNS
-        ),
-        [pattern],
-        PricingRow::from_row,
-    )
-    .optional()
-    .map_err(|e| AppError::Database(format!("查询模型前缀定价失败: {e}")))
+    conn.prepare_cached(prefix_pricing_sql())
+        .and_then(|mut stmt| stmt.query_row([pattern], PricingRow::from_row))
+        .optional()
+        .map_err(|e| AppError::Database(format!("查询模型前缀定价失败: {e}")))
 }
 
 pub(super) fn model_pricing_candidates(model_id: &str) -> Vec<String> {
