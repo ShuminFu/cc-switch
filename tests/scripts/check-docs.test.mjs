@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   contributingSectionDiffs,
+  featureMapProblems,
+  MANUAL_FEATURES,
   mentionedPaths,
   missingContributingPaths,
   missingGuideTranslations,
@@ -69,6 +71,61 @@ describe("missingGuideTranslations", () => {
     expect(missingGuideTranslations(["notes.md"])).toEqual([
       "docs/guides/notes.md: name guides <name>-{en,zh,ja}.md",
     ]);
+  });
+});
+
+describe("feature-to-page map (CCS-1425)", () => {
+  const pages = (lang) =>
+    new Set(
+      fs
+        .readdirSync(path.join(root, "docs/user-manual", lang), {
+          recursive: true,
+        })
+        .map((f) => String(f).split(path.sep).join("/")),
+    );
+  const real = () => ({
+    map: JSON.parse(
+      fs.readFileSync(
+        path.join(root, "docs/user-manual/feature-map.json"),
+        "utf8",
+      ),
+    ),
+    pages: { en: pages("en"), zh: pages("zh"), ja: pages("ja") },
+    readmes: Object.fromEntries(
+      ["en", "zh", "ja"].map((l) => [
+        l,
+        fs.readFileSync(
+          path.join(root, `docs/user-manual/${l}/README.md`),
+          "utf8",
+        ),
+      ]),
+    ),
+  });
+
+  it("every listed phase-2 feature has a page in en, zh and ja", () => {
+    const input = real();
+    for (const ticket of MANUAL_FEATURES) {
+      expect(input.map.features[ticket], ticket).toBeTruthy();
+    }
+    expect(featureMapProblems(input)).toEqual([]);
+  });
+
+  it("reports an unmapped feature, a missing translation and an unlinked page", () => {
+    const input = real();
+    delete input.map.features["CCS-718"];
+    input.pages.ja.delete("4-proxy/4.8-inbound-keys.md");
+    input.readmes.zh = input.readmes.zh.replace(
+      "](./4-proxy/4.9-observability.md)",
+      "]",
+    );
+    const problems = featureMapProblems(input).join("\n");
+    expect(problems).toContain("CCS-718 has no page");
+    expect(problems).toContain(
+      "ja/4-proxy/4.8-inbound-keys.md (CCS-711) does not exist",
+    );
+    expect(problems).toContain(
+      "zh/README.md does not link 4-proxy/4.9-observability.md",
+    );
   });
 });
 

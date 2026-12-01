@@ -171,6 +171,57 @@ export function releaseDocProblems({ changelog, installation }) {
   return problems;
 }
 
+/** CCS-1425: phase-2 features the user manual must document. */
+export const MANUAL_FEATURES = [
+  "CCS-701",
+  "CCS-702",
+  "CCS-703",
+  "CCS-704",
+  "CCS-705",
+  "CCS-706",
+  "CCS-707",
+  "CCS-708",
+  "CCS-711",
+  "CCS-714",
+  "CCS-717",
+  "CCS-718",
+  "CCS-722",
+  "CCS-723",
+  "CCS-725",
+  "CCS-729",
+  "CCS-735",
+  "CCS-801",
+];
+
+/**
+ * Every required feature maps (docs/user-manual/feature-map.json) to a
+ * page that exists in each language and is linked from its README.
+ * `pages[lang]` is the set of manual files, `readmes[lang]` the README.
+ */
+export function featureMapProblems({ map, pages, readmes }) {
+  const problems = [];
+  const features = map?.features ?? {};
+  for (const ticket of MANUAL_FEATURES) {
+    if (!features[ticket]) {
+      problems.push(`docs/user-manual/feature-map.json: ${ticket} has no page`);
+    }
+  }
+  for (const [ticket, page] of Object.entries(features)) {
+    for (const lang of LANGS) {
+      if (!pages[lang]?.has(page)) {
+        problems.push(
+          `docs/user-manual/${lang}/${page} (${ticket}) does not exist`,
+        );
+      } else if (!readmes[lang]?.includes(`](./${page})`)) {
+        problems.push(
+          `docs/user-manual/${lang}/README.md does not link ${page} (${ticket})`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
 function listFiles(dir, base = dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -204,6 +255,21 @@ function main() {
       if (!sets.en.has(f)) problems.push(`docs/user-manual/en/${f} is missing`);
     }
   }
+
+  problems.push(
+    ...featureMapProblems({
+      map: JSON.parse(
+        fs.readFileSync(path.join(manual, "feature-map.json"), "utf8"),
+      ),
+      pages: sets,
+      readmes: Object.fromEntries(
+        LANGS.map((l) => [
+          l,
+          fs.readFileSync(path.join(manual, l, "README.md"), "utf8"),
+        ]),
+      ),
+    }),
+  );
 
   const contributing = fs.readFileSync(
     path.join(root, "CONTRIBUTING.md"),
