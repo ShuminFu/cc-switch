@@ -38,6 +38,10 @@ import {
 import { useUpsertMcpServer } from "@/hooks/useMcp";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 
+/** Parser errors are `Error`s; anything else is shown as its string form. */
+const errorText = (e: unknown): string =>
+  (e as { message?: string } | null)?.message || String(e);
+
 interface McpFormModalProps {
   editingId?: string;
   initialData?: McpServer;
@@ -327,8 +331,8 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         }
 
         setConfigError("");
-      } catch (err: any) {
-        const errorMessage = err?.message || String(err);
+      } catch (err) {
+        const errorMessage = errorText(err);
         setConfigError(t("mcp.error.jsonInvalid") + ": " + errorMessage);
       }
     }
@@ -387,8 +391,8 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       } else {
         try {
           serverSpec = tomlToMcpServer(formConfig);
-        } catch (e: any) {
-          const msg = e?.message || String(e);
+        } catch (e) {
+          const msg = errorText(e);
           showConfigError(formatTomlError(msg));
           return;
         }
@@ -410,8 +414,8 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         try {
           const result = parseSmartMcpJson(formConfig);
           serverSpec = result.config as McpServerSpec;
-        } catch (e: any) {
-          const errorMessage = e?.message || String(e);
+        } catch (e) {
+          const errorMessage = errorText(e);
           showConfigError(t("mcp.error.jsonInvalid") + ": " + errorMessage);
           return;
         }
@@ -490,7 +494,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       await upsertMutation.mutateAsync(entry);
       toast.success(t("common.success"), { closeButton: true });
       await onSave();
-    } catch (error: any) {
+    } catch (error) {
       const detail = extractErrorMessage(error);
       const mapped = translateMcpBackendError(detail, t);
       const msg = mapped || detail || t("mcp.error.saveFailed");

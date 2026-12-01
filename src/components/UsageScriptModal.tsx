@@ -1,3 +1,4 @@
+import type { Plugin } from "prettier";
 import React, { useState } from "react";
 import { Play, Wand2, Eye, EyeOff, Save, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
@@ -290,7 +291,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
           { duration: 5000 },
         );
       }
-    } catch (error: any) {
+    } catch (error) {
       // 后端命令 Err(String) 时 invoke 以裸字符串 reject（如瞬时网络失败），
       // 直接读 .message 会得到 undefined。
       toast.error(
@@ -314,7 +315,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       ]);
       const formatted = await prettier.format(script.code, {
         parser: "babel",
-        plugins: [parserBabel as any, pluginEstree as any],
+        plugins: [parserBabel, pluginEstree as Plugin],
         semi: true,
         singleQuote: false,
         tabWidth: 2,
@@ -325,9 +326,9 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
         duration: 1000,
         closeButton: true,
       });
-    } catch (error: any) {
+    } catch (error) {
       toast.error(
-        `${t("usageScript.formatFailed")}: ${error?.message || t("jsonEditor.invalidJson")}`,
+        `${t("usageScript.formatFailed")}: ${(error as { message?: string } | null)?.message || t("jsonEditor.invalidJson")}`,
         {
           duration: 3000,
         },

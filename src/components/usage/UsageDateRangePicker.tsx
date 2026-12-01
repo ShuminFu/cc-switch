@@ -265,6 +265,7 @@ export function UsageDateRangePicker({
               ? "border-primary ring-1 ring-primary/30 bg-primary/5 cursor-pointer"
               : "border-border/50 hover:border-border cursor-pointer",
         )}
+        role="presentation"
         onClick={() => {
           if (!isEndLive) setActiveField(field);
         }}

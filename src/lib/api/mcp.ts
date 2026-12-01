@@ -32,7 +32,7 @@ export const mcpApi = {
 
   async upsertServer(
     id: string,
-    spec: McpServerSpec | Record<string, any>,
+    spec: McpServerSpec | Record<string, unknown>,
   ): Promise<boolean> {
     return await unwrap(mcpCommands.upsertClaudeMcpServer(id, trustArg(spec)));
   },

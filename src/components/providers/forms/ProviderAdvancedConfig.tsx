@@ -69,6 +69,7 @@ export function ProviderAdvancedConfig({
           </div>
           <div className="flex items-center gap-3">
             <div
+              role="presentation"
               className="flex items-center gap-2"
               onClick={(e) => e.stopPropagation()}
             >

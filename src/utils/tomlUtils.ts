@@ -203,7 +203,7 @@ export const extractIdFromToml = (tomlText: string): string => {
     }
 
     if (parsed.mcp && typeof parsed.mcp === "object") {
-      const mcpObj = parsed.mcp as any;
+      const mcpObj = parsed.mcp as { servers?: unknown };
       if (mcpObj.servers && typeof mcpObj.servers === "object") {
         const serverIds = Object.keys(mcpObj.servers);
         if (serverIds.length > 0) {

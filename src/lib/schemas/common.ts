@@ -65,10 +65,12 @@ export const tomlConfigSchema = z.string().superRefine((value, ctx) => {
         }),
       });
     }
-  } catch (e: any) {
+  } catch (e) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: e?.message || i18n.t("validation.tomlParseFailed"),
+      message:
+        (e as { message?: string } | null)?.message ||
+        i18n.t("validation.tomlParseFailed"),
     });
   }
 });

@@ -351,8 +351,15 @@ export function ModelsDevPickerDialog({
                       <div
                         key={entry.key}
                         role="button"
+                        tabIndex={0}
                         aria-pressed={selected?.key === entry.key}
                         onClick={() => toggleEntry(entry)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            toggleEntry(entry);
+                          }
+                        }}
                         className={`flex cursor-pointer items-center gap-3 px-3 py-2 ${
                           selected?.key === entry.key
                             ? "bg-accent/50"

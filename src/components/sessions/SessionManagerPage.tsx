@@ -108,7 +108,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const queryClient = useQueryClient();
   const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
   const { data: scanIssues = [] } = useSessionScanIssuesQuery(dataUpdatedAt);
-  const sessions = data ?? [];
+  const sessions = useMemo(() => data ?? [], [data]);
   const { data: settingsData } = useSettingsQuery();
   // 后端监听会话目录，有变化时推送（SESS-08）：刷新列表与当前打开的会话
   useTauriEvent("sessions-changed", () => {

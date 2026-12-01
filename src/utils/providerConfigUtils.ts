@@ -667,6 +667,7 @@ const TOML_BASIC_STRING_ESCAPES: Record<string, string> = {
 };
 
 const escapeTomlBasicString = (value: string): string =>
+  // eslint-disable-next-line no-control-regex -- TOML basic strings must escape control characters
   value.replace(/["\\\u0000-\u001f]/g, (ch) => {
     const escaped = TOML_BASIC_STRING_ESCAPES[ch];
     if (escaped) return escaped;

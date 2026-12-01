@@ -79,7 +79,7 @@ export interface UsageScript {
     url?: string; // 请求 URL
     method?: string; // HTTP 方法
     headers?: Record<string, string>; // 请求头
-    body?: any; // 请求体
+    body?: unknown; // 请求体
   };
 }
 
