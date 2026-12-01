@@ -7,7 +7,7 @@ import {
 } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,7 @@ import {
   buildLocalProxyRequestOverrides,
   formatRequestOverrideObject,
 } from "@/lib/requestOverrides";
-import { providersApi, settingsApi, type AppId } from "@/lib/api";
+import { settingsApi, type AppId } from "@/lib/api";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import type {
   ProviderCategory,
@@ -29,7 +29,6 @@ import type {
   ClaudeApiKeyField,
 } from "@/types";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
-import { OpenCodeFormFields } from "./OpenCodeFormFields";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import { hasApiKeyField } from "@/utils/providerConfigUtils";
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
@@ -44,10 +43,7 @@ import {
   validateProviderSubmit,
   type SubmitMessage,
 } from "./helpers/validateProviderSubmit";
-import {
-  resolveOpencodeProviderKey,
-  selectSettingsConfig,
-} from "./adapters/submitPayload";
+import { selectSettingsConfig } from "./adapters/submitPayload";
 import {
   codexApiFormatFromWireApi,
   extractCodexWireApi,
@@ -57,17 +53,13 @@ import { getCodexCustomTemplate } from "@/config/codexTemplates";
 import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
 import GeminiConfigEditor from "./GeminiConfigEditor";
-import JsonEditor from "@/components/JsonEditor";
-import { Label } from "@/components/ui/label";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { BasicFormFields } from "./BasicFormFields";
-import { type AdditiveKeyApp } from "./AdditiveProviderKeyField";
 import { ClaudeFormFields } from "./ClaudeFormFields";
 import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
 import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
 import { CodexFormFields } from "./CodexFormFields";
 import { GeminiFormFields } from "./GeminiFormFields";
-import { OmoFormFields } from "./OmoFormFields";
 import {
   ProviderAdvancedConfig,
   type PricingModelSourceOption,
@@ -87,9 +79,6 @@ import {
   useCodexTomlValidation,
   useGeminiConfigState,
   useGeminiCommonConfig,
-  useOmoModelSource,
-  useOpencodeFormState,
-  useOmoDraftState,
   useCopilotAuth,
   useCodexOauth,
 } from "./hooks";
@@ -111,7 +100,6 @@ import {
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { queryKeys } from "@/lib/query/keys";
 import { settingsOf } from "@/types/providerSettings";
-import { useAdditiveProviderKey } from "./hooks/useAdditiveProviderKey";
 
 export { normalizeCodexCatalogModelsForSave } from "./helpers/buildSettingsConfig";
 
@@ -234,9 +222,6 @@ function ProviderFormFull({
     isEditMode,
     initialCategory: initialData?.category,
   });
-  const isOmoCategory = appId === "opencode" && category === "omo";
-  const isOmoSlimCategory = appId === "opencode" && category === "omo-slim";
-  const isAnyOmoCategory = isOmoCategory || isOmoSlimCategory;
 
   useEffect(() => {
     setSelectedPresetId(initialData ? null : "custom");
@@ -704,45 +689,6 @@ function ProviderFormFull({
     selectedPresetId: selectedPresetId ?? undefined,
   });
 
-  // ── Extracted hooks: OpenCode / OMO / OpenClaw ─────────────────────
-
-  const {
-    omoModelOptions,
-    omoModelVariantsMap,
-    omoPresetMetaMap,
-    existingOpencodeKeys,
-  } = useOmoModelSource({ isOmoCategory: isAnyOmoCategory, providerId });
-
-  const {
-    data: opencodeLiveProviderIds = [],
-    isLoading: isOpencodeLiveProviderIdsLoading,
-  } = useQuery({
-    queryKey: queryKeys.opencodeLiveProviderIds,
-    queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
-    enabled: appId === "opencode" && !isAnyOmoCategory,
-  });
-
-  const opencodeForm = useOpencodeFormState({
-    initialData,
-    appId,
-    providerId,
-    onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
-  });
-
-  const initialOmoSettings =
-    appId === "opencode" &&
-    (initialData?.category === "omo" || initialData?.category === "omo-slim")
-      ? initialData.settingsConfig
-      : undefined;
-
-  const omoDraft = useOmoDraftState({
-    initialOmoSettings,
-    isEditMode,
-    appId,
-    category,
-  });
-
   const apiKeyLink = useApiKeyLink({
     appId,
     category,
@@ -805,45 +751,6 @@ function ProviderFormFull({
   };
   const migratedAppState = adapter.useAppState?.(appStateContext);
 
-  // LEGACY (REF-19 migration): OpenCode provider key
-  const legacyKeyBindings: Partial<
-    Record<
-      FullFormAppId,
-      {
-        app: AdditiveKeyApp;
-        value: string;
-        onChange: (key: string) => void;
-        takenKeys: string[];
-        liveIds: string[];
-        liveIdsLoading: boolean;
-      }
-    >
-  > = {
-    opencode: isAnyOmoCategory
-      ? undefined
-      : {
-          app: "opencode",
-          value: opencodeForm.opencodeProviderKey,
-          onChange: opencodeForm.setOpencodeProviderKey,
-          takenKeys: existingOpencodeKeys,
-          liveIds: opencodeLiveProviderIds,
-          liveIdsLoading: isOpencodeLiveProviderIdsLoading,
-        },
-  };
-  const additiveKeyBinding = legacyKeyBindings[appId];
-  const legacyProviderKey = useAdditiveProviderKey({
-    isEditMode,
-    providerId,
-    ...(additiveKeyBinding ?? {
-      app: "openclaw",
-      value: "",
-      onChange: () => {},
-      takenKeys: [],
-      liveIds: [],
-      liveIdsLoading: false,
-    }),
-  });
-
   const [isCommonConfigModalOpen, setIsCommonConfigModalOpen] = useState(false);
 
   const shouldApplyLocalProxyRequestOverrides =
@@ -889,10 +796,6 @@ function ProviderFormFull({
       setApiFormat: setLocalCodexApiFormat,
     },
     gemini: { resetConfig: resetGeminiConfig },
-    opencode: {
-      resetState: opencodeForm.resetOpencodeState,
-      resetOmoDraft: omoDraft.resetOmoDraftState,
-    },
   });
 
   // 各应用专属字段（REF-19：按应用查表，只渲染当前应用的那一项）
@@ -1054,43 +957,6 @@ function ProviderFormFull({
         speedTestEndpoints={speedTestEndpoints}
       />
     ),
-    opencode: () =>
-      isAnyOmoCategory ? (
-        <OmoFormFields
-          modelOptions={omoModelOptions}
-          modelVariantsMap={omoModelVariantsMap}
-          presetMetaMap={omoPresetMetaMap}
-          agents={omoDraft.omoAgents}
-          onAgentsChange={omoDraft.setOmoAgents}
-          categories={category === "omo" ? omoDraft.omoCategories : undefined}
-          onCategoriesChange={
-            category === "omo" ? omoDraft.setOmoCategories : undefined
-          }
-          otherFieldsStr={omoDraft.omoOtherFieldsStr}
-          onOtherFieldsStrChange={omoDraft.setOmoOtherFieldsStr}
-          isSlim={category === "omo-slim"}
-        />
-      ) : (
-        <OpenCodeFormFields
-          npm={opencodeForm.opencodeNpm}
-          onNpmChange={opencodeForm.handleOpencodeNpmChange}
-          apiKey={opencodeForm.opencodeApiKey}
-          onApiKeyChange={opencodeForm.handleOpencodeApiKeyChange}
-          category={category}
-          shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
-          websiteUrl={apiKeyLink.websiteUrl}
-          isPartner={apiKeyLink.isPartner}
-          partnerPromotionKey={apiKeyLink.partnerPromotionKey}
-          baseUrl={opencodeForm.opencodeBaseUrl}
-          onBaseUrlChange={opencodeForm.handleOpencodeBaseUrlChange}
-          headers={opencodeForm.opencodeHeaders}
-          onHeadersChange={opencodeForm.handleOpencodeHeadersChange}
-          models={opencodeForm.opencodeModels}
-          onModelsChange={opencodeForm.handleOpencodeModelsChange}
-          extraOptions={opencodeForm.opencodeExtraOptions}
-          onExtraOptionsChange={opencodeForm.handleOpencodeExtraOptionsChange}
-        />
-      ),
   };
 
   // 配置编辑器：各应用使用不同的编辑器（REF-19：按应用查表）
@@ -1140,43 +1006,6 @@ function ProviderFormFull({
         {settingsConfigErrorField}
       </>
     ),
-    opencode: () =>
-      isAnyOmoCategory ? (
-        <div className="space-y-2">
-          <Label>{t("provider.configJson")}</Label>
-          <JsonEditor
-            value={omoDraft.mergedOmoJsonPreview}
-            onChange={() => {}}
-            rows={14}
-            showValidation={false}
-            language="json"
-            darkMode={isDarkMode}
-          />
-        </div>
-      ) : (
-        <>
-          <div className="space-y-2">
-            <Label htmlFor="settingsConfig">{t("provider.configJson")}</Label>
-            <JsonEditor
-              value={form.getValues("settingsConfig")}
-              onChange={(config) => form.setValue("settingsConfig", config)}
-              placeholder={`{
-          "npm": "@ai-sdk/openai-compatible",
-          "options": {
-            "baseURL": "https://your-api-endpoint.com",
-            "apiKey": "your-api-key-here"
-          },
-          "models": {}
-        }`}
-              rows={14}
-              showValidation={true}
-              language="json"
-              darkMode={isDarkMode}
-            />
-          </div>
-          {settingsConfigErrorField}
-        </>
-      ),
     claude: () => (
       <>
         <CommonConfigEditor
@@ -1198,10 +1027,6 @@ function ProviderFormFull({
     ),
   };
 
-  const additiveKeyChecks = (
-    modelCount?: number,
-  ): AppSubmit["checks"]["providerKey"] =>
-    additiveKeyBinding ? legacyProviderKey.check(modelCount) : undefined;
   const legacySubmit: Partial<Record<FullFormAppId, () => AppSubmit>> = {
     claude: () => {
       const templateValidation =
@@ -1280,43 +1105,11 @@ function ProviderFormFull({
       },
       meta: { kind: "gemini", commonConfigEnabled: useGeminiCommonConfigFlag },
     }),
-    opencode: () => ({
-      checks: isAnyOmoCategory
-        ? { omoOtherFieldsStr: omoDraft.omoOtherFieldsStr }
-        : {
-            providerKey: additiveKeyChecks(
-              Object.keys(opencodeForm.opencodeModels).length,
-            ),
-          },
-      managedAuth: {
-        presetProviderType: templatePreset?.providerType,
-        baseUrl,
-      },
-      settingsConfig: isAnyOmoCategory
-        ? {
-            kind: "omo",
-            category: category === "omo" ? "omo" : "omo-slim",
-            agents: omoDraft.omoAgents,
-            categories: omoDraft.omoCategories,
-            otherFieldsStr: omoDraft.omoOtherFieldsStr,
-          }
-        : { kind: "editor" },
-      providerKey: () =>
-        resolveOpencodeProviderKey({
-          key: opencodeForm.opencodeProviderKey,
-          category,
-          isEditMode,
-        }),
-      presetCategory: isAnyOmoCategory ? category : undefined,
-      meta: { kind: "plain" },
-    }),
   };
 
   const legacyAppState = (): AppFormState => ({
     fields: appFields[appId]!(),
     configEditor: configEditors[appId]!(),
-    keyField: additiveKeyBinding ? legacyProviderKey.field : undefined,
-    hidesSharedSections: isAnyOmoCategory,
     applyPreset: (entry) => adapter.applyPreset!(entry, presetApplyContext()),
     resetForCustom: () => adapter.resetForCustom?.(presetApplyContext()),
     submit: legacySubmit[appId]!,

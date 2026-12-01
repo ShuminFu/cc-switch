@@ -16,7 +16,6 @@ import type {
   ClaudeApiKeyField,
   CodexApiFormat,
   CodexChatReasoning,
-  OpenCodeProviderConfig,
   PromptCacheRoutingMode,
   ProviderCategory,
   ProviderMeta,
@@ -222,9 +221,5 @@ export interface PresetApplyContext {
       env: Record<string, unknown>,
       config: Record<string, unknown>,
     ) => void;
-  };
-  opencode: {
-    resetState: (config?: OpenCodeProviderConfig) => void;
-    resetOmoDraft: () => void;
   };
 }
