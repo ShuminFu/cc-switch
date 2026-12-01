@@ -23,6 +23,7 @@ use crate::services::ProxyService;
 
 mod codex_body;
 mod harness;
+mod observability_ob;
 mod routing_rt;
 mod soak;
 pub(crate) mod tls_fixture;
@@ -646,6 +647,10 @@ fn hard_budget(
         thresholds: vec![50, 80, 100],
         action: BudgetAction::Block,
         enabled: true,
+        project_id: None,
+        week_start: None,
+        rolling_hours: None,
+        unpriced_usd_per_mtok: None,
     }
 }
 

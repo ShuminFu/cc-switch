@@ -1,20 +1,37 @@
-//! Budgets with thresholds and soft/hard enforcement (CO-01).
+//! Budgets with thresholds and soft/hard enforcement (CO-01, OB-01, OB-02).
 //!
-//! A budget caps spend for one scope (everything, one app, or one provider)
-//! over a local day or month. Crossing a threshold (50/80/100% by default)
-//! records one `budget_threshold` activity event per budget, threshold and
-//! period. At 100% the budget's action applies to proxied requests:
+//! A budget caps spend for one scope over a period:
+//!
+//! * scopes: everything, one app, one provider (CO-01), **every session**
+//!   ("max $5 per session") or **one project** (OB-01). Sessions and projects
+//!   are identified like the RT-05 routing conditions: the request's session
+//!   id and the app's active project profile id (`proxy_request_logs.session_id`
+//!   / `project_id`);
+//! * periods: local day, local calendar week with a configurable first day,
+//!   local month, or a rolling window of N hours (OB-02).
+//!
+//! Crossing a threshold (50/80/100% by default) records one
+//! `budget_threshold` activity event per budget, threshold and period (and
+//! session, for session budgets). At 100% the budget's action applies to
+//! proxied requests:
 //!
 //! * `notify`: nothing beyond the event;
 //! * `throttle`: requests for the scope are spaced [`THROTTLE_INTERVAL`] apart;
-//! * `block`: requests fail with the existing `PROVIDER_LIMIT_EXCEEDED` error
-//!   (the same path as FEAT-02 per-provider limits).
+//! * `block`: requests fail with a protocol-shaped "budget exceeded" error
+//!   naming the budget (provider-level budgets reuse the FEAT-02
+//!   `PROVIDER_LIMIT_EXCEEDED` path so failover can skip the provider).
+//!
+//! OB-06: a budget may opt in to pricing unpriced usage (rows stored at cost 0
+//! with tokens because the model has no price) at a fallback rate per million
+//! tokens, so unknown models do not slip under the cap.
 
 use super::{load_json, local_midnight_ts, save_json};
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
+use crate::services::sql_helpers::fresh_input_sql;
 use crate::services::usage_stats::{effective_usage_log_filter, folded_app_type_sql};
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -23,6 +40,9 @@ const ALERT_STATE_KEY: &str = "usage_budget_alert_state";
 
 /// Minimum spacing between requests of a throttled scope.
 pub const THROTTLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Longest rolling window (31 days).
+pub const MAX_ROLLING_HOURS: u32 = 24 * 31;
 
 #[cfg_attr(
     test,
@@ -35,6 +55,17 @@ pub enum BudgetScope {
     Global,
     App,
     Provider,
+    /// Every session on its own (optionally of one app).
+    Session,
+    /// One project (optionally of one app).
+    Project,
+}
+
+impl BudgetScope {
+    /// Scopes that depend on the request rather than on the provider.
+    pub fn is_request_scope(self) -> bool {
+        matches!(self, Self::Session | Self::Project)
+    }
 }
 
 #[cfg_attr(
@@ -46,7 +77,11 @@ pub enum BudgetScope {
 #[serde(rename_all = "lowercase")]
 pub enum BudgetPeriod {
     Daily,
+    /// Local calendar week starting on [`Budget::week_start`].
+    Weekly,
     Monthly,
+    /// The last [`Budget::rolling_hours`] hours.
+    Rolling,
 }
 
 #[cfg_attr(
@@ -81,13 +116,26 @@ pub struct Budget {
     pub id: String,
     pub name: String,
     pub scope: BudgetScope,
-    /// App id for `app` and `provider` scopes.
+    /// App id for `app` and `provider` scopes; optional app filter for
+    /// `session` and `project` scopes.
     #[serde(default)]
     pub app: Option<String>,
     /// Provider id for the `provider` scope.
     #[serde(default)]
     pub provider_id: Option<String>,
+    /// Project (profile) id for the `project` scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub project_id: Option<String>,
     pub period: BudgetPeriod,
+    /// First day of a weekly period: 0 = Monday … 6 = Sunday (default Monday).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub week_start: Option<u8>,
+    /// Window length of a rolling period in hours (e.g. 5 or 168).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub rolling_hours: Option<u32>,
     pub amount_usd: f64,
     /// Percentages (1..=1000) that raise an activity event when crossed.
     #[serde(default = "default_thresholds")]
@@ -95,6 +143,22 @@ pub struct Budget {
     pub action: BudgetAction,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// OB-06: price unpriced usage at this rate (USD per million tokens).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub unpriced_usd_per_mtok: Option<f64>,
+}
+
+fn has_text(v: &Option<String>) -> bool {
+    v.as_deref().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn fold_app(a: &str) -> &str {
+    if a == "claude-desktop" {
+        "claude"
+    } else {
+        a
+    }
 }
 
 impl Budget {
@@ -114,28 +178,84 @@ impl Budget {
                 "budget thresholds must be between 1 and 1000".into(),
             ));
         }
-        let has = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if self.week_start.is_some_and(|d| d > 6) {
+            return Err(AppError::InvalidInput(
+                "week start must be 0 (Monday) to 6 (Sunday)".into(),
+            ));
+        }
+        if self.period == BudgetPeriod::Rolling
+            && !self
+                .rolling_hours
+                .is_some_and(|h| (1..=MAX_ROLLING_HOURS).contains(&h))
+        {
+            return Err(AppError::InvalidInput(format!(
+                "rolling budgets need a window of 1 to {MAX_ROLLING_HOURS} hours"
+            )));
+        }
+        if self
+            .unpriced_usd_per_mtok
+            .is_some_and(|r| !r.is_finite() || r < 0.0)
+        {
+            return Err(AppError::InvalidInput(
+                "the fallback price must be a non-negative number".into(),
+            ));
+        }
         match self.scope {
-            BudgetScope::Global => Ok(()),
-            BudgetScope::App if has(&self.app) => Ok(()),
-            BudgetScope::Provider if has(&self.app) && has(&self.provider_id) => Ok(()),
+            BudgetScope::Global | BudgetScope::Session => Ok(()),
+            BudgetScope::App if has_text(&self.app) => Ok(()),
+            BudgetScope::Provider if has_text(&self.app) && has_text(&self.provider_id) => Ok(()),
+            BudgetScope::Project if has_text(&self.project_id) => Ok(()),
+            BudgetScope::Project => Err(AppError::InvalidInput(
+                "project budgets need a project".into(),
+            )),
             _ => Err(AppError::InvalidInput(
                 "budget scope needs an app (and a provider for provider budgets)".into(),
             )),
         }
     }
 
-    /// Whether this budget covers requests of `app` sent to `provider_id`.
+    fn app_matches(&self, app: &str) -> bool {
+        self.app
+            .as_deref()
+            .filter(|a| !a.trim().is_empty())
+            .is_none_or(|a| fold_app(a) == fold_app(app))
+    }
+
+    /// Whether this provider-level budget covers requests of `app` sent to
+    /// `provider_id`. Session and project budgets depend on the request and
+    /// are checked by [`request_enforcement`] instead.
     pub fn applies_to(&self, app: &str, provider_id: &str) -> bool {
-        let fold = |a: &str| if a == "claude-desktop" { "claude" } else { a }.to_string();
         match self.scope {
             BudgetScope::Global => true,
-            BudgetScope::App => self.app.as_deref().map(fold) == Some(fold(app)),
+            BudgetScope::App => self.app.as_deref().map(fold_app) == Some(fold_app(app)),
             BudgetScope::Provider => {
                 self.app.as_deref() == Some(app) && self.provider_id.as_deref() == Some(provider_id)
             }
+            BudgetScope::Session | BudgetScope::Project => false,
         }
     }
+
+    /// Whether this budget covers a request described by `req`.
+    pub fn covers(&self, req: &RequestScope<'_>) -> bool {
+        match self.scope {
+            BudgetScope::Session => req.session_id.is_some() && self.app_matches(req.app),
+            BudgetScope::Project => {
+                req.project_id.is_some()
+                    && req.project_id == self.project_id.as_deref()
+                    && self.app_matches(req.app)
+            }
+            _ => req.provider_id.is_some_and(|p| self.applies_to(req.app, p)),
+        }
+    }
+}
+
+/// What identifies a request for budgets (OB-01).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RequestScope<'a> {
+    pub app: &'a str,
+    pub provider_id: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub project_id: Option<&'a str>,
 }
 
 #[cfg_attr(
@@ -151,41 +271,108 @@ pub struct BudgetStatus {
     pub remaining_usd: f64,
     /// Spent / amount × 100.
     pub percent: f64,
-    /// `YYYY-MM-DD` (daily) or `YYYY-MM` (monthly).
+    /// `YYYY-MM-DD` (daily), `week-YYYY-MM-DD` (weekly, first day),
+    /// `YYYY-MM` (monthly) or `rolling-<N>h`.
     pub period_key: String,
     pub exceeded: bool,
+    /// Session budgets: the session measured (the latest one in the period
+    /// unless a request named one). `None` for other scopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub session_id: Option<String>,
 }
 
-/// Local bounds of the period containing `now`:
+/// Bounds of one budget period: detail rows in `[start_ts, end_ts)`,
+/// rollup days in `[first_day, day_after_last)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    pub start_ts: i64,
+    pub end_ts: i64,
+    pub first_day: NaiveDate,
+    pub day_after_last: NaiveDate,
+    pub key: String,
+}
+
+/// Local bounds of the daily / monthly period containing `now`:
 /// `(start_ts, end_ts, first_day, day_after_last, key)`.
+#[cfg(test)]
 pub(crate) fn period_bounds<Tz: TimeZone>(
     period: BudgetPeriod,
     now: &DateTime<Tz>,
 ) -> (i64, i64, NaiveDate, NaiveDate, String) {
+    let w = window(period, None, None, now);
+    (w.start_ts, w.end_ts, w.first_day, w.day_after_last, w.key)
+}
+
+/// The period of `budget` containing `now`.
+pub fn budget_window<Tz: TimeZone>(budget: &Budget, now: &DateTime<Tz>) -> Window {
+    window(budget.period, budget.week_start, budget.rolling_hours, now)
+}
+
+/// Period containing `now`. Calendar periods start at local midnight (DST
+/// aware, see [`local_midnight_ts`]); a rolling window is exactly
+/// `hours × 3600` seconds long whatever the clock does.
+pub fn window<Tz: TimeZone>(
+    period: BudgetPeriod,
+    week_start: Option<u8>,
+    rolling_hours: Option<u32>,
+    now: &DateTime<Tz>,
+) -> Window {
     let tz = now.timezone();
     let today = now.date_naive();
-    let (first, next, key) = match period {
-        BudgetPeriod::Daily => (
+    let calendar = |first: NaiveDate, next: NaiveDate, key: String| Window {
+        start_ts: local_midnight_ts(&tz, first),
+        end_ts: local_midnight_ts(&tz, next),
+        first_day: first,
+        day_after_last: next,
+        key,
+    };
+    match period {
+        BudgetPeriod::Daily => calendar(
             today,
             today.succ_opt().unwrap_or(today),
             today.format("%Y-%m-%d").to_string(),
         ),
+        BudgetPeriod::Weekly => {
+            let start = u32::from(week_start.unwrap_or(0).min(6));
+            let back = (today.weekday().num_days_from_monday() + 7 - start) % 7;
+            let first = today - Duration::days(i64::from(back));
+            calendar(
+                first,
+                first + Duration::days(7),
+                format!("week-{}", first.format("%Y-%m-%d")),
+            )
+        }
         BudgetPeriod::Monthly => {
             let first = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
-            (
+            calendar(
                 first,
                 next_month_first(first),
                 today.format("%Y-%m").to_string(),
             )
         }
-    };
-    (
-        local_midnight_ts(&tz, first),
-        local_midnight_ts(&tz, next),
-        first,
-        next,
-        key,
-    )
+        BudgetPeriod::Rolling => {
+            let hours = rolling_hours.unwrap_or(5).clamp(1, MAX_ROLLING_HOURS);
+            let end_ts = now.timestamp() + 1;
+            let start_ts = end_ts - i64::from(hours) * 3600;
+            // Rollups are whole local days: only days entirely inside the
+            // window count (in practice rollups only exist for old days).
+            let start_day = tz
+                .timestamp_opt(start_ts, 0)
+                .single()
+                .map(|d| d.date_naive())
+                .unwrap_or(today);
+            let first = start_day.succ_opt().unwrap_or(start_day);
+            let last = today.max(first);
+            Window {
+                start_ts,
+                end_ts,
+                first_day: first,
+                day_after_last: last,
+                key: format!("rolling-{hours}h"),
+            }
+        }
+    }
 }
 
 pub(crate) fn next_month_first(first: NaiveDate) -> NaiveDate {
@@ -197,32 +384,72 @@ pub(crate) fn next_month_first(first: NaiveDate) -> NaiveDate {
     .unwrap_or(first)
 }
 
-/// Spend filter: everything, one (folded) app, or one provider of one app.
+/// Spend filter: everything, one (folded) app, one provider of one app, one
+/// session or one project; optionally pricing unpriced rows (OB-06).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SpendScope<'a> {
     pub app: Option<&'a str>,
     pub provider_id: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub project_id: Option<&'a str>,
+    pub unpriced_usd_per_mtok: Option<f64>,
 }
 
 impl<'a> SpendScope<'a> {
     pub fn of(budget: &'a Budget) -> Self {
+        let app = budget.app.as_deref().filter(|a| !a.trim().is_empty());
+        let base = Self {
+            unpriced_usd_per_mtok: budget.unpriced_usd_per_mtok.filter(|r| *r > 0.0),
+            ..Self::default()
+        };
         match budget.scope {
-            BudgetScope::Global => Self::default(),
-            BudgetScope::App => Self {
-                app: budget.app.as_deref(),
-                provider_id: None,
-            },
+            BudgetScope::Global => base,
+            BudgetScope::App => Self { app, ..base },
             BudgetScope::Provider => Self {
-                app: budget.app.as_deref(),
+                app,
                 provider_id: budget.provider_id.as_deref(),
+                ..base
+            },
+            BudgetScope::Session => Self { app, ..base },
+            BudgetScope::Project => Self {
+                app,
+                project_id: budget.project_id.as_deref(),
+                ..base
             },
         }
     }
 }
 
+/// SQL for the cost of a row, plus unpriced tokens at `rate` (OB-06):
+/// a row is unpriced when it has tokens but cost 0 and is neither a response
+/// cache hit nor from a free (multiplier 0) provider.
+fn row_cost_sql(alias: &str, rate: Option<f64>, detail: bool) -> String {
+    let cost = format!("CAST({alias}.total_cost_usd AS REAL)");
+    let Some(rate) = rate else {
+        return cost;
+    };
+    let tokens = format!(
+        "({} + {alias}.output_tokens + {alias}.cache_read_tokens + {alias}.cache_creation_tokens)",
+        fresh_input_sql(alias)
+    );
+    let extra = if detail {
+        format!(
+            " AND COALESCE({alias}.request_tag, '') <> 'cache_hit' \
+             AND CAST({alias}.cost_multiplier AS REAL) <> 0"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "({cost} + CASE WHEN {cost} <= 0 AND {tokens} > 0{extra} \
+         THEN {tokens} * {rate:.12} / 1000000.0 ELSE 0 END)"
+    )
+}
+
 /// Spend in USD for `[start_ts, end_ts)` (detail rows) plus rollup days in
 /// `[first_day, day_after_last)`. Uses the dashboard's effective-row filter so
 /// session-log duplicates of proxied requests are not double counted.
+/// Session spend only counts detail rows (rollups carry no session).
 pub(crate) fn spend_between(
     db: &Database,
     scope: SpendScope<'_>,
@@ -232,6 +459,17 @@ pub(crate) fn spend_between(
     day_after_last: NaiveDate,
 ) -> Result<f64, AppError> {
     let conn = lock_conn!(db.conn);
+    spend_between_on_conn(&conn, scope, start_ts, end_ts, first_day, day_after_last)
+}
+
+pub(crate) fn spend_between_on_conn(
+    conn: &rusqlite::Connection,
+    scope: SpendScope<'_>,
+    start_ts: i64,
+    end_ts: i64,
+    first_day: NaiveDate,
+    day_after_last: NaiveDate,
+) -> Result<f64, AppError> {
     let mut detail = vec![
         effective_usage_log_filter("l"),
         "l.created_at >= ?".to_string(),
@@ -269,20 +507,65 @@ pub(crate) fn spend_between(
         }
         _ => {}
     }
+    if let Some(session) = scope.session_id {
+        detail.push("l.session_id = ?".to_string());
+        detail_params.push(Box::new(session.to_string()));
+        rollup.push("0".to_string());
+    }
+    if let Some(project) = scope.project_id {
+        for (conds, params, alias) in [
+            (&mut detail, &mut detail_params, "l"),
+            (&mut rollup, &mut rollup_params, "r"),
+        ] {
+            conds.push(format!("{alias}.project_id = ?"));
+            params.push(Box::new(project.to_string()));
+        }
+    }
+    let rate = scope.unpriced_usd_per_mtok;
     let sql = format!(
         "SELECT COALESCE(SUM(c), 0) FROM (
-            SELECT CAST(l.total_cost_usd AS REAL) AS c FROM proxy_request_logs l
+            SELECT {} AS c FROM proxy_request_logs l
              WHERE {}
             UNION ALL
-            SELECT CAST(r.total_cost_usd AS REAL) FROM usage_daily_rollups r WHERE {}
+            SELECT {} FROM usage_daily_rollups r WHERE {}
         )",
+        row_cost_sql("l", rate, true),
         detail.join(" AND "),
+        row_cost_sql("r", rate, false),
         rollup.join(" AND ")
     );
     detail_params.extend(rollup_params);
     let refs: Vec<&dyn rusqlite::ToSql> = detail_params.iter().map(|p| p.as_ref()).collect();
     conn.query_row(&sql, refs.as_slice(), |row| row.get::<_, f64>(0))
         .map_err(|e| AppError::Database(e.to_string()))
+}
+
+/// The session with the latest request in `[start_ts, end_ts)` (optionally
+/// of one folded app): what a session budget shows when no request names one.
+fn latest_session(
+    conn: &rusqlite::Connection,
+    app: Option<&str>,
+    start_ts: i64,
+    end_ts: i64,
+) -> Option<String> {
+    let mut sql = String::from(
+        "SELECT session_id FROM proxy_request_logs
+          WHERE session_id IS NOT NULL AND session_id <> ''
+            AND created_at >= ?1 AND created_at < ?2",
+    );
+    if app.is_some() {
+        sql.push_str(&format!(" AND {} = ?3", folded_app_type_sql("app_type")));
+    }
+    sql.push_str(" ORDER BY created_at DESC LIMIT 1");
+    let result = match app {
+        Some(app) => conn.query_row(&sql, rusqlite::params![start_ts, end_ts, app], |r| {
+            r.get::<_, String>(0)
+        }),
+        None => conn.query_row(&sql, rusqlite::params![start_ts, end_ts], |r| {
+            r.get::<_, String>(0)
+        }),
+    };
+    result.optional().ok().flatten()
 }
 
 pub fn list_budgets(db: &Database) -> Vec<Budget> {
@@ -303,13 +586,47 @@ pub fn save_budgets(db: &Database, budgets: &[Budget]) -> Result<(), AppError> {
     save_json(db, BUDGETS_KEY, &budgets)
 }
 
+/// Status of `budget` now. Session budgets measure the latest session.
 pub fn status_of<Tz: TimeZone>(
     db: &Database,
     budget: &Budget,
     now: &DateTime<Tz>,
 ) -> Result<BudgetStatus, AppError> {
-    let (start, end, first, next, key) = period_bounds(budget.period, now);
-    let spent = spend_between(db, SpendScope::of(budget), start, end, first, next)?;
+    let conn = lock_conn!(db.conn);
+    status_on_conn(&conn, budget, now, None)
+}
+
+/// Status of `budget` now; a session budget measures `session_id` when
+/// given, else the latest session.
+pub fn status_on_conn<Tz: TimeZone>(
+    conn: &rusqlite::Connection,
+    budget: &Budget,
+    now: &DateTime<Tz>,
+    session_id: Option<&str>,
+) -> Result<BudgetStatus, AppError> {
+    let w = budget_window(budget, now);
+    let mut scope = SpendScope::of(budget);
+    let mut session = None;
+    if budget.scope == BudgetScope::Session {
+        session = match session_id {
+            Some(s) => Some(s.to_string()),
+            None => latest_session(conn, scope.app, w.start_ts, w.end_ts),
+        };
+    }
+    let spent = match (budget.scope, session.as_deref()) {
+        (BudgetScope::Session, None) => 0.0,
+        (_, s) => {
+            scope.session_id = s;
+            spend_between_on_conn(
+                conn,
+                scope,
+                w.start_ts,
+                w.end_ts,
+                w.first_day,
+                w.day_after_last,
+            )?
+        }
+    };
     let percent = if budget.amount_usd > 0.0 {
         spent / budget.amount_usd * 100.0
     } else {
@@ -320,8 +637,9 @@ pub fn status_of<Tz: TimeZone>(
         spent_usd: spent,
         remaining_usd: (budget.amount_usd - spent).max(0.0),
         percent,
-        period_key: key,
+        period_key: w.key,
         exceeded: spent >= budget.amount_usd,
+        session_id: session,
     })
 }
 
@@ -331,20 +649,36 @@ struct AlertState {
     fired: Vec<u32>,
 }
 
+/// Key under which thresholds fire once: the period, plus the session for
+/// session budgets (a new session re-arms them).
+fn alert_key(status: &BudgetStatus) -> String {
+    match &status.session_id {
+        Some(s) => format!("{}:{s}", status.period_key),
+        None => status.period_key.clone(),
+    }
+}
+
 /// Highest threshold newly crossed by `status` (all lower ones are marked
-/// as fired too, so a jump from 0 to 100% yields a single event).
+/// as fired too, so a jump from 0 to 100% yields a single event). Rolling
+/// windows re-arm a threshold once spend falls back below it.
 fn newly_crossed(state: &mut AlertState, status: &BudgetStatus) -> Option<u32> {
-    if state.period != status.period_key {
+    let key = alert_key(status);
+    if state.period != key {
         *state = AlertState {
-            period: status.period_key.clone(),
+            period: key,
             fired: Vec::new(),
         };
+    }
+    if status.budget.period == BudgetPeriod::Rolling {
+        state
+            .fired
+            .retain(|t| status.percent + 1e-9 >= f64::from(*t));
     }
     let mut crossed: Option<u32> = None;
     let mut thresholds = status.budget.thresholds.clone();
     thresholds.sort_unstable();
     for t in thresholds {
-        if status.percent + 1e-9 >= t as f64 && !state.fired.contains(&t) {
+        if status.percent + 1e-9 >= f64::from(t) && !state.fired.contains(&t) {
             state.fired.push(t);
             crossed = Some(t);
         }
@@ -382,6 +716,7 @@ pub fn check_thresholds<Tz: TimeZone>(
                     "spentUsd": format!("{:.2}", status.spent_usd),
                     "amountUsd": format!("{:.2}", budget.amount_usd),
                     "period": status.period_key,
+                    "sessionId": status.session_id,
                     "action": budget.action,
                 }),
             );
@@ -400,7 +735,19 @@ pub struct Enforcement {
     pub throttle: bool,
 }
 
-/// Enforcement for a request of `app` to `provider_id` right now.
+fn enforce(out: &mut Enforcement, budget: &Budget, exceeded: bool) {
+    if !exceeded {
+        return;
+    }
+    match budget.action {
+        BudgetAction::Block => out.blocked_by.push(budget.name.clone()),
+        BudgetAction::Throttle => out.throttle = true,
+        BudgetAction::Notify => {}
+    }
+}
+
+/// Enforcement of provider-level budgets (global / app / provider) for a
+/// request of `app` to `provider_id` right now.
 pub fn enforcement_for(
     db: &Database,
     app: &str,
@@ -415,28 +762,75 @@ pub fn enforcement_for(
         {
             continue;
         }
-        if status_of(db, &budget, &now)?.exceeded {
-            match budget.action {
-                BudgetAction::Block => out.blocked_by.push(budget.name.clone()),
-                BudgetAction::Throttle => out.throttle = true,
-                BudgetAction::Notify => {}
-            }
-        }
+        let exceeded = status_of(db, &budget, &now)?.exceeded;
+        enforce(&mut out, &budget, exceeded);
     }
     Ok(out)
 }
 
-/// One-line summary for the tray menu: the first enabled global budget (or
-/// the first enabled budget). `None` when no budget is configured.
-pub fn tray_summary(db: &Database) -> Option<(f64, f64, BudgetPeriod)> {
-    let budgets: Vec<Budget> = list_budgets(db).into_iter().filter(|b| b.enabled).collect();
-    let pick = budgets
-        .iter()
-        .find(|b| b.scope == BudgetScope::Global)
-        .or_else(|| budgets.first())?;
-    let status = status_of(db, pick, &Local::now()).ok()?;
-    Some((status.remaining_usd, pick.amount_usd, pick.period))
+/// OB-01: enforcement of session and project budgets for a request of `app`
+/// in `session_id` with the active project `project_id`. Without such
+/// budgets the database is only read for the budget list.
+pub fn request_enforcement(
+    db: &Database,
+    app: &str,
+    session_id: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<Enforcement, AppError> {
+    let budgets: Vec<Budget> = list_budgets(db)
+        .into_iter()
+        .filter(|b| b.enabled && b.action != BudgetAction::Notify && b.scope.is_request_scope())
+        .collect();
+    let mut out = Enforcement::default();
+    if budgets.is_empty() {
+        return Ok(out);
+    }
+    let req = RequestScope {
+        app,
+        provider_id: None,
+        session_id,
+        project_id,
+    };
+    let now = Local::now();
+    let conn = lock_conn!(db.conn);
+    for budget in budgets.iter().filter(|b| b.covers(&req)) {
+        let exceeded = status_on_conn(&conn, budget, &now, session_id)?.exceeded;
+        enforce(&mut out, budget, exceeded);
+    }
+    Ok(out)
 }
+
+/// Every enabled budget covering `req`, with its status for that request
+/// (session budgets measure `req.session_id`), sorted by percent descending.
+pub fn statuses_for_request<Tz: TimeZone>(
+    conn: &rusqlite::Connection,
+    budgets: &[Budget],
+    req: &RequestScope<'_>,
+    now: &DateTime<Tz>,
+) -> Result<Vec<BudgetStatus>, AppError> {
+    let mut out = Vec::new();
+    for budget in budgets.iter().filter(|b| b.enabled && b.covers(req)) {
+        out.push(status_on_conn(conn, budget, now, req.session_id)?);
+    }
+    out.sort_by(|a, b| b.percent.total_cmp(&a.percent));
+    Ok(out)
+}
+
+/// One tray line per enabled budget (at most [`TRAY_MAX`]): global budgets
+/// first, then the rest in list order.
+pub fn tray_summary(db: &Database) -> Vec<BudgetStatus> {
+    let mut budgets: Vec<Budget> = list_budgets(db).into_iter().filter(|b| b.enabled).collect();
+    budgets.sort_by_key(|b| b.scope != BudgetScope::Global);
+    let now = Local::now();
+    budgets
+        .iter()
+        .take(TRAY_MAX)
+        .filter_map(|b| status_of(db, b, &now).ok())
+        .collect()
+}
+
+/// Budgets listed in the tray menu.
+pub const TRAY_MAX: usize = 5;
 
 /// Throttle gate: returns how long a request of `key` must wait so that
 /// requests are at least `interval` apart, and reserves its slot.
@@ -455,177 +849,5 @@ pub fn reserve_throttle_slot(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::services::activity::ActivityKind;
-
-    fn budget(id: &str, scope: BudgetScope, amount: f64, action: BudgetAction) -> Budget {
-        Budget {
-            id: id.into(),
-            name: format!("budget {id}"),
-            scope,
-            app: (scope != BudgetScope::Global).then(|| "claude".to_string()),
-            provider_id: (scope == BudgetScope::Provider).then(|| "p1".to_string()),
-            period: BudgetPeriod::Monthly,
-            amount_usd: amount,
-            thresholds: default_thresholds(),
-            action,
-            enabled: true,
-        }
-    }
-
-    pub(crate) fn insert_log(
-        db: &Database,
-        id: &str,
-        app: &str,
-        provider: &str,
-        cost: f64,
-        ts: i64,
-    ) {
-        let conn = db.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
-                total_cost_usd, latency_ms, status_code, created_at)
-             VALUES (?1, ?2, ?3, 'm', ?4, 10, 200, ?5)",
-            rusqlite::params![id, provider, app, cost.to_string(), ts],
-        )
-        .unwrap();
-    }
-
-    fn threshold_events(db: &Database) -> usize {
-        db.list_activity(100)
-            .unwrap()
-            .iter()
-            .filter(|e| e.kind == ActivityKind::BudgetThreshold.as_str())
-            .count()
-    }
-
-    #[test]
-    fn validation_rejects_bad_budgets() {
-        let mut b = budget("a", BudgetScope::App, 10.0, BudgetAction::Notify);
-        assert!(b.validate().is_ok());
-        b.amount_usd = 0.0;
-        assert!(b.validate().is_err());
-        let mut b = budget("a", BudgetScope::Provider, 10.0, BudgetAction::Notify);
-        b.provider_id = None;
-        assert!(b.validate().is_err());
-        let mut b = budget("a", BudgetScope::Global, 10.0, BudgetAction::Notify);
-        b.thresholds = vec![0];
-        assert!(b.validate().is_err());
-    }
-
-    #[test]
-    fn spend_respects_scope_and_period() {
-        let db = Database::memory().unwrap();
-        let now = Local::now();
-        let ts = now.timestamp();
-        insert_log(&db, "a", "claude", "p1", 1.0, ts);
-        insert_log(&db, "b", "claude", "p2", 2.0, ts);
-        insert_log(&db, "c", "codex", "p1", 4.0, ts);
-        insert_log(&db, "d", "claude-desktop", "p9", 8.0, ts);
-        // Last year: outside every current period.
-        insert_log(&db, "old", "claude", "p1", 100.0, ts - 400 * 86400);
-
-        let global = budget("g", BudgetScope::Global, 100.0, BudgetAction::Notify);
-        assert!((status_of(&db, &global, &now).unwrap().spent_usd - 15.0).abs() < 1e-9);
-        let app = budget("a", BudgetScope::App, 100.0, BudgetAction::Notify);
-        // claude-desktop folds into claude, like the dashboard.
-        assert!((status_of(&db, &app, &now).unwrap().spent_usd - 11.0).abs() < 1e-9);
-        let provider = budget("p", BudgetScope::Provider, 100.0, BudgetAction::Notify);
-        assert!((status_of(&db, &provider, &now).unwrap().spent_usd - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn crossing_a_threshold_records_one_event_per_period() {
-        let db = Database::memory().unwrap();
-        save_budgets(
-            &db,
-            &[budget("g", BudgetScope::Global, 10.0, BudgetAction::Notify)],
-        )
-        .unwrap();
-        let now = Local::now();
-        insert_log(&db, "a", "claude", "p1", 6.0, now.timestamp());
-
-        assert_eq!(check_thresholds(&db, now).unwrap(), vec![("g".into(), 50)]);
-        // Same period, nothing new crossed: no further event.
-        assert!(check_thresholds(&db, now).unwrap().is_empty());
-        assert_eq!(threshold_events(&db), 1);
-
-        // Jumping past 80 and 100 at once yields a single (highest) event.
-        insert_log(&db, "b", "claude", "p1", 5.0, now.timestamp());
-        assert_eq!(check_thresholds(&db, now).unwrap(), vec![("g".into(), 100)]);
-        assert!(check_thresholds(&db, now).unwrap().is_empty());
-        assert_eq!(threshold_events(&db), 2);
-    }
-
-    #[test]
-    fn new_period_resets_fired_thresholds() {
-        let mut state = AlertState::default();
-        let mut status = BudgetStatus {
-            budget: budget("g", BudgetScope::Global, 10.0, BudgetAction::Notify),
-            spent_usd: 6.0,
-            remaining_usd: 4.0,
-            percent: 60.0,
-            period_key: "2026-10".into(),
-            exceeded: false,
-        };
-        assert_eq!(newly_crossed(&mut state, &status), Some(50));
-        assert_eq!(newly_crossed(&mut state, &status), None);
-        status.period_key = "2026-11".into();
-        assert_eq!(newly_crossed(&mut state, &status), Some(50));
-    }
-
-    #[test]
-    fn enforcement_blocks_and_throttles_only_exceeded_matching_budgets() {
-        let db = Database::memory().unwrap();
-        let ts = Local::now().timestamp();
-        insert_log(&db, "a", "claude", "p1", 12.0, ts);
-        save_budgets(
-            &db,
-            &[
-                budget("block", BudgetScope::Provider, 10.0, BudgetAction::Block),
-                budget("thr", BudgetScope::App, 10.0, BudgetAction::Throttle),
-                budget("big", BudgetScope::Global, 1000.0, BudgetAction::Block),
-                budget("note", BudgetScope::Global, 1.0, BudgetAction::Notify),
-            ],
-        )
-        .unwrap();
-
-        let e = enforcement_for(&db, "claude", "p1").unwrap();
-        assert_eq!(e.blocked_by, vec!["budget block".to_string()]);
-        assert!(e.throttle);
-        let e = enforcement_for(&db, "claude", "p2").unwrap();
-        assert!(e.blocked_by.is_empty());
-        assert!(e.throttle);
-        assert_eq!(
-            enforcement_for(&db, "codex", "p1").unwrap(),
-            Enforcement::default()
-        );
-    }
-
-    #[test]
-    fn throttle_slots_space_requests() {
-        let slots = std::sync::Mutex::new(HashMap::new());
-        let t0 = std::time::Instant::now();
-        let i = std::time::Duration::from_secs(5);
-        assert_eq!(
-            reserve_throttle_slot(&slots, "k", i, t0),
-            std::time::Duration::ZERO
-        );
-        assert_eq!(reserve_throttle_slot(&slots, "k", i, t0), i);
-        assert_eq!(reserve_throttle_slot(&slots, "k", i, t0), i * 2);
-        assert_eq!(
-            reserve_throttle_slot(&slots, "other", i, t0),
-            std::time::Duration::ZERO
-        );
-    }
-
-    #[test]
-    fn monthly_bounds_cover_the_whole_month() {
-        let now = Local.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
-        let (_, _, first, next, key) = period_bounds(BudgetPeriod::Monthly, &now);
-        assert_eq!(first, NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
-        assert_eq!(next, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
-        assert_eq!(key, "2026-12");
-    }
-}
+#[path = "budget_tests.rs"]
+mod tests;

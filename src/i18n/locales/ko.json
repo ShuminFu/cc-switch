@@ -88,7 +88,14 @@
     "enableTeammates": "팀메이트 모드",
     "enableToolSearch": "도구 검색 사용",
     "effortMax": "최대 노력 사고",
-    "disableAutoUpgrade": "자동 업그레이드 끄기"
+    "disableAutoUpgrade": "자동 업그레이드 끄기",
+    "statusLine": "CC Switch 상태 줄",
+    "statusLineTitle": "상태 줄",
+    "statusLineDescription": "Claude Code 프롬프트 아래에 공급자, 세션 비용, 오늘 지출, 가장 가까운 예산을 표시합니다(cc-switch-cli statusline). 공급자를 전환해도 유지되며, 제거하면 기존 상태 줄이 복원됩니다.",
+    "statusLineHint": "실행: {{command}}",
+    "statusLineInstalled": "Claude Code에 상태 줄을 추가했습니다",
+    "statusLineRemoved": "Claude Code에서 상태 줄을 제거했습니다",
+    "statusLineFailed": "상태 줄을 업데이트할 수 없습니다: {{detail}}"
   },
   "header": {
     "viewOnGithub": "GitHub에서 보기",
@@ -1743,7 +1750,7 @@
     "budgets": {
       "title": "예산",
       "subtitle": "알림, 속도 제한 또는 차단이 포함된 지출 한도",
-      "description": "예산은 전체 사용량, 앱 하나 또는 공급자 하나의 지출을 일 또는 월 단위로 제한합니다. 임계값을 넘으면 기간당 한 번 활동 이벤트가 기록됩니다.",
+      "description": "예산은 전체, 앱 하나, 공급자 하나, 각 세션 또는 프로젝트 하나의 지출을 일·주·월 또는 롤링 기간 단위로 제한합니다. 임계값을 넘으면 기간마다 한 번 활동 이벤트가 기록됩니다.",
       "empty": "아직 예산이 없습니다.",
       "spentOf": "{{amount}} 중 {{spent}} 사용({{percent}}%)",
       "enabled": "사용",
@@ -1763,17 +1770,33 @@
       "scope": {
         "global": "전체 사용량",
         "app": "앱 하나",
-        "provider": "공급자 하나"
+        "provider": "공급자 하나",
+        "session": "세션별",
+        "project": "프로젝트 하나"
       },
       "period": {
         "daily": "일간",
-        "monthly": "월간"
+        "monthly": "월간",
+        "weekly": "매주",
+        "rolling": "롤링 기간"
       },
       "action": {
         "notify": "알림",
         "throttle": "속도 제한",
         "block": "차단"
-      }
+      },
+      "project": "프로젝트",
+      "chooseProject": "프로젝트 선택",
+      "allApps": "모든 앱",
+      "weekStart": "주 시작 요일",
+      "rollingHours": "기간(시간)",
+      "rollingPeriod": "최근 {{hours}}시간",
+      "weeklyPeriod": "매주({{day}} 시작)",
+      "unpricedRate": "가격 없는 사용량(USD / 100만 토큰)",
+      "unpricedRatePlaceholder": "계산 안 함",
+      "unpricedNote": "가격 없는 사용량을 {{rate}} / 100만 토큰으로 계산",
+      "latestSession": "최근 세션 {{id}}",
+      "noSession": "이 기간에 세션 없음"
     },
     "forecast": {
       "title": "월말 예측",
@@ -1790,7 +1813,8 @@
       "daily": "일별 합계",
       "button": "내보내기",
       "done": "{{path}}(으)로 내보냈습니다",
-      "failed": "내보내기 실패: {{error}}"
+      "failed": "내보내기 실패: {{error}}",
+      "savings": "캐시 절감액"
     },
     "projects": {
       "tab": "프로젝트",
@@ -1930,6 +1954,25 @@
       "errorRate": "오류율",
       "avgLatency": "평균 지연 시간",
       "empty": "이 기간에는 트래픽이 없습니다."
+    },
+    "latencyP50P95": "지연 p50 / p95",
+    "ttftP50P95": "첫 토큰 p50 / p95",
+    "latencyTrend": "지연 추이",
+    "latencyTrendLabel": "{{name}}의 시간별 지연 중앙값",
+    "savings": {
+      "tab": "절감액",
+      "total": "절감",
+      "promptCache": "프롬프트 캐시",
+      "responseCache": "응답 캐시",
+      "hits": "캐시 적중",
+      "description": "프롬프트 캐시: 캐시 읽기를 입력 단가에서 캐시 읽기 단가를 뺀 금액으로 계산합니다. 응답 캐시: 캐시된 답변을 공급자에게 요청했을 때 들었을 비용입니다."
+    },
+    "unpricedNotice": {
+      "summary": "{{requests}}개 요청({{tokens}} 토큰)이 가격이 없는 모델을 사용하여 합계와 예산에서 $0으로 계산됩니다.",
+      "tokens": "{{tokens}} 토큰",
+      "addPrice": "가격 추가",
+      "addPriceFor": "{{model}} 가격 추가",
+      "more": "외 {{n}}개"
     }
   },
   "usageScript": {

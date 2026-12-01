@@ -88,7 +88,14 @@
     "enableTeammates": "Teammates モード",
     "enableToolSearch": "Tool Search を有効化",
     "effortMax": "最大強度思考",
-    "disableAutoUpgrade": "自動アップグレードを無効化"
+    "disableAutoUpgrade": "自動アップグレードを無効化",
+    "statusLine": "CC Switch ステータスライン",
+    "statusLineTitle": "ステータスライン",
+    "statusLineDescription": "Claude Code のプロンプトの下に、プロバイダー、セッションの費用、今日の支出、最も上限に近い予算を表示します（cc-switch-cli statusline）。プロバイダーを切り替えても維持され、削除すると元のステータスラインに戻ります。",
+    "statusLineHint": "実行コマンド: {{command}}",
+    "statusLineInstalled": "Claude Code にステータスラインを追加しました",
+    "statusLineRemoved": "Claude Code からステータスラインを削除しました",
+    "statusLineFailed": "ステータスラインを更新できませんでした: {{detail}}"
   },
   "header": {
     "viewOnGithub": "GitHub で見る",
@@ -1743,7 +1750,7 @@
     "budgets": {
       "title": "予算",
       "subtitle": "通知・スロットル・ブロック付きの支出上限",
-      "description": "予算は全体、1 つのアプリ、または 1 つのプロバイダーの支出を日単位または月単位で制限します。しきい値を超えると期間ごとに 1 回だけアクティビティが記録されます。",
+      "description": "予算は、全体・アプリ単位・プロバイダー単位・セッションごと・プロジェクト単位の支出を、日・週・月またはローリング期間で制限します。しきい値を超えると期間ごとに 1 回アクティビティイベントが記録されます。",
       "empty": "予算はまだありません。",
       "spentOf": "{{spent}} / {{amount}}（{{percent}}%）",
       "enabled": "有効",
@@ -1763,17 +1770,33 @@
       "scope": {
         "global": "すべての使用量",
         "app": "1 つのアプリ",
-        "provider": "1 つのプロバイダー"
+        "provider": "1 つのプロバイダー",
+        "session": "セッションごと",
+        "project": "1 つのプロジェクト"
       },
       "period": {
         "daily": "毎日",
-        "monthly": "毎月"
+        "monthly": "毎月",
+        "weekly": "毎週",
+        "rolling": "ローリング期間"
       },
       "action": {
         "notify": "通知のみ",
         "throttle": "スロットル",
         "block": "ブロック"
-      }
+      },
+      "project": "プロジェクト",
+      "chooseProject": "プロジェクトを選択",
+      "allApps": "すべてのアプリ",
+      "weekStart": "週の開始日",
+      "rollingHours": "期間（時間）",
+      "rollingPeriod": "直近 {{hours}} 時間",
+      "weeklyPeriod": "毎週（{{day}}開始）",
+      "unpricedRate": "未設定価格の使用量（USD / 100 万トークン）",
+      "unpricedRatePlaceholder": "計上しない",
+      "unpricedNote": "未設定価格の使用量を {{rate}} / 100 万トークンで計上",
+      "latestSession": "最新のセッション {{id}}",
+      "noSession": "この期間のセッションなし"
     },
     "forecast": {
       "title": "月末予測",
@@ -1790,7 +1813,8 @@
       "daily": "日別合計",
       "button": "エクスポート",
       "done": "{{path}} にエクスポートしました",
-      "failed": "エクスポートに失敗しました: {{error}}"
+      "failed": "エクスポートに失敗しました: {{error}}",
+      "savings": "キャッシュによる節約"
     },
     "projects": {
       "tab": "プロジェクト",
@@ -1930,6 +1954,25 @@
       "errorRate": "エラー率",
       "avgLatency": "平均レイテンシー",
       "empty": "この期間のトラフィックはありません。"
+    },
+    "latencyP50P95": "レイテンシ p50 / p95",
+    "ttftP50P95": "最初のトークン p50 / p95",
+    "latencyTrend": "レイテンシの推移",
+    "latencyTrendLabel": "{{name}} のレイテンシ中央値の推移",
+    "savings": {
+      "tab": "節約額",
+      "total": "節約額",
+      "promptCache": "プロンプトキャッシュ",
+      "responseCache": "レスポンスキャッシュ",
+      "hits": "キャッシュヒット",
+      "description": "プロンプトキャッシュ: キャッシュ読み取りを入力単価からキャッシュ読み取り単価を引いた額で計算。レスポンスキャッシュ: キャッシュした回答を上流に送っていた場合の費用。"
+    },
+    "unpricedNotice": {
+      "summary": "{{requests}} 件のリクエスト（{{tokens}} トークン）は価格のないモデルを使っており、合計と予算では $0 として扱われます。",
+      "tokens": "{{tokens}} トークン",
+      "addPrice": "価格を追加",
+      "addPriceFor": "{{model}} の価格を追加",
+      "more": "ほか {{n}} 件"
     }
   },
   "usageScript": {

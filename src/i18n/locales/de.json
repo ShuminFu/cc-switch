@@ -88,7 +88,14 @@
     "enableTeammates": "Teammates-Modus",
     "enableToolSearch": "Tool-Suche aktivieren",
     "effortMax": "Maximaler Denkaufwand",
-    "disableAutoUpgrade": "Automatische Updates deaktivieren"
+    "disableAutoUpgrade": "Automatische Updates deaktivieren",
+    "statusLine": "CC Switch-Statuszeile",
+    "statusLineTitle": "Statuszeile",
+    "statusLineDescription": "Zeigt unter der Claude-Code-Eingabe den Anbieter, die Kosten der Sitzung, die heutigen Ausgaben und das nächste Budget an (cc-switch-cli statusline). Bleibt beim Anbieterwechsel erhalten; beim Entfernen wird Ihre eigene Statuszeile wiederhergestellt.",
+    "statusLineHint": "Führt aus: {{command}}",
+    "statusLineInstalled": "Statuszeile zu Claude Code hinzugefügt",
+    "statusLineRemoved": "Statuszeile aus Claude Code entfernt",
+    "statusLineFailed": "Statuszeile konnte nicht aktualisiert werden: {{detail}}"
   },
   "header": {
     "viewOnGithub": "Auf GitHub ansehen",
@@ -1743,7 +1750,7 @@
     "budgets": {
       "title": "Budgets",
       "subtitle": "Ausgabengrenzen mit Hinweis, Drosselung oder Sperre",
-      "description": "Budgets begrenzen die Ausgaben für alles, eine App oder einen Anbieter pro Tag oder Monat. Das Überschreiten einer Schwelle erzeugt pro Zeitraum ein Aktivitätsereignis.",
+      "description": "Budgets begrenzen die Ausgaben für alles, eine App, einen Anbieter, jede Sitzung oder ein Projekt pro Tag, Woche, Monat oder rollierendem Zeitfenster. Beim Überschreiten eines Schwellenwerts wird pro Zeitraum einmal ein Aktivitätsereignis erfasst.",
       "empty": "Noch keine Budgets.",
       "spentOf": "{{spent}} von {{amount}} ({{percent}}%)",
       "enabled": "Aktiviert",
@@ -1763,17 +1770,33 @@
       "scope": {
         "global": "Gesamte Nutzung",
         "app": "Eine App",
-        "provider": "Ein Anbieter"
+        "provider": "Ein Anbieter",
+        "session": "Jede Sitzung",
+        "project": "Ein Projekt"
       },
       "period": {
         "daily": "Täglich",
-        "monthly": "Monatlich"
+        "monthly": "Monatlich",
+        "weekly": "Wöchentlich",
+        "rolling": "Rollierendes Fenster"
       },
       "action": {
         "notify": "Hinweis",
         "throttle": "Drosseln",
         "block": "Sperren"
-      }
+      },
+      "project": "Projekt",
+      "chooseProject": "Projekt wählen",
+      "allApps": "Alle Apps",
+      "weekStart": "Woche beginnt am",
+      "rollingHours": "Fenster (Stunden)",
+      "rollingPeriod": "Letzte {{hours}} Std.",
+      "weeklyPeriod": "Wöchentlich ab {{day}}",
+      "unpricedRate": "Unbepreiste Nutzung (USD / 1 Mio. Token)",
+      "unpricedRatePlaceholder": "Nicht gezählt",
+      "unpricedNote": "unbepreiste Nutzung zu {{rate}} / 1 Mio. Token",
+      "latestSession": "letzte Sitzung {{id}}",
+      "noSession": "keine Sitzung in diesem Zeitraum"
     },
     "forecast": {
       "title": "Prognose zum Monatsende",
@@ -1790,7 +1813,8 @@
       "daily": "Tagessummen",
       "button": "Exportieren",
       "done": "Exportiert nach {{path}}",
-      "failed": "Export fehlgeschlagen: {{error}}"
+      "failed": "Export fehlgeschlagen: {{error}}",
+      "savings": "Cache-Einsparungen"
     },
     "projects": {
       "tab": "Projekte",
@@ -1930,6 +1954,25 @@
       "errorRate": "Fehlerquote",
       "avgLatency": "Ø Latenz",
       "empty": "Kein Traffic in diesem Zeitraum."
+    },
+    "latencyP50P95": "Latenz p50 / p95",
+    "ttftP50P95": "Erstes Token p50 / p95",
+    "latencyTrend": "Latenzverlauf",
+    "latencyTrendLabel": "Median-Latenz im Zeitverlauf für {{name}}",
+    "savings": {
+      "tab": "Einsparungen",
+      "total": "Gespart",
+      "promptCache": "Prompt-Cache",
+      "responseCache": "Antwort-Cache",
+      "hits": "Cache-Treffer",
+      "description": "Prompt-Cache: Cache-Lesezugriffe zum Eingabepreis abzüglich des Cache-Lesepreises. Antwort-Cache: was die zwischengespeicherten Antworten beim Anbieter gekostet hätten."
+    },
+    "unpricedNotice": {
+      "summary": "{{requests}} Anfragen ({{tokens}} Token) nutzen Modelle ohne Preis und zählen in Summen und Budgets als $0.",
+      "tokens": "{{tokens}} Token",
+      "addPrice": "Preis hinzufügen",
+      "addPriceFor": "Preis für {{model}} hinzufügen",
+      "more": "und {{n}} weitere"
     }
   },
   "usageScript": {

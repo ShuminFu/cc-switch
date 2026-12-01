@@ -813,23 +813,30 @@ pub fn create_tray_menu(
         }
     }
 
-    // CO-01: remaining budget (first global budget, else the first one).
-    if let Some((remaining, amount, period)) =
-        crate::services::usage_controls::budget::tray_summary(&app_state.db)
-    {
-        let period = match period {
-            crate::services::usage_controls::budget::BudgetPeriod::Daily => tray_texts.budget_daily,
-            crate::services::usage_controls::budget::BudgetPeriod::Monthly => {
-                tray_texts.budget_monthly
-            }
-        };
-        let label = format!(
-            "{}: ${remaining:.2} / ${amount:.2} ({period})",
-            tray_texts.budget_left
-        );
-        let budget_item = MenuItem::with_id(app, "budget_remaining", label, false, None::<&str>)
+    // CO-01 / OB-01: remaining budget per enabled budget (global ones first).
+    let budgets = crate::services::usage_controls::budget::tray_summary(&app_state.db);
+    if !budgets.is_empty() {
+        let header = MenuItem::with_id(
+            app,
+            "budget_header",
+            tray_texts.budget_left,
+            false,
+            None::<&str>,
+        )
+        .map_err(|e| AppError::Message(format!("create budget menu item failed: {e}")))?;
+        menu_builder = menu_builder.item(&header);
+        for (i, status) in budgets.iter().enumerate() {
+            let item = MenuItem::with_id(
+                app,
+                format!("budget_remaining_{i}"),
+                format!("  {}", tray_texts.budget_label(status)),
+                false,
+                None::<&str>,
+            )
             .map_err(|e| AppError::Message(format!("create budget menu item failed: {e}")))?;
-        menu_builder = menu_builder.item(&budget_item).separator();
+            menu_builder = menu_builder.item(&item);
+        }
+        menu_builder = menu_builder.separator();
     }
 
     // UX-09: proxy on/off with its address, today's spend, the inspector.

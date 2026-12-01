@@ -229,6 +229,7 @@ pub(super) fn codex_proxy_error_code(error: &ProxyError) -> &'static str {
         ProxyError::AllProvidersCircuitOpen { .. } => "cc_switch_all_providers_circuit_open",
         ProxyError::NoProvidersConfigured => "cc_switch_no_providers_configured",
         ProxyError::ProviderLimitExceeded(_) => "cc_switch_provider_limit_exceeded",
+        ProxyError::BudgetExceeded { .. } => "cc_switch_budget_exceeded",
         ProxyError::MaxRetriesExceeded => "cc_switch_max_retries_exceeded",
         ProxyError::ConfigError(_) => "cc_switch_config_error",
         ProxyError::TransformError(_) => "cc_switch_transform_error",

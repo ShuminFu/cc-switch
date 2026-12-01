@@ -88,7 +88,14 @@
     "enableTeammates": "Teammates 模式",
     "enableToolSearch": "啟用 Tool Search",
     "effortMax": "最大強度思考",
-    "disableAutoUpgrade": "停用自動升級"
+    "disableAutoUpgrade": "停用自動升級",
+    "statusLine": "CC Switch 狀態列",
+    "statusLineTitle": "狀態列",
+    "statusLineDescription": "在 Claude Code 輸入框下方顯示供應商、目前工作階段花費、今日花費和最接近上限的預算（cc-switch-cli statusline）。切換供應商時會保留；移除後恢復你自己的狀態列。",
+    "statusLineHint": "執行：{{command}}",
+    "statusLineInstalled": "已在 Claude Code 中新增狀態列",
+    "statusLineRemoved": "已從 Claude Code 中移除狀態列",
+    "statusLineFailed": "無法更新狀態列：{{detail}}"
   },
   "header": {
     "viewOnGithub": "在 GitHub 上檢視",
@@ -1743,7 +1750,7 @@
     "budgets": {
       "title": "預算",
       "subtitle": "帶提醒、限速或攔截的消費上限",
-      "description": "預算可按天或按月限制全部用量、單一應用或單一供應商的花費。每個週期內跨過門檻時只記錄一次活動事件。",
+      "description": "預算可限制全部用量、單一應用、單一供應商、每個工作階段或單一專案在每日、每週、每月或滾動時間窗口內的花費。超過門檻時，每個週期記錄一次活動事件。",
       "empty": "尚無預算。",
       "spentOf": "{{spent}} / {{amount}}（{{percent}}%）",
       "enabled": "啟用",
@@ -1763,17 +1770,33 @@
       "scope": {
         "global": "全部用量",
         "app": "單一應用",
-        "provider": "單一供應商"
+        "provider": "單一供應商",
+        "session": "每個工作階段",
+        "project": "單一專案"
       },
       "period": {
         "daily": "每日",
-        "monthly": "每月"
+        "monthly": "每月",
+        "weekly": "每週",
+        "rolling": "滾動窗口"
       },
       "action": {
         "notify": "僅提醒",
         "throttle": "限速",
         "block": "攔截"
-      }
+      },
+      "project": "專案",
+      "chooseProject": "選擇專案",
+      "allApps": "全部應用",
+      "weekStart": "每週起始日",
+      "rollingHours": "窗口（小時）",
+      "rollingPeriod": "最近 {{hours}} 小時",
+      "weeklyPeriod": "每週（從{{day}}開始）",
+      "unpricedRate": "未定價用量（美元 / 百萬 token）",
+      "unpricedRatePlaceholder": "不計入",
+      "unpricedNote": "未定價用量按 {{rate}} / 百萬 token 計",
+      "latestSession": "最近工作階段 {{id}}",
+      "noSession": "本週期內沒有工作階段"
     },
     "forecast": {
       "title": "月底預測",
@@ -1790,7 +1813,8 @@
       "daily": "每日彙總",
       "button": "匯出",
       "done": "已匯出到 {{path}}",
-      "failed": "匯出失敗：{{error}}"
+      "failed": "匯出失敗：{{error}}",
+      "savings": "快取節省"
     },
     "projects": {
       "tab": "專案",
@@ -1930,6 +1954,25 @@
       "errorRate": "錯誤率",
       "avgLatency": "平均延遲",
       "empty": "此時間範圍內沒有流量。"
+    },
+    "latencyP50P95": "延遲 p50 / p95",
+    "ttftP50P95": "首字 p50 / p95",
+    "latencyTrend": "延遲趨勢",
+    "latencyTrendLabel": "{{name}} 的中位延遲變化",
+    "savings": {
+      "tab": "節省",
+      "total": "已節省",
+      "promptCache": "提示快取",
+      "responseCache": "回應快取",
+      "hits": "快取命中",
+      "description": "提示快取：快取讀取按輸入單價減去快取讀取單價計算。回應快取：快取答案若請求上游原本會產生的費用。"
+    },
+    "unpricedNotice": {
+      "summary": "{{requests}} 次請求（{{tokens}} token）使用了未定價的模型，在總計和預算中按 $0 計算。",
+      "tokens": "{{tokens}} token",
+      "addPrice": "新增價格",
+      "addPriceFor": "為 {{model}} 新增價格",
+      "more": "另有 {{n}} 個"
     }
   },
   "usageScript": {

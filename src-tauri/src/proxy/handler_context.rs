@@ -219,6 +219,21 @@ impl RequestContext {
             let conn = state.db.conn.lock().unwrap_or_else(|e| e.into_inner());
             crate::services::usage_controls::projects::active_project_on_conn(&conn, app_type_str)
         };
+        // OB-01: session and project budgets (same identification as RT-05).
+        if let Err(budgets) = state
+            .provider_router
+            .request_budget_gate(
+                app_type_str,
+                Some(session_id.as_str()),
+                active_project.as_deref(),
+            )
+            .await
+        {
+            return Err(ProxyError::BudgetExceeded {
+                budgets,
+                protocol: ErrorProtocol::from_app(app_type_str),
+            });
+        }
         let facts = crate::proxy::routing::RequestFacts {
             model: &request_model,
             shape: crate::proxy::routing::RequestShape::Body(body),

@@ -88,7 +88,14 @@
     "enableTeammates": "Modo colegas de equipe",
     "enableToolSearch": "Ativar busca de ferramentas",
     "effortMax": "Raciocínio com esforço máximo",
-    "disableAutoUpgrade": "Desativar atualização automática"
+    "disableAutoUpgrade": "Desativar atualização automática",
+    "statusLine": "Linha de status do CC Switch",
+    "statusLineTitle": "Linha de status",
+    "statusLineDescription": "Mostra abaixo do prompt do Claude Code o provedor, o custo da sessão, o gasto de hoje e o orçamento mais próximo (cc-switch-cli statusline). É mantida ao trocar de provedor; removê-la restaura sua própria linha de status.",
+    "statusLineHint": "Executa: {{command}}",
+    "statusLineInstalled": "Linha de status adicionada ao Claude Code",
+    "statusLineRemoved": "Linha de status removida do Claude Code",
+    "statusLineFailed": "Não foi possível atualizar a linha de status: {{detail}}"
   },
   "header": {
     "viewOnGithub": "Ver no GitHub",
@@ -1743,7 +1750,7 @@
     "budgets": {
       "title": "Orçamentos",
       "subtitle": "Limites de gasto com alertas, redução de ritmo ou bloqueio",
-      "description": "Os orçamentos limitam o gasto de todo o uso, de um app ou de um provedor por dia ou por mês. Ao cruzar um limite, um evento de atividade é registrado uma vez por período.",
+      "description": "Os orçamentos limitam os gastos de tudo, um app, um provedor, cada sessão ou um projeto por dia, semana, mês ou janela móvel. Ao ultrapassar um limite, um evento de atividade é registrado uma vez por período.",
       "empty": "Nenhum orçamento ainda.",
       "spentOf": "{{spent}} de {{amount}} ({{percent}}%)",
       "enabled": "Ativado",
@@ -1763,17 +1770,33 @@
       "scope": {
         "global": "Todo o uso",
         "app": "Um app",
-        "provider": "Um provedor"
+        "provider": "Um provedor",
+        "session": "Cada sessão",
+        "project": "Um projeto"
       },
       "period": {
         "daily": "Diário",
-        "monthly": "Mensal"
+        "monthly": "Mensal",
+        "weekly": "Semanal",
+        "rolling": "Janela móvel"
       },
       "action": {
         "notify": "Notificar",
         "throttle": "Reduzir ritmo",
         "block": "Bloquear"
-      }
+      },
+      "project": "Projeto",
+      "chooseProject": "Escolha um projeto",
+      "allApps": "Todos os apps",
+      "weekStart": "A semana começa em",
+      "rollingHours": "Janela (horas)",
+      "rollingPeriod": "Últimas {{hours}} h",
+      "weeklyPeriod": "Semanal a partir de {{day}}",
+      "unpricedRate": "Uso sem preço (USD / 1 M tokens)",
+      "unpricedRatePlaceholder": "Não contado",
+      "unpricedNote": "uso sem preço a {{rate}} / 1 M tokens",
+      "latestSession": "última sessão {{id}}",
+      "noSession": "nenhuma sessão neste período"
     },
     "forecast": {
       "title": "Previsão de fim de mês",
@@ -1790,7 +1813,8 @@
       "daily": "Totais diários",
       "button": "Exportar",
       "done": "Exportado para {{path}}",
-      "failed": "Falha na exportação: {{error}}"
+      "failed": "Falha na exportação: {{error}}",
+      "savings": "Economia de cache"
     },
     "projects": {
       "tab": "Projetos",
@@ -1930,6 +1954,25 @@
       "errorRate": "Taxa de erros",
       "avgLatency": "Latência média",
       "empty": "Nenhum tráfego neste período."
+    },
+    "latencyP50P95": "Latência p50 / p95",
+    "ttftP50P95": "Primeiro token p50 / p95",
+    "latencyTrend": "Tendência de latência",
+    "latencyTrendLabel": "Latência mediana ao longo do tempo para {{name}}",
+    "savings": {
+      "tab": "Economia",
+      "total": "Economizado",
+      "promptCache": "Cache de prompt",
+      "responseCache": "Cache de respostas",
+      "hits": "Acertos de cache",
+      "description": "Cache de prompt: leituras do cache ao preço de entrada menos o preço de leitura do cache. Cache de respostas: quanto as respostas em cache teriam custado no provedor."
+    },
+    "unpricedNotice": {
+      "summary": "{{requests}} solicitações ({{tokens}} tokens) usam modelos sem preço e contam como US$ 0 nos totais e orçamentos.",
+      "tokens": "{{tokens}} tokens",
+      "addPrice": "Adicionar preço",
+      "addPriceFor": "Adicionar preço para {{model}}",
+      "more": "e mais {{n}}"
     }
   },
   "usageScript": {

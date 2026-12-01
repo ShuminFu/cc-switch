@@ -88,7 +88,14 @@
     "enableTeammates": "Teammates 模式",
     "enableToolSearch": "启用 Tool Search",
     "effortMax": "最大强度思考",
-    "disableAutoUpgrade": "禁用自动升级"
+    "disableAutoUpgrade": "禁用自动升级",
+    "statusLine": "CC Switch 状态栏",
+    "statusLineTitle": "状态栏",
+    "statusLineDescription": "在 Claude Code 输入框下方显示供应商、当前会话花费、今日花费和最接近上限的预算（cc-switch-cli statusline）。切换供应商时会保留；移除后恢复你自己的状态栏。",
+    "statusLineHint": "执行：{{command}}",
+    "statusLineInstalled": "已在 Claude Code 中添加状态栏",
+    "statusLineRemoved": "已从 Claude Code 中移除状态栏",
+    "statusLineFailed": "无法更新状态栏：{{detail}}"
   },
   "header": {
     "viewOnGithub": "在 GitHub 上查看",
@@ -1743,7 +1750,7 @@
     "budgets": {
       "title": "预算",
       "subtitle": "带提醒、限速或拦截的消费上限",
-      "description": "预算可按天或按月限制全部用量、单个应用或单个供应商的花费。每个周期内跨过阈值时只记录一次活动事件。",
+      "description": "预算可限制全部用量、单个应用、单个供应商、每个会话或单个项目在每日、每周、每月或滚动时间窗口内的花费。超过阈值时，每个周期记录一次活动事件。",
       "empty": "暂无预算。",
       "spentOf": "{{spent}} / {{amount}}（{{percent}}%）",
       "enabled": "启用",
@@ -1763,17 +1770,33 @@
       "scope": {
         "global": "全部用量",
         "app": "单个应用",
-        "provider": "单个供应商"
+        "provider": "单个供应商",
+        "session": "每个会话",
+        "project": "单个项目"
       },
       "period": {
         "daily": "每日",
-        "monthly": "每月"
+        "monthly": "每月",
+        "weekly": "每周",
+        "rolling": "滚动窗口"
       },
       "action": {
         "notify": "仅提醒",
         "throttle": "限速",
         "block": "拦截"
-      }
+      },
+      "project": "项目",
+      "chooseProject": "选择项目",
+      "allApps": "全部应用",
+      "weekStart": "每周起始日",
+      "rollingHours": "窗口（小时）",
+      "rollingPeriod": "最近 {{hours}} 小时",
+      "weeklyPeriod": "每周（从{{day}}开始）",
+      "unpricedRate": "未定价用量（美元 / 百万 token）",
+      "unpricedRatePlaceholder": "不计入",
+      "unpricedNote": "未定价用量按 {{rate}} / 百万 token 计",
+      "latestSession": "最近会话 {{id}}",
+      "noSession": "本周期内没有会话"
     },
     "forecast": {
       "title": "月末预测",
@@ -1790,7 +1813,8 @@
       "daily": "每日汇总",
       "button": "导出",
       "done": "已导出到 {{path}}",
-      "failed": "导出失败：{{error}}"
+      "failed": "导出失败：{{error}}",
+      "savings": "缓存节省"
     },
     "projects": {
       "tab": "项目",
@@ -1930,6 +1954,25 @@
       "errorRate": "错误率",
       "avgLatency": "平均延迟",
       "empty": "该时间范围内没有流量。"
+    },
+    "latencyP50P95": "延迟 p50 / p95",
+    "ttftP50P95": "首字 p50 / p95",
+    "latencyTrend": "延迟趋势",
+    "latencyTrendLabel": "{{name}} 的中位延迟变化",
+    "savings": {
+      "tab": "节省",
+      "total": "已节省",
+      "promptCache": "提示缓存",
+      "responseCache": "响应缓存",
+      "hits": "缓存命中",
+      "description": "提示缓存：缓存读取按输入单价减去缓存读取单价计算。响应缓存：缓存答案若请求上游本应产生的费用。"
+    },
+    "unpricedNotice": {
+      "summary": "{{requests}} 次请求（{{tokens}} token）使用了未定价的模型，在总计和预算中按 $0 计算。",
+      "tokens": "{{tokens}} token",
+      "addPrice": "添加价格",
+      "addPriceFor": "为 {{model}} 添加价格",
+      "more": "另有 {{n}} 个"
     }
   },
   "usageScript": {

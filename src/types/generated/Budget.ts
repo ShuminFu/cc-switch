@@ -5,14 +5,31 @@ import type { BudgetScope } from "./BudgetScope";
 
 export type Budget = { id: string, name: string, scope: BudgetScope, 
 /**
- * App id for `app` and `provider` scopes.
+ * App id for `app` and `provider` scopes; optional app filter for
+ * `session` and `project` scopes.
  */
 app: string | null, 
 /**
  * Provider id for the `provider` scope.
  */
-providerId: string | null, period: BudgetPeriod, amountUsd: number, 
+providerId: string | null, 
+/**
+ * Project (profile) id for the `project` scope.
+ */
+projectId?: string, period: BudgetPeriod, 
+/**
+ * First day of a weekly period: 0 = Monday … 6 = Sunday (default Monday).
+ */
+weekStart?: number, 
+/**
+ * Window length of a rolling period in hours (e.g. 5 or 168).
+ */
+rollingHours?: number, amountUsd: number, 
 /**
  * Percentages (1..=1000) that raise an activity event when crossed.
  */
-thresholds: Array<number>, action: BudgetAction, enabled: boolean, };
+thresholds: Array<number>, action: BudgetAction, enabled: boolean, 
+/**
+ * OB-06: price unpriced usage at this rate (USD per million tokens).
+ */
+unpricedUsdPerMtok?: number, };
