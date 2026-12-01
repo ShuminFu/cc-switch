@@ -162,7 +162,14 @@ fn env_conflict_check_lists_overrides_redacted() {
     assert!(c.detail.contains("ANTHROPIC_API_KEY"));
     assert!(!c.detail.contains("SECRETSECRET"));
     assert_eq!(
-        env_conflict_check("codex", Err("boom".into())).status,
+        env_conflict_check(
+            "codex",
+            Err(crate::domain_err!(
+                crate::services::error::EnvErrorKind::File,
+                "env.invalidFilePath"
+            ))
+        )
+        .status,
         CheckStatus::Warn
     );
 }

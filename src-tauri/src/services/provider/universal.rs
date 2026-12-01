@@ -64,10 +64,13 @@ impl ProviderService {
 
     /// 同步统一供应商到各应用
     pub fn sync_universal_to_apps(state: &AppState, id: &str) -> Result<bool, AppError> {
-        let provider = state
-            .db
-            .get_universal_provider(id)?
-            .ok_or_else(|| AppError::Message(crate::tr!("provider.universalNotFound", id)))?;
+        let provider = state.db.get_universal_provider(id)?.ok_or_else(|| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::NotFound,
+                "provider.universalNotFound",
+                id
+            ))
+        })?;
 
         // 同步到 Claude
         if let Some(mut claude_provider) = provider.to_claude_provider() {

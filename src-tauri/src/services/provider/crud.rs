@@ -213,16 +213,18 @@ impl ProviderService {
 
         if provider_id_changed {
             if !app_type.is_additive_mode() {
-                return Err(AppError::Message(
-                    "Only additive-mode providers support changing provider key".to_string(),
-                ));
+                return Err(AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::NotAllowed,
+                    "provider.keyChangeAdditiveOnly"
+                )));
             }
 
             let Some(existing_provider) = existing_provider else {
-                return Err(AppError::Message(format!(
-                    "Original provider '{}' does not exist in app '{}'",
-                    original_id,
-                    app_type.as_str()
+                return Err(AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::NotFound,
+                    "provider.keyChangeOriginalMissing",
+                    id = original_id,
+                    app = app_type.as_str()
                 )));
             };
 
@@ -231,9 +233,10 @@ impl ProviderService {
             // which only checks opencode.json. A rename would orphan that current-state marker
             // and silently break subsequent OMO file syncs. Block it unconditionally.
             if Self::omo_variant(&app_type, existing_provider.category.as_deref()).is_some() {
-                return Err(AppError::Message(
-                    "Provider key cannot be changed for OMO/OMO Slim providers".to_string(),
-                ));
+                return Err(AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::NotAllowed,
+                    "provider.keyChangeOmo"
+                )));
             }
 
             let original_in_live = Self::check_live_config_exists(
@@ -242,10 +245,10 @@ impl ProviderService {
                 Self::provider_live_config_managed(&existing_provider),
             )?;
             if original_in_live {
-                return Err(AppError::Message(
-                    "Provider key cannot be changed after the provider has been added to the app config"
-                        .to_string(),
-                ));
+                return Err(AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::NotAllowed,
+                    "provider.keyChangeAfterAdded"
+                )));
             }
 
             let next_id_in_live = Self::check_live_config_exists(
@@ -259,10 +262,11 @@ impl ProviderService {
                 .is_some()
                 || next_id_in_live
             {
-                return Err(AppError::Message(format!(
-                    "Provider '{}' already exists in app '{}'",
-                    provider.id,
-                    app_type.as_str()
+                return Err(AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::AlreadyExists,
+                    "provider.alreadyExistsInApp",
+                    id = provider.id,
+                    app = app_type.as_str()
                 )));
             }
 
@@ -363,7 +367,11 @@ impl ProviderService {
                         .update_live_backup_from_provider(app_type.as_str(), &provider)
                         .await
                         .map_err(|e| {
-                            AppError::Message(crate::tr!("provider.updateLiveBackupFailed", e))
+                            AppError::from(crate::domain_err!(
+                                crate::services::error::ProviderErrorKind::LiveSync,
+                                "provider.updateLiveBackupFailed",
+                                e
+                            ))
                         })?;
                 }
 
@@ -378,13 +386,22 @@ impl ProviderService {
                         .filter(|t| t.resyncs_live_on_save(live_taken_over))
                     {
                         let svc = &state.proxy_service;
-                        let urls = svc
-                            .takeover_urls()
-                            .await
-                            .map_err(|e| AppError::Message(takeover.live_sync_failed(e)))?;
+                        let urls = svc.takeover_urls().await.map_err(|e| {
+                            AppError::from(crate::domain_err!(
+                                crate::services::error::ProviderErrorKind::LiveSync,
+                                "provider.liveSyncFailed",
+                                e = takeover.live_sync_failed(e)
+                            ))
+                        })?;
                         takeover
                             .sync_live_from_provider(svc, &urls, &provider)
-                            .map_err(|e| AppError::Message(takeover.live_sync_failed(e)))?;
+                            .map_err(|e| {
+                                AppError::from(crate::domain_err!(
+                                    crate::services::error::ProviderErrorKind::LiveSync,
+                                    "provider.liveSyncFailed",
+                                    e = takeover.live_sync_failed(e)
+                                ))
+                            })?;
                     }
                 }
             } else {
@@ -463,7 +480,8 @@ impl ProviderService {
         let db_current = state.db.get_current_provider(app_type.as_str())?;
 
         if local_current.as_deref() == Some(id) || db_current.as_deref() == Some(id) {
-            return Err(AppError::Message(crate::tr!(
+            return Err(AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::NotAllowed,
                 "provider.cannotDeleteCurrent"
             )));
         }
@@ -484,9 +502,10 @@ impl ProviderService {
         crate::services::app_registry::get(&app_type)
             .additive()
             .ok_or_else(|| {
-                AppError::Message(format!(
-                    "App {} does not support remove from live config",
-                    app_type.as_str()
+                AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::NotAllowed,
+                    "provider.removeFromLiveUnsupported",
+                    app = app_type.as_str()
                 ))
             })?
             .remove_from_live_config(state, id)?;

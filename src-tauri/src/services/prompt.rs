@@ -12,7 +12,13 @@ fn get_unix_timestamp() -> Result<i64, AppError> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
-        .map_err(|e| AppError::Message(format!("Failed to get system time: {e}")))
+        .map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ServiceErrorKind::Clock,
+                "prompt.systemTimeFailed",
+                e
+            ))
+        })
 }
 
 pub struct PromptService;
@@ -149,7 +155,10 @@ impl PromptService {
         let file_path = prompt_file_path(&app)?;
 
         if !file_path.exists() {
-            return Err(AppError::Message(crate::tr!("prompt.fileNotFound")));
+            return Err(AppError::from(crate::domain_err!(
+                crate::services::error::ServiceErrorKind::NotFound,
+                "prompt.fileNotFound"
+            )));
         }
 
         let content =

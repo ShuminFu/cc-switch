@@ -479,7 +479,10 @@ fn proxy_running_check(proxy_running: bool) -> HealthCheck {
 
 fn env_conflict_check(
     app: &str,
-    result: Result<Vec<crate::services::env_checker::EnvConflict>, String>,
+    result: Result<
+        Vec<crate::services::env_checker::EnvConflict>,
+        crate::services::error::EnvError,
+    >,
 ) -> HealthCheck {
     let id = format!("env.{app}");
     match result {
@@ -500,7 +503,7 @@ fn env_conflict_check(
                     .join(", ")
             ),
         ),
-        Err(e) => HealthCheck::new(id, CheckStatus::Warn, e),
+        Err(e) => HealthCheck::new(id, CheckStatus::Warn, e.to_string()),
     }
 }
 
@@ -779,7 +782,11 @@ pub async fn run(state: &AppState) -> HealthReport {
     );
 
     // 4. Environment variable conflicts
-    for app in ["claude", "codex", "gemini"] {
+    // (REF-21: the apps with conflicting variables come from the registry)
+    for app in crate::app_config::AppType::all()
+        .filter(|app| !app.entry().env_conflict_keywords.is_empty())
+    {
+        let app = app.as_str();
         checks.push(env_conflict_check(
             app,
             crate::services::env_checker::check_env_conflicts(app),

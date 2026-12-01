@@ -70,12 +70,22 @@ pub fn build_share_link(
     if !include_secrets {
         strip_secrets(&mut config);
     }
-    let config_json = serde_json::to_string(&config)
-        .map_err(|e| AppError::Message(format!("serialize provider config: {e}")))?;
+    let config_json = serde_json::to_string(&config).map_err(|e| {
+        AppError::from(crate::domain_err!(
+            crate::services::error::ServiceErrorKind::Serialize,
+            "deeplink.share.serializeFailed",
+            e
+        ))
+    })?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(config_json);
 
-    let mut url = Url::parse("ccswitch://v1/import")
-        .map_err(|e| AppError::Message(format!("share link base: {e}")))?;
+    let mut url = Url::parse("ccswitch://v1/import").map_err(|e| {
+        AppError::from(crate::domain_err!(
+            crate::services::error::ServiceErrorKind::InvalidInput,
+            "deeplink.share.linkFailed",
+            e
+        ))
+    })?;
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("resource", "provider");

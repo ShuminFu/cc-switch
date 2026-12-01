@@ -210,13 +210,21 @@ pub fn update_toml_common_config_snippet(
     let mut target_doc = if config_toml.trim().is_empty() {
         DocumentMut::new()
     } else {
-        config_toml
-            .parse::<DocumentMut>()
-            .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?
+        config_toml.parse::<DocumentMut>().map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::InvalidConfig,
+                "provider.codexConfigTomlInvalid",
+                e
+            ))
+        })?
     };
-    let source_doc = trimmed
-        .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex common config snippet: {e}")))?;
+    let source_doc = trimmed.parse::<DocumentMut>().map_err(|e| {
+        AppError::from(crate::domain_err!(
+            crate::services::error::ProviderErrorKind::InvalidConfig,
+            "provider.codexCommonSnippetInvalid",
+            e
+        ))
+    })?;
 
     if enabled {
         merge_toml_table_like(target_doc.as_table_mut(), source_doc.as_table());
@@ -659,7 +667,13 @@ async fn sync_current_provider_for_app_respecting_takeover(
                 .proxy_service
                 .update_live_backup_from_provider(app_type.as_str(), provider)
                 .await
-                .map_err(|e| AppError::Message(crate::tr!("provider.updateLiveBackupFailed", e)))?;
+                .map_err(|e| {
+                    AppError::from(crate::domain_err!(
+                        crate::services::error::ProviderErrorKind::LiveSync,
+                        "provider.updateLiveBackupFailed",
+                        e
+                    ))
+                })?;
         }
         return Ok(());
     }

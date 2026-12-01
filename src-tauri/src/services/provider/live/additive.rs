@@ -55,9 +55,10 @@ pub(super) fn write_opencode_provider_live(provider: &Provider) -> Result<(), Ap
                     provider.id
                 );
             } else {
-                return Err(AppError::Message(format!(
-                    "OpenCode provider '{}' has invalid config structure for live config (must contain 'npm' or 'options')",
-                    provider.id
+                return Err(AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::InvalidConfig,
+                    "provider.opencodeInvalidLiveConfig",
+                    id = provider.id
                 )));
             }
         }
@@ -98,9 +99,10 @@ pub(super) fn write_openclaw_provider_live(provider: &Provider) -> Result<(), Ap
                     provider.id
                 );
             } else {
-                return Err(AppError::Message(format!(
-                    "OpenClaw provider '{}' has invalid config structure for live config (must contain 'baseUrl', 'api', or 'models')",
-                    provider.id
+                return Err(AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::InvalidConfig,
+                    "provider.openclawInvalidLiveConfig",
+                    id = provider.id
                 )));
             }
         }

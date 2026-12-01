@@ -204,7 +204,8 @@ impl McpService {
         if failures.is_empty() {
             Ok(())
         } else {
-            Err(AppError::Message(crate::tr!(
+            Err(AppError::from(crate::domain_err!(
+                crate::services::error::ServiceErrorKind::Partial,
                 "mcp.partialSyncFailed",
                 failures = failures.join("; ")
             )))
@@ -325,7 +326,8 @@ impl McpService {
         if failures.is_empty() {
             Ok(total)
         } else {
-            Err(AppError::Message(crate::tr!(
+            Err(AppError::from(crate::domain_err!(
+                crate::services::error::ServiceErrorKind::Partial,
                 "mcp.partialImportFailed",
                 total,
                 failures = failures.join("; ")

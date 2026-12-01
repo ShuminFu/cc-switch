@@ -1261,8 +1261,15 @@ fn rename_rejects_missing_original_provider() {
         ))
         .expect_err("stale originalId should be rejected");
 
+        // REF-22: matched by catalog key, not by (localized) text.
         assert!(
-            err.to_string().contains("Original provider"),
+            matches!(
+                err,
+                crate::error::AppError::Localized {
+                    key: "provider.keyChangeOriginalMissing",
+                    ..
+                }
+            ),
             "expected missing original provider error, got {err:?}"
         );
         assert!(
@@ -1963,5 +1970,69 @@ fn sealed_toml_credentials_are_restored_when_switching() {
         assert!(!grok_live.contains(crate::secret_vault::REF_PREFIX));
 
         crate::secret_vault::set_thread_test_key(None);
+    });
+}
+
+fn error_key(err: &crate::error::AppError) -> Option<&'static str> {
+    match err {
+        crate::error::AppError::Localized { key, .. } => Some(key),
+        _ => None,
+    }
+}
+
+/// REF-22: provider-service errors carry their catalog key to the command
+/// boundary, so callers match on the key instead of (localized) text.
+#[test]
+#[serial]
+fn provider_errors_carry_catalog_keys() {
+    with_test_home(|state, _| {
+        // Renaming is only for additive-mode apps.
+        let mut codex = openclaw_provider("codex-one");
+        codex.settings_config = codex_settings("https://api.example.com/v1", "sk-test");
+        ProviderService::add(state, AppType::Codex, codex.clone(), false).expect("seed codex");
+        let mut renamed = codex.clone();
+        renamed.id = "codex-two".to_string();
+        let err = tauri::async_runtime::block_on(ProviderService::update(
+            state,
+            AppType::Codex,
+            Some("codex-one"),
+            renamed,
+        ))
+        .expect_err("switch-mode rename");
+        assert_eq!(error_key(&err), Some("provider.keyChangeAdditiveOnly"));
+
+        // Switching to a provider that does not exist.
+        let err = tauri::async_runtime::block_on(ProviderService::switch(
+            state,
+            AppType::Codex,
+            "missing",
+        ))
+        .expect_err("missing provider");
+        assert_eq!(error_key(&err), Some("provider.notFoundId"));
+
+        // The current provider cannot be deleted.
+        state
+            .db
+            .set_current_provider(AppType::Codex.as_str(), "codex-one")
+            .expect("set current");
+        let err = ProviderService::delete(state, AppType::Codex, "codex-one")
+            .expect_err("current provider");
+        assert_eq!(error_key(&err), Some("provider.cannotDeleteCurrent"));
+
+        // Renaming onto an id that is already taken.
+        let first = openclaw_provider("claw-a");
+        let second = openclaw_provider("claw-b");
+        ProviderService::add(state, AppType::OpenClaw, first.clone(), false).expect("seed a");
+        ProviderService::add(state, AppType::OpenClaw, second, false).expect("seed b");
+        let mut clash = first;
+        clash.id = "claw-b".to_string();
+        let err = tauri::async_runtime::block_on(ProviderService::update(
+            state,
+            AppType::OpenClaw,
+            Some("claw-a"),
+            clash,
+        ))
+        .expect_err("id taken");
+        assert_eq!(error_key(&err), Some("provider.alreadyExistsInApp"));
     });
 }
