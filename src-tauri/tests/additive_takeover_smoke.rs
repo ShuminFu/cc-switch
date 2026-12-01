@@ -1,5 +1,6 @@
 #![allow(clippy::disallowed_methods)]
-//! FEAT-09 smoke test: proxy takeover for OpenCode, end to end.
+//! FEAT-09 smoke test: proxy takeover for OpenCode, Hermes and OpenClaw, end
+//! to end (the OpenCode flow is described here; the other two mirror it).
 //!
 //! A fake OpenAI-compatible upstream, a real `opencode.json` written by
 //! CC Switch, takeover switched on through `ProxyService`, then a client that
@@ -9,7 +10,9 @@
 //!
 //! The real OpenCode CLI is used too when `CC_SWITCH_SMOKE_OPENCODE` points at
 //! an `opencode` binary (e.g. from `npm i opencode-ai`): it runs
-//! `opencode run -m p1/fake-model …` against the same setup.
+//! `opencode run -m p1/fake-model …` against the same setup. Hermes and
+//! OpenClaw have the same real-client switch (`CC_SWITCH_SMOKE_HERMES`,
+//! `CC_SWITCH_SMOKE_OPENCLAW`).
 
 use std::sync::{Arc, Mutex};
 
@@ -338,5 +341,131 @@ fn hermes_takeover_smoke() {
             "release restores the file byte for byte"
         );
     }
+    rt.block_on(state.proxy_service.stop()).ok();
+}
+
+/// Same for OpenClaw (`models.providers.<id>` with `api: openai-completions`).
+/// The real client runs when `CC_SWITCH_SMOKE_OPENCLAW` points at an
+/// `openclaw` binary (`npm i openclaw`; it needs Node >= 24.16 on `PATH`):
+/// `openclaw agent --local --message "say hi" --model p1/fake-model`.
+#[test]
+fn openclaw_takeover_smoke() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home().to_path_buf();
+    std::env::remove_var("OPENCLAW_STATE_DIR");
+    std::env::remove_var("OPENCLAW_CONFIG_PATH");
+    let openclaw_dir = home.join(".openclaw");
+    let config_path = openclaw_dir.join("openclaw.json");
+
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let state = create_test_state().expect("state");
+    let mut proxy_config = state.db.get_proxy_config().expect("proxy config");
+    proxy_config.listen_port = 0;
+    state
+        .db
+        .update_proxy_config(proxy_config)
+        .expect("ephemeral port");
+
+    let (upstream_port, seen) = rt.block_on(start_upstream());
+    std::fs::create_dir_all(&openclaw_dir).unwrap();
+    std::fs::write(
+        &config_path,
+        "{\n  // kept across takeover\n  models: { mode: \"merge\", providers: {} },\n}\n",
+    )
+    .unwrap();
+    let provider = Provider::with_id(
+        "p1".into(),
+        "Fake".into(),
+        json!({
+            "baseUrl": format!("http://127.0.0.1:{upstream_port}/v1"),
+            "apiKey": "sk-claw-real",
+            "api": "openai-completions",
+            "models": [{ "id": "fake-model", "name": "Fake model" }]
+        }),
+        None,
+    );
+    ProviderService::add(&state, AppType::OpenClaw, provider, true).expect("add provider");
+    let original = std::fs::read_to_string(&config_path).unwrap();
+
+    rt.block_on(state.proxy_service.set_takeover_for_app("openclaw", true))
+        .expect("enable takeover");
+
+    let taken: Value = json5::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    let entry = &taken["models"]["providers"]["p1"];
+    let base_url = entry["baseUrl"].as_str().expect("baseUrl").to_string();
+    let api_key = entry["apiKey"].as_str().expect("apiKey").to_string();
+    assert!(base_url.contains("/openclaw/p/p1"), "{base_url}");
+    assert_ne!(
+        api_key, "sk-claw-real",
+        "real key must not stay in the file"
+    );
+
+    // The fake client: openai-completions → POST {baseUrl}/chat/completions.
+    let text = rt.block_on(async {
+        reqwest::Client::new()
+            .post(format!("{base_url}/chat/completions"))
+            .bearer_auth(&api_key)
+            .json(&json!({
+                "model": "fake-model",
+                "messages": [{"role": "user", "content": "say hi"}],
+                "stream": true
+            }))
+            .send()
+            .await
+            .expect("send")
+            .text()
+            .await
+            .expect("body")
+    });
+    assert!(text.contains(REPLY), "{text}");
+    assert_eq!(
+        seen.lock().unwrap().last().unwrap().1.as_deref(),
+        Some("Bearer sk-claw-real")
+    );
+
+    match std::env::var_os("CC_SWITCH_SMOKE_OPENCLAW") {
+        Some(bin) => {
+            let before = seen.lock().unwrap().len();
+            let out = std::process::Command::new(bin)
+                .args([
+                    "agent",
+                    "--local",
+                    "--message",
+                    "say hi",
+                    "--model",
+                    "p1/fake-model",
+                ])
+                .env("HOME", &home)
+                .env_remove("OPENCLAW_STATE_DIR")
+                .env_remove("OPENCLAW_CONFIG_PATH")
+                .current_dir(&home)
+                .output()
+                .expect("run openclaw");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stdout.contains(REPLY) || stderr.contains(REPLY),
+                "openclaw did not print the upstream reply\nstdout: {stdout}\nstderr: {stderr}"
+            );
+            let seen = seen.lock().unwrap();
+            assert!(seen.len() > before, "openclaw reached the upstream");
+            assert_eq!(
+                seen.last().unwrap().1.as_deref(),
+                Some("Bearer sk-claw-real")
+            );
+        }
+        None => eprintln!(
+            "CC_SWITCH_SMOKE_OPENCLAW not set: real OpenClaw client not exercised (fake client only)"
+        ),
+    }
+
+    rt.block_on(state.proxy_service.set_takeover_for_app("openclaw", false))
+        .expect("disable takeover");
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        original,
+        "release restores the file byte for byte"
+    );
     rt.block_on(state.proxy_service.stop()).ok();
 }
