@@ -573,22 +573,115 @@ pub fn import(
     Ok(result)
 }
 
+/// Value at `path` in `value`.
+fn json_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(value, |node, key| node.get(*key))
+}
+
+fn is_blank(value: &Value) -> bool {
+    value.is_null() || value.as_str() == Some("")
+}
+
+/// A bundle exported without secrets carries blank keys (CCS-906): keep the
+/// local provider's key, as stored (plaintext or keychain reference),
+/// wherever the incoming one is blank.
+fn keep_local_provider_secrets(app: &str, incoming: &mut Value, stored: &Value) {
+    for path in crate::auth::provider_keys::secret_fields(app) {
+        let Some(local) = json_at(stored, path).filter(|v| !is_blank(v)) else {
+            continue;
+        };
+        let pointer: String = path
+            .iter()
+            .map(|key| format!("/{}", key.replace('~', "~0").replace('/', "~1")))
+            .collect();
+        if let Some(slot) = incoming.pointer_mut(&pointer).filter(|v| is_blank(v)) {
+            *slot = local.clone();
+        }
+    }
+    let (Some(incoming_config), Some(stored_config)) = (
+        incoming.get("config").and_then(Value::as_str),
+        stored.get("config").and_then(Value::as_str),
+    ) else {
+        return;
+    };
+    let (Ok(mut incoming_doc), Ok(stored_doc)) = (
+        incoming_config.parse::<toml_edit::DocumentMut>(),
+        stored_config.parse::<toml_edit::DocumentMut>(),
+    ) else {
+        return;
+    };
+    let mut changed = false;
+    for path in crate::auth::provider_keys::toml_secret_paths(app, &stored_doc) {
+        let lookup = |doc: &toml_edit::DocumentMut| -> Option<String> {
+            let mut item = doc.as_item();
+            for key in &path {
+                item = item.get(key.as_str())?;
+            }
+            item.as_str().map(str::to_string)
+        };
+        let (Some(current), Some(local)) = (lookup(&incoming_doc), lookup(&stored_doc)) else {
+            continue;
+        };
+        if !current.is_empty() || local.is_empty() {
+            continue;
+        }
+        let mut item = incoming_doc.as_item_mut();
+        for key in &path {
+            item = &mut item[key.as_str()];
+        }
+        *item = toml_edit::value(local);
+        changed = true;
+    }
+    if changed {
+        incoming["config"] = Value::String(incoming_doc.to_string());
+    }
+}
+
+/// MCP env / header values blanked by [`strip_mcp_secrets`] keep the local
+/// server's values.
+fn keep_local_mcp_secrets(incoming: &mut Value, local: &Value) {
+    for field in ["env", "headers"] {
+        let Some(local_map) = local.get(field).and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(map) = incoming.get_mut(field).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for (name, value) in map.iter_mut() {
+            if is_blank(value) {
+                if let Some(kept) = local_map.get(name).filter(|v| !is_blank(v)) {
+                    *value = kept.clone();
+                }
+            }
+        }
+    }
+}
+
 /// Writes the entities of a verified `bundle` that `selection` names;
-/// anything not selected is left alone.
+/// anything not selected is left alone (CCS-906):
+///
+/// * a bundle without secrets keeps the local keys of existing providers
+///   and MCP servers;
+/// * the database is backed up first and every entity is written in one
+///   transaction, so a failure changes nothing;
+/// * afterwards the live files of an affected current provider are
+///   rewritten (recorded in the switch history) and MCP servers projected.
 pub fn apply(
     state: &AppState,
     bundle: TeamBundle,
     selection: &BundleSelection,
 ) -> Result<TeamBundleImportResult, AppError> {
     let mut result = TeamBundleImportResult::default();
-    // Routing first: an invalid rule set fails the import before anything
-    // else is written.
+
+    // Prepare everything that can fail before anything is written.
     let chosen: Vec<&BundleRouting> = bundle
         .routing
         .iter()
         .filter(|r| selection.routing.contains(&r.app))
         .collect();
-    if !chosen.is_empty() {
+    let routing = if chosen.is_empty() {
+        None
+    } else {
         let mut policy = RoutingPolicy::load(&state.db);
         for entry in chosen {
             let app: AppType = entry.app.parse()?;
@@ -600,21 +693,26 @@ pub fn apply(
             app_policy.aliases = entry.aliases.clone();
             result.routing += 1;
         }
-        // `save` validates every rule pattern and alias.
-        policy.save(&state.db)?;
-    }
+        // Every rule pattern and alias is validated here.
+        policy.validate().map_err(AppError::Message)?;
+        Some(
+            serde_json::to_string(&policy)
+                .map_err(|e| AppError::Message(format!("serialize routing policy: {e}")))?,
+        )
+    };
+    let mut providers = Vec::new();
     for entry in bundle.providers {
-        if !selection
+        if selection
             .providers
             .iter()
             .any(|r| r.app == entry.app && r.id == entry.provider.id)
         {
-            continue;
+            let app: AppType = entry.app.parse()?;
+            providers.push((app, entry.provider));
         }
-        let app: AppType = entry.app.parse()?;
-        state.db.save_provider(app.as_str(), &entry.provider)?;
-        result.providers += 1;
     }
+    let local_mcp = state.db.get_all_mcp_servers()?;
+    let mut servers = Vec::new();
     for mut server in bundle.mcp_servers {
         if !selection.mcp_servers.contains(&server.id) {
             continue;
@@ -628,26 +726,114 @@ pub fn apply(
                 .tags
                 .push(crate::services::mcp_health::UNAPPROVED_TAG.to_string());
         }
-        crate::services::McpService::upsert_server(state, server)?;
-        result.mcp_servers += 1;
+        let prev_apps = local_mcp.get(&server.id).map(|s| s.apps.clone());
+        if !bundle.secrets_included {
+            if let Some(local) = local_mcp.get(&server.id) {
+                keep_local_mcp_secrets(&mut server.server, &local.server);
+            }
+        }
+        servers.push((server, prev_apps.unwrap_or_default()));
     }
+    let mut prompts = Vec::new();
     for entry in bundle.prompts {
-        if !selection
+        if selection
             .prompts
             .iter()
             .any(|r| r.app == entry.app && r.id == entry.prompt.id)
         {
+            let app: AppType = entry.app.parse()?;
+            let mut prompt = entry.prompt;
+            // Enabling a prompt rewrites the app's prompt file: leave that to
+            // the user.
+            prompt.enabled = false;
+            prompts.push((app, prompt));
+        }
+    }
+
+    state.db.backup_database_file()?;
+    {
+        let mut conn = crate::database::lock_conn!(state.db.conn);
+        let tx = conn
+            .transaction()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        if let Some(raw) = &routing {
+            crate::database::Database::set_setting_on_conn(
+                &tx,
+                crate::proxy::routing::policy::POLICY_SETTING_KEY,
+                raw,
+            )?;
+        }
+        for (app, provider) in &mut providers {
+            if !bundle.secrets_included {
+                if let Some(stored) = crate::database::Database::stored_provider_settings_on_conn(
+                    &tx,
+                    app.as_str(),
+                    &provider.id,
+                ) {
+                    keep_local_provider_secrets(
+                        app.as_str(),
+                        &mut provider.settings_config,
+                        &stored,
+                    );
+                }
+            }
+            // Plaintext keys move to the keychain after the commit (below).
+            crate::database::Database::save_provider_on_conn(
+                &tx,
+                app.as_str(),
+                provider,
+                &provider.settings_config,
+            )?;
+            result.providers += 1;
+        }
+        for (server, _) in &servers {
+            crate::database::Database::save_mcp_server_on_conn(&tx, server)?;
+            result.mcp_servers += 1;
+        }
+        for (app, prompt) in &prompts {
+            crate::database::Database::save_prompt_on_conn(&tx, app.as_str(), prompt)?;
+            result.prompts += 1;
+        }
+        tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+    }
+    state.db.externalize_imported_provider_keys();
+
+    for (server, prev_apps) in &servers {
+        if let Err(e) = crate::services::McpService::project_saved_server(server, prev_apps) {
+            log::warn!("[team-bundle] MCP server {} not projected: {e}", server.id);
+        }
+    }
+    let mut synced: Vec<&AppType> = Vec::new();
+    for (app, provider) in &providers {
+        if synced.contains(&app) {
             continue;
         }
-        let app: AppType = entry.app.parse()?;
-        let mut prompt = entry.prompt;
-        // Enabling a prompt rewrites the app's prompt file: leave that to
-        // the user.
-        prompt.enabled = false;
-        state.db.save_prompt(app.as_str(), &prompt)?;
-        result.prompts += 1;
+        let current = crate::settings::get_effective_current_provider(&state.db, app)?;
+        if current.as_deref() != Some(provider.id.as_str()) {
+            continue;
+        }
+        synced.push(app);
+        refresh_current_provider_live(state, app, &provider.id);
     }
     Ok(result)
+}
+
+/// Rewrites the live files of `app` after its current provider `id` was
+/// replaced by an import, and records the change in the switch history.
+fn refresh_current_provider_live(state: &AppState, app: &AppType, id: &str) {
+    let paths = crate::services::switch_history::tracked_paths(app);
+    let before = crate::services::switch_history::FilesState::capture(&paths);
+    if let Err(e) =
+        crate::services::ProviderService::sync_current_provider_for_app(state, app.clone())
+    {
+        log::warn!(
+            "[team-bundle] live files of {} not updated: {e}",
+            app.as_str()
+        );
+        return;
+    }
+    let after = crate::services::switch_history::FilesState::capture(&paths);
+    crate::services::switch_history::record_switch(state, app, Some(id), id, &before, &after);
 }
 
 fn policy_defaults(app: &str) -> crate::proxy::routing::policy::AppPolicy {
@@ -852,6 +1038,234 @@ mod tests {
             .get_provider_by_id("p", "claude")
             .unwrap()
             .is_none());
+    }
+
+    fn select_provider(app: &str, id: &str) -> BundleSelection {
+        BundleSelection {
+            providers: vec![EntityRef {
+                app: app.into(),
+                id: id.into(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// CCS-906: a bundle exported without secrets keeps the local keys of
+    /// existing providers (JSON fields and inline TOML) and MCP servers.
+    #[test]
+    fn stripped_bundle_keeps_local_keys() {
+        let target = memory_state();
+        let claude = Provider::with_id(
+            "tb-claude".into(),
+            "Old".into(),
+            json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-local", "ANTHROPIC_BASE_URL": "https://old"}}),
+            None,
+        );
+        target.db.save_provider("claude", &claude).unwrap();
+        let codex_config = "model_provider = \"r\"\n[model_providers.r]\nbase_url = \"https://old\"\nexperimental_bearer_token = \"sk-toml-local\"\n";
+        let codex = Provider::with_id(
+            "tb-codex".into(),
+            "Old".into(),
+            json!({"auth": {"OPENAI_API_KEY": "sk-codex-local"}, "config": codex_config}),
+            None,
+        );
+        target.db.save_provider("codex", &codex).unwrap();
+        target
+            .db
+            .save_mcp_server(&McpServer {
+                id: "tb-mcp".into(),
+                name: "m".into(),
+                server: json!({"command": "x", "env": {"TOKEN": "local-token"}}),
+                apps: Default::default(),
+                description: None,
+                homepage: None,
+                docs: None,
+                tags: Vec::new(),
+            })
+            .unwrap();
+
+        // The exporter's newer versions, stripped.
+        let mut bundle = sample();
+        let mut new_claude = claude.clone();
+        new_claude.name = "New".into();
+        new_claude.settings_config["env"]["ANTHROPIC_BASE_URL"] = json!("https://new");
+        let mut new_codex = codex.clone();
+        new_codex.settings_config["config"] =
+            json!(codex_config.replace("https://old", "https://new"));
+        for provider in [&mut new_claude, &mut new_codex] {
+            let app = if provider.id == "tb-claude" {
+                "claude"
+            } else {
+                "codex"
+            };
+            strip_provider_secrets(app, &mut provider.settings_config);
+        }
+        let mut server = json!({"command": "y", "env": {"TOKEN": "local-token", "NEW": "n"}});
+        strip_mcp_secrets(&mut server);
+        bundle.providers = vec![
+            BundleProvider {
+                app: "claude".into(),
+                provider: new_claude,
+            },
+            BundleProvider {
+                app: "codex".into(),
+                provider: new_codex,
+            },
+        ];
+        bundle.mcp_servers = vec![McpServer {
+            id: "tb-mcp".into(),
+            name: "m".into(),
+            server,
+            apps: Default::default(),
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        }];
+        let mut selection = select_provider("claude", "tb-claude");
+        selection.providers.push(EntityRef {
+            app: "codex".into(),
+            id: "tb-codex".into(),
+        });
+        selection.mcp_servers = vec!["tb-mcp".into()];
+        let result = apply(&target, bundle, &selection).unwrap();
+        assert_eq!((result.providers, result.mcp_servers), (2, 1));
+
+        let claude = target
+            .db
+            .get_provider_by_id("tb-claude", "claude")
+            .unwrap()
+            .unwrap();
+        assert_eq!(claude.name, "New");
+        assert_eq!(
+            claude.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+            "sk-local"
+        );
+        assert_eq!(
+            claude.settings_config["env"]["ANTHROPIC_BASE_URL"],
+            "https://new"
+        );
+        let codex = target
+            .db
+            .get_provider_by_id("tb-codex", "codex")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            codex.settings_config["auth"]["OPENAI_API_KEY"],
+            "sk-codex-local"
+        );
+        let config = codex.settings_config["config"].as_str().unwrap();
+        assert!(config.contains("sk-toml-local"), "{config}");
+        assert!(config.contains("https://new"), "{config}");
+        let server = target.db.get_all_mcp_servers().unwrap()["tb-mcp"].clone();
+        assert_eq!(server.server["env"]["TOKEN"], "local-token");
+        assert_eq!(server.server["env"]["NEW"], "");
+        assert_eq!(server.server["command"], "y");
+    }
+
+    /// CCS-906: importing over the current provider rewrites its live file.
+    #[test]
+    #[serial_test::serial]
+    fn import_over_the_current_provider_updates_settings_json() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        std::fs::create_dir_all(home.path().join(".claude")).unwrap();
+        let target = memory_state();
+        let current = Provider::with_id(
+            "tb-current".into(),
+            "Current".into(),
+            json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-local", "ANTHROPIC_BASE_URL": "https://old.test"}}),
+            None,
+        );
+        target.db.save_provider("claude", &current).unwrap();
+        target
+            .db
+            .set_current_provider("claude", "tb-current")
+            .unwrap();
+
+        let mut updated = current.clone();
+        updated.settings_config["env"]["ANTHROPIC_BASE_URL"] = json!("https://new.test");
+        strip_provider_secrets("claude", &mut updated.settings_config);
+        let mut bundle = sample();
+        bundle.providers = vec![BundleProvider {
+            app: "claude".into(),
+            provider: updated,
+        }];
+        apply(&target, bundle, &select_provider("claude", "tb-current")).unwrap();
+
+        let live = std::fs::read_to_string(crate::config::get_claude_settings_path()).unwrap();
+        assert!(live.contains("https://new.test"), "{live}");
+        assert!(live.contains("sk-local"), "{live}");
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    /// CCS-906: a failure part-way through changes nothing.
+    #[test]
+    fn failed_import_leaves_the_database_unchanged() {
+        let target = memory_state();
+        // A stored MCP row this version cannot parse: saving over it fails
+        // (CCS-414) after the routing, provider and prompt writes.
+        target
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO mcp_servers (id, name, server_config, tags) VALUES ('tb-broken', 'b', 'not json', '[]')",
+                [],
+            )
+            .unwrap();
+        let mut bundle = sample();
+        bundle.routing = vec![BundleRouting {
+            app: "claude".into(),
+            rules: Vec::new(),
+            aliases: vec![ModelAlias {
+                alias: "fast".into(),
+                model: "m".into(),
+            }],
+        }];
+        bundle.prompts = vec![BundlePrompt {
+            app: "claude".into(),
+            prompt: crate::prompt::Prompt {
+                id: "tb-prompt".into(),
+                name: "P".into(),
+                content: "c".into(),
+                description: None,
+                enabled: true,
+                created_at: None,
+                updated_at: None,
+            },
+        }];
+        bundle.mcp_servers = vec![McpServer {
+            id: "tb-broken".into(),
+            name: "b".into(),
+            server: json!({"command": "x"}),
+            apps: Default::default(),
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        }];
+        let mut selection = select_provider("claude", "p");
+        selection.routing = vec!["claude".into()];
+        selection.mcp_servers = vec!["tb-broken".into()];
+        selection.prompts = vec![EntityRef {
+            app: "claude".into(),
+            id: "tb-prompt".into(),
+        }];
+        let before = target.db.export_sync_bundle().unwrap();
+        assert!(apply(&target, bundle, &selection).is_err());
+        let after = target.db.export_sync_bundle().unwrap();
+        assert_eq!(
+            serde_json::to_value(&before.entities).unwrap(),
+            serde_json::to_value(&after.entities).unwrap()
+        );
+        assert!(target
+            .db
+            .get_provider_by_id("p", "claude")
+            .unwrap()
+            .is_none());
+        assert_eq!(RoutingPolicy::load(&target.db), RoutingPolicy::default());
     }
 
     #[test]

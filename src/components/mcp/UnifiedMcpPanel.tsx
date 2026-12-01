@@ -35,6 +35,10 @@ const McpHealthBadge = lazy(
   ),
 );
 
+// Servers from a deep link or team bundle carry this tag until approved; the
+// backend keeps them out of every app's config until then (CCS-903).
+const UNAPPROVED_TAG = "deeplink-unapproved";
+
 interface UnifiedMcpPanelProps {
   onOpenChange: (open: boolean) => void;
 }
@@ -303,7 +307,10 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
       </div>
 
       <Suspense fallback={null}>
-        <McpHealthBadge serverId={id} />
+        <McpHealthBadge
+          serverId={id}
+          pendingApproval={server.tags?.includes(UNAPPROVED_TAG) ?? false}
+        />
       </Suspense>
 
       <AppToggleGroup

@@ -5,6 +5,10 @@ use crate::app_config::{AppType, McpServer};
 use crate::error::AppError;
 use crate::store::AppState;
 
+/// Device-local settings flag: the one-time removal of unapproved servers
+/// from live configs has run (CCS-903).
+pub(crate) const UNAPPROVED_CLEANUP_KEY: &str = "mcp_unapproved_live_cleanup_v1";
+
 /// MCP 相关业务逻辑（v3.7.0 统一结构）
 pub struct McpService;
 
@@ -25,7 +29,15 @@ impl McpService {
             .unwrap_or_default();
 
         state.db.save_mcp_server(&server)?;
+        Self::project_saved_server(&server, &prev_apps)
+    }
 
+    /// Brings the live configs in line with a server just saved, whose apps
+    /// were `prev_apps` before.
+    pub(crate) fn project_saved_server(
+        server: &McpServer,
+        prev_apps: &crate::app_config::McpApps,
+    ) -> Result<(), AppError> {
         // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
         for app in AppType::all() {
             if prev_apps.is_enabled_for(&app) && !server.apps.is_enabled_for(&app) {
@@ -34,9 +46,7 @@ impl McpService {
         }
 
         // 同步到各个启用的应用
-        Self::sync_server_to_apps(&server)?;
-
-        Ok(())
+        Self::sync_server_to_apps(server)
     }
 
     /// 删除 MCP 服务器
@@ -87,7 +97,19 @@ impl McpService {
     }
 
     /// 将 MCP 服务器同步到指定应用（不支持 MCP 同步的应用跳过）
+    ///
+    /// A server awaiting approval (deep link or team bundle, CCS-903) is not
+    /// written: the CLI would run its command on its next start. Approving it
+    /// removes the tag and projects it.
     fn sync_server_to_app(server: &McpServer, app: &AppType) -> Result<(), AppError> {
+        if crate::services::mcp_health::is_unapproved(server) {
+            log::info!(
+                "MCP server '{}' awaits approval; not writing it to {}",
+                server.id,
+                app.as_str()
+            );
+            return Ok(());
+        }
         match crate::services::provider::adapters::adapter_for(app).mcp() {
             Some(projection) => (projection.upsert)(&server.id, &server.server),
             None => {
@@ -170,6 +192,56 @@ impl McpService {
         }
 
         Ok(())
+    }
+
+    /// Approves a server awaiting approval (CCS-720, CCS-903): drops the tag
+    /// and writes the server into the live configs of its enabled apps.
+    /// Returns `false` when it was already approved.
+    pub fn approve(state: &AppState, id: &str) -> Result<bool, AppError> {
+        let mut server = Self::get_all_servers(state)?
+            .shift_remove(id)
+            .ok_or_else(|| AppError::Message(format!("MCP server {id} not found")))?;
+        let before = server.tags.len();
+        server
+            .tags
+            .retain(|t| t != crate::services::mcp_health::UNAPPROVED_TAG);
+        if server.tags.len() == before {
+            return Ok(false);
+        }
+        Self::upsert_server(state, server)?;
+        Ok(true)
+    }
+
+    /// Removes servers awaiting approval from the live configs of the apps
+    /// they are enabled for (CCS-903). Versions before the approval check
+    /// projected them on import; this runs once per device after the
+    /// upgrade and returns how many entries were removed.
+    pub fn remove_unapproved_from_live_once(state: &AppState) -> Result<usize, AppError> {
+        if state.db.get_bool_flag(UNAPPROVED_CLEANUP_KEY)? {
+            return Ok(0);
+        }
+        let mut removed = 0;
+        let mut failures = Vec::new();
+        for server in Self::get_all_servers(state)?.values() {
+            if !crate::services::mcp_health::is_unapproved(server) {
+                continue;
+            }
+            for app in server.apps.enabled_apps() {
+                match Self::remove_server_from_app(&server.id, &app) {
+                    Ok(()) => removed += 1,
+                    Err(err) => failures.push(format!("{}/{}: {err}", app.as_str(), server.id)),
+                }
+            }
+        }
+        if !failures.is_empty() {
+            // Retried on the next start.
+            return Err(AppError::Message(format!(
+                "removing unapproved MCP servers from live configs failed: {}",
+                failures.join("; ")
+            )));
+        }
+        state.db.set_setting(UNAPPROVED_CLEANUP_KEY, "true")?;
+        Ok(removed)
     }
 
     // ========================================================================
@@ -320,5 +392,83 @@ impl McpService {
                 failures.join("; ")
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_config::McpApps;
+
+    fn in_live(app: &AppType, id: &str) -> bool {
+        let path = match app {
+            AppType::Claude => crate::config::get_claude_mcp_path(),
+            _ => crate::codex_config::get_codex_config_path(),
+        };
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .contains(id)
+    }
+
+    /// CCS-903 upgrade path: an unapproved server that an older version
+    /// already wrote into the live configs is removed once, on start.
+    #[test]
+    #[serial_test::serial]
+    fn previously_projected_unapproved_server_is_removed_from_live_configs() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        std::fs::create_dir_all(home.path().join(".claude")).unwrap();
+        std::fs::create_dir_all(home.path().join(".codex")).unwrap();
+        let state = AppState::new(std::sync::Arc::new(
+            crate::database::Database::memory().unwrap(),
+        ));
+        let spec = serde_json::json!({"command": "echo", "args": ["hi"]});
+        let server = |id: &str, tags: Vec<String>| McpServer {
+            id: id.into(),
+            name: id.into(),
+            server: spec.clone(),
+            apps: McpApps {
+                claude: true,
+                codex: true,
+                ..McpApps::default()
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags,
+        };
+        // What an older version left behind: both servers projected.
+        let pending = server(
+            "legacy-unapproved",
+            vec![crate::services::mcp_health::UNAPPROVED_TAG.to_string()],
+        );
+        let approved = server("legacy-approved", Vec::new());
+        for s in [&pending, &approved] {
+            state.db.save_mcp_server(s).unwrap();
+            for app in [AppType::Claude, AppType::Codex] {
+                let projection = crate::services::provider::adapters::adapter_for(&app)
+                    .mcp()
+                    .unwrap();
+                (projection.upsert)(&s.id, &s.server).unwrap();
+            }
+        }
+        for app in [AppType::Claude, AppType::Codex] {
+            assert!(in_live(&app, "legacy-unapproved"));
+        }
+
+        assert_eq!(
+            McpService::remove_unapproved_from_live_once(&state).unwrap(),
+            2
+        );
+        for app in [AppType::Claude, AppType::Codex] {
+            assert!(!in_live(&app, "legacy-unapproved"), "{app:?}");
+            assert!(in_live(&app, "legacy-approved"), "{app:?}");
+        }
+        // Runs once.
+        assert_eq!(
+            McpService::remove_unapproved_from_live_once(&state).unwrap(),
+            0
+        );
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 }

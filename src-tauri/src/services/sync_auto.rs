@@ -50,19 +50,19 @@ pub(crate) fn is_auto_sync_suppressed<B: SyncBackend>() -> bool {
     B::auto_sync_state().suppress_depth.load(Ordering::SeqCst) > 0
 }
 
+/// Whether a change to `table` schedules an upload (CCS-1019): every table
+/// classified as synced in [`TABLE_SYNC_CLASSES`], except the row metadata
+/// that the synced tables' triggers maintain alongside them. Tables missing
+/// from the classification (e.g. created by a newer client) do not trigger.
+///
+/// [`TABLE_SYNC_CLASSES`]: crate::database::sync_tables::TABLE_SYNC_CLASSES
 pub fn should_trigger_for_table(table: &str) -> bool {
+    use crate::database::sync_tables::{SyncClass, TABLE_SYNC_CLASSES};
     let normalized = table.trim().to_ascii_lowercase();
-    matches!(
-        normalized.as_str(),
-        "providers"
-            | "provider_endpoints"
-            | "mcp_servers"
-            | "prompts"
-            | "skills"
-            | "skill_repos"
-            | "settings"
-            | "proxy_config"
-    )
+    normalized != crate::database::sync_merge::ROW_META_TABLE
+        && TABLE_SYNC_CLASSES
+            .iter()
+            .any(|(name, class)| *name == normalized && *class == SyncClass::Synced)
 }
 
 pub(crate) fn enqueue_change_signal(tx: &Sender<String>, table: &str) -> bool {
@@ -163,6 +163,8 @@ pub fn notify_db_changed(table: &str) {
     if !should_trigger_for_table(table) {
         return;
     }
+    #[cfg(test)]
+    observed::record(table);
     notify_backend::<WebDavBackend>(table);
     notify_backend::<S3Backend>(table);
 }
@@ -220,6 +222,26 @@ async fn run_worker_loop<B: SyncBackend>(
     }
 }
 
+/// Tables that scheduled an upload on the current thread (tests only: the
+/// update hook runs synchronously on the writing thread).
+#[cfg(test)]
+pub(crate) mod observed {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static TABLES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn record(table: &str) {
+        TABLES.with(|t| t.borrow_mut().push(table.to_string()));
+    }
+
+    /// Returns and clears the tables recorded on this thread.
+    pub(crate) fn take() -> Vec<String> {
+        TABLES.with(|t| std::mem::take(&mut *t.borrow_mut()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -238,6 +260,36 @@ mod tests {
         assert!(should_trigger_for_table("settings"));
         assert!(!should_trigger_for_table("proxy_request_logs"));
         assert!(!should_trigger_for_table("provider_health"));
+        assert!(!should_trigger_for_table("sync_row_meta"));
+        assert!(!should_trigger_for_table("some_future_table"));
+    }
+
+    /// CCS-1019: the trigger list follows the sync classification.
+    #[test]
+    fn every_synced_table_triggers_an_upload() {
+        use crate::database::sync_tables::{SyncClass, TABLE_SYNC_CLASSES};
+        for (table, class) in TABLE_SYNC_CLASSES {
+            let expected = *class == SyncClass::Synced && *table != "sync_row_meta";
+            assert_eq!(should_trigger_for_table(table), expected, "{table}");
+        }
+        assert!(should_trigger_for_table("profiles"));
+        assert!(should_trigger_for_table("model_pricing"));
+    }
+
+    #[test]
+    fn saving_a_profile_schedules_an_upload() {
+        let db = crate::database::Database::memory().unwrap();
+        super::observed::take();
+        db.save_profile(&crate::database::Profile {
+            id: "p1".into(),
+            name: "Work".into(),
+            payload: "{}".into(),
+            sort_order: None,
+            created_at: Some(1),
+            updated_at: Some(1),
+        })
+        .unwrap();
+        assert!(super::observed::take().contains(&"profiles".to_string()));
     }
 
     #[test]

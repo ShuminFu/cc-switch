@@ -570,11 +570,9 @@ pub(crate) fn apply_bundle_snapshot_merging(
     }
     let empty = sync_merge::MergeBase::new();
     let outcome = sync_merge::merge(base.unwrap_or(&empty), &local, &remote, &pks);
-    if strict && outcome.local_changed.is_empty() {
-        return Err(AppError::Message(
-            "no local changes to merge; download the remote instead".to_string(),
-        ));
-    }
+    // With no local changes since the base the merge is a fast-forward to
+    // the remote (device-local columns and settings stay, CCS-905), so an
+    // upload after a mere provider switch does not stop at a conflict.
     if strict && !outcome.conflicts.is_empty() {
         return Err(localized(
             "sync.merge_conflict",
