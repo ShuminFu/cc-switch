@@ -102,6 +102,10 @@ export const useSettingsQuery = (): UseQueryResult<Settings> => {
   return useQuery({
     queryKey: queryKeys.settings,
     queryFn: async () => settingsApi.get(),
+    // REF-03 focus budget: settings change through this UI (mutations update
+    // the cache) or cloud sync (the sync-status event bridges invalidate it),
+    // so a window focus does not need to re-read them.
+    refetchOnWindowFocus: false,
   });
 };
 

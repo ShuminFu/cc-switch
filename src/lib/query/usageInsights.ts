@@ -50,6 +50,7 @@ export const usageInsightKeys = {
       "data-quality",
       ...scopeKey(range, filters),
     ] as const,
+  quotaWindowsAll: ["usage", "insights", "quota-windows"] as const,
   quotaWindows: (appType?: string) =>
     [
       ...usageInsightKeys.all,
@@ -72,6 +73,7 @@ export function useProjectStats(
         toUsageScope(resolveUsageRange(range), filters),
       ),
     refetchInterval: options?.refetchInterval ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY in ./usage
   });
 }
 
@@ -84,6 +86,7 @@ export function useMonthForecast(
     queryKey: usageInsightKeys.forecast(filters),
     queryFn: () => usageInsightsApi.getMonthForecast(toUsageScope({}, filters)),
     refetchInterval: options?.refetchInterval ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY in ./usage
   });
 }
 
@@ -102,6 +105,7 @@ export function useWhatIf(
         targets,
       ),
     refetchInterval: options?.refetchInterval ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY in ./usage
   });
 }
 
@@ -147,6 +151,7 @@ export function useDataQuality(
       ),
     enabled: options?.enabled ?? true,
     refetchInterval: options?.refetchInterval ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY in ./usage
   });
 }
 
@@ -163,5 +168,6 @@ export function useQuotaWindows(
     queryKey: usageInsightKeys.quotaWindows(appType),
     queryFn: () => usageInsightsApi.getQuotaWindows(appType),
     refetchInterval: options?.refetchInterval ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY in ./usage
   });
 }

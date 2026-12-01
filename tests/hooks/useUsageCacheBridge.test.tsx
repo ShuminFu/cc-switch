@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import { usageKeys } from "@/lib/query/usage";
 import { subscriptionKeys } from "@/lib/query/subscription";
+import { usageInsightKeys } from "@/lib/query/usageInsights";
 
 describe("useUsageCacheBridge (INFRA-12)", () => {
   it("copies backend usage-cache events into the React Query cache", async () => {
@@ -35,8 +36,17 @@ describe("useUsageCacheBridge (INFRA-12)", () => {
     );
 
     const quota = { success: true, tiers: [] };
+    const invalidate = vi.spyOn(client, "invalidateQueries");
     emit({ kind: "subscription", appType: "codex", data: quota });
     expect(client.getQueryData(subscriptionKeys.quota("codex"))).toEqual(quota);
+    // The trend chart's quota windows read the same cache and skip focus
+    // refetches (REF-03), so the event refreshes them.
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: usageInsightKeys.quotaWindowsAll,
+    });
+    expect(usageInsightKeys.quotaWindows("codex").slice(0, 3)).toEqual(
+      usageInsightKeys.quotaWindowsAll,
+    );
 
     // 未知 kind 不写入任何缓存
     const before = client.getQueryCache().getAll().length;

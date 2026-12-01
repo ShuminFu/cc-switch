@@ -18,6 +18,8 @@ export function useProxyTakeoverStatus() {
     queryKey: queryKeys.proxyTakeoverStatus,
     queryFn: () => proxyApi.getProxyTakeoverStatus(),
     refetchInterval: 2000,
+    // Polled already; a focus refetch would only duplicate it (REF-03).
+    refetchOnWindowFocus: false,
   });
 }
 

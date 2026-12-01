@@ -4,6 +4,7 @@ import type { UsageResult } from "@/types";
 import type { SubscriptionQuota } from "@/types/subscription";
 import { usageKeys } from "@/lib/query/usage";
 import { subscriptionKeys } from "@/lib/query/subscription";
+import { usageInsightKeys } from "@/lib/query/usageInsights";
 import { useTauriEvent } from "./useTauriEvent";
 
 type UsageCacheUpdatedPayload =
@@ -38,6 +39,11 @@ export function useUsageCacheBridge() {
         subscriptionKeys.quota(payload.appType),
         payload.data,
       );
+      // The trend chart's quota windows are read from this same cache, and
+      // they don't refetch on focus (REF-03).
+      void queryClient.invalidateQueries({
+        queryKey: usageInsightKeys.quotaWindowsAll,
+      });
     }
   });
 }

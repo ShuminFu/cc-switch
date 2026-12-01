@@ -121,6 +121,7 @@ describe("useAppEventBridges (REF-20)", () => {
     setup();
     expect([...handlers.keys()].sort()).toEqual([
       "profile-applied",
+      "proxy-flags-changed",
       "proxy-official-warning",
       "s3-sync-status-updated",
       "skill-updates-available",

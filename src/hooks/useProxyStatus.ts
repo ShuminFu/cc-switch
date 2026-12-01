@@ -22,6 +22,9 @@ export function useProxyStatus() {
     queryFn: () => proxyApi.getProxyStatus(),
     // 仅在服务运行时轮询
     refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    // REF-03 focus budget: polled while running; tray starts/stops arrive via
+    // the proxy-flags-changed / profile-applied bridges (useAppEventBridges).
+    refetchOnWindowFocus: false,
     // 保持之前的数据，避免闪烁
     placeholderData: (previousData) => previousData,
   });
@@ -30,6 +33,9 @@ export function useProxyStatus() {
   const { data: takeoverStatus } = useQuery({
     queryKey: queryKeys.proxyTakeoverStatus,
     queryFn: () => proxyApi.getProxyTakeoverStatus(),
+    // REF-03 focus budget: changed by this UI's mutations or by the tray /
+    // profiles, whose events invalidate it (useAppEventBridges).
+    refetchOnWindowFocus: false,
     placeholderData: (previousData) => previousData,
   });
 

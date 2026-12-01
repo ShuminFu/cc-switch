@@ -10,6 +10,15 @@ import type {
 
 const DEFAULT_REFETCH_INTERVAL_MS = 30000;
 
+/*
+ * USAGE_FOCUS_POLICY (REF-03 focus budget): dashboard queries do not refetch
+ * on window focus. Everything under ["usage"] is invalidated by the backend's
+ * `usage-log-recorded` event (useUsageEventBridge) as soon as rows are
+ * written, also while the window is hidden, and the dashboard polls every
+ * 30 s while visible; a focus refetch would re-read data that is already
+ * current, about a dozen commands at once.
+ */
+
 type UsageQueryOptions = {
   refetchInterval?: number | false;
   refetchIntervalInBackground?: boolean;
@@ -190,6 +199,7 @@ export function useUsageSummary(
     },
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS,
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY
   });
 }
 
@@ -217,6 +227,7 @@ export function useUsageSummaryByApp(
     },
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS,
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY
   });
 }
 
@@ -246,6 +257,7 @@ export function useUsageTrends(
     },
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS,
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY
   });
 }
 
@@ -275,6 +287,7 @@ export function useProviderStats(
     },
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS,
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY
   });
 }
 
@@ -304,6 +317,7 @@ export function useModelStats(
     },
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS,
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY
   });
 }
 
@@ -333,6 +347,7 @@ export function useRequestLogs({
     },
     refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS, // 每30秒自动刷新
     refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
+    refetchOnWindowFocus: false, // REF-03: see USAGE_FOCUS_POLICY
   });
 }
 

@@ -19,6 +19,8 @@ interface SyncStatusUpdatedPayload {
  * - `provider-switched`：当前应用的供应商被切换（托盘 / 深链 / CLI）时重新拉取列表；
  * - `universal-provider-synced`：刷新所有供应商与托盘菜单；
  * - `profile-applied`：刷新项目、MCP、技能、代理接管状态等；
+ * - `proxy-flags-changed`：托盘 Auto / 供应商点击改了代理开关、接管或自动故障转移，
+ *   刷新这些状态（它们不在窗口聚焦时重取，REF-03）；
  * - `webdav-sync-status-updated` / `s3-sync-status-updated`：刷新设置，自动同步失败时提示；
  * - `proxy-official-warning`：代理接管官方供应商时的警告。
  */
@@ -81,6 +83,20 @@ export function useAppEventBridges(
     await queryClient.invalidateQueries({
       queryKey: queryKeys.providers("claude-desktop"),
     });
+  });
+
+  // 托盘的 Auto 模式会启动代理、接管并开启自动故障转移；点击供应商会关闭
+  // 自动故障转移。这些查询不随窗口聚焦重取（REF-03），由此事件刷新。
+  useTauriEvent("proxy-flags-changed", async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus }),
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxyTakeoverStatus,
+      }),
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.autoFailoverEnabledAll,
+      }),
+    ]);
   });
 
   useTauriEvent<SyncStatusUpdatedPayload | null | undefined>(

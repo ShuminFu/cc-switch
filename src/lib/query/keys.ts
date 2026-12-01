@@ -42,6 +42,8 @@ export const queryKeys = {
   proxyRunning: ["proxyRunning"] as const,
   globalProxyUrl: ["globalProxyUrl"] as const,
   globalProxyConfig: ["globalProxyConfig"] as const,
+  /** 所有应用的自动故障转移开关（前缀，用于整体失效） */
+  autoFailoverEnabledAll: ["autoFailoverEnabled"] as const,
   autoFailoverEnabled: (appType: string) =>
     ["autoFailoverEnabled", appType] as const,
   /** 所有供应商健康状态（前缀，用于整体失效） */

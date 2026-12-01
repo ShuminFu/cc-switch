@@ -23,6 +23,9 @@ export function RollupTimezoneNotice() {
     queryKey: usageKeys.rollupTimezone,
     queryFn: () => usageApi.getRollupTimezoneInfo(),
     staleTime: 10 * 60 * 1000,
+    // REF-03 focus budget: a timezone change is rare and only affects this
+    // notice; it is re-read when the dashboard is opened again.
+    refetchOnWindowFocus: false,
   });
   if (!data?.mismatched) return null;
   const others = data.rollupOffsetsMinutes

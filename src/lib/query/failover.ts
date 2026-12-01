@@ -110,6 +110,9 @@ export function useFailoverQueue(appType: string) {
     queryKey: queryKeys.failoverQueue(appType),
     queryFn: () => failoverApi.getFailoverQueue(appType),
     enabled: !!appType,
+    // REF-03 focus budget: the queue is only edited in this UI (mutations
+    // invalidate it), so focus refetching would only re-read the same rows.
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -205,6 +208,9 @@ export function useAutoFailoverEnabled(appType: string) {
     queryFn: () => failoverApi.getAutoFailoverEnabled(appType),
     // 默认值为 false（与后端保持一致）
     placeholderData: false,
+    // REF-03 focus budget: the tray's Auto / provider clicks emit
+    // proxy-flags-changed, which invalidates it (useAppEventBridges).
+    refetchOnWindowFocus: false,
   });
 }
 

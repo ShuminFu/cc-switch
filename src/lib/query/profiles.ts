@@ -18,6 +18,10 @@ export const useProfilesQuery = () => {
   return useQuery({
     queryKey: queryKeys.profiles,
     queryFn: () => profilesApi.list(),
+    // REF-03 focus budget: the list changes through this UI or a tray apply
+    // (profile-applied invalidates it). Drift is what changes outside the app,
+    // and useProfileStatusQuery keeps refetching on focus for that.
+    refetchOnWindowFocus: false,
   });
 };
 
