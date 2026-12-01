@@ -1,16 +1,9 @@
 import type { AppId } from "@/lib/api/types";
-import type {
-  McpServer,
-  Provider,
-  SessionMessage,
-  SessionMeta,
-  Settings,
-} from "@/types";
+import type { Provider, SessionMessage, SessionMeta, Settings } from "@/types";
 import { deepClone } from "@/utils/deepClone";
 
 type ProvidersByApp = Record<AppId, Record<string, Provider>>;
 type CurrentProviderState = Record<AppId, string>;
-type McpConfigState = Record<AppId, Record<string, McpServer>>;
 type LiveProviderIdsByApp = Record<
   "opencode" | "openclaw" | "hermes",
   string[]
@@ -152,52 +145,6 @@ const createDefaultSessionMessages = (): Record<string, SessionMessage[]> => ({
 
 let sessionsState = createDefaultSessions();
 let sessionMessagesState = createDefaultSessionMessages();
-let mcpConfigs: McpConfigState = {
-  claude: {
-    sample: {
-      id: "sample",
-      name: "Sample Claude Server",
-      enabled: true,
-      apps: {
-        claude: true,
-        codex: false,
-        gemini: false,
-        opencode: false,
-        openclaw: false,
-        hermes: false,
-      },
-      server: {
-        type: "stdio",
-        command: "claude-server",
-      },
-    },
-  },
-  "claude-desktop": {},
-  codex: {
-    httpServer: {
-      id: "httpServer",
-      name: "HTTP Codex Server",
-      enabled: false,
-      apps: {
-        claude: false,
-        codex: true,
-        gemini: false,
-        opencode: false,
-        openclaw: false,
-        hermes: false,
-      },
-      server: {
-        type: "http",
-        url: "http://localhost:3000",
-      },
-    },
-  },
-  gemini: {},
-  grokbuild: {},
-  opencode: {},
-  openclaw: {},
-  hermes: {},
-};
 
 const cloneProviders = (value: ProvidersByApp) =>
   deepClone(value) as ProvidersByApp;
@@ -221,52 +168,6 @@ export const resetProviderState = () => {
     language: "zh",
   };
   appConfigDirOverride = null;
-  mcpConfigs = {
-    claude: {
-      sample: {
-        id: "sample",
-        name: "Sample Claude Server",
-        enabled: true,
-        apps: {
-          claude: true,
-          codex: false,
-          gemini: false,
-          opencode: false,
-          openclaw: false,
-          hermes: false,
-        },
-        server: {
-          type: "stdio",
-          command: "claude-server",
-        },
-      },
-    },
-    "claude-desktop": {},
-    codex: {
-      httpServer: {
-        id: "httpServer",
-        name: "HTTP Codex Server",
-        enabled: false,
-        apps: {
-          claude: false,
-          codex: true,
-          gemini: false,
-          opencode: false,
-          openclaw: false,
-          hermes: false,
-        },
-        server: {
-          type: "http",
-          url: "http://localhost:3000",
-        },
-      },
-    },
-    gemini: {},
-    grokbuild: {},
-    opencode: {},
-    openclaw: {},
-    hermes: {},
-  };
 };
 
 export const getProviders = (appType: AppId) =>
@@ -344,45 +245,6 @@ export const getAppConfigDirOverride = () => appConfigDirOverride;
 
 export const setAppConfigDirOverrideState = (value: string | null) => {
   appConfigDirOverride = value;
-};
-
-export const getMcpConfig = (appType: AppId) => {
-  const servers = deepClone(mcpConfigs[appType] ?? {}) as Record<
-    string,
-    McpServer
-  >;
-  return {
-    configPath: `/mock/${appType}.mcp.json`,
-    servers,
-  };
-};
-
-export const setMcpServerEnabled = (
-  appType: AppId,
-  id: string,
-  enabled: boolean,
-) => {
-  if (!mcpConfigs[appType]?.[id]) return;
-  mcpConfigs[appType][id] = {
-    ...mcpConfigs[appType][id],
-    enabled,
-  };
-};
-
-export const upsertMcpServer = (
-  appType: AppId,
-  id: string,
-  server: McpServer,
-) => {
-  if (!mcpConfigs[appType]) {
-    mcpConfigs[appType] = {};
-  }
-  mcpConfigs[appType][id] = deepClone(server) as McpServer;
-};
-
-export const deleteMcpServer = (appType: AppId, id: string) => {
-  if (!mcpConfigs[appType]) return;
-  delete mcpConfigs[appType][id];
 };
 
 export const listSessions = () => deepClone(sessionsState) as SessionMeta[];
