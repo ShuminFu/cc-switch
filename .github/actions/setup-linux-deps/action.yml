@@ -1,0 +1,51 @@
+name: Linux build dependencies
+description: >-
+  The apt packages a Tauri build of cc-switch needs on Ubuntu, in one place
+  (CCS-1214): the base build set, WebKitGTK 4.1 with a 4.0 fallback and
+  libsoup 3.0 with a 2.4 fallback (older images), plus optional named sets
+  for bundling, WebDriver e2e runs and real terminal launches.
+
+inputs:
+  extras:
+    description: >-
+      Space-separated extra package sets: `bundle` (AppImage / deb / rpm /
+      flatpak tooling), `webdriver` (WebKitWebDriver and xvfb), `terminals`
+      (xvfb, dbus and the desktop terminals the launch tests open).
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install apt packages
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        EXTRAS: ${{ inputs.extras }}
+      run: |
+        set -euo pipefail
+        base=(
+          build-essential pkg-config libssl-dev
+          libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+        )
+        declare -A sets=(
+          [bundle]="curl wget file patchelf rpm flatpak flatpak-builder elfutils xdg-utils"
+          [webdriver]="webkit2gtk-driver xvfb"
+          [terminals]="xvfb dbus-x11 gnome-terminal konsole xfce4-terminal xterm"
+        )
+        packages=("${base[@]}")
+        for set in $EXTRAS; do
+          if [ -z "${sets[$set]:-}" ]; then
+            echo "::error::unknown package set: $set" >&2
+            exit 1
+          fi
+          read -ra more <<< "${sets[$set]}"
+          packages+=("${more[@]}")
+        done
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        # WebKitGTK and libsoup changed major versions across Ubuntu images.
+        sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
+          || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
+        sudo apt-get install -y --no-install-recommends libsoup-3.0-dev \
+          || sudo apt-get install -y --no-install-recommends libsoup2.4-dev

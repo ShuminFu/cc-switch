@@ -404,6 +404,7 @@ pub fn run() {
             bootstrap::step("platform fixes", || bootstrap::apply_platform_fixes(app))?;
             bootstrap::step("window", || bootstrap::apply_initial_window_state(app))?;
             log::info!("启动初始化完成，用时 {} ms", started.elapsed().as_millis());
+            bootstrap::announce_ready(started);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

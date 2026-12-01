@@ -213,9 +213,6 @@ export const CI_ONLY = {
     "downloads a pinned binary; run `actionlint` locally if installed",
   "Install the Rust toolchain from rust-toolchain.toml":
     "rustup does this on the first cargo call",
-  "Install Linux system deps": "machine setup",
-  "Install dependencies": "pnpm install is a prerequisite of the gate",
-  "Get pnpm store directory": "cache plumbing",
   "Collect frontend metrics": "PR report artifact",
   "promtool check metrics":
     "downloads promtool; the fixture test runs in the Rust tests",
