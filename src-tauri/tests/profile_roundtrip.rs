@@ -64,6 +64,7 @@ fn prompt(id: &str, enabled: bool) -> Prompt {
         enabled,
         created_at: Some(1_000),
         updated_at: Some(1_000),
+        ..Default::default()
     }
 }
 

@@ -427,3 +427,33 @@ fn migrate_v23_to_v24_creates_prompt_history_and_seeds_existing_prompts() -> Res
     assert_eq!(count, 2);
     Ok(())
 }
+
+#[test]
+fn migrate_v25_to_v26_adds_prompt_composition_columns() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE prompts (
+            id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL,
+            content TEXT NOT NULL, description TEXT, enabled BOOLEAN NOT NULL DEFAULT 1,
+            created_at INTEGER, updated_at INTEGER, PRIMARY KEY (id, app_type));
+         INSERT INTO prompts VALUES ('p1', 'claude', 'Main', 'be nice', NULL, 1, 10, 20);",
+    )?;
+    Database::migrate_v23_to_v24(&conn)?;
+    Database::set_user_version(&conn, 24)?;
+
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    for col in ["sort_index", "target_apps", "templated"] {
+        assert!(Database::has_column(&conn, "prompts", col)?, "{col}");
+    }
+    let row: (String, Option<i64>, Option<String>, bool) = conn.query_row(
+        "SELECT content, sort_index, target_apps, templated FROM prompts WHERE id = 'p1'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    assert_eq!(row, ("be nice".to_string(), None, None, false));
+
+    // Idempotent.
+    Database::migrate_v25_to_v26(&conn)?;
+    Ok(())
+}

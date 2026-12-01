@@ -17,6 +17,14 @@ import { ProviderList } from "@/components/providers/ProviderList";
 import { LiveChangeReviewDialog } from "@/components/ux/LiveChangeReviewDialog";
 import { useSwitchReview } from "@/hooks/useSwitchReview";
 
+/** AG-03: apps whose CLI can run with any provider without switching. */
+const TERMINAL_APPS: readonly string[] = [
+  "claude",
+  "codex",
+  "gemini",
+  "grokbuild",
+];
+
 export type ProviderConfirmAction = "remove" | "delete";
 
 type ProviderActions = ReturnType<typeof useProviderActions>;
@@ -257,7 +265,9 @@ export function ProviderListView({
               onConfigureUsage={onConfigureUsage}
               onOpenWebsite={handleOpenWebsite}
               onOpenTerminal={
-                activeApp === "claude" ? handleOpenTerminal : undefined
+                TERMINAL_APPS.includes(activeApp)
+                  ? handleOpenTerminal
+                  : undefined
               }
               onCreate={onCreate}
               onSetAsDefault={

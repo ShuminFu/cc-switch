@@ -158,6 +158,17 @@ impl Database {
                         Self::migrate_v23_to_v24(conn)?;
                         Self::set_user_version(conn, 24)?;
                     }
+                    24 => {
+                        // v25 belongs to a parallel branch; nothing to migrate here.
+                        Self::set_user_version(conn, 25)?;
+                    }
+                    25 => {
+                        log::info!(
+                            "Migrating database v25 -> v26 (composed / shared / templated prompts, AG-13/AG-14/CA-13)"
+                        );
+                        Self::migrate_v25_to_v26(conn)?;
+                        Self::set_user_version(conn, 26)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"

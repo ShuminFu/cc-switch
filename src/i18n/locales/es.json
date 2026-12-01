@@ -1099,7 +1099,13 @@
       }
     },
     "contentSearchOff": "La búsqueda en mensajes está desactivada, así que solo se buscan títulos y directorios.",
-    "contentSearchEnable": "Activarla"
+    "contentSearchEnable": "Activarla",
+    "resumeWithProvider": {
+      "title": "Reanudar con proveedor…",
+      "launched": "Reanudando con {{name}} (el proveedor activo no cambia)",
+      "failed": "No se pudo reanudar: {{error}}",
+      "none": "No hay proveedores para esta aplicación"
+    }
   },
   "console": {
     "providerSwitchReceived": "Evento de cambio de proveedor recibido:",
@@ -2282,6 +2288,34 @@
         "restore": "Restaurada",
         "initial": "Antes de activar el historial"
       }
+    },
+    "compose": {
+      "label": "Combinar varios prompts",
+      "hint": "Los prompts activados se escriben entre marcadores; tu propio texto en el archivo se conserva.",
+      "enabledCount": "{{count}} prompts activados",
+      "failed": "No se pudo actualizar la combinación de prompts",
+      "moveUp": "Subir",
+      "moveDown": "Bajar"
+    },
+    "variables": {
+      "open": "Variables",
+      "title": "Variables de prompt",
+      "description": "Valores para los marcadores {{placeholder}} en prompts marcados como plantilla. Se aplican al escribir el archivo; la biblioteca conserva la plantilla.",
+      "global": "Variables globales (una línea nombre = valor)",
+      "builtins": "Integradas: {{builtins}}. Valores por defecto: {{withDefault}}.",
+      "project": "Proyecto activo: {{name}} (prevalecen los valores de .cc-switch.toml [variables])",
+      "noProject": "No hay proyecto activo: {{projectName}} necesita un valor por defecto o activar un proyecto.",
+      "saved": "Variables guardadas",
+      "failed": "No se pudieron guardar las variables",
+      "badge": "Plantilla",
+      "useInPrompt": "Usar variables en este prompt",
+      "syntax": "Escribe {{plain}} o {{withDefault}}; {{escape}} mantiene las llaves literales. Las variables desconocidas bloquean la escritura."
+    },
+    "shared": {
+      "from": "Compartido desde {{app}}",
+      "to": "También en {{apps}}",
+      "label": "Escribir también en",
+      "hint": "El prompt también se escribe en el archivo de prompt de cada aplicación elegida (entre marcadores de CC Switch)."
     }
   },
   "profiles": {
@@ -3948,6 +3982,66 @@
       "import": "Importar desde la aplicación",
       "imported": "Se importaron {{count}} servidores",
       "synced": "Servidores MCP actualizados"
+    }
+  },
+  "agentConfig": {
+    "title": "Hooks y permisos",
+    "description": "Ajustes que viven en la configuración propia de la CLI junto al proveedor. CC Switch los conserva al cambiar de proveedor y con el proxy.",
+    "unsupported": "No hay nada que gestionar para esta aplicación.",
+    "hooks": {
+      "title": "Hooks de Claude Code",
+      "description": "Comandos que Claude Code ejecuta en eventos, escritos en el bloque hooks de {{path}}.",
+      "add": "Añadir hook",
+      "saved": "Hook guardado",
+      "deleted": "Hook eliminado",
+      "empty": "Todavía no hay hooks gestionados por CC Switch.",
+      "enabled": "Activado",
+      "test": "Probar con datos de ejemplo",
+      "timedOut": "Tiempo agotado",
+      "exitCode": "Código de salida {{code}} en {{ms}} ms",
+      "blocking": "bloquea la acción (código de salida 2)",
+      "unmanaged": "Hooks escritos a mano",
+      "unmanagedHint": "Se quedan como están. Adopta uno para activarlo, desactivarlo o probarlo aquí.",
+      "adopt": "Adoptar",
+      "adopted": "Hook adoptado",
+      "event": "Evento",
+      "matcher": "Filtro de herramienta",
+      "timeout": "Tiempo límite (s)",
+      "command": "Comando"
+    },
+    "presets": {
+      "title": "Ajustes predefinidos de permisos",
+      "claudeHint": "Añade reglas allow / deny / ask a los permisos de Claude Code, de forma global o para un proyecto (.claude/settings.local.json). Quitarlo restaura el archivo.",
+      "codexHint": "Define approval_policy y sandbox_mode de Codex en config.toml. Quitarlo restaura los valores anteriores.",
+      "active": "Activo",
+      "remove": "Quitar",
+      "applyGlobal": "Aplicar globalmente",
+      "applyProject": "Aplicar a un proyecto…",
+      "projects": "Proyectos con ajuste predefinido",
+      "reviewTitle": "Revisar cambios de permisos",
+      "applied": "Ajuste aplicado",
+      "removed": "Ajuste quitado",
+      "items": {
+        "read-only-review": {
+          "name": "Revisión de solo lectura",
+          "description": "Leer y buscar libremente; editar está denegado, shell y web preguntan antes."
+        },
+        "trusted-repo": {
+          "name": "Repositorio de confianza",
+          "description": "Ediciones y comandos git habituales permitidos; .env y rm -rf denegados; push pregunta."
+        },
+        "ci": {
+          "name": "CI",
+          "description": "Se ejecuta sin preguntas dentro del espacio de trabajo; accesos de red y git push denegados."
+        }
+      }
+    },
+    "codexProfiles": {
+      "title": "Perfiles de Codex",
+      "description": "Expone un proveedor como codex --profile cc-<nombre>. El proveedor por defecto no cambia; la clave API se lee de la variable de entorno indicada.",
+      "empty": "Todavía no hay proveedores de Codex.",
+      "expose": "Exponer {{name}} como perfil de Codex",
+      "envKey": "Clave API desde ${{name}}"
     }
   }
 }

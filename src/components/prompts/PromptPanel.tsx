@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FileText } from "lucide-react";
+import { FileText, Variable } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
 import { type AppId } from "@/lib/api";
 import { usePromptActions } from "@/hooks/usePromptActions";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
@@ -8,6 +11,7 @@ import PromptListItem from "./PromptListItem";
 import PromptFormPanel from "./PromptFormPanel";
 import { PromptHistoryDialog } from "./PromptHistoryDialog";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { PromptVariablesDialog } from "./PromptVariablesDialog";
 
 interface PromptPanelProps {
   open: boolean;
@@ -25,6 +29,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [editingId, setEditingId] = useState<string | null>(null);
     const [historyId, setHistoryId] = useState<string | null>(null);
+    const [variablesOpen, setVariablesOpen] = useState(false);
     const [confirmDialog, setConfirmDialog] = useState<{
       isOpen: boolean;
       titleKey: string;
@@ -40,7 +45,12 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
       savePrompt,
       deletePrompt,
       toggleEnabled,
+      settings,
+      setCompose,
+      move,
+      saveVariables,
     } = usePromptActions(appId);
+    const compose = settings?.compose === true;
 
     useEffect(() => {
       if (open) reload();
@@ -97,18 +107,62 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
       });
     };
 
-    const promptEntries = useMemo(() => Object.entries(prompts), [prompts]);
+    // AG-13: listed in composition order (own prompts, then shared ones).
+    const promptEntries = useMemo(
+      () =>
+        Object.entries(prompts).sort(
+          ([, a], [, b]) =>
+            Number(Boolean(a.ownerApp)) - Number(Boolean(b.ownerApp)) ||
+            (a.sortIndex ?? Number.MAX_SAFE_INTEGER) -
+              (b.sortIndex ?? Number.MAX_SAFE_INTEGER) ||
+            (a.createdAt ?? 0) - (b.createdAt ?? 0),
+        ),
+      [prompts],
+    );
+    const ownIds = promptEntries
+      .filter(([, p]) => !p.ownerApp)
+      .map(([id]) => id);
 
-    const enabledPrompt = promptEntries.find(([_, p]) => p.enabled);
+    const enabledPrompts = promptEntries.filter(([_, p]) => p.enabled);
+    const enabledPrompt = enabledPrompts[0];
 
     return (
       <div className="flex flex-col flex-1 min-h-0 px-6">
         <div className="flex-shrink-0 py-4 glass rounded-xl border border-white/10 mb-4 px-6">
           <div className="text-sm text-muted-foreground">
             {t("prompts.count", { count: promptEntries.length })} ·{" "}
-            {enabledPrompt
-              ? t("prompts.enabledName", { name: enabledPrompt[1].name })
-              : t("prompts.noneEnabled")}
+            {compose && enabledPrompts.length > 0
+              ? t("prompts.compose.enabledCount", {
+                  count: enabledPrompts.length,
+                })
+              : enabledPrompt
+                ? t("prompts.enabledName", { name: enabledPrompt[1].name })
+                : t("prompts.noneEnabled")}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Switch
+                id="prompt-compose"
+                checked={compose}
+                onCheckedChange={(v) => void setCompose(v)}
+              />
+              <Label htmlFor="prompt-compose" className="text-sm">
+                {t("prompts.compose.label")}
+              </Label>
+              <span className="text-xs text-muted-foreground">
+                {t("prompts.compose.hint")}
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+              onClick={() => setVariablesOpen(true)}
+            >
+              <Variable size={14} />
+              {t("prompts.variables.open")}
+            </Button>
           </div>
         </div>
 
@@ -136,6 +190,18 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
                   key={id}
                   id={id}
                   prompt={prompt}
+                  onMoveUp={
+                    compose && !prompt.ownerApp && ownIds.indexOf(id) > 0
+                      ? () => void move(id, -1)
+                      : undefined
+                  }
+                  onMoveDown={
+                    compose &&
+                    !prompt.ownerApp &&
+                    ownIds.indexOf(id) < ownIds.length - 1
+                      ? () => void move(id, 1)
+                      : undefined
+                  }
                   onToggle={toggleEnabled}
                   onEdit={handleEdit}
                   onHistory={setHistoryId}
@@ -164,6 +230,13 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
             onRestored={reload}
           />
         )}
+
+        <PromptVariablesDialog
+          open={variablesOpen}
+          settings={settings}
+          onSave={saveVariables}
+          onClose={() => setVariablesOpen(false)}
+        />
 
         {confirmDialog && (
           <ConfirmDialog

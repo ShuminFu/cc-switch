@@ -1099,7 +1099,13 @@
       }
     },
     "contentSearchOff": "訊息搜尋已關閉，目前只搜尋標題和目錄。",
-    "contentSearchEnable": "開啟"
+    "contentSearchEnable": "開啟",
+    "resumeWithProvider": {
+      "title": "使用指定供應商恢復…",
+      "launched": "正在使用 {{name}} 恢復（目前供應商不變）",
+      "failed": "無法恢復：{{error}}",
+      "none": "此應用沒有供應商"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
@@ -2282,6 +2288,34 @@
         "restore": "還原",
         "initial": "啟用歷史前的內容"
       }
+    },
+    "compose": {
+      "label": "組合多個提示詞",
+      "hint": "已啟用的提示詞寫在標記之間，檔案中你自己寫的內容會保留。",
+      "enabledCount": "已啟用 {{count}} 個提示詞",
+      "failed": "無法更新提示詞組合",
+      "moveUp": "上移",
+      "moveDown": "下移"
+    },
+    "variables": {
+      "open": "變數",
+      "title": "提示詞變數",
+      "description": "為標記為範本的提示詞中的 {{placeholder}} 佔位符提供值。寫入提示詞檔案時渲染，庫中保留範本。",
+      "global": "全域變數（每行一個 名稱 = 值）",
+      "builtins": "內建變數：{{builtins}}。預設值寫法：{{withDefault}}。",
+      "project": "目前專案：{{name}}（.cc-switch.toml 中 [variables] 的值優先）",
+      "noProject": "沒有啟用的專案：{{projectName}} 需要預設值或先啟用專案。",
+      "saved": "變數已儲存",
+      "failed": "無法儲存變數",
+      "badge": "範本",
+      "useInPrompt": "在此提示詞中使用變數",
+      "syntax": "寫成 {{plain}} 或 {{withDefault}}；{{escape}} 保留字面大括號。未定義的變數會阻止寫入。"
+    },
+    "shared": {
+      "from": "來自 {{app}} 的共享",
+      "to": "同時寫入 {{apps}}",
+      "label": "同時寫入",
+      "hint": "提示詞也會寫入所選應用的提示詞檔案（位於 CC Switch 標記之間）。"
     }
   },
   "profiles": {
@@ -3948,6 +3982,66 @@
       "import": "從應用程式匯入",
       "imported": "已匯入 {{count}} 個伺服器",
       "synced": "MCP 伺服器已更新"
+    }
+  },
+  "agentConfig": {
+    "title": "Hooks 與權限",
+    "description": "這些設定與供應商一起儲存在 CLI 自己的設定中。切換供應商或使用代理時，CC Switch 會保留它們。",
+    "unsupported": "此應用沒有可管理的內容。",
+    "hooks": {
+      "title": "Claude Code Hooks",
+      "description": "Claude Code 在事件發生時執行的命令，寫入 {{path}} 的 hooks 區段。",
+      "add": "新增 Hook",
+      "saved": "Hook 已儲存",
+      "deleted": "Hook 已刪除",
+      "empty": "還沒有由 CC Switch 管理的 Hook。",
+      "enabled": "已啟用",
+      "test": "用範例資料測試",
+      "timedOut": "已逾時",
+      "exitCode": "結束碼 {{code}}，耗時 {{ms}} 毫秒",
+      "blocking": "阻止該操作（結束碼 2）",
+      "unmanaged": "手動撰寫的 Hook",
+      "unmanagedHint": "這些保持原樣。接管後即可在此啟用、停用或測試。",
+      "adopt": "接管",
+      "adopted": "Hook 已接管",
+      "event": "事件",
+      "matcher": "工具比對",
+      "timeout": "逾時（秒）",
+      "command": "命令"
+    },
+    "presets": {
+      "title": "權限預設",
+      "claudeHint": "向 Claude Code 權限新增 allow / deny / ask 規則，可全域或針對單一專案（.claude/settings.local.json）。移除預設會還原檔案。",
+      "codexHint": "在 config.toml 中設定 Codex 的 approval_policy 與 sandbox_mode。移除預設會還原先前的值。",
+      "active": "生效中",
+      "remove": "移除",
+      "applyGlobal": "全域套用",
+      "applyProject": "套用到專案…",
+      "projects": "已設定預設的專案",
+      "reviewTitle": "檢查權限變更",
+      "applied": "預設已套用",
+      "removed": "預設已移除",
+      "items": {
+        "read-only-review": {
+          "name": "唯讀審查",
+          "description": "可自由讀取與搜尋；禁止編輯，執行命令與存取網路前先詢問。"
+        },
+        "trusted-repo": {
+          "name": "可信儲存庫",
+          "description": "允許編輯與常用 git 命令；禁止讀取 .env 與 rm -rf；推送前詢問。"
+        },
+        "ci": {
+          "name": "CI",
+          "description": "在工作區內無需確認即可執行；禁止網路擷取與 git push。"
+        }
+      }
+    },
+    "codexProfiles": {
+      "title": "Codex Profiles",
+      "description": "將供應商公開為 codex --profile cc-<名稱>。預設供應商保持不變；API Key 從顯示的環境變數讀取。",
+      "empty": "還沒有 Codex 供應商。",
+      "expose": "將 {{name}} 公開為 Codex profile",
+      "envKey": "API Key 來自 ${{name}}"
     }
   }
 }

@@ -17,3 +17,4 @@ We record significant technical decisions here (DX-06). Copy [0000-template.md](
 | [0011](0011-update-rollback.md) | Keep the previous version for rollback; no delta updates |
 | [0012](0012-converter-fed-usage.md) | Protocol converters feed the usage collector directly |
 | [0013](0013-streamed-request-bodies.md) | Borrowed request bodies, parsed from frames and serialized in chunks |
+| [0015](0015-live-overlay-and-launcher.md) | Live-config overlay for agent settings; unswitched CLI launcher |

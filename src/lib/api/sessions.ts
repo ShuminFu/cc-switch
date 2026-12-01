@@ -74,6 +74,14 @@ export const sessionsApi = {
   export: (options: SessionExportOptions) =>
     commands.exportSession({ ...options }),
 
+  /** AG-09: resume with a chosen provider; the live config is not switched. */
+  launchWithProvider: (options: {
+    app: string;
+    providerId: string;
+    command: string;
+    cwd?: string | null;
+  }) => commands.launchSessionWithProvider({ ...options }),
+
   async launchTerminal(options: {
     command: string;
     cwd?: string | null;

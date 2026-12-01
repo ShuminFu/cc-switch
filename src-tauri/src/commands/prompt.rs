@@ -16,7 +16,7 @@ pub async fn get_prompts(
     state: State<'_, AppState>,
 ) -> Result<IndexMap<String, Prompt>, AppError> {
     let app_type = AppType::from_str(&app)?;
-    PromptService::get_prompts(&state, app_type)
+    PromptService::list_for_app(&state, app_type)
 }
 
 #[tauri::command]
@@ -86,4 +86,56 @@ pub async fn restore_prompt_version(
 pub async fn get_current_prompt_file_content(app: String) -> Result<Option<String>, AppError> {
     let app_type = AppType::from_str(&app)?;
     PromptService::get_current_file_content(app_type)
+}
+
+/// AG-13: enable / disable one prompt without touching the others.
+#[tauri::command]
+pub async fn set_prompt_enabled(
+    app: String,
+    id: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let app_type = AppType::from_str(&app)?;
+    PromptService::set_enabled(&state, app_type, &id, enabled)
+}
+
+/// AG-13: order of the composed prompts.
+#[tauri::command]
+pub async fn reorder_prompts(
+    app: String,
+    ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let app_type = AppType::from_str(&app)?;
+    PromptService::reorder(&state, app_type, &ids)
+}
+
+/// AG-13: composition mode on / off for an app.
+#[tauri::command]
+pub async fn set_prompt_compose(
+    app: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let app_type = AppType::from_str(&app)?;
+    PromptService::set_compose(&state, app_type, enabled)
+}
+
+#[tauri::command]
+pub async fn get_prompt_settings(
+    app: String,
+    state: State<'_, AppState>,
+) -> Result<crate::services::prompt::PromptSettings, AppError> {
+    let app_type = AppType::from_str(&app)?;
+    PromptService::settings(&state, app_type)
+}
+
+/// CA-13: global prompt variables.
+#[tauri::command]
+pub async fn set_prompt_variables(
+    variables: std::collections::BTreeMap<String, String>,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    PromptService::set_variables(&state, variables)
 }

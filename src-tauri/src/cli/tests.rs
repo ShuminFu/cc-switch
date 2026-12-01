@@ -272,3 +272,103 @@ fn running_app_is_driven_over_the_local_api() {
         .exists());
     drop(rt);
 }
+
+#[test]
+fn parses_run_with_passthrough_arguments() {
+    let (cmd, opts) = parse(&args(&[
+        "-q", "run", "--app", "codex", "-p", "My Relay", "--", "resume", "--last",
+    ]))
+    .unwrap();
+    assert!(opts.quiet);
+    assert_eq!(
+        cmd,
+        Command::Run {
+            app: "codex".into(),
+            provider: "My Relay".into(),
+            cwd: None,
+            args: vec!["resume".into(), "--last".into()],
+        }
+    );
+    let (cmd, _) = parse(&args(&["run", "--provider=Second"])).unwrap();
+    assert_eq!(
+        cmd,
+        Command::Run {
+            app: "claude".into(),
+            provider: "Second".into(),
+            cwd: None,
+            args: vec![],
+        }
+    );
+    // CLI flags that look like ours after the first CLI word go to the CLI.
+    let (cmd, _) = parse(&args(&["run", "-p", "X", "chat", "--json"])).unwrap();
+    assert!(matches!(cmd, Command::Run { args, .. } if args == vec!["chat", "--json"]));
+    assert!(parse(&args(&["run"])).is_err());
+    assert!(parse(&args(&["run", "--app", "opencode", "-p", "x"])).is_err());
+    assert!(parse(&args(&["run", "--app", "nope", "-p", "x"])).is_err());
+}
+
+/// AG-02: `run` starts the CLI with the provider and leaves the live config.
+#[cfg(unix)]
+#[test]
+#[serial]
+fn run_starts_the_cli_without_switching() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TestHome::new();
+    {
+        let db = Database::init().unwrap();
+        seed(&db);
+    }
+    // The current provider is live.
+    let (code, _, err) = run_cli(&["--direct", "--yes", "switch", "claude", "First"]);
+    assert_eq!(code, exit::OK, "{err}");
+    let live_path = home.dir.path().join(".claude").join("settings.json");
+    let live_before = std::fs::read(&live_path).unwrap();
+
+    let bin = home.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = home.dir.path().join("cli.log");
+    let fake = bin.join("claude");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat \"$2\" >> '{}'\nexit 42\n",
+            log.display(),
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let old_path = std::env::var_os("PATH");
+    let mut paths = vec![bin.clone()];
+    paths.extend(std::env::split_paths(
+        old_path.as_deref().unwrap_or_default(),
+    ));
+    std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
+
+    let (code, _, err) = run_cli(&["run", "-p", "Second", "--", "-p", "hello"]);
+    match old_path {
+        Some(p) => std::env::set_var("PATH", p),
+        None => std::env::remove_var("PATH"),
+    }
+    assert_eq!(code, 42, "exit code passes through: {err}");
+    assert!(err.contains("live config unchanged"), "{err}");
+    let recorded = std::fs::read_to_string(&log).unwrap();
+    assert!(recorded.starts_with("--settings\n"), "{recorded}");
+    assert!(recorded.contains("-p\nhello\n"), "{recorded}");
+    assert!(recorded.contains("https://second.example"), "{recorded}");
+    let settings_file = recorded.lines().nth(1).unwrap();
+    assert!(
+        !std::path::Path::new(settings_file).exists(),
+        "temp settings removed"
+    );
+    assert_eq!(std::fs::read(&live_path).unwrap(), live_before);
+    let db = Database::init().unwrap();
+    assert_eq!(
+        db.get_current_provider("claude").unwrap().as_deref(),
+        Some("p1")
+    );
+
+    let (code, _, err) = run_cli(&["run", "-p", "Missing"]);
+    assert_eq!(code, exit::FAILED);
+    assert!(err.contains("Missing"), "{err}");
+}

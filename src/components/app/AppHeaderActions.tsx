@@ -16,6 +16,7 @@ import {
   Plus,
   Search,
   Shield,
+  ShieldCheck,
   Wrench,
 } from "lucide-react";
 import type { AppId } from "@/lib/api";
@@ -315,6 +316,13 @@ function ProviderToolbar({
                   title={t("prompts.manage")}
                   onClick={() => navigate("prompts")}
                 />
+                {(activeApp === "claude" || activeApp === "codex") && (
+                  <NavButton
+                    icon={<ShieldCheck className="w-4 h-4" />}
+                    title={t("agentConfig.title")}
+                    onClick={() => navigate("agentConfig")}
+                  />
+                )}
                 <NavButton
                   icon={<History className="flex-shrink-0 w-4 h-4" />}
                   title={t("sessionManager.title")}

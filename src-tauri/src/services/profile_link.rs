@@ -126,6 +126,30 @@ pub struct ProjectFile {
     /// Profile scope; defaults to `claude`.
     #[serde(default)]
     pub scope: Option<String>,
+    /// CA-13: prompt variables for this project (`[variables]`).
+    #[serde(default)]
+    pub variables: std::collections::BTreeMap<String, String>,
+}
+
+/// CA-13: the prompt-variable context of `profile_name` when `cwd` is inside
+/// a project whose `.cc-switch.toml` names that profile.
+pub fn project_context_for(
+    cwd: &Path,
+    profile_name: &str,
+) -> Option<crate::services::prompt_vars::ProjectContext> {
+    let (path, file) = find_project_file(cwd)?;
+    if !file
+        .profile
+        .trim()
+        .eq_ignore_ascii_case(profile_name.trim())
+    {
+        return None;
+    }
+    Some(crate::services::prompt_vars::ProjectContext {
+        name: profile_name.to_string(),
+        dir: path.parent().map(|d| d.display().to_string()),
+        variables: file.variables,
+    })
 }
 
 /// Walk up from `dir` to the nearest `.cc-switch.toml`.

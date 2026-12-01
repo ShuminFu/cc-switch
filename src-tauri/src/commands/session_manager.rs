@@ -62,6 +62,36 @@ pub async fn launch_session_terminal(
     Ok(true)
 }
 
+/// AG-09: resume a session with a chosen provider instead of the globally
+/// active one (`services::launch`); the live config is not switched.
+#[tauri::command]
+pub async fn launch_session_with_provider(
+    state: tauri::State<'_, crate::store::AppState>,
+    app: String,
+    providerId: String,
+    command: String,
+    cwd: Option<String>,
+) -> Result<bool, AppError> {
+    use std::str::FromStr;
+    let app_type = crate::app_config::AppType::from_str(&app)?;
+    let cwd = crate::commands::misc::resolve_terminal_cwd(cwd)?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::services::launch::resume_with_provider(
+            &state,
+            &app_type,
+            &providerId,
+            &command,
+            cwd.as_deref(),
+            &std::env::temp_dir(),
+            crate::commands::misc::open_terminal_with_plan,
+        )
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("Failed to launch terminal: {e}")))??;
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn delete_session(
     providerId: String,

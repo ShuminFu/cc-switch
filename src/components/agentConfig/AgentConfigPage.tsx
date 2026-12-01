@@ -1,0 +1,35 @@
+import { useTranslation } from "react-i18next";
+import type { AppId } from "@/lib/api";
+import { HooksSection } from "./HooksSection";
+import { PermissionPresetsSection } from "./PermissionPresetsSection";
+import { CodexProfilesSection } from "./CodexProfilesSection";
+
+/**
+ * Agent settings that live next to the provider in the CLI's own config:
+ * Claude Code hooks (AG-05), permission / sandbox presets (AG-08) and Codex
+ * profiles (AG-04). CC Switch keeps them across provider switches.
+ */
+export default function AgentConfigPage({ appId }: { appId: AppId }) {
+  const { t } = useTranslation();
+  const isClaude = appId === "claude";
+  const isCodex = appId === "codex";
+  return (
+    <div className="flex flex-1 min-h-0 flex-col overflow-y-auto px-6 pb-16">
+      <p className="mb-4 text-sm text-muted-foreground">
+        {t("agentConfig.description")}
+      </p>
+      <div className="space-y-6">
+        {isClaude && <HooksSection />}
+        {(isClaude || isCodex) && (
+          <PermissionPresetsSection app={isClaude ? "claude" : "codex"} />
+        )}
+        {isCodex && <CodexProfilesSection />}
+        {!isClaude && !isCodex && (
+          <p className="text-sm text-muted-foreground">
+            {t("agentConfig.unsupported")}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

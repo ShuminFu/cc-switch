@@ -55,6 +55,7 @@ pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool
                 ));
             }
             let mut v = read_json_file::<Value>(&settings_path)?;
+            crate::services::live_overlay::strip_claude_current(&mut v);
             let _ = normalize_claude_models_in_value(&mut v);
             v
         }

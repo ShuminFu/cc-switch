@@ -1099,7 +1099,13 @@
       }
     },
     "contentSearchOff": "La recherche dans les messages est désactivée : seuls les titres et les répertoires sont parcourus.",
-    "contentSearchEnable": "L'activer"
+    "contentSearchEnable": "L'activer",
+    "resumeWithProvider": {
+      "title": "Reprendre avec un fournisseur…",
+      "launched": "Reprise avec {{name}} (le fournisseur actif ne change pas)",
+      "failed": "Reprise impossible : {{error}}",
+      "none": "Aucun fournisseur pour cette application"
+    }
   },
   "console": {
     "providerSwitchReceived": "Événement de changement de fournisseur reçu :",
@@ -2282,6 +2288,34 @@
         "restore": "Restaurée",
         "initial": "Avant l’activation de l’historique"
       }
+    },
+    "compose": {
+      "label": "Combiner plusieurs prompts",
+      "hint": "Les prompts activés sont écrits entre des marqueurs ; votre propre texte dans le fichier est conservé.",
+      "enabledCount": "{{count}} prompts activés",
+      "failed": "Impossible de mettre à jour la combinaison de prompts",
+      "moveUp": "Monter",
+      "moveDown": "Descendre"
+    },
+    "variables": {
+      "open": "Variables",
+      "title": "Variables de prompt",
+      "description": "Valeurs des espaces réservés {{placeholder}} dans les prompts marqués comme modèles. Elles sont appliquées à l'écriture du fichier ; la bibliothèque garde le modèle.",
+      "global": "Variables globales (une ligne nom = valeur)",
+      "builtins": "Intégrées : {{builtins}}. Valeurs par défaut : {{withDefault}}.",
+      "project": "Projet actif : {{name}} (les valeurs de .cc-switch.toml [variables] priment)",
+      "noProject": "Aucun projet actif : {{projectName}} nécessite une valeur par défaut ou l'activation d'un projet.",
+      "saved": "Variables enregistrées",
+      "failed": "Impossible d'enregistrer les variables",
+      "badge": "Modèle",
+      "useInPrompt": "Utiliser des variables dans ce prompt",
+      "syntax": "Écrivez {{plain}} ou {{withDefault}} ; {{escape}} garde les accolades telles quelles. Une variable inconnue bloque l'écriture."
+    },
+    "shared": {
+      "from": "Partagé depuis {{app}}",
+      "to": "Aussi dans {{apps}}",
+      "label": "Écrire aussi dans",
+      "hint": "Le prompt est aussi écrit dans le fichier de prompt de chaque application choisie (entre les marqueurs CC Switch)."
     }
   },
   "profiles": {
@@ -3948,6 +3982,66 @@
       "import": "Importer depuis l’application",
       "imported": "{{count}} serveurs importés",
       "synced": "Serveurs MCP mis à jour"
+    }
+  },
+  "agentConfig": {
+    "title": "Hooks et permissions",
+    "description": "Réglages stockés dans la configuration de la CLI à côté du fournisseur. CC Switch les conserve lors des changements de fournisseur et avec le proxy.",
+    "unsupported": "Rien à gérer pour cette application.",
+    "hooks": {
+      "title": "Hooks Claude Code",
+      "description": "Commandes que Claude Code exécute lors d'événements, écrites dans le bloc hooks de {{path}}.",
+      "add": "Ajouter un hook",
+      "saved": "Hook enregistré",
+      "deleted": "Hook supprimé",
+      "empty": "Aucun hook géré par CC Switch pour l'instant.",
+      "enabled": "Activé",
+      "test": "Tester avec des données d'exemple",
+      "timedOut": "Délai dépassé",
+      "exitCode": "Code de sortie {{code}} en {{ms}} ms",
+      "blocking": "bloque l'action (code de sortie 2)",
+      "unmanaged": "Hooks écrits à la main",
+      "unmanagedHint": "Ils restent tels quels. Adoptez-en un pour l'activer, le désactiver ou le tester ici.",
+      "adopt": "Adopter",
+      "adopted": "Hook adopté",
+      "event": "Événement",
+      "matcher": "Filtre d'outil",
+      "timeout": "Délai (s)",
+      "command": "Commande"
+    },
+    "presets": {
+      "title": "Préréglages de permissions",
+      "claudeHint": "Ajoute des règles allow / deny / ask aux permissions de Claude Code, globalement ou pour un projet (.claude/settings.local.json). Retirer le préréglage restaure le fichier.",
+      "codexHint": "Définit approval_policy et sandbox_mode de Codex dans config.toml. Retirer le préréglage restaure les valeurs précédentes.",
+      "active": "Actif",
+      "remove": "Retirer",
+      "applyGlobal": "Appliquer globalement",
+      "applyProject": "Appliquer à un projet…",
+      "projects": "Projets avec un préréglage",
+      "reviewTitle": "Vérifier les changements de permissions",
+      "applied": "Préréglage appliqué",
+      "removed": "Préréglage retiré",
+      "items": {
+        "read-only-review": {
+          "name": "Revue en lecture seule",
+          "description": "Lecture et recherche libres ; modifications refusées, shell et accès web demandent d'abord."
+        },
+        "trusted-repo": {
+          "name": "Dépôt de confiance",
+          "description": "Modifications et commandes git courantes autorisées ; fichiers .env et rm -rf refusés ; push demande."
+        },
+        "ci": {
+          "name": "CI",
+          "description": "S'exécute sans confirmation dans l'espace de travail ; accès réseau et git push refusés."
+        }
+      }
+    },
+    "codexProfiles": {
+      "title": "Profils Codex",
+      "description": "Expose un fournisseur sous codex --profile cc-<nom>. Le fournisseur par défaut ne change pas ; la clé API est lue depuis la variable d'environnement indiquée.",
+      "empty": "Aucun fournisseur Codex pour l'instant.",
+      "expose": "Exposer {{name}} comme profil Codex",
+      "envKey": "Clé API depuis ${{name}}"
     }
   }
 }

@@ -757,6 +757,7 @@ fn apply_item(
                 enabled: existing.as_ref().is_some_and(|e| e.enabled),
                 created_at: existing.as_ref().and_then(|e| e.created_at).or(Some(now)),
                 updated_at: Some(now),
+                ..Default::default()
             };
             crate::services::PromptService::upsert_prompt(state, app, &p.id, prompt)?;
         }

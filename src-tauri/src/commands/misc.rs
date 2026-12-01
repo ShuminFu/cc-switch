@@ -3,7 +3,6 @@
 use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::init_status::{InitErrorPayload, SkillsMigrationPayload};
-use crate::services::ProviderService;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use std::collections::HashMap;
@@ -962,18 +961,18 @@ fn build_exec_line(shell: &str, cwd: Option<&Path>) -> String {
 }
 
 /// 构建 provider 命令行：通过用户 shell 的交互模式执行，确保 GUI 启动的终端也加载用户 PATH。
+/// `cli_command` is the already quoted CLI call (`services::launch::render`).
 #[cfg_attr(windows, allow(dead_code))]
-fn build_provider_command_line(shell: &str, config_path: &str, cwd: Option<&Path>) -> String {
-    let claude_command = format!("claude --settings {}", shell_single_quote(config_path));
+fn build_provider_command_line(shell: &str, cli_command: &str, cwd: Option<&Path>) -> String {
     let command = cwd
         .map(|dir| {
             format!(
                 "cd {} && {}",
                 shell_single_quote(&dir.to_string_lossy()),
-                claude_command
+                cli_command
             )
         })
-        .unwrap_or(claude_command);
+        .unwrap_or_else(|| cli_command.to_string());
 
     format!(
         "{} {} {}",
@@ -1248,8 +1247,9 @@ fn wsl_distro_from_path(path: &Path) -> Option<String> {
 
 /// 打开指定提供商的终端
 ///
-/// 根据提供商配置的环境变量启动一个带有该提供商特定设置的终端
-/// 无需检查是否为当前激活的提供商，任何提供商都可以打开终端
+/// AG-03: starts the app's own CLI (Claude Code, Codex, Gemini CLI, Grok
+/// Build) with the provider through `services::launch`, without switching
+/// the global live config. Any provider can be used, not only the current one.
 #[allow(non_snake_case)]
 #[tauri::command]
 pub async fn open_provider_terminal(
@@ -1258,24 +1258,19 @@ pub async fn open_provider_terminal(
     #[allow(non_snake_case)] providerId: String,
     cwd: Option<String>,
 ) -> Result<bool, AppError> {
+    use crate::services::launch;
+
     let app_type = AppType::from_str(&app)?;
+    if !launch::supports_app(&app_type) {
+        return Err(launch::unsupported(&app_type));
+    }
     let launch_cwd = resolve_launch_cwd(cwd)?;
-
-    // 获取提供商配置
-    let providers = ProviderService::list(state.inner(), app_type.clone())
-        .map_err(|e| format!("获取提供商列表失败: {e}"))?;
-
-    let provider = providers
-        .get(&providerId)
-        .ok_or_else(|| format!("提供商 {providerId} 不存在"))?;
-
-    // 从提供商配置中提取环境变量
-    let config = &provider.settings_config;
-    let env_vars = extract_env_vars_from_config(config, &app_type);
-
-    // 根据平台启动终端，传入提供商ID用于生成唯一的配置文件名
-    launch_terminal_with_env(env_vars, &providerId, launch_cwd.as_deref())
-        .map_err(|e| format!("启动终端失败: {e}"))?;
+    let provider = launch::resolve_provider(state.inner(), &app_type, &providerId)?;
+    let plan = launch::build_plan(&app_type, &provider, &[], &std::env::temp_dir())?;
+    launch_terminal_with_plan(&plan, launch_cwd.as_deref()).map_err(|e| {
+        plan.cleanup();
+        AppError::Message(format!("启动终端失败: {e}"))
+    })?;
 
     Ok(true)
 }
@@ -1309,6 +1304,19 @@ use install_planning::*;
 mod terminal;
 pub use terminal::cleanup_stale_launch_files;
 pub(crate) use terminal::launch_terminal_running;
+
+/// AG-09: the terminal launcher for `services::launch` plans.
+pub(crate) fn open_terminal_with_plan(
+    plan: &crate::services::launch::LaunchPlan,
+    cwd: Option<&Path>,
+) -> Result<(), AppError> {
+    launch_terminal_with_plan(plan, cwd)
+}
+
+/// Validated working directory for a terminal launch.
+pub(crate) fn resolve_terminal_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, AppError> {
+    resolve_launch_cwd(cwd).map_err(AppError::Message)
+}
 #[allow(unused_imports)]
 use terminal::*;
 

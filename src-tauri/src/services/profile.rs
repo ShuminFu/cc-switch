@@ -362,6 +362,21 @@ impl ProfileService {
         let payload: ProfilePayload = serde_json::from_str(&profile.payload)
             .map_err(|e| AppError::Config(format!("解析 profile payload 失败: {e}")))?;
 
+        // CA-13: `{{project_name}}` follows the active project. A context set
+        // for this project (CLI activation from its folder, with the
+        // `.cc-switch.toml` variables) is kept.
+        let context_matches = crate::services::prompt_vars::project_context(&state.db)
+            .is_some_and(|c| c.name == profile.name);
+        if !context_matches {
+            let context = crate::services::prompt_vars::ProjectContext {
+                name: profile.name.clone(),
+                ..Default::default()
+            };
+            if let Err(e) = PromptService::set_project_context(state, &context) {
+                warnings.push(format!("prompt variables not refreshed: {e}"));
+            }
+        }
+
         if !payload.scope_captured(scope) {
             warnings.push(format!(
                 "no {} configuration captured in this project yet; marked as current without changes (it will be saved automatically when you switch away)",

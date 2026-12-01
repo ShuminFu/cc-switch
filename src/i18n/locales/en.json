@@ -1099,7 +1099,13 @@
       }
     },
     "contentSearchOff": "Message search is off, so only titles and directories are searched.",
-    "contentSearchEnable": "Turn it on"
+    "contentSearchEnable": "Turn it on",
+    "resumeWithProvider": {
+      "title": "Resume with provider…",
+      "launched": "Resuming with {{name}} (the active provider is unchanged)",
+      "failed": "Could not resume: {{error}}",
+      "none": "No providers for this app"
+    }
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",
@@ -2282,6 +2288,34 @@
         "restore": "Restored",
         "initial": "Before history was enabled"
       }
+    },
+    "compose": {
+      "label": "Compose several prompts",
+      "hint": "Enabled prompts are written between markers; your own text in the file is kept.",
+      "enabledCount": "{{count}} prompts enabled",
+      "failed": "Could not update the prompt composition",
+      "moveUp": "Move up",
+      "moveDown": "Move down"
+    },
+    "variables": {
+      "open": "Variables",
+      "title": "Prompt variables",
+      "description": "Values for {{placeholder}} placeholders in prompts marked as templates. Rendered when the prompt file is written; the library keeps the template.",
+      "global": "Global variables (one name = value per line)",
+      "builtins": "Built-in: {{builtins}}. Defaults: {{withDefault}}.",
+      "project": "Active project: {{name}} (values from .cc-switch.toml [variables] win)",
+      "noProject": "No active project: {{projectName}} needs a default or a project activation.",
+      "saved": "Variables saved",
+      "failed": "Could not save the variables",
+      "badge": "Template",
+      "useInPrompt": "Use variables in this prompt",
+      "syntax": "Write {{plain}} or {{withDefault}}; {{escape}} keeps literal braces. Unknown variables block the write."
+    },
+    "shared": {
+      "from": "Shared from {{app}}",
+      "to": "Also in {{apps}}",
+      "label": "Also write to",
+      "hint": "The prompt is written into each selected app's prompt file too (between CC Switch markers)."
     }
   },
   "profiles": {
@@ -3948,6 +3982,66 @@
       "import": "Import from app",
       "imported": "Imported {{count}} servers",
       "synced": "MCP servers updated"
+    }
+  },
+  "agentConfig": {
+    "title": "Hooks & permissions",
+    "description": "Settings that live in the CLI's own config next to the provider. CC Switch keeps them when you switch providers or use the proxy.",
+    "unsupported": "Nothing to manage for this app.",
+    "hooks": {
+      "title": "Claude Code hooks",
+      "description": "Commands Claude Code runs on events, written to the hooks block of {{path}}.",
+      "add": "Add hook",
+      "saved": "Hook saved",
+      "deleted": "Hook deleted",
+      "empty": "No hooks managed by CC Switch yet.",
+      "enabled": "Enabled",
+      "test": "Test with a sample payload",
+      "timedOut": "Timed out",
+      "exitCode": "Exit code {{code}} in {{ms}} ms",
+      "blocking": "blocks the action (exit code 2)",
+      "unmanaged": "Hooks written by hand",
+      "unmanagedHint": "These stay as they are. Adopt one to enable, disable or test it here.",
+      "adopt": "Adopt",
+      "adopted": "Hook adopted",
+      "event": "Event",
+      "matcher": "Tool matcher",
+      "timeout": "Timeout (s)",
+      "command": "Command"
+    },
+    "presets": {
+      "title": "Permission presets",
+      "claudeHint": "Adds allow / deny / ask rules to Claude Code permissions, globally or for one project (.claude/settings.local.json). Removing a preset restores the file.",
+      "codexHint": "Sets Codex approval_policy and sandbox_mode in config.toml. Removing the preset restores the previous values.",
+      "active": "Active",
+      "remove": "Remove",
+      "applyGlobal": "Apply globally",
+      "applyProject": "Apply to a project…",
+      "projects": "Projects with a preset",
+      "reviewTitle": "Review permission changes",
+      "applied": "Preset applied",
+      "removed": "Preset removed",
+      "items": {
+        "read-only-review": {
+          "name": "Read-only review",
+          "description": "Read and search freely; edits are denied, shell and web access ask first."
+        },
+        "trusted-repo": {
+          "name": "Trusted repo",
+          "description": "Edits and common git commands allowed; .env files and rm -rf denied; push asks."
+        },
+        "ci": {
+          "name": "CI",
+          "description": "Runs without prompts inside the workspace; network fetches and git push denied."
+        }
+      }
+    },
+    "codexProfiles": {
+      "title": "Codex profiles",
+      "description": "Expose a provider as codex --profile cc-<name>. The default provider stays as it is; the API key is read from the environment variable shown.",
+      "empty": "No Codex providers yet.",
+      "expose": "Expose {{name}} as a Codex profile",
+      "envKey": "API key from ${{name}}"
     }
   }
 }

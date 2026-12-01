@@ -27,6 +27,7 @@ import { ProviderIcon } from "@/components/ProviderIcon";
 import { redactSecrets } from "@/utils/redactSecrets";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionExportMenu } from "./SessionExportMenu";
+import { ResumeWithProviderMenu } from "./ResumeWithProviderMenu";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
   extractCodexPromptPreview,
@@ -291,6 +292,7 @@ export function SessionDetail({
                       : t("sessionManager.noResumeCommand")}
                   </TooltipContent>
                 </Tooltip>
+                <ResumeWithProviderMenu session={selectedSession} />
 
                 <Tooltip>
                   <TooltipTrigger asChild>

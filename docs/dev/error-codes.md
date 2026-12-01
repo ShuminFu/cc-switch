@@ -47,6 +47,21 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `update.rollback_unavailable` | no previous version is kept (PL-10) |
 | `update.rollback_schema_newer` | the database is newer than the kept version can read; nothing was changed |
 
+### Agent workflows (phase 3, M1)
+
+| Code | Meaning |
+|---|---|
+| `launch.unsupported_app` | `run` / provider terminal / resume with provider for an app other than Claude Code, Codex, Gemini CLI, Grok Build (AG-02/03/09) |
+| `launch.provider_not_found` | no provider with that id or name |
+| `launch.cli_not_found` | the CLI program could not be started (not on `PATH`) |
+| `launch.resume_command_mismatch` | the session's resume command does not start the app's CLI |
+| `claude_hooks.invalid` / `claude_hooks.spawn_failed` | invalid hook (unknown event, empty command, duplicate) / test run could not start (AG-05) |
+| `permission_presets.unknown` / `permission_presets.unsupported_app` / `permission_presets.codex_project_unsupported` / `permission_presets.project_missing` | preset errors (AG-08) |
+| `codex_profiles.invalid_provider` | the provider's Codex config cannot be turned into a profile (AG-04) |
+| `prompt.unknown_variables` | a template prompt uses variables without a value; the message names them and nothing was written (CA-13) |
+| `prompt.invalid_variable_name` | a global variable name is not `[A-Za-z_][A-Za-z0-9_.-]*` |
+| `prompt.compose_required` | composition cannot be turned off while a prompt shared from another app is enabled (AG-13/14) |
+
 Commands still returning `Result<_, String>` reject with a plain string (`code` undefined). New commands should return `AppError`.
 
 ## In the UI (DX-09)

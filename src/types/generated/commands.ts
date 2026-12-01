@@ -14,6 +14,7 @@ import type { BundlePreview } from "./BundlePreview";
 import type { CaptureSettings } from "./CaptureSettings";
 import type { CapturedBodies } from "./CapturedBodies";
 import type { CircuitBreakerStats } from "./CircuitBreakerStats";
+import type { CodexProfileEntry } from "./CodexProfileEntry";
 import type { ConflictSide } from "./ConflictSide";
 import type { CostForecast } from "./CostForecast";
 import type { CrashReportPreview } from "./CrashReportPreview";
@@ -31,7 +32,9 @@ import type { GitExportResult } from "./GitExportResult";
 import type { GitExportSettings } from "./GitExportSettings";
 import type { GitImportResult } from "./GitImportResult";
 import type { GlobalProxyConfig } from "./GlobalProxyConfig";
+import type { HookRunResult } from "./HookRunResult";
 import type { HookTestResult } from "./HookTestResult";
+import type { HooksOverview } from "./HooksOverview";
 import type { ImportApplyResult } from "./ImportApplyResult";
 import type { ImportCandidate } from "./ImportCandidate";
 import type { IntegrityReport } from "./IntegrityReport";
@@ -39,14 +42,18 @@ import type { KeyRotationResult } from "./KeyRotationResult";
 import type { KeyUsage } from "./KeyUsage";
 import type { LiveChangePreview } from "./LiveChangePreview";
 import type { LiveDrift } from "./LiveDrift";
+import type { LiveHook } from "./LiveHook";
 import type { LiveRequestLog } from "./LiveRequestLog";
 import type { LocalRuntime } from "./LocalRuntime";
 import type { LocalServer } from "./LocalServer";
+import type { ManagedHook } from "./ManagedHook";
 import type { McpHealthResult } from "./McpHealthResult";
 import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
 import type { PluginInfo } from "./PluginInfo";
+import type { PresetStatus } from "./PresetStatus";
 import type { ProjectStats } from "./ProjectStats";
+import type { PromptSettings } from "./PromptSettings";
 import type { PromptVersion } from "./PromptVersion";
 import type { Provider } from "./Provider";
 import type { ProviderHook } from "./ProviderHook";
@@ -357,6 +364,11 @@ export const commands = {
   restorePromptVersion: <R = unknown>(args: { app: string; promptId: string; versionId: number }) => invoke<R>("restore_prompt_version", args),
   importPromptFromFile: (args: { app: string }) => invoke<string>("import_prompt_from_file", args),
   upsertPrompt: (args: { app: string; id: string; prompt: unknown }) => invoke<void>("upsert_prompt", args),
+  setPromptEnabled: (args: { app: string; id: string; enabled: boolean }) => invoke<void>("set_prompt_enabled", args),
+  reorderPrompts: (args: { app: string; ids: string[] }) => invoke<void>("reorder_prompts", args),
+  setPromptCompose: (args: { app: string; enabled: boolean }) => invoke<void>("set_prompt_compose", args),
+  getPromptSettings: (args: { app: string }) => invoke<PromptSettings>("get_prompt_settings", args),
+  setPromptVariables: (args: { variables: Record<string, string> }) => invoke<void>("set_prompt_variables", args),
   addCustomEndpoint: (args: { app: string; providerId: string; url: string }) => invoke<void>("add_custom_endpoint", args),
   deleteUniversalProvider: (args: { id: string }) => invoke<boolean>("delete_universal_provider", args),
   ensureClaudeDesktopOfficialProvider: () => invoke<boolean>("ensure_claude_desktop_official_provider"),
@@ -403,11 +415,23 @@ export const commands = {
   s3TestConnection: <R = unknown>(args: { settings: unknown; preserveEmptyPassword?: boolean | null }) => invoke<R>("s3_test_connection", args),
   getSecureStorageStatus: <R = unknown>() => invoke<R>("get_secure_storage_status"),
   setSecureStorage: <R = unknown>(args: { enabled: boolean }) => invoke<R>("set_secure_storage", args),
+  getClaudeHooks: () => invoke<HooksOverview>("get_claude_hooks"),
+  upsertClaudeHook: (args: { hook: ManagedHook }) => invoke<ManagedHook>("upsert_claude_hook", args),
+  setClaudeHookEnabled: (args: { id: string; enabled: boolean }) => invoke<void>("set_claude_hook_enabled", args),
+  deleteClaudeHook: (args: { id: string }) => invoke<void>("delete_claude_hook", args),
+  adoptClaudeHook: (args: { hook: LiveHook }) => invoke<ManagedHook>("adopt_claude_hook", args),
+  testClaudeHook: (args: { event: string; matcher?: string | null; command: string; timeout?: number | null }) => invoke<HookRunResult>("test_claude_hook", args),
+  getPermissionPresets: () => invoke<PresetStatus>("get_permission_presets"),
+  previewPermissionPreset: (args: { app: string; presetId?: string | null; projectDir?: string | null }) => invoke<LiveChangePreview>("preview_permission_preset", args),
+  setPermissionPreset: (args: { app: string; presetId?: string | null; projectDir?: string | null }) => invoke<void>("set_permission_preset", args),
+  listCodexProfiles: () => invoke<CodexProfileEntry[]>("list_codex_profiles"),
+  setCodexProfileExposed: (args: { providerId: string; exposed: boolean }) => invoke<void>("set_codex_profile_exposed", args),
   deleteSession: (args: { providerId: string; sessionId: string; sourcePath: string }) => invoke<boolean>("delete_session", args),
   deleteSessions: <R = unknown>(args: { items: unknown[] }) => invoke<R>("delete_sessions", args),
   exportSession: (args: { providerId: string; sessionId: string; sourcePath: string; title?: string | null; projectDir?: string | null; format: "markdown" | "html"; mask: boolean }) => invoke<string | null>("export_session", args),
   getSessionMessages: <R = unknown>(args: { providerId: string; sourcePath: string }) => invoke<R>("get_session_messages", args),
   launchSessionTerminal: (args: { command: string; cwd?: string | null; customConfig?: string | null }) => invoke<boolean>("launch_session_terminal", args),
+  launchSessionWithProvider: (args: { app: string; providerId: string; command: string; cwd?: string | null }) => invoke<boolean>("launch_session_with_provider", args),
   listSessions: <R = unknown>() => invoke<R>("list_sessions"),
   checkAppUpdate: <R = unknown>(args?: { locale?: string | null }) => invoke<R>("check_app_update", args),
   checkAppUpdateAvailable: () => invoke<string | null>("check_app_update_available"),

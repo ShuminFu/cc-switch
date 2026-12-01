@@ -213,6 +213,8 @@ pub fn write_codex_live_atomic(
     write_json_file(&auth_path, auth)?;
 
     // 第二步：写 config.toml（失败则回滚 auth.json）
+    // ADR-0015: managed presets / profiles survive the rewrite.
+    let cfg_text = crate::services::live_overlay::finalize_codex(&cfg_text);
     if let Err(e) = write_text_file(&config_path, &cfg_text) {
         // 回滚 auth.json
         if let Some(bytes) = old_auth {
@@ -285,6 +287,7 @@ pub fn write_codex_live_config_atomic(config_text_opt: Option<&str>) -> Result<(
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
 
+    let cfg_text = crate::services::live_overlay::finalize_codex(&cfg_text);
     write_text_file(&config_path, &cfg_text)
 }
 
@@ -300,7 +303,8 @@ pub fn read_codex_live_settings() -> Result<Value, AppError> {
     } else {
         json!({})
     };
-    let cfg_text = read_and_validate_codex_config_text()?;
+    let cfg_text =
+        crate::services::live_overlay::strip_codex_current(&read_and_validate_codex_config_text()?);
     if !auth_present && cfg_text.trim().is_empty() {
         return Err(AppError::localized(
             "codex.live.missing",

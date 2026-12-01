@@ -3,9 +3,22 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { DEFAULT_EXAMPLE, PLACEHOLDER_EXAMPLE } from "./PromptVariablesDialog";
 import type { Prompt, AppId } from "@/lib/api";
+
+/** Apps with a prompt file a prompt can also be written to (AG-14). */
+const SHAREABLE_APPS: readonly string[] = [
+  "claude",
+  "codex",
+  "gemini",
+  "grokbuild",
+  "opencode",
+  "openclaw",
+  "hermes",
+];
 
 interface PromptFormPanelProps {
   appId: AppId;
@@ -38,6 +51,11 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");
+  const [targetApps, setTargetApps] = useState<string[]>([]);
+  const [templated, setTemplated] = useState(false);
+  // AG-14: the prompt belongs to `ownerApp` when it is shared from there.
+  const ownerApp = initialData?.ownerApp ?? appId;
+  const shareable = SHAREABLE_APPS.filter((a) => a !== ownerApp);
   const [saving, setSaving] = useState(false);
   const [isDarkMode, setIsDarkMode] = useState(false);
 
@@ -61,6 +79,8 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
       setName(initialData.name);
       setDescription(initialData.description || "");
       setContent(initialData.content);
+      setTargetApps(initialData.targetApps ?? []);
+      setTemplated(initialData.templated === true);
     }
   }, [initialData]);
 
@@ -81,6 +101,10 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
         enabled: initialData?.enabled || false,
         createdAt: initialData?.createdAt || timestamp,
         updatedAt: timestamp,
+        sortIndex: initialData?.sortIndex,
+        targetApps: targetApps.length > 0 ? targetApps : undefined,
+        templated,
+        ownerApp: initialData?.ownerApp,
       };
       await onSave(id, prompt);
       onClose();
@@ -136,6 +160,50 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
             placeholder={t("prompts.descriptionPlaceholder")}
             className="mt-2"
           />
+        </div>
+
+        <div className="space-y-2">
+          <Label className="text-foreground">{t("prompts.shared.label")}</Label>
+          <p className="text-xs text-muted-foreground">
+            {t("prompts.shared.hint")}
+          </p>
+          <div className="flex flex-wrap gap-4">
+            {shareable.map((app) => (
+              <label
+                key={app}
+                className="flex items-center gap-2 text-sm text-foreground"
+              >
+                <Checkbox
+                  checked={targetApps.includes(app)}
+                  onCheckedChange={(v) =>
+                    setTargetApps((prev) =>
+                      v === true
+                        ? [...prev, app]
+                        : prev.filter((x) => x !== app),
+                    )
+                  }
+                />
+                {t(`apps.${app}`)}
+              </label>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="flex items-center gap-2 text-sm text-foreground">
+            <Checkbox
+              checked={templated}
+              onCheckedChange={(v) => setTemplated(v === true)}
+            />
+            {t("prompts.variables.useInPrompt")}
+          </label>
+          <p className="text-xs text-muted-foreground">
+            {t("prompts.variables.syntax", {
+              plain: PLACEHOLDER_EXAMPLE,
+              withDefault: DEFAULT_EXAMPLE,
+              escape: "\\{{",
+            })}
+          </p>
         </div>
 
         <div>
