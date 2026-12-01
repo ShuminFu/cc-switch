@@ -4,5 +4,20 @@ import type { McpSpec } from "./McpSpec";
 import type { PresetSpec } from "./PresetSpec";
 import type { ProviderSpec } from "./ProviderSpec";
 import type { ProxySpec } from "./ProxySpec";
+import type { SessionsSpec } from "./SessionsSpec";
 
-export type AppSpec = { id: string, name: string, homepage?: string, files: Array<DeclaredFile>, provider: ProviderSpec, presets: Array<PresetSpec>, mcp?: McpSpec, proxy?: ProxySpec, };
+export type AppSpec = { id: string, name: string, homepage?: string, files: Array<DeclaredFile>, provider: ProviderSpec, presets: Array<PresetSpec>, mcp?: McpSpec, proxy?: ProxySpec, 
+/**
+ * CA-21: home-relative Markdown file that receives enabled prompts
+ * shared with the app (between CC Switch markers, user text kept).
+ */
+promptFile?: string, 
+/**
+ * CA-21: home-relative folder that receives the skills selected for the
+ * app (one sub-folder per skill).
+ */
+skillsDir?: string, 
+/**
+ * CA-22: where the app keeps its sessions.
+ */
+sessions?: SessionsSpec, };

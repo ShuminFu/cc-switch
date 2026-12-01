@@ -155,7 +155,9 @@ static ADAPTERS: [StaticAdapter; 8] = [
 /// credentials go into `~/.qwen/.env` (`OPENAI_API_KEY` / `OPENAI_BASE_URL` /
 /// `OPENAI_MODEL`), the auth type into `settings.json`
 /// (`security.auth.selectedType = "openai"`), MCP servers into
-/// `settings.json` → `mcpServers` (Gemini CLI shape).
+/// `settings.json` → `mcpServers` (Gemini CLI shape). CA-21: global context
+/// in `~/.qwen/QWEN.md` (Gemini CLI's `GEMINI.md`, renamed), skills in
+/// `~/.qwen/skills/<name>/SKILL.md`.
 const QWEN_CODE: &str = r#"{
   "id": "qwen-code",
   "name": "Qwen Code",
@@ -188,7 +190,9 @@ const QWEN_CODE: &str = r#"{
       "values": { "baseUrl": "https://openrouter.ai/api/v1", "model": "qwen/qwen3-coder" } }
   ],
   "mcp": { "file": "settings", "path": "mcpServers", "format": "gemini" },
-  "proxy": { "protocol": "openai", "baseUrlField": "baseUrl" }
+  "proxy": { "protocol": "openai", "baseUrlField": "baseUrl" },
+  "promptFile": "~/.qwen/QWEN.md",
+  "skillsDir": "~/.qwen/skills"
 }"#;
 
 /// Crush (charmbracelet/crush). A `cc-switch` entry of type `openai-compat`

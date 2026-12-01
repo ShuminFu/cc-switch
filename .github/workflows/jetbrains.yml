@@ -1,0 +1,123 @@
+name: JetBrains Plugin
+
+# CA-23: unit tests of the plugin core, platform tests, plugin verifier
+# against the IDE versions in integrations/jetbrains/plugin/gradle.properties
+# (`verifierIdeVersions`, the two latest releases), and a `runIde` smoke test
+# that starts a real IDE with the plugin under Xvfb. Publishing is manual
+# (`publish` input) and needs the owner's Marketplace secrets.
+
+on:
+  pull_request:
+    paths:
+      - "integrations/jetbrains/**"
+      - ".github/workflows/jetbrains.yml"
+  push:
+    branches: [main]
+    paths:
+      - "integrations/jetbrains/**"
+      - ".github/workflows/jetbrains.yml"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Sign and publish to JetBrains Marketplace"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  GRADLE_VERSION: "8.14.3"
+
+jobs:
+  core:
+    name: Core unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/jetbrains/core
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+      - run: gradle test
+
+  plugin:
+    name: Plugin tests and verifier
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/jetbrains/plugin
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+      - run: gradle test buildPlugin
+      - run: gradle verifyPlugin
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jetbrains-plugin
+          path: |
+            integrations/jetbrains/plugin/build/distributions/*.zip
+            integrations/jetbrains/plugin/build/reports/pluginVerifier
+          if-no-files-found: ignore
+
+  smoke:
+    name: runIde smoke test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/jetbrains/plugin
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+      - run: sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Start the IDE with the plugin
+        run: timeout 900 xvfb-run --auto-servernum gradle smokeIde
+      - name: Check the smoke result
+        run: |
+          test -f build/smoke/result.txt || { echo "the IDE did not run the smoke check"; exit 1; }
+          cat build/smoke/result.txt
+          test "$(cat build/smoke/result.txt)" = "ok"
+
+  publish:
+    name: Publish to JetBrains Marketplace
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: [core, plugin, smoke]
+    runs-on: ubuntu-latest
+    environment: jetbrains-marketplace
+    defaults:
+      run:
+        working-directory: integrations/jetbrains/plugin
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+      - run: gradle signPlugin publishPlugin
+        env:
+          JETBRAINS_CERTIFICATE_CHAIN: ${{ secrets.JETBRAINS_CERTIFICATE_CHAIN }}
+          JETBRAINS_PRIVATE_KEY: ${{ secrets.JETBRAINS_PRIVATE_KEY }}
+          JETBRAINS_PRIVATE_KEY_PASSWORD: ${{ secrets.JETBRAINS_PRIVATE_KEY_PASSWORD }}
+          JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}

@@ -342,6 +342,8 @@ export interface SessionMeta {
   lastActiveAt?: number;
   sourcePath?: string;
   resumeCommand?: string;
+  /** CA-22: malformed lines skipped in a declarative app's session file. */
+  skippedLines?: number;
 }
 
 export interface SessionMessage {

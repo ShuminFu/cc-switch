@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -8,6 +9,10 @@ import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { DEFAULT_EXAMPLE, PLACEHOLDER_EXAMPLE } from "./PromptVariablesDialog";
 import type { Prompt, AppId } from "@/lib/api";
+import {
+  declarativeAppsApi,
+  declarativeAppsKey,
+} from "@/lib/api/declarativeApps";
 
 /** Apps with a prompt file a prompt can also be written to (AG-14). */
 const SHAREABLE_APPS: readonly string[] = [
@@ -56,6 +61,14 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
   // AG-14: the prompt belongs to `ownerApp` when it is shared from there.
   const ownerApp = initialData?.ownerApp ?? appId;
   const shareable = SHAREABLE_APPS.filter((a) => a !== ownerApp);
+  // CA-21: declarative apps that declare a prompt file.
+  const { data: declarativeApps } = useQuery({
+    queryKey: declarativeAppsKey,
+    queryFn: () => declarativeAppsApi.list(),
+  });
+  const declarativeTargets = (declarativeApps ?? [])
+    .filter((a) => a.spec.promptFile)
+    .map((a) => ({ id: a.spec.id, name: a.spec.name }));
   const [saving, setSaving] = useState(false);
   const [isDarkMode, setIsDarkMode] = useState(false);
 
@@ -102,7 +115,17 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
         createdAt: initialData?.createdAt || timestamp,
         updatedAt: timestamp,
         sortIndex: initialData?.sortIndex,
-        targetApps: targetApps.length > 0 ? targetApps : undefined,
+        targetApps: (() => {
+          // Drop targets whose plugin is gone (they can no longer be written).
+          const kept = declarativeApps
+            ? targetApps.filter(
+                (a) =>
+                  SHAREABLE_APPS.includes(a) ||
+                  declarativeTargets.some((d) => d.id === a),
+              )
+            : targetApps;
+          return kept.length > 0 ? kept : undefined;
+        })(),
         templated,
         ownerApp: initialData?.ownerApp,
       };
@@ -184,6 +207,24 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
                   }
                 />
                 {t(`apps.${app}`)}
+              </label>
+            ))}
+            {declarativeTargets.map((app) => (
+              <label
+                key={app.id}
+                className="flex items-center gap-2 text-sm text-foreground"
+              >
+                <Checkbox
+                  checked={targetApps.includes(app.id)}
+                  onCheckedChange={(v) =>
+                    setTargetApps((prev) =>
+                      v === true
+                        ? [...prev, app.id]
+                        : prev.filter((x) => x !== app.id),
+                    )
+                  }
+                />
+                {app.name}
               </label>
             ))}
           </div>

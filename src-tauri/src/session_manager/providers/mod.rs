@@ -1,5 +1,6 @@
 pub mod claude;
 pub mod codex;
+pub mod declarative;
 pub mod gemini;
 pub mod grokbuild;
 pub mod hermes;

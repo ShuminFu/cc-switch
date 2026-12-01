@@ -7,11 +7,17 @@
 //! `settings` table (`declarative_app.<id>`); switching writes the declared
 //! files through the engine.
 
+pub mod catalog_plugins;
 pub mod engine;
 pub mod formats;
 pub mod plugins;
+pub mod skills;
 pub mod spec;
 
+#[cfg(test)]
+mod extras_tests;
+#[cfg(test)]
+mod plugin_tests;
 #[cfg(test)]
 mod tests;
 
@@ -55,6 +61,9 @@ pub struct DeclarativeAppState {
     /// MCP server ids (from the MCP list) synced into the app.
     #[serde(default)]
     pub mcp_servers: Vec<String>,
+    /// CA-21: skill directories synced into the app's `skillsDir`.
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 #[cfg_attr(
@@ -132,7 +141,7 @@ fn save_state(db: &Database, app_id: &str, state: &DeclarativeAppState) -> Resul
 }
 
 /// Ids a plugin app must not take.
-fn reserved_ids() -> HashSet<String> {
+pub(crate) fn reserved_ids() -> HashSet<String> {
     crate::app_adapter::adapters()
         .flat_map(|a| std::iter::once(a.id()).chain(a.aliases().iter().copied()))
         .map(str::to_string)

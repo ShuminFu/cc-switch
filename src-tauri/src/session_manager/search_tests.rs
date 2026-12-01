@@ -14,6 +14,7 @@ use super::*;
 
 fn meta(provider: &str, id: &str, path: &str, ts: i64) -> SessionMeta {
     SessionMeta {
+        skipped_lines: None,
         provider_id: provider.into(),
         session_id: id.into(),
         title: None,

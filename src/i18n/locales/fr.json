@@ -973,7 +973,23 @@
         "enable": "Activer {{name}}",
         "invalid": "Non chargé :",
         "declaredPaths": "Peut écrire :",
-        "presetsFor": "Ajoute des modèles pour {{apps}}"
+        "presetsFor": "Ajoute des modèles pour {{apps}}",
+        "signed": "Signé",
+        "unsigned": "Non signé",
+        "signedHint": "Installé depuis le catalogue ; sa signature a été vérifiée avec la clé de publication de CC Switch.",
+        "unsignedHint": "Un plugin local du dossier des plugins, sans signature. Vérifiez les fichiers qu'il peut écrire avant de l'activer.",
+        "usageScripts": "Ajoute des modèles de script d'utilisation : {{names}}",
+        "catalog": {
+          "title": "Plugins du catalogue",
+          "description": "Plugins répertoriés dans le catalogue signé de CC Switch. Chaque téléchargement est vérifié avec la signature de publication avant d'être enregistré ; les plugins installés restent désactivés jusqu'à ce que vous les activiez.",
+          "empty": "Le catalogue ne contient encore aucun plugin.",
+          "install": "Installer",
+          "update": "Mettre à jour",
+          "remove": "Supprimer {{name}}",
+          "installed": "{{name}} installé. Activez-le pour l'utiliser.",
+          "removed": "{{name}} supprimé.",
+          "signatureInvalid": "Le téléchargement ne correspond pas à sa signature et n'a pas été installé."
+        }
       },
       "rollback": {
         "title": "Annuler la dernière mise à jour",
@@ -1145,7 +1161,8 @@
       "moveToTrash": "Mettre à la corbeille",
       "done": "{{count}} sessions ({{size}}) placées dans la corbeille",
       "failed": "{{count}} sessions n'ont pas pu être déplacées"
-    }
+    },
+    "skippedLines": "{{count}} lignes illisibles ignorées"
   },
   "console": {
     "providerSwitchReceived": "Événement de changement de fournisseur reçu :",
@@ -2117,7 +2134,8 @@
     "fieldExtra": "• extra : chaîne, texte d'affichage personnalisé",
     "tip1": "• Les variables {{apiKey}} et {{baseUrl}} sont remplacées automatiquement",
     "tip2": "• La fonction d'extraction s'exécute dans un bac à sable et prend en charge la syntaxe ES2020+",
-    "tip3": "• La configuration entière doit être entourée de () pour former une expression littérale d'objet"
+    "tip3": "• La configuration entière doit être entourée de () pour former une expression littérale d'objet",
+    "pluginTemplate": "Modèle du plugin {{plugin}}"
   },
   "dbUpgrade": {
     "title": "Version de base de données trop récente",
@@ -4223,6 +4241,19 @@
       "import": "Importer depuis l’application",
       "imported": "{{count}} serveurs importés",
       "synced": "Serveurs MCP mis à jour"
+    },
+    "prompts": {
+      "title": "Prompts",
+      "description": "Les prompts partagés avec cette application depuis la page Prompts sont écrits dans {{file}}, entre des marqueurs CC Switch ; votre propre texte dans le fichier est conservé."
+    },
+    "skills": {
+      "title": "Skills",
+      "description": "Les skills installés que vous sélectionnez sont synchronisés dans {{dir}}. Les dossiers que vous y avez créés vous-même ne sont jamais remplacés.",
+      "none": "Aucun skill installé pour l'instant.",
+      "synced": "Skills synchronisés"
+    },
+    "sessions": {
+      "description": "Les sessions de {{glob}} apparaissent dans le gestionnaire de sessions (lecture seule)."
     }
   },
   "agentConfig": {

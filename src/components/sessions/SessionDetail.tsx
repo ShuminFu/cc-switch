@@ -201,6 +201,13 @@ export function SessionDetail({
                       )}
                     </span>
                   </div>
+                  {(selectedSession.skippedLines ?? 0) > 0 && (
+                    <span className="text-amber-600 dark:text-amber-400">
+                      {t("sessionManager.skippedLines", {
+                        count: selectedSession.skippedLines,
+                      })}
+                    </span>
+                  )}
                   {selectedSession.projectDir && (
                     <Tooltip>
                       <TooltipTrigger asChild>

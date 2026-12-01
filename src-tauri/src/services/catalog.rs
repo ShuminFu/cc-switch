@@ -26,7 +26,7 @@ pub const REFRESH_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 
 /// The updater's minisign public key (tauri.conf.json `plugins.updater.pubkey`).
-const RELEASE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM4MDI4QzlBNTczOTI4RTMKUldUaktEbFhtb3dDeUM5US9kT0FmdGR5Ti9vQzcwa2dTMlpibDVDUmQ2M0VGTzVOWnd0SGpFVlEK";
+pub(crate) const RELEASE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM4MDI4QzlBNTczOTI4RTMKUldUaktEbFhtb3dDeUM5US9kT0FmdGR5Ti9vQzcwa2dTMlpibDVDUmQ2M0VGTzVOWnd0SGpFVlEK";
 
 const BUNDLED: &str = include_str!("../resources/catalog.json");
 
@@ -41,6 +41,29 @@ pub struct Catalog {
     pub presets: serde_json::Map<String, Value>,
     #[serde(default)]
     pub pricing: Vec<BuiltinModelPrice>,
+    /// CA-19: plugins that can be installed from the catalog. Each document
+    /// is downloaded from `url` with its signature at `<url>.sig`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<CatalogPlugin>,
+}
+
+/// One plugin of the catalog's plugin index (CA-19).
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub description: Option<String>,
+    /// HTTPS URL of the plugin document.
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +128,15 @@ pub fn parse(data: &[u8]) -> Result<Catalog, AppError> {
             }
         }
     }
+    for plugin in &catalog.plugins {
+        let id_ok = crate::services::declarative_apps::spec::valid_id(&plugin.id);
+        if !id_ok || plugin.name.trim().is_empty() || !plugin.url.starts_with("https://") {
+            return Err(AppError::InvalidInput(format!(
+                "plugins: entry '{}' needs an id, a name and an https URL",
+                plugin.id
+            )));
+        }
+    }
     Ok(catalog)
 }
 
@@ -129,6 +161,11 @@ pub fn load_from(dir: &Path, pubkey_b64: &str) -> (Catalog, &'static str) {
         }
     }
     (bundled(), "bundled")
+}
+
+/// The current catalog (verified cache or bundled copy).
+pub fn current() -> Catalog {
+    load_from(&cache_dir(), RELEASE_PUBKEY).0
 }
 
 pub fn load() -> CatalogInfo {
@@ -171,7 +208,7 @@ fn cache_is_fresh(dir: &Path) -> bool {
         .is_some_and(|age| age.as_secs() < REFRESH_INTERVAL_SECS)
 }
 
-async fn fetch(url: &str) -> Result<Vec<u8>, AppError> {
+pub(crate) async fn fetch(url: &str) -> Result<Vec<u8>, AppError> {
     let resp = crate::proxy::http_client::get()
         .get(url)
         .timeout(std::time::Duration::from_secs(30))

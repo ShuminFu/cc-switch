@@ -1,0 +1,17 @@
+{
+  "format": "cc-switch-plugin",
+  "schemaVersion": 1,
+  "id": "acme-usage",
+  "name": "Acme Gateway usage",
+  "version": "1.0.0",
+  "description": "Sample plugin: adds a usage-script template for the fictional Acme gateway's balance endpoint.",
+  "usageScripts": [
+    {
+      "id": "acme-balance",
+      "name": "Acme Gateway balance",
+      "description": "Reads GET {baseUrl}/v1/dashboard/balance with the provider's API key.",
+      "timeout": 10,
+      "code": "({\n  request: {\n    url: \"{{baseUrl}}/v1/dashboard/balance\",\n    method: \"GET\",\n    headers: {\n      \"Authorization\": \"Bearer {{apiKey}}\",\n      \"User-Agent\": \"cc-switch/1.0\"\n    }\n  },\n  extractor: function (response) {\n    return {\n      isValid: response.active !== false,\n      remaining: response.balance_usd,\n      unit: \"USD\"\n    };\n  }\n})"
+    }
+  ]
+}

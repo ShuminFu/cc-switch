@@ -1543,7 +1543,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A tampered plugin download is rejected with a coded error; the Extensions page shows signed/unsigned.
+- [x] A tampered plugin download is rejected with a coded error; the Extensions page shows signed/unsigned.
 
 **Depends on:** CA-02
 
@@ -1564,7 +1564,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A sample plugin adds a template; disabling the plugin removes it from the picker.
+- [x] A sample plugin adds a template; disabling the plugin removes it from the picker.
 
 **Depends on:** CA-19
 
@@ -1585,7 +1585,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A Qwen Code spec with `promptFile = ~/.qwen/QWEN.md` receives the enabled prompt (test).
+- [x] A Qwen Code spec with `promptFile = ~/.qwen/QWEN.md` receives the enabled prompt (test).
 
 **Depends on:** —
 
@@ -1606,7 +1606,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A fixture spec lists, searches and exports sessions; malformed lines are skipped and counted.
+- [x] A fixture spec lists, searches and exports sessions; malformed lines are skipped and counted.
 
 **Depends on:** —
 

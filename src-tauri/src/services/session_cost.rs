@@ -287,6 +287,7 @@ mod tests {
 
     fn session(provider: &str, id: &str, dir: &str, from_ms: i64, to_ms: i64) -> SessionMeta {
         SessionMeta {
+            skipped_lines: None,
             provider_id: provider.into(),
             session_id: id.into(),
             title: None,

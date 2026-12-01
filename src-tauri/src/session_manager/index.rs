@@ -316,6 +316,7 @@ mod tests {
 
     fn meta(id: &str) -> SessionMeta {
         SessionMeta {
+            skipped_lines: None,
             provider_id: "claude".into(),
             session_id: id.into(),
             title: Some(id.into()),

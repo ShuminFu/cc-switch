@@ -1,14 +1,16 @@
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Puzzle } from "lucide-react";
+import { Puzzle, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/lib/toast";
 import {
   declarativeAppsKey,
   pluginsApi,
   pluginsKey,
+  pluginUsageTemplatesKey,
   type PluginInfo,
 } from "@/lib/api/declarativeApps";
+import { CatalogPluginList } from "./CatalogPluginList";
 
 /**
  * PL-05: declarative plugins. Disabled until enabled here; the files a
@@ -32,6 +34,9 @@ export function PluginSettings() {
       queryClient.setQueryData(pluginsKey, next);
       await queryClient.invalidateQueries({ queryKey: declarativeAppsKey });
       await queryClient.invalidateQueries({ queryKey: ["catalog"] });
+      await queryClient.invalidateQueries({
+        queryKey: pluginUsageTemplatesKey,
+      });
     } catch (e) {
       toast.error(t("common.error"), { description: String(e) });
     }
@@ -72,6 +77,31 @@ export function PluginSettings() {
                     v{p.version}
                   </span>
                 )}
+                {!p.error && (
+                  <span
+                    className={
+                      p.signed
+                        ? "ml-2 inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400"
+                        : "ml-2 inline-flex items-center gap-0.5 text-muted-foreground"
+                    }
+                    title={t(
+                      p.signed
+                        ? "settings.extensions.plugins.signedHint"
+                        : "settings.extensions.plugins.unsignedHint",
+                    )}
+                  >
+                    {p.signed ? (
+                      <ShieldCheck className="size-3" />
+                    ) : (
+                      <ShieldAlert className="size-3" />
+                    )}
+                    {t(
+                      p.signed
+                        ? "settings.extensions.plugins.signed"
+                        : "settings.extensions.plugins.unsigned",
+                    )}
+                  </span>
+                )}
               </div>
               <Switch
                 aria-label={t("settings.extensions.plugins.enable", {
@@ -100,6 +130,13 @@ export function PluginSettings() {
                 ))}
               </p>
             )}
+            {p.usageScripts.length > 0 && (
+              <p className="text-muted-foreground">
+                {t("settings.extensions.plugins.usageScripts", {
+                  names: p.usageScripts.join(", "),
+                })}
+              </p>
+            )}
             {p.presetApps.length > 0 && (
               <p className="text-muted-foreground">
                 {t("settings.extensions.plugins.presetsFor", {
@@ -110,6 +147,7 @@ export function PluginSettings() {
           </li>
         ))}
       </ul>
+      <CatalogPluginList />
     </section>
   );
 }

@@ -23,4 +23,12 @@ declaredPaths: Array<string>,
 /**
  * Built-in apps it adds presets for.
  */
-presetApps: Array<string>, };
+presetApps: Array<string>, 
+/**
+ * CA-19: installed from the catalog with a valid signature.
+ */
+signed: boolean, 
+/**
+ * CA-20: names of the usage-script templates it adds.
+ */
+usageScripts: Array<string>, };

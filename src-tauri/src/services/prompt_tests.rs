@@ -358,3 +358,59 @@ fn unknown_variables_block_the_write_and_history_keeps_templates() {
         assert_eq!(live(AppType::Codex), "Literal {{team}}");
     });
 }
+
+// ---- CA-21: declarative apps with a prompt file ----------------------------
+
+fn qwen_md(home: &Path) -> std::path::PathBuf {
+    home.join(".qwen").join("QWEN.md")
+}
+
+#[test]
+#[serial]
+fn qwen_code_prompt_file_receives_the_enabled_prompt() {
+    with_test_home(|state, home| {
+        // The user's own text in QWEN.md is kept (ADR-0014).
+        std::fs::create_dir_all(home.join(".qwen")).unwrap();
+        std::fs::write(qwen_md(home), "# My notes\n").unwrap();
+
+        let mut shared = prompt("team", "Use British spelling.", true);
+        shared.target_apps = Some(vec!["qwen-code".into()]);
+        PromptService::upsert_prompt(state, AppType::Claude, "team", shared).unwrap();
+
+        let text = std::fs::read_to_string(qwen_md(home)).unwrap();
+        assert!(text.contains("Use British spelling."), "{text}");
+        assert!(text.contains("# My notes"), "{text}");
+        assert!(live(AppType::Claude).contains("Use British spelling."));
+
+        // Disabling removes only CC Switch's block.
+        PromptService::set_enabled(state, AppType::Claude, "team", false).unwrap();
+        let text = std::fs::read_to_string(qwen_md(home)).unwrap();
+        assert!(!text.contains("British"), "{text}");
+        assert!(text.contains("# My notes"), "{text}");
+    });
+}
+
+#[test]
+#[serial]
+fn templated_prompts_render_for_the_declarative_app() {
+    with_test_home(|state, home| {
+        let mut p = prompt("t", "Written for {{app}}", true);
+        p.templated = true;
+        p.target_apps = Some(vec!["qwen-code".into()]);
+        PromptService::upsert_prompt(state, AppType::Claude, "t", p).unwrap();
+        let text = std::fs::read_to_string(qwen_md(home)).unwrap();
+        assert!(text.contains("Written for qwen-code"), "{text}");
+        assert!(live(AppType::Claude).contains("Written for claude"));
+    });
+}
+
+#[test]
+#[serial]
+fn apps_without_a_prompt_file_are_not_valid_targets() {
+    with_test_home(|state, home| {
+        let mut p = prompt("x", "text", true);
+        p.target_apps = Some(vec!["crush".into()]);
+        assert!(PromptService::upsert_prompt(state, AppType::Claude, "x", p).is_err());
+        assert!(!qwen_md(home).exists());
+    });
+}

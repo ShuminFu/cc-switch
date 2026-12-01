@@ -101,7 +101,7 @@ pub fn attach_db(db: Arc<Database>) {
     *attached().lock().unwrap_or_else(|e| e.into_inner()) = Some(db);
 }
 
-fn attached_db() -> Option<Arc<Database>> {
+pub(crate) fn attached_db() -> Option<Arc<Database>> {
     attached().lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

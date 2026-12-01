@@ -5,4 +5,8 @@ export type DeclarativeAppState = { providers: Array<DeclarativeProvider>, curre
 /**
  * MCP server ids (from the MCP list) synced into the app.
  */
-mcpServers: Array<string>, };
+mcpServers: Array<string>, 
+/**
+ * CA-21: skill directories synced into the app's `skillsDir`.
+ */
+skills: Array<string>, };

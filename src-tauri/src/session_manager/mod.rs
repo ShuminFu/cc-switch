@@ -10,7 +10,7 @@ pub mod terminal;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use providers::{claude, codex, gemini, grokbuild, hermes, openclaw, opencode};
+use providers::{claude, codex, declarative, gemini, grokbuild, hermes, openclaw, opencode};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +31,10 @@ pub struct SessionMeta {
     pub source_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_command: Option<String>,
+    /// CA-22: malformed lines skipped while reading a declarative app's
+    /// session file (`None` for built-in apps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_lines: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -93,9 +97,12 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     sessions.extend(r5);
     sessions.extend(r6);
     sessions.extend(r7);
+    // CA-22: declarative apps with a `sessions` section.
+    let specs = declarative::specs();
+    sessions.extend(declarative::scan(&specs));
 
     // FEAT-05: persist the incremental index and prune deleted files.
-    index::finish_scan(&[
+    let mut providers = vec![
         "claude",
         "codex",
         "gemini",
@@ -105,7 +112,9 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
         "hermes",
         "hermes-db",
         "openclaw",
-    ]);
+    ];
+    providers.extend(specs.iter().map(|s| s.id.as_str()));
+    index::finish_scan(&providers);
 
     sessions.sort_by(|a, b| {
         let a_ts = a.last_active_at.or(a.created_at).unwrap_or(0);
@@ -137,7 +146,10 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
         "gemini" => gemini::load_messages(path),
         "grokbuild" => grokbuild::load_messages(path),
         "hermes" => hermes::load_messages(path),
-        _ => Err(format!("Unsupported provider: {provider_id}")),
+        other => match declarative::find(&declarative::specs(), other) {
+            Some((_, sessions)) => declarative::load_messages(&sessions, path),
+            None => Err(format!("Unsupported provider: {provider_id}")),
+        },
     }
 }
 
@@ -167,6 +179,12 @@ fn delete_session_inner(
         return hermes::delete_session_sqlite(session_id, source_path);
     }
 
+    // CA-22: CC Switch did not write a declarative app's session files.
+    if declarative::find(&declarative::specs(), provider_id).is_some() {
+        return Err(format!(
+            "Deleting sessions of {provider_id} is not supported; delete the file in the app"
+        ));
+    }
     let roots = provider_roots(provider_id)?;
     delete_session_with_roots(provider_id, session_id, Path::new(source_path), &roots)
 }
@@ -261,7 +279,10 @@ fn provider_roots(provider_id: &str) -> Result<Vec<PathBuf>, String> {
         "gemini" => vec![crate::gemini_config::get_gemini_dir().join("tmp")],
         "grokbuild" => grokbuild::session_roots(),
         "hermes" => vec![crate::hermes_config::get_hermes_dir().join("sessions")],
-        _ => return Err(format!("Unsupported provider: {provider_id}")),
+        other => match declarative::find(&declarative::specs(), other) {
+            Some((_, sessions)) => declarative::root(&sessions).into_iter().collect(),
+            None => return Err(format!("Unsupported provider: {provider_id}")),
+        },
     };
 
     Ok(roots)

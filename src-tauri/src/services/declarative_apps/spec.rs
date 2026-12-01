@@ -198,6 +198,32 @@ pub struct ProxySpec {
     pub base_url_field: String,
 }
 
+/// Session files of a declarative app (CA-22): JSON Lines files found by a
+/// home-relative glob, one file per session. Field paths are dotted keys
+/// (`message.role`; a numeric segment indexes an array).
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionsSpec {
+    /// A home-relative pattern such as `~/.acme/sessions/*.jsonl`: `*`
+    /// matches within one name, a `**` segment any number of folders. The
+    /// first folder is literal.
+    pub glob: String,
+    pub role: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub timestamp: Option<String>,
+    /// Session id field; the file name is used when no line has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub session_id: Option<String>,
+}
+
 #[cfg_attr(
     test,
     derive(ts_rs::TS),
@@ -221,6 +247,20 @@ pub struct AppSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub proxy: Option<ProxySpec>,
+    /// CA-21: home-relative Markdown file that receives enabled prompts
+    /// shared with the app (between CC Switch markers, user text kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub prompt_file: Option<String>,
+    /// CA-21: home-relative folder that receives the skills selected for the
+    /// app (one sub-folder per skill).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub skills_dir: Option<String>,
+    /// CA-22: where the app keeps its sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub sessions: Option<SessionsSpec>,
 }
 
 fn invalid(msg: impl Into<String>) -> AppError {
@@ -371,6 +411,27 @@ impl AppSpec {
                 )));
             }
         }
+        if let Some(path) = &self.prompt_file {
+            let rel = check_declared_path(path)?;
+            let is_md = rel
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+            if !is_md || path.contains('*') {
+                return Err(invalid("promptFile must be a Markdown (.md) file"));
+            }
+            if self.files.iter().any(|f| f.path == *path) {
+                return Err(invalid("promptFile must not be one of the config files"));
+            }
+        }
+        if let Some(dir) = &self.skills_dir {
+            check_declared_path(dir)?;
+            if dir.contains('*') {
+                return Err(invalid("skillsDir must not contain wildcards"));
+            }
+        }
+        if let Some(sessions) = &self.sessions {
+            sessions.validate()?;
+        }
         if let Some(mcp) = &self.mcp {
             let file = self
                 .file(&mcp.file)
@@ -379,6 +440,39 @@ impl AppSpec {
                 return Err(invalid(
                     "MCP servers must live at a key path of a JSON, TOML or YAML file",
                 ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SessionsSpec {
+    pub fn validate(&self) -> Result<(), AppError> {
+        let rel = check_declared_path(&self.glob)?;
+        let first = rel
+            .components()
+            .next()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if first.contains('*') || rel.components().count() < 2 {
+            return Err(invalid(
+                "sessions.glob needs a literal first folder and a file pattern",
+            ));
+        }
+        let last_is_file = rel.file_name().is_some_and(|n| n.to_string_lossy() != "**");
+        if !last_is_file || self.glob.contains('?') || self.glob.contains('[') {
+            return Err(invalid(
+                "sessions.glob supports '*' and '**' and must end with a file pattern",
+            ));
+        }
+        let fields = [Some(&self.role), Some(&self.text)]
+            .into_iter()
+            .chain([self.timestamp.as_ref(), self.session_id.as_ref()]);
+        for field in fields.flatten() {
+            if !valid_key_path(field) {
+                return Err(invalid(format!(
+                    "sessions field path '{field}' is not valid"
+                )));
             }
         }
         Ok(())

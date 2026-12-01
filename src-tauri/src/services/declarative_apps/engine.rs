@@ -20,14 +20,20 @@ pub fn resolve_file(spec: &AppSpec, file_id: &str) -> Result<PathBuf, AppError> 
     let file = spec
         .file(file_id)
         .ok_or_else(|| AppError::InvalidInput(format!("undeclared file '{file_id}'")))?;
-    let rel = check_declared_path(file.path_for_os())?;
+    resolve_home_path(file.path_for_os())
+}
+
+/// Resolve any declared `~/` path (prompt file, skills folder) with the same
+/// checks as declared files.
+pub fn resolve_home_path(raw: &str) -> Result<PathBuf, AppError> {
+    let rel = check_declared_path(raw)?;
     let home = crate::config::get_home_dir();
     let full = home.join(rel);
     ensure_inside(&home, &full)?;
     Ok(full)
 }
 
-fn ensure_inside(home: &Path, full: &Path) -> Result<(), AppError> {
+pub(crate) fn ensure_inside(home: &Path, full: &Path) -> Result<(), AppError> {
     let escape = || {
         AppError::InvalidInput(format!(
             "{} resolves outside the home directory",
