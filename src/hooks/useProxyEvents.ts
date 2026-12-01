@@ -1,5 +1,6 @@
 import { useEffect } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { safeListen } from "@/lib/safeListen";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/query/keys";
 
@@ -43,12 +44,11 @@ export function useProxyEvents() {
     let disposed = false;
     const unlisteners: UnlistenFn[] = [];
     const subscribe = (event: string, handler: () => void) => {
-      listen(event, handler)
-        .then((unlisten) => {
-          if (disposed) unlisten();
-          else unlisteners.push(unlisten);
-        })
-        .catch((e) => console.error(`Failed to subscribe to ${event}`, e));
+      void safeListen(event, handler).then((unlisten) => {
+        if (!unlisten) return;
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      });
     };
 
     subscribe(PROXY_STATE_CHANGED_EVENT, () =>

@@ -3,13 +3,12 @@
  * per-server badge with status, tool count and last error. Servers imported
  * through a deep link are only started after the user approves them.
  */
-import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Activity, Loader2, ShieldQuestion } from "lucide-react";
-import { listen } from "@tauri-apps/api/event";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { Button } from "@/components/ui/button";
 import { mcpApi, type McpHealth } from "@/lib/api/mcp";
 import { queryKeys } from "@/lib/query/keys";
@@ -26,21 +25,16 @@ const DOT: Record<McpHealth["status"], string> = {
 
 function useHealth() {
   const queryClient = useQueryClient();
-  useEffect(() => {
-    const unlisten = listen<McpHealth[]>("mcp-health-updated", (event) => {
-      queryClient.setQueryData<Record<string, McpHealth>>(
-        queryKeys.mcp.health,
-        (old) => {
-          const next = { ...(old ?? {}) };
-          for (const health of event.payload) next[health.serverId] = health;
-          return next;
-        },
-      );
-    }).catch(() => undefined);
-    return () => {
-      void unlisten.then((stop) => stop?.());
-    };
-  }, [queryClient]);
+  useTauriEvent<McpHealth[]>("mcp-health-updated", (payload) => {
+    queryClient.setQueryData<Record<string, McpHealth>>(
+      queryKeys.mcp.health,
+      (old) => {
+        const next = { ...(old ?? {}) };
+        for (const health of payload) next[health.serverId] = health;
+        return next;
+      },
+    );
+  });
   return useQuery({
     queryKey: queryKeys.mcp.health,
     queryFn: () => mcpApi.getHealth(),

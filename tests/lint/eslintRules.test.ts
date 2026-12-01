@@ -139,3 +139,51 @@ export const useX = () => useMutation({ mutationFn: async () => 1 });
     ).toHaveLength(0);
   });
 });
+
+async function ruleMessagesAt(filePath: string, code: string, rule: string) {
+  const [result] = await eslint.lintText(code, {
+    filePath: path.join(root, filePath),
+  });
+  return result.messages.filter((m) => m.ruleId === rule).map((m) => m.message);
+}
+
+describe("lint: Tauri events go through the safe helpers (CCS-1030)", () => {
+  const code = `import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+export const sub = (): Promise<UnlistenFn> => listen("x", () => {});
+`;
+
+  it("rejects a raw listen() in components, hooks and src/lib/query", async () => {
+    for (const file of [
+      "src/components/NewThing.tsx",
+      "src/hooks/useNewThing.ts",
+      "src/lib/query/newThing.ts",
+    ]) {
+      expect(
+        await ruleMessagesAt(file, code, "no-restricted-imports"),
+        file,
+      ).toEqual([expect.stringMatching(/useTauriEvent/)]);
+    }
+  });
+
+  it("allows it in the helpers and the API layer, and type imports anywhere", async () => {
+    for (const file of [
+      "src/lib/safeListen.ts",
+      "src/hooks/useTauriEvent.ts",
+      "src/lib/api/newApi.ts",
+    ]) {
+      expect(
+        await ruleMessagesAt(file, code, "no-restricted-imports"),
+        file,
+      ).toEqual([]);
+    }
+    expect(
+      await ruleMessagesAt(
+        "src/hooks/useNewThing.ts",
+        `import type { UnlistenFn } from "@tauri-apps/api/event";
+export type X = UnlistenFn;
+`,
+        "no-restricted-imports",
+      ),
+    ).toEqual([]);
+  });
+});

@@ -11,7 +11,7 @@ import {
   takeRealRequests,
   takeUnmockedIpc,
 } from "./msw/unmockedIpc";
-import "./msw/tauriMocks";
+import { failTauriListen } from "./msw/tauriMocks";
 
 // CCS-1402: one async budget for findBy*/waitFor instead of ad-hoc timeouts.
 configure({ asyncUtilTimeout: 3000 });
@@ -41,6 +41,7 @@ afterEach(() => {
   resetProviderState();
   server.resetHandlers();
   vi.clearAllMocks();
+  failTauriListen(null);
   assertNoUnmockedIpc();
 });
 

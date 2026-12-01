@@ -47,11 +47,22 @@ export const emitTauriEvent = (event: string, payload: unknown) => {
 export const tauriListenerCount = (event: string) =>
   listeners.get(event)?.size ?? 0;
 
+let listenFailure: Error | null = null;
+
+/**
+ * Makes every following `listen` call reject with `error` (CCS-1030), as it
+ * does outside Tauri; pass `null` to restore. Reset after each test.
+ */
+export const failTauriListen = (error: Error | null) => {
+  listenFailure = error;
+};
+
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (
     event: string,
     handler: (event: { payload: unknown }) => void,
   ) => {
+    if (listenFailure) throw listenFailure;
     const set = ensureListenerSet(event);
     set.add(handler);
     return () => {

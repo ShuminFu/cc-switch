@@ -25,6 +25,15 @@ const RAW_USE_MUTATION_RESTRICTION = {
     "Use useAppMutation from @/lib/query/useAppMutation so a failure shows exactly one toast.",
 };
 
+// CCS-1030: a raw listen() rejects outside Tauri (or when the IPC bridge
+// fails) and its cleanup turns that into unhandled rejections.
+const RAW_LISTEN_RESTRICTION = {
+  name: "@tauri-apps/api/event",
+  importNames: ["listen", "once"],
+  message:
+    "Subscribe with useTauriEvent (@/hooks/useTauriEvent) or safeListen (@/lib/safeListen), which handle a failed subscription.",
+};
+
 const RESTRICTED_SYNTAX = [
   {
     selector:
@@ -255,6 +264,7 @@ export default tseslint.config(
               message: RAW_INVOKE_MESSAGE,
             },
             RAW_USE_MUTATION_RESTRICTION,
+            RAW_LISTEN_RESTRICTION,
           ],
         },
       ],
@@ -273,6 +283,30 @@ export default tseslint.config(
               importNames: ["invoke"],
               message: RAW_INVOKE_MESSAGE,
             },
+            RAW_LISTEN_RESTRICTION,
+          ],
+        },
+      ],
+    },
+  },
+  // CCS-1030: the subscription helpers and the API layer may call listen().
+  {
+    files: [
+      "src/lib/safeListen.ts",
+      "src/hooks/useTauriEvent.ts",
+      "src/lib/api/**/*.{ts,tsx}",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tauri-apps/api/core",
+              importNames: ["invoke"],
+              message: RAW_INVOKE_MESSAGE,
+            },
+            RAW_USE_MUTATION_RESTRICTION,
           ],
         },
       ],

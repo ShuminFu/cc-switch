@@ -1,9 +1,12 @@
 import { useEffect, useRef } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { safeListen } from "@/lib/safeListen";
 
 /**
- * 在 useEffect 中监听 Tauri 事件，自动管理异步注册和卸载清理。
- * 避免每次使用时重复编写 active flag + async setup 样板代码。
+ * Subscribes to a Tauri event for the component's lifetime. A failed
+ * subscription is logged by safeListen and never becomes an unhandled
+ * rejection (CCS-1030); the handler may change between renders without
+ * resubscribing.
  */
 export function useTauriEvent<P>(
   eventName: string,
@@ -16,20 +19,16 @@ export function useTauriEvent<P>(
     let disposed = false;
     let unlisten: UnlistenFn | undefined;
 
-    void (async () => {
-      try {
-        const off = await listen<P>(eventName, (event) => {
-          void handlerRef.current(event.payload);
-        });
-        if (disposed) {
-          off();
-        } else {
-          unlisten = off;
-        }
-      } catch (error) {
-        console.error(`Failed to subscribe ${eventName} event`, error);
-      }
-    })();
+    void safeListen<P>(eventName, (event) => {
+      void Promise.resolve()
+        .then(() => handlerRef.current(event.payload))
+        .catch((error: unknown) =>
+          console.error(`Handler for ${eventName} failed`, error),
+        );
+    }).then((off) => {
+      if (disposed) off?.();
+      else unlisten = off;
+    });
 
     return () => {
       disposed = true;

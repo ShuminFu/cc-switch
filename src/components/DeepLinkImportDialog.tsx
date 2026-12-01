@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import {
   Dialog,
@@ -71,53 +71,40 @@ export function DeepLinkImportDialog() {
   // 避免较早请求的异步 merge 晚于较新请求返回时覆盖它（CCS-125）
   const requestSeqRef = useRef(0);
 
-  useEffect(() => {
-    // Listen for deep link import events
-    const unlistenImport = listen<DeepLinkImportRequest>(
-      "deeplink-import",
-      async (event) => {
-        const seq = ++requestSeqRef.current;
-        const isLatest = () => seq === requestSeqRef.current;
+  // Subscriptions go through useTauriEvent, so a failed listen() is logged
+  // instead of becoming unhandled rejections (CCS-1030).
+  useTauriEvent<DeepLinkImportRequest>("deeplink-import", async (payload) => {
+    const seq = ++requestSeqRef.current;
+    const isLatest = () => seq === requestSeqRef.current;
 
-        // If config is present, merge it to get the complete configuration
-        if (event.payload.config || event.payload.configUrl) {
-          try {
-            const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(
-              event.payload,
-            );
-            if (!isLatest()) return;
-            setRequest(mergedRequest);
-          } catch (error) {
-            if (!isLatest()) return;
-            logError("Failed to merge config:", error);
-            toast.error(tRef.current("deeplink.configMergeError"), {
-              description:
-                error instanceof Error ? error.message : String(error),
-            });
-            // Fall back to original request
-            setRequest(event.payload);
-          }
-        } else {
-          setRequest(event.payload);
-        }
+    // If config is present, merge it to get the complete configuration
+    if (payload.config || payload.configUrl) {
+      try {
+        const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(payload);
+        if (!isLatest()) return;
+        setRequest(mergedRequest);
+      } catch (error) {
+        if (!isLatest()) return;
+        logError("Failed to merge config:", error);
+        toast.error(tRef.current("deeplink.configMergeError"), {
+          description: error instanceof Error ? error.message : String(error),
+        });
+        // Fall back to original request
+        setRequest(payload);
+      }
+    } else {
+      setRequest(payload);
+    }
 
-        setIsOpen(true);
-      },
-    );
+    setIsOpen(true);
+  });
 
-    // Listen for deep link error events
-    const unlistenError = listen<DeeplinkError>("deeplink-error", (event) => {
-      logError("Deep link error:", event.payload);
-      toast.error(tRef.current("deeplink.parseError"), {
-        description: event.payload.error,
-      });
+  useTauriEvent<DeeplinkError>("deeplink-error", (payload) => {
+    logError("Deep link error:", payload);
+    toast.error(tRef.current("deeplink.parseError"), {
+      description: payload.error,
     });
-
-    return () => {
-      unlistenImport.then((fn) => fn());
-      unlistenError.then((fn) => fn());
-    };
-  }, []);
+  });
 
   const handleImport = async () => {
     if (!request) return;
