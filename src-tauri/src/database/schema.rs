@@ -433,7 +433,17 @@ impl Database {
 
         // REF-05：整数纳美元成本列与维护它的触发器（升级前的旧表也在此补齐）
         Self::ensure_cost_nanos(conn)?;
+        // PRX-F1：请求日志记录命中的模型路由规则
+        Self::ensure_request_log_routing_rule(conn)?;
 
+        Ok(())
+    }
+
+    /// PRX-F1：`proxy_request_logs.routing_rule`（命中的模型路由规则标签，未命中为 NULL）
+    pub(crate) fn ensure_request_log_routing_rule(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            Self::add_column_if_missing(conn, "proxy_request_logs", "routing_rule", "TEXT")?;
+        }
         Ok(())
     }
 
@@ -630,6 +640,11 @@ impl Database {
                         log::info!("迁移数据库从 v20 到 v21（Skills 版本固定与提交记录）");
                         Self::migrate_v20_to_v21_skill_pinning(conn)?;
                         Self::set_user_version(conn, 21)?;
+                    }
+                    21 => {
+                        log::info!("迁移数据库从 v21 到 v22（请求日志 routing_rule，PRX-F1）");
+                        Self::migrate_v21_to_v22_request_log_routing_rule(conn)?;
+                        Self::set_user_version(conn, 22)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1556,6 +1571,11 @@ impl Database {
             Self::add_column_if_missing(conn, "skills", "commit_sha", "TEXT")?;
         }
         Ok(())
+    }
+
+    /// v21 -> v22：请求日志记录命中的模型路由规则（PRX-F1）
+    fn migrate_v21_to_v22_request_log_routing_rule(conn: &Connection) -> Result<(), AppError> {
+        Self::ensure_request_log_routing_rule(conn)
     }
 
     fn seed_additive_proxy_config_rows(conn: &Connection) -> Result<(), AppError> {

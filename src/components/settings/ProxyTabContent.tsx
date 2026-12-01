@@ -1,5 +1,12 @@
 import { useState } from "react";
-import { Server, Activity, Zap, Globe, ShieldAlert } from "lucide-react";
+import {
+  Server,
+  Activity,
+  Zap,
+  Globe,
+  ShieldAlert,
+  Stethoscope,
+} from "lucide-react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import {
@@ -13,6 +20,9 @@ import { Badge } from "@/components/ui/badge";
 import { ProxyPanel } from "@/components/proxy";
 import { AutoFailoverConfigPanel } from "@/components/proxy/AutoFailoverConfigPanel";
 import { FailoverQueueManager } from "@/components/proxy/FailoverQueueManager";
+import { BreakerDashboard } from "@/components/proxy/BreakerDashboard";
+import { HealthProbePanel } from "@/components/proxy/HealthProbePanel";
+import { RequestInspectorPanel } from "@/components/proxy/RequestInspectorPanel";
 import { RectifierConfigPanel } from "@/components/settings/RectifierConfigPanel";
 import { GlobalProxySettings } from "@/components/settings/GlobalProxySettings";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -206,10 +216,49 @@ export function ProxyTabContent({
                           disabled={failoverDisabled}
                         />
                       </div>
+                      <div className="border-t border-border/50 pt-6">
+                        <BreakerDashboard appType={appType} />
+                      </div>
                     </TabsContent>
                   );
                 })}
               </Tabs>
+            </div>
+          </AccordionContent>
+        </AccordionItem>
+
+        {/* Diagnostics: health probes + request inspector (PRX-F2 / PRX-F3) */}
+        <AccordionItem
+          value="diagnostics"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <Stethoscope className="h-5 w-5 text-sky-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("proxyFeatures.diagnostics.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("proxyFeatures.diagnostics.description")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <div className="space-y-6">
+              <section className="space-y-2">
+                <h4 className="text-sm font-semibold">
+                  {t("proxyFeatures.probe.title")}
+                </h4>
+                <HealthProbePanel isRunning={isRunning} />
+              </section>
+              <section className="space-y-2 border-t border-border/50 pt-6">
+                <h4 className="text-sm font-semibold">
+                  {t("proxyFeatures.inspector.title")}
+                </h4>
+                <RequestInspectorPanel isRunning={isRunning} />
+              </section>
             </div>
           </AccordionContent>
         </AccordionItem>

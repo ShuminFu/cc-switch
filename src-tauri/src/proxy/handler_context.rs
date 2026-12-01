@@ -70,6 +70,8 @@ pub struct RequestContext {
     pub optimizer_config: OptimizerConfig,
     /// Copilot 优化器配置
     pub copilot_optimizer_config: CopilotOptimizerConfig,
+    /// 选择阶段命中的 providerOverride 规则（PRX-F1）
+    pub routing_override: Option<crate::proxy::model_routing::RuleMatch>,
 }
 
 impl RequestContext {
@@ -134,17 +136,42 @@ impl RequestContext {
         let sticky_session = session_result
             .client_provided
             .then_some(session_id.as_str());
-        let providers = state
-            .provider_router
-            .select_providers_for_session(app_type_str, sticky_session)
-            .await
-            .map_err(|e| match e {
-                crate::error::AppError::AllProvidersCircuitOpen => {
-                    ProxyError::AllProvidersCircuitOpen
-                }
-                crate::error::AppError::NoProvidersConfigured => ProxyError::NoProvidersConfigured,
-                _ => ProxyError::DatabaseError(e.to_string()),
-            })?;
+        // 请求检查器回放（PRX-F3）：携带服务器密钥的回放请求钉选到指定供应商，不做故障转移
+        let replay_target = state.inspector.replay_target(headers);
+        let mut current_provider_id = current_provider_id;
+        let mut routing_override = None;
+        let providers = if let Some(target) = replay_target {
+            let provider = state
+                .db
+                .get_provider_by_id(&target, app_type_str)
+                .map_err(|e| ProxyError::DatabaseError(e.to_string()))?
+                .ok_or(ProxyError::NoAvailableProvider)?;
+            current_provider_id = provider.id.clone();
+            vec![provider]
+        } else {
+            let mut providers = state
+                .provider_router
+                .select_providers_for_session(app_type_str, sticky_session)
+                .await
+                .map_err(|e| match e {
+                    crate::error::AppError::AllProvidersCircuitOpen => {
+                        ProxyError::AllProvidersCircuitOpen
+                    }
+                    crate::error::AppError::NoProvidersConfigured => {
+                        ProxyError::NoProvidersConfigured
+                    }
+                    _ => ProxyError::DatabaseError(e.to_string()),
+                })?;
+            // 规则路由的 providerOverride（PRX-F1）：命中时把目标供应商提到链首
+            if !app_type.is_additive_mode() && !matches!(app_type, AppType::ClaudeDesktop) {
+                routing_override = crate::proxy::model_routing::apply_provider_override(
+                    &mut providers,
+                    &request_model,
+                    &|id| state.db.get_provider_by_id(id, app_type_str).ok().flatten(),
+                );
+            }
+            providers
+        };
 
         let provider = providers
             .first()
@@ -176,6 +203,7 @@ impl RequestContext {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
+            routing_override,
         })
     }
 
@@ -231,6 +259,7 @@ impl RequestContext {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
+            routing_override: None,
         })
     }
 
@@ -289,6 +318,8 @@ impl RequestContext {
             self.copilot_optimizer_config.clone(),
             max_retries,
         )
+        .with_routing_override(self.routing_override.clone())
+        .with_inspector(Some(state.inspector.clone()))
     }
 
     /// 获取 Provider 列表（用于故障转移）

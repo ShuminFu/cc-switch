@@ -412,6 +412,17 @@ pub(crate) fn insert_request_log(
             ],
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
+    // PRX-F1：记录命中的模型路由规则（仅命中时写入，未命中保持 NULL）
+    if let Some(rule) = crate::proxy::model_routing::recorded_decision(
+        &log.app_type,
+        &log.provider_id,
+        &log.request_model,
+    ) {
+        let _ = conn.execute(
+            "UPDATE proxy_request_logs SET routing_rule = ?1 WHERE request_id = ?2",
+            rusqlite::params![rule, log.request_id],
+        );
+    }
     Ok(())
 }
 

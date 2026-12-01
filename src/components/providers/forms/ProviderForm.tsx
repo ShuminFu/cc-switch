@@ -60,6 +60,11 @@ import {
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
 import { buildProviderMeta } from "./helpers/buildProviderMeta";
 import {
+  ModelRoutingRulesEditor,
+  normalizeRulesForSave,
+} from "./ModelRoutingRulesEditor";
+import type { ModelRoutingRule } from "@/lib/api/proxyFeatures";
+import {
   detectManagedAuth,
   validateProviderSubmit,
   type SubmitMessage,
@@ -279,6 +284,10 @@ function ProviderFormFull({
   const isOmoCategory = appId === "opencode" && category === "omo";
   const isOmoSlimCategory = appId === "opencode" && category === "omo-slim";
   const isAnyOmoCategory = isOmoCategory || isOmoSlimCategory;
+  // 规则路由（PRX-F1）适用于经本地代理改写请求体的应用
+  const supportsModelRouting =
+    !isAnyOmoCategory &&
+    (appId === "claude" || appId === "codex" || appId === "grokbuild");
 
   useEffect(() => {
     setSelectedPresetId(initialData ? null : "custom");
@@ -308,6 +317,7 @@ function ProviderFormFull({
     setCodexChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
     setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
     setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
+    setModelRoutingRules(initialData?.meta?.modelRoutingRules ?? []);
     setLocalProxyHeadersOverride(
       formatRequestOverrideObject(
         initialData?.meta?.localProxyRequestOverrides?.headers,
@@ -485,6 +495,10 @@ function ProviderFormFull({
   const [customUserAgent, setCustomUserAgent] = useState<string>(
     () => initialData?.meta?.customUserAgent ?? "",
   );
+  // 模型路由规则（PRX-F1）
+  const [modelRoutingRules, setModelRoutingRules] = useState<
+    ModelRoutingRule[]
+  >(() => initialData?.meta?.modelRoutingRules ?? []);
   const [localProxyHeadersOverride, setLocalProxyHeadersOverride] =
     useState<string>(() =>
       formatRequestOverrideObject(
@@ -1193,6 +1207,10 @@ function ProviderFormFull({
       isFullUrl: localIsFullUrl,
     });
 
+    // 模型路由规则（PRX-F1）：只对走本地代理改写的应用生效
+    nextMeta.modelRoutingRules = supportsModelRouting
+      ? normalizeRulesForSave(modelRoutingRules)
+      : nextMeta.modelRoutingRules;
     payload.meta = nextMeta;
 
     await onSubmit(payload);
@@ -2115,6 +2133,15 @@ function ProviderFormFull({
               />
               {settingsConfigErrorField}
             </>
+          )}
+
+          {supportsModelRouting && (
+            <ModelRoutingRulesEditor
+              appId={appId}
+              providerId={providerId}
+              rules={modelRoutingRules}
+              onChange={setModelRoutingRules}
+            />
           )}
 
           {!isAnyOmoCategory &&

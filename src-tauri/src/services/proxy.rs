@@ -1235,6 +1235,11 @@ impl ProxyService {
         }
     }
 
+    /// 运行中代理的共享状态（PRX-F2/F3/F4）；未运行时为 None
+    pub async fn running_state(&self) -> Option<crate::proxy::server::ProxyState> {
+        self.server.read().await.as_ref().map(|s| s.state())
+    }
+
     pub async fn reset_provider_circuit_breaker(
         &self,
         provider_id: &str,

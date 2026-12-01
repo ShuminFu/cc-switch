@@ -163,6 +163,8 @@ fn test_forwarder(
         non_streaming_timeout,
         streaming_first_byte_timeout,
         max_attempts: 1,
+        routing_override: None,
+        inspector: None,
     }
 }
 

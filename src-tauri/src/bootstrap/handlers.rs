@@ -404,5 +404,17 @@ pub(crate) fn invoke_handler(
         crate::commands::restore_live_backup,
         crate::commands::list_activity_log,
         crate::commands::revert_activity,
+        // Proxy features (PRX-F1..F4)
+        crate::commands::validate_model_routing_rules,
+        crate::commands::preview_model_routing,
+        crate::commands::get_breaker_dashboard,
+        crate::commands::clear_rate_limit_cooldown,
+        crate::commands::get_health_probe_config,
+        crate::commands::set_health_probe_config,
+        crate::commands::get_health_probe_history,
+        crate::commands::probe_provider_now,
+        crate::commands::get_inspector_entries,
+        crate::commands::clear_inspector_entries,
+        crate::commands::replay_inspector_entry,
     ]
 }

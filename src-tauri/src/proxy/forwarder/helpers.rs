@@ -711,6 +711,8 @@ pub(crate) fn is_request_hop_by_hop_or_private(name: &str) -> bool {
             | "x-forwarded-for"
             | "x-real-ip"
             | "cookie"
+            // 请求检查器的回放钉选头（PRX-F3），只在本地代理内部有效
+            | crate::proxy::inspector::REPLAY_HEADER
     )
 }
 

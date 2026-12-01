@@ -55,6 +55,15 @@ vi.mock("@/components/proxy/FailoverQueueManager", () => ({
 vi.mock("@/components/proxy/AutoFailoverConfigPanel", () => ({
   AutoFailoverConfigPanel: () => null,
 }));
+vi.mock("@/components/proxy/BreakerDashboard", () => ({
+  BreakerDashboard: () => null,
+}));
+vi.mock("@/components/proxy/HealthProbePanel", () => ({
+  HealthProbePanel: () => null,
+}));
+vi.mock("@/components/proxy/RequestInspectorPanel", () => ({
+  RequestInspectorPanel: () => null,
+}));
 vi.mock("@/components/settings/RectifierConfigPanel", () => ({
   RectifierConfigPanel: () => null,
 }));

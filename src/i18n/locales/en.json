@@ -3825,5 +3825,113 @@
         "seven_day_sonnet": "weekly Sonnet"
       }
     }
+  },
+  "modelRouting": {
+    "title": "Model routing rules",
+    "description": "Rules are checked in order; the first enabled match decides the upstream model (and optionally the provider). When no rule matches, the model mapping above applies unchanged.",
+    "enabled": "Enabled",
+    "glob": "Glob",
+    "regex": "Regex",
+    "pattern": "Model pattern",
+    "target": "Target model",
+    "targetPlaceholder": "Target model (empty = keep)",
+    "noOverride": "Same provider",
+    "overrideTo": "Route to {{name}}",
+    "stripOneM": "Strip [1m]",
+    "name": "Rule name",
+    "namePlaceholder": "Name (optional)",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "remove": "Remove rule",
+    "add": "Add rule",
+    "test": "Test a model name",
+    "testPlaceholder": "Try a model, e.g. claude-haiku-4-5",
+    "previewHit": "Rule #{{index}} → {{model}}",
+    "previewMiss": "No rule matches — model mapping applies",
+    "matchedRule": "Rule: {{rule}}",
+    "ruleLabel": "Routing rule",
+    "errors": {
+      "too_many": "Too many rules (max 50)",
+      "empty_pattern": "Pattern is empty",
+      "pattern_too_long": "Pattern is too long",
+      "invalid_regex": "Invalid regular expression",
+      "target_too_long": "Target model is too long",
+      "no_action": "Set a target model, a provider or strip [1m]",
+      "duplicate_id": "Duplicate rule id",
+      "unknown_provider": "Target provider does not exist",
+      "self_override": "Cannot route to this same provider"
+    }
+  },
+  "proxyFeatures": {
+    "diagnostics": {
+      "title": "Diagnostics",
+      "description": "Active health probes and the request inspector"
+    },
+    "breaker": {
+      "title": "Live circuit breakers",
+      "description": "Windowed error rate, half-open probe slots and 429 cooldowns per provider",
+      "notRunning": "The proxy is not running; live state appears once it handles traffic.",
+      "empty": "No providers in the failover queue yet.",
+      "provider": "Provider",
+      "state": "State",
+      "errorRate": "Error rate",
+      "halfOpen": "Half-open slots",
+      "cooldown": "429 cooldown",
+      "reset": "Reset",
+      "resetFailed": "Failed to reset",
+      "notInQueue": "not in queue",
+      "noTraffic": "No breaker data",
+      "windowHint": "{{failed}} of the last {{total}} requests failed (opens at {{threshold}})",
+      "states": {
+        "closed": "Closed",
+        "open": "Open",
+        "half_open": "Half-open"
+      },
+      "probeNow": "Probe now",
+      "probeHint": "Send one models-list request (no prompt, no tokens)",
+      "probeResult": "{{name}}: {{outcome}}",
+      "probeFailed": "Probe failed"
+    },
+    "probe": {
+      "title": "Active health probes",
+      "enable": "Probe tripped providers",
+      "enableHint": "Off by default. Only providers whose breaker is open or half-open are probed, with a models-list request — never a prompt — at most once per interval each. Some providers may still count these requests against rate limits.",
+      "interval": "Interval per provider",
+      "minutes": "{{n}} min",
+      "hour": "1 hour",
+      "history": "Probe history",
+      "notRunning": "Start the proxy to see probe history.",
+      "empty": "No probes yet.",
+      "manual": "manual",
+      "saveFailed": "Failed to save probe settings",
+      "outcomes": {
+        "healthy": "Healthy",
+        "unhealthy": "Unhealthy",
+        "inconclusive": "Inconclusive",
+        "skipped": "Skipped"
+      }
+    },
+    "inspector": {
+      "title": "Request inspector",
+      "description": "The last 50 upstream attempts as sent (after rewrites, mapping and rectifiers). Credentials are always redacted.",
+      "contentOff": "\"Log proxy request content\" is off: bodies are not captured and requests cannot be replayed.",
+      "notRunning": "Start the proxy to inspect requests.",
+      "empty": "No requests captured yet.",
+      "clear": "Clear",
+      "noResponse": "no response",
+      "replayed": "replay",
+      "requestHeaders": "Request headers",
+      "requestBody": "Request body",
+      "responseHeaders": "Response headers",
+      "responseBody": "Response body",
+      "pickProvider": "Replay against…",
+      "replay": "Replay",
+      "replayFailed": "Replay failed",
+      "replayResult": "Replay: HTTP {{status}} in {{ms}} ms",
+      "notReplayableApp": "This app's requests cannot be replayed from here.",
+      "notReplayableContent": "Captured without request content; turn on \"Log proxy request content\" to enable replay.",
+      "confirmTitle": "Replay this request?",
+      "confirmMessage": "This sends the same request again through the local proxy to the chosen provider. It is a real request and may be billed."
+    }
   }
 }

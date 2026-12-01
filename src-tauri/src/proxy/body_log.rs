@@ -17,6 +17,11 @@ pub fn redact_for_log(body: &str) -> String {
     truncate_utf8(&redacted, MAX_LOGGED_BODY_BYTES)
 }
 
+/// 与 [`redact_for_log`] 相同，但使用调用方给定的截断上限（PRX-F3 检查器）。
+pub fn redact_for_log_with_limit(body: &str, max: usize) -> String {
+    truncate_utf8(&redact_base64_runs(body), max)
+}
+
 /// 把长度 ≥ 256 的 base64 字符串（图片、PDF 等）替换为 `<base64:N bytes>`。
 fn redact_base64_runs(input: &str) -> String {
     const MIN_RUN: usize = 256;

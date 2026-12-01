@@ -572,8 +572,62 @@ impl ProviderRouter {
         }
     }
 
+    /// 某应用已创建熔断器的实时快照（PRX-F4）：provider id → 快照
+    pub async fn breaker_snapshots(
+        &self,
+        app_type: &str,
+    ) -> Vec<(String, crate::proxy::circuit_breaker::BreakerSnapshot)> {
+        let prefix = format!("{app_type}:");
+        let breakers: Vec<(String, Arc<CircuitBreaker>)> = {
+            let map = self.circuit_breakers.read().await;
+            map.iter()
+                .filter_map(|(k, b)| {
+                    k.strip_prefix(&prefix)
+                        .map(|id| (id.to_string(), b.clone()))
+                })
+                .collect()
+        };
+        let mut out = Vec::with_capacity(breakers.len());
+        for (id, breaker) in breakers {
+            out.push((id, breaker.snapshot().await));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// 已存在的熔断器（不创建新实例；PRX-F2 健康探测只关心已跳闸的供应商）
+    pub async fn existing_breaker(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<Arc<CircuitBreaker>> {
+        let key = format!("{app_type}:{provider_id}");
+        self.circuit_breakers.read().await.get(&key).cloned()
+    }
+
+    /// 真实流量首包延迟 EWMA（毫秒），provider id → 值（UX-F3 / PRX-F4）
+    pub fn latency_ewma_ms(&self, app_type: &str) -> HashMap<String, f64> {
+        let prefix = format!("{app_type}:");
+        self.routing
+            .lock()
+            .map(|state| {
+                state
+                    .latency_ewma
+                    .iter()
+                    .filter_map(|(k, v)| k.strip_prefix(&prefix).map(|id| (id.to_string(), *v)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 手动清除 429 冷却（PRX-F4）
+    pub fn clear_cooldown(&self, provider_id: &str, app_type: &str) {
+        if let Ok(mut map) = self.cooldowns.lock() {
+            map.remove(&format!("{app_type}:{provider_id}"));
+        }
+    }
+
     /// 获取熔断器状态
-    #[allow(dead_code)]
     pub async fn get_circuit_breaker_stats(
         &self,
         provider_id: &str,

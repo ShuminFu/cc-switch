@@ -122,6 +122,14 @@ export function RequestDetailPanel({
                       </dd>
                     </>
                   )}
+                {request.routingRule && (
+                  <>
+                    <dt className="mt-1 text-muted-foreground">
+                      {t("modelRouting.ruleLabel")}
+                    </dt>
+                    <dd className="font-mono text-xs">{request.routingRule}</dd>
+                  </>
+                )}
                 {request.pricingModel &&
                   request.pricingModel !== request.model && (
                     <>

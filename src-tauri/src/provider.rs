@@ -501,6 +501,9 @@ pub struct ProviderMeta {
     /// 加权路由策略下的权重（FEAT-08，1–100，缺省 1）
     #[serde(rename = "routingWeight", skip_serializing_if = "Option::is_none")]
     pub routing_weight: Option<u32>,
+    /// 按顺序匹配的模型路由规则（PRX-F1）；无规则命中时回落到 env 模型映射
+    #[serde(rename = "modelRoutingRules", skip_serializing_if = "Option::is_none")]
+    pub model_routing_rules: Option<Vec<crate::proxy::model_routing::ModelRoutingRule>>,
     /// Local proxy request overrides applied to the transformed upstream request.
     #[serde(
         rename = "localProxyRequestOverrides",

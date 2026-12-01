@@ -3825,5 +3825,113 @@
         "seven_day_sonnet": "每周 Sonnet"
       }
     }
+  },
+  "modelRouting": {
+    "title": "模型路由规则",
+    "description": "规则按顺序匹配，第一条启用且命中的规则决定上游模型（可选指定供应商）。都不命中时沿用上方的模型映射。",
+    "enabled": "启用",
+    "glob": "通配",
+    "regex": "正则",
+    "pattern": "模型匹配模式",
+    "target": "目标模型",
+    "targetPlaceholder": "目标模型（留空保持原样）",
+    "noOverride": "当前供应商",
+    "overrideTo": "转到 {{name}}",
+    "stripOneM": "去除 [1m]",
+    "name": "规则名称",
+    "namePlaceholder": "名称（可选）",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "remove": "删除规则",
+    "add": "添加规则",
+    "test": "测试模型名",
+    "testPlaceholder": "输入模型名试试，如 claude-haiku-4-5",
+    "previewHit": "命中规则 #{{index}} → {{model}}",
+    "previewMiss": "无规则命中——使用模型映射",
+    "matchedRule": "规则：{{rule}}",
+    "ruleLabel": "路由规则",
+    "errors": {
+      "too_many": "规则过多（最多 50 条）",
+      "empty_pattern": "匹配模式为空",
+      "pattern_too_long": "匹配模式过长",
+      "invalid_regex": "正则表达式无效",
+      "target_too_long": "目标模型过长",
+      "no_action": "请设置目标模型、目标供应商或去除 [1m]",
+      "duplicate_id": "规则 ID 重复",
+      "unknown_provider": "目标供应商不存在",
+      "self_override": "不能转到当前供应商自身"
+    }
+  },
+  "proxyFeatures": {
+    "diagnostics": {
+      "title": "诊断",
+      "description": "主动健康探测与请求检查器"
+    },
+    "breaker": {
+      "title": "熔断器实时状态",
+      "description": "每个供应商的窗口错误率、半开探测名额与 429 冷却",
+      "notRunning": "代理未运行；处理流量后才会显示实时状态。",
+      "empty": "故障转移队列中还没有供应商。",
+      "provider": "供应商",
+      "state": "状态",
+      "errorRate": "错误率",
+      "halfOpen": "半开名额",
+      "cooldown": "429 冷却",
+      "reset": "重置",
+      "resetFailed": "重置失败",
+      "notInQueue": "不在队列中",
+      "noTraffic": "暂无熔断数据",
+      "windowHint": "最近 {{total}} 次请求中失败 {{failed}} 次（达到 {{threshold}} 时熔断）",
+      "states": {
+        "closed": "正常",
+        "open": "熔断",
+        "half_open": "半开"
+      },
+      "probeNow": "立即探测",
+      "probeHint": "发送一次模型列表请求（不含提示词、不消耗 token）",
+      "probeResult": "{{name}}：{{outcome}}",
+      "probeFailed": "探测失败"
+    },
+    "probe": {
+      "title": "主动健康探测",
+      "enable": "探测已熔断的供应商",
+      "enableHint": "默认关闭。仅对熔断器处于打开或半开状态的供应商发送模型列表请求（绝不发送提示词），每个供应商每个间隔最多一次。部分供应商仍可能把这些请求计入限流。",
+      "interval": "每个供应商的探测间隔",
+      "minutes": "{{n}} 分钟",
+      "hour": "1 小时",
+      "history": "探测记录",
+      "notRunning": "启动代理后可查看探测记录。",
+      "empty": "暂无探测记录。",
+      "manual": "手动",
+      "saveFailed": "保存探测设置失败",
+      "outcomes": {
+        "healthy": "正常",
+        "unhealthy": "异常",
+        "inconclusive": "无法判断",
+        "skipped": "已跳过"
+      }
+    },
+    "inspector": {
+      "title": "请求检查器",
+      "description": "最近 50 次上游请求的实际出站内容（已完成改写、模型映射与整流）。凭据始终脱敏。",
+      "contentOff": "「记录代理请求内容」已关闭：不会记录请求正文，也无法回放。",
+      "notRunning": "启动代理后可检查请求。",
+      "empty": "暂无请求记录。",
+      "clear": "清空",
+      "noResponse": "无响应",
+      "replayed": "回放",
+      "requestHeaders": "请求头",
+      "requestBody": "请求体",
+      "responseHeaders": "响应头",
+      "responseBody": "响应体",
+      "pickProvider": "回放到…",
+      "replay": "回放",
+      "replayFailed": "回放失败",
+      "replayResult": "回放结果：HTTP {{status}}，耗时 {{ms}} ms",
+      "notReplayableApp": "该应用的请求无法在此回放。",
+      "notReplayableContent": "未记录请求内容；开启「记录代理请求内容」后可回放。",
+      "confirmTitle": "回放该请求？",
+      "confirmMessage": "这会经本地代理把同样的请求再次发送到所选供应商。这是真实请求，可能产生费用。"
+    }
   }
 }

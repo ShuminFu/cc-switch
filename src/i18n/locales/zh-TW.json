@@ -3825,5 +3825,113 @@
         "seven_day_sonnet": "每週 Sonnet"
       }
     }
+  },
+  "modelRouting": {
+    "title": "模型路由規則",
+    "description": "規則依序比對，第一條啟用且命中的規則決定上游模型（可選指定供應商）。都未命中時沿用上方的模型對應。",
+    "enabled": "啟用",
+    "glob": "萬用字元",
+    "regex": "正規表示式",
+    "pattern": "模型比對模式",
+    "target": "目標模型",
+    "targetPlaceholder": "目標模型（留空維持原樣）",
+    "noOverride": "目前供應商",
+    "overrideTo": "轉到 {{name}}",
+    "stripOneM": "移除 [1m]",
+    "name": "規則名稱",
+    "namePlaceholder": "名稱（選填）",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "remove": "刪除規則",
+    "add": "新增規則",
+    "test": "測試模型名稱",
+    "testPlaceholder": "輸入模型名稱試試，如 claude-haiku-4-5",
+    "previewHit": "命中規則 #{{index}} → {{model}}",
+    "previewMiss": "無規則命中——使用模型對應",
+    "matchedRule": "規則：{{rule}}",
+    "ruleLabel": "路由規則",
+    "errors": {
+      "too_many": "規則過多（最多 50 條）",
+      "empty_pattern": "比對模式為空",
+      "pattern_too_long": "比對模式過長",
+      "invalid_regex": "正規表示式無效",
+      "target_too_long": "目標模型過長",
+      "no_action": "請設定目標模型、目標供應商或移除 [1m]",
+      "duplicate_id": "規則 ID 重複",
+      "unknown_provider": "目標供應商不存在",
+      "self_override": "不能轉到目前供應商本身"
+    }
+  },
+  "proxyFeatures": {
+    "diagnostics": {
+      "title": "診斷",
+      "description": "主動健康探測與請求檢查器"
+    },
+    "breaker": {
+      "title": "熔斷器即時狀態",
+      "description": "每個供應商的視窗錯誤率、半開探測名額與 429 冷卻",
+      "notRunning": "代理未執行；處理流量後才會顯示即時狀態。",
+      "empty": "故障轉移佇列中還沒有供應商。",
+      "provider": "供應商",
+      "state": "狀態",
+      "errorRate": "錯誤率",
+      "halfOpen": "半開名額",
+      "cooldown": "429 冷卻",
+      "reset": "重設",
+      "resetFailed": "重設失敗",
+      "notInQueue": "不在佇列中",
+      "noTraffic": "暫無熔斷資料",
+      "windowHint": "最近 {{total}} 次請求中失敗 {{failed}} 次（達到 {{threshold}} 時熔斷）",
+      "states": {
+        "closed": "正常",
+        "open": "熔斷",
+        "half_open": "半開"
+      },
+      "probeNow": "立即探測",
+      "probeHint": "傳送一次模型清單請求（不含提示詞、不消耗 token）",
+      "probeResult": "{{name}}：{{outcome}}",
+      "probeFailed": "探測失敗"
+    },
+    "probe": {
+      "title": "主動健康探測",
+      "enable": "探測已熔斷的供應商",
+      "enableHint": "預設關閉。僅對熔斷器處於開啟或半開狀態的供應商傳送模型清單請求（絕不傳送提示詞），每個供應商每個間隔最多一次。部分供應商仍可能把這些請求計入限流。",
+      "interval": "每個供應商的探測間隔",
+      "minutes": "{{n}} 分鐘",
+      "hour": "1 小時",
+      "history": "探測紀錄",
+      "notRunning": "啟動代理後可檢視探測紀錄。",
+      "empty": "暫無探測紀錄。",
+      "manual": "手動",
+      "saveFailed": "儲存探測設定失敗",
+      "outcomes": {
+        "healthy": "正常",
+        "unhealthy": "異常",
+        "inconclusive": "無法判斷",
+        "skipped": "已略過"
+      }
+    },
+    "inspector": {
+      "title": "請求檢查器",
+      "description": "最近 50 次上游請求的實際送出內容（已完成改寫、模型對應與整流）。憑證一律遮蔽。",
+      "contentOff": "「記錄代理請求內容」已關閉：不會記錄請求內文，也無法重播。",
+      "notRunning": "啟動代理後可檢查請求。",
+      "empty": "暫無請求紀錄。",
+      "clear": "清除",
+      "noResponse": "無回應",
+      "replayed": "重播",
+      "requestHeaders": "請求標頭",
+      "requestBody": "請求內文",
+      "responseHeaders": "回應標頭",
+      "responseBody": "回應內文",
+      "pickProvider": "重播到…",
+      "replay": "重播",
+      "replayFailed": "重播失敗",
+      "replayResult": "重播結果：HTTP {{status}}，耗時 {{ms}} ms",
+      "notReplayableApp": "此應用的請求無法在此重播。",
+      "notReplayableContent": "未記錄請求內容；開啟「記錄代理請求內容」後可重播。",
+      "confirmTitle": "重播此請求？",
+      "confirmMessage": "這會經本機代理把同樣的請求再次傳送到所選供應商。這是真實請求，可能產生費用。"
+    }
   }
 }

@@ -59,6 +59,10 @@ pub struct ProxyState {
     pub failover_manager: Arc<FailoverSwitchManager>,
     /// 用量日志批量写入（REF-04）：请求路径只投递，不直接写库
     pub usage_writer: crate::proxy::usage::batch_writer::UsageWriteQueue,
+    /// 请求检查器环形缓冲（PRX-F3）
+    pub inspector: Arc<super::inspector::RequestInspector>,
+    /// 主动健康探测历史（PRX-F2）
+    pub probes: Arc<super::health_probe::ProbeHistory>,
 }
 
 /// 代理HTTP服务器
@@ -68,6 +72,8 @@ pub struct ProxyServer {
     shutdown_tx: Arc<RwLock<Option<oneshot::Sender<()>>>>,
     /// 服务器任务句柄，用于等待服务器实际关闭
     server_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
+    /// 主动健康探测后台任务（PRX-F2）
+    probe_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
 }
 
 impl ProxyServer {
@@ -94,6 +100,8 @@ impl ProxyServer {
             app_handle,
             failover_manager,
             usage_writer,
+            inspector: Arc::new(super::inspector::RequestInspector::new()),
+            probes: Arc::new(super::health_probe::ProbeHistory::default()),
         };
 
         Self {
@@ -101,6 +109,7 @@ impl ProxyServer {
             state,
             shutdown_tx: Arc::new(RwLock::new(None)),
             server_handle: Arc::new(RwLock::new(None)),
+            probe_handle: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -281,6 +290,8 @@ impl ProxyServer {
 
         // 保存服务器任务句柄
         *self.server_handle.write().await = Some(handle);
+        // 主动健康探测（PRX-F2）：任务常驻，但只有用户开启后才会发出探测
+        *self.probe_handle.write().await = Some(super::health_probe::spawn(self.state.clone()));
 
         Ok(ProxyServerInfo {
             address: self.config.listen_address.clone(),
@@ -295,6 +306,10 @@ impl ProxyServer {
             let _ = tx.send(());
         } else {
             return Err(ProxyError::NotRunning);
+        }
+
+        if let Some(probe) = self.probe_handle.write().await.take() {
+            probe.abort();
         }
 
         // 2. 等待服务器任务结束（带 5 秒超时保护）
@@ -489,6 +504,11 @@ impl ProxyServer {
             .provider_router
             .update_app_configs(app_type, config)
             .await;
+    }
+
+    /// 共享状态快照（PRX-F2/F3/F4 命令读取运行中的路由器、检查器与探测历史）
+    pub fn state(&self) -> ProxyState {
+        self.state.clone()
     }
 
     /// 当前处于限流冷却中的供应商（PRX-F4）

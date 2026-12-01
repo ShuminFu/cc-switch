@@ -210,14 +210,18 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
 
 ## Feature tickets from this area
 
-### PRX-F1 · Rule-based model routing
+### PRX-F1 · ✅ Done · Rule-based model routing
 **P2 · L.** Replace the `contains("haiku"|"opus"|…)` mapping in `model_mapper.rs:~69–112` with ordered rules per provider: `{ match: glob|regex, target_model, provider_override?, strip_1m? }`. Add a rule-editor UI and show in each request log row which rule matched.
+> Rules live in `meta.modelRoutingRules` (`proxy/model_routing.rs`): evaluated in order, case-insensitive, against the model with `[1m]` removed; the first enabled match wins, otherwise the env mapping in `model_mapper.rs` runs unchanged (kept as the fallback rather than replaced). `providerOverride` moves the target provider to the head of the failover chain in `RequestContext::new`, and the overriding rule's target model is applied there. Rules are validated (empty/long pattern, bad regex, no action, duplicate id, unknown/self provider, max 50) by `validate_model_routing_rules` and again when a provider is saved. The editor (with a "test a model" preview) is in the Claude/Codex/Grok Build provider form; the usage log stores the matched rule in `proxy_request_logs.routing_rule` (migration v21→v22) and shows it under the model. Gemini is not covered (its model is in the URL). Unit tests for matching/validation plus E2E tests in `proxy/e2e_features_tests.rs`.
 
-### PRX-F2 · Active health probes
+### PRX-F2 · ✅ Done · Active health probes
 **P2 · M · uses PRX-01/03.** Fill in `health.rs` with periodic cheap probes (`/v1/models`, or a `max_tokens:1` request) for providers whose breaker is Open or HalfOpen. Recovery then no longer spends a real user request as the probe. Show the probe history.
+> `proxy/health_probe.rs`: opt-in (off by default, `health_probe_config` setting), only for taken-over apps and only for providers whose breaker is Open/HalfOpen. The probe is an authenticated `GET …/models` (never a prompt; there is no `max_tokens:1` fallback); managed OAuth accounts (Copilot, Codex OAuth, Google OAuth) are skipped. Rate limits: one probe per provider per interval (60 s–1 h), at most 2 per 15 s tick, manual "probe now" once per 30 s. A 2xx moves Open → HalfOpen early and counts towards closing HalfOpen; a failure re-opens HalfOpen; 404/405 is inconclusive and leaves the breaker alone. History (last 200) is shown under Settings → Proxy → Diagnostics.
 
-### PRX-F3 · Request inspector and replay
+### PRX-F3 · ✅ Done · Request inspector and replay
 **P3 · L.** Keep a ring buffer of the last N redacted request/response pairs, after header rewrite, model mapping, rectifier and cache injection, together with upstream status and headers. Add "Replay against provider X". This builds on the `[CacheTrace]` hashes (`forwarder.rs:~3390`).
+> `proxy/inspector.rs`: the last 50 upstream attempts, captured in `forward()` just before sending. Auth/secret headers and credential query parameters are always redacted; bodies (outbound request, error response) are kept only when "Log proxy request content" is on, and without them an entry cannot be replayed. Replay (`replay_inspector_entry`, refused unless `confirmed`) re-sends the stored client request to the local proxy with a per-server secret header that pins the chosen provider in `RequestContext::new`, so it takes the normal handler → forwarder path; the header is stripped before upstream. Claude Desktop and additive apps are not replayable. The `[CacheTrace]` hashes are not shown.
 
-### PRX-F4 · Live breaker and cooldown dashboard
+### PRX-F4 · ✅ Done · Live breaker and cooldown dashboard
 **P2 · M.** Expose `get_circuit_breaker_stats` (`provider_router.rs:~217`, currently dead code) as a command. Show the per-provider windowed error rate, HalfOpen permit occupancy, 429 cooldowns from PRX-04, and a manual reset button.
+> `get_circuit_breaker_stats` now returns the running breaker's stats; `get_breaker_dashboard` returns per-provider snapshots (state, sliding-window error rate, HalfOpen permits, seconds until HalfOpen, 429 cooldown, traffic latency EWMA). The table sits under each app's failover tab, polls every 3 s while the proxy runs, and has Reset (breaker + cooldown, via `reset_circuit_breaker` + `clear_rate_limit_cooldown`) and "probe now" buttons.

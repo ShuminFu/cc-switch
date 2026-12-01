@@ -1108,6 +1108,8 @@ mod tests {
             app_handle: None,
             failover_manager: Arc::new(FailoverSwitchManager::new(db.clone())),
             usage_writer: crate::proxy::usage::batch_writer::UsageWriteQueue::spawn(db),
+            inspector: Arc::new(crate::proxy::inspector::RequestInspector::new()),
+            probes: Arc::new(crate::proxy::health_probe::ProbeHistory::default()),
         }
     }
 

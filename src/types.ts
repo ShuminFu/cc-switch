@@ -223,6 +223,8 @@ export interface ProviderMeta {
   customUserAgent?: string;
   /** 加权路由策略下的权重（FEAT-08，1–100，缺省 1） */
   routingWeight?: number;
+  /** 按顺序匹配的模型路由规则（PRX-F1）；无规则命中时回落到 env 模型映射 */
+  modelRoutingRules?: import("@/lib/api/bindings/proxy_features").ModelRoutingRule[];
   // Local proxy request overrides. Only applied by the local proxy after route transforms.
   localProxyRequestOverrides?: LocalProxyRequestOverrides;
   // 供应商类型（用于识别 Copilot 等特殊供应商）

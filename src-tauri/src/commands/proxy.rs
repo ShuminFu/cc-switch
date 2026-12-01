@@ -499,8 +499,6 @@ pub async fn get_circuit_breaker_stats(
     provider_id: String,
     app_type: String,
 ) -> Result<Option<CircuitBreakerStats>, AppError> {
-    // 这个功能需要访问运行中的代理服务器的内存状态
-    // 目前先返回 None，后续可以通过 ProxyService 暴露接口来实现
-    let _ = (state, provider_id, app_type);
-    Ok(None)
+    // PRX-F4：读取运行中代理的内存熔断器状态；未运行或尚无流量时为 None
+    Ok(super::proxy_features::circuit_breaker_stats(&state, &provider_id, &app_type).await)
 }

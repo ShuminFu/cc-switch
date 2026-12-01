@@ -837,6 +837,26 @@ mod tests {
     }
 
     #[test]
+    fn proxy_features_bindings_are_up_to_date() {
+        check(
+            Builder::<tauri::Wry>::new().commands(collect_commands![
+                crate::commands::proxy_features::validate_model_routing_rules,
+                crate::commands::proxy_features::preview_model_routing,
+                crate::commands::proxy_features::get_breaker_dashboard,
+                crate::commands::proxy_features::clear_rate_limit_cooldown,
+                crate::commands::proxy_features::get_health_probe_config,
+                crate::commands::proxy_features::set_health_probe_config,
+                crate::commands::proxy_features::get_health_probe_history,
+                crate::commands::proxy_features::probe_provider_now,
+                crate::commands::proxy_features::get_inspector_entries,
+                crate::commands::proxy_features::clear_inspector_entries,
+                crate::commands::proxy_features::replay_inspector_entry,
+            ]),
+            "proxy_features.ts",
+        );
+    }
+
+    #[test]
     fn app_bindings_are_up_to_date() {
         check(
             Builder::<tauri::Wry>::new().commands(collect_commands![crate::update_tray_menu]),

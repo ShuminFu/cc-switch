@@ -258,7 +258,11 @@ export type RequestLogDetail = { requestId: string; providerId: string; provider
 /**
  * 写入时实际用于计价的模型名。None = v11 前的历史行，"" = 未计价的错误行。
  */
-pricingModel?: string | null }
+pricingModel?: string | null; 
+/**
+ * 命中的模型路由规则（PRX-F1）；仅请求列表/详情查询会选出第 27 列
+ */
+routingRule?: string | null }
 /**
  * 日汇总的时区信息（USE-22）
  */

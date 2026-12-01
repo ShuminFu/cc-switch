@@ -249,6 +249,18 @@ export function RequestLogTable({
                               log.model
                             )}
                           </div>
+                          {log.routingRule && (
+                            <div
+                              className="truncate text-[10px] text-primary/80"
+                              title={t("modelRouting.matchedRule", {
+                                rule: log.routingRule,
+                              })}
+                            >
+                              {t("modelRouting.matchedRule", {
+                                rule: log.routingRule,
+                              })}
+                            </div>
+                          )}
                         </TableCell>
                         <TableCell className="text-center px-1.5">
                           {(() => {

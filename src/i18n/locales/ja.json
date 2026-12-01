@@ -3825,5 +3825,113 @@
         "seven_day_sonnet": "週間 Sonnet"
       }
     }
+  },
+  "modelRouting": {
+    "title": "モデルルーティングルール",
+    "description": "ルールは順番に評価され、最初に一致した有効なルールが上流モデル（任意でプロバイダー）を決定します。一致しない場合は上のモデルマッピングがそのまま使われます。",
+    "enabled": "有効",
+    "glob": "グロブ",
+    "regex": "正規表現",
+    "pattern": "モデルパターン",
+    "target": "ターゲットモデル",
+    "targetPlaceholder": "ターゲットモデル（空欄で維持）",
+    "noOverride": "同じプロバイダー",
+    "overrideTo": "{{name}} にルーティング",
+    "stripOneM": "[1m] を除去",
+    "name": "ルール名",
+    "namePlaceholder": "名前（任意）",
+    "moveUp": "上へ移動",
+    "moveDown": "下へ移動",
+    "remove": "ルールを削除",
+    "add": "ルールを追加",
+    "test": "モデル名をテスト",
+    "testPlaceholder": "モデル名を入力（例: claude-haiku-4-5）",
+    "previewHit": "ルール #{{index}} → {{model}}",
+    "previewMiss": "一致するルールなし — モデルマッピングを使用",
+    "matchedRule": "ルール: {{rule}}",
+    "ruleLabel": "ルーティングルール",
+    "errors": {
+      "too_many": "ルールが多すぎます（最大 50）",
+      "empty_pattern": "パターンが空です",
+      "pattern_too_long": "パターンが長すぎます",
+      "invalid_regex": "正規表現が無効です",
+      "target_too_long": "ターゲットモデルが長すぎます",
+      "no_action": "ターゲットモデル、プロバイダー、または [1m] 除去を設定してください",
+      "duplicate_id": "ルール ID が重複しています",
+      "unknown_provider": "ターゲットプロバイダーが存在しません",
+      "self_override": "同じプロバイダーにはルーティングできません"
+    }
+  },
+  "proxyFeatures": {
+    "diagnostics": {
+      "title": "診断",
+      "description": "アクティブヘルスプローブとリクエストインスペクター"
+    },
+    "breaker": {
+      "title": "サーキットブレーカー（ライブ）",
+      "description": "プロバイダーごとのウィンドウエラー率、ハーフオープン枠、429 クールダウン",
+      "notRunning": "プロキシは停止中です。トラフィック処理後にライブ状態が表示されます。",
+      "empty": "フェイルオーバーキューにプロバイダーがありません。",
+      "provider": "プロバイダー",
+      "state": "状態",
+      "errorRate": "エラー率",
+      "halfOpen": "ハーフオープン枠",
+      "cooldown": "429 クールダウン",
+      "reset": "リセット",
+      "resetFailed": "リセットに失敗しました",
+      "notInQueue": "キュー外",
+      "noTraffic": "ブレーカーデータなし",
+      "windowHint": "直近 {{total}} 件中 {{failed}} 件失敗（{{threshold}} でオープン）",
+      "states": {
+        "closed": "クローズ",
+        "open": "オープン",
+        "half_open": "ハーフオープン"
+      },
+      "probeNow": "今すぐプローブ",
+      "probeHint": "モデル一覧リクエストを 1 回送信（プロンプトなし、トークン消費なし）",
+      "probeResult": "{{name}}: {{outcome}}",
+      "probeFailed": "プローブに失敗しました"
+    },
+    "probe": {
+      "title": "アクティブヘルスプローブ",
+      "enable": "トリップしたプロバイダーをプローブ",
+      "enableHint": "既定はオフ。ブレーカーがオープン/ハーフオープンのプロバイダーにのみ、モデル一覧リクエスト（プロンプトは送信しません）を間隔ごとに最大 1 回送ります。プロバイダーによってはレート制限に数えられる場合があります。",
+      "interval": "プロバイダーごとの間隔",
+      "minutes": "{{n}} 分",
+      "hour": "1 時間",
+      "history": "プローブ履歴",
+      "notRunning": "プロキシを起動するとプローブ履歴が表示されます。",
+      "empty": "プローブはまだありません。",
+      "manual": "手動",
+      "saveFailed": "プローブ設定の保存に失敗しました",
+      "outcomes": {
+        "healthy": "正常",
+        "unhealthy": "異常",
+        "inconclusive": "判定不能",
+        "skipped": "スキップ"
+      }
+    },
+    "inspector": {
+      "title": "リクエストインスペクター",
+      "description": "直近 50 件の上流リクエスト（書き換え・マッピング・整流後）。認証情報は常にマスクされます。",
+      "contentOff": "「プロキシのリクエスト内容を記録」がオフのため、本文は記録されず再送もできません。",
+      "notRunning": "プロキシを起動するとリクエストを確認できます。",
+      "empty": "まだリクエストはありません。",
+      "clear": "クリア",
+      "noResponse": "応答なし",
+      "replayed": "再送",
+      "requestHeaders": "リクエストヘッダー",
+      "requestBody": "リクエスト本文",
+      "responseHeaders": "レスポンスヘッダー",
+      "responseBody": "レスポンス本文",
+      "pickProvider": "再送先…",
+      "replay": "再送",
+      "replayFailed": "再送に失敗しました",
+      "replayResult": "再送結果: HTTP {{status}}（{{ms}} ms）",
+      "notReplayableApp": "このアプリのリクエストはここから再送できません。",
+      "notReplayableContent": "リクエスト内容なしで記録されました。再送するには「プロキシのリクエスト内容を記録」をオンにしてください。",
+      "confirmTitle": "このリクエストを再送しますか？",
+      "confirmMessage": "ローカルプロキシ経由で同じリクエストを選択したプロバイダーに再送します。実際のリクエストのため課金される場合があります。"
+    }
   }
 }

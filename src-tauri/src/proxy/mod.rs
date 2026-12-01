@@ -17,12 +17,15 @@ pub mod gemini_url;
 pub mod handler_config;
 pub mod handler_context;
 mod handlers;
+pub mod health_probe;
 pub mod http_client;
 pub mod hyper_client;
+pub mod inspector;
 pub(crate) mod json_canonical;
 pub mod log_codes;
 pub mod media_sanitizer;
 pub mod model_mapper;
+pub mod model_routing;
 pub mod provider_router;
 pub mod providers;
 pub mod response_processor;
@@ -57,5 +60,7 @@ pub use types::{ProxyConfig, ProxyServerInfo, ProxyStatus};
 #[allow(unused_imports)]
 pub(crate) use types::*;
 
+#[cfg(test)]
+mod e2e_features_tests;
 #[cfg(test)]
 mod e2e_tests;

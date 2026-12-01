@@ -337,6 +337,91 @@ impl CircuitBreaker {
         self.transition_to_closed().await;
     }
 
+    /// 实时快照（PRX-F4 仪表盘）
+    pub async fn snapshot(&self) -> BreakerSnapshot {
+        let state = *self.state.read().await;
+        let config = self.config.read().await.clone();
+        let (window_total, window_failed) = self
+            .recent_outcomes
+            .lock()
+            .map(|o| (o.len() as u32, o.iter().filter(|f| **f).count() as u32))
+            .unwrap_or((0, 0));
+        let open_remaining_secs = match (state, *self.last_opened_at.read().await) {
+            (CircuitState::Open, Some(at)) => Some(
+                config
+                    .timeout_seconds
+                    .saturating_sub(at.elapsed().as_secs()),
+            ),
+            _ => None,
+        };
+        BreakerSnapshot {
+            state,
+            consecutive_failures: self.consecutive_failures.load(Ordering::SeqCst),
+            consecutive_successes: self.consecutive_successes.load(Ordering::SeqCst),
+            window_total,
+            window_failed,
+            window_error_rate: if window_total == 0 {
+                0.0
+            } else {
+                f64::from(window_failed) / f64::from(window_total)
+            },
+            half_open_in_flight: self.half_open_requests.load(Ordering::SeqCst),
+            half_open_max: 1,
+            open_remaining_secs,
+            failure_threshold: config.failure_threshold,
+            success_threshold: config.success_threshold,
+            error_rate_threshold: config.error_rate_threshold,
+            min_requests: config.min_requests,
+        }
+    }
+
+    /// 主动健康探测成功（PRX-F2）：不占用真实请求的 HalfOpen 名额。
+    ///
+    /// - Open：跳过剩余冷却，直接进入 HalfOpen
+    /// - HalfOpen：计一次成功，达到 `success_threshold` 后关闭
+    ///
+    /// 返回探测后是否已回到 Closed。
+    pub async fn record_probe_success(&self) -> bool {
+        let state = *self.state.read().await;
+        match state {
+            CircuitState::Closed => true,
+            CircuitState::Open => {
+                log::info!(
+                    "[{}] 健康探测成功：Open → HalfOpen",
+                    log_cb::OPEN_TO_HALF_OPEN
+                );
+                self.transition_to_half_open().await;
+                false
+            }
+            CircuitState::HalfOpen => {
+                let threshold = self.config.read().await.success_threshold;
+                let successes = self.consecutive_successes.fetch_add(1, Ordering::SeqCst) + 1;
+                if successes >= threshold {
+                    log::info!(
+                        "[{}] 健康探测成功：HalfOpen → Closed",
+                        log_cb::HALF_OPEN_TO_CLOSED
+                    );
+                    self.transition_to_closed().await;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// 主动健康探测失败（PRX-F2）：HalfOpen 退回 Open 并重新计时；Open 保持不变。
+    pub async fn record_probe_failure(&self) {
+        let state = *self.state.read().await;
+        if state == CircuitState::HalfOpen {
+            log::info!(
+                "[{}] 健康探测失败：HalfOpen → Open",
+                log_cb::HALF_OPEN_PROBE_FAILED
+            );
+            self.transition_to_open().await;
+        }
+    }
+
     fn allow_half_open_probe(&self) -> AllowResult {
         // 半开状态限流：只允许有限请求通过进行探测
         let max_half_open_requests = 1u32;
@@ -430,6 +515,29 @@ impl CircuitBreaker {
         self.failed_requests.store(0, Ordering::SeqCst);
         self.clear_outcomes();
     }
+}
+
+/// 熔断器实时快照（PRX-F4）
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BreakerSnapshot {
+    pub state: CircuitState,
+    pub consecutive_failures: u32,
+    pub consecutive_successes: u32,
+    /// 滑动窗口内的样本数 / 失败数（PRX-03）
+    pub window_total: u32,
+    pub window_failed: u32,
+    pub window_error_rate: f64,
+    /// HalfOpen 探测名额占用 / 上限
+    pub half_open_in_flight: u32,
+    pub half_open_max: u32,
+    /// Open 状态下距离转入 HalfOpen 的剩余秒数
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_remaining_secs: Option<u64>,
+    pub failure_threshold: u32,
+    pub success_threshold: u32,
+    pub error_rate_threshold: f64,
+    pub min_requests: u32,
 }
 
 /// 熔断器统计信息

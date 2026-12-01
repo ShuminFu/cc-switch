@@ -231,6 +231,10 @@ pub struct RequestForwarder {
     /// `max_attempts = max_retries + 1`，所以 max_retries=0 表示仅尝试一家、
     /// max_retries=3（默认）表示最多 4 家。loop 同时受 providers.len() 自然限制。
     max_attempts: usize,
+    /// 选择供应商时已命中的 providerOverride 规则（PRX-F1）
+    routing_override: Option<super::model_routing::RuleMatch>,
+    /// 请求检查器环形缓冲（PRX-F3）
+    inspector: Option<Arc<super::inspector::RequestInspector>>,
 }
 
 impl RequestForwarder {
@@ -337,7 +341,27 @@ impl RequestForwarder {
                 streaming_first_byte_timeout,
             ),
             max_attempts,
+            routing_override: None,
+            inspector: None,
         }
+    }
+
+    /// 设置选择阶段命中的 providerOverride 规则（PRX-F1）
+    pub fn with_routing_override(
+        mut self,
+        routing_override: Option<super::model_routing::RuleMatch>,
+    ) -> Self {
+        self.routing_override = routing_override;
+        self
+    }
+
+    /// 挂接请求检查器（PRX-F3）
+    pub fn with_inspector(
+        mut self,
+        inspector: Option<Arc<super::inspector::RequestInspector>>,
+    ) -> Self {
+        self.inspector = inspector;
+        self
     }
 
     async fn record_success_result(
@@ -1495,8 +1519,20 @@ impl RequestForwarder {
             crate::claude_desktop_config::map_proxy_request_model(body.clone(), provider)
                 .map_err(|e| ProxyError::InvalidRequest(e.to_string()))?
         } else {
-            let (mapped_body, _original_model, _mapped_model) =
-                super::model_mapper::apply_model_mapping(body.clone(), provider);
+            // 规则路由（PRX-F1）优先，未命中时回落到 env 模型映射
+            let (mapped_body, matched_rule) = super::model_routing::apply_model_routing(
+                body.clone(),
+                provider,
+                self.routing_override.as_ref(),
+            );
+            if let Some(client_model) = body.get("model").and_then(Value::as_str) {
+                super::model_routing::record_decision(
+                    app_type.as_str(),
+                    &provider.id,
+                    client_model,
+                    matched_rule.as_deref(),
+                );
+            }
             mapped_body
         };
 
@@ -1899,6 +1935,22 @@ impl RequestForwarder {
 
         reject_proxy_placeholder_for_managed_account_upstream(&url, &ordered_headers)?;
 
+        // 请求检查器（PRX-F3）：记录定稿后的出站请求（凭据脱敏，正文受 logProxyBodies 管辖）
+        let inspect_guard = self.inspector.as_ref().map(|inspector| {
+            inspector.begin(super::inspector::InspectStart {
+                app_type,
+                provider_id: &provider.id,
+                provider_name: &provider.name,
+                method,
+                endpoint,
+                url: &url,
+                outbound_headers: &ordered_headers,
+                outbound_body: &filtered_body,
+                client_headers: headers,
+                client_body: body,
+            })
+        });
+
         // 输出请求信息日志
         let tag = adapter.name();
         let request_model = filtered_body
@@ -2010,6 +2062,9 @@ impl RequestForwarder {
         let status = response.status();
 
         if status.is_success() {
+            if let Some(guard) = inspect_guard {
+                guard.finish(status.as_u16(), response.headers(), None);
+            }
             let mut response = self
                 .prepare_success_response_for_failover(response, request_is_streaming)
                 .await?;
@@ -2041,6 +2096,11 @@ impl RequestForwarder {
         } else {
             let status_code = status.as_u16();
             let forwarded_headers = forwardable_error_headers(response.headers());
+            let inspect_headers = if inspect_guard.is_some() {
+                response.headers().clone()
+            } else {
+                http::HeaderMap::new()
+            };
             // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
             // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
             // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
@@ -2055,6 +2115,9 @@ impl RequestForwarder {
                 None => raw.to_vec(),
             };
             let body_text = String::from_utf8(decoded).ok();
+            if let Some(guard) = inspect_guard {
+                guard.finish(status_code, &inspect_headers, body_text.as_deref());
+            }
 
             Err(ProxyError::UpstreamError {
                 status: status_code,
@@ -2426,6 +2489,7 @@ impl RequestForwarder {
 }
 
 mod helpers;
+pub(crate) use helpers::is_request_hop_by_hop_or_private;
 #[allow(unused_imports)]
 use helpers::*;
 
