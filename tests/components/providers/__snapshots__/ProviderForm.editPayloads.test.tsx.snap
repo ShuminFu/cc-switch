@@ -11314,7 +11314,7 @@ exports[`ProviderForm edit payloads (REF-19 safety net) > preset opencode-48 1`]
     "providerKey": "opencode-p48",
     "settingsConfig": {
       "models": {
-        "claude-opus-4.8": {
+        "claude-opus-4-8": {
           "name": "Claude Opus 4.8",
         },
         "claude-sonnet-5": {

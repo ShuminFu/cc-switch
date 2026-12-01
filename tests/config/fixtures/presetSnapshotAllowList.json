@@ -1,0 +1,26 @@
+[
+  {
+    "app": "claude",
+    "preset": "Kimi For Coding",
+    "path": ["apiKeyUrl"],
+    "reason": "Missing API-key link filled from the registry (OpenClaw, OpenCode and Hermes already had it)."
+  },
+  {
+    "app": "claudeDesktop",
+    "preset": "Kimi For Coding",
+    "path": ["apiKeyUrl"],
+    "reason": "Desktop is projected from the Claude Code preset, so it gains the same API-key link."
+  },
+  {
+    "app": "gemini",
+    "preset": "ETok.ai",
+    "path": ["description"],
+    "reason": "Description 'ETok' was a truncated copy of the vendor name; it now equals the preset name like every other Gemini vendor preset."
+  },
+  {
+    "app": "opencode",
+    "preset": "AICodeMirror",
+    "path": ["settingsConfig", "models"],
+    "reason": "Model id typo 'claude-opus-4.8' (not an Anthropic id) replaced by 'claude-opus-4-8', the id OpenClaw and Hermes use for this vendor."
+  }
+]

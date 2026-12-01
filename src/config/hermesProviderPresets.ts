@@ -5,8 +5,7 @@
 import type { ProviderCategory } from "../types";
 import { jsonField } from "../types/providerSettings";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
-import { vendorMeta } from "./vendors/registry";
-import { apiKeyTemplate } from "./presetTemplates";
+import { presetList } from "./vendors/projections";
 
 /**
  * Marker field and source values that `hermes_config.rs::get_providers`
@@ -115,1121 +114,138 @@ export interface HermesProviderPreset {
 export type HermesProviderSettingsConfig =
   import("@/lib/api/bindings/provider_settings").HermesSettings;
 
-export const hermesProviderPresets: HermesProviderPreset[] = [
-  {
-    name: "Shengsuanyun",
-    ...vendorMeta("Shengsuanyun"),
-    settingsConfig: {
-      name: "shengsuanyun",
-      base_url: "https://router.shengsuanyun.com/api/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "openai/gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "openai/gpt-5.5", provider: "shengsuanyun" },
-    },
-  },
-  {
-    name: "Qiniu",
-    ...vendorMeta("Qiniu"),
-    settingsConfig: {
-      name: "qiniu",
-      base_url: "https://api.qnaigc.com/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "qiniu" },
-    },
-  },
-  {
-    name: "FennoAI",
-    ...vendorMeta("FennoAI"),
-    settingsConfig: {
-      name: "fenno",
-      base_url: "https://api.fenno.ai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "fenno" },
-    },
-  },
-  {
-    name: "ZetaAPI",
-    ...vendorMeta("ZetaAPI"),
-    settingsConfig: {
-      name: "zetaapi",
-      base_url: "https://api.zetaapi.ai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "zetaapi" },
-    },
-  },
-  {
-    name: "TeamoRouter",
-    ...vendorMeta("TeamoRouter"),
-    settingsConfig: {
-      name: "teamorouter",
-      base_url: "https://api.teamorouter.com/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "teamorouter" },
-    },
-  },
-  {
-    name: "Amux",
-    ...vendorMeta("Amux"),
-    settingsConfig: {
-      name: "amux",
-      base_url: "https://api.amux.ai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "amux" },
-    },
-  },
-  {
-    name: "Code0",
-    ...vendorMeta("Code0"),
-    settingsConfig: {
-      name: "code0",
-      base_url: "https://code0.ai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "code0" },
-    },
-  },
-  {
-    name: "NekoCode",
-    ...vendorMeta("NekoCode"),
-    settingsConfig: {
-      name: "nekocode",
-      base_url: "https://nekocode.ai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "nekocode" },
-    },
-  },
-  {
-    name: "火山Agentplan",
-    ...vendorMeta("火山Agentplan"),
-    settingsConfig: {
-      name: "ark_agentplan",
-      base_url: "https://ark.cn-beijing.volces.com/api/coding",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "ark-code-latest",
-          name: "Ark Code Latest",
+export const hermesProviderPresets: HermesProviderPreset[] =
+  presetList<HermesProviderPreset>("hermes", [
+    "Shengsuanyun",
+    "Qiniu",
+    "FennoAI",
+    "ZetaAPI",
+    "TeamoRouter",
+    "Amux",
+    "Code0",
+    "NekoCode",
+    "火山Agentplan",
+    "BytePlus",
+    "DouBaoSeed",
+    "CCSub",
+    "SubRouter",
+    "Unity2.ai",
+    "OpenRouter",
+    "DeepSeek",
+    {
+      name: "Together AI",
+      nameKey: "providerForm.presets.together",
+      websiteUrl: "https://together.ai",
+      apiKeyUrl: "https://api.together.ai/settings/api-keys",
+      settingsConfig: {
+        name: "together",
+        base_url: "https://api.together.xyz/v1",
+        api_key: "",
+        api_mode: "chat_completions",
+        models: [
+          {
+            id: "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+            name: "Qwen3 Coder 480B",
+            context_length: 262144,
+          },
+          {
+            id: "deepseek-ai/DeepSeek-V3.2",
+            name: "DeepSeek V3.2",
+            context_length: 64000,
+          },
+          {
+            id: "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+            name: "Llama 4 Maverick",
+            context_length: 131072,
+          },
+        ],
+      },
+      category: "aggregator",
+      icon: "together",
+      iconColor: "#0F6FFF",
+      suggestedDefaults: {
+        model: {
+          default: "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+          provider: "together",
         },
-      ],
-    },
-    suggestedDefaults: {
-      model: {
-        default: "ark-code-latest",
-        provider: "ark_agentplan",
       },
     },
-  },
-  {
-    name: "BytePlus",
-    ...vendorMeta("BytePlus"),
-    settingsConfig: {
-      name: "byteplus",
-      base_url: "https://ark.ap-southeast.bytepluses.com/api/coding",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "ark-code-latest",
-          name: "Ark Code Latest",
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: {
-        default: "ark-code-latest",
-        provider: "byteplus",
+    {
+      name: "Nous Research",
+      websiteUrl: "https://nousresearch.com",
+      apiKeyUrl: "https://portal.nousresearch.com/",
+      settingsConfig: {
+        name: "nous",
+        base_url: "https://inference-api.nousresearch.com/v1",
+        api_key: "",
+        api_mode: "chat_completions",
+        models: [
+          {
+            id: "Hermes-4-405B",
+            name: "Hermes 4 405B",
+            context_length: 131072,
+          },
+          {
+            id: "Hermes-4-70B",
+            name: "Hermes 4 70B",
+            context_length: 131072,
+          },
+        ],
+      },
+      isOfficial: true,
+      category: "official",
+      icon: "hermes",
+      iconColor: "#7C3AED",
+      suggestedDefaults: {
+        model: { default: "Hermes-4-405B", provider: "nous" },
       },
     },
-  },
-  {
-    name: "DouBaoSeed",
-    ...vendorMeta("DouBaoSeed"),
-    settingsConfig: {
-      name: "doubao_seed",
-      base_url: "https://ark.cn-beijing.volces.com/api/compatible",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "doubao-seed-2-1-pro-260628",
-          name: "Doubao Seed 2.1 Pro",
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: {
-        default: "doubao-seed-2-1-pro-260628",
-        provider: "doubao_seed",
-      },
-    },
-  },
-  {
-    name: "CCSub",
-    ...vendorMeta("CCSub"),
-    settingsConfig: {
-      name: "ccsub",
-      base_url: "https://www.ccsub.net/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          context_length: 400000,
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "ccsub" },
-    },
-  },
-  {
-    name: "SubRouter",
-    ...vendorMeta("SubRouter"),
-    settingsConfig: {
-      name: "subrouter",
-      base_url: "https://subrouter.ai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          context_length: 400000,
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "subrouter" },
-    },
-  },
-  {
-    name: "Unity2.ai",
-    ...vendorMeta("Unity2.ai"),
-    settingsConfig: {
-      name: "unity2",
-      base_url: "https://api.unity2.ai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          context_length: 400000,
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "unity2" },
-    },
-  },
-  {
-    name: "OpenRouter",
-    nameKey: "providerForm.presets.openrouter",
-    websiteUrl: "https://openrouter.ai",
-    apiKeyUrl: "https://openrouter.ai/keys",
-    settingsConfig: {
-      name: "openrouter",
-      base_url: "https://openrouter.ai/api/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        {
-          id: "anthropic/claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          context_length: 1000000,
-        },
-        {
-          id: "anthropic/claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          context_length: 1000000,
-        },
-        {
-          id: "anthropic/claude-haiku-4-5",
-          name: "Claude Haiku 4.5",
-          context_length: 200000,
-        },
-        {
-          id: "openai/gpt-5.5",
-          name: "GPT-5.5",
-          context_length: 400000,
-        },
-        {
-          id: "google/gemini-3.5-flash",
-          name: "Gemini 3.5 Flash",
-          context_length: 1000000,
-        },
-      ],
-    },
-    category: "aggregator",
-    icon: "openrouter",
-    iconColor: "#6366F1",
-    suggestedDefaults: {
-      model: { default: "anthropic/claude-opus-4-8", provider: "openrouter" },
-    },
-  },
-  {
-    name: "DeepSeek",
-    nameKey: "providerForm.presets.deepseek",
-    websiteUrl: "https://platform.deepseek.com",
-    apiKeyUrl: "https://platform.deepseek.com/api_keys",
-    settingsConfig: {
-      name: "deepseek",
-      base_url: "https://api.deepseek.com",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        {
-          id: "deepseek-v4-pro",
-          name: "DeepSeek V4 Pro",
-          context_length: 1000000,
-        },
-        {
-          id: "deepseek-v4-flash",
-          name: "DeepSeek V4 Flash",
-          context_length: 1000000,
-        },
-      ],
-    },
-    category: "cn_official",
-    icon: "deepseek",
-    iconColor: "#4D6BFE",
-    suggestedDefaults: {
-      model: { default: "deepseek-v4-flash", provider: "deepseek" },
-    },
-  },
-  {
-    name: "Together AI",
-    nameKey: "providerForm.presets.together",
-    websiteUrl: "https://together.ai",
-    apiKeyUrl: "https://api.together.ai/settings/api-keys",
-    settingsConfig: {
-      name: "together",
-      base_url: "https://api.together.xyz/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        {
-          id: "Qwen/Qwen3-Coder-480B-A35B-Instruct",
-          name: "Qwen3 Coder 480B",
-          context_length: 262144,
-        },
-        {
-          id: "deepseek-ai/DeepSeek-V3.2",
-          name: "DeepSeek V3.2",
-          context_length: 64000,
-        },
-        {
-          id: "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
-          name: "Llama 4 Maverick",
-          context_length: 131072,
-        },
-      ],
-    },
-    category: "aggregator",
-    icon: "together",
-    iconColor: "#0F6FFF",
-    suggestedDefaults: {
-      model: {
-        default: "Qwen/Qwen3-Coder-480B-A35B-Instruct",
-        provider: "together",
-      },
-    },
-  },
-  {
-    name: "Nous Research",
-    websiteUrl: "https://nousresearch.com",
-    apiKeyUrl: "https://portal.nousresearch.com/",
-    settingsConfig: {
-      name: "nous",
-      base_url: "https://inference-api.nousresearch.com/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        {
-          id: "Hermes-4-405B",
-          name: "Hermes 4 405B",
-          context_length: 131072,
-        },
-        {
-          id: "Hermes-4-70B",
-          name: "Hermes 4 70B",
-          context_length: 131072,
-        },
-      ],
-    },
-    isOfficial: true,
-    category: "official",
-    icon: "hermes",
-    iconColor: "#7C3AED",
-    suggestedDefaults: {
-      model: { default: "Hermes-4-405B", provider: "nous" },
-    },
-  },
 
-  // ===== 以下为从 Claude 应用预设同步而来的供应商 =====
-  // 字段映射：env.ANTHROPIC_BASE_URL → base_url；env.ANTHROPIC_AUTH_TOKEN → api_key；
-  // apiFormat "anthropic"(默认) → api_mode "anthropic_messages"；
-  // apiFormat "openai_chat" → api_mode "chat_completions"；
-  // ANTHROPIC_MODEL / DEFAULT_HAIKU / SONNET / OPUS_MODEL 去重后塞进 models[]。
-  {
-    name: "Zhipu GLM",
-    ...vendorMeta("Zhipu GLM"),
-    settingsConfig: {
-      name: "zhipu_glm",
-      base_url: "https://open.bigmodel.cn/api/coding/paas/v4",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "glm-5.1", name: "GLM-5.1" }],
-    },
-    suggestedDefaults: {
-      model: { default: "glm-5.1", provider: "zhipu_glm" },
-    },
-  },
-  {
-    name: "Zhipu GLM en",
-    ...vendorMeta("Zhipu GLM en"),
-    settingsConfig: {
-      name: "zhipu_glm_en",
-      base_url: "https://api.z.ai/api/coding/paas/v4",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "glm-5.1", name: "GLM-5.1" }],
-    },
-    suggestedDefaults: {
-      model: { default: "glm-5.1", provider: "zhipu_glm_en" },
-    },
-  },
-  {
-    name: "Bailian",
-    ...vendorMeta("Bailian"),
-    settingsConfig: {
-      name: "bailian",
-      base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        { id: "qwen3-coder-plus", name: "Qwen3 Coder Plus" },
-        { id: "qwen3-max", name: "Qwen3 Max" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "qwen3-coder-plus", provider: "bailian" },
-    },
-  },
-  {
-    name: "Bailian For Coding",
-    ...vendorMeta("Bailian For Coding"),
-    settingsConfig: {
-      name: "bailian_coding",
-      base_url: "https://coding.dashscope.aliyuncs.com/apps/anthropic",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "qwen3-coder-plus", name: "Qwen3 Coder Plus" },
-        { id: "qwen3-max", name: "Qwen3 Max" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "qwen3-coder-plus", provider: "bailian_coding" },
-    },
-  },
-  {
-    name: "Kimi",
-    ...vendorMeta("Kimi"),
-    settingsConfig: {
-      name: "kimi",
-      base_url: "https://api.moonshot.cn/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "kimi-k2.7-code", name: "Kimi K2.7 Code" }],
-    },
-    suggestedDefaults: {
-      model: { default: "kimi-k2.7-code", provider: "kimi" },
-    },
-  },
-  {
-    name: "Kimi For Coding",
-    primePartner: true,
-    websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
-    apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
-    settingsConfig: {
-      name: "kimi_coding",
-      base_url: "https://api.kimi.com/coding/",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [{ id: "kimi-for-coding", name: "Kimi For Coding" }],
-    },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
-    suggestedDefaults: {
-      model: { default: "kimi-for-coding", provider: "kimi_coding" },
-    },
-  },
-  {
-    name: "StepFun",
-    websiteUrl: "https://platform.stepfun.ai",
-    apiKeyUrl: "https://platform.stepfun.ai/interface-key",
-    settingsConfig: {
-      name: "stepfun",
-      base_url: "https://api.stepfun.ai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "step-3.5-flash", name: "Step 3.5 Flash" }],
-    },
-    category: "cn_official",
-    icon: "stepfun",
-    iconColor: "#005AFF",
-    suggestedDefaults: {
-      model: { default: "step-3.5-flash", provider: "stepfun" },
-    },
-  },
-  {
-    name: "ModelScope",
-    ...vendorMeta("ModelScope"),
-    settingsConfig: {
-      name: "modelscope",
-      base_url: "https://api-inference.modelscope.cn/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "ZhipuAI/GLM-5.1", name: "ZhipuAI / GLM-5.1" }],
-    },
-    suggestedDefaults: {
-      model: { default: "ZhipuAI/GLM-5.1", provider: "modelscope" },
-    },
-  },
-  {
-    name: "KAT-Coder",
-    ...vendorMeta("KAT-Coder"),
-    settingsConfig: {
-      name: "kat_coder",
-      base_url:
-        "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/claude-code-proxy",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "KAT-Coder-Pro V1", name: "KAT-Coder Pro V1" },
-        { id: "KAT-Coder-Air V1", name: "KAT-Coder Air V1" },
-      ],
-    },
-    templateValues: {
-      ENDPOINT_ID: {
-        label: "Vanchin Endpoint ID",
-        placeholder: "ep-xxx-xxx",
-        defaultValue: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { default: "KAT-Coder-Pro V1", provider: "kat_coder" },
-    },
-  },
-  {
-    name: "Longcat",
-    ...vendorMeta("Longcat"),
-    settingsConfig: {
-      name: "longcat",
-      base_url: "https://api.longcat.chat/openai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "LongCat-2.0", name: "LongCat 2.0" }],
-    },
-    suggestedDefaults: {
-      model: { default: "LongCat-2.0", provider: "longcat" },
-    },
-  },
-  {
-    name: "MiniMax",
-    ...vendorMeta("MiniMax"),
-    settingsConfig: {
-      name: "minimax",
-      base_url: "https://api.minimaxi.com/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "MiniMax-M2.7", name: "MiniMax M2.7" }],
-    },
-    theme: { backgroundColor: "#f64551", textColor: "#FFFFFF" },
-    suggestedDefaults: {
-      model: { default: "MiniMax-M2.7", provider: "minimax" },
-    },
-  },
-  {
-    name: "MiniMax en",
-    ...vendorMeta("MiniMax en"),
-    settingsConfig: {
-      name: "minimax_en",
-      base_url: "https://api.minimax.io/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "MiniMax-M2.7", name: "MiniMax M2.7" }],
-    },
-    theme: { backgroundColor: "#f64551", textColor: "#FFFFFF" },
-    suggestedDefaults: {
-      model: { default: "MiniMax-M2.7", provider: "minimax_en" },
-    },
-  },
-  {
-    name: "BaiLing",
-    ...vendorMeta("BaiLing"),
-    settingsConfig: {
-      name: "bailing",
-      base_url: "https://api.tbox.cn/api/anthropic",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [{ id: "Ling-2.5-1T", name: "Ling 2.5 1T" }],
-    },
-    suggestedDefaults: {
-      model: { default: "Ling-2.5-1T", provider: "bailing" },
-    },
-  },
-  {
-    name: "AiHubMix",
-    ...vendorMeta("AiHubMix"),
-    settingsConfig: {
-      name: "aihubmix",
-      base_url: "https://aihubmix.com/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "aihubmix" },
-    },
-  },
-  {
-    name: "CherryIN",
-    ...vendorMeta("CherryIN"),
-    settingsConfig: {
-      name: "cherryin",
-      base_url: "https://open.cherryin.net",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "anthropic/claude-opus-4.8", name: "Claude Opus 4.8" },
-        { id: "anthropic/claude-sonnet-5", name: "Claude Sonnet 5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "anthropic/claude-opus-4.8", provider: "cherryin" },
-    },
-  },
-  {
-    name: "SiliconFlow",
-    ...vendorMeta("SiliconFlow"),
-    settingsConfig: {
-      name: "siliconflow",
-      base_url: "https://api.siliconflow.cn/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        {
-          id: "Pro/MiniMaxAI/MiniMax-M2.7",
-          name: "Pro / MiniMax M2.7",
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: {
-        default: "Pro/MiniMaxAI/MiniMax-M2.7",
-        provider: "siliconflow",
-      },
-    },
-  },
-  {
-    name: "SiliconFlow en",
-    ...vendorMeta("SiliconFlow en"),
-    settingsConfig: {
-      name: "siliconflow_en",
-      base_url: "https://api.siliconflow.com/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "MiniMaxAI/MiniMax-M2.7", name: "MiniMax M2.7" }],
-    },
-    suggestedDefaults: {
-      model: {
-        default: "MiniMaxAI/MiniMax-M2.7",
-        provider: "siliconflow_en",
-      },
-    },
-  },
-  {
-    name: "DMXAPI",
-    ...vendorMeta("DMXAPI"),
-    settingsConfig: {
-      name: "dmxapi",
-      base_url: "https://www.dmxapi.cn/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "dmxapi" },
-    },
-  },
-  {
-    name: "PackyCode",
-    ...vendorMeta("PackyCode"),
-    settingsConfig: {
-      name: "packycode",
-      base_url: "https://www.packyapi.com",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "packycode" },
-    },
-  },
-  {
-    name: "APIKEY.FUN",
-    ...vendorMeta("APIKEY.FUN"),
-    settingsConfig: {
-      name: "apikeyfun",
-      base_url: "https://api.apikey.fun",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          context_length: 1000000,
-        },
-        {
-          id: "claude-haiku-4-5",
-          name: "Claude Haiku 4.5",
-          context_length: 200000,
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "apikeyfun" },
-    },
-  },
-  {
-    name: "APINebula",
-    ...vendorMeta("APINebula"),
-    settingsConfig: {
-      name: "apinebula",
-      base_url: "https://apinebula.com/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "apinebula" },
-    },
-  },
-  {
-    name: "AtlasCloud",
-    ...vendorMeta("AtlasCloud"),
-    settingsConfig: {
-      name: "atlascloud",
-      base_url: "https://api.atlascloud.ai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        {
-          id: "zai-org/glm-5.1",
-          name: "GLM 5.1",
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "zai-org/glm-5.1", provider: "atlascloud" },
-    },
-  },
-  {
-    name: "SudoCode",
-    ...vendorMeta("SudoCode"),
-    settingsConfig: {
-      name: "sudocode",
-      base_url: "https://api.sudocode.chat/v1",
-      api_key: "",
-      api_mode: "codex_responses",
-      models: [
-        {
-          id: "gpt-5.6-sol",
-          name: "GPT-5.6 Sol",
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.6-sol", provider: "sudocode" },
-    },
-  },
-  {
-    name: "Cubence",
-    ...vendorMeta("Cubence"),
-    settingsConfig: {
-      name: "cubence",
-      base_url: "https://api.cubence.com",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "cubence" },
-    },
-  },
-  {
-    name: "ClaudeCN",
-    ...vendorMeta("ClaudeCN"),
-    settingsConfig: {
-      name: "claudecn",
-      base_url: "https://claudecn.top",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5", name: "Claude Haiku 4.5" },
-      ],
-    },
-    templateValues: apiKeyTemplate(),
-    suggestedDefaults: {
-      model: { default: "claude-sonnet-5", provider: "claudecn" },
-    },
-  },
-  {
-    name: "RunAPI",
-    ...vendorMeta("RunAPI"),
-    settingsConfig: {
-      name: "runapi",
-      base_url: "https://runapi.co",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5", name: "Claude Haiku 4.5" },
-      ],
-    },
-    templateValues: apiKeyTemplate(),
-    suggestedDefaults: {
-      model: { default: "claude-sonnet-5", provider: "runapi" },
-    },
-  },
-  {
-    name: "AIGoCode",
-    ...vendorMeta("AIGoCode"),
-    settingsConfig: {
-      name: "aigocode",
-      base_url: "https://api.aigocode.com",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "aigocode" },
-    },
-  },
-  {
-    name: "RightCode",
-    ...vendorMeta("RightCode"),
-    settingsConfig: {
-      name: "rightcode",
-      base_url: "https://www.right.codes/claude",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "rightcode" },
-    },
-  },
-  {
-    name: "AICodeMirror",
-    ...vendorMeta("AICodeMirror"),
-    settingsConfig: {
-      name: "aicodemirror",
-      base_url: "https://api.aicodemirror.com/api/claudecode",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "aicodemirror" },
-    },
-  },
-  {
-    name: "CrazyRouter",
-    ...vendorMeta("CrazyRouter"),
-    settingsConfig: {
-      name: "crazyrouter",
-      base_url: "https://cn.crazyrouter.com",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "crazyrouter" },
-    },
-  },
-  {
-    name: "SSSAiCode",
-    ...vendorMeta("SSSAiCode"),
-    settingsConfig: {
-      name: "sssaicode",
-      base_url: "https://node-hk.sssaicodeapi.com/api",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "sssaicode" },
-    },
-  },
-  {
-    name: "Compshare",
-    ...vendorMeta("Compshare"),
-    settingsConfig: {
-      name: "compshare",
-      base_url: "https://api.modelverse.cn/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "compshare" },
-    },
-  },
-  {
-    name: "Compshare Coding Plan",
-    ...vendorMeta("Compshare Coding Plan"),
-    settingsConfig: {
-      name: "compshare_coding",
-      base_url: "https://cp.compshare.cn/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "gpt-5.5", provider: "compshare_coding" },
-    },
-  },
-  {
-    name: "Micu",
-    ...vendorMeta("Micu"),
-    settingsConfig: {
-      name: "micu",
-      base_url: "https://www.micuapi.ai",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "micu" },
-    },
-  },
-  {
-    name: "ETok.ai",
-    ...vendorMeta("ETok.ai"),
-    settingsConfig: {
-      name: "etok",
-      base_url: "https://api.etok.ai",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "etok" },
-    },
-  },
-  {
-    name: "E-FlowCode",
-    ...vendorMeta("E-FlowCode"),
-    settingsConfig: {
-      name: "eflowcode",
-      base_url: "https://e-flowcode.cc",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "eflowcode" },
-    },
-  },
-  {
-    name: "TheRouter",
-    ...vendorMeta("TheRouter"),
-    settingsConfig: {
-      name: "therouter",
-      base_url: "https://api.therouter.ai/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        { id: "openai/gpt-5.5", name: "GPT-5.5" },
-        { id: "openai/gpt-5.4-mini", name: "GPT-5.4 mini" },
-        { id: "openai/gpt-5.4-nano", name: "GPT-5.4 nano" },
-      ],
-    },
-    suggestedDefaults: {
-      model: {
-        default: "openai/gpt-5.5",
-        provider: "therouter",
-      },
-    },
-  },
-  {
-    name: "Novita AI",
-    ...vendorMeta("Novita AI"),
-    settingsConfig: {
-      name: "novita",
-      base_url: "https://api.novita.ai/v3/openai",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "zai-org/glm-5.1", name: "Zai-Org / GLM-5.1" }],
-    },
-    suggestedDefaults: {
-      model: { default: "zai-org/glm-5.1", provider: "novita" },
-    },
-  },
-  {
-    name: "Nvidia",
-    ...vendorMeta("Nvidia"),
-    settingsConfig: {
-      name: "nvidia",
-      base_url: "https://integrate.api.nvidia.com",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "moonshotai/kimi-k2.5", name: "Moonshot Kimi K2.5" }],
-    },
-    suggestedDefaults: {
-      model: { default: "moonshotai/kimi-k2.5", provider: "nvidia" },
-    },
-  },
-  {
-    name: "PIPELLM",
-    ...vendorMeta("PIPELLM"),
-    settingsConfig: {
-      name: "pipellm",
-      base_url: "https://cc-api.pipellm.ai",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: [
-        { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-        { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-        {
-          id: "claude-haiku-4-5-20251001",
-          name: "Claude Haiku 4.5",
-        },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "claude-opus-4-8", provider: "pipellm" },
-    },
-  },
-  {
-    name: "Xiaomi MiMo",
-    ...vendorMeta("Xiaomi MiMo"),
-    settingsConfig: {
-      name: "xiaomi_mimo",
-      base_url: "https://api.xiaomimimo.com/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [{ id: "mimo-v2.5-pro", name: "MiMo v2.5 Pro" }],
-    },
-    suggestedDefaults: {
-      model: { default: "mimo-v2.5-pro", provider: "xiaomi_mimo" },
-    },
-  },
-  {
-    name: "Xiaomi MiMo Token Plan (China)",
-    ...vendorMeta("Xiaomi MiMo Token Plan (China)"),
-    settingsConfig: {
-      name: "xiaomi_mimo_token_plan",
-      base_url: "https://token-plan-cn.xiaomimimo.com/v1",
-      api_key: "",
-      api_mode: "chat_completions",
-      models: [
-        { id: "mimo-v2.5-pro", name: "MiMo v2.5 Pro" },
-        { id: "mimo-v2.5", name: "MiMo v2.5" },
-      ],
-    },
-    suggestedDefaults: {
-      model: { default: "mimo-v2.5-pro", provider: "xiaomi_mimo_token_plan" },
-    },
-  },
-];
+    // ===== 以下为从 Claude 应用预设同步而来的供应商 =====
+    // 字段映射：env.ANTHROPIC_BASE_URL → base_url；env.ANTHROPIC_AUTH_TOKEN → api_key；
+    // apiFormat "anthropic"(默认) → api_mode "anthropic_messages"；
+    // apiFormat "openai_chat" → api_mode "chat_completions"；
+    // ANTHROPIC_MODEL / DEFAULT_HAIKU / SONNET / OPUS_MODEL 去重后塞进 models[]。
+    "Zhipu GLM",
+    "Zhipu GLM en",
+    "Bailian",
+    "Bailian For Coding",
+    "Kimi",
+    "Kimi For Coding",
+    "StepFun",
+    "ModelScope",
+    "KAT-Coder",
+    "Longcat",
+    "MiniMax",
+    "MiniMax en",
+    "BaiLing",
+    "AiHubMix",
+    "CherryIN",
+    "SiliconFlow",
+    "SiliconFlow en",
+    "DMXAPI",
+    "PackyCode",
+    "APIKEY.FUN",
+    "APINebula",
+    "AtlasCloud",
+    "SudoCode",
+    "Cubence",
+    "ClaudeCN",
+    "RunAPI",
+    "AIGoCode",
+    "RightCode",
+    "AICodeMirror",
+    "CrazyRouter",
+    "SSSAiCode",
+    "Compshare",
+    "Compshare Coding Plan",
+    "Micu",
+    "ETok.ai",
+    "E-FlowCode",
+    "TheRouter",
+    "Novita AI",
+    "Nvidia",
+    "PIPELLM",
+    "Xiaomi MiMo",
+    "Xiaomi MiMo Token Plan (China)",
+  ]);
