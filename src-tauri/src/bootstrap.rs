@@ -924,3 +924,54 @@ pub(crate) fn apply_initial_window_state(app: &mut tauri::App) -> StepResult {
     }
     Ok(())
 }
+
+/// Prefix of the line printed once start-up completed (CCS-1408).
+pub const READY_MARKER: &str = "CC_SWITCH_READY";
+
+/// The readiness line: [`READY_MARKER`] and a JSON object with the version,
+/// process id, start-up time and whether the main window was shown.
+pub(crate) fn ready_line(startup_ms: u128, window_shown: bool) -> String {
+    let details = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "pid": std::process::id(),
+        "startupMs": startup_ms as u64,
+        "window": if window_shown { "shown" } else { "hidden" },
+    });
+    format!("{READY_MARKER} {details}")
+}
+
+/// Announces a completed start-up on stdout (and in the log), so scripts and
+/// CI wait for a structured marker instead of matching translated log text
+/// (CCS-1408). A closed or missing stdout is ignored.
+pub(crate) fn announce_ready(started: std::time::Instant) {
+    use std::io::Write;
+    let shown = !crate::settings::get_settings().silent_startup;
+    let line = ready_line(started.elapsed().as_millis(), shown);
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+    log::info!("{line}");
+}
+
+#[cfg(test)]
+mod ready_tests {
+    use super::*;
+
+    #[test]
+    fn ready_line_is_the_marker_and_one_json_object() {
+        let line = ready_line(1234, true);
+        let rest = line
+            .strip_prefix(&format!("{READY_MARKER} "))
+            .expect("starts with the marker");
+        let value: serde_json::Value = serde_json::from_str(rest).unwrap();
+        assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(value["startupMs"], 1234);
+        assert_eq!(value["window"], "shown");
+        assert_eq!(value["pid"], std::process::id());
+        assert!(!line.contains('\n'));
+        let hidden = ready_line(0, false);
+        let (_, json) = hidden.split_once(' ').unwrap();
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(value["window"], "hidden");
+    }
+}
