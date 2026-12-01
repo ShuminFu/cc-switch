@@ -2451,7 +2451,7 @@ CCS-1303 (dry run for every writer) ──► uses CCS-907's redacted diffs
    must not report every provider as conflicting. Ship a one-time re-hash on upgrade.
 3. **Revert through the switch pipeline (CCS-1015)** changes "byte-identical revert" (a CCS-715 AC):
    backfill and MCP re-projection mean a revert restores the provider, not necessarily the exact
-   bytes. Decide which guarantee the UI promises. *Decided:* when the live files are still as the
+   bytes. Decide which guarantee the UI promises. _Decided:_ when the live files are still as the
    entry left them, the restored files are byte-identical (the CCS-715 AC still holds for that
    case); when they changed since, the revert warns and restores the provider of that point
    through the normal switch path. The timeline's confirm text and result toast say which one
@@ -2466,3 +2466,47 @@ CCS-1303 (dry run for every writer) ──► uses CCS-907's redacted diffs
    documentation for a reverse proxy. Decide before building it.
 8. **Windows signing identity** is still the open decision from phase 2 (§9 there); CCS-926 can
    verify everything else first.
+
+## 11. Implementation status
+
+Every ticket above has landed on the development branch with tests and passed the full gate
+(typecheck, lint, format, i18n, docs, toolchain, unit tests, startup-bundle budget, rustfmt, clippy
+`-D warnings`, the full Rust suite, the guard scripts and the generated-IPC check). The database
+schema is now **v24**. Startup JS is **0.69 MB** of the 1.20 MB budget (it was 1.19 MB). Frontend line
+coverage went from 71.0 % to 76.5 %.
+
+Decisions taken where §10 left a question open:
+
+- **Logging off (CCS-902):** requests are priced and accounted in memory whether or not logging is on;
+  only storing the row depends on the setting.
+- **Revert (CCS-1015):** revert goes through the switch pipeline. When the live files are unchanged
+  since the entry, the restored files are byte-identical; otherwise it warns and restores the provider
+  of that point.
+- **LAN TLS (CCS-912):** no certificate generator is among the dependencies, so TLS is a documented
+  reverse-proxy setup (proxy guide, en/zh/ja) rather than built in.
+- **Keychain-held history (CCS-907):** the encrypted full backup (CCS-1318) carries decrypted history,
+  so history survives a lost keychain.
+
+The table lists only tickets met differently from the text, partly, or verifiable only on GitHub.
+
+| Ticket                                         | Status              | Notes                                                                                                                                                                                                            |
+| ---------------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CCS-912                                        | Done, deviation     | Body deadline, connection caps, auth backoff and identical 401s are built; TLS is a documented reverse proxy (see above).                                                                                        |
+| CCS-913                                        | Done                | The queue is bounded and drops are counted; RSS over 100k requests was not measured.                                                                                                                             |
+| CCS-1012, CCS-1010                             | Done                | Shadow spend survives the rollup in a separate table that dashboards never read.                                                                                                                                 |
+| CCS-1108                                       | Done, partial       | Counters are atomics, rule regexes are compiled into the snapshot, metrics are sharded; error paths still take the status write lock, and "no lock in the top 10 of a profile" is not checked by a test.         |
+| CCS-1404                                       | Done                | The hotkey smoke test runs only in the nightly workflow.                                                                                                                                                         |
+| CCS-1409, CCS-1411                             | Written, unverified | Fuzz, MinIO, mutation and release-mode benchmark jobs live in `nightly.yml` and have not run on GitHub yet; tool versions there may need a fix-up on the first run.                                              |
+| CCS-1410                                       | Done, deviation     | Upgrade fixtures are generated from the schema code of the shipped v3.16.5 and v3.17.0 commits, not taken from real user databases.                                                                              |
+| CCS-1412                                       | Written, unverified | `promtool check metrics` runs in CI only; it was never run locally.                                                                                                                                              |
+| CCS-1416, CCS-1414, CCS-1413                   | Written, unverified | nextest partitions and retries, cache keys and the `ci-ok` / `e2e-ok` aggregators need a GitHub run; branch protection must be switched to the aggregators by hand.                                              |
+| CCS-1407                                       | Written, unverified | 21 new tauri-driver steps (proxy keys, bundles, trash, CLI, palette → preview → undo, dashboard, routing, axe with contrast) are linted and syntax-checked; the first CI run may surface real contrast issues.   |
+| CCS-1421                                       | Partial             | Integration tests are consolidated and mobile crate types dropped; warm `cargo test --no-run` CPU time fell ~18 %, short of the 25 % target.                                                                     |
+| CCS-1422                                       | Partial             | The no-commented-out-code rule is in place; the commented-out blocks in `CodexConfigSections.tsx` (JSX, imports, hooks) are exempted by content hash and left for a maintainer.                                  |
+| CCS-923–926, CCS-1040–1043, CCS-1427, CCS-1109 | Written, unverified | Release and dry-run workflow logic is unit-tested and linted (actionlint, zizmor); a real tag or a dry-run dispatch is the first end-to-end run. Windows signing still needs the organisation identity decision. |
+
+Behaviour changes worth noting in release notes: an inbound key over budget gets **429** with
+`retry-after` (was 403); the metrics `model` label is the model sent upstream; session-log rows no
+longer count toward app or global budgets on restart; MCP servers imported by deep link or team
+bundle are written into CLI configs only after approval; team bundles with secrets and new sync
+remotes require a passphrase (with an explicit opt-out for sync).
