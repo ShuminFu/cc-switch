@@ -1266,7 +1266,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] e2e against a fake collector receives a 3-attempt failover as one trace with 3 children; with export off no exporter task runs.
+- [x] e2e against a fake collector receives a 3-attempt failover as one trace with 3 children; with export off no exporter task runs.
 
 **Depends on:** —
 

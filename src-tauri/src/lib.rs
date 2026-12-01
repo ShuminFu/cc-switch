@@ -692,6 +692,8 @@ pub fn run() {
             commands::test_provider_hook,
             commands::get_metrics_settings,
             commands::save_metrics_settings,
+            commands::get_otel_settings,
+            commands::save_otel_settings,
             // Session usage sync
             commands::sync_session_usage,
             commands::get_usage_data_sources,

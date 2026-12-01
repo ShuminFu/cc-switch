@@ -9,9 +9,11 @@ use crate::error::AppError;
 const UNIVERSAL_PROVIDERS_KEY: &str = "universal_providers";
 
 /// `settings` rows whose value is a JSON document with secrets in it.
-const JSON_SECRET_SETTINGS: [&str; 2] = [
+const JSON_SECRET_SETTINGS: [&str; 3] = [
     UNIVERSAL_PROVIDERS_KEY,
     crate::services::usage_controls::webhook::WEBHOOK_KEY,
+    // OB-08: OTLP collector token.
+    crate::proxy::otel::OTEL_SETTINGS_KEY,
 ];
 
 /// `settings` rows whose whole value is a secret (SR-01).

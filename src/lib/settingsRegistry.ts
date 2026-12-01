@@ -202,6 +202,13 @@ export const SETTINGS_REGISTRY: SettingEntry[] = [
   inSection(
     "proxy",
     "trafficTools",
+    "otelExport",
+    "proxyTools.otel.title",
+    "proxyTools.otel.description",
+  ),
+  inSection(
+    "proxy",
+    "trafficTools",
     "secretScan",
     "proxyTools.secretScan.title",
     "proxyTools.secretScan.description",

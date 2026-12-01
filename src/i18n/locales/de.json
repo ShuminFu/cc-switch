@@ -3914,6 +3914,18 @@
         "redact": "Geheimnisse werden vor dem Senden durch [REDACTED] ersetzt.",
         "block": "Anfragen mit einem Geheimnis werden mit einem Fehler abgelehnt und nie gesendet."
       }
+    },
+    "otel": {
+      "title": "OpenTelemetry-Trace-Export",
+      "description": "Sendet pro Proxy-Anfrage einen Trace, jeden Upstream-Versuch als Kind-Span, an einen OTLP/HTTP-Collector (Jaeger, Tempo, Honeycomb, OpenTelemetry Collector …). Standardmäßig aus.",
+      "enabled": "Traces exportieren",
+      "endpoint": "Collector-Endpunkt",
+      "serviceName": "Dienstname",
+      "token": "Collector-Token",
+      "tokenPlaceholder": "Bearer-Token (optional)",
+      "tokenSet": "Token im Schlüsselbund des Systems gespeichert",
+      "removeToken": "Token entfernen",
+      "privacy": "Spans enthalten nur Anbieter, Modell, Status, Tokens und Kosten – niemals Prompts, Antworten, Header oder Fehlertexte."
     }
   },
   "teamSync": {

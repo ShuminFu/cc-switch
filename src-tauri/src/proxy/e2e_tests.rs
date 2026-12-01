@@ -23,6 +23,7 @@ use crate::services::ProxyService;
 
 mod codex_body;
 mod harness;
+mod otel;
 mod routing_rt;
 mod soak;
 pub(crate) mod tls_fixture;

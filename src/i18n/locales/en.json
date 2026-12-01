@@ -3914,6 +3914,18 @@
         "redact": "Secrets are replaced with [REDACTED] before the request is sent.",
         "block": "Requests that contain a secret are rejected with an error and never sent."
       }
+    },
+    "otel": {
+      "title": "OpenTelemetry trace export",
+      "description": "Send one trace per proxied request, with each upstream attempt as a child span, to an OTLP/HTTP collector (Jaeger, Tempo, Honeycomb, OpenTelemetry Collector…). Off by default.",
+      "enabled": "Export traces",
+      "endpoint": "Collector endpoint",
+      "serviceName": "Service name",
+      "token": "Collector token",
+      "tokenPlaceholder": "Bearer token (optional)",
+      "tokenSet": "Token stored in the system keychain",
+      "removeToken": "Remove token",
+      "privacy": "Spans carry provider, model, status, tokens and cost only — never prompts, responses, headers or error texts."
     }
   },
   "teamSync": {

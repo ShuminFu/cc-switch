@@ -3914,6 +3914,18 @@
         "redact": "发送请求前将密钥替换为 [REDACTED]。",
         "block": "包含密钥的请求会被拒绝并返回错误，不会发送。"
       }
+    },
+    "otel": {
+      "title": "OpenTelemetry 链路导出",
+      "description": "将每个经过代理的请求作为一条链路发送到 OTLP/HTTP 收集器（Jaeger、Tempo、Honeycomb、OpenTelemetry Collector 等），每次上游尝试为一个子 Span。默认关闭。",
+      "enabled": "导出链路",
+      "endpoint": "收集器地址",
+      "serviceName": "服务名称",
+      "token": "收集器令牌",
+      "tokenPlaceholder": "Bearer 令牌（可选）",
+      "tokenSet": "令牌已保存在系统钥匙串",
+      "removeToken": "移除令牌",
+      "privacy": "Span 只包含供应商、模型、状态码、token 数和费用，绝不包含提示词、响应内容、请求头或错误文本。"
     }
   },
   "teamSync": {

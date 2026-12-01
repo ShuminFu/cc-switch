@@ -3914,6 +3914,18 @@
         "redact": "Los secretos se sustituyen por [REDACTED] antes de enviar la solicitud.",
         "block": "Las solicitudes que contienen un secreto se rechazan con un error y nunca se envían."
       }
+    },
+    "otel": {
+      "title": "Exportación de trazas OpenTelemetry",
+      "description": "Envía una traza por cada solicitud que pasa por el proxy, con cada intento hacia el proveedor como span hijo, a un colector OTLP/HTTP (Jaeger, Tempo, Honeycomb, OpenTelemetry Collector…). Desactivado por defecto.",
+      "enabled": "Exportar trazas",
+      "endpoint": "Endpoint del colector",
+      "serviceName": "Nombre del servicio",
+      "token": "Token del colector",
+      "tokenPlaceholder": "Token Bearer (opcional)",
+      "tokenSet": "Token guardado en el llavero del sistema",
+      "removeToken": "Eliminar token",
+      "privacy": "Los spans solo incluyen proveedor, modelo, estado, tokens y coste; nunca prompts, respuestas, cabeceras ni textos de error."
     }
   },
   "teamSync": {

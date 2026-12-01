@@ -3914,6 +3914,18 @@
         "redact": "傳送請求前將密鑰替換為 [REDACTED]。",
         "block": "包含密鑰的請求會被拒絕並回傳錯誤，不會傳送。"
       }
+    },
+    "otel": {
+      "title": "OpenTelemetry 追蹤匯出",
+      "description": "將每個經過代理的請求作為一條追蹤傳送到 OTLP/HTTP 收集器（Jaeger、Tempo、Honeycomb、OpenTelemetry Collector 等），每次上游嘗試為一個子 Span。預設關閉。",
+      "enabled": "匯出追蹤",
+      "endpoint": "收集器位址",
+      "serviceName": "服務名稱",
+      "token": "收集器權杖",
+      "tokenPlaceholder": "Bearer 權杖（選填）",
+      "tokenSet": "權杖已儲存在系統鑰匙圈",
+      "removeToken": "移除權杖",
+      "privacy": "Span 只包含供應商、模型、狀態碼、token 數與費用，絕不包含提示詞、回應內容、請求標頭或錯誤文字。"
     }
   },
   "teamSync": {

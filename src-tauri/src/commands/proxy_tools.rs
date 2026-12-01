@@ -1,11 +1,12 @@
 //! Proxy traffic tools: routing rules (PX-02), request inspector (PX-03),
 //! replay (PX-04), shadow testing (PX-05), response cache (PX-09), hooks
-//! (PX-10) and the metrics endpoint (PX-12).
+//! (PX-10), the metrics endpoint (PX-12) and trace export (OB-08).
 
 use crate::error::AppError;
 use crate::proxy::hooks::{self, HookTestResult, ProviderHook};
 use crate::proxy::inspector::{self, CaptureSettings, CapturedBodies, LiveRequestLog};
 use crate::proxy::metrics::{self, MetricsSettings};
+use crate::proxy::otel::{self, OtelSettings, OtelUpdate};
 use crate::proxy::response_cache::{self, ResponseCacheSettings};
 use crate::proxy::route_plan::{RoutingSimulationInput, RoutingSimulationResult};
 use crate::proxy::routing::{self, RoutingRule};
@@ -279,4 +280,21 @@ pub async fn save_metrics_settings(
     settings: MetricsSettings,
 ) -> Result<MetricsSettings, AppError> {
     blocking(&state, move |s| metrics::save_settings(&s.db, &settings)).await
+}
+
+/// OB-08: OpenTelemetry trace export settings (the token is never returned).
+#[tauri::command]
+pub async fn get_otel_settings(state: State<'_, AppState>) -> Result<OtelSettings, AppError> {
+    blocking(&state, |s| Ok(otel::load_settings(&s.db))).await
+}
+
+/// OB-08: save and apply (starts or stops the exporter task).
+#[tauri::command]
+pub async fn save_otel_settings(
+    state: State<'_, AppState>,
+    update: OtelUpdate,
+) -> Result<OtelSettings, AppError> {
+    let db = state.db.clone();
+    // Runs on the async runtime so the exporter task can be spawned.
+    otel::save_settings(&db, &update)
 }

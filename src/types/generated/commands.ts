@@ -50,6 +50,8 @@ import type { ManagedHook } from "./ManagedHook";
 import type { McpHealthResult } from "./McpHealthResult";
 import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
+import type { OtelSettings } from "./OtelSettings";
+import type { OtelUpdate } from "./OtelUpdate";
 import type { PluginInfo } from "./PluginInfo";
 import type { PresetStatus } from "./PresetStatus";
 import type { ProjectMcpApp } from "./ProjectMcpApp";
@@ -504,6 +506,8 @@ export const commands = {
   emptyTrash: () => invoke<number>("empty_trash"),
   listTrash: <R = unknown>() => invoke<R>("list_trash"),
   restoreTrashItem: (args: { id: string }) => invoke<void>("restore_trash_item", args),
+  getOtelSettings: () => invoke<OtelSettings>("get_otel_settings"),
+  saveOtelSettings: (args: { update: OtelUpdate }) => invoke<OtelSettings>("save_otel_settings", args),
   getProviderUptime: (args: { appType: string; days: number }) => invoke<ProviderUptime[]>("get_provider_uptime", args),
   checkProviderLimits: (args: { providerId: string; appType: string }) => invoke<ProviderLimitStatus>("check_provider_limits", args),
   deleteModelPricing: (args: { modelId: string }) => invoke<void>("delete_model_pricing", args),

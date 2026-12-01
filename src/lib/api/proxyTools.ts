@@ -1,6 +1,7 @@
 import { commands } from "@/types/generated/commands";
 import type { CaptureSettings } from "@/types/generated/CaptureSettings";
 import type { MetricsSettings } from "@/types/generated/MetricsSettings";
+import type { OtelUpdate } from "@/types/generated/OtelUpdate";
 import type { ProviderHook } from "@/types/generated/ProviderHook";
 import type { ResponseCacheSettings } from "@/types/generated/ResponseCacheSettings";
 import type { RoutingRule } from "@/types/generated/RoutingRule";
@@ -13,6 +14,8 @@ export type { CapturedBodies } from "@/types/generated/CapturedBodies";
 export type { HookTestResult } from "@/types/generated/HookTestResult";
 export type { LiveRequestLog } from "@/types/generated/LiveRequestLog";
 export type { MetricsSettings } from "@/types/generated/MetricsSettings";
+export type { OtelSettings } from "@/types/generated/OtelSettings";
+export type { OtelUpdate } from "@/types/generated/OtelUpdate";
 export type { ProviderHook } from "@/types/generated/ProviderHook";
 export type { ReplayOutcome } from "@/types/generated/ReplayOutcome";
 export type { ReplayResult } from "@/types/generated/ReplayResult";
@@ -72,4 +75,8 @@ export const proxyToolsApi = {
   getMetricsSettings: () => commands.getMetricsSettings(),
   saveMetricsSettings: (settings: MetricsSettings) =>
     commands.saveMetricsSettings(settings),
+  /** OB-08: OpenTelemetry trace export. */
+  getOtelSettings: () => commands.getOtelSettings(),
+  saveOtelSettings: (update: OtelUpdate) =>
+    commands.saveOtelSettings({ update }),
 };

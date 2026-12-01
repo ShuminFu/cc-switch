@@ -3914,6 +3914,18 @@
         "redact": "送信前にシークレットを [REDACTED] に置き換えます。",
         "block": "シークレットを含むリクエストはエラーで拒否され、送信されません。"
       }
+    },
+    "otel": {
+      "title": "OpenTelemetry トレースのエクスポート",
+      "description": "プロキシを通る各リクエストを 1 つのトレースとして、上流への各試行を子スパンにして OTLP/HTTP コレクター（Jaeger、Tempo、Honeycomb、OpenTelemetry Collector など）に送信します。既定ではオフです。",
+      "enabled": "トレースをエクスポート",
+      "endpoint": "コレクターのエンドポイント",
+      "serviceName": "サービス名",
+      "token": "コレクターのトークン",
+      "tokenPlaceholder": "Bearer トークン（任意）",
+      "tokenSet": "トークンはシステムのキーチェーンに保存済み",
+      "removeToken": "トークンを削除",
+      "privacy": "スパンに含まれるのはプロバイダー、モデル、ステータス、トークン数、コストのみで、プロンプト、レスポンス、ヘッダー、エラーテキストは含まれません。"
     }
   },
   "teamSync": {
