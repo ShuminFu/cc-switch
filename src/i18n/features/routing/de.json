@@ -81,7 +81,9 @@
       "cancel": "Abbrechen",
       "copied": "Regeln in die Zwischenablage kopiert",
       "changedElsewhere": "Die gespeicherten Regeln wurden an anderer Stelle geändert. Neu laden? Ungespeicherte Änderungen hier gehen verloren.",
-      "reload": "Neu laden"
+      "reload": "Neu laden",
+      "inRule": "Regel {{n}}: {{label}}",
+      "inAlias": "Modell-Alias {{n}}: {{label}}"
     },
     "preview": {
       "title": "Anfrage testen",

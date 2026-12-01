@@ -29,6 +29,9 @@
     "colBudget": "Budget",
     "overBudget": "Over budget: {{action}}",
     "sharedBudgets": "Shared budgets",
-    "footnote": "Latency and TTFT are over successful requests; error rate counts non-2xx/3xx responses. Rate-limited providers are skipped until their cooldown ends; providers out of quota are tried last until the reset. Budget spend counts today and this month in local time."
+    "footnote": "Latency and TTFT are over successful requests; error rate counts non-2xx/3xx responses. Rate-limited providers are skipped until their cooldown ends; providers out of quota are tried last until the reset. Budget spend counts today and this month in local time.",
+    "resetFor": "Reset breaker for {{name}} ({{app}})",
+    "budgetMeter": "Budget for {{name}}: {{period}}",
+    "retry": "Retry"
   }
 }

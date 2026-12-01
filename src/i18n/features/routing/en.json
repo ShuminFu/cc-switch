@@ -81,7 +81,9 @@
       "cancel": "Cancel",
       "copied": "Rules copied to the clipboard",
       "changedElsewhere": "The stored rules changed elsewhere. Reload them? Unsaved edits here are discarded.",
-      "reload": "Reload"
+      "reload": "Reload",
+      "inRule": "Rule {{n}}: {{label}}",
+      "inAlias": "Alias {{n}}: {{label}}"
     },
     "preview": {
       "title": "Test a request",
