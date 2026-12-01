@@ -31,7 +31,7 @@ The full gate (Rust fmt, clippy on Linux and the Windows target, `cargo test`; f
 | CA-23 | Green `jetbrains.yml` run | JetBrains' servers were blocked here; the plugin module was never compiled. Bump `verifierIdeVersions` to the two latest IDEs |
 | MO-02 | `docker run` of the proxy image | No Docker in this environment; `proxy-image` CI job untested |
 | CL-05 | Bundle signature checked with the `minisign` CLI | `minisign` could not be installed here; the test runs when it is present |
-| AG-01 | Pin precedence checked against each CLI's docs | The docs sites were blocked here; the precedence section is written but unchecked |
+| AG-01 | Codex precedence checked against its docs | Claude Code and Gemini CLI were checked (manual corrected); developers.openai.com was unreachable here |
 
 ## Schema and ADRs
 

@@ -505,7 +505,7 @@ _Code-side done (`docs/dev/screen-reader/script.json`, `scripts/a11y-manual.mjs`
 
 - [x] Two projects pinned to different providers run side by side; the global `~/.claude/settings.json` is byte-for-byte unchanged (test with captured writes).
 - [x] Unpinning removes exactly the keys CC Switch added.
-- [ ] The manual documents the precedence assumed per CLI, verified against each CLI's docs.
+- [ ] The manual documents the precedence assumed per CLI, verified against each CLI's docs. *Claude Code and Gemini CLI checked against their docs (2026-12; the manual's Claude `env` and git-ignore wording corrected). Codex still open: its configuration docs (developers.openai.com) were unreachable from the build environment.*
 
 **Depends on:** AG-04 (Codex), RT-05 (proxy mode)
 
