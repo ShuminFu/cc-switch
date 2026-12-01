@@ -1,17 +1,10 @@
-//! Shared builders for the OpenAI Responses SSE envelope.
+//! Builders for the OpenAI Responses SSE envelope the Codex client understands
+//! (used by the Responses encoder, `canonical/openai_responses.rs`).
 //!
-//! The two Codex streaming converters — `streaming_codex_chat` (Chat Completions SSE →
-//! Responses SSE) and `streaming_codex_anthropic` (Anthropic Messages SSE → Responses
-//! SSE) — have completely different *input* state machines but must emit the identical
-//! Responses event stream the Codex client understands. This module owns that output
-//! envelope so the two converters cannot drift when an event's shape changes: a wire fix
-//! lands here once instead of being mirrored in both files.
-//!
-//! Each function is pure — it takes primitives or a caller-built `item` `Value` and
-//! returns the exact bytes the converters previously constructed inline. Item shapes that
-//! vary per converter (including function, namespace, custom, and tool-search calls)
-//! are supplied by the caller via the generic
-//! `output_item_added` / `output_item_done` helpers.
+//! Every event is `event: <name>` plus `data: {"type": <name>, …}`. Item events share
+//! one layout — `item_id`, `output_index`, an optional part index (`content_index` /
+//! `summary_index`, always 0) and one payload field — so they are built by
+//! [`item_event`] from that description instead of one hand-written object each.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -24,75 +17,85 @@ pub(crate) fn sse_event(event: &str, data: Value) -> Bytes {
     ))
 }
 
-// ---------------------------------------------------------------------------
-// Response lifecycle (created / in_progress / completed / failed)
-// ---------------------------------------------------------------------------
+/// `{"type": name, …fields}` as an SSE event named `name`
+fn typed_event(name: &str, fields: Value) -> Bytes {
+    let mut data = json!({ "type": name });
+    if let (Some(data), Value::Object(fields)) = (data.as_object_mut(), fields) {
+        data.extend(fields);
+    }
+    sse_event(name, data)
+}
 
-/// `response.created`, wrapping a caller-built `response` object (usage/created_at differ
-/// per converter, so the caller supplies the whole object).
+/// Which part index an item event carries
+#[derive(Clone, Copy)]
+enum Part {
+    None,
+    Content,
+    Summary,
+}
+
+/// An item-level event: `item_id`, `output_index`, the part index, then `key: value`
+fn item_event(
+    name: &str,
+    output_index: u32,
+    item_id: &str,
+    part: Part,
+    key: &str,
+    value: Value,
+) -> Bytes {
+    let mut fields = json!({ "item_id": item_id, "output_index": output_index });
+    match part {
+        Part::None => {}
+        Part::Content => fields["content_index"] = json!(0),
+        Part::Summary => fields["summary_index"] = json!(0),
+    }
+    fields[key] = value;
+    typed_event(name, fields)
+}
+
+fn output_text_part(text: &str) -> Value {
+    json!({ "type": "output_text", "text": text, "annotations": [] })
+}
+
+fn summary_part(text: &str) -> Value {
+    json!({ "type": "summary_text", "text": text })
+}
+
+// Response lifecycle: the caller builds the whole `response` object.
+
 pub(crate) fn response_created(response: &Value) -> Bytes {
-    sse_event(
-        "response.created",
-        json!({ "type": "response.created", "response": response }),
-    )
+    typed_event("response.created", json!({ "response": response }))
 }
 
-/// `response.in_progress`.
 pub(crate) fn response_in_progress(response: &Value) -> Bytes {
-    sse_event(
-        "response.in_progress",
-        json!({ "type": "response.in_progress", "response": response }),
-    )
+    typed_event("response.in_progress", json!({ "response": response }))
 }
 
-/// `response.completed`.
 pub(crate) fn response_completed(response: &Value) -> Bytes {
-    sse_event(
-        "response.completed",
-        json!({ "type": "response.completed", "response": response }),
-    )
+    typed_event("response.completed", json!({ "response": response }))
 }
 
-/// `response.failed`.
 pub(crate) fn response_failed(response: &Value) -> Bytes {
-    sse_event(
-        "response.failed",
-        json!({ "type": "response.failed", "response": response }),
-    )
+    typed_event("response.failed", json!({ "response": response }))
 }
 
-// ---------------------------------------------------------------------------
-// Generic output-item add/done (item value supplied by the caller)
-// ---------------------------------------------------------------------------
-
-/// `response.output_item.added` with a caller-built item (message / reasoning /
-/// function_call / custom_tool_call).
+/// `response.output_item.added` with a caller-built item.
 pub(crate) fn output_item_added(output_index: u32, item: &Value) -> Bytes {
-    sse_event(
+    typed_event(
         "response.output_item.added",
-        json!({
-            "type": "response.output_item.added",
-            "output_index": output_index,
-            "item": item
-        }),
+        json!({ "output_index": output_index, "item": item }),
     )
 }
 
 /// `response.output_item.done` with a caller-built item.
 pub(crate) fn output_item_done(output_index: u32, item: &Value) -> Bytes {
-    sse_event(
+    typed_event(
         "response.output_item.done",
-        json!({
-            "type": "response.output_item.done",
-            "output_index": output_index,
-            "item": item
-        }),
+        json!({ "output_index": output_index, "item": item }),
     )
 }
 
-// ---------------------------------------------------------------------------
 // Assistant message (text) lifecycle
-// ---------------------------------------------------------------------------
 
 /// `response.output_item.added` for an in-progress assistant message.
 pub(crate) fn message_item_added(output_index: u32, item_id: &str) -> Bytes {
@@ -110,29 +113,26 @@ pub(crate) fn message_item_added(output_index: u32, item_id: &str) -> Bytes {
 
 /// `response.content_part.added` for the (empty) output_text part of a message.
 pub(crate) fn message_content_part_added(output_index: u32, item_id: &str) -> Bytes {
-    sse_event(
+    let part = output_text_part("");
+    item_event(
         "response.content_part.added",
-        json!({
-            "type": "response.content_part.added",
-            "item_id": item_id,
-            "output_index": output_index,
-            "content_index": 0,
-            "part": { "type": "output_text", "text": "", "annotations": [] }
-        }),
+        output_index,
+        item_id,
+        Part::Content,
+        "part",
+        part,
     )
 }
 
-/// `response.output_text.delta`.
 pub(crate) fn output_text_delta(output_index: u32, item_id: &str, delta: &str) -> Bytes {
-    sse_event(
-        "response.output_text.delta",
-        json!({
-            "type": "response.output_text.delta",
-            "item_id": item_id,
-            "output_index": output_index,
-            "content_index": 0,
-            "delta": delta
-        }),
+    let name = "response.output_text.delta";
+    item_event(
+        name,
+        output_index,
+        item_id,
+        Part::Content,
+        "delta",
+        json!(delta),
     )
 }
 
@@ -143,7 +143,7 @@ pub(crate) fn message_item(item_id: &str, text: &str) -> Value {
         "type": "message",
         "status": "completed",
         "role": "assistant",
-        "content": [{ "type": "output_text", "text": text, "annotations": [] }]
+        "content": [output_text_part(text)]
     })
 }
 
@@ -152,83 +152,65 @@ pub(crate) fn message_item(item_id: &str, text: &str) -> Value {
 pub(crate) fn message_close(output_index: u32, item_id: &str, text: &str) -> (Vec<Bytes>, Value) {
     let item = message_item(item_id, text);
     let events = vec![
-        sse_event(
+        item_event(
             "response.output_text.done",
-            json!({
-                "type": "response.output_text.done",
-                "item_id": item_id,
-                "output_index": output_index,
-                "content_index": 0,
-                "text": text
-            }),
+            output_index,
+            item_id,
+            Part::Content,
+            "text",
+            json!(text),
         ),
-        sse_event(
+        item_event(
             "response.content_part.done",
-            json!({
-                "type": "response.content_part.done",
-                "item_id": item_id,
-                "output_index": output_index,
-                "content_index": 0,
-                "part": { "type": "output_text", "text": text, "annotations": [] }
-            }),
+            output_index,
+            item_id,
+            Part::Content,
+            "part",
+            output_text_part(text),
         ),
         output_item_done(output_index, &item),
     ];
     (events, item)
 }
 
-// ---------------------------------------------------------------------------
 // Reasoning (summary) lifecycle
-// ---------------------------------------------------------------------------
 
 /// `response.output_item.added` for an in-progress reasoning item.
 pub(crate) fn reasoning_item_added(output_index: u32, item_id: &str) -> Bytes {
     output_item_added(
         output_index,
-        &json!({
-            "id": item_id,
-            "type": "reasoning",
-            "status": "in_progress",
-            "summary": []
-        }),
+        &json!({ "id": item_id, "type": "reasoning", "status": "in_progress", "summary": [] }),
     )
 }
 
 /// `response.reasoning_summary_part.added` for the (empty) summary part.
 pub(crate) fn reasoning_summary_part_added(output_index: u32, item_id: &str) -> Bytes {
-    sse_event(
-        "response.reasoning_summary_part.added",
-        json!({
-            "type": "response.reasoning_summary_part.added",
-            "item_id": item_id,
-            "output_index": output_index,
-            "summary_index": 0,
-            "part": { "type": "summary_text", "text": "" }
-        }),
+    let name = "response.reasoning_summary_part.added";
+    item_event(
+        name,
+        output_index,
+        item_id,
+        Part::Summary,
+        "part",
+        summary_part(""),
     )
 }
 
-/// `response.reasoning_summary_text.delta`.
 pub(crate) fn reasoning_summary_text_delta(output_index: u32, item_id: &str, delta: &str) -> Bytes {
-    sse_event(
-        "response.reasoning_summary_text.delta",
-        json!({
-            "type": "response.reasoning_summary_text.delta",
-            "item_id": item_id,
-            "output_index": output_index,
-            "summary_index": 0,
-            "delta": delta
-        }),
+    let name = "response.reasoning_summary_text.delta";
+    item_event(
+        name,
+        output_index,
+        item_id,
+        Part::Summary,
+        "delta",
+        json!(delta),
     )
 }
 
-/// The completed reasoning item value (note: no `status` field, matching both converters).
+/// The completed reasoning item value (no `status` field).
 pub(crate) fn reasoning_item(item_id: &str, text: &str) -> Value {
-    json!({
-        "id": item_id,
-        "type": "reasoning",
-        "summary": [{ "type": "summary_text", "text": text }]
-    })
+    json!({ "id": item_id, "type": "reasoning", "summary": [summary_part(text)] })
 }
 
 /// Close a reasoning item: emits `reasoning_summary_text.done` →
@@ -239,9 +221,8 @@ pub(crate) fn reasoning_close(output_index: u32, item_id: &str, text: &str) -> (
     (events, item)
 }
 
-/// Close a reasoning item whose completed shape is supplied by the converter.
-/// Anthropic uses this to attach opaque signed/redacted thinking in
-/// `encrypted_content` while keeping the standard Responses event lifecycle.
+/// Close a reasoning item whose completed shape is supplied by the caller (Anthropic
+/// attaches opaque signed / redacted thinking in `encrypted_content`).
 pub(crate) fn reasoning_close_with_item(
     output_index: u32,
     item_id: &str,
@@ -252,25 +233,21 @@ pub(crate) fn reasoning_close_with_item(
     let mut events = Vec::new();
     if has_visible_summary {
         events.extend([
-            sse_event(
+            item_event(
                 "response.reasoning_summary_text.done",
-                json!({
-                    "type": "response.reasoning_summary_text.done",
-                    "item_id": item_id,
-                    "output_index": output_index,
-                    "summary_index": 0,
-                    "text": text
-                }),
+                output_index,
+                item_id,
+                Part::Summary,
+                "text",
+                json!(text),
             ),
-            sse_event(
+            item_event(
                 "response.reasoning_summary_part.done",
-                json!({
-                    "type": "response.reasoning_summary_part.done",
-                    "item_id": item_id,
-                    "output_index": output_index,
-                    "summary_index": 0,
-                    "part": { "type": "summary_text", "text": text }
-                }),
+                output_index,
+                item_id,
+                Part::Summary,
+                "part",
+                summary_part(text),
             ),
         ]);
     }
@@ -278,67 +255,63 @@ pub(crate) fn reasoning_close_with_item(
     events
 }
 
-// ---------------------------------------------------------------------------
-// Tool-call argument streaming (item value supplied by the caller)
-// ---------------------------------------------------------------------------
+// Tool-call argument streaming
 
-/// `response.function_call_arguments.delta`.
 pub(crate) fn function_call_arguments_delta(
     output_index: u32,
     item_id: &str,
     delta: &str,
 ) -> Bytes {
-    sse_event(
-        "response.function_call_arguments.delta",
-        json!({
-            "type": "response.function_call_arguments.delta",
-            "item_id": item_id,
-            "output_index": output_index,
-            "delta": delta
-        }),
+    let name = "response.function_call_arguments.delta";
+    item_event(
+        name,
+        output_index,
+        item_id,
+        Part::None,
+        "delta",
+        json!(delta),
     )
 }
 
-/// `response.function_call_arguments.done`.
 pub(crate) fn function_call_arguments_done(
     output_index: u32,
     item_id: &str,
     arguments: &str,
 ) -> Bytes {
-    sse_event(
-        "response.function_call_arguments.done",
-        json!({
-            "type": "response.function_call_arguments.done",
-            "item_id": item_id,
-            "output_index": output_index,
-            "arguments": arguments
-        }),
+    let name = "response.function_call_arguments.done";
+    item_event(
+        name,
+        output_index,
+        item_id,
+        Part::None,
+        "arguments",
+        json!(arguments),
     )
 }
 
-/// `response.custom_tool_call_input.delta` (Chat freeform tools only).
+/// `response.custom_tool_call_input.delta` (freeform tools only).
 pub(crate) fn custom_tool_call_input_delta(output_index: u32, item_id: &str, delta: &str) -> Bytes {
-    sse_event(
-        "response.custom_tool_call_input.delta",
-        json!({
-            "type": "response.custom_tool_call_input.delta",
-            "item_id": item_id,
-            "output_index": output_index,
-            "delta": delta
-        }),
+    let name = "response.custom_tool_call_input.delta";
+    item_event(
+        name,
+        output_index,
+        item_id,
+        Part::None,
+        "delta",
+        json!(delta),
     )
 }
 
-/// `response.custom_tool_call_input.done` (Chat freeform tools only).
+/// `response.custom_tool_call_input.done` (freeform tools only).
 pub(crate) fn custom_tool_call_input_done(output_index: u32, item_id: &str, input: &str) -> Bytes {
-    sse_event(
-        "response.custom_tool_call_input.done",
-        json!({
-            "type": "response.custom_tool_call_input.done",
-            "item_id": item_id,
-            "output_index": output_index,
-            "input": input
-        }),
+    let name = "response.custom_tool_call_input.done";
+    item_event(
+        name,
+        output_index,
+        item_id,
+        Part::None,
+        "input",
+        json!(input),
     )
 }
 
