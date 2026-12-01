@@ -1286,3 +1286,86 @@ fn import_sql_accepts_cc_switch_exported_backup() {
         "imported providers should contain test-provider"
     );
 }
+
+/// SEC-12: an export protected with a passphrase is encrypted on disk (no
+/// API key in clear), imports with the right passphrase, and is refused
+/// without one or with a wrong one, leaving the database unchanged.
+#[test]
+fn passphrase_encrypted_export_round_trips_and_rejects_wrong_passphrase() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = "secret-provider".to_string();
+        manager.providers.insert(
+            "secret-provider".to_string(),
+            Provider::with_id(
+                "secret-provider".to_string(),
+                "Secret Provider".to_string(),
+                json!({"env": {"ANTHROPIC_API_KEY": "sk-very-secret-key"}}),
+                None,
+            ),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+    let export_path = home.join("cc-switch-export-encrypted.sql");
+    state
+        .db
+        .export_sql_with_passphrase(&export_path, Some("correct horse battery"))
+        .expect("encrypted export");
+    let on_disk = fs::read(&export_path).expect("read export");
+    assert!(
+        on_disk.starts_with(b"CCSENC1\0"),
+        "not in the FEAT-02 format"
+    );
+    assert!(
+        !on_disk.windows(18).any(|w| w == b"sk-very-secret-key"),
+        "the API key is readable in the encrypted export"
+    );
+
+    reset_test_fs();
+    let state = create_test_state().expect("create test state");
+    let has_provider = |db: &cc_switch_lib::Database| {
+        db.get_all_providers(AppType::Claude.as_str())
+            .expect("load providers")
+            .contains_key("secret-provider")
+    };
+
+    for (passphrase, expected) in [
+        (None, "import_export.passphrase_required"),
+        (Some(""), "import_export.passphrase_required"),
+        (Some("wrong"), "import_export.wrong_passphrase"),
+    ] {
+        match state
+            .db
+            .import_sql_with_passphrase(&export_path, passphrase)
+        {
+            Err(AppError::Localized { key, .. }) => assert_eq!(key, expected),
+            other => panic!("{passphrase:?}: expected {expected}, got {other:?}"),
+        }
+        assert!(
+            !has_provider(&state.db),
+            "{passphrase:?} changed the database"
+        );
+    }
+
+    state
+        .db
+        .import_sql_with_passphrase(&export_path, Some("correct horse battery"))
+        .expect("import with the right passphrase");
+    assert!(has_provider(&state.db));
+
+    // A plain export still imports, with or without a passphrase given.
+    let plain = home.join("cc-switch-export-plain.sql");
+    state.db.export_sql(&plain).expect("plain export");
+    assert!(fs::read(&plain).expect("read").starts_with(b"--"));
+    state
+        .db
+        .import_sql_with_passphrase(&plain, Some("ignored"))
+        .expect("plain import ignores the passphrase");
+}

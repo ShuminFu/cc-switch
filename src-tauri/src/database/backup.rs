@@ -44,6 +44,11 @@ pub struct BackupEntry {
     pub created_at: String, // ISO 8601
 }
 
+/// SEC-12: error code of importing an encrypted export without a passphrase.
+pub const EXPORT_PASSPHRASE_REQUIRED: &str = "import_export.passphrase_required";
+/// SEC-12: error code of importing an encrypted export with a wrong passphrase.
+pub const EXPORT_WRONG_PASSPHRASE: &str = "import_export.wrong_passphrase";
+
 impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
     pub fn export_sql_string(&self) -> Result<String, AppError> {
@@ -143,7 +148,21 @@ impl Database {
 
     /// 导出为 SQLite 兼容的 SQL 文本
     pub fn export_sql(&self, target_path: &Path) -> Result<(), AppError> {
+        self.export_sql_with_passphrase(target_path, None)
+    }
+
+    /// SEC-12: export, encrypted with `passphrase` when one is given.
+    ///
+    /// The encrypted file uses the FEAT-02 sync format
+    /// (`services::sync_crypto`: Argon2id + XChaCha20-Poly1305, `CCSENC1`
+    /// magic), so [`Self::import_sql_with_passphrase`] recognizes it.
+    pub fn export_sql_with_passphrase(
+        &self,
+        target_path: &Path,
+        passphrase: Option<&str>,
+    ) -> Result<(), AppError> {
         let dump = self.export_sql_string()?;
+        let bytes = crate::services::sync_crypto::seal_payload(dump.into_bytes(), passphrase)?;
 
         if let Some(parent) = target_path.parent() {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
@@ -152,23 +171,62 @@ impl Database {
         // SEC-12: the export carries resolved API keys.
         crate::config::atomic_write_with(
             target_path,
-            dump.as_bytes(),
+            &bytes,
             crate::config::NewFileMode::AlwaysPrivate,
         )
     }
 
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）
     pub fn import_sql(&self, source_path: &Path) -> Result<String, AppError> {
+        self.import_sql_with_passphrase(source_path, None)
+    }
+
+    /// SEC-12: import a plain or passphrase-encrypted export.
+    ///
+    /// An encrypted file without a passphrase fails with the error code
+    /// [`EXPORT_PASSPHRASE_REQUIRED`], a wrong passphrase with
+    /// [`EXPORT_WRONG_PASSPHRASE`]; nothing is changed in either case.
+    pub fn import_sql_with_passphrase(
+        &self,
+        source_path: &Path,
+        passphrase: Option<&str>,
+    ) -> Result<String, AppError> {
+        let sql_raw = Self::read_export_file(source_path, passphrase)?;
+        let sql_content = sql_raw.trim_start_matches('\u{feff}');
+        self.import_sql_string(sql_content)
+    }
+
+    /// SEC-12: read an export file, decrypting it when it is encrypted.
+    pub(crate) fn read_export_file(
+        source_path: &Path,
+        passphrase: Option<&str>,
+    ) -> Result<String, AppError> {
         if !source_path.exists() {
             return Err(AppError::InvalidInput(crate::tr!(
                 "backup.sqlFileNotFound",
                 source_path = source_path.display()
             )));
         }
-
-        let sql_raw = fs::read_to_string(source_path).map_err(|e| AppError::io(source_path, e))?;
-        let sql_content = sql_raw.trim_start_matches('\u{feff}');
-        self.import_sql_string(sql_content)
+        let bytes = fs::read(source_path).map_err(|e| AppError::io(source_path, e))?;
+        let bytes = if crate::services::sync_crypto::is_encrypted(&bytes) {
+            let Some(passphrase) = passphrase.filter(|p| !p.is_empty()) else {
+                return Err(AppError::localized(
+                    EXPORT_PASSPHRASE_REQUIRED,
+                    crate::tr!("importExport.passphraseRequired"),
+                ));
+            };
+            crate::services::sync_crypto::decrypt(&bytes, Some(passphrase)).map_err(|_| {
+                AppError::localized(
+                    EXPORT_WRONG_PASSPHRASE,
+                    crate::tr!("importExport.wrongPassphrase"),
+                )
+            })?
+        } else {
+            bytes
+        };
+        String::from_utf8(bytes).map_err(|e| {
+            AppError::localized("backup.invalid_utf8", crate::tr!("backup.invalidUtf8", e))
+        })
     }
 
     /// 从 SQL 字符串导入，返回生成的备份 ID（若无备份则为空字符串）

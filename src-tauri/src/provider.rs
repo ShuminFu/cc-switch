@@ -236,6 +236,50 @@ pub struct UsageResult {
     pub data: Option<Vec<UsageData>>, // 支持返回多个套餐
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// I18N-04: machine-readable failure class (see [`usage_error_code`]).
+    #[serde(rename = "errorCode", default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+impl UsageResult {
+    /// A failed query with its localized message and failure class.
+    pub fn failure(error: String, code: &str) -> Self {
+        Self {
+            success: false,
+            data: None,
+            error: Some(error),
+            error_code: Some(code.to_string()),
+        }
+    }
+}
+
+/// I18N-04: failure classes of usage / quota queries, sent as `errorCode` so
+/// the UI decides whether a failure is transient (keep showing the last good
+/// value) without matching localized error text (`src/lib/query/queries.ts`).
+pub mod usage_error_code {
+    /// The request did not reach the provider or the response was cut off.
+    pub const NETWORK: &str = "network";
+    /// HTTP 5xx / 429: retrying later is expected to work.
+    pub const HTTP_TRANSIENT: &str = "http_transient";
+    /// Any other non-2xx status.
+    pub const HTTP_CLIENT: &str = "http_client";
+    /// 401 / 403, or credentials that are expired or unreadable.
+    pub const AUTH: &str = "auth";
+    /// The usage script failed or returned data in the wrong shape.
+    pub const SCRIPT: &str = "script";
+    /// Missing key, unknown provider or a disabled query.
+    pub const CONFIG: &str = "config";
+    /// The provider answered with a body that could not be understood.
+    pub const INVALID_RESPONSE: &str = "invalid_response";
+
+    /// Class of a non-2xx HTTP status.
+    pub fn for_status(status: u16) -> &'static str {
+        match status {
+            401 | 403 => AUTH,
+            429 | 500..=599 => HTTP_TRANSIENT,
+            _ => HTTP_CLIENT,
+        }
+    }
 }
 
 /// 认证绑定来源

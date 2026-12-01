@@ -12,17 +12,18 @@ use serde_json::Value;
 
 use crate::error::AppError;
 use crate::services::webdav::{
-    auth_from_credentials, build_remote_url, ensure_remote_directories, get_bytes, head_etag,
-    path_segments, put_bytes, put_bytes_if, test_connection, PutOutcome, PutPrecondition,
-    WebDavAuth,
+    auth_from_credentials, build_remote_url, delete_resource, ensure_remote_directories, get_bytes,
+    head_etag, path_segments, put_bytes, put_bytes_if, test_connection, PutOutcome,
+    PutPrecondition, WebDavAuth,
 };
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, conflict_json, effective_db_compat_version,
-    is_upload_conflict, localized, mark_conflict, persist_sync_success_best_effort, sha256_hex,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    RemoteLayout, SnapshotOutcome, SyncManifest, UploadGuard, DB_COMPAT_VERSION,
+    apply_snapshot, artifact_content_type, artifact_location, build_local_snapshot, conflict_json,
+    effective_db_compat_version, is_upload_conflict, localized, mark_conflict, objects_to_upload,
+    persist_sync_success_best_effort, sha256_hex, snapshot_manifest, stale_objects,
+    unreferenced_objects, validate_artifact_size_limit, validate_manifest_compat, verify_artifact,
+    ArtifactMeta, RemoteLayout, SnapshotOutcome, SyncManifest, UploadGuard, DB_COMPAT_VERSION,
     MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
     REMOTE_SKILLS_ZIP,
 };
@@ -68,7 +69,9 @@ pub async fn check_connection(settings: &WebDavSyncSettings) -> Result<(), AppEr
 /// a snapshot `guard` does not allow overwriting — typically one another
 /// device uploaded since this one last synced. The manifest is written with
 /// `If-Match` / `If-None-Match`, so a snapshot that lands between the check
-/// and the write is caught too.
+/// and the write is caught too; artifacts go to content-addressed names
+/// first, so such a refused upload has replaced nothing the remote uses (see
+/// "Content-addressed artifacts" in `sync_protocol`).
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,
@@ -103,19 +106,26 @@ pub async fn upload(
     };
 
     let snapshot = build_local_snapshot(db)?;
+    let new_manifest = snapshot_manifest(&snapshot)?;
+    let replaced = remote.as_ref().map(|r| &r.manifest);
 
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_DB_SQL)?;
-    put_bytes(&db_url, &auth, snapshot.db_sql, "application/sql").await?;
+    // FIX-24 (1): artifacts under content-addressed names. They replace
+    // nothing a manifest points at, so a refused upload leaves the remote
+    // snapshot (and a concurrent writer's) intact.
+    let remote_unchanged = matches!(precondition, PutPrecondition::IfMatch(_));
+    let mut written = Vec::new();
+    for (_, object, bytes) in objects_to_upload(&snapshot, replaced, remote_unchanged) {
+        let url = remote_file_url(settings, RemoteLayout::Current, &object)?;
+        put_bytes(&url, &auth, bytes.to_vec(), artifact_content_type(&object)).await?;
+        written.push(object);
+    }
 
-    let skills_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_SKILLS_ZIP)?;
-    put_bytes(&skills_url, &auth, snapshot.skills_zip, "application/zip").await?;
-
+    // (2) The manifest, conditionally.
     let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
     let outcome = put_bytes_if(
         &manifest_url,
         &auth,
-        snapshot.manifest_bytes,
+        snapshot.manifest_bytes.clone(),
         "application/json",
         &precondition,
     )
@@ -125,10 +135,34 @@ pub async fn upload(
             .await
             .ok()
             .flatten();
+        if let Some(latest) = &latest {
+            delete_objects(
+                settings,
+                &auth,
+                unreferenced_objects(&written, &latest.manifest),
+            )
+            .await;
+        }
         return Ok(record_conflict(
             settings,
             latest.as_ref().map(|r| &r.manifest),
         ));
+    }
+
+    // (3) Legacy names for older clients (dual-write, after the manifest).
+    for (name, bytes) in [
+        (REMOTE_DB_SQL, &snapshot.db_sql),
+        (REMOTE_SKILLS_ZIP, &snapshot.skills_zip),
+    ] {
+        let url = remote_file_url(settings, RemoteLayout::Current, name)?;
+        if let Err(e) = put_bytes(&url, &auth, bytes.clone(), artifact_content_type(name)).await {
+            log::warn!("[WebDAV] legacy copy {name} for older clients failed: {e}");
+        }
+    }
+
+    // (4) Collect the objects only the replaced manifest used.
+    if let Some(old) = replaced {
+        delete_objects(settings, &auth, stale_objects(old, &new_manifest)).await;
     }
 
     // Fetch etag (best-effort, don't fail the upload)
@@ -227,6 +261,19 @@ pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<V
     Ok(Some(payload))
 }
 
+/// FIX-24: best-effort removal of content-addressed objects.
+async fn delete_objects(settings: &WebDavSyncSettings, auth: &WebDavAuth, objects: Vec<String>) {
+    for object in objects {
+        let result = match remote_file_url(settings, RemoteLayout::Current, &object) {
+            Ok(url) => delete_resource(&url, auth).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            log::warn!("[WebDAV] failed to delete unused sync object {object}: {e}");
+        }
+    }
+}
+
 // ─── Sync status persistence ─────────────────────────────────
 
 /// FIX-24: persist the conflict state and build the `conflict` result.
@@ -313,7 +360,7 @@ async fn download_and_verify(
     })?;
     validate_artifact_size_limit(artifact_name, meta.size)?;
 
-    let url = remote_file_url(settings, layout, artifact_name)?;
+    let url = remote_file_url(settings, layout, &artifact_location(artifact_name, meta)?)?;
     let (bytes, _) = get_bytes(&url, auth, MAX_SYNC_ARTIFACT_BYTES as usize)
         .await?
         .ok_or_else(|| {
@@ -399,19 +446,33 @@ mod tests {
         format!("\"{}\"", &sha256_hex(bytes)[..16])
     }
 
+    /// Runs once, on the store, at the first PUT of a non-manifest file: a
+    /// concurrent writer that lands between the conflict check and the
+    /// manifest PUT (FIX-24).
+    pub(crate) type Hook = Box<dyn FnOnce(&mut HashMap<String, Vec<u8>>) + Send>;
+    type HookSlot = Arc<Mutex<Option<Hook>>>;
+
+    async fn mock_webdav() -> (String, Store) {
+        let (base, store, _) = mock_webdav_hooked().await;
+        (base, store)
+    }
+
     /// Minimal WebDAV server: PROPFIND/MKCOL succeed, PUT stores (honouring
     /// `If-Match` / `If-None-Match: *` with 412), GET/HEAD serve what was
-    /// stored (404 otherwise). Listens on an ephemeral port.
-    async fn mock_webdav() -> (String, Store) {
+    /// stored (404 otherwise), DELETE removes. Listens on an ephemeral port.
+    async fn mock_webdav_hooked() -> (String, Store, HookSlot) {
         use axum::body::Bytes;
         use axum::http::{HeaderMap, Method, StatusCode, Uri};
         use axum::response::IntoResponse;
 
         let store: Store = Arc::new(Mutex::new(HashMap::new()));
+        let hook: HookSlot = Arc::new(Mutex::new(None));
         let handler_store = store.clone();
+        let handler_hook = hook.clone();
         let app = axum::Router::new().fallback(
             move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
                 let store = handler_store.clone();
+                let hook = handler_hook.clone();
                 async move {
                     let path = uri.path().to_string();
                     match method.as_str() {
@@ -419,6 +480,11 @@ mod tests {
                         "MKCOL" => StatusCode::CREATED.into_response(),
                         "PUT" => {
                             let mut store = store.lock().unwrap();
+                            if !path.ends_with(REMOTE_MANIFEST) {
+                                if let Some(hook) = hook.lock().unwrap().take() {
+                                    hook(&mut store);
+                                }
+                            }
                             let current = store.get(&path).map(|b| mock_etag(b));
                             let header = |name: &str| {
                                 headers
@@ -450,6 +516,10 @@ mod tests {
                                 .into_response(),
                             None => StatusCode::NOT_FOUND.into_response(),
                         },
+                        "DELETE" => match store.lock().unwrap().remove(&path) {
+                            Some(_) => StatusCode::NO_CONTENT.into_response(),
+                            None => StatusCode::NOT_FOUND.into_response(),
+                        },
                         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
                     }
                 }
@@ -460,7 +530,7 @@ mod tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        (format!("http://{addr}/dav"), store)
+        (format!("http://{addr}/dav"), store, hook)
     }
 
     struct TestHome {
@@ -586,16 +656,13 @@ mod tests {
             .expect("upload");
 
         {
+            // The content-addressed object and the legacy copy alike.
             let mut store = store.lock().unwrap();
-            let key = store
-                .keys()
-                .find(|k| k.ends_with(REMOTE_DB_SQL))
-                .cloned()
-                .unwrap();
-            store
-                .get_mut(&key)
-                .unwrap()
-                .extend_from_slice(b"\n-- tampered\n");
+            for (key, bytes) in store.iter_mut() {
+                if key.ends_with(".sql") {
+                    bytes.extend_from_slice(b"\n-- tampered\n");
+                }
+            }
         }
         let target = db_with_provider("https://api.example.com");
         let err = download(&target, &mut settings, None).await.unwrap_err();
@@ -741,6 +808,202 @@ mod tests {
                 .await
                 .unwrap()["status"],
             "uploaded"
+        );
+    }
+
+    fn stored(store: &Store, name: &str) -> Option<Vec<u8>> {
+        let store = store.lock().unwrap();
+        store
+            .iter()
+            .find(|(k, _)| k.ends_with(&format!("/default/{name}")))
+            .map(|(_, v)| v.clone())
+    }
+
+    /// FIX-24: artifacts go to content-addressed names the manifest points
+    /// at, the legacy names are dual-written for older clients (and verify
+    /// against the manifest the way an older client checks them), and the
+    /// objects only the replaced manifest used are deleted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn upload_writes_content_addressed_objects_and_collects_old_ones() {
+        let _home = TestHome::new();
+        let (base, store) = mock_webdav().await;
+        let mut settings = settings_for(&base);
+        let db = db_with_provider("https://api.example.com");
+
+        upload(&db, &mut settings, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        let first = manifest_in(&store);
+        for (name, meta) in &first.artifacts {
+            let object = meta.object.clone().expect("object name in manifest");
+            assert_eq!(
+                object,
+                super::super::sync_protocol::object_name(name, &meta.sha256)
+            );
+            let bytes = stored(&store, &object).expect("object uploaded");
+            verify_artifact(&bytes, name, meta).unwrap();
+            // An older client reads the fixed name and checks the same hash.
+            let legacy = stored(&store, name).expect("legacy copy");
+            verify_artifact(&legacy, name, meta).unwrap();
+        }
+
+        db.save_provider(
+            "claude",
+            &crate::provider::Provider::with_id(
+                "p2".into(),
+                "P2".into(),
+                serde_json::json!({"env": {"ANTHROPIC_BASE_URL": "https://api.example.com"}}),
+                None,
+            ),
+        )
+        .unwrap();
+        upload(&db, &mut settings, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        let second = manifest_in(&store);
+        let old_db = first.artifacts[REMOTE_DB_SQL].object.clone().unwrap();
+        let new_db = second.artifacts[REMOTE_DB_SQL].object.clone().unwrap();
+        assert_ne!(old_db, new_db);
+        assert!(
+            stored(&store, &old_db).is_none(),
+            "old object not collected"
+        );
+        assert!(stored(&store, &new_db).is_some());
+        // Unchanged skills keep their object (same content, same name).
+        assert_eq!(
+            first.artifacts[REMOTE_SKILLS_ZIP].object,
+            second.artifacts[REMOTE_SKILLS_ZIP].object
+        );
+        assert!(stored(
+            &store,
+            second.artifacts[REMOTE_SKILLS_ZIP].object.as_ref().unwrap()
+        )
+        .is_some());
+        verify_artifact(
+            &stored(&store, REMOTE_DB_SQL).unwrap(),
+            REMOTE_DB_SQL,
+            &second.artifacts[REMOTE_DB_SQL],
+        )
+        .unwrap();
+
+        // A manifest written by an older client (no `object`) is read from the
+        // legacy names.
+        {
+            let mut store = store.lock().unwrap();
+            let key = store
+                .keys()
+                .find(|k| k.ends_with(REMOTE_MANIFEST))
+                .cloned()
+                .unwrap();
+            let mut manifest: serde_json::Value = serde_json::from_slice(&store[&key]).unwrap();
+            for meta in manifest["artifacts"].as_object_mut().unwrap().values_mut() {
+                meta.as_object_mut().unwrap().remove("object");
+            }
+            store.insert(key, serde_json::to_vec(&manifest).unwrap());
+            store.retain(|k, _| {
+                let file = k.rsplit('/').next().unwrap_or_default();
+                !(file.starts_with("db-") || file.starts_with("skills-"))
+            });
+        }
+        let target = db_with_provider("https://api.example.com");
+        let pulled = download(&target, &mut settings_for(&base), Some("x"))
+            .await
+            .unwrap();
+        assert!(
+            pulled["status"] == "downloaded" || pulled["status"] == "confirmation_required",
+            "{pulled}"
+        );
+    }
+
+    /// FIX-24: a concurrent writer that is caught only at the manifest PUT has
+    /// not had its artifacts replaced: the refused upload wrote only new,
+    /// content-addressed objects (and removes them again).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn writer_caught_at_manifest_put_keeps_its_artifacts() {
+        let _home = TestHome::new();
+        let (base, store, hook) = mock_webdav_hooked().await;
+        let mut device_a = settings_for(&base);
+        let db_a = db_with_provider("https://api.example.com");
+        upload(&db_a, &mut device_a, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        let s0 = manifest_in(&store);
+
+        // Device B (an older client, fixed names) uploads while A is uploading.
+        let b_db = b"-- device B database".to_vec();
+        let b_skills = b"device B skills".to_vec();
+        let mut b_artifacts = BTreeMap::new();
+        for (name, bytes) in [(REMOTE_DB_SQL, &b_db), (REMOTE_SKILLS_ZIP, &b_skills)] {
+            b_artifacts.insert(
+                name.to_string(),
+                ArtifactMeta {
+                    sha256: sha256_hex(bytes),
+                    size: bytes.len() as u64,
+                    object: None,
+                },
+            );
+        }
+        let b_manifest = SyncManifest {
+            snapshot_id: super::super::sync_protocol::compute_snapshot_id(&b_artifacts),
+            artifacts: b_artifacts,
+            device_name: "device-b".into(),
+            ..s0.clone()
+        };
+        let b_manifest_bytes = serde_json::to_vec(&b_manifest).unwrap();
+        let (b_db2, b_skills2, b_bytes2) =
+            (b_db.clone(), b_skills.clone(), b_manifest_bytes.clone());
+        *hook.lock().unwrap() = Some(Box::new(move |store| {
+            let dir = store
+                .keys()
+                .find(|k| k.ends_with(REMOTE_MANIFEST))
+                .map(|k| k.trim_end_matches(REMOTE_MANIFEST).to_string())
+                .unwrap();
+            store.insert(format!("{dir}{REMOTE_DB_SQL}"), b_db2);
+            store.insert(format!("{dir}{REMOTE_SKILLS_ZIP}"), b_skills2);
+            store.insert(format!("{dir}{REMOTE_MANIFEST}"), b_bytes2);
+        }));
+
+        db_a.save_provider(
+            "claude",
+            &crate::provider::Provider::with_id(
+                "p3".into(),
+                "P3".into(),
+                serde_json::json!({"env": {"ANTHROPIC_BASE_URL": "https://api.example.com"}}),
+                None,
+            ),
+        )
+        .unwrap();
+        let result = upload(&db_a, &mut device_a, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        assert!(
+            hook.lock().unwrap().is_none(),
+            "the concurrent write did not happen"
+        );
+        assert_eq!(result["status"], "conflict", "{result}");
+        assert_eq!(stored(&store, REMOTE_MANIFEST).unwrap(), b_manifest_bytes);
+        assert_eq!(
+            stored(&store, REMOTE_DB_SQL).unwrap(),
+            b_db,
+            "B's db.sql was replaced"
+        );
+        assert_eq!(stored(&store, REMOTE_SKILLS_ZIP).unwrap(), b_skills);
+        // A's refused object is cleaned up; nothing else was deleted.
+        let leftover: Vec<String> = store
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| k.rsplit('/').next().unwrap_or_default().starts_with("db-"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            leftover,
+            vec![format!(
+                "/dav/cc-switch-sync/v2/db-v{DB_COMPAT_VERSION}/default/{}",
+                s0.artifacts[REMOTE_DB_SQL].object.as_ref().unwrap()
+            )]
         );
     }
 

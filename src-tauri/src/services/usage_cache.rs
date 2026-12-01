@@ -99,6 +99,7 @@ mod tests {
             extra_usage: None,
             error: None,
             queried_at: Some(0),
+            error_code: None,
         }
     }
 
@@ -107,6 +108,7 @@ mod tests {
             success: true,
             data: None,
             error: None,
+            error_code: None,
         }
     }
 

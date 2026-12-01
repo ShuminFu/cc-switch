@@ -677,8 +677,13 @@ async fn send_http_request(
         } else {
             text.clone()
         };
+        // I18N-04: the key carries the failure class (-> `errorCode`).
+        let key = match crate::provider::usage_error_code::for_status(status.as_u16()) {
+            crate::provider::usage_error_code::HTTP_TRANSIENT => "usage_script.http_transient",
+            _ => "usage_script.http_error",
+        };
         return Err(AppError::localized(
-            "usage_script.http_error",
+            key,
             crate::tr!("usageScript.httpError", status, preview),
         ));
     }

@@ -12,6 +12,12 @@ export interface ConfigTransferResult {
   message: string;
   filePath?: string;
   backupId?: string;
+  /** SEC-12: the export is encrypted and no passphrase was given. */
+  passphraseRequired?: boolean;
+  /** SEC-12: the given passphrase does not decrypt the export. */
+  wrongPassphrase?: boolean;
+  /** SEC-12: the export was written encrypted. */
+  encrypted?: boolean;
 }
 
 export interface WebDavTestResult {
@@ -292,12 +298,26 @@ export const settingsApi = {
     return await invoke("open_file_dialog");
   },
 
-  async exportConfigToFile(filePath: string): Promise<ConfigTransferResult> {
-    return await invoke("export_config_to_file", { filePath });
+  /** SEC-12: a non-empty `passphrase` encrypts the export. */
+  async exportConfigToFile(
+    filePath: string,
+    passphrase?: string,
+  ): Promise<ConfigTransferResult> {
+    return await invoke("export_config_to_file", {
+      filePath,
+      passphrase: passphrase || null,
+    });
   },
 
-  async importConfigFromFile(filePath: string): Promise<ConfigTransferResult> {
-    return await invoke("import_config_from_file", { filePath });
+  /** SEC-12: `passphrase` decrypts an encrypted export. */
+  async importConfigFromFile(
+    filePath: string,
+    passphrase?: string,
+  ): Promise<ConfigTransferResult> {
+    return await invoke("import_config_from_file", {
+      filePath,
+      passphrase: passphrase || null,
+    });
   },
 
   // ─── WebDAV sync ──────────────────────────────────────────

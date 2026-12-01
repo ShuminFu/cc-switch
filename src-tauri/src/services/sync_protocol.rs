@@ -68,6 +68,11 @@ pub(crate) struct SyncManifest {
 pub(crate) struct ArtifactMeta {
     pub sha256: String,
     pub size: u64,
+    /// FIX-24: the content-addressed remote file holding this artifact
+    /// ([`object_name`]). Absent in manifests written by older clients, whose
+    /// artifacts live under the fixed name (`db.sql`, `skills.zip`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
 }
 
 pub(crate) struct LocalSnapshot {
@@ -118,20 +123,17 @@ pub(crate) fn build_local_snapshot(
 
     // Build artifact map and compute hashes
     let mut artifacts = BTreeMap::new();
-    artifacts.insert(
-        REMOTE_DB_SQL.to_string(),
-        ArtifactMeta {
-            sha256: sha256_hex(&db_sql),
-            size: db_sql.len() as u64,
-        },
-    );
-    artifacts.insert(
-        REMOTE_SKILLS_ZIP.to_string(),
-        ArtifactMeta {
-            sha256: sha256_hex(&skills_zip),
-            size: skills_zip.len() as u64,
-        },
-    );
+    for (name, bytes) in [(REMOTE_DB_SQL, &db_sql), (REMOTE_SKILLS_ZIP, &skills_zip)] {
+        let sha256 = sha256_hex(bytes);
+        artifacts.insert(
+            name.to_string(),
+            ArtifactMeta {
+                object: Some(object_name(name, &sha256)),
+                sha256,
+                size: bytes.len() as u64,
+            },
+        );
+    }
 
     let snapshot_id = compute_snapshot_id(&artifacts);
     let manifest = SyncManifest {
@@ -270,6 +272,139 @@ pub(crate) fn verify_artifact(
         ));
     }
     Ok(())
+}
+
+// ─── Content-addressed artifacts (FIX-24) ────────────────────
+//
+// Remote layout, per profile directory:
+//
+// - `manifest.json`                  the snapshot; written last, conditionally
+// - `db-<sha256>.sql`, `skills-<sha256>.zip`
+//                                     artifacts under content-addressed names,
+//                                     referenced by `artifacts.*.object`
+// - `db.sql`, `skills.zip`           legacy copies for older clients
+//
+// Upload: (1) PUT the content-addressed objects (new names never replace
+// anything another manifest points at); (2) PUT the manifest with
+// `If-Match` / `If-None-Match`; only if that succeeds (3) dual-write the
+// legacy names for older clients and (4) delete the objects only the replaced
+// manifest referenced. A device whose manifest PUT is refused therefore has
+// changed nothing the current manifest (or a concurrent writer's) uses.
+//
+// Compatibility: older clients ignore `object` and read the legacy names,
+// which match the manifest hashes once step (3) is done (a read between (2)
+// and (3) fails the hash check and is retried). Manifests written by older
+// clients have no `object` and are read from the legacy names. Objects of a
+// manifest that an older client then overwrites are not collected (the older
+// client does not know them); the next upload by a current client cleans up
+// only what the manifest it replaces referenced.
+
+/// FIX-24: content-addressed remote name of an artifact, e.g.
+/// `db.sql` -> `db-<sha256>.sql`.
+pub(crate) fn object_name(artifact_name: &str, sha256: &str) -> String {
+    match artifact_name.rsplit_once('.') {
+        Some((stem, ext)) => format!("{stem}-{sha256}.{ext}"),
+        None => format!("{artifact_name}-{sha256}"),
+    }
+}
+
+/// FIX-24: the remote file name to read `artifact_name` from. A manifest may
+/// only point at the content-addressed name of the artifact's own hash, so a
+/// tampered manifest cannot direct a download elsewhere.
+pub(crate) fn artifact_location(
+    artifact_name: &str,
+    meta: &ArtifactMeta,
+) -> Result<String, AppError> {
+    match &meta.object {
+        None => Ok(artifact_name.to_string()),
+        Some(object) if *object == object_name(artifact_name, &meta.sha256) => Ok(object.clone()),
+        Some(object) => Err(localized(
+            "sync.manifest_object_invalid",
+            crate::tr!("sync.manifestObjectInvalid", artifact_name, object),
+        )),
+    }
+}
+
+/// FIX-24: objects referenced by `old` that `new` no longer references —
+/// safe to delete once `new` is the remote manifest.
+pub(crate) fn stale_objects(old: &SyncManifest, new: &SyncManifest) -> Vec<String> {
+    let keep: std::collections::BTreeSet<&str> = new
+        .artifacts
+        .values()
+        .filter_map(|m| m.object.as_deref())
+        .collect();
+    let mut stale: Vec<String> = old
+        .artifacts
+        .iter()
+        .filter_map(|(name, meta)| {
+            artifact_location(name, meta)
+                .ok()
+                .filter(|_| meta.object.is_some())
+        })
+        .filter(|object| !keep.contains(object.as_str()))
+        .collect();
+    stale.sort();
+    stale.dedup();
+    stale
+}
+
+/// FIX-24: objects of `snapshot` that must be uploaded, as
+/// `(artifact name, object name, bytes)`. An object `remote` already
+/// references is skipped when `remote_unchanged` (the manifest PUT is
+/// conditional on it, so that object cannot have been collected meanwhile).
+pub(crate) fn objects_to_upload<'a>(
+    snapshot: &'a LocalSnapshot,
+    remote: Option<&SyncManifest>,
+    remote_unchanged: bool,
+) -> Vec<(&'static str, String, &'a [u8])> {
+    let existing: std::collections::BTreeSet<&str> = match remote {
+        Some(m) if remote_unchanged => m
+            .artifacts
+            .values()
+            .filter_map(|meta| meta.object.as_deref())
+            .collect(),
+        _ => Default::default(),
+    };
+    [
+        (REMOTE_DB_SQL, snapshot.db_sql.as_slice()),
+        (REMOTE_SKILLS_ZIP, snapshot.skills_zip.as_slice()),
+    ]
+    .into_iter()
+    .map(|(name, bytes)| (name, object_name(name, &sha256_hex(bytes)), bytes))
+    .filter(|(_, object, _)| !existing.contains(object.as_str()))
+    .collect()
+}
+
+/// FIX-24: of the objects a refused upload wrote, those `latest` does not
+/// reference (content-addressed: a concurrent writer may use the same one).
+pub(crate) fn unreferenced_objects(written: &[String], latest: &SyncManifest) -> Vec<String> {
+    let used: std::collections::BTreeSet<&str> = latest
+        .artifacts
+        .values()
+        .filter_map(|m| m.object.as_deref())
+        .collect();
+    written
+        .iter()
+        .filter(|o| !used.contains(o.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// MIME type of an artifact or object name.
+pub(crate) fn artifact_content_type(name: &str) -> &'static str {
+    if name.ends_with(".zip") {
+        "application/zip"
+    } else {
+        "application/sql"
+    }
+}
+
+/// The manifest `LocalSnapshot::manifest_bytes` encodes.
+pub(crate) fn snapshot_manifest(snapshot: &LocalSnapshot) -> Result<SyncManifest, AppError> {
+    serde_json::from_slice(&snapshot.manifest_bytes).map_err(|e| AppError::Json {
+        path: REMOTE_MANIFEST.to_string(),
+        source: e,
+    })
 }
 
 // ─── Upload conflicts (FIX-24) ───────────────────────────────
@@ -453,6 +588,10 @@ pub(crate) fn apply_snapshot(
         }
     }
 
+    // FIX-33: the writes below are the download itself; they never trigger
+    // an upload, while edits made on other threads meanwhile still do once
+    // the download finishes.
+    let _applying = super::auto_sync::ApplyingDownloadGuard::new();
     let skills_backup = backup_current_skills()?;
 
     // Replace skills first, then import database; roll back skills on DB failure.
@@ -909,6 +1048,7 @@ mod tests {
         ArtifactMeta {
             sha256: sha256.to_string(),
             size,
+            object: None,
         }
     }
 
@@ -1405,6 +1545,7 @@ mod tests {
         let meta = ArtifactMeta {
             sha256: "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
             size: 5,
+            object: None,
         };
         let bytes = b"hello";
         let err = verify_artifact(bytes, "test.bin", &meta)
@@ -1421,7 +1562,54 @@ mod tests {
         let meta = ArtifactMeta {
             sha256: sha256_hex(data),
             size: data.len() as u64,
+            object: None,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
+    }
+
+    /// FIX-24: content-addressed names, and a manifest cannot point an
+    /// artifact anywhere but its own content-addressed name.
+    #[test]
+    fn content_addressed_object_names() {
+        assert_eq!(object_name("db.sql", "ab12"), "db-ab12.sql");
+        assert_eq!(object_name("skills.zip", "ff"), "skills-ff.zip");
+        assert_eq!(object_name("blob", "00"), "blob-00");
+
+        let mut meta = artifact("ab12", 1);
+        assert_eq!(artifact_location("db.sql", &meta).unwrap(), "db.sql");
+        meta.object = Some("db-ab12.sql".into());
+        assert_eq!(artifact_location("db.sql", &meta).unwrap(), "db-ab12.sql");
+        for bad in ["../manifest.json", "db-other.sql", "skills-ab12.zip"] {
+            meta.object = Some(bad.into());
+            assert!(artifact_location("db.sql", &meta).is_err(), "{bad}");
+        }
+    }
+
+    /// FIX-24: only objects the replaced manifest referenced and the new one
+    /// does not are collected; legacy (object-less) entries never are.
+    #[test]
+    fn stale_and_unreferenced_objects() {
+        let with_objects = |db: &str, skills: &str| {
+            let mut m = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+            for (name, sha) in [("db.sql", db), ("skills.zip", skills)] {
+                let meta = m.artifacts.get_mut(name).unwrap();
+                meta.sha256 = sha.into();
+                meta.object = Some(object_name(name, sha));
+            }
+            m
+        };
+        let old = with_objects("a1", "s1");
+        let new = with_objects("a2", "s1");
+        assert_eq!(stale_objects(&old, &new), vec!["db-a1.sql".to_string()]);
+        let legacy = manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        assert!(stale_objects(&legacy, &new).is_empty());
+        assert_eq!(stale_objects(&new, &legacy).len(), 2);
+
+        let written = vec!["db-a2.sql".to_string(), "skills-s1.zip".to_string()];
+        assert_eq!(
+            unreferenced_objects(&written, &old),
+            vec!["db-a2.sql".to_string()],
+            "skills-s1.zip is the concurrent writer's too"
+        );
     }
 }
