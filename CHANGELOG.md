@@ -119,6 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Consistent "local routing" and "takeover" wording** (UX-20): the takeover wizard, command palette, Doctor, activity log, live-config preview and request replay no longer say "local proxy" or "proxy takeover"; Chinese, Traditional Chinese and Japanese use one translation per term (本地路由 / 路由接管, ローカルルーティング / ルーティング引き継ぎ), and the Japanese outbound-proxy "saved" message no longer says "routing". A test keeps the avoided terms out of all four languages.
 - After applying a project, provider lists for Gemini CLI, Grok Build and the additive apps refresh immediately instead of showing the previous selection.
 - **Usage cost totals are exact**: costs are now also stored as integer nano-dollars and summed as integers, so totals over many tiny requests no longer drift from floating-point addition (database schema v18; existing rows are converted on upgrade) (REF-05).
 - **Daily memory files can be deleted from the keyboard** (OpenClaw workspace): the delete control is now a real button that appears on keyboard focus as well as hover, and the memory-folder path is a focusable link.
