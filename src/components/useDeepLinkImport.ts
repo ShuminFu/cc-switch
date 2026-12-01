@@ -210,7 +210,9 @@ export function useDeepLinkImport() {
       };
 
       // Handle different result types
-      if ("type" in result) {
+      // `in` throws on a primitive; the legacy string-id branch below must
+      // stay reachable.
+      if (typeof result === "object" && result !== null && "type" in result) {
         if (result.type === "provider") {
           await queryClient.invalidateQueries({
             queryKey: queryKeys.providers.byApp(request.app),
