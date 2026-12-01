@@ -7,6 +7,7 @@
 use super::subscription::{
     CredentialStatus, QuotaTier, SubscriptionQuota, TIER_FIVE_HOUR, TIER_MONTHLY, TIER_WEEKLY_LIMIT,
 };
+use crate::provider::usage_error_code;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── 供应商检测 ──────────────────────────────────────────────
@@ -85,6 +86,13 @@ fn parse_f64(value: &serde_json::Value) -> Option<f64> {
         .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
 }
 
+/// I18N-04: an HTTP failure with its `errorCode`.
+fn make_http_error(status: reqwest::StatusCode, body: &str) -> SubscriptionQuota {
+    let mut quota = make_error(format!("API error (HTTP {status}): {body}"));
+    quota.error_code = Some(usage_error_code::for_status(status.as_u16()).to_string());
+    quota
+}
+
 fn make_error(msg: String) -> SubscriptionQuota {
     SubscriptionQuota {
         tool: "coding_plan".to_string(),
@@ -95,6 +103,7 @@ fn make_error(msg: String) -> SubscriptionQuota {
         extra_usage: None,
         error: Some(msg),
         queried_at: Some(now_millis()),
+        error_code: None,
     }
 }
 
@@ -127,12 +136,13 @@ async fn query_kimi(api_key: &str) -> Result<SubscriptionQuota, String> {
             extra_usage: None,
             error: Some(format!("Authentication failed (HTTP {status})")),
             queried_at: Some(now_millis()),
+            error_code: Some(usage_error_code::AUTH.to_string()),
         });
     }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(make_http_error(status, &body));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -203,6 +213,7 @@ async fn query_kimi(api_key: &str) -> Result<SubscriptionQuota, String> {
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_code: None,
     })
 }
 
@@ -346,12 +357,13 @@ async fn query_zhipu(base_url: &str, api_key: &str) -> Result<SubscriptionQuota,
             extra_usage: None,
             error: Some(format!("Authentication failed (HTTP {status})")),
             queried_at: Some(now_millis()),
+            error_code: Some(usage_error_code::AUTH.to_string()),
         });
     }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(make_http_error(status, &body));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -403,6 +415,7 @@ fn zhipu_quota_from_body(body: &serde_json::Value) -> SubscriptionQuota {
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_code: None,
     }
 }
 
@@ -442,12 +455,13 @@ async fn query_minimax(api_key: &str, is_cn: bool) -> Result<SubscriptionQuota, 
             extra_usage: None,
             error: Some(format!("Authentication failed (HTTP {status})")),
             queried_at: Some(now_millis()),
+            error_code: Some(usage_error_code::AUTH.to_string()),
         });
     }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(make_http_error(status, &body));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -488,6 +502,7 @@ async fn query_minimax(api_key: &str, is_cn: bool) -> Result<SubscriptionQuota, 
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_code: None,
     })
 }
 
@@ -520,12 +535,13 @@ async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota
             extra_usage: None,
             error: Some(format!("Authentication failed (HTTP {status})")),
             queried_at: Some(now_millis()),
+            error_code: Some(usage_error_code::AUTH.to_string()),
         });
     }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(make_http_error(status, &body));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -626,6 +642,7 @@ async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_code: None,
     })
 }
 
@@ -1079,6 +1096,7 @@ fn volcengine_success(tiers: Vec<QuotaTier>, plan: Option<String>) -> Subscripti
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_code: None,
     }
 }
 
@@ -1092,6 +1110,7 @@ fn volcengine_auth_error(detail: String) -> SubscriptionQuota {
         extra_usage: None,
         error: Some(detail),
         queried_at: Some(now_millis()),
+        error_code: Some(usage_error_code::AUTH.to_string()),
     }
 }
 
@@ -1183,6 +1202,7 @@ fn coding_plan_not_found(error: &str) -> SubscriptionQuota {
         extra_usage: None,
         error: Some(error.to_string()),
         queried_at: None,
+        error_code: None,
     }
 }
 
@@ -1241,12 +1261,13 @@ async fn query_zhipu_team_at(
             extra_usage: None,
             error: Some(format!("Authentication failed (HTTP {status})")),
             queried_at: Some(now_millis()),
+            error_code: Some(usage_error_code::AUTH.to_string()),
         });
     }
 
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
+        return Ok(make_http_error(status, &body));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体

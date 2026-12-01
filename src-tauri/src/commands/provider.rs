@@ -555,6 +555,7 @@ async fn query_provider_usage_inner(
                 extra: Some(format!("Reset: {}", usage.quota_reset_date)),
             }]),
             error: None,
+            error_code: None,
         });
     }
 
@@ -591,6 +592,7 @@ async fn query_provider_usage_inner(
                 success: false,
                 data: None,
                 error: quota.error,
+                error_code: quota.error_code,
             });
         }
 
@@ -651,6 +653,7 @@ async fn query_provider_usage_inner(
             success: true,
             data: if data.is_empty() { None } else { Some(data) },
             error: None,
+            error_code: None,
         });
     }
 
@@ -667,11 +670,10 @@ async fn query_provider_usage_inner(
     // ── 官方订阅额度查询路径 ──
     if template_type == TEMPLATE_TYPE_OFFICIAL_SUBSCRIPTION {
         if !usage_script.map(|s| s.enabled).unwrap_or(false) {
-            return Ok(crate::provider::UsageResult {
-                success: false,
-                data: None,
-                error: Some("Usage query is disabled".to_string()),
-            });
+            return Ok(crate::provider::UsageResult::failure(
+                crate::tr!("usageScript.disabled"),
+                crate::provider::usage_error_code::CONFIG,
+            ));
         }
 
         let quota = crate::services::subscription::get_subscription_quota(app_type.as_str())
@@ -683,6 +685,7 @@ async fn query_provider_usage_inner(
                 success: false,
                 data: None,
                 error: quota.error.or(quota.credential_message),
+                error_code: quota.error_code,
             });
         }
 
@@ -705,6 +708,7 @@ async fn query_provider_usage_inner(
             success: true,
             data: if data.is_empty() { None } else { Some(data) },
             error: None,
+            error_code: None,
         });
     }
 

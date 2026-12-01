@@ -9,7 +9,7 @@
 //! - `Ok(success:false)` = 确定性失败（空 key/未知供应商/鉴权/非 2xx/响应体非法 JSON），
 //!   立即透出错误文案。判定按 reqwest 错误种类在折叠点完成，不依赖错误文案匹配。
 
-use crate::provider::{UsageData, UsageResult};
+use crate::provider::{usage_error_code, UsageData, UsageResult};
 use std::time::Duration;
 
 // ── 供应商检测 ──────────────────────────────────────────────
@@ -42,12 +42,8 @@ fn detect_provider(base_url: &str) -> Option<BalanceProvider> {
     }
 }
 
-fn make_error(msg: String) -> UsageResult {
-    UsageResult {
-        success: false,
-        data: None,
-        error: Some(msg),
-    }
+fn make_error(msg: String, code: &str) -> UsageResult {
+    UsageResult::failure(msg, code)
 }
 
 fn make_auth_error(status: reqwest::StatusCode) -> UsageResult {
@@ -60,10 +56,11 @@ fn make_auth_error(status: reqwest::StatusCode) -> UsageResult {
             used: None,
             unit: None,
             is_valid: Some(false),
-            invalid_message: Some(format!("Authentication failed (HTTP {status})")),
+            invalid_message: Some(crate::tr!("usage.authFailed", status)),
             extra: None,
         }]),
-        error: Some(format!("Authentication failed (HTTP {status})")),
+        error: Some(crate::tr!("usage.authFailed", status)),
+        error_code: Some(usage_error_code::AUTH.to_string()),
     }
 }
 
@@ -90,7 +87,7 @@ async fn fetch_balance_json(
 
     let resp = match resp {
         Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
+        Err(e) => return Err(crate::tr!("usage.networkError", e)),
     };
 
     let status = resp.status();
@@ -99,23 +96,29 @@ async fn fetch_balance_json(
     }
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Ok(Err(make_error(format!(
-            "API error (HTTP {status}): {body}"
-        ))));
+        return Ok(Err(make_error(
+            crate::tr!("usage.apiError", status, body),
+            usage_error_code::for_status(status.as_u16()),
+        )));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
     // 后解析失败才是确定性。reqwest 的 json() 把读体错误也包成 decode，无法区分。
     let raw = match resp.bytes().await {
         Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read response: {e}")),
+        Err(e) => return Err(crate::tr!("usage.readResponseFailed", e)),
     };
     Ok(parse_balance_body(&raw))
 }
 
 /// Parse a complete response body; invalid JSON is a deterministic failure.
 fn parse_balance_body(raw: &[u8]) -> Result<serde_json::Value, UsageResult> {
-    serde_json::from_slice(raw).map_err(|e| make_error(format!("Failed to parse response: {e}")))
+    serde_json::from_slice(raw).map_err(|e| {
+        make_error(
+            crate::tr!("usage.parseResponseFailed", e),
+            usage_error_code::INVALID_RESPONSE,
+        )
+    })
 }
 
 async fn query(
@@ -156,7 +159,7 @@ fn parse_deepseek(body: &serde_json::Value) -> UsageResult {
                 unit: Some(currency.to_string()),
                 is_valid: Some(is_available),
                 invalid_message: if !is_available {
-                    Some("Insufficient balance".to_string())
+                    Some(crate::tr!("usage.insufficientBalance"))
                 } else {
                     None
                 },
@@ -169,6 +172,7 @@ fn parse_deepseek(body: &serde_json::Value) -> UsageResult {
         success: true,
         data: if data.is_empty() { None } else { Some(data) },
         error: None,
+        error_code: None,
     }
 }
 
@@ -192,6 +196,7 @@ fn parse_stepfun(body: &serde_json::Value) -> UsageResult {
             extra: None,
         }]),
         error: None,
+        error_code: None,
     }
 }
 
@@ -211,7 +216,12 @@ fn siliconflow_url(is_cn: bool) -> String {
 fn parse_siliconflow(body: &serde_json::Value, is_cn: bool) -> UsageResult {
     let data = match body.get("data") {
         Some(d) => d,
-        None => return make_error("Missing 'data' field in response".to_string()),
+        None => {
+            return make_error(
+                crate::tr!("usage.missingDataField"),
+                usage_error_code::INVALID_RESPONSE,
+            )
+        }
     };
 
     let total_balance = parse_f64_field(data, "totalBalance").unwrap_or(0.0);
@@ -236,6 +246,7 @@ fn parse_siliconflow(body: &serde_json::Value, is_cn: bool) -> UsageResult {
             extra: None,
         }]),
         error: None,
+        error_code: None,
     }
 }
 
@@ -259,13 +270,14 @@ fn parse_openrouter(body: &serde_json::Value) -> UsageResult {
             unit: Some("USD".to_string()),
             is_valid: Some(remaining > 0.0),
             invalid_message: if remaining <= 0.0 {
-                Some("No credits remaining".to_string())
+                Some(crate::tr!("usage.noCreditsRemaining"))
             } else {
                 None
             },
             extra: None,
         }]),
         error: None,
+        error_code: None,
     }
 }
 
@@ -281,20 +293,21 @@ fn parse_novita(body: &serde_json::Value) -> UsageResult {
     UsageResult {
         success: true,
         data: Some(vec![UsageData {
-            plan_name: Some("Novita AI".to_string()),
+            plan_name: Some("Novita AI".to_string()), // i18n-allow: brand name
             remaining: Some(available),
             total: None,
             used: None,
             unit: Some("USD".to_string()),
             is_valid: Some(available > 0.0),
             invalid_message: if available <= 0.0 {
-                Some("No balance remaining".to_string())
+                Some(crate::tr!("usage.noBalanceRemaining"))
             } else {
                 None
             },
             extra: None,
         }]),
         error: None,
+        error_code: None,
     }
 }
 // ── 工具函数 ────────────────────────────────────────────────
@@ -313,21 +326,19 @@ fn parse_f64_field(obj: &serde_json::Value, field: &str) -> Option<f64> {
 /// 确定性失败返回 `Ok(success:false)`（见模块级文档）。
 pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, String> {
     if api_key.trim().is_empty() {
-        return Ok(UsageResult {
-            success: false,
-            data: None,
-            error: Some("API key is empty".to_string()),
-        });
+        return Ok(UsageResult::failure(
+            crate::tr!("usage.apiKeyEmpty"),
+            usage_error_code::CONFIG,
+        ));
     }
 
     let provider = match detect_provider(base_url) {
         Some(p) => p,
         None => {
-            return Ok(UsageResult {
-                success: false,
-                data: None,
-                error: Some("Unknown balance provider".to_string()),
-            })
+            return Ok(UsageResult::failure(
+                crate::tr!("usage.unknownBalanceProvider"),
+                usage_error_code::CONFIG,
+            ))
         }
     };
 
@@ -430,11 +441,10 @@ mod tests {
     fn invalid_json_body_is_a_deterministic_failure() {
         let failure = parse_balance_body(b"<html>").unwrap_err();
         assert!(!failure.success);
-        assert!(failure
-            .error
-            .as_deref()
-            .unwrap()
-            .starts_with("Failed to parse response:"));
+        assert_eq!(
+            failure.error_code.as_deref(),
+            Some(usage_error_code::INVALID_RESPONSE)
+        );
         assert_eq!(parse_balance_body(b"{\"a\":1}").unwrap(), json!({"a": 1}));
     }
 
@@ -445,8 +455,15 @@ mod tests {
         assert_eq!(only(&result).is_valid, Some(false));
         assert_eq!(
             result.error.as_deref(),
-            Some("Authentication failed (HTTP 401 Unauthorized)")
+            Some(
+                crate::tr!(
+                    "usage.authFailed",
+                    status = reqwest::StatusCode::UNAUTHORIZED
+                )
+                .as_str()
+            )
         );
+        assert_eq!(result.error_code.as_deref(), Some(usage_error_code::AUTH));
     }
 
     #[test]
@@ -467,7 +484,7 @@ mod tests {
         assert_eq!(data[1].is_valid, Some(false));
         assert_eq!(
             data[1].invalid_message.as_deref(),
-            Some("Insufficient balance")
+            Some(crate::tr!("usage.insufficientBalance").as_str())
         );
     }
 
@@ -496,7 +513,7 @@ mod tests {
         assert_eq!(only(&empty).is_valid, Some(false));
         assert_eq!(
             only(&empty).invalid_message.as_deref(),
-            Some("No balance remaining")
+            Some(crate::tr!("usage.noBalanceRemaining").as_str())
         );
     }
 
@@ -521,7 +538,7 @@ mod tests {
         assert!(!missing.success);
         assert_eq!(
             missing.error.as_deref(),
-            Some("Missing 'data' field in response")
+            Some(crate::tr!("usage.missingDataField").as_str())
         );
     }
 
@@ -538,7 +555,7 @@ mod tests {
         assert_eq!(only(&flat).remaining, Some(0.0));
         assert_eq!(
             only(&flat).invalid_message.as_deref(),
-            Some("No credits remaining")
+            Some(crate::tr!("usage.noCreditsRemaining").as_str())
         );
     }
 
@@ -546,12 +563,34 @@ mod tests {
     async fn get_balance_rejects_empty_key_and_unknown_provider_without_network() {
         let empty = get_balance("https://api.deepseek.com", "  ").await.unwrap();
         assert!(!empty.success);
-        assert_eq!(empty.error.as_deref(), Some("API key is empty"));
+        assert_eq!(empty.error, Some(crate::tr!("usage.apiKeyEmpty")));
+        assert_eq!(empty.error_code.as_deref(), Some(usage_error_code::CONFIG));
 
         let unknown = get_balance("https://example.invalid", "sk-test")
             .await
             .unwrap();
         assert!(!unknown.success);
-        assert_eq!(unknown.error.as_deref(), Some("Unknown balance provider"));
+        assert_eq!(
+            unknown.error,
+            Some(crate::tr!("usage.unknownBalanceProvider"))
+        );
+        assert_eq!(
+            unknown.error_code.as_deref(),
+            Some(usage_error_code::CONFIG)
+        );
+    }
+
+    /// I18N-04: HTTP failures carry an `errorCode` the UI keys transience on.
+    #[test]
+    fn http_status_maps_to_error_code() {
+        assert_eq!(usage_error_code::for_status(500), "http_transient");
+        assert_eq!(usage_error_code::for_status(503), "http_transient");
+        assert_eq!(usage_error_code::for_status(429), "http_transient");
+        assert_eq!(usage_error_code::for_status(404), "http_client");
+        assert_eq!(usage_error_code::for_status(401), "auth");
+        let json = serde_json::to_value(UsageResult::failure("x".into(), "network")).unwrap();
+        assert_eq!(json["errorCode"], "network");
+        let ok = serde_json::to_value(parse_stepfun(&json!({"balance": 1}))).unwrap();
+        assert!(ok.get("errorCode").is_none());
     }
 }

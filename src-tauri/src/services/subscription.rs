@@ -64,6 +64,10 @@ pub struct SubscriptionQuota {
     pub extra_usage: Option<ExtraUsage>,
     pub error: Option<String>,
     pub queried_at: Option<i64>,
+    /// I18N-04: failure class (`crate::provider::usage_error_code`), sent as
+    /// `errorCode` so the UI need not match localized error text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 impl SubscriptionQuota {
@@ -77,10 +81,25 @@ impl SubscriptionQuota {
             extra_usage: None,
             error: None,
             queried_at: None,
+            error_code: None,
         }
     }
 
+    /// I18N-04: set the failure class sent as `errorCode`.
+    pub(crate) fn with_error_code(mut self, code: &str) -> Self {
+        self.error_code = Some(code.to_string());
+        self
+    }
+
     pub(crate) fn error(tool: &str, status: CredentialStatus, message: String) -> Self {
+        // I18N-04: expired / unreadable credentials are an auth failure; other
+        // classes are attached by the caller (`with_error_code`).
+        let code = match status {
+            CredentialStatus::Expired | CredentialStatus::ParseError => {
+                Some(crate::provider::usage_error_code::AUTH)
+            }
+            _ => None,
+        };
         Self {
             tool: tool.to_string(),
             credential_status: status,
@@ -90,6 +109,7 @@ impl SubscriptionQuota {
             extra_usage: None,
             error: Some(message),
             queried_at: Some(now_millis()),
+            error_code: code.map(str::to_string),
         }
     }
 }
@@ -369,7 +389,10 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
             "claude",
             CredentialStatus::Valid,
             format!("API error (HTTP {status}): {body}"),
-        ));
+        )
+        .with_error_code(crate::provider::usage_error_code::for_status(
+            status.as_u16(),
+        )));
     }
 
     // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
@@ -385,7 +408,8 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
                 "claude",
                 CredentialStatus::Valid,
                 format!("Failed to parse API response: {e}"),
-            ));
+            )
+            .with_error_code(crate::provider::usage_error_code::INVALID_RESPONSE));
         }
     };
 
@@ -449,6 +473,7 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
         extra_usage,
         error: None,
         queried_at: Some(now_millis()),
+        error_code: None,
     })
 }
 
@@ -709,7 +734,10 @@ pub(crate) async fn query_codex_quota(
             tool_label,
             CredentialStatus::Valid,
             format!("API error (HTTP {status}): {body}"),
-        ));
+        )
+        .with_error_code(crate::provider::usage_error_code::for_status(
+            status.as_u16(),
+        )));
     }
 
     let raw = match resp.bytes().await {
@@ -723,7 +751,8 @@ pub(crate) async fn query_codex_quota(
                 tool_label,
                 CredentialStatus::Valid,
                 format!("Failed to parse API response: {e}"),
-            ));
+            )
+            .with_error_code(crate::provider::usage_error_code::INVALID_RESPONSE));
         }
     };
 
@@ -758,6 +787,7 @@ pub(crate) async fn query_codex_quota(
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_code: None,
     })
 }
 
@@ -1221,6 +1251,7 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
         extra_usage: None,
         error: None,
         queried_at: Some(now_millis()),
+        error_code: None,
     })
 }
 

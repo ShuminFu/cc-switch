@@ -380,7 +380,8 @@ fn shared_profile_sides_are_isolated_and_mergeable() {
     ))
     .expect("apply project on claude side");
     assert_eq!(warnings.len(), 1, "uncaptured side yields one hint");
-    assert!(warnings[0].contains("no claude configuration captured"));
+    // I18N-04: the hint is localized; every language names the group.
+    assert!(warnings[0].contains("claude"), "{warnings:?}");
     let servers = state.db.get_all_mcp_servers().expect("get mcp servers");
     assert!(
         servers.get("m1").expect("m1").apps.claude,

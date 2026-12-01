@@ -54,6 +54,7 @@ pub(crate) async fn execute_and_format_usage_result(
                 success: true,
                 data: Some(usage_list),
                 error: None,
+                error_code: None,
             })
         }
         Err(err) => {
@@ -71,13 +72,28 @@ pub(crate) async fn execute_and_format_usage_result(
 
             // Display 已按界面语言渲染（I18N-03）
             let msg = err.to_string();
-
-            Ok(UsageResult {
-                success: false,
-                data: None,
-                error: Some(msg),
-            })
+            Ok(UsageResult::failure(msg, script_error_code(&err)))
         }
+    }
+}
+
+/// I18N-04: `errorCode` of a usage-script failure that is shown (not retried).
+pub(crate) fn script_error_code(err: &AppError) -> &'static str {
+    use crate::provider::usage_error_code as code;
+    match err {
+        AppError::Localized {
+            key: "usage_script.http_transient",
+            ..
+        } => code::HTTP_TRANSIENT,
+        AppError::Localized {
+            key: "usage_script.http_error",
+            ..
+        } => code::HTTP_CLIENT,
+        AppError::Localized {
+            key: "usage_script.request_failed" | "usage_script.read_response_failed",
+            ..
+        } => code::NETWORK,
+        _ => code::SCRIPT,
     }
 }
 
