@@ -448,4 +448,17 @@ impl ProxyService {
         }
         Ok(())
     }
+
+    /// FIX-32: live circuit-breaker statistics (None while stopped).
+    pub async fn get_circuit_breaker_stats(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<crate::proxy::CircuitBreakerStats> {
+        let server = self.server.read().await;
+        server
+            .as_ref()?
+            .circuit_breaker_stats(provider_id, app_type)
+            .await
+    }
 }

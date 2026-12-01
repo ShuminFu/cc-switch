@@ -18,6 +18,7 @@ pub mod handler_config;
 pub mod handler_context;
 #[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 mod handlers;
+pub(crate) mod header_case_tap;
 pub mod http_client;
 pub mod hyper_client;
 pub(crate) mod json_canonical;
@@ -39,6 +40,7 @@ pub(crate) mod test_upstream;
 pub mod thinking_budget_rectifier;
 pub mod thinking_optimizer;
 pub mod thinking_rectifier;
+pub(crate) mod timeout_policy;
 pub(crate) mod types;
 pub mod usage;
 

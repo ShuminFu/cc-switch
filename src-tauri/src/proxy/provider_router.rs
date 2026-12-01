@@ -6,11 +6,258 @@ use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
-use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerConfig};
+use crate::proxy::circuit_breaker::{
+    AllowResult, CircuitBreaker, CircuitBreakerConfig, CircuitBreakerStats, HalfOpenPermit,
+};
+use crate::proxy::types::{
+    AppProxyConfig, CopilotOptimizerConfig, OptimizerConfig, ProviderHealth, RectifierConfig,
+};
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
+
+/// PERF-07: provider health rows are written at most this often.
+pub(crate) const HEALTH_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// PERF-04: everything the proxy reads from the database to route and account
+/// for one request of an app, read once and reused while the database's
+/// routing generation (and the device-local current provider) are unchanged.
+#[derive(Debug)]
+pub struct AppRoutingSnapshot {
+    generation: u64,
+    /// Device-local current provider id the snapshot was built for.
+    local_current: Option<String>,
+    pub app_config: AppProxyConfig,
+    pub rectifier_config: RectifierConfig,
+    pub optimizer_config: OptimizerConfig,
+    pub copilot_optimizer_config: CopilotOptimizerConfig,
+    /// Ordered failover queue when auto failover is on, otherwise the current
+    /// provider alone (or nothing).
+    providers: Arc<Vec<Provider>>,
+    /// Whether auto failover is on for the app.
+    failover_enabled: bool,
+    /// Global pricing defaults (`claude-desktop` inherits Claude's).
+    pub default_cost_multiplier: String,
+    pub default_pricing_source: String,
+}
+
+impl AppRoutingSnapshot {
+    /// A provider this snapshot routes to, by id.
+    pub fn provider(&self, id: &str) -> Option<&Provider> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+}
+
+/// Device-local current provider id for `app_type` (an in-memory settings read).
+fn local_current_provider(app_type: &str) -> Option<String> {
+    AppType::from_str(app_type)
+        .ok()
+        .and_then(|app| crate::settings::get_current_provider(&app))
+}
+
+/// Read one app's routing snapshot (blocking; run through `run_blocking`).
+fn load_snapshot(
+    db: &Database,
+    app_type: &str,
+    generation: u64,
+    local_current: Option<String>,
+) -> Result<AppRoutingSnapshot, AppError> {
+    let app_config = db.proxy_config_for_app_blocking(app_type)?;
+    let rectifier_config = db.get_rectifier_config().unwrap_or_default();
+    let optimizer_config = db.get_optimizer_config().unwrap_or_default();
+    let copilot_optimizer_config = db.get_copilot_optimizer_config().unwrap_or_default();
+
+    let failover_enabled = app_config.auto_failover_enabled;
+    let providers = if failover_enabled {
+        let mut all_providers = db.get_all_providers(app_type)?;
+        // 使用 DAO 返回的排序结果，确保和前端展示一致
+        db.get_failover_queue(app_type)?
+            .into_iter()
+            .filter_map(|item| all_providers.shift_remove(&item.provider_id))
+            .collect()
+    } else {
+        // 故障转移关闭：仅使用当前供应商
+        let current_id = AppType::from_str(app_type)
+            .ok()
+            .and_then(|app_enum| {
+                crate::settings::get_effective_current_provider(db, &app_enum)
+                    .ok()
+                    .flatten()
+            })
+            .or_else(|| db.get_current_provider(app_type).ok().flatten());
+        match current_id {
+            Some(id) => db.get_provider_by_id(&id, app_type)?.into_iter().collect(),
+            None => Vec::new(),
+        }
+    };
+
+    // Claude Desktop 网关没有独立的全局计费配置，全局默认继承 claude。
+    let pricing_app = if app_type == "claude-desktop" {
+        "claude"
+    } else {
+        app_type
+    };
+    let default_cost_multiplier = db
+        .default_cost_multiplier_blocking(pricing_app)
+        .unwrap_or_else(|e| {
+            log::warn!("[USG-003] 获取默认倍率失败 (app_type={app_type}): {e}");
+            "1".to_string()
+        });
+    let default_pricing_source = db
+        .pricing_model_source_blocking(pricing_app)
+        .unwrap_or_else(|e| {
+            log::warn!("[USG-003] 获取默认计费模式失败 (app_type={app_type}): {e}");
+            crate::database::PRICING_SOURCE_RESPONSE.to_string()
+        });
+
+    Ok(AppRoutingSnapshot {
+        generation,
+        local_current,
+        app_config,
+        rectifier_config,
+        optimizer_config,
+        copilot_optimizer_config,
+        providers: Arc::new(providers),
+        failover_enabled,
+        default_cost_multiplier,
+        default_pricing_source,
+    })
+}
+
+/// PERF-07: provider health kept in memory and flushed in batches.
+#[derive(Default)]
+struct HealthTracker {
+    entries: std::sync::Mutex<HashMap<(String, String), HealthEntry>>,
+    flush_scheduled: AtomicBool,
+    last_flush: std::sync::Mutex<Option<Instant>>,
+    writes: AtomicU64,
+}
+
+struct HealthEntry {
+    row: ProviderHealth,
+    dirty: bool,
+}
+
+impl HealthTracker {
+    fn lock_entries(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), HealthEntry>> {
+        self.entries.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn record(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        success: bool,
+        error_msg: Option<String>,
+        failure_threshold: u32,
+    ) {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut entries = self.lock_entries();
+        let entry = entries
+            .entry((app_type.to_string(), provider_id.to_string()))
+            .or_insert_with(|| HealthEntry {
+                row: ProviderHealth {
+                    provider_id: provider_id.to_string(),
+                    app_type: app_type.to_string(),
+                    is_healthy: true,
+                    consecutive_failures: 0,
+                    last_success_at: None,
+                    last_failure_at: None,
+                    last_error: None,
+                    updated_at: now.clone(),
+                },
+                dirty: false,
+            });
+        let row = &mut entry.row;
+        if success {
+            row.consecutive_failures = 0;
+            row.is_healthy = true;
+            row.last_success_at = Some(now.clone());
+        } else {
+            row.consecutive_failures = row.consecutive_failures.saturating_add(1);
+            row.is_healthy = row.consecutive_failures < failure_threshold;
+            row.last_failure_at = Some(now.clone());
+        }
+        row.last_error = error_msg;
+        row.updated_at = now;
+        entry.dirty = true;
+    }
+
+    fn take_dirty(&self) -> Vec<ProviderHealth> {
+        let mut entries = self.lock_entries();
+        entries
+            .values_mut()
+            .filter(|e| e.dirty)
+            .map(|e| {
+                e.dirty = false;
+                e.row.clone()
+            })
+            .collect()
+    }
+
+    fn has_dirty(&self) -> bool {
+        self.lock_entries().values().any(|e| e.dirty)
+    }
+
+    fn reset(&self, provider_id: &str, app_type: &str) {
+        self.lock_entries()
+            .remove(&(app_type.to_string(), provider_id.to_string()));
+    }
+
+    #[cfg(test)]
+    fn get(&self, provider_id: &str, app_type: &str) -> Option<ProviderHealth> {
+        self.lock_entries()
+            .get(&(app_type.to_string(), provider_id.to_string()))
+            .map(|e| e.row.clone())
+    }
+
+    /// Schedule a flush unless one is pending; writes happen at most once per
+    /// [`HEALTH_FLUSH_INTERVAL`].
+    fn schedule_flush(self: &Arc<Self>, db: &Arc<Database>) {
+        if self.flush_scheduled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.flush_scheduled.store(false, Ordering::Release);
+            return;
+        };
+        let (tracker, db) = (self.clone(), db.clone());
+        handle.spawn(async move {
+            loop {
+                let wait = tracker
+                    .last_flush
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .map(|at| HEALTH_FLUSH_INTERVAL.saturating_sub(at.elapsed()))
+                    .unwrap_or(Duration::ZERO);
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
+                let rows = tracker.take_dirty();
+                if !rows.is_empty() {
+                    *tracker.last_flush.lock().unwrap_or_else(|p| p.into_inner()) =
+                        Some(Instant::now());
+                    tracker.writes.fetch_add(1, Ordering::Relaxed);
+                    let result = db
+                        .run_blocking(move |db| db.write_provider_health_batch(&rows))
+                        .await;
+                    if let Err(e) = result {
+                        log::warn!("更新供应商健康状态失败: {e}");
+                    }
+                }
+                tracker.flush_scheduled.store(false, Ordering::Release);
+                // A result recorded after `take_dirty` saw the flag still set;
+                // pick it up here instead of losing it.
+                if !tracker.has_dirty() || tracker.flush_scheduled.swap(true, Ordering::AcqRel) {
+                    break;
+                }
+            }
+        });
+    }
+}
 
 /// 供应商路由器
 pub struct ProviderRouter {
@@ -18,21 +265,11 @@ pub struct ProviderRouter {
     db: Arc<Database>,
     /// 熔断器管理器 - key 格式: "app_type:provider_id"
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
-    /// FIX-04: per-app failover routing data, valid while the database's
-    /// routing generation is unchanged.
-    failover_cache: std::sync::RwLock<HashMap<String, CachedFailover>>,
+    /// PERF-04: per-app routing snapshots.
+    snapshots: std::sync::RwLock<HashMap<String, Arc<AppRoutingSnapshot>>>,
+    /// PERF-07: in-memory provider health.
+    health: Arc<HealthTracker>,
 }
-
-/// Cached result of the failover-mode routing reads for one app.
-struct CachedFailover {
-    generation: u64,
-    /// `None` when auto-failover is disabled for the app.
-    queue: FailoverQueue,
-}
-
-/// Ordered failover providers and the queue length, or `None` when
-/// auto-failover is disabled.
-type FailoverQueue = Option<(Arc<Vec<Provider>>, usize)>;
 
 impl ProviderRouter {
     /// 创建新的供应商路由器
@@ -40,8 +277,62 @@ impl ProviderRouter {
         Self {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
-            failover_cache: std::sync::RwLock::new(HashMap::new()),
+            snapshots: std::sync::RwLock::new(HashMap::new()),
+            health: Arc::new(HealthTracker::default()),
         }
+    }
+
+    /// PERF-04: the app's routing snapshot — cached while the database's
+    /// routing generation and the device-local current provider are
+    /// unchanged; on a miss it is read on the blocking pool.
+    pub async fn snapshot(&self, app_type: &str) -> Result<Arc<AppRoutingSnapshot>, AppError> {
+        let generation = self.db.routing_generation();
+        let local_current = local_current_provider(app_type);
+        let cached = self.snapshots.read().ok().and_then(|c| {
+            c.get(app_type)
+                .filter(|s| {
+                    s.generation == generation
+                        && (s.failover_enabled || s.local_current == local_current)
+                })
+                .cloned()
+        });
+        if let Some(snapshot) = cached {
+            return Ok(snapshot);
+        }
+        let app = app_type.to_string();
+        let snapshot = Arc::new(
+            self.db
+                .run_blocking(move |db| load_snapshot(db, &app, generation, local_current))
+                .await?,
+        );
+        if let Ok(mut cache) = self.snapshots.write() {
+            cache.insert(app_type.to_string(), snapshot.clone());
+        }
+        Ok(snapshot)
+    }
+
+    /// PERF-04: cost multiplier and pricing-model source for a usage row,
+    /// from the cached snapshot when it holds the provider; otherwise read
+    /// from the database as before.
+    pub async fn resolve_pricing(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> (rust_decimal::Decimal, String) {
+        if let Ok(snapshot) = self.snapshot(app_type).await {
+            if let Some(provider) = snapshot.provider(provider_id) {
+                return crate::proxy::usage::logger::pricing_from_parts(
+                    provider_id,
+                    app_type,
+                    Some(provider),
+                    &snapshot.default_cost_multiplier,
+                    &snapshot.default_pricing_source,
+                );
+            }
+        }
+        crate::proxy::usage::logger::UsageLogger::new(&self.db)
+            .resolve_pricing_config(provider_id, app_type)
+            .await
     }
 
     /// 选择可用的供应商（支持故障转移）
@@ -49,116 +340,35 @@ impl ProviderRouter {
     /// 返回按优先级排序的可用供应商列表：
     /// - 故障转移关闭时：仅返回当前供应商
     /// - 故障转移开启时：仅使用故障转移队列，按队列顺序依次尝试（P1 → P2 → ...）
-    pub async fn select_providers(&self, app_type: &str) -> Result<Vec<Provider>, AppError> {
-        let mut result = Vec::new();
-        let mut total_providers = 0usize;
-        let mut circuit_open_count = 0usize;
+    pub async fn select_providers(&self, app_type: &str) -> Result<Arc<Vec<Provider>>, AppError> {
+        let snapshot = self.snapshot(app_type).await?;
+        let total_providers = snapshot.providers.len();
 
-        // FIX-04: routing data is cached per app and invalidated by the DB's
-        // routing generation; on a miss, the reads run on the blocking pool
-        // (read-only pooled connections), never on a tokio worker.
-        let generation = self.db.routing_generation();
-        let cached = self.failover_cache.read().ok().and_then(|c| {
-            c.get(app_type)
-                .filter(|e| e.generation == generation)
-                .map(|e| e.queue.clone())
-        });
-        let queue = match cached {
-            Some(queue) => queue,
-            None => {
-                let app_owned = app_type.to_string();
-                let queue = self
-                    .db
-                    .run_blocking(move |db| -> Result<FailoverQueue, AppError> {
-                        let auto_failover_enabled = match db.read_proxy_config_for_app(&app_owned) {
-                            Ok(config) => config.map(|c| c.auto_failover_enabled).unwrap_or(false),
-                            Err(e) => {
-                                log::error!(
-                                    "[{app_owned}] 读取 proxy_config 失败: {e}，默认禁用故障转移"
-                                );
-                                false
-                            }
-                        };
-                        if !auto_failover_enabled {
-                            return Ok(None);
-                        }
-                        let mut all_providers = db.get_all_providers(&app_owned)?;
-                        // 使用 DAO 返回的排序结果，确保和前端展示一致
-                        let ordered: Vec<Provider> = db
-                            .get_failover_queue(&app_owned)?
-                            .into_iter()
-                            .filter_map(|item| all_providers.shift_remove(&item.provider_id))
-                            .collect();
-                        let queued = ordered.len();
-                        Ok(Some((Arc::new(ordered), queued)))
-                    })
-                    .await?;
-                if let Ok(mut cache) = self.failover_cache.write() {
-                    cache.insert(
-                        app_type.to_string(),
-                        CachedFailover {
-                            generation,
-                            queue: queue.clone(),
-                        },
-                    );
-                }
-                queue
+        let result = if snapshot.failover_enabled {
+            // 故障转移开启：仅按队列顺序依次尝试，跳过熔断中的供应商
+            let mut available = Vec::with_capacity(total_providers);
+            for (index, provider) in snapshot.providers.iter().enumerate() {
+                let breaker = self.breaker_for(app_type, &provider.id).await;
+                available.push((index, breaker.is_available().await));
             }
+            if available.iter().all(|(_, ok)| *ok) {
+                snapshot.providers.clone()
+            } else {
+                Arc::new(
+                    available
+                        .into_iter()
+                        .filter(|(_, ok)| *ok)
+                        .map(|(i, _)| snapshot.providers[i].clone())
+                        .collect(),
+                )
+            }
+        } else {
+            // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
+            snapshot.providers.clone()
         };
-
-        let snapshot = match queue {
-            Some((ordered, queued)) => RoutingSnapshot::Failover { ordered, queued },
-            None => {
-                // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
-                let app_owned = app_type.to_string();
-                let current = self
-                    .db
-                    .run_blocking(move |db| {
-                        let current_id = AppType::from_str(&app_owned)
-                            .ok()
-                            .and_then(|app_enum| {
-                                crate::settings::get_effective_current_provider(db, &app_enum)
-                                    .ok()
-                                    .flatten()
-                            })
-                            .or_else(|| db.get_current_provider(&app_owned).ok().flatten());
-                        match current_id {
-                            Some(id) => db
-                                .get_provider_by_id(&id, &app_owned)
-                                .map(|p| p.map(Box::new)),
-                            None => Ok(None),
-                        }
-                    })
-                    .await?;
-                RoutingSnapshot::Current(current)
-            }
-        };
-
-        match snapshot {
-            RoutingSnapshot::Failover { ordered, queued } => {
-                // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...）
-                total_providers = queued;
-                for provider in ordered.iter().cloned() {
-                    let circuit_key = format!("{app_type}:{}", provider.id);
-                    let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-
-                    if breaker.is_available().await {
-                        result.push(provider);
-                    } else {
-                        circuit_open_count += 1;
-                    }
-                }
-            }
-            RoutingSnapshot::Current(current) => {
-                if let Some(current) = current {
-                    total_providers = 1;
-                    result.push(*current);
-                }
-            }
-        }
 
         if result.is_empty() {
-            if total_providers > 0 && circuit_open_count == total_providers {
+            if total_providers > 0 {
                 log::warn!("[{app_type}] [FO-004] 所有供应商均已熔断");
                 return Err(AppError::AllProvidersCircuitOpen);
             } else {
@@ -176,12 +386,13 @@ impl ProviderRouter {
     /// - Open：超时到达后切到 HalfOpen 并放行一次探测
     /// - HalfOpen：按限流规则放行探测
     ///
-    /// 注意：调用方必须在请求结束后通过 `record_result()` 释放 HalfOpen 名额，
-    /// 否则会导致该 Provider 长时间无法进入探测状态。
+    /// The returned permit (if any) is released when it is passed to
+    /// `record_result()` or dropped (FIX-28).
     pub async fn allow_provider_request(&self, provider_id: &str, app_type: &str) -> AllowResult {
-        let circuit_key = format!("{app_type}:{provider_id}");
-        let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-        breaker.allow_request().await
+        self.breaker_for(app_type, provider_id)
+            .await
+            .allow_request()
+            .await
     }
 
     /// 记录供应商请求结果
@@ -189,48 +400,27 @@ impl ProviderRouter {
         &self,
         provider_id: &str,
         app_type: &str,
-        used_half_open_permit: bool,
+        permit: Option<HalfOpenPermit>,
         success: bool,
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
-        // 1. 按应用独立获取熔断器配置
-        let failure_threshold = match self.read_app_config(app_type).await {
-            Some(app_config) => app_config.circuit_failure_threshold,
-            None => 5, // 默认值
-        };
-
-        // 2. 更新熔断器状态
-        let circuit_key = format!("{app_type}:{provider_id}");
-        let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-
+        // 1. 更新熔断器状态
+        let breaker = self.breaker_for(app_type, provider_id).await;
         if success {
-            breaker.record_success(used_half_open_permit).await;
+            breaker.record_success(permit).await;
         } else {
-            breaker.record_failure(used_half_open_permit).await;
+            breaker.record_failure(permit).await;
         }
 
-        // 3. 更新数据库健康状态（使用配置的阈值）。
-        // FIX-04: routing decisions use the in-memory breaker updated above; the
-        // persisted health row only feeds the UI, so it is written off the
-        // request path instead of queueing every response behind the writer.
-        let (pid, app) = (provider_id.to_string(), app_type.to_string());
-        let db = self.db.clone();
-        tokio::spawn(async move {
-            let result = db
-                .run_blocking(move |db| {
-                    db.update_provider_health_with_threshold_blocking(
-                        &pid,
-                        &app,
-                        success,
-                        error_msg,
-                        failure_threshold,
-                    )
-                })
-                .await;
-            if let Err(e) = result {
-                log::warn!("更新供应商健康状态失败: {e}");
-            }
-        });
+        // 2. PERF-07: health is kept in memory and flushed at most once per
+        // second; routing decisions use the in-memory breaker above.
+        let failure_threshold = match self.snapshot(app_type).await {
+            Ok(snapshot) => snapshot.app_config.circuit_failure_threshold,
+            Err(_) => CircuitBreakerConfig::default().failure_threshold,
+        };
+        self.health
+            .record(provider_id, app_type, success, error_msg, failure_threshold);
+        self.health.schedule_flush(&self.db);
 
         Ok(())
     }
@@ -247,24 +437,32 @@ impl ProviderRouter {
     pub async fn reset_provider_breaker(&self, provider_id: &str, app_type: &str) {
         let circuit_key = format!("{app_type}:{provider_id}");
         self.reset_circuit_breaker(&circuit_key).await;
+        self.health.reset(provider_id, app_type);
+    }
+
+    /// FIX-32: live breaker statistics (`None` until the provider was routed).
+    pub async fn breaker_stats(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<CircuitBreakerStats> {
+        let breaker = self
+            .circuit_breakers
+            .read()
+            .await
+            .get(&format!("{app_type}:{provider_id}"))
+            .cloned()?;
+        Some(breaker.stats().await)
     }
 
     /// 仅释放 HalfOpen permit，不影响健康统计（neutral 接口）
     ///
     /// 用于整流器等场景：请求结果不应计入 Provider 健康度，
     /// 但仍需释放占用的探测名额，避免 HalfOpen 状态卡死
-    pub async fn release_permit_neutral(
-        &self,
-        provider_id: &str,
-        app_type: &str,
-        used_half_open_permit: bool,
-    ) {
-        if !used_half_open_permit {
-            return;
+    pub fn release_permit_neutral(&self, permit: Option<HalfOpenPermit>) {
+        if let Some(permit) = permit {
+            permit.release();
         }
-        let circuit_key = format!("{app_type}:{provider_id}");
-        let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
-        breaker.release_half_open_permit();
     }
 
     /// 更新所有熔断器的配置（热更新）
@@ -286,64 +484,47 @@ impl ProviderRouter {
         }
     }
 
+    async fn breaker_for(&self, app_type: &str, provider_id: &str) -> Arc<CircuitBreaker> {
+        self.get_or_create_circuit_breaker(&format!("{app_type}:{provider_id}"))
+            .await
+    }
+
     /// 获取或创建熔断器
     async fn get_or_create_circuit_breaker(&self, key: &str) -> Arc<CircuitBreaker> {
         // 先尝试读锁获取
-        {
-            let breakers = self.circuit_breakers.read().await;
-            if let Some(breaker) = breakers.get(key) {
-                return breaker.clone();
-            }
-        }
-
-        // 如果不存在，获取写锁创建
-        let mut breakers = self.circuit_breakers.write().await;
-
-        // 双重检查，防止竞争条件
-        if let Some(breaker) = breakers.get(key) {
+        if let Some(breaker) = self.circuit_breakers.read().await.get(key) {
             return breaker.clone();
         }
 
+        // FIX-30: read the app's config before taking the write lock, so a
+        // slow database never blocks routing for other apps.
         // 从 key 中提取 app_type (格式: "app_type:provider_id")
         let app_type = key.split(':').next().unwrap_or("claude");
-
-        // 按应用独立读取熔断器配置
-        let config = match self.read_app_config(app_type).await {
-            Some(app_config) => crate::proxy::circuit_breaker::CircuitBreakerConfig {
-                failure_threshold: app_config.circuit_failure_threshold,
-                success_threshold: app_config.circuit_success_threshold,
-                timeout_seconds: app_config.circuit_timeout_seconds as u64,
-                error_rate_threshold: app_config.circuit_error_rate_threshold,
-                min_requests: app_config.circuit_min_requests,
-            },
-            None => crate::proxy::circuit_breaker::CircuitBreakerConfig::default(),
+        let config = match self.snapshot(app_type).await {
+            Ok(snapshot) => CircuitBreakerConfig::from(&snapshot.app_config),
+            Err(e) => {
+                log::warn!("[{app_type}] 读取熔断器配置失败，使用默认值: {e}");
+                CircuitBreakerConfig::default()
+            }
         };
 
-        let breaker = Arc::new(CircuitBreaker::new(config));
-        breakers.insert(key.to_string(), breaker.clone());
-
-        breaker
+        let mut breakers = self.circuit_breakers.write().await;
+        // 双重检查，防止竞争条件
+        breakers
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(CircuitBreaker::new(config)))
+            .clone()
     }
-}
 
-/// DB state needed to route one request, read in a single blocking task.
-enum RoutingSnapshot {
-    Failover {
-        ordered: Arc<Vec<Provider>>,
-        queued: usize,
-    },
-    Current(Option<Box<Provider>>),
-}
+    /// PERF-07 test hooks.
+    #[cfg(test)]
+    pub(crate) fn health_writes(&self) -> u64 {
+        self.health.writes.load(Ordering::Relaxed)
+    }
 
-impl ProviderRouter {
-    /// Read an app's proxy config off the async workers (FIX-04).
-    async fn read_app_config(&self, app_type: &str) -> Option<crate::proxy::types::AppProxyConfig> {
-        let app = app_type.to_string();
-        self.db
-            .run_blocking(move |db| db.read_proxy_config_for_app(&app))
-            .await
-            .ok()
-            .flatten()
+    #[cfg(test)]
+    pub(crate) fn health_of(&self, provider_id: &str, app_type: &str) -> Option<ProviderHealth> {
+        self.health.get(provider_id, app_type)
     }
 }
 
@@ -454,7 +635,7 @@ mod tests {
             .unwrap();
 
         let router = ProviderRouter::new(db.clone());
-        let ids = |v: Vec<Provider>| v.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        let ids = |v: Arc<Vec<Provider>>| v.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["a"]);
         // Served from cache while nothing changes.
         assert_eq!(ids(router.select_providers("claude").await.unwrap()), ["a"]);
@@ -569,7 +750,7 @@ mod tests {
         let router = ProviderRouter::new(db.clone());
 
         router
-            .record_result("b", "claude", false, false, Some("fail".to_string()))
+            .record_result("b", "claude", None, false, Some("fail".to_string()))
             .await
             .unwrap();
 
@@ -608,27 +789,161 @@ mod tests {
 
         // 触发熔断：1 次失败
         router
-            .record_result("a", "claude", false, false, Some("fail".to_string()))
+            .record_result("a", "claude", None, false, Some("fail".to_string()))
             .await
             .unwrap();
 
         // 第一次请求：获取 HalfOpen 探测名额
         let first = router.allow_provider_request("a", "claude").await;
         assert!(first.allowed);
-        assert!(first.used_half_open_permit);
+        assert!(first.used_half_open_permit());
 
         // 第二次请求应被拒绝（名额已被占用）
         let second = router.allow_provider_request("a", "claude").await;
         assert!(!second.allowed);
 
         // 使用 release_permit_neutral 释放名额（不影响健康统计）
-        router
-            .release_permit_neutral("a", "claude", first.used_half_open_permit)
-            .await;
+        router.release_permit_neutral(first.permit);
 
         // 第三次请求应被允许（名额已释放）
         let third = router.allow_provider_request("a", "claude").await;
         assert!(third.allowed);
-        assert!(third.used_half_open_permit);
+        assert!(third.used_half_open_permit());
+    }
+
+    async fn failover_db(apps: &[&str]) -> Arc<Database> {
+        let db = Arc::new(Database::memory().unwrap());
+        for app in apps {
+            for id in ["a", "b"] {
+                let p = Provider::with_id(id.into(), id.into(), json!({}), None);
+                db.save_provider(app, &p).unwrap();
+                db.add_to_failover_queue(app, id).unwrap();
+            }
+            let mut config = db.get_proxy_config_for_app(app).await.unwrap();
+            config.auto_failover_enabled = true;
+            db.update_proxy_config_for_app(config).await.unwrap();
+        }
+        db
+    }
+
+    // FIX-30: creating app A's breaker reads A's config without holding the
+    // breaker map's write lock, so routing for app B is not blocked by it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[serial]
+    async fn creating_one_apps_breaker_does_not_block_another_app() {
+        let _home = TempHome::new();
+        let db = failover_db(&["claude", "codex"]).await;
+        let router = Arc::new(ProviderRouter::new(db.clone()));
+        // App B (codex) is warm: snapshot and breakers exist.
+        router.select_providers("codex").await.unwrap();
+
+        // Stall every database access while A's breaker is created.
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let holder = {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                let _conn = db.conn.lock().unwrap();
+                locked_tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(800));
+            })
+        };
+        locked_rx.recv().unwrap();
+        let creating_a = {
+            let router = router.clone();
+            tokio::spawn(async move { router.allow_provider_request("a", "claude").await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        let started = std::time::Instant::now();
+        let b = router.allow_provider_request("a", "codex").await;
+        assert!(b.allowed);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(300),
+            "app B waited {:?} for app A's breaker",
+            started.elapsed()
+        );
+        assert!(creating_a.await.unwrap().allowed);
+        holder.join().unwrap();
+    }
+
+    // PERF-04: at steady state routing needs no database access at all.
+    #[tokio::test]
+    #[serial]
+    async fn steady_state_routing_does_not_touch_the_database() {
+        let _home = TempHome::new();
+        let db = failover_db(&["claude"]).await;
+        let router = ProviderRouter::new(db.clone());
+        router.select_providers("claude").await.unwrap();
+        let before = db.access_count();
+        for _ in 0..50 {
+            router.select_providers("claude").await.unwrap();
+            router.snapshot("claude").await.unwrap();
+            router.resolve_pricing("a", "claude").await;
+            let permit = router.allow_provider_request("a", "claude").await.permit;
+            router
+                .record_result("a", "claude", permit, true, None)
+                .await
+                .unwrap();
+        }
+        // The only accesses are the batched health flushes (writes).
+        assert!(db.access_count() - before <= router.health_writes());
+    }
+
+    // PERF-07: health counters are exact under concurrency and written in
+    // batches, at most once per second.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[serial]
+    async fn concurrent_results_give_exact_health_and_batched_writes() {
+        let _home = TempHome::new();
+        let db = failover_db(&["claude"]).await;
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.circuit_failure_threshold = 1000;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        let router = Arc::new(ProviderRouter::new(db.clone()));
+
+        let started = std::time::Instant::now();
+        let mut tasks = Vec::new();
+        for i in 0..100 {
+            let router = router.clone();
+            tasks.push(tokio::spawn(async move {
+                // Spread the results over ~1.5 s.
+                tokio::time::sleep(std::time::Duration::from_millis(i * 15)).await;
+                router
+                    .record_result("a", "claude", None, false, Some(format!("e{i}")))
+                    .await
+                    .unwrap();
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        let health = router.health_of("a", "claude").unwrap();
+        assert_eq!(health.consecutive_failures, 100);
+        assert!(health.is_healthy, "threshold 1000 not reached");
+
+        // Let the last batch land, then compare with the stored row.
+        tokio::time::sleep(HEALTH_FLUSH_INTERVAL + std::time::Duration::from_millis(500)).await;
+        let stored = db.get_provider_health("a", "claude").await.unwrap();
+        assert_eq!(stored.consecutive_failures, 100);
+        let elapsed = started.elapsed().as_secs_f64();
+        let writes = router.health_writes();
+        assert!(
+            writes as f64 <= elapsed.ceil() + 1.0,
+            "{writes} health writes in {elapsed:.1}s"
+        );
+        assert!(writes >= 1);
+
+        // A success resets the counter.
+        router
+            .record_result("a", "claude", None, true, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            router
+                .health_of("a", "claude")
+                .unwrap()
+                .consecutive_failures,
+            0
+        );
     }
 }

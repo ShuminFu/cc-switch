@@ -17,24 +17,9 @@ impl RequestForwarder {
         if request_is_streaming {
             return self.prime_streaming_response(response).await;
         }
-
-        if self.non_streaming_timeout.is_zero() {
-            return Ok(response);
-        }
-
-        let status = response.status();
-        let headers = response.headers().clone();
-        let body_timeout = self.non_streaming_timeout;
-        let body = tokio::time::timeout(body_timeout, response.bytes())
-            .await
-            .map_err(|_| {
-                ProxyError::Timeout(crate::tr!(
-                    "proxy.bodyReadTimeout",
-                    secs = body_timeout.as_secs()
-                ))
-            })??;
-
-        Ok(ProxyResponse::buffered(status, headers, body))
+        // Non-streaming bodies were already buffered within the `total` limit
+        // by `send_upstream` (FIX-31) when a limit is configured.
+        Ok(response)
     }
 
     /// Some Anthropic-compatible gateways return an Anthropic error envelope with
@@ -104,17 +89,16 @@ impl RequestForwarder {
         let mut utf8_remainder = Vec::new();
 
         loop {
-            let next = if self.streaming_first_byte_timeout.is_zero() {
-                stream.next().await
-            } else {
-                tokio::time::timeout(self.streaming_first_byte_timeout, stream.next())
+            let next = match self.timeouts.first_byte {
+                None => stream.next().await,
+                Some(limit) => tokio::time::timeout(limit, stream.next())
                     .await
                     .map_err(|_| {
                         ProxyError::Timeout(format!(
                             "Responses stream produced no semantic output within {}s",
-                            self.streaming_first_byte_timeout.as_secs()
+                            limit.as_secs()
                         ))
-                    })?
+                    })?,
             };
 
             let Some(chunk) = next else {
@@ -176,23 +160,23 @@ impl RequestForwarder {
         &self,
         response: ProxyResponse,
     ) -> Result<ProxyResponse, ProxyError> {
-        if self.streaming_first_byte_timeout.is_zero() {
+        let Some(timeout) = self.timeouts.first_byte else {
             return Ok(response);
-        }
+        };
 
         let status = response.status();
         let headers = response.headers().clone();
-        let timeout = self.streaming_first_byte_timeout;
         let mut stream = Box::pin(response.bytes_stream());
+        let no_data = || {
+            ProxyError::Timeout(crate::tr!(
+                "proxy.firstChunkTimeoutNoData",
+                secs = timeout.as_secs()
+            ))
+        };
 
         let first = tokio::time::timeout(timeout, stream.next())
             .await
-            .map_err(|_| {
-                ProxyError::Timeout(crate::tr!(
-                    "proxy.firstChunkTimeoutNoData",
-                    secs = timeout.as_secs()
-                ))
-            })?;
+            .map_err(|_| no_data())?;
 
         let Some(first) = first else {
             return Err(ProxyError::ForwardFailed(crate::tr!(
@@ -200,8 +184,13 @@ impl RequestForwarder {
             )));
         };
 
-        let first = first
-            .map_err(|e| ProxyError::ForwardFailed(crate::tr!("proxy.firstChunkReadFailed", e)))?;
+        let first = first.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::TimedOut {
+                no_data()
+            } else {
+                ProxyError::ForwardFailed(crate::tr!("proxy.firstChunkReadFailed", e))
+            }
+        })?;
 
         let replay = futures::stream::once(async move { Ok(first) }).chain(stream);
         Ok(ProxyResponse::streamed(status, headers, replay))

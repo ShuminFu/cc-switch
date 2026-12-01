@@ -49,8 +49,12 @@ fn test_forwarder(
         rectifier_config: RectifierConfig::default(),
         optimizer_config: OptimizerConfig::default(),
         copilot_optimizer_config: CopilotOptimizerConfig::default(),
-        non_streaming_timeout,
-        streaming_first_byte_timeout,
+        timeouts: TimeoutPolicy {
+            first_byte: (!streaming_first_byte_timeout.is_zero())
+                .then_some(streaming_first_byte_timeout),
+            idle: None,
+            total: (!non_streaming_timeout.is_zero()).then_some(non_streaming_timeout),
+        },
         max_attempts: 1,
     }
 }
@@ -323,7 +327,7 @@ async fn non_streaming_success_is_buffered_before_marking_provider_successful() 
     );
 
     let prepared = forwarder
-        .prepare_success_response_for_failover(response, false)
+        .apply_body_timeouts(response, false, std::time::Instant::now())
         .await
         .expect("response should be buffered");
 
@@ -345,7 +349,7 @@ async fn non_streaming_body_read_error_is_retryable_before_success_record() {
     );
 
     let err = match forwarder
-        .prepare_success_response_for_failover(response, false)
+        .apply_body_timeouts(response, false, std::time::Instant::now())
         .await
     {
         Ok(_) => panic!("body read errors should fail the attempt"),

@@ -563,3 +563,81 @@ pub(crate) fn initialize_common_config_snippets(state: &store::AppState) {
         }
     }
 }
+
+// QA-10: startup restore and import paths, including their error paths.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::test_upstream::TestHome;
+    use serial_test::serial;
+    use std::sync::Arc;
+
+    async fn state_with_free_port() -> store::AppState {
+        let db = Arc::new(database::Database::memory().expect("memory db"));
+        let mut config = db.get_proxy_config().await.expect("proxy config");
+        config.listen_port = 0;
+        db.update_proxy_config(config).await.expect("save config");
+        store::AppState::new(db)
+    }
+
+    #[test]
+    fn startup_restore_covers_every_takeover_app() {
+        let apps: Vec<_> = proxy_startup_app_types().collect();
+        for app in ["claude", "codex", "gemini", "grokbuild"] {
+            assert!(apps.contains(&app), "{app} missing from {apps:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
+    async fn nothing_enabled_means_no_proxy_is_started() {
+        let _home = TestHome::new();
+        let state = state_with_free_port().await;
+        restore_proxy_state_on_startup(&state).await;
+        assert!(!state.proxy_service.is_running().await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
+    async fn a_failed_restore_clears_the_app_state_so_it_is_not_retried() {
+        let _home = TestHome::new();
+        let state = state_with_free_port().await;
+        // Claude takeover was on, but its live config is gone: the restore
+        // fails and the flag is cleared instead of retried on every start.
+        let mut config = state.db.get_proxy_config_for_app("claude").await.unwrap();
+        config.enabled = true;
+        state.db.update_proxy_config_for_app(config).await.unwrap();
+
+        restore_proxy_state_on_startup(&state).await;
+
+        let config = state.db.get_proxy_config_for_app("claude").await.unwrap();
+        assert!(!config.enabled);
+        assert!(enabled_proxy_apps_on_startup(&state.db).await.is_empty());
+        let _ = state.proxy_service.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial]
+    async fn startup_tolerates_corrupt_live_files() {
+        let _home = TestHome::new();
+        let claude_dir = crate::config::get_claude_config_dir();
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::write(claude_dir.join("settings.json"), "{ not json").unwrap();
+        std::fs::write(crate::config::get_claude_mcp_path(), "{ not json").unwrap();
+        let state = state_with_free_port().await;
+
+        initialize_common_config_snippets(&state);
+        run_startup_imports(&state);
+
+        // Nothing was imported from the corrupt files, the one-time
+        // migration is marked done, and the database is still usable.
+        assert!(state.db.is_legacy_common_config_migrated().unwrap());
+        assert!(state
+            .db
+            .get_all_mcp_servers()
+            .unwrap()
+            .values()
+            .all(|s| !s.apps.claude));
+        assert!(state.db.get_all_providers("claude").is_ok());
+    }
+}

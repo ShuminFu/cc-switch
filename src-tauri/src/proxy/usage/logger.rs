@@ -218,16 +218,6 @@ impl<'a> UsageLogger<'a> {
                     "1".to_string()
                 }
             };
-        let default_multiplier = match Decimal::from_str(&default_multiplier_raw) {
-            Ok(value) => value,
-            Err(e) => {
-                log::warn!(
-                    "[USG-003] 默认倍率解析失败 (app_type={app_type}): {default_multiplier_raw} - {e}"
-                );
-                Decimal::from(1)
-            }
-        };
-
         let default_pricing_source_raw =
             match self.db.get_pricing_model_source(default_app_type).await {
                 Ok(value) => value,
@@ -236,16 +226,6 @@ impl<'a> UsageLogger<'a> {
                     PRICING_SOURCE_RESPONSE.to_string()
                 }
             };
-        let default_pricing_source = if default_pricing_source_raw == PRICING_SOURCE_RESPONSE
-            || default_pricing_source_raw == PRICING_SOURCE_REQUEST
-        {
-            default_pricing_source_raw
-        } else {
-            log::warn!(
-                "[USG-003] 默认计费模式无效 (app_type={app_type}): {default_pricing_source_raw}"
-            );
-            PRICING_SOURCE_RESPONSE.to_string()
-        };
 
         let provider = self
             .db
@@ -253,42 +233,13 @@ impl<'a> UsageLogger<'a> {
             .ok()
             .flatten();
 
-        let (provider_multiplier, provider_pricing_source) = provider
-            .as_ref()
-            .and_then(|p| p.meta.as_ref())
-            .map(|meta| {
-                (
-                    meta.cost_multiplier.as_deref(),
-                    meta.pricing_model_source.as_deref(),
-                )
-            })
-            .unwrap_or((None, None));
-
-        let cost_multiplier = match provider_multiplier {
-            Some(value) => match Decimal::from_str(value) {
-                Ok(parsed) => parsed,
-                Err(e) => {
-                    log::warn!(
-                        "[USG-003] 供应商倍率解析失败 (provider_id={provider_id}): {value} - {e}"
-                    );
-                    default_multiplier
-                }
-            },
-            None => default_multiplier,
-        };
-
-        let pricing_model_source = match provider_pricing_source {
-            Some(value) if value == PRICING_SOURCE_RESPONSE || value == PRICING_SOURCE_REQUEST => {
-                value.to_string()
-            }
-            Some(value) => {
-                log::warn!("[USG-003] 供应商计费模式无效 (provider_id={provider_id}): {value}");
-                default_pricing_source.clone()
-            }
-            None => default_pricing_source.clone(),
-        };
-
-        (cost_multiplier, pricing_model_source)
+        pricing_from_parts(
+            provider_id,
+            app_type,
+            provider.as_ref(),
+            &default_multiplier_raw,
+            &default_pricing_source_raw,
+        )
     }
 
     /// 计算并记录请求
@@ -349,6 +300,74 @@ impl<'a> UsageLogger<'a> {
 
         self.log_request(&log)
     }
+}
+
+/// Effective cost multiplier and pricing-model source from the provider's
+/// overrides and the app's global defaults (PERF-04: shared by the DB path
+/// above and the router's cached snapshot).
+pub(crate) fn pricing_from_parts(
+    provider_id: &str,
+    app_type: &str,
+    provider: Option<&crate::provider::Provider>,
+    default_multiplier_raw: &str,
+    default_pricing_source_raw: &str,
+) -> (Decimal, String) {
+    let default_multiplier = match Decimal::from_str(default_multiplier_raw) {
+        Ok(value) => value,
+        Err(e) => {
+            log::warn!(
+                "[USG-003] 默认倍率解析失败 (app_type={app_type}): {default_multiplier_raw} - {e}"
+            );
+            Decimal::from(1)
+        }
+    };
+
+    let default_pricing_source = if default_pricing_source_raw == PRICING_SOURCE_RESPONSE
+        || default_pricing_source_raw == PRICING_SOURCE_REQUEST
+    {
+        default_pricing_source_raw.to_string()
+    } else {
+        log::warn!(
+            "[USG-003] 默认计费模式无效 (app_type={app_type}): {default_pricing_source_raw}"
+        );
+        PRICING_SOURCE_RESPONSE.to_string()
+    };
+
+    let (provider_multiplier, provider_pricing_source) = provider
+        .and_then(|p| p.meta.as_ref())
+        .map(|meta| {
+            (
+                meta.cost_multiplier.as_deref(),
+                meta.pricing_model_source.as_deref(),
+            )
+        })
+        .unwrap_or((None, None));
+
+    let cost_multiplier = match provider_multiplier {
+        Some(value) => match Decimal::from_str(value) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                log::warn!(
+                    "[USG-003] 供应商倍率解析失败 (provider_id={provider_id}): {value} - {e}"
+                );
+                default_multiplier
+            }
+        },
+        None => default_multiplier,
+    };
+
+    let pricing_model_source = match provider_pricing_source {
+        Some(value) if value == PRICING_SOURCE_RESPONSE || value == PRICING_SOURCE_REQUEST => {
+            value.to_string()
+        }
+        Some(value) => {
+            log::warn!("[USG-003] 供应商计费模式无效 (provider_id={provider_id}): {value}");
+            default_pricing_source
+        }
+        None => default_pricing_source,
+    };
+
+    (cost_multiplier, pricing_model_source)
 }
 
 #[cfg(test)]

@@ -294,3 +294,31 @@ async fn disable_takeover_for_app_sync_runs_from_a_blocking_thread() {
             .enabled
     );
 }
+
+// ─── QA-10: lifecycle.rs error paths ─────────────────────────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lifecycle_error_paths_when_stopped_or_port_taken() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let db = Arc::new(Database::memory().expect("init db"));
+    let mut config = db.get_proxy_config().await.unwrap();
+    config.listen_port = taken.local_addr().unwrap().port();
+    db.update_proxy_config(config).await.unwrap();
+    let service = ProxyService::new(db.clone());
+
+    // Stopping a stopped proxy is an error; breaker queries are harmless.
+    assert!(service.stop().await.is_err());
+    assert!(service
+        .reset_provider_circuit_breaker("p", "claude")
+        .await
+        .is_ok());
+    assert!(service
+        .get_circuit_breaker_stats("p", "claude")
+        .await
+        .is_none());
+
+    // A port in use: start fails and nothing is left running.
+    assert!(service.start().await.is_err());
+    assert!(!service.is_running().await);
+    assert!(!service.get_status().await.unwrap().running);
+}

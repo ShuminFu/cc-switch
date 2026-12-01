@@ -186,6 +186,27 @@ pub struct AppProxyConfig {
     pub circuit_min_requests: u32,
 }
 
+/// FIX-30: the one set of fallback values for a missing `proxy_config` row;
+/// `CircuitBreakerConfig::default()` is derived from it.
+impl Default for AppProxyConfig {
+    fn default() -> Self {
+        Self {
+            app_type: String::new(),
+            enabled: false,
+            auto_failover_enabled: false,
+            max_retries: 3,
+            streaming_first_byte_timeout: 60,
+            streaming_idle_timeout: 120,
+            non_streaming_timeout: 600,
+            circuit_failure_threshold: 4,
+            circuit_success_threshold: 2,
+            circuit_timeout_seconds: 60,
+            circuit_error_rate_threshold: 0.6,
+            circuit_min_requests: 10,
+        }
+    }
+}
+
 /// 整流器配置
 ///
 /// 存储在 settings 表中

@@ -406,3 +406,262 @@ async fn concurrent_failures_fail_over_to_the_healthy_provider() {
 
     service.stop().await.expect("stop");
 }
+
+// ─── FIX-29: stream failures reach the breaker ───────────────
+
+fn streaming_body() -> String {
+    serde_json::json!({
+        "model": "claude-test",
+        "max_tokens": 16,
+        "stream": true,
+        "messages": [{"role": "user", "content": "hi"}]
+    })
+    .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial]
+async fn provider_that_drops_every_stream_halfway_opens_its_breaker() {
+    use super::circuit_breaker::CircuitState;
+    use super::test_upstream::{RawReply, RawUpstream};
+
+    let _home = TestHome::new();
+    let a = RawUpstream::spawn(RawReply::HalfStream).await;
+    let b = MockUpstream::spawn("b").await;
+    let db = db_with_claude_providers(&[a.claude_provider("a"), b.claude_provider("b")]).await;
+    let mut app_config = db.get_proxy_config_for_app("claude").await.unwrap();
+    app_config.enabled = true;
+    app_config.auto_failover_enabled = true;
+    app_config.circuit_failure_threshold = 2;
+    app_config.circuit_min_requests = 100;
+    app_config.circuit_timeout_seconds = 600;
+    db.update_proxy_config_for_app(app_config).await.unwrap();
+    db.add_to_failover_queue("claude", "a").unwrap();
+    db.add_to_failover_queue("claude", "b").unwrap();
+    let token = token(&db);
+
+    let service = ProxyService::new(db.clone());
+    let info = service.start().await.expect("start");
+    let client = client();
+
+    for _ in 0..2 {
+        let resp = client
+            .post(format!("http://127.0.0.1:{}/v1/messages", info.port))
+            .header("content-type", "application/json")
+            .header("x-api-key", &token)
+            .body(streaming_body())
+            .send()
+            .await
+            .unwrap();
+        // Headers (and the first event) arrived: the client sees a 200 whose
+        // body is then cut off.
+        assert_eq!(resp.status().as_u16(), 200);
+        let _ = resp.bytes().await;
+    }
+
+    // The verdicts are recorded when the streams end.
+    let mut state = None;
+    for _ in 0..100 {
+        state = service
+            .get_circuit_breaker_stats("a", "claude")
+            .await
+            .map(|s| s.state);
+        if state == Some(CircuitState::Open) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(state, Some(CircuitState::Open), "two truncated streams");
+
+    let a_hits = a.requests().len();
+    let resp = post_messages(&client, info.port, &token).await.unwrap();
+    assert_eq!(response_text(resp).await, "hello from b");
+    assert_eq!(a.requests().len(), a_hits, "open circuit skips provider a");
+    let b_stats = service
+        .get_circuit_breaker_stats("b", "claude")
+        .await
+        .expect("b was routed");
+    assert_eq!(b_stats.state, CircuitState::Closed);
+
+    service.stop().await.expect("stop");
+    assert!(service
+        .get_circuit_breaker_stats("a", "claude")
+        .await
+        .is_none());
+}
+
+// ─── FIX-32 ───────────────────────────────────────────────────
+
+/// Read one HTTP/1.1 response (Content-Length or chunked) from `stream`.
+async fn read_response(stream: &mut tokio::net::TcpStream, buf: &mut Vec<u8>) -> (u16, String) {
+    use tokio::io::AsyncReadExt;
+    async fn fill(stream: &mut tokio::net::TcpStream, buf: &mut Vec<u8>) {
+        let mut chunk = [0u8; 4096];
+        let n = stream.read(&mut chunk).await.unwrap();
+        assert!(n > 0, "connection closed early");
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let head_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        fill(stream, buf).await;
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+    let status = head[9..12].parse().unwrap();
+    let body_end = if let Some(len) = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .map(|v| v.trim().parse::<usize>().unwrap())
+    {
+        while buf.len() < head_end + len {
+            fill(stream, buf).await;
+        }
+        head_end + len
+    } else {
+        loop {
+            if let Some(pos) = buf[head_end..].windows(5).position(|w| w == b"0\r\n\r\n") {
+                break head_end + pos + 5;
+            }
+            fill(stream, buf).await;
+        }
+    };
+    let body = String::from_utf8_lossy(&buf[head_end..body_end]).into_owned();
+    buf.drain(..body_end);
+    (status, body)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial]
+async fn requests_on_one_keep_alive_connection_keep_their_own_header_case() {
+    use super::test_upstream::{RawReply, RawUpstream};
+    use tokio::io::AsyncWriteExt;
+
+    let _home = TestHome::new();
+    let upstream = RawUpstream::spawn(RawReply::Json).await;
+    let db = db_with_claude_providers(&[upstream.claude_provider("r")]).await;
+    let token = token(&db);
+    let service = ProxyService::new(db.clone());
+    let info = service.start().await.expect("start");
+
+    let body =
+        r#"{"model":"claude-test","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
+    let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", info.port))
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    for version_header in ["Anthropic-Version", "anthropic-version"] {
+        let request = format!(
+            "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n\
+             X-Api-Key: {token}\r\n{version_header}: 2023-06-01\r\nX-Case-Probe: {version_header}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            info.port,
+            body.len()
+        );
+        conn.write_all(request.as_bytes()).await.unwrap();
+        let (status, text) = read_response(&mut conn, &mut buf).await;
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains("hello from raw"), "{text}");
+    }
+
+    let requests = upstream.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0]
+            .head
+            .contains("\r\nAnthropic-Version: 2023-06-01\r\n"),
+        "{}",
+        requests[0].head
+    );
+    assert!(
+        requests[1]
+            .head
+            .contains("\r\nanthropic-version: 2023-06-01\r\n"),
+        "{}",
+        requests[1].head
+    );
+
+    service.stop().await.expect("stop");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn malformed_client_json_is_a_bad_request() {
+    let _home = TestHome::new();
+    let upstream = MockUpstream::spawn("a").await;
+    let db = db_with_claude_providers(&[upstream.claude_provider("a")]).await;
+    let token = token(&db);
+    let service = ProxyService::new(db.clone());
+    let info = service.start().await.expect("start");
+
+    for path in ["/v1/messages", "/v1/chat/completions", "/v1/responses"] {
+        let resp = client()
+            .post(format!("http://127.0.0.1:{}{path}", info.port))
+            .header("content-type", "application/json")
+            .header("x-api-key", &token)
+            .body("{not json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{path}");
+    }
+    assert_eq!(upstream.hit_count(), 0);
+    service.stop().await.expect("stop");
+}
+
+// ─── PERF-04: database accesses per proxied request ──────────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial]
+async fn steady_state_proxying_costs_at_most_one_db_read_per_request() {
+    let _home = TestHome::new();
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let upstream = MockUpstream::spawn("a").await;
+    // On-disk WAL database: usage rows go through the background writer,
+    // as in the app.
+    let dir = tempfile::tempdir().unwrap();
+    let db = std::sync::Arc::new(
+        crate::database::Database::init_at(&dir.path().join("cc-switch.db")).unwrap(),
+    );
+    let mut config = db.get_proxy_config().await.unwrap();
+    config.listen_port = 0;
+    db.update_proxy_config(config).await.unwrap();
+    db.save_provider("claude", &upstream.claude_provider("a"))
+        .unwrap();
+    db.set_current_provider("claude", "a").unwrap();
+    // As in the app, the device-local current provider matches (otherwise
+    // every request would trigger the "switch to the provider used" path).
+    crate::settings::set_current_provider(&crate::app_config::AppType::Claude, Some("a")).unwrap();
+    let token = token(&db);
+    let service = ProxyService::new(db.clone());
+    let info = service.start().await.expect("start");
+    let client = client();
+
+    // Warm-up: snapshot, token cache, breaker and connection pools.
+    for _ in 0..3 {
+        let resp = post_messages(&client, info.port, &token).await.unwrap();
+        assert_eq!(response_text(resp).await, "hello from a");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    db.flush_usage_logs();
+
+    const N: u64 = 20;
+    let before = db.access_count();
+    let started = std::time::Instant::now();
+    for _ in 0..N {
+        let resp = post_messages(&client, info.port, &token).await.unwrap();
+        assert_eq!(response_text(resp).await, "hello from a");
+    }
+    // Let the spawned usage-log and health tasks finish.
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let accesses = db.access_count() - before;
+    // Health rows are flushed at most once per second (PERF-07).
+    let health_flushes = started.elapsed().as_secs() + 1;
+    println!("{accesses} DB accesses for {N} proxied requests (≤ {health_flushes} health flushes)");
+    assert!(
+        accesses <= N + health_flushes,
+        "{accesses} DB accesses for {N} requests"
+    );
+
+    service.stop().await.expect("stop");
+}

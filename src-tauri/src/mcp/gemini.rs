@@ -143,3 +143,90 @@ pub fn remove_server_from_gemini(id: &str) -> Result<(), AppError> {
     // 写回
     crate::gemini_mcp::set_mcp_servers_map(&current)
 }
+
+// QA-10: unit tests for the sync / import paths, including their error paths.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::test_upstream::TestHome;
+    use serde_json::json;
+    use serial_test::serial;
+
+    fn entry(enabled: bool, server: Value) -> Value {
+        json!({ "enabled": enabled, "server": server })
+    }
+
+    fn settings_path() -> std::path::PathBuf {
+        crate::gemini_config::get_gemini_settings_path()
+    }
+
+    #[test]
+    #[serial]
+    fn sync_is_a_no_op_when_gemini_is_not_installed() {
+        let _home = TestHome::new();
+        let mut config = MultiAppConfig::default();
+        config
+            .mcp
+            .gemini
+            .servers
+            .insert("a".into(), entry(true, json!({"command": "npx"})));
+        sync_enabled_to_gemini(&config).unwrap();
+        sync_single_server_to_gemini(&config, "a", &json!({"command": "x"})).unwrap();
+        remove_server_from_gemini("a").unwrap();
+        assert!(!crate::gemini_config::get_gemini_dir().exists());
+    }
+
+    #[test]
+    #[serial]
+    fn sync_writes_only_enabled_valid_servers_and_keeps_other_settings() {
+        let _home = TestHome::new();
+        std::fs::create_dir_all(crate::gemini_config::get_gemini_dir()).unwrap();
+        std::fs::write(settings_path(), json!({"theme": "dark"}).to_string()).unwrap();
+        let mut config = MultiAppConfig::default();
+        let servers = &mut config.mcp.gemini.servers;
+        servers.insert("on".into(), entry(true, json!({"command": "npx"})));
+        servers.insert("off".into(), entry(false, json!({"command": "npx"})));
+        servers.insert("broken".into(), json!({"enabled": true}));
+        sync_enabled_to_gemini(&config).unwrap();
+        let written = crate::gemini_mcp::read_mcp_servers_map().unwrap();
+        assert_eq!(written.keys().collect::<Vec<_>>(), ["on"]);
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(settings_path()).unwrap()).unwrap();
+        assert_eq!(raw["theme"], "dark");
+
+        sync_single_server_to_gemini(&config, "extra", &json!({"command": "uvx"})).unwrap();
+        remove_server_from_gemini("on").unwrap();
+        let written = crate::gemini_mcp::read_mcp_servers_map().unwrap();
+        assert_eq!(written.keys().collect::<Vec<_>>(), ["extra"]);
+    }
+
+    #[test]
+    #[serial]
+    fn import_reports_a_corrupt_file_and_skips_invalid_servers() {
+        let _home = TestHome::new();
+        let mut config = MultiAppConfig::default();
+        assert_eq!(import_from_gemini(&mut config).unwrap(), 0);
+
+        std::fs::create_dir_all(crate::gemini_config::get_gemini_dir()).unwrap();
+        std::fs::write(settings_path(), "{ not json").unwrap();
+        assert!(import_from_gemini(&mut config).is_err());
+        assert!(remove_server_from_gemini("x").is_err());
+
+        std::fs::write(
+            settings_path(),
+            json!({"mcpServers": {
+                "http": {"httpUrl": "https://mcp.example/x"},
+                "stdio": {"command": "npx"},
+                "bad": {"args": ["no command or url"]},
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(import_from_gemini(&mut config).unwrap(), 2);
+        let servers = config.mcp.servers.as_ref().unwrap();
+        assert!(servers["http"].apps.gemini && !servers["http"].apps.claude);
+        assert_eq!(servers["http"].server["type"], "http");
+        assert!(!servers.contains_key("bad"));
+        assert_eq!(import_from_gemini(&mut config).unwrap(), 0);
+    }
+}

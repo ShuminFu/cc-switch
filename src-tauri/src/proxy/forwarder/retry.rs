@@ -15,7 +15,8 @@ pub(super) struct AttemptCtx<'a> {
     pub(super) headers: &'a axum::http::HeaderMap,
     pub(super) extensions: &'a Extensions,
     pub(super) adapter: &'a dyn ProviderAdapter,
-    pub(super) used_half_open_permit: bool,
+    /// FIX-28: HalfOpen probe slot held by this attempt (freed on drop).
+    pub(super) permit: std::sync::Mutex<Option<HalfOpenPermit>>,
 }
 
 /// Rectifier retry markers. Held per provider so a marker never short-circuits
@@ -53,6 +54,16 @@ fn refresh_success_rate(status: &mut ProxyStatus) {
     }
 }
 
+impl AttemptCtx<'_> {
+    /// Take the HalfOpen permit to hand it to the breaker (at most once).
+    pub(super) fn take_permit(&self) -> Option<HalfOpenPermit> {
+        self.permit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+}
+
 impl RequestForwarder {
     pub(super) async fn forward_attempt(
         &self,
@@ -82,10 +93,22 @@ impl RequestForwarder {
     ) -> ForwardResult {
         let provider = ctx.provider;
         let app_type_str = ctx.app_type_str;
-        // 普通闭合熔断状态异步记录，避免阻塞流式首包返回；
-        // HalfOpen 探测仍同步等待，保证 permit 与熔断状态及时释放。
-        self.record_success_result(&provider.id, app_type_str, ctx.used_half_open_permit)
-            .await;
+        // FIX-29: a streamed response is only a success once the stream ends
+        // cleanly; its verdict (and HalfOpen permit) travel with the response.
+        let stream_health = if response.is_sse() {
+            Some(StreamHealthReporter {
+                router: self.router.clone(),
+                provider_id: provider.id.clone(),
+                app_type: app_type_str.to_string(),
+                permit: ctx.take_permit(),
+            })
+        } else {
+            // 普通闭合熔断状态异步记录；HalfOpen 探测仍同步等待，保证 permit 与
+            // 熔断状态及时释放。
+            self.record_success_result(&provider.id, app_type_str, ctx.take_permit())
+                .await;
+            None
+        };
 
         // 更新当前应用类型使用的 provider
         {
@@ -125,6 +148,7 @@ impl RequestForwarder {
             claude_api_format,
             outbound_model,
             connection_guard: None,
+            stream_health,
         }
     }
 
@@ -143,13 +167,7 @@ impl RequestForwarder {
         ctx: &AttemptCtx<'_>,
         error: ProxyError,
     ) -> ForwardError {
-        self.router
-            .release_permit_neutral(
-                &ctx.provider.id,
-                ctx.app_type_str,
-                ctx.used_half_open_permit,
-            )
-            .await;
+        self.router.release_permit_neutral(ctx.take_permit());
         self.record_failed_request(error.to_string()).await;
         ForwardError {
             error,
@@ -182,7 +200,7 @@ impl RequestForwarder {
                 .record_result(
                     &ctx.provider.id,
                     ctx.app_type_str,
-                    ctx.used_half_open_permit,
+                    ctx.take_permit(),
                     false,
                     Some(retry_err.to_string()),
                 )
@@ -361,7 +379,7 @@ impl RequestForwarder {
                     .record_result(
                         &ctx.provider.id,
                         ctx.app_type_str,
-                        ctx.used_half_open_permit,
+                        ctx.take_permit(),
                         false,
                         Some(error.to_string()),
                     )

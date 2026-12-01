@@ -29,6 +29,33 @@ use std::time::{Duration, Instant};
 
 pub(crate) type ReaderPool = r2d2::Pool<SqliteConnectionManager>;
 
+/// The writer connection's mutex. PERF-04: counts every acquisition (and,
+/// through [`Database::read_conn`], every pooled read) so tests can assert
+/// how many database accesses a proxied request costs.
+pub(crate) struct ConnMutex {
+    inner: Mutex<Connection>,
+    accesses: std::sync::atomic::AtomicU64,
+}
+
+impl ConnMutex {
+    pub(crate) fn new(conn: Connection) -> Self {
+        Self {
+            inner: Mutex::new(conn),
+            accesses: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn lock(&self) -> std::sync::LockResult<MutexGuard<'_, Connection>> {
+        self.count_access();
+        self.inner.lock()
+    }
+
+    fn count_access(&self) {
+        self.accesses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Number of read-only connections kept by the pool.
 const READER_POOL_SIZE: u32 = 4;
 /// Flush the usage-log batch at least this often.
@@ -291,7 +318,10 @@ impl Database {
     pub(crate) fn read_conn(&self) -> Result<ReadConn<'_>, AppError> {
         if let Some(pool) = &self.readers {
             match pool.get() {
-                Ok(c) => return Ok(ReadConn::Pooled(Box::new(c))),
+                Ok(c) => {
+                    self.conn.count_access();
+                    return Ok(ReadConn::Pooled(Box::new(c)));
+                }
                 Err(e) => log::warn!("只读连接池获取失败，回退到写连接: {e}"),
             }
         }
@@ -299,6 +329,15 @@ impl Database {
             .lock()
             .map(ReadConn::Writer)
             .map_err(|e| AppError::Database(format!("Mutex lock failed: {e}")))
+    }
+
+    /// PERF-04: database accesses (writer-lock acquisitions and pooled reads)
+    /// since this database was opened.
+    #[cfg(test)]
+    pub(crate) fn access_count(&self) -> u64 {
+        self.conn
+            .accesses
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether reads are served by a separate pool (WAL on-disk database).

@@ -249,3 +249,50 @@ async fn takeover_status_reports_enabled_registry_apps_only() {
         json!({"claude": false, "codex": true, "gemini": false, "grokbuild": true, "opencode": false, "openclaw": false})
     );
 }
+
+// ─── QA-10: takeover.rs error paths ──────────────────────────
+
+async fn service_on_free_port() -> (Arc<Database>, ProxyService) {
+    let db = Arc::new(Database::memory().expect("init db"));
+    let mut config = db.get_proxy_config().await.expect("config");
+    config.listen_port = 0;
+    db.update_proxy_config(config).await.expect("save config");
+    let service = ProxyService::new(db.clone());
+    (db, service)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn takeover_rejects_an_unknown_app() {
+    let _home = TempHome::new();
+    let (_db, service) = service_on_free_port().await;
+    assert!(service
+        .set_takeover_for_app("not-an-app", true)
+        .await
+        .is_err());
+    assert!(!service.is_running().await, "nothing starts for a bad app");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn takeover_without_a_live_config_fails_and_leaves_no_state() {
+    let _home = TempHome::new();
+    let (db, service) = service_on_free_port().await;
+    assert!(service.set_takeover_for_app("claude", true).await.is_err());
+    let config = db.get_proxy_config_for_app("claude").await.unwrap();
+    assert!(!config.enabled, "a failed takeover is not marked enabled");
+    assert!(db.get_live_backup("claude").await.unwrap().is_none());
+    let _ = service.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn takeover_urls_need_a_running_server_when_the_port_is_ephemeral() {
+    let _home = TempHome::new();
+    let (_db, service) = service_on_free_port().await;
+    assert!(service.takeover_urls().await.is_err());
+    service.start().await.expect("start");
+    let urls = service.takeover_urls().await.expect("urls once running");
+    assert!(!urls.proxy_url.ends_with(":0"), "{}", urls.proxy_url);
+    service.stop().await.expect("stop");
+}

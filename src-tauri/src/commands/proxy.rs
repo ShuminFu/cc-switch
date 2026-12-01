@@ -469,10 +469,12 @@ pub async fn get_circuit_breaker_stats(
     provider_id: String,
     app_type: String,
 ) -> Result<Option<CircuitBreakerStats>, String> {
-    // 这个功能需要访问运行中的代理服务器的内存状态
-    // 目前先返回 None，后续可以通过 ProxyService 暴露接口来实现
-    let _ = (state, provider_id, app_type);
-    Ok(None)
+    // FIX-32: live stats from the running server's breaker (None when the
+    // proxy is stopped or the provider has not been routed yet).
+    Ok(state
+        .proxy_service
+        .get_circuit_breaker_stats(&provider_id, &app_type)
+        .await)
 }
 
 // ==================== FEAT-03: proxy access tokens ====================
@@ -523,7 +525,8 @@ pub async fn set_proxy_lan_clients_enabled(
 pub async fn list_proxy_client_tokens(
     state: tauri::State<'_, crate::store::AppState>,
 ) -> Result<Vec<crate::proxy::access_token::ClientToken>, String> {
-    crate::proxy::access_token::list_client_tokens(state.db.as_ref()).map_err(|e| e.to_string())
+    crate::proxy::access_token::list_client_tokens_with_usage(state.db.as_ref())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

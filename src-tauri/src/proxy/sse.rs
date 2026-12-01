@@ -1,22 +1,35 @@
+/// `line` without its `field:` prefix (one optional space after the colon).
+/// PERF-06: no per-call allocation.
 #[inline]
 pub(crate) fn strip_sse_field<'a>(line: &'a str, field: &str) -> Option<&'a str> {
-    line.strip_prefix(&format!("{field}: "))
-        .or_else(|| line.strip_prefix(&format!("{field}:")))
+    let rest = line.strip_prefix(field)?.strip_prefix(':')?;
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// Position and length of the first SSE block delimiter (`\n\n` or
+/// `\r\n\r\n`, whichever starts first) in `bytes`, in one pass.
+fn find_block_end(bytes: &[u8]) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(offset) = bytes[from..].iter().position(|&b| b == b'\n') {
+        let p = from + offset;
+        if bytes.get(p + 1) == Some(&b'\n') {
+            return Some((p, 2));
+        }
+        if p >= 1
+            && bytes[p - 1] == b'\r'
+            && bytes.get(p + 1) == Some(&b'\r')
+            && bytes.get(p + 2) == Some(&b'\n')
+        {
+            return Some((p - 1, 4));
+        }
+        from = p + 1;
+    }
+    None
 }
 
 #[inline]
 pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
-    let mut best: Option<(usize, usize)> = None;
-
-    for (delimiter, len) in [("\r\n\r\n", 4usize), ("\n\n", 2usize)] {
-        if let Some(pos) = buffer.find(delimiter) {
-            if best.is_none_or(|(best_pos, _)| pos < best_pos) {
-                best = Some((pos, len));
-            }
-        }
-    }
-
-    let (pos, len) = best?;
+    let (pos, len) = find_block_end(buffer.as_bytes())?;
     let block = buffer[..pos].to_string();
     buffer.drain(..pos + len);
     Some(block)
@@ -115,41 +128,99 @@ impl SseFrame {
     }
 }
 
+/// PERF-06: the most unframed SSE text the codec holds; a stream that sends
+/// more without a blank line is cut (its pending text is dropped).
+pub(crate) const MAX_SSE_PENDING: usize = 8 * 1024 * 1024;
+
 /// Shared SSE codec for the protocol bridges (REF-04): an incremental,
 /// UTF-8-safe frame decoder for upstream bytes plus the encoder for the
 /// events the bridges emit. The three streaming converters used to repeat
 /// this buffering and framing each.
+///
+/// PERF-06: decoding is linear in the input — consumed text is skipped by an
+/// offset (and compacted in bulk), and the delimiter search resumes where the
+/// previous one stopped instead of rescanning the whole buffer.
 #[derive(Debug, Default)]
 pub(crate) struct Codec {
     buffer: String,
     utf8_remainder: Vec<u8>,
+    /// Start of the unconsumed text in `buffer`.
+    start: usize,
+    /// `buffer[start..scanned]` holds no complete delimiter.
+    scanned: usize,
+    overflowed: bool,
 }
 
 impl Codec {
     /// Feed upstream bytes (multi-byte characters may be split across calls).
     pub(crate) fn push(&mut self, bytes: &[u8]) {
+        if self.start > 0 && self.start * 2 >= self.buffer.len() {
+            self.buffer.drain(..self.start);
+            self.scanned -= self.start;
+            self.start = 0;
+        }
         append_utf8_safe(&mut self.buffer, &mut self.utf8_remainder, bytes);
+        if self.buffer.len() - self.start > MAX_SSE_PENDING {
+            log::warn!(
+                "[SSE] event exceeds {} MB without a delimiter; dropping it",
+                MAX_SSE_PENDING / (1024 * 1024)
+            );
+            self.overflowed = true;
+            self.clear();
+        }
+    }
+
+    /// A codec over a complete, already-buffered body (no size cap: the body
+    /// was bounded when it was read).
+    pub(crate) fn from_text(text: &str) -> Self {
+        Self {
+            buffer: text.to_string(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether [`Self::push`] ever dropped an oversized event.
+    #[cfg(test)]
+    pub(crate) fn overflowed(&self) -> bool {
+        self.overflowed
     }
 
     /// Take the next complete block (text before a blank line), if any.
     pub(crate) fn next_block(&mut self) -> Option<String> {
-        take_sse_block(&mut self.buffer)
+        // A delimiter straddling the previous scan's end starts at most 3
+        // bytes before it.
+        let from = self.start.max(self.scanned.saturating_sub(3));
+        match find_block_end(&self.buffer.as_bytes()[from..]) {
+            Some((pos, len)) => {
+                let end = from + pos;
+                let block = self.buffer[self.start..end].to_string();
+                self.start = end + len;
+                self.scanned = self.start;
+                Some(block)
+            }
+            None => {
+                self.scanned = self.buffer.len();
+                None
+            }
+        }
     }
 
     /// Text received but not yet framed.
     pub(crate) fn pending(&self) -> &str {
-        &self.buffer
+        &self.buffer[self.start..]
     }
 
     /// Drop the text received but not yet framed.
     pub(crate) fn clear(&mut self) {
         self.buffer.clear();
+        self.start = 0;
+        self.scanned = 0;
     }
 
     /// End of stream: terminate a final event that omitted its trailing blank
     /// line so [`Self::next_block`] can still return it.
     pub(crate) fn finish(&mut self) {
-        if !self.buffer.trim().is_empty() {
+        if !self.pending().trim().is_empty() {
             self.buffer.push_str("\n\n");
         }
     }
@@ -454,5 +525,116 @@ mod tests {
             &bytes[..],
             b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
         );
+    }
+
+    /// The pre-PERF-06 framing, kept as the reference for equivalence tests.
+    fn reference_take(buffer: &mut String) -> Option<String> {
+        let mut best: Option<(usize, usize)> = None;
+        for (delimiter, len) in [("\r\n\r\n", 4usize), ("\n\n", 2usize)] {
+            if let Some(pos) = buffer.find(delimiter) {
+                if best.is_none_or(|(best_pos, _)| pos < best_pos) {
+                    best = Some((pos, len));
+                }
+            }
+        }
+        let (pos, len) = best?;
+        let block = buffer[..pos].to_string();
+        buffer.drain(..pos + len);
+        Some(block)
+    }
+
+    // PERF-06: the incremental codec frames exactly like the old
+    // whole-buffer scan, however the input is split into chunks.
+    #[test]
+    fn codec_matches_reference_framing_for_any_chunking() {
+        let input = "event: a\r\ndata: 1\r\n\r\ndata: 2\n\n\n\ndata: x\r\n\n\r\ndata: 你好\r\n\r\n\
+                     data: \r\r\n\n:comment\n\ndata: tail";
+        let mut reference = input.to_string();
+        let mut expected = Vec::new();
+        while let Some(block) = reference_take(&mut reference) {
+            expected.push(block);
+        }
+        let bytes = input.as_bytes();
+        for chunk in 1..=bytes.len() {
+            let mut codec = super::Codec::default();
+            let mut got = Vec::new();
+            for part in bytes.chunks(chunk) {
+                codec.push(part);
+                while let Some(block) = codec.next_block() {
+                    got.push(block);
+                }
+            }
+            assert_eq!(got, expected, "chunk size {chunk}");
+            assert_eq!(codec.pending(), reference, "chunk size {chunk}");
+            // take_sse_block (single pass) agrees too.
+            let mut buffer = input.to_string();
+            let mut single = Vec::new();
+            while let Some(block) = take_sse_block(&mut buffer) {
+                single.push(block);
+            }
+            assert_eq!(single, expected);
+        }
+    }
+
+    fn decode_all(body: &[u8], chunk: usize) -> (usize, std::time::Duration) {
+        let started = std::time::Instant::now();
+        let mut codec = super::Codec::default();
+        let mut blocks = 0;
+        for part in body.chunks(chunk) {
+            codec.push(part);
+            while codec.next_block().is_some() {
+                blocks += 1;
+            }
+        }
+        (blocks, started.elapsed())
+    }
+
+    // PERF-06 AC: a 1 MB SSE body decodes in linear time — whether it arrives
+    // in one piece (many events per push) or byte by byte inside one huge
+    // event. Doubling the input must not quadruple the time.
+    #[test]
+    fn codec_decodes_large_bodies_in_linear_time() {
+        let event = "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"hello\"}}\n\n";
+        let one_mb = event.repeat((1 << 20) / event.len());
+        let two_mb = one_mb.repeat(2);
+        let (n1, _) = decode_all(one_mb.as_bytes(), one_mb.len());
+        let (n2, _) = decode_all(two_mb.as_bytes(), two_mb.len());
+        assert_eq!(n2, 2 * n1);
+
+        let best = |body: &str, chunk: usize| {
+            (0..3)
+                .map(|_| decode_all(body.as_bytes(), chunk).1)
+                .min()
+                .unwrap_or_default()
+        };
+        // Many events per push.
+        let (t1, t2) = (best(&one_mb, one_mb.len()), best(&two_mb, two_mb.len()));
+        println!("1 MB in one chunk: {t1:?}; 2 MB: {t2:?}");
+        assert!(
+            t2 < t1 * 3 + std::time::Duration::from_millis(20),
+            "{t1:?} vs {t2:?}"
+        );
+        // One huge event delivered in small chunks.
+        let huge_1 = format!("data: {}\n\n", "x".repeat(1 << 20));
+        let huge_2 = format!("data: {}\n\n", "x".repeat(2 << 20));
+        let (t1, t2) = (best(&huge_1, 64), best(&huge_2, 64));
+        println!("1 MB event in 64-byte chunks: {t1:?}; 2 MB: {t2:?}");
+        assert!(
+            t2 < t1 * 3 + std::time::Duration::from_millis(20),
+            "{t1:?} vs {t2:?}"
+        );
+    }
+
+    #[test]
+    fn codec_caps_unframed_text() {
+        let mut codec = super::Codec::default();
+        let chunk = vec![b'x'; 1 << 20];
+        for _ in 0..=(super::MAX_SSE_PENDING >> 20) {
+            codec.push(&chunk);
+        }
+        assert!(codec.overflowed());
+        assert!(codec.pending().len() <= super::MAX_SSE_PENDING);
+        codec.push(b"data: ok\n\n");
+        assert_eq!(codec.next_block().as_deref(), Some("data: ok"));
     }
 }

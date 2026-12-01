@@ -107,4 +107,29 @@ describe("ProxyAccessTokens", () => {
       expect(screen.queryByText("Laptop")).not.toBeInTheDocument(),
     );
   });
+
+  it("warns about plain HTTP and shows each device's last use (SEC-09)", async () => {
+    api.getLanClientsEnabled.mockResolvedValue(true);
+    api.listClientTokens.mockResolvedValue([
+      {
+        id: "c1",
+        name: "Laptop",
+        token: "ccs-client-1",
+        createdAt: 1,
+        lastUsedAt: 1_700_000_000,
+        lastPeer: "192.168.1.20",
+      },
+      { id: "c2", name: "Phone", token: "ccs-client-2", createdAt: 2 },
+    ]);
+    renderIt();
+    expect(
+      await screen.findByText("proxy.accessToken.plaintextWarning"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("proxy.accessToken.lastUsed"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("proxy.accessToken.notUsedYet"),
+    ).toBeInTheDocument();
+  });
 });

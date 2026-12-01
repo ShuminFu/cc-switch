@@ -9,7 +9,7 @@ use super::{
     handler_context::{RequestContext, StreamingTimeoutConfig},
     hyper_client::ProxyResponse,
     server::ProxyState,
-    sse::{strip_sse_field, take_sse_block},
+    sse::strip_sse_field,
     usage::parser::TokenUsage,
     ProxyError,
 };
@@ -637,9 +637,11 @@ async fn log_usage_internal(
 ) {
     use super::usage::logger::UsageLogger;
 
-    let logger = UsageLogger::new(&state.db);
-    let (multiplier, pricing_model_source) =
-        logger.resolve_pricing_config(provider_id, app_type).await;
+    // PERF-04: pricing defaults come from the router's cached snapshot.
+    let (multiplier, pricing_model_source) = state
+        .provider_router
+        .resolve_pricing(provider_id, app_type)
+        .await;
     let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
         outbound_model
     } else {
@@ -699,13 +701,16 @@ pub fn create_logged_passthrough_stream(
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
-        let _conn_guard = connection_guard;
-        let mut buffer = String::new();
-        let mut utf8_remainder: Vec<u8> = Vec::new();
+        let mut conn_guard = connection_guard;
+        // FIX-29: the stream's outcome decides the provider's breaker result.
+        let report_outcome = conn_guard
+            .as_ref()
+            .is_some_and(ActiveConnectionGuard::awaits_stream_outcome);
+        let mut codec = crate::proxy::sse::Codec::default();
         let mut collector = usage_collector;
         let mut finish_guard = collector.clone().map(SseUsageFinishGuard::new);
         let inspect_sse_events =
-            collector.is_some() || log::log_enabled!(log::Level::Debug);
+            collector.is_some() || report_outcome || log::log_enabled!(log::Level::Debug);
         let mut is_first_chunk = true;
 
         // 超时配置
@@ -744,6 +749,10 @@ pub fn create_logged_passthrough_stream(
                             } else {
                                 crate::tr!("proxy.streamIdleTimeout")
                             };
+                            // Report before yielding: the body is dropped after an error.
+                            if let Some(guard) = conn_guard.as_mut() {
+                                guard.report_stream_outcome(Err(message.clone()));
+                            }
                             yield Err(std::io::Error::other(message));
                             break;
                         }
@@ -762,35 +771,43 @@ pub fn create_logged_passthrough_stream(
                     }
                     is_first_chunk = false;
                     if inspect_sse_events {
-                        crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                        codec.push(&bytes);
 
                         // 尝试解析并记录完整的 SSE 事件
-                        while let Some(event_text) = take_sse_block(&mut buffer) {
-                            if !event_text.trim().is_empty() {
-                                // 提取 data 部分；只有 usage collector 存在时才解析 JSON。
-                                for line in event_text.lines() {
-                                    if let Some(data) = strip_sse_field(line, "data") {
-                                        if data.trim() != "[DONE]" {
-                                            let collected = match &collector {
-                                                Some(c) if c.should_collect(data) => {
-                                                    match serde_json::from_str::<Value>(data) {
-                                                        Ok(json_value) => {
-                                                            c.push(json_value).await;
-                                                            true
-                                                        }
-                                                        Err(_) => false,
+                        while let Some(event_text) = codec.next_block() {
+                            if event_text.trim().is_empty() {
+                                continue;
+                            }
+                            if report_outcome && is_sse_error_block(&event_text) {
+                                if let Some(guard) = conn_guard.as_mut() {
+                                    guard.report_stream_outcome(Err(crate::tr!(
+                                        "proxy.streamErrorEvent"
+                                    )));
+                                }
+                            }
+                            // 提取 data 部分；只有 usage collector 存在时才解析 JSON。
+                            for line in event_text.lines() {
+                                if let Some(data) = strip_sse_field(line, "data") {
+                                    if data.trim() != "[DONE]" {
+                                        let collected = match &collector {
+                                            Some(c) if c.should_collect(data) => {
+                                                match serde_json::from_str::<Value>(data) {
+                                                    Ok(json_value) => {
+                                                        c.push(json_value).await;
+                                                        true
                                                     }
+                                                    Err(_) => false,
                                                 }
-                                                _ => false,
-                                            };
-                                            if collected {
-                                                log::debug!("[{tag}] <<< SSE 事件: {data}");
-                                            } else {
-                                                log::debug!("[{tag}] <<< SSE 数据: {data}");
                                             }
+                                            _ => false,
+                                        };
+                                        if collected {
+                                            log::debug!("[{tag}] <<< SSE 事件: {data}");
                                         } else {
-                                            log::debug!("[{tag}] <<< SSE: [DONE]");
+                                            log::debug!("[{tag}] <<< SSE 数据: {data}");
                                         }
+                                    } else {
+                                        log::debug!("[{tag}] <<< SSE: [DONE]");
                                     }
                                 }
                             }
@@ -801,6 +818,10 @@ pub fn create_logged_passthrough_stream(
                 }
                 Some(Err(e)) => {
                     log::error!("[{tag}] 流错误: {e}");
+                    // A truncated / reset upstream stream is a provider failure.
+                    if let Some(guard) = conn_guard.as_mut() {
+                        guard.report_stream_outcome(Err(e.to_string()));
+                    }
                     yield Err(std::io::Error::other(e.to_string()));
                     break;
                 }
@@ -817,7 +838,29 @@ pub fn create_logged_passthrough_stream(
         if let Some(guard) = &mut finish_guard {
             guard.disarm();
         }
+        if let Some(guard) = conn_guard.as_mut() {
+            // Clean end (a failure above was already reported; only the
+            // first report counts).
+            guard.report_stream_outcome(Ok(()));
+        }
     }
+}
+
+/// FIX-29: whether an SSE block is an error event (Anthropic / OpenAI
+/// `error`, Responses `response.failed`, or an `{"error": …}` payload).
+pub(crate) fn is_sse_error_block(block: &str) -> bool {
+    block.lines().any(|line| {
+        if let Some(event) = strip_sse_field(line, "event") {
+            return matches!(event.trim(), "error" | "response.failed");
+        }
+        strip_sse_field(line, "data").is_some_and(|data| {
+            let data = data.trim_start();
+            data.starts_with("{\"error\"")
+                || data.starts_with("{\"type\":\"error\"")
+                || data.starts_with("{\"type\": \"error\"")
+                || data.starts_with("{\"type\":\"response.failed\"")
+        })
+    })
 }
 
 fn format_headers(headers: &HeaderMap) -> String {
@@ -966,6 +1009,7 @@ mod tests {
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             app_handle: None,
             failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+            guard: Arc::new(crate::proxy::request_guard::GuardState::default()),
         }
     }
 
