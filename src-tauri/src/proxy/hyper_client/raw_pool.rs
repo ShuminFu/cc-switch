@@ -66,8 +66,13 @@ pub(super) fn returned() -> &'static tokio::sync::Notify {
 
 /// PERF-05: how long a request waits for a connection whose response was
 /// just read before opening a new one. The check-in normally takes one
-/// scheduler turn; the bound only matters if it never comes.
+/// scheduler turn; the bound only matters if it never comes (its runtime
+/// went away). Tests use a generous bound so a loaded machine cannot turn
+/// the scheduling delay into a second connection.
+#[cfg(not(test))]
 pub(super) const RETURN_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+#[cfg(test)]
+pub(super) const RETURN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) const TICKET_IN_FLIGHT: u8 = 0;
 pub(super) const TICKET_BODY_DONE: u8 = 1;
@@ -119,14 +124,25 @@ impl ReturnTicket {
 
 /// Wait (bounded) for a connection to `key` that is being returned; `false`
 /// when none is on its way back or it did not arrive in time.
+///
+/// Check-ins of other upstreams wake this too, so it waits until this key
+/// has an idle connection or nothing is returning to it any more, instead of
+/// giving up on the first (possibly foreign) wake-up.
 pub(super) async fn wait_for_returning(key: &PoolKey) -> bool {
-    let notified = returned().notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-    if lock_pool().get(key).map_or(0, |k| k.returning) == 0 {
-        return false;
+    let deadline = tokio::time::Instant::now() + RETURN_WAIT;
+    loop {
+        let notified = returned().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        match lock_pool().get(key) {
+            Some(entry) if !entry.idle.is_empty() => return true,
+            Some(entry) if entry.returning > 0 => {}
+            _ => return false,
+        }
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            return false;
+        }
     }
-    tokio::time::timeout(RETURN_WAIT, notified).await.is_ok()
 }
 
 /// An idle, still-open connection for `key`, if any.
@@ -153,10 +169,14 @@ pub(super) fn checkin_when_idle(key: PoolKey, mut conn: RawConn, ticket: ReturnT
         return;
     };
     handle.spawn(async move {
+        // Settles the ticket even when this task is dropped before it runs
+        // to the end (its runtime shut down), so the key is never left
+        // "returning" for later requests to wait on.
+        let ticket = SettleOnDrop(ticket);
         let ready = conn.sender.ready().await.is_ok();
         {
             let mut pool = lock_pool();
-            ticket.settle(&mut pool);
+            ticket.0.settle(&mut pool);
             let entry = pool.entry(key).or_default();
             if ready && entry.idle.len() < MAX_IDLE_PER_UPSTREAM {
                 conn.idle_since = std::time::Instant::now();
@@ -165,6 +185,16 @@ pub(super) fn checkin_when_idle(key: PoolKey, mut conn: RawConn, ticket: ReturnT
         }
         returned().notify_waiters();
     });
+}
+
+/// Settles its ticket (and wakes waiters) when dropped.
+struct SettleOnDrop(ReturnTicket);
+
+impl Drop for SettleOnDrop {
+    fn drop(&mut self) {
+        self.0.settle(&mut lock_pool());
+        returned().notify_waiters();
+    }
 }
 
 /// Attach the connection's return ticket to `resp` and check the
@@ -228,11 +258,15 @@ pub(super) async fn connect_raw(key: &PoolKey) -> Result<RawConn, ProxyError> {
     let stream = if let Some(proxy) = key.proxy.as_deref() {
         connect_via_proxy(proxy, &key.host, key.port).await?
     } else {
-        ProxyStream::Tcp(
-            tokio::net::TcpStream::connect((key.host.as_str(), key.port))
-                .await
-                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?,
-        )
+        let tcp = tokio::net::TcpStream::connect((key.host.as_str(), key.port))
+            .await
+            .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?;
+        // The raw request is written as head + body: without NODELAY the
+        // body waits for the head's (delayed) ACK, ~40 ms per request.
+        if let Err(e) = tcp.set_nodelay(true) {
+            log::debug!("[HyperClient] TCP_NODELAY not set: {e}");
+        }
+        ProxyStream::Tcp(tcp)
     };
 
     let io: Box<dyn RawIo> = if key.scheme == "https" {

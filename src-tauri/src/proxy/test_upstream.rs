@@ -159,9 +159,6 @@ impl Drop for TestHome {
 /// In-memory DB with the proxy on an ephemeral port and the given Claude
 /// providers saved (the first one current).
 pub(crate) async fn db_with_claude_providers(providers: &[Provider]) -> Arc<Database> {
-    // The app installs the ring provider at startup (lib.rs run()); the
-    // upstream TLS client needs it even when talking plain HTTP.
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let db = Arc::new(Database::memory().expect("memory db"));
     let mut config = db.get_proxy_config().expect("proxy config");
     config.listen_port = 0;

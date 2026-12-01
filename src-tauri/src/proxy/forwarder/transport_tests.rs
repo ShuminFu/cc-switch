@@ -88,7 +88,6 @@ const LIMIT: Duration = Duration::from_millis(400);
 // went away) must not wedge the breaker — the next request can probe.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_a_forward_mid_probe_lets_the_next_request_probe() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let stall = RawUpstream::spawn(RawReply::StallHeaders).await;
     let db = Arc::new(Database::memory().expect("memory db"));
     db.update_circuit_breaker_config(&crate::proxy::CircuitBreakerConfig {
@@ -337,7 +336,6 @@ fn set_test_proxy_env(vars: Option<&[(&str, String)]>) {
 // the process environment, which other tests share.
 #[tokio::test(flavor = "current_thread")]
 async fn raw_path_uses_the_environment_proxy() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let upstream = RawUpstream::spawn(RawReply::Json).await;
     let (proxy_addr, targets) = spawn_connect_proxy(upstream.addr).await;
     let url = "http://upstream.invalid:8080/v1/messages";

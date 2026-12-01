@@ -51,3 +51,33 @@ pub mod usage;
 pub use circuit_breaker::{CircuitBreakerConfig, CircuitBreakerStats};
 pub use error::ProxyError;
 pub use session::extract_session_id;
+
+/// Install rustls' process-wide default `CryptoProvider` (ring) once.
+///
+/// `rustls::ClientConfig::builder()` (and hyper-rustls' connector builder,
+/// which uses it) panics when no process-level provider is installed. Every
+/// code path that builds such a config calls this first, so it does not
+/// depend on the app's startup hook having run (tests run each case in its
+/// own process under nextest, QA-10). Idempotent and cheap after the first
+/// call; an already-installed provider is kept.
+pub(crate) fn ensure_crypto_provider() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            // Err only when another thread installed one first: keep it.
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
+    });
+}
+
+#[cfg(test)]
+mod crypto_provider_tests {
+    // QA-10: a fresh process (nextest) has no provider until a TLS path
+    // asks for one; asking twice is harmless.
+    #[test]
+    fn ensure_crypto_provider_installs_a_default_once() {
+        super::ensure_crypto_provider();
+        super::ensure_crypto_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
+}

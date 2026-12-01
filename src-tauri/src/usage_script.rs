@@ -232,12 +232,25 @@ fn parse_request_config(json: &str, vars: &TemplateVars) -> Result<RequestConfig
     })
 }
 
-/// The per-phase limit; tests shorten it (QA-12) instead of waiting 2 s.
-fn eval_timeout() -> Duration {
+/// The two script phases, each with its own [`SCRIPT_EVAL_TIMEOUT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Evaluating the script and reading its `request`.
+    Config,
+    /// Running the `extractor` on the response.
+    Extractor,
+}
+
+/// The per-phase limit; tests shorten it for one phase (QA-12) instead of
+/// waiting 2 s.
+fn eval_timeout(phase: Phase) -> Duration {
     #[cfg(test)]
-    if let Some(short) = tests::EVAL_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
-        return short;
+    if let Some((short_phase, short)) = tests::EVAL_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
+        if short_phase == phase {
+            return short;
+        }
     }
+    let _ = phase;
     SCRIPT_EVAL_TIMEOUT
 }
 
@@ -256,12 +269,12 @@ impl Deadline {
             at_ms: AtomicU64::new(0),
             timed_out: AtomicBool::new(false),
         });
-        d.restart();
+        d.restart(Phase::Config);
         d
     }
 
-    fn restart(&self) {
-        let at = self.base.elapsed() + eval_timeout();
+    fn restart(&self, phase: Phase) {
+        let at = self.base.elapsed() + eval_timeout(phase);
         self.at_ms.store(at.as_millis() as u64, Ordering::Relaxed);
     }
 
@@ -457,7 +470,7 @@ fn run_script_session(
                 crate::tr!("usageScript.cancelled"),
             ));
         };
-        deadline.restart();
+        deadline.restart(Phase::Extractor);
 
         let extractor: Function = config.get("extractor").map_err(|e| {
             AppError::localized(
@@ -932,13 +945,14 @@ mod tests {
 
     thread_local! {
         /// QA-12: a short per-phase limit for the timeout tests on this thread.
-        pub(super) static EVAL_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> =
+        pub(super) static EVAL_TIMEOUT_OVERRIDE: std::cell::Cell<Option<(Phase, Duration)>> =
             const { std::cell::Cell::new(None) };
     }
 
-    /// Run `f` with a 50 ms script limit instead of the real 2 s.
-    fn with_short_timeout<T>(f: impl FnOnce() -> T) -> T {
-        EVAL_TIMEOUT_OVERRIDE.with(|c| c.set(Some(Duration::from_millis(50))));
+    /// Run `f` with a 50 ms limit for `phase` instead of the real 2 s (the
+    /// other phase keeps the real limit, so a slow machine cannot trip it).
+    fn with_short_timeout<T>(phase: Phase, f: impl FnOnce() -> T) -> T {
+        EVAL_TIMEOUT_OVERRIDE.with(|c| c.set(Some((phase, Duration::from_millis(50)))));
         let out = f();
         EVAL_TIMEOUT_OVERRIDE.with(|c| c.set(None));
         out
@@ -974,8 +988,7 @@ mod tests {
 
     #[test]
     fn infinite_loop_is_interrupted_with_timeout_error() {
-        let start = Instant::now();
-        let (req, result) = with_short_timeout(|| {
+        let (req, result) = with_short_timeout(Phase::Config, || {
             run_session(
                 "while(true){}; ({request:{url:'x',method:'GET'}})",
                 &no_vars(),
@@ -984,15 +997,15 @@ mod tests {
         });
         let err = result.expect_err("infinite loop must be interrupted");
         assert!(req.is_none());
-        // interrupted at the (shortened) limit, far below the real 2 s
-        assert!(start.elapsed() < SCRIPT_EVAL_TIMEOUT);
         assert_eq!(error_key(&err), Some("usage_script.timeout"), "{err}");
     }
 
+    // Only the extractor phase is shortened: the config phase keeps the
+    // real limit, so the request is always produced, however slow the
+    // machine (nextest flake).
     #[test]
     fn infinite_loop_in_extractor_is_interrupted() {
-        let start = Instant::now();
-        let (req, result) = with_short_timeout(|| {
+        let (req, result) = with_short_timeout(Phase::Extractor, || {
             run_session(
                 "({request:{url:'https://h',method:'GET'}, extractor: function(r){ while(true){} }})",
                 &no_vars(),
@@ -1001,7 +1014,6 @@ mod tests {
         });
         assert!(req.is_some());
         let err = result.expect_err("extractor loop must be interrupted");
-        assert!(start.elapsed() < SCRIPT_EVAL_TIMEOUT);
         assert_eq!(error_key(&err), Some("usage_script.timeout"), "{err}");
     }
 

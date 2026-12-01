@@ -459,9 +459,10 @@ async fn provider_that_drops_every_stream_halfway_opens_its_breaker() {
         let _ = resp.bytes().await;
     }
 
-    // The verdicts are recorded when the streams end.
+    // The verdicts are recorded when the streams end, on the proxy side;
+    // wait for them (bounded generously: a loaded machine may take a while).
     let mut state = None;
-    for _ in 0..100 {
+    for _ in 0..500 {
         state = service
             .get_circuit_breaker_stats("a", "claude")
             .await
@@ -594,7 +595,14 @@ async fn malformed_client_json_is_a_bad_request() {
     let service = ProxyService::new(db.clone());
     let info = service.start().await.expect("start");
 
-    for path in ["/v1/messages", "/v1/chat/completions", "/v1/responses"] {
+    // FIX-32: the Gemini handler too (both of its route prefixes).
+    for path in [
+        "/v1/messages",
+        "/v1/chat/completions",
+        "/v1/responses",
+        "/v1beta/models/gemini-2.5-pro:generateContent",
+        "/gemini/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+    ] {
         let resp = client()
             .post(format!("http://127.0.0.1:{}{path}", info.port))
             .header("content-type", "application/json")
@@ -615,7 +623,6 @@ async fn malformed_client_json_is_a_bad_request() {
 #[serial]
 async fn steady_state_proxying_costs_at_most_one_db_read_per_request() {
     let _home = TestHome::new();
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let upstream = MockUpstream::spawn("a").await;
     // On-disk WAL database: usage rows go through the background writer,
     // as in the app.
