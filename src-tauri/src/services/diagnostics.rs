@@ -33,10 +33,35 @@ static CREDENTIAL_ASSIGNMENT: Lazy<Option<Regex>> = Lazy::new(|| {
     .ok()
 });
 
-/// Redact a diagnostics text: SEC-06 secrets, credential assignments and the
-/// home directory (which usually contains the user's name).
+/// Bare tokens recognisable by their shape alone, wherever they appear (not
+/// only after a `key =`): CC Switch's own proxy tokens — the install token
+/// (`PROXY_MANAGED-…`), client tokens (`ccs-client-…`) and the Claude
+/// Desktop gateway token (`ccs-<uuid>`) — and GitHub tokens (`ghp_…`,
+/// `gho_…`, `ghu_…`, `ghs_…`, `ghr_…`, `github_pat_…`).
+static BARE_TOKENS: Lazy<Vec<(Regex, &'static str)>> = Lazy::new(|| {
+    [
+        (r"PROXY_MANAGED-[A-Za-z0-9_\-]{6,}", "PROXY_MANAGED-***"),
+        (r"ccs-client-[A-Za-z0-9_\-]{6,}", "ccs-client-***"),
+        (
+            r"\bccs-(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b",
+            "ccs-***",
+        ),
+        (r"\bgh[pousr]_[A-Za-z0-9]{16,}", "gh*_***"),
+        (r"\bgithub_pat_[A-Za-z0-9_]{16,}", "github_pat_***"),
+    ]
+    .into_iter()
+    .filter_map(|(pattern, replacement)| Some((Regex::new(pattern).ok()?, replacement)))
+    .collect()
+});
+
+/// Redact a diagnostics text: SEC-06 secrets, bare proxy / GitHub tokens,
+/// credential assignments and the home directory (which usually contains the
+/// user's name).
 pub fn redact_diagnostic_text(input: &str) -> String {
     let mut out = crate::log_redact::redact_secrets(input);
+    for (re, replacement) in BARE_TOKENS.iter() {
+        out = re.replace_all(&out, *replacement).into_owned();
+    }
     if let Some(re) = CREDENTIAL_ASSIGNMENT.as_ref() {
         out = re.replace_all(&out, "${1}***").into_owned();
     }
@@ -181,6 +206,15 @@ mod tests {
         "DIAGauthTOKENvalue987654",
         "DIAGxapikeyVALUE123456",
         "DIAGpasswordVALUE123",
+        // FEAT-12: bare tokens, not after a `key =`.
+        "PROXY_MANAGED-DIAGinstall0123456789",
+        "ccs-client-0123456789abcdef0123456789abcdef",
+        "ccs-fedcba9876543210fedcba9876543210",
+        "ccs-12345678-9abc-4def-8123-456789abcdef",
+        "ghp_DIAGgithubTOKEN0123456789abcdefABCD",
+        "gho_DIAGgithubOAUTH0123456789abcdef",
+        "ghs_DIAGgithubSERVER0123456789abcdef",
+        "github_pat_DIAG0123456789_abcdefghijklmnop",
     ];
 
     fn planted_text() -> String {
@@ -190,8 +224,25 @@ mod tests {
              WARN url https://g.example/v1?key={}\n\
              DEBUG env ANTHROPIC_AUTH_TOKEN={}\n\
              DEBUG header x-api-key: {}\n\
-             DEBUG config {{\"password\": \"{}\"}}\n",
-            SECRETS[0], SECRETS[1], SECRETS[2], SECRETS[3], SECRETS[4], SECRETS[5]
+             DEBUG config {{\"password\": \"{}\"}}\n\
+             INFO takeover wrote {} for claude\n\
+             INFO client ({}) connected\n\
+             INFO desktop gateway {} / {}\n\
+             WARN gh auth {} {} {} {}\n",
+            SECRETS[0],
+            SECRETS[1],
+            SECRETS[2],
+            SECRETS[3],
+            SECRETS[4],
+            SECRETS[5],
+            SECRETS[6],
+            SECRETS[7],
+            SECRETS[8],
+            SECRETS[9],
+            SECRETS[10],
+            SECRETS[11],
+            SECRETS[12],
+            SECRETS[13]
         )
     }
 
