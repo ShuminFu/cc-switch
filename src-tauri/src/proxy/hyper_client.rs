@@ -194,22 +194,31 @@ impl ProxyResponse {
 
         match self {
             Self::Hyper(r) => {
+                // PERF-05: a pooled connection's ticket, told when the body ends.
+                let ticket = r.extensions().get::<ReturnTicket>().cloned();
                 let body = r.into_body();
-                let stream = futures::stream::unfold(body, |mut body| async {
+                let stream = futures::stream::unfold((body, ticket), |(mut body, ticket)| async {
                     match body.frame().await {
                         Some(Ok(frame)) => {
                             if let Ok(data) = frame.into_data() {
                                 if data.is_empty() {
-                                    Some((Ok(Bytes::new()), body))
+                                    Some((Ok(Bytes::new()), (body, ticket)))
                                 } else {
-                                    Some((Ok(data), body))
+                                    Some((Ok(data), (body, ticket)))
                                 }
                             } else {
-                                Some((Ok(Bytes::new()), body))
+                                Some((Ok(Bytes::new()), (body, ticket)))
                             }
                         }
-                        Some(Err(e)) => Some((Err(std::io::Error::other(e.to_string())), body)),
-                        None => None,
+                        Some(Err(e)) => {
+                            Some((Err(std::io::Error::other(e.to_string())), (body, ticket)))
+                        }
+                        None => {
+                            if let Some(ticket) = ticket {
+                                ticket.body_done();
+                            }
+                            None
+                        }
                     }
                 })
                 .filter(|result| {
@@ -424,21 +433,102 @@ struct RawConn {
     idle_since: std::time::Instant,
 }
 
-type RawPool = std::sync::Mutex<std::collections::HashMap<PoolKey, Vec<RawConn>>>;
+/// Connections of one upstream.
+#[derive(Default)]
+struct KeyPool {
+    idle: Vec<RawConn>,
+    /// PERF-05: connections whose response body has been read to the end and
+    /// that are about to become idle (their check-in task has not run yet).
+    returning: usize,
+}
+
+type PoolMap = std::collections::HashMap<PoolKey, KeyPool>;
+type RawPool = std::sync::Mutex<PoolMap>;
 
 fn raw_pool() -> &'static RawPool {
     static POOL: OnceLock<RawPool> = OnceLock::new();
     POOL.get_or_init(Default::default)
 }
 
-fn lock_pool() -> std::sync::MutexGuard<'static, std::collections::HashMap<PoolKey, Vec<RawConn>>> {
+fn lock_pool() -> std::sync::MutexGuard<'static, PoolMap> {
     raw_pool().lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Woken whenever a returning connection has been checked in (or dropped).
+fn returned() -> &'static tokio::sync::Notify {
+    static RETURNED: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    RETURNED.get_or_init(tokio::sync::Notify::new)
+}
+
+/// PERF-05: how long a request waits for a connection whose response was
+/// just read before opening a new one. The check-in normally takes one
+/// scheduler turn; the bound only matters if it never comes.
+const RETURN_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+const TICKET_IN_FLIGHT: u8 = 0;
+const TICKET_BODY_DONE: u8 = 1;
+const TICKET_SETTLED: u8 = 2;
+
+/// PERF-05: carried in a pooled response's extensions. When the body has
+/// been read to the end the connection counts as "returning", so the next
+/// request to the same upstream waits for it instead of opening another.
+#[derive(Clone)]
+struct ReturnTicket(std::sync::Arc<(PoolKey, std::sync::atomic::AtomicU8)>);
+
+impl ReturnTicket {
+    fn new(key: PoolKey) -> Self {
+        Self(std::sync::Arc::new((
+            key,
+            std::sync::atomic::AtomicU8::new(TICKET_IN_FLIGHT),
+        )))
+    }
+
+    /// The response body ended: the connection is on its way back.
+    fn body_done(&self) {
+        use std::sync::atomic::Ordering;
+        let mut pool = lock_pool();
+        if self
+            .0
+             .1
+            .compare_exchange(
+                TICKET_IN_FLIGHT,
+                TICKET_BODY_DONE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            pool.entry(self.0 .0.clone()).or_default().returning += 1;
+        }
+    }
+
+    /// The check-in finished (with `pool` locked): no longer returning.
+    fn settle(&self, pool: &mut PoolMap) {
+        use std::sync::atomic::Ordering;
+        if self.0 .1.swap(TICKET_SETTLED, Ordering::AcqRel) == TICKET_BODY_DONE {
+            if let Some(entry) = pool.get_mut(&self.0 .0) {
+                entry.returning = entry.returning.saturating_sub(1);
+            }
+        }
+    }
+}
+
+/// Wait (bounded) for a connection to `key` that is being returned; `false`
+/// when none is on its way back or it did not arrive in time.
+async fn wait_for_returning(key: &PoolKey) -> bool {
+    let notified = returned().notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    if lock_pool().get(key).map_or(0, |k| k.returning) == 0 {
+        return false;
+    }
+    tokio::time::timeout(RETURN_WAIT, notified).await.is_ok()
 }
 
 /// An idle, still-open connection for `key`, if any.
 fn checkout(key: &PoolKey) -> Option<RawConn> {
     let mut pool = lock_pool();
-    let idle = pool.get_mut(key)?;
+    let idle = &mut pool.get_mut(key)?.idle;
     while let Some(conn) = idle.pop() {
         if conn.idle_since.elapsed() < RAW_IDLE_TIMEOUT
             && !conn.sender.is_closed()
@@ -453,21 +543,37 @@ fn checkout(key: &PoolKey) -> Option<RawConn> {
 /// Return `conn` to the pool once its current response has been read to the
 /// end (hyper signals readiness only then); a connection whose response is
 /// dropped half-way, or that the server closes, is discarded.
-fn checkin_when_idle(key: PoolKey, mut conn: RawConn) {
+fn checkin_when_idle(key: PoolKey, mut conn: RawConn, ticket: ReturnTicket) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        ticket.settle(&mut lock_pool());
         return;
     };
     handle.spawn(async move {
-        if conn.sender.ready().await.is_err() {
-            return;
+        let ready = conn.sender.ready().await.is_ok();
+        {
+            let mut pool = lock_pool();
+            ticket.settle(&mut pool);
+            let entry = pool.entry(key).or_default();
+            if ready && entry.idle.len() < MAX_IDLE_PER_UPSTREAM {
+                conn.idle_since = std::time::Instant::now();
+                entry.idle.push(conn);
+            }
         }
-        conn.idle_since = std::time::Instant::now();
-        let mut pool = lock_pool();
-        let idle = pool.entry(key).or_default();
-        if idle.len() < MAX_IDLE_PER_UPSTREAM {
-            idle.push(conn);
-        }
+        returned().notify_waiters();
     });
+}
+
+/// Attach the connection's return ticket to `resp` and check the
+/// connection in once it is idle again.
+fn track_return(
+    key: PoolKey,
+    conn: RawConn,
+    mut resp: hyper::Response<hyper::body::Incoming>,
+) -> ProxyResponse {
+    let ticket = ReturnTicket::new(key.clone());
+    resp.extensions_mut().insert(ticket.clone());
+    checkin_when_idle(key, conn, ticket);
+    ProxyResponse::Hyper(resp)
 }
 
 #[cfg(test)]
@@ -475,7 +581,7 @@ pub(crate) fn idle_raw_connections_to(port: u16) -> usize {
     lock_pool()
         .iter()
         .filter(|(key, _)| key.port == port)
-        .map(|(_, idle)| idle.len())
+        .map(|(_, pool)| pool.idle.len())
         .sum()
 }
 
@@ -598,21 +704,24 @@ async fn send_raw_request(
 
     // A reused connection the server has meanwhile closed fails before any
     // byte is written; then the next idle one (or a fresh one) is tried.
-    while let Some(mut conn) = checkout(&key) {
-        match conn.send(method, head.clone(), body.clone()).await {
-            Ok(resp) => {
-                checkin_when_idle(key, conn);
-                return Ok(ProxyResponse::Hyper(resp));
+    // PERF-05: when none is idle but one is being returned (its response
+    // was just read), wait for it briefly instead of opening a second one.
+    for _ in 0..3 {
+        while let Some(mut conn) = checkout(&key) {
+            match conn.send(method, head.clone(), body.clone()).await {
+                Ok(resp) => return Ok(track_return(key, conn, resp)),
+                Err(e) if e.request_written => return Err(e),
+                Err(e) => log::debug!("[HyperClient] stale pooled connection: {}", e.error),
             }
-            Err(e) if e.request_written => return Err(e),
-            Err(e) => log::debug!("[HyperClient] stale pooled connection: {}", e.error),
+        }
+        if !wait_for_returning(&key).await {
+            break;
         }
     }
 
     let mut conn = connect_raw(&key).await?;
     let resp = conn.send(method, head, body.clone()).await?;
-    checkin_when_idle(key, conn);
-    Ok(ProxyResponse::Hyper(resp))
+    Ok(track_return(key, conn, resp))
 }
 
 /// Establish a connection through an HTTP CONNECT proxy tunnel.
@@ -1085,6 +1194,44 @@ mod tests {
             assert_eq!(request.conn, 0);
             assert_eq!(request.head, expected);
         }
+    }
+
+    // PERF-05: a request sent right after the previous response was read
+    // (without waiting for the connection to be checked in) waits for that
+    // connection instead of opening a second one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn back_to_back_requests_reuse_the_returning_connection() {
+        use crate::proxy::test_upstream::{RawReply, RawUpstream};
+        let upstream = RawUpstream::spawn(RawReply::Json).await;
+        let headers = header_map(&[
+            ("host", &upstream.addr.to_string()),
+            ("x-api-key", "k"),
+            ("content-type", "application/json"),
+        ]);
+        let mut extensions = http::Extensions::new();
+        extensions.insert(cases(&["Host", "X-Api-Key", "content-type"]));
+        for i in 0..20 {
+            let uri: http::Uri = format!("{}/v1/messages", upstream.base_url())
+                .parse()
+                .unwrap();
+            let resp = send_request(
+                uri,
+                http::Method::POST,
+                headers.clone(),
+                extensions.clone(),
+                format!("{{\"n\":{i}}}").into_bytes(),
+                None,
+            )
+            .await
+            .expect("request");
+            assert!(!resp.bytes().await.unwrap().is_empty());
+        }
+        assert_eq!(upstream.requests().len(), 20);
+        assert_eq!(
+            upstream.connection_count(),
+            1,
+            "back-to-back requests share one keep-alive connection"
+        );
     }
 
     #[tokio::test]
