@@ -431,6 +431,64 @@ impl ProviderRouter {
         None
     }
 
+    /// RT-01/RT-02: filter an explicit chain (a passthrough provider and its
+    /// fallbacks) by spend limits, blocking budgets and breakers, keeping its
+    /// order. A single provider skips the breaker, like failover-off routing.
+    pub async fn select_chain(
+        &self,
+        app_type: &str,
+        chain: Vec<Provider>,
+    ) -> Result<Vec<Provider>, AppError> {
+        let total = chain.len();
+        let single = total == 1;
+        let mut result = Vec::new();
+        let mut over_limit = Vec::new();
+        let mut circuit_open = 0usize;
+        for provider in chain {
+            if self.provider_over_limit(&provider, app_type)
+                || !self
+                    .budget_enforcement(&provider, app_type)
+                    .blocked_by
+                    .is_empty()
+            {
+                over_limit.push(provider.name.clone());
+                continue;
+            }
+            if !single
+                && !self
+                    .get_or_create_circuit_breaker(&format!("{app_type}:{}", provider.id))
+                    .await
+                    .is_available()
+                    .await
+            {
+                circuit_open += 1;
+                continue;
+            }
+            result.push(provider);
+        }
+        if result.is_empty() {
+            if !over_limit.is_empty() {
+                return Err(AppError::ProviderLimitExceeded(over_limit.join(", ")));
+            }
+            if total > 0 && circuit_open == total {
+                return Err(AppError::AllProvidersCircuitOpen);
+            }
+            return Err(AppError::NoProvidersConfigured);
+        }
+        if self.budget_enforcement(&result[0], app_type).throttle {
+            let wait = crate::services::usage_controls::budget::reserve_throttle_slot(
+                &self.throttle_slots,
+                app_type,
+                crate::services::usage_controls::budget::THROTTLE_INTERVAL,
+                std::time::Instant::now(),
+            );
+            if !wait.is_zero() {
+                tokio::time::sleep(wait.min(std::time::Duration::from_secs(60))).await;
+            }
+        }
+        Ok(result)
+    }
+
     async fn select_providers_inner(
         &self,
         app_type: &str,

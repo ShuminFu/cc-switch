@@ -31,6 +31,10 @@ pub struct AppCapabilities {
     pub deeplink_provider: bool,
     /// The session manager can list this app's sessions.
     pub sessions: bool,
+    /// Single providers can be routed through the proxy's passthrough
+    /// routes (RT-01; additive apps, whose live config keeps several
+    /// providers, have no app-wide takeover).
+    pub proxy_passthrough: bool,
 }
 
 /// Metadata for one supported app.
@@ -73,6 +77,7 @@ const fn caps(
     deeplink_provider: bool,
     sessions: bool,
 ) -> AppCapabilities {
+    let proxy_passthrough = additive;
     AppCapabilities {
         additive,
         mcp,
@@ -80,6 +85,7 @@ const fn caps(
         proxy_takeover,
         deeplink_provider,
         sessions,
+        proxy_passthrough,
     }
 }
 
@@ -181,7 +187,8 @@ const QWEN_CODE: &str = r#"{
     { "name": "OpenRouter", "website": "https://openrouter.ai/",
       "values": { "baseUrl": "https://openrouter.ai/api/v1", "model": "qwen/qwen3-coder" } }
   ],
-  "mcp": { "file": "settings", "path": "mcpServers", "format": "gemini" }
+  "mcp": { "file": "settings", "path": "mcpServers", "format": "gemini" },
+  "proxy": { "protocol": "openai", "baseUrlField": "baseUrl" }
 }"#;
 
 /// Crush (charmbracelet/crush). A `cc-switch` entry of type `openai-compat`
@@ -217,7 +224,8 @@ const CRUSH: &str = r#"{
     { "name": "OpenRouter", "website": "https://openrouter.ai/",
       "values": { "baseUrl": "https://openrouter.ai/api/v1", "model": "qwen/qwen3-coder" } }
   ],
-  "mcp": { "file": "config", "path": "mcp", "format": "typed" }
+  "mcp": { "file": "config", "path": "mcp", "format": "typed" },
+  "proxy": { "protocol": "openai", "baseUrlField": "baseUrl" }
 }"#;
 
 /// Goose (block/goose, EX-08; format checked against Goose 1.x docs). The
@@ -261,6 +269,10 @@ const GOOSE: &str = r#"{
 /// Aider (Aider-AI/aider, EX-08; format checked against aider 0.86 docs).
 /// OpenAI-compatible settings go into `~/.aider.conf.yml` (`openai-api-key`,
 /// `openai-api-base`, `model: openai/<model>`). Aider has no MCP support.
+///
+/// CA-18: Qwen Code, Crush and Aider append the API path to the base URL, so
+/// they can be routed through the proxy (`proxy`). Goose is not: it joins
+/// `OPENAI_HOST` and `OPENAI_BASE_PATH` as URLs, which drops a path prefix.
 const AIDER: &str = r#"{
   "id": "aider",
   "name": "Aider",
@@ -285,7 +297,8 @@ const AIDER: &str = r#"{
       "values": { "baseUrl": "https://api.deepseek.com/v1", "model": "deepseek-chat" } },
     { "name": "OpenRouter", "website": "https://openrouter.ai/",
       "values": { "baseUrl": "https://openrouter.ai/api/v1", "model": "qwen/qwen3-coder" } }
-  ]
+  ],
+  "proxy": { "protocol": "openai", "baseUrlField": "baseUrl" }
 }"#;
 
 /// Built-in declarative apps whose CLI has no MCP support.

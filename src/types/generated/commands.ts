@@ -50,6 +50,8 @@ import type { ManagedHook } from "./ManagedHook";
 import type { McpHealthResult } from "./McpHealthResult";
 import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
+import type { PassthroughEntry } from "./PassthroughEntry";
+import type { PassthroughSettings } from "./PassthroughSettings";
 import type { PluginInfo } from "./PluginInfo";
 import type { PresetStatus } from "./PresetStatus";
 import type { ProjectMcpApp } from "./ProjectMcpApp";
@@ -201,6 +203,9 @@ export const commands = {
   switchDeclarativeProvider: (appId: string, providerId: string) => invoke<DeclarativeAppState>("switch_declarative_provider", { appId, providerId }),
   setDeclarativeMcpServers: (appId: string, serverIds: string[]) => invoke<DeclarativeAppState>("set_declarative_mcp_servers", { appId, serverIds }),
   importDeclarativeMcp: (appId: string) => invoke<number>("import_declarative_mcp", { appId }),
+  getProxyPassthrough: (app: string) => invoke<PassthroughSettings>("get_proxy_passthrough", { app }),
+  setProxyPassthroughProvider: (app: string, providerId: string, entry: PassthroughEntry) => invoke<PassthroughSettings>("set_proxy_passthrough_provider", { app, providerId, entry }),
+  setDeclarativeProxyPassthrough: (app: string, enabled: boolean) => invoke<PassthroughSettings>("set_declarative_proxy_passthrough", { app, enabled }),
   listPlugins: () => invoke<PluginInfo[]>("list_plugins"),
   setPluginEnabled: (id: string, enabled: boolean) => invoke<PluginInfo[]>("set_plugin_enabled", { id, enabled }),
   getPluginsDir: () => invoke<string>("get_plugins_dir"),

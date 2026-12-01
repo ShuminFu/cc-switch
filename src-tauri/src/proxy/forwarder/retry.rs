@@ -26,7 +26,7 @@ impl RequestForwarder {
     ) -> Result<ForwardResult, ForwardError> {
         // 获取适配器
         let adapter = get_adapter(app_type);
-        let app_type_str = app_type.as_str();
+        let app_type_str = self.accounting_app(app_type);
 
         if providers.is_empty() {
             return Err(ForwardError {
@@ -933,7 +933,7 @@ impl RequestForwarder {
                         summary.providers
                     },
                     retry_after_secs: summary.retry_after_secs,
-                    protocol: crate::proxy::error::ErrorProtocol::from_app(app_type_str),
+                    protocol: crate::proxy::error::ErrorProtocol::from_app(app_type.as_str()),
                 },
                 provider: None,
             });

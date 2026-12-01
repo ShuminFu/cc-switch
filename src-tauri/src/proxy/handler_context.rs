@@ -323,6 +323,77 @@ impl RequestContext {
         })
     }
 
+    /// Context of a passthrough request (RT-01, CA-18): the provider chain is
+    /// given (the addressed provider plus its fallbacks) instead of planned,
+    /// and filtered by limits, budgets and breakers. Accounted to `app`.
+    pub async fn for_passthrough(
+        state: &ProxyState,
+        body: &serde_json::Value,
+        headers: &HeaderMap,
+        extensions: &http::Extensions,
+        app: &'static str,
+        chain: Vec<Provider>,
+        protocol: ErrorProtocol,
+    ) -> Result<Self, ProxyError> {
+        let start_time = Instant::now();
+        let app_config = state
+            .db
+            .get_proxy_config_for_app(app)
+            .await
+            .map_err(|e| ProxyError::DatabaseError(e.to_string()))?;
+        let current_provider_id = chain.first().map(|p| p.id.clone()).unwrap_or_default();
+        let request_model = body
+            .get("model")
+            .and_then(|m| m.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let session_result = extract_session_id(headers, body, app);
+        let meta = crate::proxy::request_meta::from_extensions(extensions)
+            .unwrap_or_else(|| crate::proxy::request_meta::RequestMeta::shared(None));
+        let client_cwd = crate::proxy::client_cwd::extract_client_cwd(body);
+        meta.set_client_attribution(session_result.client_provided, client_cwd);
+
+        let providers = match state.provider_router.select_chain(app, chain).await {
+            Ok(providers) => providers,
+            Err(crate::error::AppError::AllProvidersCircuitOpen) => {
+                let summary = state.provider_router.unavailable_summary(app).await;
+                return Err(ProxyError::AllProvidersCircuitOpen {
+                    providers: summary.providers,
+                    retry_after_secs: summary.retry_after_secs,
+                    protocol,
+                });
+            }
+            Err(crate::error::AppError::ProviderLimitExceeded(msg)) => {
+                return Err(ProxyError::ProviderLimitExceeded(msg))
+            }
+            Err(_) => return Err(ProxyError::NoAvailableProvider),
+        };
+        let provider = providers
+            .first()
+            .cloned()
+            .ok_or(ProxyError::NoAvailableProvider)?;
+        Ok(Self {
+            start_time,
+            app_config,
+            provider,
+            providers,
+            current_provider_id,
+            request_model,
+            outbound_model: None,
+            tag: app,
+            app_type_str: app,
+            session_id: session_result.session_id,
+            session_client_provided: session_result.client_provided,
+            rectifier_config: state.db.get_rectifier_config().unwrap_or_default(),
+            optimizer_config: state.db.get_optimizer_config().unwrap_or_default(),
+            copilot_optimizer_config: state.db.get_copilot_optimizer_config().unwrap_or_default(),
+            failover_policy: FailoverPolicy::load(&state.db, app),
+            sticky_key: None,
+            meta,
+            routing_target: None,
+        })
+    }
+
     /// 从 URI 提取模型名称（Gemini 专用）
     ///
     /// Gemini API 的模型名称在 URI 中，格式如：

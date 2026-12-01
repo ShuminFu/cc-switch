@@ -15,6 +15,7 @@ mod generate {
     use crate::proxy::hooks::{HookTestResult, ProviderHook};
     use crate::proxy::inspector::{CaptureSettings, CapturedBodies, LiveRequestLog};
     use crate::proxy::metrics::MetricsSettings;
+    use crate::proxy::passthrough::{PassthroughEntry, PassthroughSettings};
     use crate::proxy::response_cache::ResponseCacheSettings;
     use crate::proxy::route_plan::{RoutingSimulationInput, RoutingSimulationResult};
     use crate::proxy::routing::RoutingRule;
@@ -916,6 +917,31 @@ mod generate {
                 args: vec![("appId", ty::<String>())],
                 ret: "number".into(),
                 imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "get_proxy_passthrough",
+                args: vec![("app", ty::<String>())],
+                ret: ty::<PassthroughSettings>(),
+                imports: vec![ty::<PassthroughSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_proxy_passthrough_provider",
+                args: vec![
+                    ("app", ty::<String>()),
+                    ("providerId", ty::<String>()),
+                    ("entry", ty::<PassthroughEntry>()),
+                ],
+                ret: ty::<PassthroughSettings>(),
+                imports: vec![ty::<PassthroughSettings>(), ty::<PassthroughEntry>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_declarative_proxy_passthrough",
+                args: vec![("app", ty::<String>()), ("enabled", ty::<bool>())],
+                ret: ty::<PassthroughSettings>(),
+                imports: vec![ty::<PassthroughSettings>()],
                 generic: false,
             },
             Cmd {

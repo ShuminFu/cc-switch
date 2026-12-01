@@ -183,6 +183,21 @@ pub struct McpSpec {
     pub format: McpFormat,
 }
 
+/// Proxy takeover of a declarative app (CA-18): the protocol its provider
+/// speaks and the provider field that holds the base URL. While taken over,
+/// the field is written as `http://127.0.0.1:<port>/x/<app>/<provider>`.
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProxySpec {
+    pub protocol: crate::proxy::passthrough::Protocol,
+    pub base_url_field: String,
+}
+
 #[cfg_attr(
     test,
     derive(ts_rs::TS),
@@ -203,6 +218,9 @@ pub struct AppSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub mcp: Option<McpSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub proxy: Option<ProxySpec>,
 }
 
 fn invalid(msg: impl Into<String>) -> AppError {
@@ -337,6 +355,19 @@ impl AppSpec {
                 return Err(invalid(format!(
                     "preset '{}' sets an unknown field",
                     p.name
+                )));
+            }
+        }
+        if let Some(proxy) = &self.proxy {
+            let field = proxy.base_url_field.as_str();
+            let written = self
+                .provider
+                .writes
+                .iter()
+                .any(|w| placeholders(&w.value).iter().any(|p| p == field));
+            if !keys.contains(field) || !written {
+                return Err(invalid(format!(
+                    "proxy base URL field '{field}' must be a declared field used by a write"
                 )));
             }
         }

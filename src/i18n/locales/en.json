@@ -4158,5 +4158,20 @@
       "expose": "Expose {{name}} as a Codex profile",
       "envKey": "API key from ${{name}}"
     }
+  },
+  "passthrough": {
+    "title": "Route through the local proxy",
+    "routedCount": "Routed: {{count}}",
+    "description": "A routed provider's base URL points at the local proxy while it runs, so usage, budgets and the request inspector apply. Stopping the proxy restores it. Fallbacks (same protocol) serve when the provider fails.",
+    "route": "Route {{name}} through the proxy",
+    "fallbacks": "Fallbacks:",
+    "saveFailed": "Could not update proxy routing",
+    "declarativeTitle": "Route through the local proxy",
+    "declarativeDescription": "Points the current provider's base URL at the local proxy while it runs (usage, budgets, inspector). Restored when the proxy stops.",
+    "protocol": {
+      "anthropic": "Anthropic",
+      "openai": "OpenAI",
+      "gemini": "Gemini"
+    }
   }
 }

@@ -30,6 +30,12 @@ impl ProxyService {
                 }
             }
 
+            // RT-01 / CA-18: providers routed through the proxy go back to
+            // their own base URLs whenever the proxy stops.
+            if let Err(e) = self.restore_passthrough_takeovers().await {
+                log::error!("[passthrough] restore failed: {e}");
+            }
+
             log::info!("代理服务器已停止");
             crate::usage_events::notify_proxy_state_changed();
             Ok(())

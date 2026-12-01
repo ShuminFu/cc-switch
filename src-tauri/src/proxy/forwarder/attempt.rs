@@ -995,7 +995,7 @@ impl RequestForwarder {
         // PX-10: the provider's request hook (sandboxed QuickJS) may edit
         // headers and body; on failure the unmodified request is sent.
         let active_hook = self.db.as_ref().and_then(|db| {
-            crate::proxy::hooks::active_hook(db, app_type.as_str(), &provider.id)
+            crate::proxy::hooks::active_hook(db, self.accounting_app(app_type), &provider.id)
                 .map(|hook| (db.clone(), hook))
         });
         if let Some((db, hook)) = &active_hook {

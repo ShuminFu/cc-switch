@@ -4158,5 +4158,20 @@
       "expose": "{{name}} als Codex-Profil bereitstellen",
       "envKey": "API-Schlüssel aus ${{name}}"
     }
+  },
+  "passthrough": {
+    "title": "Über den lokalen Proxy leiten",
+    "routedCount": "Geleitet: {{count}}",
+    "description": "Die Basis-URL eines geleiteten Anbieters zeigt, solange der Proxy läuft, auf den lokalen Proxy – so gelten Nutzung, Budgets und der Request-Inspektor. Beim Stoppen des Proxys wird sie wiederhergestellt. Fallbacks (gleiches Protokoll) springen ein, wenn der Anbieter ausfällt.",
+    "route": "{{name}} über den Proxy leiten",
+    "fallbacks": "Fallbacks:",
+    "saveFailed": "Proxy-Routing konnte nicht aktualisiert werden",
+    "declarativeTitle": "Über den lokalen Proxy leiten",
+    "declarativeDescription": "Richtet die Basis-URL des aktuellen Anbieters auf den lokalen Proxy, solange er läuft (Nutzung, Budgets, Inspektor). Wird beim Stoppen des Proxys wiederhergestellt.",
+    "protocol": {
+      "anthropic": "Anthropic",
+      "openai": "OpenAI",
+      "gemini": "Gemini"
+    }
   }
 }

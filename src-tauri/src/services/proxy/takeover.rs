@@ -238,7 +238,9 @@ impl ProxyService {
         if !any_enabled {
             let _ = self.db.set_live_takeover_active(false).await;
 
-            if self.is_running().await {
+            // RT-01: providers routed through passthrough routes keep the
+            // proxy running.
+            if self.is_running().await && !self.passthrough_wanted() {
                 // 此时没有任何 app 处于接管状态，停止服务即可
                 let _ = self.stop().await;
             }

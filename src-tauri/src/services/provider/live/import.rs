@@ -294,6 +294,11 @@ pub fn import_opencode_providers_from_live(state: &AppState) -> Result<usize, Ap
         if existing_ids.contains(&id) {
             match state.db.get_provider_by_id(&id, "opencode") {
                 Ok(Some(existing)) => {
+                    let settings_config = crate::proxy::passthrough::unmask_live(
+                        &AppType::OpenCode,
+                        settings_config,
+                        &existing.settings_config,
+                    );
                     let display_name = config.name.clone().unwrap_or_else(|| existing.name.clone());
                     if existing.settings_config != settings_config || existing.name != display_name
                     {
@@ -379,6 +384,11 @@ pub fn import_openclaw_providers_from_live(state: &AppState) -> Result<usize, Ap
         if existing_ids.contains(&id) {
             match state.db.get_provider_by_id(&id, "openclaw") {
                 Ok(Some(existing)) => {
+                    let settings_config = crate::proxy::passthrough::unmask_live(
+                        &AppType::OpenClaw,
+                        settings_config,
+                        &existing.settings_config,
+                    );
                     if existing.settings_config != settings_config {
                         let mut provider = existing;
                         provider.settings_config = settings_config;
@@ -454,6 +464,11 @@ pub fn import_hermes_providers_from_live(state: &AppState) -> Result<usize, AppE
         if existing_ids.contains(&name) {
             match state.db.get_provider_by_id(&name, "hermes") {
                 Ok(Some(existing)) => {
+                    let config = crate::proxy::passthrough::unmask_live(
+                        &AppType::Hermes,
+                        config,
+                        &existing.settings_config,
+                    );
                     if existing.settings_config != config {
                         let mut provider = existing;
                         provider.settings_config = config;

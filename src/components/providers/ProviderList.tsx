@@ -41,6 +41,7 @@ import { isTextEditableTarget } from "@/utils/domUtils";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { ProviderBulkBar } from "@/components/providers/ProviderBulkBar";
+import { PassthroughPanel } from "@/components/providers/PassthroughPanel";
 import { useProviderStatuses } from "@/hooks/useProviderStatuses";
 import { useBulkProviderActions } from "@/hooks/useBulkProviderActions";
 import { useAppCapabilities } from "@/hooks/useAppCapabilities";
@@ -103,6 +104,9 @@ export function ProviderList({
   const { data: appInfos } = useAppCapabilities();
   const supportsFailover =
     appInfos?.find((app) => app.id === appId)?.capabilities.proxyTakeover ??
+    false;
+  const supportsPassthrough =
+    appInfos?.find((app) => app.id === appId)?.capabilities.proxyPassthrough ??
     false;
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -508,6 +512,9 @@ export function ProviderList({
             ))}
           </ul>
         </div>
+      )}
+      {supportsPassthrough && (
+        <PassthroughPanel appId={appId} providers={sortedProviders} />
       )}
       <div className="flex flex-wrap items-center gap-2">
         {!selectionMode && (

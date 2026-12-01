@@ -4158,5 +4158,20 @@
       "expose": "Exponer {{name}} como perfil de Codex",
       "envKey": "Clave API desde ${{name}}"
     }
+  },
+  "passthrough": {
+    "title": "Enrutar a través del proxy local",
+    "routedCount": "Enrutados: {{count}}",
+    "description": "Mientras el proxy está en marcha, la URL base de un proveedor enrutado apunta al proxy local, así que se aplican el uso, los presupuestos y el inspector de solicitudes. Al detener el proxy se restaura. Los proveedores de respaldo (mismo protocolo) responden si el proveedor falla.",
+    "route": "Enrutar {{name}} a través del proxy",
+    "fallbacks": "Respaldo:",
+    "saveFailed": "No se pudo actualizar el enrutamiento del proxy",
+    "declarativeTitle": "Enrutar a través del proxy local",
+    "declarativeDescription": "Apunta la URL base del proveedor actual al proxy local mientras está en marcha (uso, presupuestos, inspector). Se restaura al detener el proxy.",
+    "protocol": {
+      "anthropic": "Anthropic",
+      "openai": "OpenAI",
+      "gemini": "Gemini"
+    }
   }
 }

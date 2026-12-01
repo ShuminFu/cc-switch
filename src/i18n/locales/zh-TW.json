@@ -4158,5 +4158,20 @@
       "expose": "將 {{name}} 公開為 Codex profile",
       "envKey": "API Key 來自 ${{name}}"
     }
+  },
+  "passthrough": {
+    "title": "透過本機代理路由",
+    "routedCount": "已路由：{{count}}",
+    "description": "路由的供應商在代理執行期間會將 Base URL 指向本機代理，以記錄用量、套用預算並顯示於請求檢查器。停止代理時會還原。供應商失敗時由備援供應商（相同協定）接手。",
+    "route": "透過代理路由 {{name}}",
+    "fallbacks": "備援：",
+    "saveFailed": "無法更新代理路由",
+    "declarativeTitle": "透過本機代理路由",
+    "declarativeDescription": "代理執行期間將目前供應商的 Base URL 指向本機代理（用量、預算、檢查器）。停止代理時還原。",
+    "protocol": {
+      "anthropic": "Anthropic",
+      "openai": "OpenAI",
+      "gemini": "Gemini"
+    }
   }
 }

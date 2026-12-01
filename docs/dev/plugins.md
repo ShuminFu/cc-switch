@@ -30,6 +30,7 @@ Put it in `~/.cc-switch/plugins/<name>.json` (or `<name>/plugin.json`; the folde
 | `provider.writes[]` | `{ file, path, value }`: on switch, `value` (any JSON; string leaves may contain `{{apiKey}}` / `{{baseUrl}}` / `{{model}}`) is written at `path`. If a referenced field is empty the key is removed instead |
 | `presets[]` | `{ name, website?, values: { baseUrl?, model? } }` |
 | `mcp` | `{ file, path, format }`: where the app keeps its MCP servers; `format` is `standard` (Claude Code: `command`/`args`/`env`, `type` + `url`/`headers`), `gemini` (`httpUrl` for streamable HTTP, `url` for SSE), `typed` (Crush: `type` on every entry) or `goose` (Goose `extensions`: `cmd`/`args`/`envs`, `uri` with `type` `streamable_http` / `sse`, plus `name`, `enabled`, `timeout`). The file may be JSON, TOML or YAML |
+| `proxy` | `{ protocol, baseUrlField }` (CA-18, ADR-0020): the app can be routed through the local proxy. `protocol` is `openai`, `anthropic` or `gemini`; `baseUrlField` names the declared field holding the base URL (it must be used by a write). While the app is taken over (More apps → *Route through the local proxy*), that field is written as `http://127.0.0.1:<port>/x/<app-id>/<provider-id>` and requests are logged with `app_type = <app-id>`. Only declare it for CLIs that append the API path to the base URL (Goose joins URLs, so it has none) |
 
 ## Rules enforced by the loader
 

@@ -4158,5 +4158,20 @@
       "expose": "Expor {{name}} como perfil do Codex",
       "envKey": "Chave de API de ${{name}}"
     }
+  },
+  "passthrough": {
+    "title": "Rotear pelo proxy local",
+    "routedCount": "Roteados: {{count}}",
+    "description": "Enquanto o proxy estiver em execução, a URL base de um provedor roteado aponta para o proxy local, então uso, orçamentos e o inspetor de requisições se aplicam. Parar o proxy a restaura. Provedores de reserva (mesmo protocolo) atendem quando o provedor falha.",
+    "route": "Rotear {{name}} pelo proxy",
+    "fallbacks": "Reserva:",
+    "saveFailed": "Não foi possível atualizar o roteamento do proxy",
+    "declarativeTitle": "Rotear pelo proxy local",
+    "declarativeDescription": "Aponta a URL base do provedor atual para o proxy local enquanto ele estiver em execução (uso, orçamentos, inspetor). Restaurada ao parar o proxy.",
+    "protocol": {
+      "anthropic": "Anthropic",
+      "openai": "OpenAI",
+      "gemini": "Gemini"
+    }
   }
 }

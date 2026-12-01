@@ -60,6 +60,7 @@ fn test_forwarder(
         meta: None,
         routing_target: None,
         db: None,
+        accounting_app: None,
     }
 }
 
