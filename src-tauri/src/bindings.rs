@@ -241,6 +241,17 @@ mod tests {
     }
 
     #[test]
+    fn preset_feed_bindings_are_up_to_date() {
+        check(
+            Builder::<tauri::Wry>::new().commands(collect_commands![
+                crate::commands::preset_feed::get_preset_feed_status,
+                crate::commands::preset_feed::check_preset_feed_now,
+            ]),
+            "preset_feed.ts",
+        );
+    }
+
+    #[test]
     fn codex_oauth_bindings_are_up_to_date() {
         check(
             Builder::<tauri::Wry>::new().commands(collect_commands![

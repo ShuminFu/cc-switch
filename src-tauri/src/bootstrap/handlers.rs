@@ -87,6 +87,9 @@ pub(crate) fn invoke_handler(
         crate::commands::get_codex_oauth_models,
         crate::commands::get_coding_plan_quota,
         crate::commands::get_balance,
+        // signed remote preset feed (FEAT-05)
+        crate::commands::get_preset_feed_status,
+        crate::commands::check_preset_feed_now,
         // New MCP via config.json (SSOT)
         crate::commands::get_mcp_config,
         crate::commands::upsert_mcp_server_in_config,

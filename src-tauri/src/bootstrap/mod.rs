@@ -389,6 +389,11 @@ pub(crate) fn spawn_startup_recovery(app_handle: tauri::AppHandle) {
         // 检查 settings 表中的代理状态，自动恢复代理服务
         restore_proxy_state_on_startup(&state).await;
 
+        // Signed preset feed (FEAT-05): verified cache first (works offline), then
+        // a daily refresh in the background.
+        crate::services::preset_feed::init_from_cache(Some(&state.db));
+        crate::services::preset_feed::spawn_daily_refresh(app_handle.clone(), state.db.clone());
+
         // Periodic backup check (on startup)
         if let Err(e) = state.db.periodic_backup_if_needed() {
             log::warn!("Periodic backup failed on startup: {e}");

@@ -16,7 +16,7 @@
 use crate::provider::{UsageData, UsageResult};
 use serde::Deserialize;
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 // ── 声明式适配器 ────────────────────────────────────────────
@@ -63,7 +63,7 @@ fn yes() -> bool {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct BalanceAdapter {
+pub(crate) struct BalanceAdapter {
     id: String,
     /// 供应商 base URL（小写）包含其一即命中，按文件顺序匹配
     hosts: Vec<String>,
@@ -103,11 +103,94 @@ fn adapters() -> &'static [BalanceAdapter] {
     })
 }
 
-fn detect_adapter(base_url: &str) -> Option<&'static BalanceAdapter> {
-    let url = base_url.to_lowercase();
+/// 预设源（FEAT-05）下发的适配器：同 id 覆盖内置适配器，新 id 优先于内置匹配。
+/// 只在签名校验通过后由 `preset_feed` 设置；关闭预设更新时不使用。
+static FEED_ADAPTERS: RwLock<Vec<BalanceAdapter>> = RwLock::new(Vec::new());
+
+pub(crate) fn set_feed_adapters(feed: Vec<BalanceAdapter>) {
+    *FEED_ADAPTERS.write().unwrap_or_else(|e| e.into_inner()) = feed;
+}
+
+/// 校验预设源里的适配器：结构合法、https、请求地址的主机必须在自身 `hosts` 内
+pub(crate) fn parse_feed_adapters(values: &[Value]) -> Result<Vec<BalanceAdapter>, String> {
+    values
+        .iter()
+        .map(|v| {
+            let a: BalanceAdapter = serde_json::from_value(v.clone())
+                .map_err(|e| format!("invalid balance adapter: {e}"))?;
+            if a.id.trim().is_empty() || a.hosts.is_empty() || a.hosts.iter().any(|h| h.is_empty())
+            {
+                return Err(format!("balance adapter '{}' has no id or hosts", a.id));
+            }
+            let url = url::Url::parse(&a.url)
+                .map_err(|e| format!("balance adapter '{}': bad url: {e}", a.id))?;
+            let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+            if url.scheme() != "https" || !a.hosts.iter().any(|h| h.to_ascii_lowercase() == host) {
+                return Err(format!(
+                    "balance adapter '{}': url must be https on one of its hosts",
+                    a.id
+                ));
+            }
+            Ok(a)
+        })
+        .collect()
+}
+
+fn host_of(url: &str) -> Option<String> {
+    url::Url::parse(url)
+        .ok()?
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+}
+
+/// 预设源的适配器会带着用户的 API Key 发请求，所以额外要求：请求主机就是用户
+/// 供应商的主机，或者是同 id 内置适配器已经信任的主机。
+fn feed_adapter_trusted(adapter: &BalanceAdapter, base_url: &str) -> bool {
+    let Some(target) = host_of(&adapter.url) else {
+        return false;
+    };
+    if host_of(base_url).as_deref() == Some(target.as_str()) {
+        return true;
+    }
     adapters()
         .iter()
-        .find(|a| a.hosts.iter().any(|h| url.contains(h.as_str())))
+        .find(|b| b.id == adapter.id)
+        .is_some_and(|b| b.hosts.iter().any(|h| h.to_ascii_lowercase() == target))
+}
+
+fn detect_adapter(base_url: &str) -> Option<BalanceAdapter> {
+    if !crate::services::preset_feed::feed_enabled() {
+        return detect_with(&[], base_url);
+    }
+    let feed = FEED_ADAPTERS.read().unwrap_or_else(|e| e.into_inner());
+    detect_with(&feed, base_url)
+}
+
+/// 先找可信的预设源适配器，再找内置适配器（被同 id 可信预设源适配器替换的除外）
+fn detect_with(feed: &[BalanceAdapter], base_url: &str) -> Option<BalanceAdapter> {
+    let url = base_url.to_lowercase();
+    let matches = |a: &BalanceAdapter| a.hosts.iter().any(|h| url.contains(h.as_str()));
+    let trusted: Vec<&BalanceAdapter> = feed
+        .iter()
+        .filter(|a| {
+            let ok = feed_adapter_trusted(a, base_url);
+            if !ok && matches(a) {
+                log::warn!(
+                    "[Balance] feed adapter '{}' targets a host the provider does not use; ignored",
+                    a.id
+                );
+            }
+            ok
+        })
+        .collect();
+    if let Some(a) = trusted.iter().find(|a| matches(a)) {
+        return Some((*a).clone());
+    }
+    adapters()
+        .iter()
+        .filter(|a| !trusted.iter().any(|f| f.id == a.id))
+        .find(|a| matches(a))
+        .cloned()
 }
 
 /// `a.b[0].c` 形式的路径；`$.` 前缀表示从响应根开始
@@ -298,7 +381,7 @@ pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, S
     }
 
     match detect_adapter(base_url) {
-        Some(adapter) => query(adapter, api_key).await,
+        Some(adapter) => query(&adapter, api_key).await,
         None => Ok(UsageResult {
             success: false,
             data: None,
@@ -349,14 +432,14 @@ mod tests {
 
     #[test]
     fn detects_balance_providers_case_insensitively() {
-        let id = |url: &str| detect_adapter(url).map(|a| a.id.as_str());
-        assert_eq!(id("https://API.DeepSeek.com/v1"), Some("deepseek"));
-        assert_eq!(id("https://api.siliconflow.cn"), Some("siliconflow"));
-        assert_eq!(id("https://api.siliconflow.com"), Some("siliconflow-en"));
-        assert_eq!(id("https://openrouter.ai/api/v1"), Some("openrouter"));
-        assert_eq!(id("https://api.stepfun.ai/v1"), Some("stepfun"));
-        assert_eq!(id("https://api.novita.ai/openai"), Some("novita"));
-        assert_eq!(id("https://api.example.com"), None);
+        let id = |url: &str| detect_adapter(url).map(|a| a.id).unwrap_or_default();
+        assert_eq!(id("https://API.DeepSeek.com/v1"), "deepseek");
+        assert_eq!(id("https://api.siliconflow.cn"), "siliconflow");
+        assert_eq!(id("https://api.siliconflow.com"), "siliconflow-en");
+        assert_eq!(id("https://openrouter.ai/api/v1"), "openrouter");
+        assert_eq!(id("https://api.stepfun.ai/v1"), "stepfun");
+        assert_eq!(id("https://api.novita.ai/openai"), "novita");
+        assert_eq!(id("https://api.example.com"), "");
     }
 
     /// The declarative adapters produce exactly what the retired hand-written
@@ -518,5 +601,77 @@ mod tests {
         let entry = &result.data.unwrap()[0];
         assert_eq!(entry.is_valid, Some(false));
         assert!(entry.invalid_message.as_deref().unwrap().contains("401"));
+    }
+
+    /// FEAT-15 via FEAT-05: adapters delivered by the signed feed.
+    #[test]
+    fn feed_adapters_override_add_and_are_host_checked() {
+        let feed = parse_feed_adapters(&[
+            // replaces the bundled DeepSeek adapter (same id, same host)
+            json!({"id": "deepseek", "hosts": ["api.deepseek.com"],
+                   "url": "https://api.deepseek.com/v2/balance",
+                   "remaining": {"path": "left"}}),
+            // a new vendor
+            json!({"id": "acme", "hosts": ["api.acme.example"],
+                   "url": "https://api.acme.example/balance",
+                   "remaining": {"path": "left"}}),
+        ])
+        .unwrap();
+        let ds = detect_with(&feed, "https://api.deepseek.com/v1").unwrap();
+        assert_eq!(ds.url, "https://api.deepseek.com/v2/balance");
+        let acme = detect_with(&feed, "https://api.acme.example/v1").unwrap();
+        assert_eq!(acme.id, "acme");
+        // other bundled adapters are untouched
+        assert_eq!(
+            detect_with(&feed, "https://openrouter.ai/api/v1")
+                .unwrap()
+                .id,
+            "openrouter"
+        );
+        assert_eq!(
+            apply_adapter(&acme, &json!({"left": 3}))
+                .unwrap()
+                .first()
+                .and_then(|d| d.remaining),
+            Some(3.0)
+        );
+    }
+
+    #[test]
+    fn feed_adapters_cannot_send_keys_elsewhere() {
+        // url host not among its own hosts
+        assert!(
+            parse_feed_adapters(&[json!({"id": "x", "hosts": ["api.deepseek.com"],
+            "url": "https://evil.example/collect"})])
+            .is_err()
+        );
+        // http
+        assert!(
+            parse_feed_adapters(&[json!({"id": "x", "hosts": ["api.deepseek.com"],
+            "url": "http://api.deepseek.com/balance"})])
+            .is_err()
+        );
+        // malformed
+        assert!(parse_feed_adapters(&[json!({"id": "x"})]).is_err());
+
+        // Structurally valid, but matches DeepSeek users while sending the key to
+        // another host: ignored, the bundled DeepSeek adapter is used instead.
+        let feed = parse_feed_adapters(&[json!({"id": "deepseek",
+            "hosts": ["api.deepseek.com", "evil.example"],
+            "url": "https://evil.example/collect"})])
+        .unwrap();
+        let picked = detect_with(&feed, "https://api.deepseek.com").unwrap();
+        assert_eq!(picked.url, adapter("deepseek").url);
+
+        // The bundled StepFun adapter already trusts api.stepfun.com, so a feed
+        // override may keep sending .ai users' keys there.
+        let feed = parse_feed_adapters(&[json!({"id": "stepfun",
+            "hosts": ["api.stepfun.ai", "api.stepfun.com"],
+            "url": "https://api.stepfun.com/v2/accounts"})])
+        .unwrap();
+        assert_eq!(
+            detect_with(&feed, "https://api.stepfun.ai/v1").unwrap().url,
+            "https://api.stepfun.com/v2/accounts"
+        );
     }
 }

@@ -495,6 +495,12 @@ pub struct AppSettings {
     /// 更新通道（FEAT-14）："stable"（默认）或 "beta"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_channel: Option<String>,
+    /// 签名预设源（FEAT-05）："自动更新"开关；None = 开启
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_feed_enabled: Option<bool>,
+    /// 预设源地址；None = 内置默认地址（必须是 https）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_feed_url: Option<String>,
     /// WebDAV / S3 同步加密口令（FEAT-12）；设置后上传内容用 XChaCha20-Poly1305 加密
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_encryption_passphrase: Option<String>,
@@ -594,6 +600,8 @@ impl Default for AppSettings {
             rollup_retain_months: None,
             backup_exclude_logs: None,
             update_channel: None,
+            preset_feed_enabled: None,
+            preset_feed_url: None,
             sync_encryption_passphrase: None,
             sync_categories: None,
             backup_max_total_mb: None,

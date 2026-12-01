@@ -1842,7 +1842,11 @@ impl Database {
     /// 格式: (model_id, display_name, input, output, cache_read, cache_creation)
     /// 注意: model_id 使用短横线格式（如 claude-haiku-4-5），与 API 返回的模型名称标准化后一致
     fn seed_model_pricing(conn: &Connection) -> Result<(), AppError> {
-        let seed = builtin_pricing_seed()?;
+        Self::insert_pricing_models(conn, builtin_pricing_seed()?)
+    }
+
+    /// INSERT OR IGNORE：只追加新模型，已有行（含用户改过的）不变
+    fn insert_pricing_models(conn: &Connection, seed: &PricingSeed) -> Result<(), AppError> {
         let mut stmt = conn
             .prepare(
                 "INSERT OR IGNORE INTO model_pricing (
@@ -1869,7 +1873,12 @@ impl Database {
 
     /// 内置定价修正：只更新仍等于旧内置值的行，用户改过的定价保持不变
     fn repair_current_model_pricing(conn: &Connection) -> Result<(), AppError> {
-        for r in &builtin_pricing_seed()?.repairs {
+        Self::apply_pricing_repairs(conn, builtin_pricing_seed()?)
+    }
+
+    /// 定价修正：只更新仍等于 `old*` 值的行
+    fn apply_pricing_repairs(conn: &Connection, seed: &PricingSeed) -> Result<(), AppError> {
+        for r in &seed.repairs {
             conn.execute(
                 "UPDATE model_pricing SET
                     display_name = ?2,
@@ -1899,6 +1908,14 @@ impl Database {
         }
 
         Ok(())
+    }
+
+    /// 应用签名预设源（FEAT-05）里的定价行：与内置种子同样的规则——新模型
+    /// INSERT OR IGNORE，修正只作用于仍等于旧值的行，用户改过的定价不变。
+    pub(crate) fn apply_feed_pricing(&self, seed: &PricingSeed) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        Self::insert_pricing_models(&conn, seed)?;
+        Self::apply_pricing_repairs(&conn, seed)
     }
 
     /// 确保模型定价表具备默认数据
@@ -2345,9 +2362,9 @@ mod tests {
 
 // ─── 内置定价数据（REF-05：从代码移到 resources/model_pricing.json） ───
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PricingSeedModel {
+pub(crate) struct PricingSeedModel {
     id: String,
     name: String,
     input: String,
@@ -2356,9 +2373,9 @@ struct PricingSeedModel {
     cache_write: String,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PricingSeedRepair {
+pub(crate) struct PricingSeedRepair {
     id: String,
     name: String,
     input: String,
@@ -2371,10 +2388,56 @@ struct PricingSeedRepair {
     old_cache_write: String,
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct PricingSeed {
+/// 定价行集合：内置种子，也是签名预设源（FEAT-05）`pricing` 段的格式
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub(crate) struct PricingSeed {
+    #[serde(default)]
     models: Vec<PricingSeedModel>,
+    #[serde(default)]
     repairs: Vec<PricingSeedRepair>,
+}
+
+impl PricingSeed {
+    /// 预设源数据的额外校验：模型 id 非空，价格是非负数字
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let price_ok = |v: &str| {
+            v.trim()
+                .parse::<f64>()
+                .is_ok_and(|n| n.is_finite() && n >= 0.0)
+        };
+        for m in &self.models {
+            if m.id.trim().is_empty()
+                || ![&m.input, &m.output, &m.cache_read, &m.cache_write]
+                    .iter()
+                    .all(|v| price_ok(v))
+            {
+                return Err(format!("invalid pricing row '{}'", m.id));
+            }
+        }
+        for r in &self.repairs {
+            if r.id.trim().is_empty()
+                || ![
+                    &r.input,
+                    &r.output,
+                    &r.cache_read,
+                    &r.cache_write,
+                    &r.old_input,
+                    &r.old_output,
+                    &r.old_cache_read,
+                    &r.old_cache_write,
+                ]
+                .iter()
+                .all(|v| price_ok(v))
+            {
+                return Err(format!("invalid pricing repair '{}'", r.id));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.models.len() + self.repairs.len()
+    }
 }
 
 fn builtin_pricing_seed() -> Result<&'static PricingSeed, AppError> {

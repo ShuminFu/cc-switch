@@ -410,6 +410,14 @@ backupExcludeLogs?: boolean | null;
  */
 updateChannel?: string | null; 
 /**
+ * 签名预设源（FEAT-05）："自动更新"开关；None = 开启
+ */
+presetFeedEnabled?: boolean | null; 
+/**
+ * 预设源地址；None = 内置默认地址（必须是 https）
+ */
+presetFeedUrl?: string | null; 
+/**
  * WebDAV / S3 同步加密口令（FEAT-12）；设置后上传内容用 XChaCha20-Poly1305 加密
  */
 syncEncryptionPassphrase?: string | null; 

@@ -16,6 +16,7 @@ pub mod mcp_shared_secrets;
 pub(crate) mod mcp_target;
 pub mod model_fetch;
 pub mod omo;
+pub mod preset_feed;
 pub mod profile;
 pub mod profile_bundle;
 pub mod prompt;
