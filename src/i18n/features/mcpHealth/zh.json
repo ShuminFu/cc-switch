@@ -7,7 +7,7 @@
     "tools_other": "{{count}} 个工具",
     "latency": "{{ms}} 毫秒",
     "approve": "批准",
-    "unapprovedHint": "通过链接导入：批准后 cc-switch 才会启动此服务器进行健康检查。",
+    "unapprovedHint": "通过链接或团队配置包导入：批准前不会写入任何应用的配置，cc-switch 也不会启动它。",
     "status": {
       "healthy": "正常",
       "unhealthy": "异常",

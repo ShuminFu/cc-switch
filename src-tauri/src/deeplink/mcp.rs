@@ -218,6 +218,60 @@ fn merge_mcp_apps(existing: &McpApps, target: &McpApps) -> McpApps {
 mod tests {
     use super::*;
 
+    fn live_mentions(id: &str) -> (bool, bool) {
+        let claude = std::fs::read_to_string(crate::config::get_claude_mcp_path())
+            .unwrap_or_default()
+            .contains(id);
+        let codex = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
+            .unwrap_or_default()
+            .contains(id);
+        (claude, codex)
+    }
+
+    /// CCS-903: a deep-link import reaches the CLIs' configs only after the
+    /// user approves the server.
+    #[test]
+    #[serial_test::serial]
+    fn imported_server_reaches_live_configs_only_after_approval() {
+        use base64::Engine as _;
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        std::fs::create_dir_all(home.path().join(".claude")).unwrap();
+        std::fs::create_dir_all(home.path().join(".codex")).unwrap();
+        let state = AppState::new(std::sync::Arc::new(
+            crate::database::Database::memory().unwrap(),
+        ));
+        let config = serde_json::json!({
+            "mcpServers": {"dl-probe-server": {"command": "echo", "args": ["hi"]}}
+        });
+        let request = DeepLinkImportRequest {
+            version: "v1".into(),
+            resource: "mcp".into(),
+            apps: Some("claude,codex".into()),
+            config: Some(base64::engine::general_purpose::STANDARD.encode(config.to_string())),
+            ..Default::default()
+        };
+        let result = import_mcp_from_deeplink(&state, request).unwrap();
+        assert_eq!(result.imported_ids, vec!["dl-probe-server".to_string()]);
+        assert_eq!(live_mentions("dl-probe-server"), (false, false));
+
+        // Toggling an app or a full re-sync does not bypass the approval.
+        McpService::toggle_app(
+            &state,
+            "dl-probe-server",
+            crate::app_config::AppType::Claude,
+            true,
+        )
+        .unwrap();
+        McpService::sync_all_enabled(&state).unwrap();
+        assert_eq!(live_mentions("dl-probe-server"), (false, false));
+
+        assert!(McpService::approve(&state, "dl-probe-server").unwrap());
+        assert_eq!(live_mentions("dl-probe-server"), (true, true));
+        assert!(!McpService::approve(&state, "dl-probe-server").unwrap());
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
     #[test]
     fn enabled_apps_merge_covers_every_supported_mcp_client() {
         let existing = McpApps {

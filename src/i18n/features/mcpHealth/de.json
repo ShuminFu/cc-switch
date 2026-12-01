@@ -7,7 +7,7 @@
     "tools_other": "{{count}} Werkzeuge",
     "latency": "{{ms}} Millisekunden",
     "approve": "Freigeben",
-    "unapprovedHint": "Per Link importiert: Erst nach der Freigabe startet cc-switch diesen Server für eine Prüfung.",
+    "unapprovedHint": "Per Link oder Team-Paket importiert: Bis zur Freigabe wird der Server in keine App-Konfiguration geschrieben und von cc-switch nicht gestartet.",
     "status": {
       "healthy": "Funktioniert",
       "unhealthy": "Fehlerhaft",

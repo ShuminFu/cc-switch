@@ -77,6 +77,15 @@ impl Database {
     /// 保存 MCP 服务器
     pub fn save_mcp_server(&self, server: &McpServer) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        Self::save_mcp_server_on_conn(&conn, server)
+    }
+
+    /// [`Self::save_mcp_server`] on an already locked connection (e.g. inside
+    /// a transaction spanning several entities, CCS-906).
+    pub(crate) fn save_mcp_server_on_conn(
+        conn: &rusqlite::Connection,
+        server: &McpServer,
+    ) -> Result<(), AppError> {
         // CCS-414: refuse to overwrite a stored row this version cannot parse.
         let stored: Option<(String, String)> = conn
             .query_row(

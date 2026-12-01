@@ -635,4 +635,79 @@ mod tests {
         );
         std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
+
+    /// CCS-905: two devices that each switch to a different provider both
+    /// upload (as auto-sync does) without a conflict, and each keeps its
+    /// own current provider.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn provider_switches_on_two_devices_auto_sync_without_conflict() {
+        let home_a = tempfile::tempdir().unwrap();
+        let home_b = tempfile::tempdir().unwrap();
+        let on_a = || std::env::set_var("CC_SWITCH_TEST_HOME", home_a.path());
+        let on_b = || std::env::set_var("CC_SWITCH_TEST_HOME", home_b.path());
+        on_a();
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("no_proxy", "127.0.0.1,localhost");
+        let base_url = spawn_mock_webdav().await;
+        let template = WebDavSyncSettings {
+            enabled: true,
+            auto_sync: true,
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+        // Fully migrated schemas, as `Database::init` leaves them.
+        let migrated = || {
+            let db = crate::database::Database::memory().unwrap();
+            crate::database::Database::apply_schema_migrations_on_conn(&db.conn.lock().unwrap())
+                .unwrap();
+            db
+        };
+        let db_a = migrated();
+        let db_b = migrated();
+        let mut device_a = template.clone();
+        let mut device_b = template.clone();
+        let current = |db: &crate::database::Database| db.get_current_provider("claude").unwrap();
+
+        set_name(&db_a, "p1", "One");
+        set_name(&db_a, "p2", "Two");
+        db_a.set_current_provider("claude", "p1").unwrap();
+        on_a();
+        upload(&db_a, &mut device_a, false)
+            .await
+            .expect("A uploads");
+        on_b();
+        download(&db_b, &mut device_b).await.expect("B downloads");
+
+        for round in 0..2 {
+            db_a.set_current_provider("claude", if round == 0 { "p2" } else { "p1" })
+                .unwrap();
+            db_b.set_current_provider("claude", if round == 0 { "p1" } else { "p2" })
+                .unwrap();
+            on_a();
+            upload(&db_a, &mut device_a, false)
+                .await
+                .expect("A's auto upload");
+            on_b();
+            upload(&db_b, &mut device_b, false)
+                .await
+                .expect("B's auto upload must not conflict");
+            on_a();
+            upload(&db_a, &mut device_a, false)
+                .await
+                .expect("A's next auto upload must not conflict");
+            let (a_now, b_now) = if round == 0 {
+                ("p2", "p1")
+            } else {
+                ("p1", "p2")
+            };
+            assert_eq!(current(&db_a).as_deref(), Some(a_now));
+            assert_eq!(current(&db_b).as_deref(), Some(b_now));
+        }
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
 }
