@@ -49,6 +49,8 @@ export interface DeepLinkImportRequest {
   usageAccessToken?: string;
   usageUserId?: string;
   usageAutoInterval?: number;
+  /** Command fields in the carried config that are never imported (set by the backend). */
+  removedFields?: string[];
 }
 
 export type ImportResult =

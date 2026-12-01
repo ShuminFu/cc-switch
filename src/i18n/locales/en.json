@@ -1089,6 +1089,7 @@
     "syncMcpChanges": {
       "added": "new",
       "changed": "changed",
+      "enabled": "re-enabled",
       "risky": "Runs a shell or downloads and runs a script",
       "hint": "If you don't recognise these providers or commands, cancel: a compromised sync remote could use them to run code or capture your API keys.",
       "content_one": "The remote snapshot would add or change {{count}} MCP server command. It runs on your machine the next time the CLI starts:",
@@ -2688,6 +2689,7 @@
     "import": "Import",
     "importing": "Importing...",
     "warning": "Please confirm the information above is correct before importing. You can edit or delete it later in the provider list.",
+    "removedFieldsTitle": "For safety, these fields from the link run commands and were not imported:",
     "parseError": "Failed to parse deep link",
     "importSuccess": "Import successful",
     "importSuccessDescription": "Provider \"{{name}}\" has been successfully imported",

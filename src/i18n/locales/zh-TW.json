@@ -1080,6 +1080,7 @@
     "syncMcpChanges": {
       "added": "新增",
       "changed": "已修改",
+      "enabled": "重新啟用",
       "risky": "會執行 shell 或下載並執行腳本",
       "hint": "如果你不認得這些供應商或命令，請取消：遭入侵的同步遠端可能藉此執行程式碼或竊取你的 API Key。",
       "content_other": "遠端快照會新增或修改 {{count}} 個 MCP 伺服器命令。它們會在下次啟動 CLI 時在本機執行："
@@ -2667,6 +2668,7 @@
     "import": "匯入",
     "importing": "匯入中...",
     "warning": "請確認以上資訊準確無誤後再匯入。匯入後可在供應商清單中編輯或刪除。",
+    "removedFieldsTitle": "基於安全考量，連結中的以下欄位會執行命令，已被移除且不會匯入：",
     "parseError": "深層連結解析失敗",
     "importSuccess": "匯入成功",
     "importSuccessDescription": "供應商「{{name}}」已成功匯入",

@@ -174,6 +174,7 @@ fn parse_provider_deeplink(
         usage_access_token,
         usage_user_id,
         usage_auto_interval,
+        removed_fields: Vec::new(),
     })
 }
 
@@ -245,6 +246,7 @@ fn parse_prompt_deeplink(
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        removed_fields: Vec::new(),
     })
 }
 
@@ -318,6 +320,7 @@ fn parse_mcp_deeplink(
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        removed_fields: Vec::new(),
     })
 }
 
@@ -374,5 +377,6 @@ fn parse_skill_deeplink(
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        removed_fields: Vec::new(),
     })
 }

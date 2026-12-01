@@ -140,7 +140,13 @@ pub(crate) fn build_provider_from_request(
     request: &DeepLinkImportRequest,
 ) -> Result<Provider, AppError> {
     let entry = app_type.entry();
-    let settings_config = (entry.deeplink_settings)(request);
+    let mut settings_config = (entry.deeplink_settings)(request);
+    // Commands are never imported from a link (they are listed in the
+    // confirmation dialog through `removed_fields`).
+    let removed = super::import_safety::strip_import_commands(&mut settings_config);
+    if !removed.is_empty() {
+        log::warn!("deep link import: removed command fields {removed:?}");
+    }
 
     // Build usage script configuration if provided
     let mut meta = build_provider_meta(request)?;
@@ -711,6 +717,9 @@ pub fn parse_and_merge_config(
     if request.resource != "provider" {
         return Ok(merged);
     }
+
+    // Commands in the carried config are not imported; list them for review.
+    merged.removed_fields = super::import_safety::strip_import_commands(&mut config_value.clone());
 
     // REF-21: how a config payload is merged comes from the app's registry entry.
     let app_id = request.app.as_deref().unwrap_or("");

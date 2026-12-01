@@ -8,6 +8,7 @@
 //! - Skills
 //!
 
+pub(crate) mod import_safety;
 mod mcp;
 mod parser;
 mod prompt;
@@ -140,4 +141,11 @@ pub struct DeepLinkImportRequest {
     /// Auto query interval in minutes (0 to disable)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_auto_interval: Option<u64>,
+
+    // ============ Import review ============
+    /// Command-bearing fields (hooks, `apiKeyHelper`, MCP servers, `notify`,
+    /// ...) found in the carried config. They are never imported; the
+    /// confirmation dialog lists them. Set by the backend only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_fields: Vec<String>,
 }

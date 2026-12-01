@@ -117,6 +117,26 @@ describe("DeepLinkImportDialog", () => {
     expect(screen.queryByText("sk-abcdefgh")).not.toBeInTheDocument();
   });
 
+  it("lists command fields the backend removed from the link's config", async () => {
+    deeplinkMock.mergeDeeplinkConfig.mockImplementation(async (r) => ({
+      ...r,
+      removedFields: ["hooks", "config.mcp_servers"],
+    }));
+    renderDialog();
+    await receive(providerRequest({ config: b64({ env: {} }) }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("deeplink.removedFieldsTitle");
+    expect(alert).toHaveTextContent("hooks");
+    expect(alert).toHaveTextContent("config.mcp_servers");
+  });
+
+  it("shows no removed-fields notice for a clean link", async () => {
+    renderDialog();
+    await receive(providerRequest());
+    expect(screen.queryByText("deeplink.removedFieldsTitle")).toBeNull();
+  });
+
   it("imports a provider and closes", async () => {
     deeplinkMock.importFromDeeplink.mockResolvedValue({
       type: "provider",

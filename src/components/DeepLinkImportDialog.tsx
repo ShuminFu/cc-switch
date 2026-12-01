@@ -475,6 +475,24 @@ export function DeepLinkImportDialog() {
                     </div>
                   )}
 
+                  {/* Commands carried by the link are never imported */}
+                  {request.removedFields &&
+                    request.removedFields.length > 0 && (
+                      <div
+                        role="alert"
+                        className="rounded-lg bg-yellow-50 dark:bg-yellow-900/20 p-3 text-sm text-yellow-800 dark:text-yellow-200"
+                      >
+                        <div className="font-medium">
+                          {t("deeplink.removedFieldsTitle")}
+                        </div>
+                        <ul className="mt-1 list-disc pl-5 font-mono text-xs break-all">
+                          {request.removedFields.map((field) => (
+                            <li key={field}>{field}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
                   {/* Warning */}
                   <div className="rounded-lg bg-yellow-50 dark:bg-yellow-900/20 p-3 text-sm text-yellow-800 dark:text-yellow-200">
                     {t("deeplink.warning")}
