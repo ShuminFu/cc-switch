@@ -730,6 +730,7 @@ mod tests {
                 crate::commands::usage_insights::export_usage_data,
                 crate::commands::usage_insights::get_project_stats,
                 crate::commands::usage_insights::get_month_forecast,
+                crate::commands::usage_insights::get_whatif_repricing,
             ]),
             "usage_insights.ts",
         );

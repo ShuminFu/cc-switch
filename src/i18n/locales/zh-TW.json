@@ -3666,6 +3666,23 @@
       "basis": "依最近 {{days}} 天的速度推算（{{rate}}/天）",
       "basisToday": "依今天目前的花費推算",
       "weekdayAdjusted": "已依平日/週末規律調整"
+    },
+    "whatIf": {
+      "tab": "模型比較",
+      "actual": "實際成本",
+      "actualHint": "該範圍內記錄的成本，含供應商倍率",
+      "listPrice": "按牌價",
+      "listPriceHint": "同樣的 Token 按各自模型牌價計算（不含倍率），作為下方比較的基準",
+      "cacheSavings": "快取命中節省",
+      "cacheSavingsHint": "快取讀取按快取價而非輸入價計費所節省的金額",
+      "addModel": "選擇比較模型…",
+      "remove": "移除 {{model}}",
+      "wouldCost": "預估成本",
+      "difference": "相較牌價",
+      "empty": "選擇模型，查看該範圍內的 Token 換用它們的成本。",
+      "hint": "使用定價表中的基礎牌價；不計長上下文溢價與供應商倍率。",
+      "unpricedTokens_one": "未定價模型的 {{count}} 個 Token 未計入牌價基準。",
+      "unpricedTokens_other": "未定價模型的 {{count}} 個 Token 未計入牌價基準。"
     }
   }
 }

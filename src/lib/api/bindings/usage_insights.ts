@@ -40,6 +40,18 @@ async getMonthForecast(scope: UsageScope) : Promise<Result<MonthForecast, Comman
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Price the tokens in `scope` on other models and report cache savings
+ * (USE-F4). List prices on both sides; multipliers are left out.
+ */
+async getWhatifRepricing(request: WhatIfRequest) : Promise<Result<WhatIfReport, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_whatif_repricing", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -86,6 +98,14 @@ project: string | null;
  * Last path component (or the whole label when it is not a path).
  */
 displayName: string | null; requestCount: number; sessionCount: number; totalTokens: number; totalCost: string; lastUsedAt: number }
+/**
+ * Token totals in the scope (fresh-input semantics).
+ */
+export type TokenTotals = { freshInput: number; output: number; cacheRead: number; cacheCreation: number; 
+/**
+ * Share of `cache_creation` written with a 1-hour TTL
+ */
+cacheCreation1H: number }
 export type UsageExportDataset = 
 /**
  * One row per request (detail retention window only).
@@ -109,6 +129,37 @@ export type UsageExportResult = { rows: number; filePath: string }
  * usage dashboard's top bar.
  */
 export type UsageScope = { startDate: number | null; endDate: number | null; appType: string | null; providerName: string | null; model: string | null }
+export type WhatIfReport = { 
+/**
+ * Stored cost (with multipliers), as on the dashboard
+ */
+actualCostUsd: string; 
+/**
+ * The same tokens at each source model's list price
+ */
+currentListCostUsd: string; 
+/**
+ * Tokens of models without a price (excluded from the list-price figures)
+ */
+unpricedTokens: number; tokens: TokenTotals; 
+/**
+ * What cache reads saved versus paying the input rate for them
+ */
+cacheSavingsUsd: string; scenarios: WhatIfScenario[] }
+export type WhatIfRequest = { scope: UsageScope; 
+/**
+ * Model ids (as in the pricing table) to price the same tokens on.
+ */
+targetModels: string[] }
+export type WhatIfScenario = { model: string; 
+/**
+ * False when the model has no price: `cost_usd` is then empty.
+ */
+priced: boolean; costUsd: string | null; 
+/**
+ * `cost_usd - current_list_cost_usd`
+ */
+deltaUsd: string | null }
 
 /** tauri-specta globals **/
 

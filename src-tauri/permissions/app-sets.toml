@@ -182,6 +182,7 @@ permissions = [
   "allow-get-usage-summary",
   "allow-get-usage-summary-by-app",
   "allow-get-usage-trends",
+  "allow-get-whatif-repricing",
   "allow-has-codex-unify-history-backup",
   "allow-import-claude-desktop-providers-from-claude",
   "allow-import-config-from-file",

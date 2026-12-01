@@ -7,6 +7,7 @@ import { RequestLogTable } from "./RequestLogTable";
 import { ProviderStatsTable } from "./ProviderStatsTable";
 import { ModelStatsTable } from "./ModelStatsTable";
 import { ProjectStatsTable } from "./ProjectStatsTable";
+import { ModelComparisonPanel } from "./ModelComparisonPanel";
 import {
   KNOWN_APP_TYPES,
   type AppType,
@@ -22,6 +23,7 @@ import {
   Coins,
   LayoutGrid,
   FolderTree,
+  Scale,
 } from "lucide-react";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import {
@@ -379,6 +381,10 @@ export function UsageDashboard({
                 <FolderTree className="h-4 w-4" />
                 {t("usageInsights.projects.tab")}
               </TabsTrigger>
+              <TabsTrigger value="compare" className="gap-2">
+                <Scale className="h-4 w-4" />
+                {t("usageInsights.whatIf.tab")}
+              </TabsTrigger>
             </TabsList>
           </div>
 
@@ -421,6 +427,16 @@ export function UsageDashboard({
 
             <TabsContent value="projects" className="mt-0">
               <ProjectStatsTable
+                range={range}
+                appType={appType}
+                providerName={providerName}
+                model={model}
+                refreshIntervalMs={refreshIntervalMs}
+              />
+            </TabsContent>
+
+            <TabsContent value="compare" className="mt-0">
+              <ModelComparisonPanel
                 range={range}
                 appType={appType}
                 providerName={providerName}

@@ -29,6 +29,17 @@ export const usageInsightKeys = {
       filters.providerName ?? null,
       filters.model ?? null,
     ] as const,
+  whatIf: (
+    range: UsageRangeSelection,
+    filters: UsageScopeFilters,
+    targets: string[],
+  ) =>
+    [
+      ...usageInsightKeys.all,
+      "what-if",
+      ...scopeKey(range, filters),
+      targets.join("\u0000"),
+    ] as const,
   projects: (range: UsageRangeSelection, filters: UsageScopeFilters) =>
     [...usageInsightKeys.all, "projects", ...scopeKey(range, filters)] as const,
 };
@@ -56,6 +67,24 @@ export function useMonthForecast(
   return useQuery({
     queryKey: usageInsightKeys.forecast(filters),
     queryFn: () => usageInsightsApi.getMonthForecast(toUsageScope({}, filters)),
+    refetchInterval: options?.refetchInterval ?? false,
+  });
+}
+
+/** The scope's tokens priced on other models, plus cache savings (USE-F4). */
+export function useWhatIf(
+  range: UsageRangeSelection,
+  filters: UsageScopeFilters,
+  targets: string[],
+  options?: InsightQueryOptions,
+) {
+  return useQuery({
+    queryKey: usageInsightKeys.whatIf(range, filters, targets),
+    queryFn: () =>
+      usageInsightsApi.getWhatIf(
+        toUsageScope(resolveUsageRange(range), filters),
+        targets,
+      ),
     refetchInterval: options?.refetchInterval ?? false,
   });
 }

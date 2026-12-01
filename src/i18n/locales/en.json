@@ -3666,6 +3666,23 @@
       "basis": "Projected from the last {{days}} days ({{rate}}/day)",
       "basisToday": "Projected from today's spend so far",
       "weekdayAdjusted": "adjusted for your weekday pattern"
+    },
+    "whatIf": {
+      "tab": "Compare models",
+      "actual": "Actual cost",
+      "actualHint": "Stored cost in this range, including provider multipliers",
+      "listPrice": "At list prices",
+      "listPriceHint": "The same tokens at each model's list price, without multipliers; the baseline for the comparison below",
+      "cacheSavings": "Saved by cache hits",
+      "cacheSavingsHint": "Cache reads billed at the cache rate instead of the input rate",
+      "addModel": "Compare with a model…",
+      "remove": "Remove {{model}}",
+      "wouldCost": "Would cost",
+      "difference": "vs. list price",
+      "empty": "Pick models to see what this range's tokens would cost on them.",
+      "hint": "Uses base list prices from the pricing table; long-context premiums and provider multipliers are not applied.",
+      "unpricedTokens_one": "{{count}} token from unpriced models is left out of the list-price baseline.",
+      "unpricedTokens_other": "{{count}} tokens from unpriced models are left out of the list-price baseline."
     }
   }
 }

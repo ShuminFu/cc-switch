@@ -69,6 +69,10 @@ vi.mock("@/components/usage/ProjectStatsTable", () => ({
   ProjectStatsTable: () => <div data-testid="project-stats-table" />,
 }));
 
+vi.mock("@/components/usage/ModelComparisonPanel", () => ({
+  ModelComparisonPanel: () => <div data-testid="model-comparison" />,
+}));
+
 vi.mock("@/components/usage/PricingConfigPanel", () => ({
   PricingConfigPanel: () => <div data-testid="pricing-config-panel" />,
 }));

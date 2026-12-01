@@ -59,3 +59,15 @@ pub async fn get_month_forecast(
     let db = state.db.clone();
     blocking(move || db.get_month_forecast(&scope)).await
 }
+
+/// Price the tokens in `scope` on other models and report cache savings
+/// (USE-F4). List prices on both sides; multipliers are left out.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_whatif_repricing(
+    state: State<'_, AppState>,
+    request: crate::services::usage_stats::insights::whatif::WhatIfRequest,
+) -> Result<crate::services::usage_stats::insights::whatif::WhatIfReport, AppError> {
+    let db = state.db.clone();
+    blocking(move || db.get_whatif_repricing(&request)).await
+}

@@ -264,6 +264,7 @@ pub(crate) fn invoke_handler(
         crate::commands::export_usage_data,
         crate::commands::get_project_stats,
         crate::commands::get_month_forecast,
+        crate::commands::get_whatif_repricing,
         // Stream health check
         crate::commands::check_provider_reachability,
         crate::commands::check_all_providers_reachability,

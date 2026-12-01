@@ -15,6 +15,7 @@ use serde::Deserialize;
 pub mod export;
 pub mod forecast;
 pub mod projects;
+pub mod whatif;
 
 /// Dashboard scope shared by the insight queries: the same filters as the
 /// usage dashboard's top bar.

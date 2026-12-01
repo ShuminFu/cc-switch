@@ -6,6 +6,7 @@ import {
   type UsageExportFormat,
   type UsageExportResult,
   type UsageScope,
+  type WhatIfReport,
 } from "./bindings/usage_insights";
 import { unwrap } from "@/lib/api/invoke";
 import type { UsageScopeFilters } from "@/types/usage";
@@ -17,6 +18,7 @@ export type {
   UsageExportFormat,
   UsageExportResult,
   UsageScope,
+  WhatIfReport,
 };
 
 /** Dashboard filters + resolved range → backend scope (USE-F1..F7). */
@@ -59,4 +61,10 @@ export const usageInsightsApi = {
 
   getMonthForecast: (scope: UsageScope): Promise<MonthForecast> =>
     unwrap(commands.getMonthForecast(scope)),
+
+  getWhatIf: (
+    scope: UsageScope,
+    targetModels: string[],
+  ): Promise<WhatIfReport> =>
+    unwrap(commands.getWhatifRepricing({ scope, targetModels })),
 };
