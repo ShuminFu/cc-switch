@@ -1,54 +1,58 @@
-//! 供应商终端 / 可信命令终端的启动（macOS Terminal/iTerm2/Ghostty/Warp…、Linux、Windows）。
-//!
-//! 从 `commands/misc.rs` 拆出（REF-14）。
+//! 供应商终端 / 可信命令终端：构造 `LaunchSpec`，交给统一的
+//! `platform::terminal::launch`（REF-14）。
 
 #[allow(unused_imports)]
 use super::*;
 
-/// 创建临时配置文件并启动 claude 终端
+use crate::platform::terminal::{launch, AfterCommand, LaunchCommand, LaunchSpec, TerminalKind};
+
+/// 创建临时配置文件并在首选终端中启动 claude
 /// 使用 --settings 参数传入提供商特定的 API 配置
 pub(super) fn launch_terminal_with_env(
     env_vars: Vec<(String, String)>,
     provider_id: &str,
     cwd: Option<&Path>,
 ) -> Result<(), String> {
-    let temp_dir = std::env::temp_dir();
     // 随机文件名，避免可预测路径（文件内含 API Key）
     let safe_provider_id: String = provider_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .take(64)
         .collect();
-    let config_file = temp_dir.join(format!(
+    let config_file = std::env::temp_dir().join(format!(
         "claude_{}_{}_{}.json",
         safe_provider_id,
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
 
-    // 创建并写入配置文件
     write_claude_config(&config_file, &env_vars)?;
 
-    #[cfg(target_os = "macos")]
-    {
-        launch_macos_terminal(&config_file, cwd)?;
-        Ok(())
-    }
+    launch(
+        &TerminalKind::preferred(None),
+        &provider_launch_spec(&config_file, cwd),
+    )
+}
 
-    #[cfg(target_os = "linux")]
-    {
-        launch_linux_terminal(&config_file, cwd)?;
-        Ok(())
+/// 供应商终端：运行 `claude --settings <config>`，退出后删除含密钥的配置文件，
+/// 再交还用户的交互 shell。
+pub(super) fn provider_launch_spec(config_file: &Path, cwd: Option<&Path>) -> LaunchSpec {
+    let config_path = config_file.to_string_lossy().into_owned();
+    LaunchSpec {
+        label: "claude".to_string(),
+        cwd: cwd.map(Path::to_path_buf),
+        banner: vec![
+            "Using provider-specific claude config:".to_string(),
+            config_path.clone(),
+        ],
+        command: LaunchCommand::Argv(vec![
+            "claude".to_string(),
+            "--settings".to_string(),
+            config_path,
+        ]),
+        cleanup: vec![config_file.to_path_buf()],
+        after: AfterCommand::InteractiveShell,
     }
-
-    #[cfg(target_os = "windows")]
-    {
-        launch_windows_terminal(&temp_dir, &config_file, cwd)?;
-        Ok(())
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    Err("不支持的操作系统".to_string())
 }
 
 /// 写入 claude 配置文件
@@ -88,707 +92,26 @@ pub(super) fn write_private_file(path: &std::path::Path, data: &[u8]) -> std::io
     f.sync_all()
 }
 
-/// macOS: 根据用户首选终端启动
-#[cfg(target_os = "macos")]
-pub(super) fn launch_macos_terminal(
-    config_file: &std::path::Path,
-    cwd: Option<&Path>,
-) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let preferred = crate::settings::get_preferred_terminal();
-    let terminal = preferred.as_deref().unwrap_or("terminal");
-
-    let shell = get_user_shell();
-    let exec_line = build_exec_line(&shell, cwd);
-    let final_cd_command = build_final_shell_cd_command(&shell, cwd);
-
-    let temp_dir = std::env::temp_dir();
-    let script_file = temp_dir.join(format!("cc_switch_launcher_{}.sh", std::process::id()));
-    let config_path = config_file.to_string_lossy();
-    let provider_command = build_provider_command_line(&shell, &config_path, cwd);
-
-    // Write the shell script to a temp file
-    // 脚本使用 POSIX sh 语法确保可移植性，exec 行切换到用户交互式 shell
-    let script_content = format!(
-        r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_file}"' EXIT
-echo "Using provider-specific claude config:"
-echo "{config_path}"
-{provider_command}
-{final_cd_command}
-{exec_line}
-"#,
-        config_path = config_path,
-        script_file = script_file.display(),
-        provider_command = provider_command,
-        final_cd_command = final_cd_command,
-        exec_line = exec_line,
-    );
-
-    std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
-
-    // Make script executable
-    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("设置脚本权限失败: {e}"))?;
-
-    // Try the preferred terminal first, fall back to Terminal.app if it fails
-    // Note: Kitty doesn't need the -e flag, others do
-    let result = match terminal {
-        "iterm2" => launch_macos_iterm2(&script_file),
-        "warp" => launch_macos_warp(&script_file),
-        "alacritty" => launch_macos_open_app("Alacritty", &script_file, true),
-        "kitty" => launch_macos_open_app("kitty", &script_file, false),
-        "ghostty" => launch_macos_ghostty(&script_file),
-        "wezterm" => launch_macos_open_app("WezTerm", &script_file, true),
-        "kaku" => launch_macos_open_app("Kaku", &script_file, true),
-        _ => launch_macos_terminal_app(&script_file),
-    };
-
-    // If preferred terminal fails and it's not the default, try Terminal.app as fallback
-    if result.is_err() && terminal != "terminal" {
-        log::warn!(
-            "首选终端 {} 启动失败，回退到 Terminal.app: {:?}",
-            terminal,
-            result.as_ref().err()
-        );
-        return launch_macos_terminal_app(&script_file);
-    }
-
-    result
-}
-
-/// Escape a value as an AppleScript string literal.
-#[cfg(target_os = "macos")]
-pub(super) use crate::terminal_shared::applescript_string_literal;
-
-/// Build the launcher command literal used by AppleScript.
-#[cfg(target_os = "macos")]
-pub(super) fn applescript_launcher_command(script_file: &std::path::Path) -> String {
-    applescript_string_literal(&format!(
-        "sh {}",
-        shell_single_quote(&script_file.to_string_lossy())
-    ))
-}
-
-/// Build a launcher command that replaces the terminal-created shell session.
-#[cfg(target_os = "macos")]
-pub(super) fn applescript_exec_launcher_command(script_file: &std::path::Path) -> String {
-    applescript_string_literal(&format!(
-        "exec sh {}",
-        shell_single_quote(&script_file.to_string_lossy())
-    ))
-}
-
-/// macOS: Terminal.app AppleScript.
-/// A cold `activate` creates a default empty window before `do script` opens the command session.
-/// Use `launch` for cold starts so `do script` can create the only new session without reusing restored windows.
-#[cfg(target_os = "macos")]
-pub(super) fn build_macos_terminal_applescript(script_file: &std::path::Path) -> String {
-    format!(
-        r#"set launcher_script to {launcher}
-set was_running to application "Terminal" is running
-tell application "Terminal"
-    if was_running then
-        activate
-        do script launcher_script
-    else
-        launch
-        do script launcher_script
-        activate
-    end if
-end tell"#,
-        launcher = applescript_exec_launcher_command(script_file)
-    )
-}
-
-/// Run AppleScript through `osascript -e` with shared error handling.
-#[cfg(target_os = "macos")]
-pub(super) fn run_terminal_osascript(
-    applescript: &str,
-    terminal_label: &str,
-) -> Result<(), String> {
-    use std::process::Command;
-
-    let output = Command::new("osascript")
-        .arg("-e")
-        .arg(applescript)
-        .output()
-        .map_err(|e| format!("执行 osascript 失败: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
-            "{terminal_label} 执行失败 (exit code: {:?}): {}",
-            output.status.code(),
-            stderr
-        ));
-    }
-
-    Ok(())
-}
-
-/// macOS: Terminal.app
-#[cfg(target_os = "macos")]
-pub(super) fn launch_macos_terminal_app(script_file: &std::path::Path) -> Result<(), String> {
-    run_terminal_osascript(
-        &build_macos_terminal_applescript(script_file),
-        "Terminal.app",
-    )
-}
-
-/// macOS: iTerm2
-#[cfg(target_os = "macos")]
-pub(super) fn build_macos_iterm2_applescript(script_file: &std::path::Path) -> String {
-    format!(
-        r#"set launcher_script to {launcher}
-set was_running to application "iTerm" is running
-tell application "iTerm"
-    if was_running then
-        activate
-        if (count of windows) = 0 then
-            create window with default profile
-        else
-            tell current window
-                create tab with default profile
-            end tell
-        end if
-    else
-        activate
-        set waited to 0
-        repeat while (count of windows) = 0
-            delay 0.1
-            set waited to waited + 1
-            if waited >= 30 then exit repeat
-        end repeat
-        if (count of windows) = 0 then
-            create window with default profile
-        end if
-    end if
-    tell current session of current window
-        write text launcher_script
-    end tell
-end tell"#,
-        launcher = applescript_exec_launcher_command(script_file)
-    )
-}
-
-/// macOS: iTerm2
-#[cfg(target_os = "macos")]
-pub(super) fn launch_macos_iterm2(script_file: &std::path::Path) -> Result<(), String> {
-    run_terminal_osascript(&build_macos_iterm2_applescript(script_file), "iTerm2")
-}
-
-/// Keep the launcher path inside a `sh -c` string.
-/// A bare `.sh` passed through `open --args` may also be opened as a document.
-#[cfg(target_os = "macos")]
-pub(super) fn build_macos_dash_c_command(script_file: &std::path::Path) -> String {
-    format!(
-        "exec sh {}",
-        shell_single_quote(&script_file.to_string_lossy())
-    )
-}
-
-/// macOS: Ghostty.
-/// Warm starts use AppleScript to create one command window.
-/// Cold starts use `initial-command` so the first default surface runs the launcher.
-/// Do not use `initial-window=false` plus `new window`: cold launch can still create the default window first.
-#[cfg(target_os = "macos")]
-pub(super) fn build_macos_ghostty_applescript(script_file: &std::path::Path) -> String {
-    format!(
-        r#"set launcher_command to {launcher}
-set was_running to application "Ghostty" is running
-if was_running then
-    tell application "Ghostty"
-        new window with configuration {{command:launcher_command}}
-    end tell
-else
-    do shell script "open -na Ghostty --args --quit-after-last-window-closed=true " & quoted form of ("--initial-command=" & launcher_command)
-end if
-"#,
-        launcher = applescript_launcher_command(script_file)
-    )
-}
-
-/// macOS: Ghostty
-#[cfg(target_os = "macos")]
-pub(super) fn launch_macos_ghostty(script_file: &std::path::Path) -> Result<(), String> {
-    match run_terminal_osascript(&build_macos_ghostty_applescript(script_file), "Ghostty") {
-        Ok(()) => Ok(()),
-        Err(applescript_error) => {
-            log::warn!(
-                "Ghostty AppleScript launch failed, falling back to open -na: {applescript_error}"
-            );
-            launch_macos_open_app("Ghostty", script_file, true)
-        }
-    }
-}
-
-/// macOS: 使用 open -na 启动支持 --args 参数的终端（Alacritty/Kitty/WezTerm/Kaku）
-#[cfg(target_os = "macos")]
-pub(super) fn launch_macos_open_app(
-    app_name: &str,
-    script_file: &std::path::Path,
-    use_e_flag: bool,
-) -> Result<(), String> {
-    use std::process::Command;
-
-    let mut cmd = Command::new("open");
-    cmd.arg("-na").arg(app_name).arg("--args");
-
-    if use_e_flag {
-        cmd.arg("-e");
-    }
-    // Keep the script path inside `sh -c`; a trailing bare `.sh` can be opened as a document.
-    cmd.arg("sh")
-        .arg("-c")
-        .arg(build_macos_dash_c_command(script_file));
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("启动 {app_name} 失败: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
-            "{} 启动失败 (exit code: {:?}): {}",
-            app_name,
-            output.status.code(),
-            stderr
-        ));
-    }
-
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), String> {
-    // The provider script is a `.sh` without the exec bit; the shared launcher
-    // wraps it in an executable, self-deleting script Warp can run.
-    crate::terminal_shared::launch_warp_exec(
-        &format!("sh {}", shell_single_quote(&script_file.to_string_lossy())),
-        None,
-    )
-}
-
-/// Linux: 根据用户首选终端启动
-#[cfg(target_os = "linux")]
-pub(super) fn launch_linux_terminal(
-    config_file: &std::path::Path,
-    cwd: Option<&Path>,
-) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
-
-    let preferred = crate::settings::get_preferred_terminal();
-
-    let shell = get_user_shell();
-    let exec_line = build_exec_line(&shell, cwd);
-    let final_cd_command = build_final_shell_cd_command(&shell, cwd);
-
-    // Default terminal list with their arguments
-    let default_terminals = [
-        ("gnome-terminal", vec!["--"]),
-        ("konsole", vec!["-e"]),
-        ("xfce4-terminal", vec!["-e"]),
-        ("mate-terminal", vec!["--"]),
-        ("lxterminal", vec!["-e"]),
-        ("alacritty", vec!["-e"]),
-        ("kitty", vec!["-e"]),
-        ("ghostty", vec!["-e"]),
-    ];
-
-    // Create temp script file
-    let temp_dir = std::env::temp_dir();
-    let script_file = temp_dir.join(format!("cc_switch_launcher_{}.sh", std::process::id()));
-    let config_path = config_file.to_string_lossy();
-    let provider_command = build_provider_command_line(&shell, &config_path, cwd);
-
-    let script_content = format!(
-        r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_file}"' EXIT
-echo "Using provider-specific claude config:"
-echo "{config_path}"
-{provider_command}
-{final_cd_command}
-{exec_line}
-"#,
-        config_path = config_path,
-        script_file = script_file.display(),
-        provider_command = provider_command,
-        final_cd_command = final_cd_command,
-        exec_line = exec_line,
-    );
-
-    std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
-
-    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("设置脚本权限失败: {e}"))?;
-
-    // Build terminal list: preferred terminal first (if specified), then defaults
-    let terminals_to_try: Vec<(&str, Vec<&str>)> = if let Some(ref pref) = preferred {
-        // Find the preferred terminal's args from default list
-        let pref_args = default_terminals
-            .iter()
-            .find(|(name, _)| *name == pref.as_str())
-            .map(|(_, args)| args.to_vec())
-            .unwrap_or_else(|| vec!["-e"]); // Default args for unknown terminals
-
-        let mut list = vec![(pref.as_str(), pref_args)];
-        // Add remaining terminals as fallbacks
-        for (name, args) in &default_terminals {
-            if *name != pref.as_str() {
-                list.push((*name, args.to_vec()));
-            }
-        }
-        list
-    } else {
-        default_terminals
-            .iter()
-            .map(|(name, args)| (*name, args.to_vec()))
-            .collect()
-    };
-
-    let mut last_error = String::from("未找到可用的终端");
-
-    for (terminal, args) in terminals_to_try {
-        // Check if terminal exists in common paths
-        let terminal_exists = std::path::Path::new(&format!("/usr/bin/{}", terminal)).exists()
-            || std::path::Path::new(&format!("/bin/{}", terminal)).exists()
-            || std::path::Path::new(&format!("/usr/local/bin/{}", terminal)).exists()
-            || which_command(terminal);
-
-        if terminal_exists {
-            let result = Command::new(terminal)
-                .args(&args)
-                .arg("sh")
-                .arg(script_file.to_string_lossy().as_ref())
-                .spawn();
-
-            match result {
-                Ok(_) => return Ok(()),
-                Err(e) => {
-                    last_error = format!("执行 {} 失败: {}", terminal, e);
-                }
-            }
-        }
-    }
-
-    // Clean up on failure
-    let _ = std::fs::remove_file(&script_file);
-    let _ = std::fs::remove_file(config_file);
-    Err(last_error)
-}
-
-/// Check if a command exists using `which`
-#[cfg(target_os = "linux")]
-pub(super) fn which_command(cmd: &str) -> bool {
-    crate::terminal_shared::find_in_path(cmd).is_some()
-}
-
-/// Windows: 根据用户首选终端启动
-#[cfg(target_os = "windows")]
-pub(super) fn launch_windows_terminal(
-    temp_dir: &std::path::Path,
-    config_file: &std::path::Path,
-    cwd: Option<&Path>,
-) -> Result<(), String> {
-    let preferred = crate::settings::get_preferred_terminal();
-    let terminal = preferred.as_deref().unwrap_or("cmd");
-
-    let bat_file = temp_dir.join(format!("cc_switch_claude_{}.bat", std::process::id()));
-    let config_path_for_batch = escape_windows_batch_value(&config_file.to_string_lossy());
-    let cwd_command = build_windows_cwd_command(cwd);
-
-    let content = format!(
-        "@echo off
-{cwd_command}
-echo Using provider-specific claude config:
-echo {}
-claude --settings \"{}\"
-del \"{}\" >nul 2>&1
-del \"%~f0\" >nul 2>&1
-",
-        config_path_for_batch,
-        config_path_for_batch,
-        config_path_for_batch,
-        cwd_command = cwd_command,
-    );
-
-    std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
-
-    let bat_path = bat_file.to_string_lossy();
-    let ps_cmd = format!("& '{}'", bat_path);
-
-    // Try the preferred terminal first
-    let result = match terminal {
-        "powershell" => run_windows_start_command(
-            &["powershell", "-NoExit", "-Command", &ps_cmd],
-            "PowerShell",
-        ),
-        "wt" => run_windows_start_command(&["wt", "cmd", "/K", &bat_path], "Windows Terminal"),
-        _ => run_windows_start_command(&["cmd", "/K", &bat_path], "cmd"), // "cmd" or default
-    };
-
-    // If preferred terminal fails and it's not the default, try cmd as fallback
-    if result.is_err() && terminal != "cmd" {
-        log::warn!(
-            "首选终端 {} 启动失败，回退到 cmd: {:?}",
-            terminal,
-            result.as_ref().err()
-        );
-        return run_windows_start_command(&["cmd", "/K", &bat_path], "cmd");
-    }
-
-    result
-}
-
-#[cfg_attr(windows, allow(unused_imports))]
-pub(super) use crate::terminal_shared::posix_single_quote as shell_single_quote;
-
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(super) fn is_windows_unc_path(path: &str) -> bool {
-    path.starts_with(r"\\")
-}
-
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(super) fn build_windows_cwd_command_str(path: &str) -> String {
-    let escaped = escape_windows_batch_value(path);
-
-    if is_windows_unc_path(path) {
-        // `cmd.exe` cannot make a UNC path current via `cd`; `pushd` maps it first.
-        format!("pushd \"{escaped}\" || exit /b 1\r\n")
-    } else {
-        format!("cd /d \"{escaped}\" || exit /b 1\r\n")
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub(super) fn build_windows_cwd_command(cwd: Option<&Path>) -> String {
-    cwd.map(|dir| build_windows_cwd_command_str(&dir.to_string_lossy()))
-        .unwrap_or_default()
-}
-
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(super) fn escape_windows_batch_value(value: &str) -> String {
-    value
-        .replace('^', "^^")
-        .replace('%', "%%")
-        .replace('&', "^&")
-        .replace('|', "^|")
-        .replace('<', "^<")
-        .replace('>', "^>")
-        .replace('(', "^(")
-        .replace(')', "^)")
-}
-/// Windows: Run a start command with common error handling
-#[cfg(target_os = "windows")]
-pub(super) fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), String> {
-    use std::process::Command;
-
-    let mut full_args = vec!["/C", "start"];
-    full_args.extend(args);
-
-    let output = Command::new("cmd")
-        .args(&full_args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("启动 {} 失败: {e}", terminal_name))?;
-
-    if !output.status.success() {
-        let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
-            "{} 启动失败 (exit code: {:?}): {}",
-            terminal_name,
-            output.status.code(),
-            stderr
-        ));
-    }
-
-    Ok(())
-}
-
-/// 打开用户首选终端并在其中执行一段可信命令脚本。脚本尾部 `read -r` / `pause`
-/// 是刻意设计的——让命令退出后窗口不要瞬间关闭，用户才看得到 `command
-/// not found` / `ModuleNotFoundError` 这类诊断信息。
+/// 打开用户首选终端并在其中执行一段可信命令。命令退出后等待按键
+/// （`read -r` / `pause`），让 `command not found` 之类的诊断信息不会随窗口
+/// 一闪而过。
 ///
-/// **Security**：`command_line` 会被原样拼进 shell/batch 脚本，调用方必须
+/// **Security**：`command_line` 会被原样写进 shell/batch 脚本，调用方必须
 /// 保证它是可信字符串（当前只由后端硬编码调用）。
 pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), String> {
-    let temp_dir = std::env::temp_dir();
-    let pid = std::process::id();
+    launch(
+        &TerminalKind::preferred(None),
+        &trusted_launch_spec(command_line, label),
+    )
+}
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let (script_file, script_content) = {
-        let file = temp_dir.join(format!("cc_switch_{}_{}.sh", label, pid));
-        let content = format!(
-            r#"#!/usr/bin/env sh
-trap 'rm -f "{script_path}"' EXIT
-echo "[cc-switch] Starting: {label}"
-echo ""
-{cmd}
-echo ""
-echo "[cc-switch] Command exited. Press Enter to close."
-read -r _
-"#,
-            script_path = file.display(),
-            label = label,
-            cmd = command_line,
-        );
-        (file, content)
-    };
-
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::write(&script_file, &script_content)
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
-        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("设置脚本权限失败: {e}"))?;
-
-        let preferred = crate::settings::get_preferred_terminal();
-        let terminal = preferred.as_deref().unwrap_or("terminal");
-
-        let result = match terminal {
-            "iterm2" => launch_macos_iterm2(&script_file),
-            "warp" => launch_macos_warp(&script_file),
-            "alacritty" => launch_macos_open_app("Alacritty", &script_file, true),
-            "kitty" => launch_macos_open_app("kitty", &script_file, false),
-            "ghostty" => launch_macos_ghostty(&script_file),
-            "wezterm" => launch_macos_open_app("WezTerm", &script_file, true),
-            "kaku" => launch_macos_open_app("Kaku", &script_file, true),
-            _ => launch_macos_terminal_app(&script_file),
-        };
-
-        if result.is_err() && terminal != "terminal" {
-            log::warn!(
-                "首选终端 {} 启动失败，回退到 Terminal.app: {:?}",
-                terminal,
-                result.as_ref().err()
-            );
-            return launch_macos_terminal_app(&script_file);
-        }
-        result
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        use std::process::Command;
-
-        std::fs::write(&script_file, &script_content)
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
-        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("设置脚本权限失败: {e}"))?;
-
-        let preferred = crate::settings::get_preferred_terminal();
-        let default_terminals = [
-            ("gnome-terminal", vec!["--"]),
-            ("konsole", vec!["-e"]),
-            ("xfce4-terminal", vec!["-e"]),
-            ("mate-terminal", vec!["--"]),
-            ("lxterminal", vec!["-e"]),
-            ("alacritty", vec!["-e"]),
-            ("kitty", vec!["-e"]),
-            ("ghostty", vec!["-e"]),
-        ];
-
-        let terminals_to_try: Vec<(&str, Vec<&str>)> = if let Some(ref pref) = preferred {
-            let pref_args = default_terminals
-                .iter()
-                .find(|(name, _)| *name == pref.as_str())
-                .map(|(_, args)| args.to_vec())
-                .unwrap_or_else(|| vec!["-e"]);
-            let mut list = vec![(pref.as_str(), pref_args)];
-            for (name, args) in &default_terminals {
-                if *name != pref.as_str() {
-                    list.push((*name, args.to_vec()));
-                }
-            }
-            list
-        } else {
-            default_terminals
-                .iter()
-                .map(|(name, args)| (*name, args.to_vec()))
-                .collect()
-        };
-
-        let mut last_error = String::from("未找到可用的终端");
-
-        for (terminal, args) in terminals_to_try {
-            let terminal_exists = which_command(terminal)
-                || ["/usr/bin", "/bin", "/usr/local/bin"]
-                    .iter()
-                    .any(|dir| std::path::Path::new(&format!("{}/{}", dir, terminal)).exists());
-
-            if terminal_exists {
-                let spawn_result = Command::new(terminal)
-                    .args(&args)
-                    .arg("sh")
-                    .arg(script_file.to_string_lossy().as_ref())
-                    .spawn();
-                match spawn_result {
-                    Ok(_) => return Ok(()),
-                    Err(e) => {
-                        last_error = format!("执行 {} 失败: {}", terminal, e);
-                    }
-                }
-            }
-        }
-
-        let _ = std::fs::remove_file(&script_file);
-        Err(last_error)
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let preferred = crate::settings::get_preferred_terminal();
-        let terminal = preferred.as_deref().unwrap_or("cmd");
-
-        let bat_file = temp_dir.join(format!("cc_switch_{}_{}.bat", label, pid));
-        let content = format!(
-            "@echo off\r\necho [cc-switch] Starting: {label}\r\necho.\r\n{cmd}\r\necho.\r\necho [cc-switch] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n",
-            label = label,
-            cmd = command_line,
-        );
-        std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
-
-        let bat_path = bat_file.to_string_lossy();
-        let ps_cmd = format!("& '{}'", bat_path);
-
-        let result = match terminal {
-            "powershell" => run_windows_start_command(
-                &["powershell", "-NoExit", "-Command", &ps_cmd],
-                "PowerShell",
-            ),
-            "wt" => run_windows_start_command(&["wt", "cmd", "/K", &bat_path], "Windows Terminal"),
-            _ => run_windows_start_command(&["cmd", "/K", &bat_path], "cmd"),
-        };
-
-        let final_result = if result.is_err() && terminal != "cmd" {
-            log::warn!(
-                "首选终端 {} 启动失败，回退到 cmd: {:?}",
-                terminal,
-                result.as_ref().err()
-            );
-            run_windows_start_command(&["cmd", "/K", &bat_path], "cmd")
-        } else {
-            result
-        };
-
-        // The .bat self-deletes (`del "%~f0"`) after it runs, but that only
-        // fires if *some* terminal actually launched it. If every attempt
-        // failed, sweep the temp file ourselves to avoid pollution.
-        if final_result.is_err() {
-            let _ = std::fs::remove_file(&bat_file);
-        }
-        final_result
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        let _ = (temp_dir, pid, command_line, label);
-        Err("不支持的操作系统".to_string())
+pub(super) fn trusted_launch_spec(command_line: &str, label: &str) -> LaunchSpec {
+    LaunchSpec {
+        label: label.to_string(),
+        cwd: None,
+        banner: vec![format!("[cc-switch] Starting: {label}"), String::new()],
+        command: LaunchCommand::TrustedLine(command_line.to_string()),
+        cleanup: Vec::new(),
+        after: AfterCommand::WaitForKey,
     }
 }

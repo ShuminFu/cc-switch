@@ -33,6 +33,7 @@ mod model_capabilities;
 mod openclaw_config;
 mod opencode_config;
 mod panic_hook;
+mod platform;
 mod prompt;
 mod prompt_files;
 mod provider;
@@ -42,7 +43,6 @@ mod services;
 mod session_manager;
 mod settings;
 mod store;
-mod terminal_shared;
 #[cfg(test)]
 mod test_util;
 

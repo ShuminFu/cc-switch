@@ -36,126 +36,6 @@ fn write_claude_config_creates_private_file_and_refuses_existing() {
     assert!(write_claude_config(&path, &[]).is_err());
 }
 
-#[cfg(unix)]
-fn set_test_executable(path: &Path, executable: bool) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let mode = if executable { 0o755 } else { 0o644 };
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-        .expect("fixture permissions should be set");
-}
-
-#[test]
-fn test_build_exec_line() {
-    assert_eq!(build_exec_line("/bin/zsh", None), "exec '/bin/zsh' -l");
-    assert_eq!(build_exec_line("/bin/bash", None), "exec '/bin/bash'");
-    assert_eq!(
-        build_exec_line("/opt/homebrew dir/bin/fish", None),
-        "exec '/opt/homebrew dir/bin/fish'"
-    );
-    assert_eq!(build_exec_line("/bin/sh", None), "exec '/bin/sh'");
-    assert_eq!(
-        build_exec_line("/tmp/shell'quote/zsh", None),
-        "exec '/tmp/shell'\"'\"'quote/zsh' -l"
-    );
-    assert_eq!(
-        build_exec_line("/bin/zsh", Some(Path::new("/tmp/project"))),
-        r#"exec '/bin/zsh' -lc 'cd '"'"'/tmp/project'"'"' || exit 1; exec '"'"'/bin/zsh'"'"' -i'"#
-    );
-}
-
-#[test]
-fn test_build_provider_command_line_uses_user_shell_environment() {
-    assert_eq!(
-        build_provider_command_line("/bin/zsh", "/tmp/claude config.json", None),
-        "'/bin/zsh' -lic 'claude --settings '\"'\"'/tmp/claude config.json'\"'\"''"
-    );
-    assert_eq!(
-        build_provider_command_line(
-            "/bin/bash",
-            "/tmp/claude config.json",
-            Some(Path::new("/tmp/project"))
-        ),
-        r#"'/bin/bash' -ic 'cd '"'"'/tmp/project'"'"' && claude --settings '"'"'/tmp/claude config.json'"'"''"#
-    );
-    assert_eq!(
-        build_provider_command_line(
-            "/bin/sh",
-            "/tmp/claude config.json",
-            Some(Path::new("/tmp/project O'Brien"))
-        ),
-        r#"'/bin/sh' -c 'cd '"'"'/tmp/project O'"'"'"'"'"'"'"'"'Brien'"'"' && claude --settings '"'"'/tmp/claude config.json'"'"''"#
-    );
-}
-
-#[test]
-fn test_build_final_shell_cd_command() {
-    assert_eq!(build_final_shell_cd_command("/bin/zsh", None), "");
-    assert_eq!(
-        build_final_shell_cd_command("/bin/zsh", Some(Path::new("/tmp/project"))),
-        ""
-    );
-    assert_eq!(
-        build_final_shell_cd_command("/bin/bash", Some(Path::new("/tmp/project O'Brien"))),
-        "cd '/tmp/project O'\"'\"'Brien' || exit 1\n"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn test_get_user_shell_fallback() {
-    // $SHELL 未设置时应按平台 fallback
-    // 此测试验证 fallback 逻辑，但不验证环境变量值（取决于运行环境）
-    let shell = get_user_shell();
-    // 至少应返回一个合法的绝对路径
-    assert!(valid_user_shell_path(&shell));
-    // basename 应为合法 shell 名
-    let basename = shell.rsplit('/').next().unwrap_or("sh");
-    assert!(["sh", "bash", "zsh", "fish", "dash"].contains(&basename));
-}
-
-#[cfg(unix)]
-#[test]
-fn test_valid_user_shell_path() {
-    let temp = tempfile::tempdir().expect("temp dir should be created");
-    let executable_zsh = temp.path().join("zsh");
-    std::fs::write(&executable_zsh, "#!/usr/bin/env sh\n")
-        .expect("shell fixture should be written");
-    set_test_executable(&executable_zsh, true);
-
-    let executable_fish_dir = temp.path().join("homebrew dir/bin");
-    std::fs::create_dir_all(&executable_fish_dir)
-        .expect("shell fixture directory should be created");
-    let executable_fish = executable_fish_dir.join("fish");
-    std::fs::write(&executable_fish, "#!/usr/bin/env sh\n")
-        .expect("shell fixture should be written");
-    set_test_executable(&executable_fish, true);
-
-    let non_executable_bash = temp.path().join("bash");
-    std::fs::write(&non_executable_bash, "#!/usr/bin/env sh\n")
-        .expect("shell fixture should be written");
-    set_test_executable(&non_executable_bash, false);
-
-    assert!(valid_user_shell_path(&executable_zsh.to_string_lossy()));
-    assert!(valid_user_shell_path(&executable_fish.to_string_lossy()));
-    assert!(!valid_user_shell_path(""));
-    assert!(!valid_user_shell_path("zsh"));
-    assert!(!valid_user_shell_path(
-        &temp.path().join("missing/zsh").to_string_lossy()
-    ));
-    assert!(!valid_user_shell_path(
-        &non_executable_bash.to_string_lossy()
-    ));
-    assert!(!valid_user_shell_path(
-        &temp.path().join("zsh; rm -rf /").to_string_lossy()
-    ));
-    assert!(!valid_user_shell_path(&format!(
-        "{}\n/bin/bash",
-        executable_zsh.to_string_lossy()
-    )));
-    assert!(!valid_user_shell_path("/usr/bin/powershell"));
-}
-
 #[test]
 fn test_extract_version() {
     assert_eq!(extract_version("claude 1.0.20"), "1.0.20");
@@ -1706,191 +1586,27 @@ fn resolve_launch_cwd_rejects_missing_directory() {
     assert!(error.contains("目录不存在"));
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn iterm2_applescript_cold_start_avoids_current_window_before_one_exists() {
-    let script = build_macos_iterm2_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
-
-    let cold_start_branch = script
-        .split("else\n        activate")
-        .nth(1)
-        .expect("cold start branch should be present")
-        .split("    end if\n    tell current session")
-        .next()
-        .expect("cold start branch should end before writing command");
-
-    assert!(cold_start_branch.contains("repeat while (count of windows) = 0"));
-    assert!(cold_start_branch.contains("create window with default profile"));
-    assert!(!cold_start_branch.contains("tell current window"));
-    assert!(!cold_start_branch.contains("create tab with default profile"));
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn iterm2_applescript_keeps_new_tab_behavior_for_existing_windows() {
-    let script = build_macos_iterm2_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
-
-    let running_branch = script
-        .split("if was_running then")
-        .nth(1)
-        .expect("already-running branch should be present")
-        .split("else\n        activate")
-        .next()
-        .expect("already-running branch should end before cold start branch");
-
-    assert!(running_branch.contains("if (count of windows) = 0 then"));
-    assert!(running_branch.contains("create window with default profile"));
-    assert!(running_branch.contains("create tab with default profile"));
-}
-
-/// Terminal `activate` creates a default empty window on cold start; `launch` does not.
-#[cfg(target_os = "macos")]
-#[test]
-fn terminal_applescript_cold_start_uses_launch_before_do_script() {
-    let script = build_macos_terminal_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
-
-    assert!(
-        script.contains(r#"set was_running to application "Terminal" is running"#),
-        "missing was_running detection:\n{script}"
-    );
-    // Cold launches avoid `activate` until after `do script`, so no default empty window is created first.
-    assert!(
-        script
-            .contains("else\n        launch\n        do script launcher_script\n        activate"),
-        "cold start should launch before activating:\n{script}"
-    );
-    // Already-running launches should create a fresh session.
-    assert!(
-        script
-            .contains("if was_running then\n        activate\n        do script launcher_script\n"),
-        "already-running branch should use bare do script:\n{script}"
-    );
-    assert!(
-        script.contains(r#"set launcher_script to "exec sh '/tmp/cc_switch_launcher.sh'""#),
-        "Terminal should replace the auto-created shell:\n{script}"
-    );
-}
-
-/// Restored windows should not receive the launcher command.
-#[cfg(target_os = "macos")]
-#[test]
-fn terminal_applescript_does_not_hijack_restored_windows() {
-    let script = build_macos_terminal_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
-    assert!(
-        !script.contains(" in window 1"),
-        "should not inject into an existing/restored Terminal window:\n{script}"
-    );
-    assert!(
-        !script.contains("count of windows"),
-        "should not infer restored-window safety from window count:\n{script}"
-    );
-}
-
-/// Ghostty cold starts use `initial-command`; warm starts use the scripting dictionary.
-#[cfg(target_os = "macos")]
-#[test]
-fn ghostty_applescript_cold_start_uses_initial_command() {
-    let script = build_macos_ghostty_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
-
-    // Warm launches execute through the AppleScript command property, not `open -na ... -e`.
-    assert!(
-        script.contains(r#"set launcher_command to "sh '/tmp/cc_switch_launcher.sh'""#),
-        "missing launcher_command:\n{script}"
-    );
-    assert!(script.contains("if was_running then"));
-    assert!(script.contains("new window with configuration {command:launcher_command}"));
-    assert!(
-        !script.contains(" --args -e"),
-        "should not execute through open -na -e:\n{script}"
-    );
-    // Cold launches make Ghostty's first default surface execute the launcher.
-    assert!(script.contains(r#"set was_running to application "Ghostty" is running"#));
-    assert!(
-        script.contains(
-            r#"do shell script "open -na Ghostty --args --quit-after-last-window-closed=true " & quoted form of ("--initial-command=" & launcher_command)"#
-        ),
-        "cold start should use initial-command:\n{script}"
-    );
-    assert!(
-        !script.contains("--initial-window=false"),
-        "should not rely on initial-window=false:\n{script}"
-    );
-    assert!(
-        !script.contains("delay 0.5"),
-        "should not rely on a fixed delay:\n{script}"
-    );
-    assert!(
-        !script.contains("old_ids"),
-        "should not track default windows for closing:\n{script}"
-    );
-    assert!(
-        !script.contains("close window"),
-        "should not close a default window:\n{script}"
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn dash_c_command_wraps_script_path_inside_quoted_arg() {
-    // The script path must stay inside the `-c` string, not as a bare argv.
-    let s = build_macos_dash_c_command(Path::new("/tmp/cc_switch_launcher_1.sh"));
-    assert_eq!(s, "exec sh '/tmp/cc_switch_launcher_1.sh'");
-
-    // Spaces and single quotes must stay shell-safe too.
-    let s2 = build_macos_dash_c_command(Path::new("/Users/me/it's dir/x.sh"));
-    assert_eq!(s2, r#"exec sh '/Users/me/it'"'"'s dir/x.sh'"#);
-}
-
-/// AppleScript launchers need both shell-path quoting and AppleScript string quoting.
-#[cfg(target_os = "macos")]
-#[test]
-fn applescript_builders_safely_quote_special_paths() {
-    // First shell-quote the path, then wrap the whole command as an AppleScript string.
-    let expected = r#""sh '/Users/me/it'\"'\"'s dir/x.sh'""#;
-    let p = Path::new("/Users/me/it's dir/x.sh");
-    assert_eq!(applescript_launcher_command(p), expected);
+fn provider_launch_spec_runs_claude_and_removes_the_key_file() {
+    use crate::platform::terminal::{AfterCommand, LaunchCommand};
+    let cfg = Path::new("/tmp/claude_p_1_x.json");
+    let spec = provider_launch_spec(cfg, Some(Path::new("/tmp/project")));
     assert_eq!(
-        applescript_exec_launcher_command(p),
-        r#""exec sh '/Users/me/it'\"'\"'s dir/x.sh'""#
+        spec.command,
+        LaunchCommand::Argv(vec![
+            "claude".into(),
+            "--settings".into(),
+            "/tmp/claude_p_1_x.json".into()
+        ])
     );
-    assert!(
-        build_macos_terminal_applescript(p)
-            .contains(r#""exec sh '/Users/me/it'\"'\"'s dir/x.sh'""#),
-        "Terminal did not quote safely"
-    );
-    assert!(
-        build_macos_iterm2_applescript(p).contains(r#""exec sh '/Users/me/it'\"'\"'s dir/x.sh'""#),
-        "iTerm2 did not quote safely"
-    );
-    assert!(
-        build_macos_ghostty_applescript(p).contains(expected),
-        "Ghostty did not keep the non-exec launcher"
-    );
-}
+    assert_eq!(spec.cleanup, vec![cfg.to_path_buf()]);
+    assert_eq!(spec.cwd.as_deref(), Some(Path::new("/tmp/project")));
+    assert_eq!(spec.after, AfterCommand::InteractiveShell);
 
-#[test]
-fn build_windows_cwd_command_str_uses_cd_for_drive_paths() {
-    let command = build_windows_cwd_command_str(r"C:\work\repo");
-
-    assert_eq!(command, "cd /d \"C:\\work\\repo\" || exit /b 1\r\n");
-}
-
-#[test]
-fn build_windows_cwd_command_str_uses_pushd_for_unc_paths() {
-    let command = build_windows_cwd_command_str(r"\\wsl$\Ubuntu\home\coder\repo");
-
+    let trusted = trusted_launch_spec("hermes dashboard", "hermes_dashboard");
     assert_eq!(
-        command,
-        "pushd \"\\\\wsl$\\Ubuntu\\home\\coder\\repo\" || exit /b 1\r\n"
+        trusted.command,
+        LaunchCommand::TrustedLine("hermes dashboard".into())
     );
-}
-
-#[test]
-fn build_windows_cwd_command_str_escapes_batch_metacharacters() {
-    let command = build_windows_cwd_command_str(r"\\server\share\100%&(test)");
-
-    assert_eq!(
-        command,
-        "pushd \"\\\\server\\share\\100%%^&^(test^)\" || exit /b 1\r\n"
-    );
+    assert_eq!(trusted.after, AfterCommand::WaitForKey);
 }

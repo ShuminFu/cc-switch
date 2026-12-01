@@ -1,11 +1,5 @@
-//! Primitives shared by the two terminal launchers (REF-14):
-//! the provider / trusted-command launcher in `commands/misc/terminal.rs` and
-//! the session-resume launcher in `session_manager/terminal`.
-//!
-//! Before this module each launcher had its own POSIX quoting, AppleScript
-//! escaping, PATH lookup and Warp launch code.
-
-#![cfg_attr(windows, allow(dead_code))]
+//! Quoting, PATH lookup and Warp primitives used by the terminal launcher and
+//! by other callers that build shell or AppleScript strings (REF-14).
 
 use std::path::{Path, PathBuf};
 
@@ -16,6 +10,7 @@ pub(crate) fn posix_single_quote(value: &str) -> String {
 }
 
 /// Escape a value for the inside of an AppleScript string literal.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn applescript_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -27,6 +22,7 @@ pub(crate) fn applescript_string_literal(value: &str) -> String {
 }
 
 /// First regular file named `name` on `PATH`, if any.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn find_in_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -35,6 +31,7 @@ pub(crate) fn find_in_path(name: &str) -> Option<PathBuf> {
 }
 
 /// `warp://action/new_tab?path=…` for a launcher script.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn warp_new_tab_url(script: &Path) -> String {
     let mut url = url::Url::parse("warp://action/new_tab").expect("static URL parses");
     url.query_pairs_mut()
@@ -44,6 +41,7 @@ pub(crate) fn warp_new_tab_url(script: &Path) -> String {
 
 /// Body of the self-deleting launcher script Warp opens: it removes itself,
 /// then `exec`s `exec_line` (already quoted by the caller).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn warp_launcher_script(exec_line: &str) -> String {
     format!("#!/usr/bin/env sh\n\nrm -- \"$0\"\n\nexec {exec_line}\n")
 }
@@ -55,6 +53,7 @@ pub(crate) fn warp_launcher_script(exec_line: &str) -> String {
 /// self-deleting, mode-0755 launcher script. It is created in `dir` when given
 /// (Warp then starts in that directory), otherwise in the system temp dir.
 #[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn launch_warp_exec(exec_line: &str, dir: Option<&Path>) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
