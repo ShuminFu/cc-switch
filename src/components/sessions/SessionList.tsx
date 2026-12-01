@@ -1,32 +1,15 @@
-import { useMemo, useRef, useState } from "react";
-import { observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import {
   RefreshCw,
-  Search,
-  Trash2,
   MessageSquare,
   FolderOpen,
-  X,
-  CheckSquare,
-  ListTree,
-  List,
   ChevronDown,
   ChevronRight,
-  ChevronsDownUp,
 } from "lucide-react";
 import type { SessionMeta } from "@/types";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from "@/components/ui/select";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { Card, CardHeader, CardContent } from "@/components/ui/card";
 import {
   Tooltip,
   TooltipContent,
@@ -41,69 +24,30 @@ import {
   type SessionDirectoryGroup,
   type SessionProviderGroup,
 } from "./utils";
-import type {
-  ProviderFilter,
-  SessionListState,
-  SessionListViewMode,
-} from "./useSessionListState";
-import type {
-  GroupSelectionState,
-  SessionSelection,
-} from "./useSessionSelection";
+import type { GroupSelectionState } from "./useSessionSelection";
 import { QueryError } from "@/components/common/QueryState";
-
-interface SessionListProps {
-  list: SessionListState;
-  selection: SessionSelection;
-  isLoading: boolean;
-  /** UX-01: set when the session list failed to load (never shown as empty). */
-  loadError?: unknown;
-  isDeleting: boolean;
-  isBatchDeleting: boolean;
-  onRefresh: () => void;
-  onBatchDelete: () => void;
-}
-
-/** PERF-12: a row of the virtualized list (flat sessions or grouped tree). */
-type SessionListRow =
-  | {
-      kind: "provider";
-      key: string;
-      group: SessionProviderGroup;
-      open: boolean;
-    }
-  | {
-      kind: "directory";
-      key: string;
-      group: SessionDirectoryGroup;
-      open: boolean;
-    }
-  | { kind: "session"; key: string; session: SessionMeta; depth: number };
-
-const FALLBACK_VIEWPORT_HEIGHT = 800;
-
-/** Initial row heights (px); real heights are measured once rendered. */
-const ROW_ESTIMATE: Record<SessionListRow["kind"], number> = {
-  provider: 44,
-  directory: 34,
-  session: 64,
-};
+import {
+  SessionListProps,
+  SessionListRow,
+  useSessionListView,
+} from "./useSessionListView";
+import { SessionListHeader } from "./SessionListHeader";
 
 /** REF-16: left pane — toolbar, batch-selection bar and the session list. */
-export function SessionList({
-  list,
-  selection,
-  isLoading,
-  loadError,
-  isDeleting,
-  isBatchDeleting,
-  onRefresh,
-  onBatchDelete,
-}: SessionListProps) {
-  const { t } = useTranslation();
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+export function SessionList(props: SessionListProps) {
   const {
+    isLoading,
+    loadError,
+    isDeleting,
+    isBatchDeleting,
+    onRefresh,
+    onBatchDelete,
+  } = props;
+  const { t } = useTranslation();
+  const {
+    isSearchOpen,
+    setIsSearchOpen,
+    searchInputRef,
     search,
     snippetFor,
     setSearch,
@@ -112,16 +56,11 @@ export function SessionList({
     listViewMode,
     setListViewMode,
     filteredSessions,
-    groupedSessions,
-    expandedProviderGroups,
-    expandedDirectoryGroups,
     toggleProviderGroup,
     toggleDirectoryGroup,
-    collapseAllGroups: handleCollapseAllGroups,
+    handleCollapseAllGroups,
     selectedKey,
     setSelectedKey,
-  } = list;
-  const {
     selectionMode,
     enterSelectionMode,
     exitSelectionMode,
@@ -132,77 +71,12 @@ export function SessionList({
     getGroupSelectionState,
     toggleSessionChecked,
     toggleSessionGroupChecked,
-    toggleSelectAll: handleToggleSelectAll,
+    handleToggleSelectAll,
     clearSelection,
-  } = selection;
-
-  // PERF-12: one flat row model for both views, rendered through a
-  // virtualizer, so 5,000 sessions mount only the rows in view.
-  const rows = useMemo<SessionListRow[]>(() => {
-    if (listViewMode !== "grouped") {
-      return filteredSessions.map((session) => ({
-        kind: "session",
-        key: getSessionKey(session),
-        session,
-        depth: 0,
-      }));
-    }
-    const out: SessionListRow[] = [];
-    for (const providerGroup of groupedSessions) {
-      const providerOpen = expandedProviderGroups.has(providerGroup.providerId);
-      out.push({
-        kind: "provider",
-        key: `p:${providerGroup.providerId}`,
-        group: providerGroup,
-        open: providerOpen,
-      });
-      if (!providerOpen) continue;
-      for (const directoryGroup of providerGroup.directories) {
-        const directoryOpen = expandedDirectoryGroups.has(directoryGroup.key);
-        out.push({
-          kind: "directory",
-          key: `d:${directoryGroup.key}`,
-          group: directoryGroup,
-          open: directoryOpen,
-        });
-        if (!directoryOpen) continue;
-        for (const session of directoryGroup.sessions) {
-          out.push({
-            kind: "session",
-            key: getSessionKey(session),
-            session,
-            depth: 2,
-          });
-        }
-      }
-    }
-    return out;
-  }, [
-    listViewMode,
-    filteredSessions,
-    groupedSessions,
-    expandedProviderGroups,
-    expandedDirectoryGroups,
-  ]);
-
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const virtualizer = useVirtualizer({
-    count: rows.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: (index) => ROW_ESTIMATE[rows[index]?.kind ?? "session"],
-    getItemKey: (index) => rows[index]?.key ?? index,
-    overscan: 8,
-    // A container not laid out yet (hidden pane, jsdom) reports height 0,
-    // which would render no rows at all; assume one screen until measured.
-    observeElementRect: (instance, cb) =>
-      observeElementRect(instance, (rect) =>
-        cb(
-          rect.height > 0
-            ? rect
-            : { width: rect.width, height: FALLBACK_VIEWPORT_HEIGHT },
-        ),
-      ),
-  });
+    rows,
+    scrollRef,
+    virtualizer,
+  } = useSessionListView(props);
 
   const renderProviderRow = (
     providerGroup: SessionProviderGroup,
@@ -403,344 +277,32 @@ export function SessionList({
   return (
     <Card className="flex flex-col flex-1 min-h-0 overflow-hidden">
       <CardHeader className="py-2 px-3 border-b">
-        {isSearchOpen ? (
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
-              <Input
-                aria-label={t("sessionManager.searchPlaceholder")}
-                ref={searchInputRef}
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder={t("sessionManager.searchPlaceholder")}
-                className="h-8 pl-8 pr-8 text-sm"
-                // eslint-disable-next-line jsx-a11y/no-autofocus -- search box revealed by the user clicking search
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setIsSearchOpen(false);
-                    setSearch("");
-                  }
-                }}
-                onBlur={() => {
-                  if (search.trim() === "") {
-                    setIsSearchOpen(false);
-                  }
-                }}
-              />
-              <Button
-                aria-label={t("a11y.remove")}
-                variant="ghost"
-                size="icon"
-                className="absolute right-1 top-1/2 -translate-y-1/2 size-6"
-                onClick={() => {
-                  setIsSearchOpen(false);
-                  setSearch("");
-                }}
-              >
-                <X className="size-3" />
-              </Button>
-            </div>
-            {selectionMode && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="secondary"
-                    size="icon"
-                    className="size-7 bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/60"
-                    aria-label={t("sessionManager.exitBatchModeTooltip")}
-                    onClick={exitSelectionMode}
-                  >
-                    <CheckSquare className="size-3.5" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {t("sessionManager.exitBatchModeTooltip")}
-                </TooltipContent>
-              </Tooltip>
-            )}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <CardTitle className="text-sm font-medium whitespace-nowrap">
-                  {t("sessionManager.sessionList")}
-                </CardTitle>
-                <Badge variant="secondary" className="text-xs">
-                  {filteredSessions.length}
-                </Badge>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                {(selectionMode || deletableFilteredSessions.length > 0) && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant={selectionMode ? "secondary" : "ghost"}
-                        size="icon"
-                        className={
-                          selectionMode
-                            ? "size-7 bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/60"
-                            : "size-7"
-                        }
-                        aria-label={
-                          selectionMode
-                            ? t("sessionManager.exitBatchModeTooltip")
-                            : t("sessionManager.manageBatchTooltip")
-                        }
-                        onClick={() => {
-                          if (selectionMode) {
-                            exitSelectionMode();
-                          } else {
-                            enterSelectionMode();
-                          }
-                        }}
-                      >
-                        <CheckSquare className="size-3.5" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {selectionMode
-                        ? t("sessionManager.exitBatchModeTooltip")
-                        : t("sessionManager.manageBatchTooltip")}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
-                <Select
-                  value={listViewMode}
-                  onValueChange={(value) =>
-                    setListViewMode(value as SessionListViewMode)
-                  }
-                >
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <SelectTrigger
-                        className="size-7 p-0 justify-center border-0 bg-transparent hover:bg-muted"
-                        aria-label={t("sessionManager.viewModeTooltip")}
-                      >
-                        <span className="sr-only">
-                          {t("sessionManager.viewModeTooltip")}
-                        </span>
-                        {listViewMode === "grouped" ? (
-                          <ListTree className="size-3.5" />
-                        ) : (
-                          <List className="size-3.5" />
-                        )}
-                      </SelectTrigger>
-                    </TooltipTrigger>
-                    <TooltipContent>{listViewModeLabel}</TooltipContent>
-                  </Tooltip>
-                  <SelectContent className="w-40">
-                    <SelectItem value="flat">
-                      <div className="flex items-center gap-2">
-                        <List className="size-3.5" />
-                        <span>{t("sessionManager.viewModeFlat")}</span>
-                      </div>
-                    </SelectItem>
-                    <SelectItem value="grouped">
-                      <div className="flex items-center gap-2">
-                        <ListTree className="size-3.5" />
-                        <span>{t("sessionManager.viewModeGrouped")}</span>
-                      </div>
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-                {listViewMode === "grouped" && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-7"
-                        aria-label={t("sessionManager.collapseAllGroups")}
-                        onClick={handleCollapseAllGroups}
-                      >
-                        <ChevronsDownUp className="size-3.5" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {t("sessionManager.collapseAllGroups")}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      aria-label={t("a11y.search")}
-                      variant="ghost"
-                      size="icon"
-                      className="size-7"
-                      onClick={() => {
-                        setIsSearchOpen(true);
-                        setTimeout(() => searchInputRef.current?.focus(), 0);
-                      }}
-                    >
-                      <Search className="size-3.5" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {t("sessionManager.searchSessions")}
-                  </TooltipContent>
-                </Tooltip>
-
-                <Select
-                  value={providerFilter}
-                  onValueChange={(value) =>
-                    setProviderFilter(value as ProviderFilter)
-                  }
-                >
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <SelectTrigger
-                        className="size-7 p-0 justify-center border-0 bg-transparent hover:bg-muted"
-                        aria-label={t("sessionManager.providerFilterTooltip")}
-                      >
-                        <span className="sr-only">
-                          {t("sessionManager.providerFilterTooltip")}
-                        </span>
-                        <ProviderIcon
-                          icon={
-                            providerFilter === "all"
-                              ? "apps"
-                              : getProviderIconName(providerFilter)
-                          }
-                          name={providerFilter}
-                          size={14}
-                        />
-                      </SelectTrigger>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {providerFilter === "all"
-                        ? t("sessionManager.providerFilterAll")
-                        : providerFilter}
-                    </TooltipContent>
-                  </Tooltip>
-                  <SelectContent>
-                    <SelectItem value="all">
-                      <div className="flex items-center gap-2">
-                        <ProviderIcon icon="apps" name="all" size={14} />
-                        <span>{t("sessionManager.providerFilterAll")}</span>
-                      </div>
-                    </SelectItem>
-                    <SelectItem value="codex">
-                      <div className="flex items-center gap-2">
-                        <ProviderIcon icon="openai" name="codex" size={14} />
-                        <span>Codex</span>
-                      </div>
-                    </SelectItem>
-                    <SelectItem value="grokbuild">
-                      <div className="flex items-center gap-2">
-                        <ProviderIcon icon="grok" name="grokbuild" size={14} />
-                        <span>Grok Build</span>
-                      </div>
-                    </SelectItem>
-                    <SelectItem value="claude">
-                      <div className="flex items-center gap-2">
-                        <ProviderIcon icon="claude" name="claude" size={14} />
-                        <span>Claude Code</span>
-                      </div>
-                    </SelectItem>
-                    <SelectItem value="opencode">
-                      <div className="flex items-center gap-2">
-                        <ProviderIcon
-                          icon="opencode"
-                          name="opencode"
-                          size={14}
-                        />
-                        <span>OpenCode</span>
-                      </div>
-                    </SelectItem>
-                    <SelectItem value="openclaw">
-                      <div className="flex items-center gap-2">
-                        <ProviderIcon
-                          icon="openclaw"
-                          name="openclaw"
-                          size={14}
-                        />
-                        <span>OpenClaw</span>
-                      </div>
-                    </SelectItem>
-                    <SelectItem value="gemini">
-                      <div className="flex items-center gap-2">
-                        <ProviderIcon icon="gemini" name="gemini" size={14} />
-                        <span>Gemini CLI</span>
-                      </div>
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      aria-label={t("a11y.refresh")}
-                      variant="ghost"
-                      size="icon"
-                      className="size-7"
-                      onClick={onRefresh}
-                    >
-                      <RefreshCw className="size-3.5" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>{t("common.refresh")}</TooltipContent>
-                </Tooltip>
-              </div>
-            </div>
-            {selectionMode && (
-              <div className="grid gap-3 rounded-md border bg-muted/40 px-3 py-2.5">
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Badge variant="outline" className="text-xs">
-                    {t("sessionManager.selectedCount", {
-                      count: selectedDeletableSessions.length,
-                    })}
-                  </Badge>
-                  <span className="truncate">
-                    {t("sessionManager.batchModeHint")}
-                  </span>
-                </div>
-                <div className="grid gap-3 min-[520px]:grid-cols-[minmax(0,1fr)_auto] min-[520px]:items-center">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {deletableFilteredSessions.length > 0 && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2.5 text-xs whitespace-nowrap"
-                        onClick={handleToggleSelectAll}
-                      >
-                        {allFilteredSelected
-                          ? t("sessionManager.clearFilteredSelection")
-                          : t("sessionManager.selectAllFiltered")}
-                      </Button>
-                    )}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 px-2.5 text-xs whitespace-nowrap"
-                      onClick={clearSelection}
-                    >
-                      {t("sessionManager.clearSelection")}
-                    </Button>
-                  </div>
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    className="h-7 gap-1.5 px-2.5 whitespace-nowrap justify-self-start min-[520px]:justify-self-end"
-                    onClick={onBatchDelete}
-                    disabled={
-                      isDeleting || selectedDeletableSessions.length === 0
-                    }
-                  >
-                    <Trash2 className="size-3.5" />
-                    <span className="text-xs">
-                      {isBatchDeleting
-                        ? t("sessionManager.batchDeleting")
-                        : t("sessionManager.deleteSelected")}
-                    </span>
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        <SessionListHeader
+          isSearchOpen={isSearchOpen}
+          setIsSearchOpen={setIsSearchOpen}
+          searchInputRef={searchInputRef}
+          search={search}
+          setSearch={setSearch}
+          providerFilter={providerFilter}
+          setProviderFilter={setProviderFilter}
+          listViewMode={listViewMode}
+          setListViewMode={setListViewMode}
+          filteredSessions={filteredSessions}
+          handleCollapseAllGroups={handleCollapseAllGroups}
+          selectionMode={selectionMode}
+          enterSelectionMode={enterSelectionMode}
+          exitSelectionMode={exitSelectionMode}
+          deletableFilteredSessions={deletableFilteredSessions}
+          selectedDeletableSessions={selectedDeletableSessions}
+          allFilteredSelected={allFilteredSelected}
+          handleToggleSelectAll={handleToggleSelectAll}
+          clearSelection={clearSelection}
+          isDeleting={isDeleting}
+          isBatchDeleting={isBatchDeleting}
+          onRefresh={onRefresh}
+          onBatchDelete={onBatchDelete}
+          listViewModeLabel={listViewModeLabel}
+        />
       </CardHeader>
       <CardContent className="flex-1 min-h-0 p-0">
         <div
