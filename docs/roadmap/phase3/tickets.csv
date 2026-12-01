@@ -1,0 +1,91 @@
+id,title,type,priority,area,size,milestone,depends_on
+CA-01,Activate Windows/Linux signing and verify a signed release (NX-02 follow-up),chore,P1,release,S,M0,"owner (certificates, secrets)"
+CA-02,Publish a preset through the remote catalog (NX-03 follow-up),chore,P2,presets,S,M0,"owner (release, signing key)"
+CA-03,"First green runs for the dormant CI jobs, then make them required",test,P1,ci,M,M0,owner (branch protection)
+CA-04,Sign and notarize the standalone CLI binaries (PL-01 follow-up),chore,P2,release,S,M0,"CA-01, owner (Apple credentials)"
+CA-05,Publish the VS Code extension to the Marketplace and Open VSX (PL-03 follow-up),chore,P3,integrations,S,M0,"owner (publisher accounts, tokens)"
+CA-06,"Submit packages to Flathub, AUR, Homebrew and winget (PL-08 follow-up)",chore,P3,packaging,S,M0,owner (maintainer accounts)
+CA-07,"Native-speaker review for de, fr, es, ko and pt-BR (NX-12 / UX-14 follow-up)",docs,P3,i18n,S,M0,owner (reviewers)
+CA-08,Manual screen-reader pass with VoiceOver and NVDA (UX-03 follow-up),test,P2,a11y,S,M0,owner (a human tester on each OS)
+CA-09,Type the remaining 129 `cmd_untyped` commands (NX-05 follow-up),refactor,P2,ipc,M,M0,—
+CA-10,Visual snapshots and real-engine contrast checks for Ladle stories (DX-03 follow-up),test,P3,ui,M,M0,—
+CA-11,Grow the desktop end-to-end suite beyond the three smoke specs (DX-04 follow-up),test,P2,e2e,M,M0,CA-03
+CA-12,Remove the legacy snapshot sync mode (TS-01 follow-up),refactor,P3,sync,S,M0,one release after TS-01 shipped
+QA-01,Rust coverage report and gate,test,P2,ci,S,M0,—
+QA-02,Property tests for sync merge and team-bundle diff,test,P2,sync,M,M0,—
+QA-03,"Fuzz the local API, plugin and bundle parsers and inbound JSON",security,P2,security,S,M0,CA-03
+QA-04,"Structured, localized errors for the remaining `MESSAGE` call sites",fix,P2,errors,L,M0,—
+QA-05,Reference docs for the local API and the CLI,docs,P3,docs,S,M0,—
+AG-01,Pin a provider per project without switching the global config,feature,P1,projects,L,M1,"AG-04 (Codex), RT-05 (proxy mode)"
+AG-02,`cc-switch-cli run`: start a CLI once with a chosen provider,feature,P1,cli,M,M1,—
+AG-03,"Open a terminal with any provider for Codex, Gemini CLI and Grok Build",feature,P2,terminal,M,M1,AG-02
+AG-04,Manage Codex `[profiles.*]` from providers,feature,P2,codex,M,M1,—
+AG-05,Claude Code hooks manager,feature,P1,claude,M,M1,—
+AG-06,Subagent library for Claude Code and OpenCode,feature,P2,agents,M,M1,—
+AG-07,"Custom slash-command library (Claude Code commands, Codex prompts, Gemini commands)",feature,P2,commands,M,M1,—
+AG-08,Permission and sandbox presets for Claude Code and Codex,feature,P2,agents,M,M1,—
+AG-09,Resume a session with a chosen provider,feature,P2,sessions,S,M1,AG-02
+AG-10,Show tool calls and file edits in the session view,feature,P2,sessions,L,M1,—
+AG-11,"Session bookmarks, notes and tags",feature,P3,sessions,S,M1,—
+AG-12,Session cleanup by age and size,feature,P3,sessions,S,M1,AG-11 (pins)
+AG-13,Compose several prompt snippets per app,feature,P1,prompts,M,M1,—
+AG-14,One prompt for several apps,feature,P3,prompts,S,M1,AG-13
+CA-13,Prompt variables (PL-14 follow-up),feature,P2,prompts,M,M1,AG-13
+RT-01,"Proxy takeover for OpenCode, OpenClaw and Hermes (FEAT-12 spike, step 1)",feature,P1,proxy,XL,M2,—
+RT-02,"Per-provider fallback for additive apps (FEAT-12 spike, step 2)",feature,P3,proxy,M,M2,RT-01
+RT-03,Serve `/v1/messages/count_tokens`,feature,P2,proxy,S,M2,—
+RT-04,Context-window aware routing and overflow fallback,feature,P2,proxy,M,M2,—
+RT-05,Project and session conditions in routing rules,feature,P2,proxy,S,M2,—
+RT-06,Routing simulator,feature,P3,proxy,S,M2,RT-05
+RT-07,Per-provider outbound proxy and custom CA,feature,P2,proxy,M,M2,—
+RT-08,Secret scanning of outbound prompts,security,P2,proxy,M,M2,—
+CA-14,Stream Codex request bodies (NX-01 known limit),perf,P1,proxy,M,M2,—
+CA-15,Frame-wise parsing for large bodies made of many short strings (ADR-0013 limit),perf,P3,proxy,M,M2,—
+CA-16,Follow 307/308 redirects for streamed request bodies (ADR-0013 limit),fix,P3,proxy,S,M2,—
+CA-17,Converter-fed usage for the Responses and Gemini converters,perf,P3,proxy,M,M2,—
+CA-18,Proxy takeover for declarative apps (ADR-0010 limit),feature,P3,plugins,L,M2,RT-01
+QA-06,Proxy soak and concurrency test,test,P2,proxy,M,M2,—
+OB-01,Session and project budgets,feature,P1,cost,M,M3,—
+OB-02,Rolling-window budgets (5-hour and weekly),feature,P2,cost,S,M3,—
+OB-03,"Claude Code status line: provider, session cost and budget",feature,P1,cli,S,M3,OB-01 (budget display)
+OB-04,Latency percentiles and time-to-first-token per provider and model,feature,P2,usage,S,M3,—
+OB-05,Prompt-cache savings report,feature,P2,usage,S,M3,—
+OB-06,Visible unpriced usage,fix,P2,usage,S,M3,—
+OB-07,Provider uptime history,feature,P3,usage,M,M3,—
+OB-08,OpenTelemetry export of proxy traces,feature,P3,observability,M,M3,—
+OB-09,Grafana dashboard for `/metrics`,feature,P3,observability,S,M3,—
+OB-10,"Webhook presets for Slack, Discord, Telegram and ntfy",feature,P3,notifications,S,M3,—
+OB-11,MCP context cost: tokens each enabled server adds,feature,P2,mcp,S,M3,—
+EX-01,Keep MCP server secrets in the keychain,security,P1,mcp,M,M4,—
+EX-02,Project-scoped MCP servers (`.mcp.json`),feature,P2,mcp,M,M4,EX-01
+EX-03,MCP sync for Claude Desktop and OpenClaw,feature,P2,mcp,M,M4,—
+EX-04,MCP health checks for OAuth-protected remote servers,feature,P3,mcp,M,M4,EX-01
+EX-05,"Local API v2: MCP, prompts, proxy control and event subscription",feature,P1,api,M,M4,QA-05 (reference generation)
+EX-06,"VS Code extension: usage status bar, project pin and MCP toggles",feature,P2,integrations,M,M4,"EX-05, AG-01"
+EX-07,TOML and YAML in the declarative engine,feature,P2,plugins,M,M4,—
+EX-08,More CLIs through declarative specs,feature,P3,plugins,M,M4,EX-07; owner (which CLIs)
+EX-09,Project-scoped skills and a skill editor,feature,P3,skills,M,M4,—
+CA-19,"Signed, catalog-distributed plugins (ADR-0010 follow-up)",security,P2,plugins,M,M4,CA-02
+CA-20,Usage-script templates as a plugin kind (ADR-0010 follow-up),feature,P3,plugins,S,M4,CA-19
+CA-21,Declarative apps: skills and prompts (ADR-0010 limit),feature,P3,plugins,M,M4,—
+CA-22,Declarative apps: sessions (ADR-0010 limit),feature,P3,plugins,M,M4,—
+CA-23,JetBrains plugin (PL-03 follow-up),feature,P3,integrations,L,M4,EX-05; owner (JetBrains Marketplace account)
+CL-01,"Sync routing rules, provider hooks and prompt versions",feature,P1,sync,M,M4,—
+CL-02,Team policies in bundles,feature,P2,teams,L,M4,CL-01
+CL-03,Background update check for team bundles,feature,P2,teams,S,M4,—
+CL-04,Team join link,feature,P3,teams,S,M4,—
+CL-05,Sign team bundles inside the app,feature,P3,teams,M,M4,—
+CL-06,"Folder sync transport (iCloud Drive, Dropbox, OneDrive, network share)",feature,P2,sync,M,M4,—
+MO-01,Headless proxy service (`cc-switch-cli proxy serve`),feature,P1,cli,L,M5,—
+MO-02,Container image and service units for the headless proxy,chore,P3,packaging,S,M5,MO-01
+MO-03,Read-only web dashboard served by the proxy,feature,P2,web,L,M5,MO-05
+MO-04,Remote actions from the web dashboard,feature,P3,web,M,M5,"MO-03, MO-05"
+MO-05,Named client keys for LAN access,security,P1,proxy,M,M5,—
+MO-06,Pair a phone with a QR code,feature,P3,web,S,M5,"MO-03, MO-05"
+MO-07,Remote CLI over SSH,feature,P3,cli,M,M5,MO-01
+AX-01,"Respect ""reduce motion""",fix,P2,a11y,S,M5,—
+AX-02,Interface zoom and text size,feature,P3,a11y,S,M5,—
+AX-03,Global hotkey for the command palette,feature,P3,ux,S,M5,—
+AX-04,Virtualize long lists,perf,P2,ui,M,M5,—
+AX-05,Home overview,feature,P2,ui,M,M5,—
+QA-07,Start-up and usage-query performance budgets,perf,P2,performance,M,M5,—
