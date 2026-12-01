@@ -3286,6 +3286,48 @@
       "nextProbe": "next probe in {{seconds}}s",
       "reset": "Reset circuit breaker",
       "rateLimitedUntil": "Rate limited until {{time}}"
+    },
+    "remote": {
+      "title": "Remote access",
+      "subtitle": "Client keys, web dashboard and phone pairing for other devices",
+      "noticeKeys": "You can also give each device its own revocable key under Settings → Routing → Remote access.",
+      "elsewhere": "The proxy is already running elsewhere ({{kind}}, pid {{pid}}{{address}}). Start or stop it where it runs.",
+      "dashboard": {
+        "title": "Web dashboard",
+        "description": "Serves a dashboard at /ui/ on the proxy address: today's spend, budgets, provider health and recent requests. Other devices need a client key with the read scope; actions need control.",
+        "enabled": "Enable the web dashboard"
+      },
+      "keys": {
+        "title": "Client keys",
+        "description": "Named keys for other devices on your network. Only a hash is stored; revoking a key cuts that device off on its next request. Usage is recorded per key.",
+        "name": "Key name",
+        "namePlaceholder": "e.g. Work laptop",
+        "create": "Create key",
+        "created": "Key created. Copy it now: it is not shown again.",
+        "copy": "Copy",
+        "copied": "Key copied",
+        "revoke": "Revoke",
+        "revoked": "Key revoked",
+        "revokedBadge": "Revoked",
+        "pendingBadge": "Waiting for pairing",
+        "empty": "No client keys yet.",
+        "lastUsed": "Last used {{time}}",
+        "neverUsed": "Never used",
+        "legacy": "Per-install token (legacy)",
+        "confirmRevoke": "Revoke \"{{name}}\"? Devices using it lose access on their next request."
+      },
+      "scopes": {
+        "proxy": "Proxy (use models)",
+        "read": "Read (dashboard)",
+        "control": "Control (dashboard actions)"
+      },
+      "pair": {
+        "title": "Pair a phone",
+        "description": "Shows a QR code with the dashboard address and a new read-only key. The key expires after 10 minutes unless it is used; this turns the dashboard on.",
+        "button": "Show QR code",
+        "qrAlt": "QR code with the dashboard address",
+        "hint": "Scan it with the phone's camera, then use \"Add to Home Screen\" in the browser."
+      }
     }
   },
   "streamCheck": {
@@ -3691,7 +3733,8 @@
       "key_rotated": "API key rotated in {{providers}} providers",
       "apply_rolled_back": "{{app}}: writing the config for {{provider}} failed at {{file}}; all files were rolled back ({{error}})",
       "skill_updates_available": "Skill updates available ({{count}}): {{skills}}",
-      "secret_detected": "{{app}}: a prompt contained a possible secret ({{kinds}})"
+      "secret_detected": "{{app}}: a prompt contained a possible secret ({{kinds}})",
+      "remote_action": "Remote dashboard: {{client}} ran {{action}}"
     },
     "notifyTitle": "Also show a system notification for",
     "kindLabels": {
@@ -3711,7 +3754,8 @@
       "key_rotated": "API key rotations",
       "apply_rolled_back": "Rolled-back config writes",
       "skill_updates_available": "Skill updates",
-      "secret_detected": "Secrets in prompts"
+      "secret_detected": "Secrets in prompts",
+      "remote_action": "Remote dashboard actions"
     },
     "openInspector": "Open in inspector",
     "digestUptime": "{{name}} ({{app}}): {{pct}}% uptime, {{requests}} requests"

@@ -116,3 +116,11 @@ Settings keys: `prompt_compose.<app>` (`"true"`: several prompts between `<!-- c
 * Derived data, rebuilt idempotently from `proxy_request_logs`: every hour the raw logs still cover is recomputed (`rebuild_provider_uptime`) at startup, for the last two hours by the periodic job and by `get_provider_uptime`.
 * Retention (CO-10): right before raw logs are pruned, the rollup is rebuilt and the hours before the cutoff are frozen (`settings.provider_uptime_frozen_before`), so a later rebuild never recomputes them from the partial remainder; hourly rows are kept 90 days. The table is listed in the storage panel and is local-only (`SYNC_SKIP_TABLES` / `SYNC_PRESERVE_TABLES`).
 * The provider card shows a 30-day bar (`ProviderUptimeBar`), and the usage digest (CO-08) lists the busiest providers of the period, lowest uptime first, with their 30-day history (`DigestSummary.uptime`).
+
+## Client keys (MO-05, v34)
+
+* `proxy_client_keys(id, name, key_hash, key_prefix, scopes, created_at, last_used_at, revoked_at, expires_at, device_label, pairing)`: named keys for remote (LAN) clients (`dao/client_keys.rs`). Only the SHA-256 of a key is stored (`key_hash`, unique); `key_prefix` (`ccsk_` + 4 characters) helps recognise it. `scopes` is a comma list of `proxy`, `read`, `control`. Revoking sets `revoked_at`; names are unique among active keys (case-insensitive). Pairing keys (MO-06) have `pairing = 1` and `expires_at` = creation + 10 min until their first use, which clears `expires_at` and records `device_label`; unused expired ones are deleted when the list is read. `last_used_at` is written at most once a minute per key.
+* `proxy_request_logs.client_key_name TEXT` (+ partial index): the key a remote request authenticated with (`legacy` for the SEC-05 token, `NULL` for local clients).
+* Local-only: `proxy_client_keys` is in `SYNC_SKIP_TABLES` (keys grant access to this machine).
+* Settings: `proxy_web_dashboard` (`"true"` = dashboard on, MO-03), `proxy_remote_access_token_revoked` (`"true"` = the legacy token is revoked). Both are read without the settings cache, so a headless proxy sees changes made by the desktop app.
+* Steps 30 → 31 → 32 → 33 are no-ops in this branch (numbers used by other phase-3 tickets); 33 → 34 creates the table and column (`migrations/v34.rs`, idempotent).

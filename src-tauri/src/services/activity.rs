@@ -38,11 +38,13 @@ pub enum ActivityKind {
     SkillUpdatesAvailable,
     /// RT-08: an outbound prompt contained what looks like a secret.
     SecretDetected,
+    /// MO-04: an action was run from the web dashboard.
+    RemoteAction,
 }
 
 impl ActivityKind {
     #[cfg(test)]
-    pub const ALL: [ActivityKind; 17] = [
+    pub const ALL: [ActivityKind; 18] = [
         ActivityKind::FailoverSwitched,
         ActivityKind::BreakerOpened,
         ActivityKind::LimitReached,
@@ -60,6 +62,7 @@ impl ActivityKind {
         ActivityKind::ApplyRolledBack,
         ActivityKind::SkillUpdatesAvailable,
         ActivityKind::SecretDetected,
+        ActivityKind::RemoteAction,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -81,6 +84,7 @@ impl ActivityKind {
             ActivityKind::ApplyRolledBack => "apply_rolled_back",
             ActivityKind::SkillUpdatesAvailable => "skill_updates_available",
             ActivityKind::SecretDetected => "secret_detected",
+            ActivityKind::RemoteAction => "remote_action",
         }
     }
 }

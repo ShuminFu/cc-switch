@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
+import { remoteAccessApi } from "@/lib/api/remoteAccess";
 import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { proxyApi } from "@/lib/api/proxy";
@@ -73,6 +75,7 @@ export function RemoteAccessNotice({
       <p className="text-muted-foreground">
         {t("proxy.remoteAccess.tokenHelp")}
       </p>
+      <p className="text-muted-foreground">{t("proxy.remote.noticeKeys")}</p>
       {token && (
         <div className="flex items-center gap-2">
           <code className="flex-1 truncate rounded bg-muted px-2 py-1 font-mono">
@@ -96,6 +99,33 @@ export function RemoteAccessNotice({
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * MO-01: another process (the headless `cc-switch-cli proxy serve`) runs
+ * the proxy on this database.
+ */
+export function RunningElsewhereNotice() {
+  const { t } = useTranslation();
+  const { data: info } = useQuery({
+    queryKey: ["remoteAccess", "runningElsewhere"],
+    queryFn: () => remoteAccessApi.getProxyRunningElsewhere(),
+    refetchInterval: 10_000,
+  });
+  if (!info) return null;
+  return (
+    <div
+      role="status"
+      data-testid="proxy-running-elsewhere"
+      className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs"
+    >
+      {t("proxy.remote.elsewhere", {
+        kind: info.kind || "?",
+        pid: info.pid,
+        address: info.port > 0 ? `, ${info.address}:${info.port}` : "",
+      })}
     </div>
   );
 }

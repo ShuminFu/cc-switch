@@ -26,7 +26,8 @@ impl Database {
         Ok(value)
     }
 
-    fn get_setting_uncached(&self, key: &str) -> Result<Option<String>, AppError> {
+    /// Bypasses the read cache: sees writes made by another process (MO-01).
+    pub(crate) fn get_setting_uncached(&self, key: &str) -> Result<Option<String>, AppError> {
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
             .prepare("SELECT value FROM settings WHERE key = ?1")

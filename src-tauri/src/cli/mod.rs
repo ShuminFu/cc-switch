@@ -9,6 +9,8 @@
 mod completions;
 mod format;
 mod run;
+mod serve;
+mod ssh;
 #[cfg(test)]
 mod tests;
 
@@ -46,6 +48,9 @@ COMMANDS:
     profile list                   List projects
     profile activate <PROJECT>     Activate a project (id or name)
     proxy status                   Show the local proxy status
+    proxy serve [--listen ADDR[:PORT]] [--data-dir DIR] [--require-key]
+                                   Run the proxy without the app (headless
+                                   service; SIGINT/SIGTERM to stop, MO-01)
     usage today [APP]              Show today's usage
     run [--app APP] [--provider <PROVIDER>] [--cwd DIR] [-- ARGS...]
                                    Start APP's CLI once with PROVIDER (no switch;
@@ -64,6 +69,8 @@ OPTIONS:
     --json             Print machine-readable JSON
     --direct           Work on the database even if the app is running
     --remote           Fail instead of opening the database when the app is closed
+    --ssh <[USER@]HOST>  Run the command on HOST over ssh (cc-switch-cli --json there)
+    --ssh-cli <PATH>   cc-switch-cli on the remote host (default: cc-switch-cli)
     -h, --help         Show this help
     -V, --version      Show the version
 
@@ -78,6 +85,9 @@ pub struct Options {
     pub direct: bool,
     pub remote: bool,
     pub scope: Option<String>,
+    /// MO-07: run on this host over ssh.
+    pub ssh: Option<String>,
+    pub ssh_cli: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +107,13 @@ pub enum Command {
         profile: String,
     },
     ProxyStatus,
+    /// MO-01: headless proxy service.
+    ProxyServe {
+        listen: Option<String>,
+        data_dir: Option<String>,
+        require_key: bool,
+        log_level: Option<String>,
+    },
     UsageToday {
         app: Option<String>,
     },
@@ -147,6 +164,11 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
             }
             return Ok((run::parse_run(&rest)?, opts));
         }
+        // MO-01: `proxy serve` takes its own options.
+        if arg == "serve" && pos == ["proxy"] && !help && !version {
+            let rest: Vec<String> = it.by_ref().cloned().collect();
+            return Ok((serve::parse_serve(&rest)?, opts));
+        }
         match arg.as_str() {
             "--json" => opts.json = true,
             "-y" | "--yes" => opts.yes = true,
@@ -159,6 +181,14 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
                 opts.scope = Some(it.next().ok_or("--scope needs a value")?.clone());
             }
             s if s.starts_with("--scope=") => opts.scope = Some(s["--scope=".len()..].to_string()),
+            "--ssh" => opts.ssh = Some(it.next().ok_or("--ssh needs a host")?.clone()),
+            s if s.starts_with("--ssh=") => opts.ssh = Some(s["--ssh=".len()..].to_string()),
+            "--ssh-cli" => {
+                opts.ssh_cli = Some(it.next().ok_or("--ssh-cli needs a path")?.clone());
+            }
+            s if s.starts_with("--ssh-cli=") => {
+                opts.ssh_cli = Some(s["--ssh-cli=".len()..].to_string())
+            }
             "--" => pos.extend(it.by_ref().cloned()),
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option: {s}")),
             _ => pos.push(arg.clone()),
@@ -273,8 +303,14 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         }
         _ => {}
     }
+    if let Some(host) = opts.ssh.clone() {
+        return ssh::execute(&host, &cmd, &opts, args, out, err);
+    }
     if matches!(cmd, Command::Run { .. }) {
         return run::execute(&cmd, &opts, err);
+    }
+    if matches!(cmd, Command::ProxyServe { .. }) {
+        return serve::execute(&cmd, &opts, out, err);
     }
     if cmd.is_mutation() && !opts.yes && !confirm(&cmd, &opts, err) {
         return exit::USAGE;
@@ -373,18 +409,66 @@ enum Backend {
     Direct(ApiContext),
 }
 
+/// A failed command: the message, and the `AppError` code when known
+/// (kept across `--ssh`, MO-07).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliError {
+    pub code: Option<String>,
+    pub message: String,
+}
+
+impl From<String> for CliError {
+    fn from(message: String) -> Self {
+        Self {
+            code: None,
+            message,
+        }
+    }
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Print an error: `error: …` for people, a JSON object with `--json`.
+pub(crate) fn print_error(err: &mut dyn Write, opts: &Options, e: &CliError, exit_code: i32) {
+    if opts.json {
+        let _ = writeln!(
+            err,
+            "{}",
+            json!({"error": {"code": e.code, "message": e.message, "exit": exit_code}})
+        );
+    } else {
+        let _ = writeln!(err, "error: {e}");
+    }
+}
+
 impl Backend {
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, CliError> {
         match self {
-            Self::Remote(client) => client.call(method, params).await.map_err(|e| e.to_string()),
+            Self::Remote(client) => client.call(method, params).await.map_err(|e| {
+                let code = match &e {
+                    ClientError::Rpc { app_code, .. } => app_code.clone(),
+                    _ => None,
+                };
+                CliError {
+                    code,
+                    message: e.to_string(),
+                }
+            }),
             Self::Direct(ctx) => {
                 local_api::dispatch(ctx, method, params)
                     .await
                     .map_err(|e| match e {
                         local_api::methods::MethodError::NotFound => {
-                            format!("unknown method {method}")
+                            CliError::from(format!("unknown method {method}"))
                         }
-                        local_api::methods::MethodError::App(e) => e.to_string(),
+                        local_api::methods::MethodError::App(e) => CliError {
+                            code: Some(e.code().to_string()),
+                            message: e.to_string(),
+                        },
                     })
             }
         }
@@ -397,7 +481,7 @@ impl Backend {
 
 /// Secrets resolve through the keychain like in the app. Test homes never
 /// touch the real keychain.
-fn init_secrets() {
+pub(crate) fn init_secrets() {
     if std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
         crate::secrets::install(Err("test home".into()), false);
     } else {
@@ -450,7 +534,7 @@ async fn execute(cmd: Command, opts: Options, out: &mut dyn Write, err: &mut dyn
     let mut backend = match connect(&opts).await {
         Ok(b) => b,
         Err((code, msg)) => {
-            let _ = writeln!(err, "error: {msg}");
+            print_error(err, &opts, &CliError::from(msg), code);
             return code;
         }
     };
@@ -481,7 +565,7 @@ async fn execute(cmd: Command, opts: Options, out: &mut dyn Write, err: &mut dyn
             exit::OK
         }
         Err(e) => {
-            let _ = writeln!(err, "error: {e}");
+            print_error(err, &opts, &e, exit::FAILED);
             exit::FAILED
         }
     }
@@ -491,7 +575,7 @@ async fn run_command(
     backend: &mut Backend,
     cmd: &Command,
     opts: &Options,
-) -> Result<Value, String> {
+) -> Result<Value, CliError> {
     match cmd {
         Command::Status => {
             let mut info = backend.call("app.info", json!({})).await?;
@@ -571,6 +655,7 @@ async fn run_command(
         | Command::Hook { .. }
         | Command::Statusline { .. }
         | Command::Completions { .. }
+        | Command::ProxyServe { .. }
         | Command::Run { .. } => Ok(Value::Null),
     }
 }

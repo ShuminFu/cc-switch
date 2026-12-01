@@ -3286,6 +3286,48 @@
       "nextProbe": "nächste Prüfung in {{seconds}} s",
       "reset": "Schutzschalter zurücksetzen",
       "rateLimitedUntil": "Ratenbegrenzt bis {{time}}"
+    },
+    "remote": {
+      "title": "Fernzugriff",
+      "subtitle": "Client-Schlüssel, Web-Dashboard und Handy-Kopplung für andere Geräte",
+      "noticeKeys": "Unter Einstellungen → Routing → Fernzugriff können Sie jedem Gerät einen eigenen, widerrufbaren Schlüssel geben.",
+      "elsewhere": "Der Proxy läuft bereits an anderer Stelle ({{kind}}, PID {{pid}}{{address}}). Starten oder stoppen Sie ihn dort.",
+      "dashboard": {
+        "title": "Web-Dashboard",
+        "description": "Stellt unter /ui/ an der Proxy-Adresse ein Dashboard bereit: heutige Kosten, Budgets, Anbieterzustand und letzte Anfragen. Andere Geräte brauchen einen Client-Schlüssel mit „read“, Aktionen brauchen „control“.",
+        "enabled": "Web-Dashboard aktivieren"
+      },
+      "keys": {
+        "title": "Client-Schlüssel",
+        "description": "Benannte Schlüssel für andere Geräte im Netzwerk. Gespeichert wird nur ein Hash; ein widerrufener Schlüssel wird ab der nächsten Anfrage abgelehnt. Die Nutzung wird pro Schlüssel erfasst.",
+        "name": "Schlüsselname",
+        "namePlaceholder": "z. B. Arbeitslaptop",
+        "create": "Schlüssel erstellen",
+        "created": "Schlüssel erstellt. Jetzt kopieren: Er wird nicht erneut angezeigt.",
+        "copy": "Kopieren",
+        "copied": "Schlüssel kopiert",
+        "revoke": "Widerrufen",
+        "revoked": "Schlüssel widerrufen",
+        "revokedBadge": "Widerrufen",
+        "pendingBadge": "Wartet auf Kopplung",
+        "empty": "Noch keine Client-Schlüssel.",
+        "lastUsed": "Zuletzt verwendet {{time}}",
+        "neverUsed": "Nie verwendet",
+        "legacy": "Installationstoken (alt)",
+        "confirmRevoke": "„{{name}}“ widerrufen? Geräte, die ihn nutzen, verlieren beim nächsten Zugriff den Zugang."
+      },
+      "scopes": {
+        "proxy": "Proxy (Modelle nutzen)",
+        "read": "Lesen (Dashboard)",
+        "control": "Steuern (Dashboard-Aktionen)"
+      },
+      "pair": {
+        "title": "Handy koppeln",
+        "description": "Zeigt einen QR-Code mit der Dashboard-Adresse und einem neuen Nur-Lese-Schlüssel. Unbenutzt läuft der Schlüssel nach 10 Minuten ab; das Dashboard wird dabei aktiviert.",
+        "button": "QR-Code anzeigen",
+        "qrAlt": "QR-Code mit der Dashboard-Adresse",
+        "hint": "Mit der Handykamera scannen und im Browser „Zum Home-Bildschirm“ wählen."
+      }
     }
   },
   "streamCheck": {
@@ -3691,7 +3733,8 @@
       "key_rotated": "API-Schlüssel in {{providers}} Anbietern rotiert",
       "apply_rolled_back": "{{app}}: Schreiben der Konfiguration für {{provider}} ist bei {{file}} fehlgeschlagen; alle Dateien wurden zurückgesetzt ({{error}})",
       "skill_updates_available": "Updates für {{count}} Skills verfügbar: {{skills}}",
-      "secret_detected": "{{app}}: Ein Prompt enthielt ein mögliches Geheimnis ({{kinds}})"
+      "secret_detected": "{{app}}: Ein Prompt enthielt ein mögliches Geheimnis ({{kinds}})",
+      "remote_action": "Remote-Dashboard: {{client}} hat {{action}} ausgeführt"
     },
     "notifyTitle": "Zusätzlich eine Systembenachrichtigung anzeigen bei",
     "kindLabels": {
@@ -3711,7 +3754,8 @@
       "key_rotated": "API-Schlüssel-Rotationen",
       "apply_rolled_back": "Zurückgesetzte Konfigurationsänderungen",
       "skill_updates_available": "Skill-Updates",
-      "secret_detected": "Geheimnisse in Prompts"
+      "secret_detected": "Geheimnisse in Prompts",
+      "remote_action": "Aktionen im Remote-Dashboard"
     },
     "openInspector": "Im Anfrageprotokoll öffnen",
     "digestUptime": "{{name}} ({{app}}): {{pct}} % Verfügbarkeit, {{requests}} Anfragen"

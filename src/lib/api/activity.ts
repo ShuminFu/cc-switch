@@ -17,7 +17,8 @@ export type ActivityKind =
   | "key_rotated"
   | "apply_rolled_back"
   | "skill_updates_available"
-  | "secret_detected";
+  | "secret_detected"
+  | "remote_action";
 
 export interface ActivityEvent {
   id: number;

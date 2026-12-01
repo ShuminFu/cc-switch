@@ -13,7 +13,24 @@ use std::str::FromStr;
 pub async fn start_proxy_server(
     state: tauri::State<'_, AppState>,
 ) -> Result<ProxyServerInfo, AppError> {
+    ensure_not_running_elsewhere()?;
     state.proxy_service.start().await.map_err(AppError::from)
+}
+
+/// MO-01: a headless proxy (or another app instance) already serves this
+/// database; say so instead of failing with a port error.
+fn ensure_not_running_elsewhere() -> Result<(), AppError> {
+    match crate::proxy::instance_lock::running_elsewhere() {
+        Some(info) => Err(crate::proxy::instance_lock::running_elsewhere_error(&info)),
+        None => Ok(()),
+    }
+}
+
+/// Where another process runs the proxy on this database, if anywhere.
+#[tauri::command]
+pub async fn get_proxy_running_elsewhere(
+) -> Result<Option<crate::proxy::instance_lock::ProxyInstanceInfo>, AppError> {
+    Ok(crate::proxy::instance_lock::running_elsewhere())
 }
 
 /// 停止代理服务器（仅停止服务，不恢复/清理 Live 接管状态）
@@ -64,6 +81,9 @@ pub async fn set_proxy_takeover_for_app(
     app_type: String,
     enabled: bool,
 ) -> Result<(), AppError> {
+    if enabled {
+        ensure_not_running_elsewhere()?;
+    }
     state
         .proxy_service
         .set_takeover_for_app(&app_type, enabled)

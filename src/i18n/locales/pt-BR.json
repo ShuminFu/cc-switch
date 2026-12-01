@@ -3286,6 +3286,48 @@
       "nextProbe": "próximo teste em {{seconds}} s",
       "reset": "Redefinir disjuntor",
       "rateLimitedUntil": "Limitado por taxa até {{time}}"
+    },
+    "remote": {
+      "title": "Acesso remoto",
+      "subtitle": "Chaves de cliente, painel web e pareamento de celular para outros dispositivos",
+      "noticeKeys": "Você também pode dar a cada dispositivo sua própria chave revogável em Configurações → Roteamento → Acesso remoto.",
+      "elsewhere": "O proxy já está em execução em outro lugar ({{kind}}, pid {{pid}}{{address}}). Inicie ou pare onde ele está rodando.",
+      "dashboard": {
+        "title": "Painel web",
+        "description": "Serve um painel em /ui/ no endereço do proxy: gasto de hoje, orçamentos, saúde dos provedores e requisições recentes. Outros dispositivos precisam de uma chave de cliente com o escopo read; ações exigem control.",
+        "enabled": "Ativar o painel web"
+      },
+      "keys": {
+        "title": "Chaves de cliente",
+        "description": "Chaves nomeadas para outros dispositivos da rede. Só um hash é armazenado; uma chave revogada é recusada na próxima requisição. O uso é registrado por chave.",
+        "name": "Nome da chave",
+        "namePlaceholder": "ex.: Notebook do trabalho",
+        "create": "Criar chave",
+        "created": "Chave criada. Copie agora: ela não será mostrada de novo.",
+        "copy": "Copiar",
+        "copied": "Chave copiada",
+        "revoke": "Revogar",
+        "revoked": "Chave revogada",
+        "revokedBadge": "Revogada",
+        "pendingBadge": "Aguardando pareamento",
+        "empty": "Nenhuma chave de cliente ainda.",
+        "lastUsed": "Último uso {{time}}",
+        "neverUsed": "Nunca usada",
+        "legacy": "Token por instalação (legado)",
+        "confirmRevoke": "Revogar \"{{name}}\"? Os dispositivos que a usam perdem o acesso na próxima requisição."
+      },
+      "scopes": {
+        "proxy": "Proxy (usar modelos)",
+        "read": "Leitura (painel)",
+        "control": "Controle (ações do painel)"
+      },
+      "pair": {
+        "title": "Parear um celular",
+        "description": "Mostra um QR code com o endereço do painel e uma nova chave somente leitura. Sem uso, a chave expira após 10 minutos; isso ativa o painel.",
+        "button": "Mostrar QR code",
+        "qrAlt": "QR code com o endereço do painel",
+        "hint": "Escaneie com a câmera do celular e use \"Adicionar à tela inicial\" no navegador."
+      }
     }
   },
   "streamCheck": {
@@ -3691,7 +3733,8 @@
       "key_rotated": "Chave de API renovada em {{providers}} provedores",
       "apply_rolled_back": "{{app}}: falha ao gravar a configuração de {{provider}} em {{file}}; todos os arquivos foram restaurados ({{error}})",
       "skill_updates_available": "Atualizações disponíveis para {{count}} skills: {{skills}}",
-      "secret_detected": "{{app}}: um prompt continha um possível segredo ({{kinds}})"
+      "secret_detected": "{{app}}: um prompt continha um possível segredo ({{kinds}})",
+      "remote_action": "Painel remoto: {{client}} executou {{action}}"
     },
     "notifyTitle": "Mostrar também uma notificação do sistema para",
     "kindLabels": {
@@ -3711,7 +3754,8 @@
       "key_rotated": "Renovações de chave de API",
       "apply_rolled_back": "Gravações de configuração revertidas",
       "skill_updates_available": "Atualizações de skills",
-      "secret_detected": "Segredos em prompts"
+      "secret_detected": "Segredos em prompts",
+      "remote_action": "Ações do painel remoto"
     },
     "openInspector": "Abrir no inspetor",
     "digestUptime": "{{name}} ({{app}}): {{pct}}% de disponibilidade, {{requests}} requisições"

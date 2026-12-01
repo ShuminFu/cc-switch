@@ -15,6 +15,7 @@ import {
   KeyRound,
   PackageCheck,
   ShieldAlert,
+  Smartphone,
   Undo2,
   Newspaper,
   TrendingUp,
@@ -61,6 +62,7 @@ const KIND_ICONS: Record<string, LucideIcon> = {
   apply_rolled_back: Undo2,
   skill_updates_available: PackageCheck,
   secret_detected: ShieldAlert,
+  remote_action: Smartphone,
 };
 
 const KIND_TONES: Record<string, string> = {

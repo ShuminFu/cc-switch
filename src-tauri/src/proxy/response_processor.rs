@@ -1018,6 +1018,7 @@ mod tests {
             failover_manager: Arc::new(FailoverSwitchManager::new(db)),
             logging_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             response_cache: Default::default(),
+            remote: Default::default(),
         }
     }
 

@@ -189,6 +189,12 @@ impl Database {
                         Self::create_provider_uptime_table(conn)?;
                         Self::set_user_version(conn, 30)?;
                     }
+                    30..=32 => Self::set_user_version(conn, version + 1)?, // other tickets' steps
+                    33 => {
+                        log::info!("Migrating database -> v34 (client keys, MO-05)");
+                        Self::migrate_v33_to_v34(conn)?;
+                        Self::set_user_version(conn, 34)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1475,6 +1481,7 @@ impl Database {
 
 mod v27;
 mod v29;
+mod v34;
 
 /// Columns `proxy_request_logs` gains in v20: the matched routing rule
 /// (PX-02), queue wait (PX-08), a tag such as `cache_hit` (PX-09) and the

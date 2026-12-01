@@ -61,6 +61,8 @@ pub struct RequestLogExtras {
     pub saved_cost_usd: Option<String>,
     /// OB-08: upstream attempts, while trace export is on.
     pub trace: Option<crate::proxy::otel::TraceRecord>,
+    /// MO-05: name of the client key a remote client authenticated with.
+    pub client_key_name: Option<String>,
 }
 
 /// Outcome of a side request once it has been logged.
@@ -81,6 +83,7 @@ struct MetaInner {
     client: Option<(bool, Option<String>)>,
     routing_notes: Vec<String>,
     attempts: Vec<crate::proxy::otel::AttemptSpan>,
+    client_key_name: Option<String>,
 }
 
 #[derive(Debug)]
@@ -156,6 +159,11 @@ impl RequestMeta {
         self.lock().client = Some((client_session, cwd));
     }
 
+    /// MO-05: the client key the request authenticated with.
+    pub fn set_client_key_name(&self, name: &str) {
+        self.lock().client_key_name = Some(name.to_string());
+    }
+
     /// Bodies of this request are being captured (PX-03).
     pub fn mark_captured(&self) {
         self.lock().captured = true;
@@ -185,6 +193,7 @@ impl RequestMeta {
             routing_reason: (!inner.routing_notes.is_empty())
                 .then(|| inner.routing_notes.join("; ")),
             saved_cost_usd: None,
+            client_key_name: inner.client_key_name.clone(),
             // Side requests (replay / shadow) are not traced.
             trace: (self.side.is_none() && crate::proxy::otel::is_enabled()).then(|| {
                 crate::proxy::otel::TraceRecord {

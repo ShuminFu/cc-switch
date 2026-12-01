@@ -94,3 +94,13 @@ When every provider is unavailable (breaker open or rate limited, PX-14) the pro
 | Gemini | `{"error":{"code":503,"message":…,"status":"UNAVAILABLE"}}` |
 
 When every candidate is at its concurrency limit (PX-08) the proxy answers `429` with an Anthropic `rate_limit_error` body so clients back off and retry.
+
+### Remote companion (M5)
+
+| Code | Meaning |
+|---|---|
+| `proxy.running_elsewhere` | another process (the headless `cc-switch-cli proxy serve`, or another app instance) runs the proxy on this database (MO-01) |
+| `client_keys.invalid_name` / `client_keys.name_taken` / `client_keys.invalid_scope` / `client_keys.not_found` | client key errors (MO-05) |
+| `remote.pairing_needs_lan` / `remote.no_lan_address` | the proxy listens on loopback only / no LAN address found for the pairing QR code (MO-06) |
+
+The CLI prints errors as `{"error": {"code", "message", "exit"}}` on stderr with `--json` (MO-07). Proxy access errors use the proxy envelope: `authentication_error` (401, missing or invalid client key), `permission_error` (403, key lacks the route's scope, or a cross-origin / CSRF-less dashboard action), `rate_limit_error` (429 after 10 failed attempts per address and minute) and `overloaded_error` (503 while paused from the dashboard).

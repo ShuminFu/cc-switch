@@ -3286,6 +3286,48 @@
       "nextProbe": "{{seconds}} 秒後探測",
       "reset": "重置熔斷器",
       "rateLimitedUntil": "限流至 {{time}}"
+    },
+    "remote": {
+      "title": "遠端存取",
+      "subtitle": "為其他裝置提供用戶端金鑰、網頁面板與手機配對",
+      "noticeKeys": "也可以在 設定 → 路由 → 遠端存取 中為每台裝置建立可單獨撤銷的金鑰。",
+      "elsewhere": "代理已在其他地方執行（{{kind}}，pid {{pid}}{{address}}）。請在其執行的位置啟動或停止。",
+      "dashboard": {
+        "title": "網頁面板",
+        "description": "在代理位址的 /ui/ 提供面板：今日花費、預算、供應商健康與最近請求。其他裝置需要具有 read 權限的用戶端金鑰；操作需要 control 權限。",
+        "enabled": "啟用網頁面板"
+      },
+      "keys": {
+        "title": "用戶端金鑰",
+        "description": "為網路中其他裝置建立的具名金鑰。僅儲存雜湊；撤銷後該裝置的下一個請求即被拒絕。用量依金鑰記錄。",
+        "name": "金鑰名稱",
+        "namePlaceholder": "例如：工作筆電",
+        "create": "建立金鑰",
+        "created": "金鑰已建立。請立即複製：它不會再次顯示。",
+        "copy": "複製",
+        "copied": "金鑰已複製",
+        "revoke": "撤銷",
+        "revoked": "金鑰已撤銷",
+        "revokedBadge": "已撤銷",
+        "pendingBadge": "等待配對",
+        "empty": "尚無用戶端金鑰。",
+        "lastUsed": "最近使用 {{time}}",
+        "neverUsed": "從未使用",
+        "legacy": "安裝層級權杖（舊版）",
+        "confirmRevoke": "撤銷「{{name}}」？使用它的裝置將在下一個請求時失去存取權限。"
+      },
+      "scopes": {
+        "proxy": "代理（使用模型）",
+        "read": "讀取（面板）",
+        "control": "控制（面板操作）"
+      },
+      "pair": {
+        "title": "配對手機",
+        "description": "顯示包含面板位址與新唯讀金鑰的 QR 碼。金鑰若 10 分鐘內未使用即失效；此操作會啟用面板。",
+        "button": "顯示 QR 碼",
+        "qrAlt": "包含面板位址的 QR 碼",
+        "hint": "用手機相機掃描，然後在瀏覽器中選擇「加入主畫面」。"
+      }
     }
   },
   "streamCheck": {
@@ -3691,7 +3733,8 @@
       "key_rotated": "已在 {{providers}} 個供應商中輪替 API 金鑰",
       "apply_rolled_back": "{{app}}：寫入 {{provider}} 的設定時在 {{file}} 失敗，已還原所有檔案（{{error}}）",
       "skill_updates_available": "有 {{count}} 個 Skill 可更新：{{skills}}",
-      "secret_detected": "{{app}}：提示詞中疑似包含密鑰（{{kinds}}）"
+      "secret_detected": "{{app}}：提示詞中疑似包含密鑰（{{kinds}}）",
+      "remote_action": "遠端面板：{{client}} 執行了 {{action}}"
     },
     "notifyTitle": "同時發送系統通知",
     "kindLabels": {
@@ -3711,7 +3754,8 @@
       "key_rotated": "API 金鑰輪替",
       "apply_rolled_back": "已還原的設定寫入",
       "skill_updates_available": "Skill 更新",
-      "secret_detected": "提示詞中的密鑰"
+      "secret_detected": "提示詞中的密鑰",
+      "remote_action": "遠端面板操作"
     },
     "openInspector": "在請求日誌中查看",
     "digestUptime": "{{name}}（{{app}}）：可用率 {{pct}}%，{{requests}} 個請求"

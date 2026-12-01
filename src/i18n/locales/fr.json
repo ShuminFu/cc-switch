@@ -3286,6 +3286,48 @@
       "nextProbe": "prochain test dans {{seconds}} s",
       "reset": "Réinitialiser le disjoncteur",
       "rateLimitedUntil": "Limité en débit jusqu'à {{time}}"
+    },
+    "remote": {
+      "title": "Accès à distance",
+      "subtitle": "Clés client, tableau de bord web et appairage de téléphone pour les autres appareils",
+      "noticeKeys": "Vous pouvez aussi donner à chaque appareil sa propre clé révocable dans Paramètres → Routage → Accès à distance.",
+      "elsewhere": "Le proxy tourne déjà ailleurs ({{kind}}, pid {{pid}}{{address}}). Démarrez-le ou arrêtez-le là où il s’exécute.",
+      "dashboard": {
+        "title": "Tableau de bord web",
+        "description": "Sert un tableau de bord sur /ui/ à l’adresse du proxy : dépenses du jour, budgets, état des fournisseurs et requêtes récentes. Les autres appareils ont besoin d’une clé client avec la portée read ; les actions demandent control.",
+        "enabled": "Activer le tableau de bord web"
+      },
+      "keys": {
+        "title": "Clés client",
+        "description": "Clés nommées pour les autres appareils du réseau. Seul un hachage est stocké ; une clé révoquée est refusée dès la requête suivante. L’utilisation est enregistrée par clé.",
+        "name": "Nom de la clé",
+        "namePlaceholder": "ex. Portable du bureau",
+        "create": "Créer la clé",
+        "created": "Clé créée. Copiez-la maintenant : elle ne sera plus affichée.",
+        "copy": "Copier",
+        "copied": "Clé copiée",
+        "revoke": "Révoquer",
+        "revoked": "Clé révoquée",
+        "revokedBadge": "Révoquée",
+        "pendingBadge": "En attente d’appairage",
+        "empty": "Aucune clé client pour l’instant.",
+        "lastUsed": "Dernière utilisation {{time}}",
+        "neverUsed": "Jamais utilisée",
+        "legacy": "Jeton d’installation (ancien)",
+        "confirmRevoke": "Révoquer « {{name}} » ? Les appareils qui l’utilisent perdent l’accès à leur prochaine requête."
+      },
+      "scopes": {
+        "proxy": "Proxy (utiliser les modèles)",
+        "read": "Lecture (tableau de bord)",
+        "control": "Contrôle (actions du tableau de bord)"
+      },
+      "pair": {
+        "title": "Appairer un téléphone",
+        "description": "Affiche un QR code avec l’adresse du tableau de bord et une nouvelle clé en lecture seule. Non utilisée, la clé expire après 10 minutes ; le tableau de bord est activé.",
+        "button": "Afficher le QR code",
+        "qrAlt": "QR code avec l’adresse du tableau de bord",
+        "hint": "Scannez-le avec l’appareil photo du téléphone, puis choisissez « Ajouter à l’écran d’accueil » dans le navigateur."
+      }
     }
   },
   "streamCheck": {
@@ -3691,7 +3733,8 @@
       "key_rotated": "Clé API renouvelée dans {{providers}} fournisseurs",
       "apply_rolled_back": "{{app}} : l'écriture de la configuration pour {{provider}} a échoué sur {{file}} ; tous les fichiers ont été restaurés ({{error}})",
       "skill_updates_available": "Mises à jour disponibles pour {{count}} skills : {{skills}}",
-      "secret_detected": "{{app}} : un prompt contenait un secret possible ({{kinds}})"
+      "secret_detected": "{{app}} : un prompt contenait un secret possible ({{kinds}})",
+      "remote_action": "Tableau de bord distant : {{client}} a exécuté {{action}}"
     },
     "notifyTitle": "Afficher aussi une notification système pour",
     "kindLabels": {
@@ -3711,7 +3754,8 @@
       "key_rotated": "Renouvellements de clé API",
       "apply_rolled_back": "Écritures de configuration annulées",
       "skill_updates_available": "Mises à jour de skills",
-      "secret_detected": "Secrets dans les prompts"
+      "secret_detected": "Secrets dans les prompts",
+      "remote_action": "Actions du tableau de bord distant"
     },
     "openInspector": "Ouvrir dans l'inspecteur",
     "digestUptime": "{{name}} ({{app}}) : {{pct}} % de disponibilité, {{requests}} requêtes"

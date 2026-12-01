@@ -20,10 +20,12 @@ import type { CleanupFilter } from "./CleanupFilter";
 import type { CleanupPlan } from "./CleanupPlan";
 import type { CleanupResult } from "./CleanupResult";
 import type { CleanupTarget } from "./CleanupTarget";
+import type { ClientKeyRecord } from "./ClientKeyRecord";
 import type { CodexProfileEntry } from "./CodexProfileEntry";
 import type { ConflictSide } from "./ConflictSide";
 import type { CostForecast } from "./CostForecast";
 import type { CrashReportPreview } from "./CrashReportPreview";
+import type { CreatedClientKey } from "./CreatedClientKey";
 import type { CustomEndpoint } from "./CustomEndpoint";
 import type { DeclarativeAppInfo } from "./DeclarativeAppInfo";
 import type { DeclarativeAppState } from "./DeclarativeAppState";
@@ -64,6 +66,7 @@ import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
 import type { OtelSettings } from "./OtelSettings";
 import type { OtelUpdate } from "./OtelUpdate";
+import type { PairingInfo } from "./PairingInfo";
 import type { PassthroughEntry } from "./PassthroughEntry";
 import type { PassthroughSettings } from "./PassthroughSettings";
 import type { PinOutcome } from "./PinOutcome";
@@ -83,6 +86,7 @@ import type { ProviderQuotaStatus } from "./ProviderQuotaStatus";
 import type { ProviderRuntimeStatus } from "./ProviderRuntimeStatus";
 import type { ProviderUptime } from "./ProviderUptime";
 import type { ProxyConfig } from "./ProxyConfig";
+import type { ProxyInstanceInfo } from "./ProxyInstanceInfo";
 import type { ProxyServerInfo } from "./ProxyServerInfo";
 import type { ProxyStatus } from "./ProxyStatus";
 import type { ProxyTakeoverStatus } from "./ProxyTakeoverStatus";
@@ -441,6 +445,7 @@ export const commands = {
   getProviderHealth: <R = unknown>(args: { providerId: string; appType: string }) => invoke<R>("get_provider_health", args),
   getProxyConfigForApp: (args: { appType: string }) => invoke<AppProxyConfig>("get_proxy_config_for_app", args),
   getProxyRemoteAccessToken: () => invoke<string>("get_proxy_remote_access_token"),
+  getProxyRunningElsewhere: () => invoke<ProxyInstanceInfo | null>("get_proxy_running_elsewhere"),
   resetCircuitBreaker: (args: { providerId: string; appType: string }) => invoke<void>("reset_circuit_breaker", args),
   rotateProxyRemoteAccessToken: () => invoke<string>("rotate_proxy_remote_access_token"),
   setDefaultCostMultiplier: (args: { appType: string; value: string }) => invoke<void>("set_default_cost_multiplier", args),
@@ -449,6 +454,12 @@ export const commands = {
   switchProxyProvider: (args: { appType: string; providerId: string }) => invoke<void>("switch_proxy_provider", args),
   updateCircuitBreakerConfig: (args: { config: unknown }) => invoke<void>("update_circuit_breaker_config", args),
   updateProxyConfigForApp: (args: { config: AppProxyConfig }) => invoke<void>("update_proxy_config_for_app", args),
+  createClientKey: (args: { name: string; scopes: string[] }) => invoke<CreatedClientKey>("create_client_key", args),
+  createPairingQr: () => invoke<PairingInfo>("create_pairing_qr"),
+  getWebDashboardEnabled: () => invoke<boolean>("get_web_dashboard_enabled"),
+  listClientKeys: () => invoke<ClientKeyRecord[]>("list_client_keys"),
+  revokeClientKey: (args: { id: string }) => invoke<void>("revoke_client_key", args),
+  setWebDashboardEnabled: (args: { enabled: boolean }) => invoke<void>("set_web_dashboard_enabled", args),
   s3SyncDownload: <R = unknown>() => invoke<R>("s3_sync_download"),
   s3SyncFetchRemoteInfo: <R = unknown>() => invoke<R>("s3_sync_fetch_remote_info"),
   s3SyncSaveSettings: <R = unknown>(args: { settings: unknown; passwordTouched?: boolean | null }) => invoke<R>("s3_sync_save_settings", args),

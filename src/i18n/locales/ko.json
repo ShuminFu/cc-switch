@@ -3286,6 +3286,48 @@
       "nextProbe": "{{seconds}}초 후 다음 확인",
       "reset": "서킷 브레이커 초기화",
       "rateLimitedUntil": "{{time}}까지 요청 한도 제한"
+    },
+    "remote": {
+      "title": "원격 액세스",
+      "subtitle": "다른 기기를 위한 클라이언트 키, 웹 대시보드, 휴대폰 페어링",
+      "noticeKeys": "설정 → 라우팅 → 원격 액세스에서 기기마다 취소 가능한 키를 만들 수도 있습니다.",
+      "elsewhere": "프록시가 이미 다른 곳에서 실행 중입니다({{kind}}, pid {{pid}}{{address}}). 실행 중인 곳에서 시작하거나 중지하세요.",
+      "dashboard": {
+        "title": "웹 대시보드",
+        "description": "프록시 주소의 /ui/에서 대시보드를 제공합니다: 오늘 비용, 예산, 공급자 상태, 최근 요청. 다른 기기는 read 범위의 클라이언트 키가 필요하고, 작업에는 control이 필요합니다.",
+        "enabled": "웹 대시보드 사용"
+      },
+      "keys": {
+        "title": "클라이언트 키",
+        "description": "네트워크의 다른 기기용 이름 있는 키입니다. 해시만 저장되며, 취소하면 다음 요청부터 거부됩니다. 사용량은 키별로 기록됩니다.",
+        "name": "키 이름",
+        "namePlaceholder": "예: 업무용 노트북",
+        "create": "키 만들기",
+        "created": "키를 만들었습니다. 지금 복사하세요. 다시 표시되지 않습니다.",
+        "copy": "복사",
+        "copied": "키를 복사했습니다",
+        "revoke": "취소",
+        "revoked": "키를 취소했습니다",
+        "revokedBadge": "취소됨",
+        "pendingBadge": "페어링 대기 중",
+        "empty": "아직 클라이언트 키가 없습니다.",
+        "lastUsed": "마지막 사용 {{time}}",
+        "neverUsed": "사용한 적 없음",
+        "legacy": "설치별 토큰(레거시)",
+        "confirmRevoke": "\"{{name}}\"을(를) 취소할까요? 이 키를 쓰는 기기는 다음 요청부터 접근할 수 없습니다."
+      },
+      "scopes": {
+        "proxy": "프록시(모델 사용)",
+        "read": "읽기(대시보드)",
+        "control": "제어(대시보드 작업)"
+      },
+      "pair": {
+        "title": "휴대폰 페어링",
+        "description": "대시보드 주소와 새 읽기 전용 키가 담긴 QR 코드를 표시합니다. 10분 안에 사용하지 않으면 키가 만료되며, 대시보드가 켜집니다.",
+        "button": "QR 코드 표시",
+        "qrAlt": "대시보드 주소가 담긴 QR 코드",
+        "hint": "휴대폰 카메라로 스캔한 뒤 브라우저에서 '홈 화면에 추가'를 선택하세요."
+      }
     }
   },
   "streamCheck": {
@@ -3691,7 +3733,8 @@
       "key_rotated": "공급자 {{providers}}개의 API 키를 교체함",
       "apply_rolled_back": "{{app}}: {{file}}에서 {{provider}} 설정 쓰기에 실패하여 모든 파일을 되돌렸습니다({{error}})",
       "skill_updates_available": "스킬 {{count}}개에 업데이트가 있습니다: {{skills}}",
-      "secret_detected": "{{app}}: 프롬프트에 비밀 정보로 보이는 내용이 있었습니다({{kinds}})"
+      "secret_detected": "{{app}}: 프롬프트에 비밀 정보로 보이는 내용이 있었습니다({{kinds}})",
+      "remote_action": "원격 대시보드: {{client}}이(가) {{action}}을(를) 실행했습니다"
     },
     "notifyTitle": "다음 항목은 시스템 알림도 표시",
     "kindLabels": {
@@ -3711,7 +3754,8 @@
       "key_rotated": "API 키 교체",
       "apply_rolled_back": "되돌린 설정 쓰기",
       "skill_updates_available": "스킬 업데이트",
-      "secret_detected": "프롬프트의 비밀 정보"
+      "secret_detected": "프롬프트의 비밀 정보",
+      "remote_action": "원격 대시보드 작업"
     },
     "openInspector": "검사기에서 열기",
     "digestUptime": "{{name}}({{app}}): 가동률 {{pct}}%, 요청 {{requests}}건"

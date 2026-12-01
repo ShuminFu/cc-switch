@@ -438,6 +438,8 @@ impl Database {
         Self::create_library_tables(conn)?;
         // OB-07: hourly provider uptime rollup.
         Self::create_provider_uptime_table(conn)?;
+        // MO-05: named client keys + usage attribution.
+        Self::create_client_keys_table(conn)?;
 
         Ok(())
     }

@@ -30,7 +30,10 @@ import type { ProxyStatus } from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { RemoteAccessNotice } from "./RemoteAccessNotice";
+import {
+  RemoteAccessNotice,
+  RunningElsewhereNotice,
+} from "./RemoteAccessNotice";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
@@ -196,6 +199,7 @@ export function ProxyPanel({
   return (
     <>
       <section className="space-y-4">
+        <RunningElsewhereNotice />
         {/* [1] Enable proxy button on main page — always visible */}
         <ToggleRow
           icon={<Zap className="h-4 w-4 text-green-500" />}

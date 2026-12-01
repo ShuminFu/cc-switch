@@ -94,8 +94,8 @@ impl<'a> UsageLogger<'a> {
                 latency_ms, first_token_ms, status_code, error_message, session_id,
                 provider_type, is_streaming, cost_multiplier, created_at, project_id,
                 routing_rule_id, routing_rule_name, queue_wait_ms, request_tag, capture_id,
-                client_session, client_cwd, routing_reason, saved_cost_usd
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)",
+                client_session, client_cwd, routing_reason, saved_cost_usd, client_key_name
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)",
             rusqlite::params![
                 log.request_id,
                 log.provider_id,
@@ -132,6 +132,7 @@ impl<'a> UsageLogger<'a> {
                 log.extras.client_cwd,
                 log.extras.routing_reason,
                 log.extras.saved_cost_usd,
+                log.extras.client_key_name,
             ],
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;

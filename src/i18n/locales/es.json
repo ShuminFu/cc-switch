@@ -3286,6 +3286,48 @@
       "nextProbe": "siguiente prueba en {{seconds}} s",
       "reset": "Restablecer disyuntor",
       "rateLimitedUntil": "Limitado por frecuencia hasta las {{time}}"
+    },
+    "remote": {
+      "title": "Acceso remoto",
+      "subtitle": "Claves de cliente, panel web y vinculación del teléfono para otros dispositivos",
+      "noticeKeys": "También puede dar a cada dispositivo su propia clave revocable en Ajustes → Enrutamiento → Acceso remoto.",
+      "elsewhere": "El proxy ya se está ejecutando en otro lugar ({{kind}}, pid {{pid}}{{address}}). Inícielo o deténgalo donde se ejecuta.",
+      "dashboard": {
+        "title": "Panel web",
+        "description": "Sirve un panel en /ui/ en la dirección del proxy: gasto de hoy, presupuestos, estado de los proveedores y solicitudes recientes. Otros dispositivos necesitan una clave de cliente con el ámbito read; las acciones requieren control.",
+        "enabled": "Activar el panel web"
+      },
+      "keys": {
+        "title": "Claves de cliente",
+        "description": "Claves con nombre para otros dispositivos de la red. Solo se guarda un hash; una clave revocada se rechaza en la siguiente solicitud. El uso se registra por clave.",
+        "name": "Nombre de la clave",
+        "namePlaceholder": "p. ej. Portátil del trabajo",
+        "create": "Crear clave",
+        "created": "Clave creada. Cópiela ahora: no se volverá a mostrar.",
+        "copy": "Copiar",
+        "copied": "Clave copiada",
+        "revoke": "Revocar",
+        "revoked": "Clave revocada",
+        "revokedBadge": "Revocada",
+        "pendingBadge": "Esperando vinculación",
+        "empty": "Aún no hay claves de cliente.",
+        "lastUsed": "Último uso {{time}}",
+        "neverUsed": "Nunca usada",
+        "legacy": "Token de instalación (heredado)",
+        "confirmRevoke": "¿Revocar «{{name}}»? Los dispositivos que la usan pierden el acceso en su próxima solicitud."
+      },
+      "scopes": {
+        "proxy": "Proxy (usar modelos)",
+        "read": "Lectura (panel)",
+        "control": "Control (acciones del panel)"
+      },
+      "pair": {
+        "title": "Vincular un teléfono",
+        "description": "Muestra un código QR con la dirección del panel y una nueva clave de solo lectura. Si no se usa, la clave caduca a los 10 minutos; esto activa el panel.",
+        "button": "Mostrar código QR",
+        "qrAlt": "Código QR con la dirección del panel",
+        "hint": "Escanéelo con la cámara del teléfono y luego use «Añadir a pantalla de inicio» en el navegador."
+      }
     }
   },
   "streamCheck": {
@@ -3691,7 +3733,8 @@
       "key_rotated": "Clave API renovada en {{providers}} proveedores",
       "apply_rolled_back": "{{app}}: falló la escritura de la configuración para {{provider}} en {{file}}; se restauraron todos los archivos ({{error}})",
       "skill_updates_available": "Hay actualizaciones para {{count}} skills: {{skills}}",
-      "secret_detected": "{{app}}: un prompt contenía un posible secreto ({{kinds}})"
+      "secret_detected": "{{app}}: un prompt contenía un posible secreto ({{kinds}})",
+      "remote_action": "Panel remoto: {{client}} ejecutó {{action}}"
     },
     "notifyTitle": "Mostrar también una notificación del sistema para",
     "kindLabels": {
@@ -3711,7 +3754,8 @@
       "key_rotated": "Renovaciones de clave API",
       "apply_rolled_back": "Escrituras de configuración revertidas",
       "skill_updates_available": "Actualizaciones de skills",
-      "secret_detected": "Secretos en prompts"
+      "secret_detected": "Secretos en prompts",
+      "remote_action": "Acciones del panel remoto"
     },
     "openInspector": "Abrir en el inspector",
     "digestUptime": "{{name}} ({{app}}): {{pct}} % de disponibilidad, {{requests}} solicitudes"

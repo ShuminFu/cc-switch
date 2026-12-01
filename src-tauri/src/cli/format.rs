@@ -173,6 +173,7 @@ pub fn human(cmd: &Command, v: &Value, remote: bool) -> String {
         | Command::Statusline { .. }
         | Command::Completions { .. }
         | Command::Run { .. }
+        | Command::ProxyServe { .. }
         | Command::Complete { .. } => {}
     }
     out

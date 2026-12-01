@@ -237,6 +237,15 @@ fn template(lang: NotifyLang, kind: ActivityKind, weekly: bool) -> &'static str 
         (K::SecretDetected, L::Es) => "{app}: un prompt contenía un posible secreto ({kinds})",
         (K::SecretDetected, L::Ko) => "{app}: 프롬프트에 비밀 정보로 보이는 내용이 있었습니다({kinds})",
         (K::SecretDetected, L::PtBr) => "{app}: um prompt continha um possível segredo ({kinds})",
+
+        (K::RemoteAction, L::En) => "Remote dashboard: {client} ran {action}",
+        (K::RemoteAction, L::Zh) => "远程面板：{client} 执行了 {action}",
+        (K::RemoteAction, L::Ja) => "リモートダッシュボード: {client} が {action} を実行しました",
+        (K::RemoteAction, L::De) => "Remote-Dashboard: {client} hat {action} ausgeführt",
+        (K::RemoteAction, L::Fr) => "Tableau de bord distant : {client} a exécuté {action}",
+        (K::RemoteAction, L::Es) => "Panel remoto: {client} ejecutó {action}",
+        (K::RemoteAction, L::Ko) => "원격 대시보드: {client}이(가) {action}을(를) 실행했습니다",
+        (K::RemoteAction, L::PtBr) => "Painel remoto: {client} executou {action}",
     }
 }
 
@@ -333,6 +342,8 @@ pub(crate) fn notification_body(
         ("metric", field(payload, "metric")),
         ("skills", field(payload, "skills")),
         ("kinds", field(payload, "kinds")),
+        ("client", field(payload, "client")),
+        ("action", field(payload, "action")),
     ];
     let refs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
     fill(template, &refs)
@@ -358,7 +369,7 @@ mod tests {
             "providerName": "Backup", "service": "S3", "error": "x", "from": 15, "to": 16,
             "budgetName": "Team", "threshold": 80, "spentUsd": "8.00", "amountUsd": "10.00",
             "totalCostUsd": "1.23", "topModel": "m", "changes": 2, "providers": 3, "metric": "cost",
-            "count": 2, "skills": "a, b", "kinds": "api_key",
+            "count": 2, "skills": "a, b", "kinds": "api_key", "client": "phone", "action": "pause",
         });
         for lang in NotifyLang::ALL {
             for kind in ActivityKind::ALL {
@@ -374,7 +385,7 @@ mod tests {
                             [
                                 "app", "provider", "service", "error", "from", "to", "name", "pct",
                                 "spent", "amount", "cost", "model", "n", "metric", "skills",
-                                "kinds"
+                                "kinds", "client", "action"
                             ]
                             .contains(&name),
                             "{lang:?}/{kind:?}: unknown placeholder {name}"
