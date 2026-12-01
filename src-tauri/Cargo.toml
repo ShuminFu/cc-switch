@@ -6,7 +6,7 @@ authors = ["Jason Young"]
 license = "MIT"
 repository = "https://github.com/farion1231/cc-switch"
 edition = "2021"
-rust-version = "1.89.0"
+rust-version = "1.94.0"
 # 桌面端为默认二进制；cc-switch-cli 为无界面命令行（FEAT-13）
 default-run = "cc-switch"
 
@@ -22,7 +22,7 @@ default = []
 test-hooks = []
 
 [build-dependencies]
-tauri-build = { version = "2.4.0", features = [] }
+tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 serde_json = { version = "1.0", features = ["preserve_order"] }
@@ -30,7 +30,7 @@ serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 backtrace = "0.3"
-tauri = { version = "2.8.2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2.13.0", features = ["tray-icon", "image-png"] }
 tauri-plugin-log = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-process = "2"
@@ -77,7 +77,7 @@ serde_yaml = "0.9"
 tempfile = "3"
 url = "2.5"
 # WebDAV PROPFIND / S3 ListObjectsV2 responses (FEAT-07 shared projects)
-quick-xml = "0.38"
+quick-xml = "0.42"
 percent-encoding = "2.3"
 auto-launch = "0.5"
 once_cell = "1.21.3"
@@ -109,7 +109,7 @@ keyring = { version = "3.6", default-features = false, features = ["apple-native
 tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-webkit2gtk = { version = "2.0.1", features = ["v2_16"] }
+webkit2gtk = { version = "3.0.0", features = ["v2_16"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.52"
@@ -133,6 +133,6 @@ strip = "symbols"
 
 [dev-dependencies]
 # Mock runtime for the command ACL runtime test (PLAT-14)
-tauri = { version = "2.8.2", features = ["tray-icon", "image-png", "test"] }
+tauri = { version = "2.13.0", features = ["tray-icon", "image-png", "test"] }
 serial_test = "3"
 tempfile = "3"

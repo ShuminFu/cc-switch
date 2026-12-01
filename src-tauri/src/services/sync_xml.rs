@@ -31,7 +31,7 @@ pub(crate) fn records(xml: &[u8], record: &str, fields: &[&str]) -> Result<Vec<X
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
                 depth += 1;
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                let name = e.local_name().as_ref().to_owned();
                 if record_depth.is_none() {
                     if name == record {
                         record_depth = Some(depth);
@@ -43,7 +43,7 @@ pub(crate) fn records(xml: &[u8], record: &str, fields: &[&str]) -> Result<Vec<X
                 }
             }
             Ok(Event::Empty(e)) => {
-                let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                let name = e.local_name().as_ref().to_owned();
                 if record_depth.is_some() {
                     if fields.contains(&name.as_str()) {
                         current.entry(name).or_default();
@@ -68,13 +68,13 @@ pub(crate) fn records(xml: &[u8], record: &str, fields: &[&str]) -> Result<Vec<X
             }
             Ok(Event::Text(t)) => {
                 if let Some((name, _)) = &field {
-                    let text = t.decode().map_err(|e| format!("invalid XML text: {e}"))?;
+                    let text = t.xml10_content();
                     current.entry(name.clone()).or_default().push_str(&text);
                 }
             }
             Ok(Event::CData(t)) => {
                 if let Some((name, _)) = &field {
-                    let text = t.decode().map_err(|e| format!("invalid XML CDATA: {e}"))?;
+                    let text = t.xml10_content();
                     current.entry(name.clone()).or_default().push_str(&text);
                 }
             }
@@ -83,7 +83,7 @@ pub(crate) fn records(xml: &[u8], record: &str, fields: &[&str]) -> Result<Vec<X
                     let resolved = match r.resolve_char_ref() {
                         Ok(Some(ch)) => ch.to_string(),
                         _ => {
-                            let raw = r.decode().map_err(|e| format!("invalid XML: {e}"))?;
+                            let raw = r.xml10_content();
                             quick_xml::escape::unescape(&format!("&{raw};"))
                                 .map(|c| c.into_owned())
                                 .unwrap_or_default()

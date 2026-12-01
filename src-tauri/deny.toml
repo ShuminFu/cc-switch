@@ -10,21 +10,6 @@ unmaintained = "workspace"
 yanked = "warn"
 # Every ignore needs a reason and should be revisited when the blocking upgrade lands.
 ignore = [
-  # zip: the direct dependency is now 9.9 (patched, DEP-02). These ignores only
-  # cover zip 4.x pulled in by tauri-plugin-updater (`zip = "^4"`), which reads
-  # the updater's signed bundle. All issues are in ZipArchive::extract /
-  # ZipStreamReader / AES / permission+symlink handling. tauri-plugin-updater
-  # 2.14.1 uses zip ^9, but it needs tauri >= 2.12 (we are on 2.10): drop these
-  # ignores together with that framework upgrade (see DEP-02 in the roadmap).
-  { id = "RUSTSEC-2026-0367", reason = "extract() permission handling not used" },
-  { id = "RUSTSEC-2026-0368", reason = "extract() symlink creation not used" },
-  { id = "RUSTSEC-2026-0369", reason = "extract() permission handling not used" },
-  { id = "RUSTSEC-2026-0429", reason = "AES entries not used" },
-  { id = "RUSTSEC-2026-0545", reason = "ZipStreamReader not used" },
-  { id = "RUSTSEC-2026-0548", reason = "extract() not used" },
-  # quick-xml: transitive (plist/updater); parses only trusted local/updater XML.
-  { id = "RUSTSEC-2026-0194", reason = "transitive; trusted input only" },
-  { id = "RUSTSEC-2026-0195", reason = "transitive; trusted input only" },
   # chrono: unmaintained notice, no safe upgrade available.
   { id = "RUSTSEC-2026-0543", reason = "no maintained alternative yet" },
 ]
