@@ -12,6 +12,25 @@ import tseslint from "typescript-eslint";
 import reactHooks from "eslint-plugin-react-hooks";
 import jsxA11y from "eslint-plugin-jsx-a11y";
 import globals from "globals";
+import noCommentedOutCode from "./scripts/eslint-rules/no-commented-out-code.js";
+
+// CCS-1422: the one exception to no-commented-out-code. The maintainer keeps
+// the hidden Codex 1M-context UI (CCS-812) in CodexConfigSections.tsx to
+// restore it later: its JSX block plus the import and hook blocks that the
+// JSX block's restore notes point to. The hashes pin those exact blocks
+// (tests/lint/noCommentedOutCode.test.ts); any other commented-out code in
+// the file is reported, and the exception goes once the maintainer removes
+// or restores the blocks.
+const CODEX_1M_CONTEXT_EXCEPTION = {
+  file: "src/components/providers/forms/CodexConfigSections.tsx",
+  // SHA-256 of each block's trimmed lines (see blockHash in the rule).
+  blocks: [
+    "1072c725806e28bb2abecb767a3087857a7ca2df32bc30cfc158e110b40dce8d",
+    "698dad51f5b3c4a16efdafdd452b1a3de8609e0b98d74bdce464c7fe88a0fbb1",
+    "c68fb382beed6d04818eb7d9c00b40ee4b2fef217e9478396ad68375b64e025d",
+  ],
+  reason: "hidden Codex 1M-context UI kept by the maintainer (CCS-812)",
+};
 
 const RAW_INVOKE_MESSAGE =
   "Call Tauri commands through typedInvoke (src/lib/api/commands.ts) instead of importing `invoke` directly.";
@@ -185,23 +204,102 @@ const TEST_SYNTAX = [
 const SRC_FILES = ["src/**/*.{ts,tsx}"];
 const scopeToSrc = (config) => ({ ...config, files: SRC_FILES });
 
+// CCS-1419: tests, scripts, e2e and the build configs are linted too.
+const TEST_TS_FILES = ["tests/**/*.{ts,tsx}"];
+const NODE_JS_FILES = [
+  "scripts/**/*.{js,mjs,cjs}",
+  "e2e/**/*.{js,mjs}",
+  "tests/**/*.{js,mjs}",
+  "*.config.{js,cjs,mjs}",
+];
+const CONFIG_TS_FILES = ["scripts/**/*.ts", "*.config.ts"];
+const scopeTo = (files) => (config) => ({ ...config, files });
+const UNUSED_VARS = [
+  "error",
+  {
+    argsIgnorePattern: "^_",
+    varsIgnorePattern: "^_",
+    caughtErrors: "none",
+    ignoreRestSiblings: true,
+  },
+];
+
 export default tseslint.config(
   {
-    ignores: ["dist/**", "src-tauri/**", "node_modules/**", "**/*.d.ts"],
+    ignores: [
+      "dist/**",
+      "src-tauri/**",
+      "node_modules/**",
+      "coverage/**",
+      ".claude/**",
+      "**/*.d.ts",
+    ],
   },
   scopeToSrc(js.configs.recommended),
   ...tseslint.configs.recommended.map(scopeToSrc),
   scopeToSrc(jsxA11y.flatConfigs.recommended),
+  scopeTo([...TEST_TS_FILES, ...NODE_JS_FILES, ...CONFIG_TS_FILES])(
+    js.configs.recommended,
+  ),
+  ...tseslint.configs.recommended.map(
+    scopeTo([...TEST_TS_FILES, ...CONFIG_TS_FILES]),
+  ),
   {
-    files: ["tests/**/*.{ts,tsx}"],
+    files: TEST_TS_FILES,
     languageOptions: {
-      parser: tseslint.parser,
       ecmaVersion: 2022,
       sourceType: "module",
+      globals: { ...globals.browser, ...globals.node, ...globals.vitest },
     },
     linterOptions: { reportUnusedDisableDirectives: "off" },
     rules: {
       "no-restricted-syntax": ["error", ...TEST_SYNTAX],
+      // Mocks and fixtures stand in for loosely typed IPC payloads.
+      "@typescript-eslint/no-explicit-any": "off",
+      "@typescript-eslint/no-unused-vars": UNUSED_VARS,
+    },
+  },
+  // Node globals for scripts, e2e and configs.
+  {
+    files: [...NODE_JS_FILES, ...CONFIG_TS_FILES],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+      globals: { ...globals.node },
+    },
+  },
+  {
+    files: NODE_JS_FILES,
+    rules: { "no-unused-vars": UNUSED_VARS },
+  },
+  {
+    files: CONFIG_TS_FILES,
+    rules: { "@typescript-eslint/no-unused-vars": UNUSED_VARS },
+  },
+  {
+    files: ["tests/**/*.{js,mjs}"],
+    languageOptions: { globals: { ...globals.node, ...globals.vitest } },
+  },
+  {
+    files: ["**/*.cjs"],
+    languageOptions: { sourceType: "commonjs" },
+  },
+  // CCS-1422: no commented-out code anywhere we lint.
+  {
+    files: [
+      ...SRC_FILES,
+      ...TEST_TS_FILES,
+      ...NODE_JS_FILES,
+      ...CONFIG_TS_FILES,
+    ],
+    plugins: {
+      local: { rules: { "no-commented-out-code": noCommentedOutCode } },
+    },
+    rules: {
+      "local/no-commented-out-code": [
+        "error",
+        { exceptions: [CODEX_1M_CONTEXT_EXCEPTION] },
+      ],
     },
   },
   {
