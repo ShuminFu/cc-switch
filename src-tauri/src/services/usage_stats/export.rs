@@ -118,7 +118,10 @@ const REQUEST_COLUMNS: &[&str] = &[
     "session_id",
     "error_message",
     "inbound_key_id",
-    "inbound_key",
+    // The key's name. Every other CSV column is snake_case; this one is
+    // spelled as CCS-1309 names it (and as the JSON export's field), since
+    // spreadsheets and scripts built on that ticket look it up by this name.
+    "inboundKey",
 ];
 
 impl RequestExportRow {
@@ -667,7 +670,7 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = text.split("\r\n").collect();
         assert!(
-            lines[0].ends_with(",inbound_key_id,inbound_key"),
+            lines[0].ends_with(",inbound_key_id,inboundKey"),
             "{}",
             lines[0]
         );
