@@ -138,7 +138,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
             setDeploymentType(v as "github.com" | "enterprise")
           }
         >
-          <SelectTrigger>
+          <SelectTrigger aria-label={t("copilot.deploymentType")}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -152,6 +152,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
         </Select>
         {deploymentType === "enterprise" && (
           <Input
+            aria-label={t("a11y.enterpriseDomain")}
             placeholder={t("copilot.enterpriseDomainPlaceholder")}
             value={enterpriseDomain}
             onChange={(e) => setEnterpriseDomain(e.target.value)}
@@ -177,7 +178,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
             value={selectedAccountId || "none"}
             onValueChange={handleAccountSelect}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label={t("copilot.selectAccount")}>
               <SelectValue
                 placeholder={t("copilot.selectAccountPlaceholder")}
               />

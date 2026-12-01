@@ -11,6 +11,7 @@ import { useModelStats } from "@/lib/query/usage";
 import { fmtUsd } from "./format";
 import type { UsageRangeSelection } from "@/types/usage";
 import { QueryError, hasBlockingError } from "@/components/common/QueryState";
+import { formatNumber } from "@/lib/locale";
 
 interface ModelStatsTableProps {
   range: UsageRangeSelection;
@@ -78,10 +79,10 @@ export function ModelStatsTable({
                   {stat.model}
                 </TableCell>
                 <TableCell className="text-right">
-                  {stat.requestCount.toLocaleString()}
+                  {formatNumber(stat.requestCount)}
                 </TableCell>
                 <TableCell className="text-right">
-                  {stat.totalTokens.toLocaleString()}
+                  {formatNumber(stat.totalTokens)}
                 </TableCell>
                 <TableCell className="text-right">
                   {fmtUsd(stat.totalCost, 4)}

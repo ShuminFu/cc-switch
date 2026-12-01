@@ -16,11 +16,14 @@ pub mod profile_signal;
 pub mod prompt;
 #[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 pub mod provider;
+pub mod provider_share;
 #[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 pub mod proxy;
 pub mod s3;
 pub mod s3_sync;
 pub mod safe_zip;
+pub mod session_export;
+pub mod session_search;
 pub mod session_usage;
 pub mod session_usage_codex;
 pub mod session_usage_gemini;

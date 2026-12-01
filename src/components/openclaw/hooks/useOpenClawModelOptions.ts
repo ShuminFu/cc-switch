@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useProvidersQuery } from "@/lib/query/queries";
 import type { OpenClawProviderConfig } from "@/types";
+import { compareStrings } from "@/lib/locale";
 
 export interface ModelOption {
   value: string; // "providerId/modelId"
@@ -55,7 +56,7 @@ export function useOpenClawModelOptions(): {
 
     return Array.from(dedupedOptions.entries())
       .map(([value, label]) => ({ value, label }))
-      .sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
+      .sort((a, b) => compareStrings(a.label, b.label));
   }, [providersData?.providers]);
 
   return { options, isLoading };

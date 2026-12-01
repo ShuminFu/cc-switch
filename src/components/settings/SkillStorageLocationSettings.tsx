@@ -48,7 +48,7 @@ export function SkillStorageLocationSettings({
       if (result.errors.length > 0) {
         toast.warning(
           t("settings.skillStorage.migrationPartial", {
-            migrated: result.migratedCount,
+            count: result.migratedCount,
             errors: result.errors.length,
           }),
         );

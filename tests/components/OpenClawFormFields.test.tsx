@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ComponentProps, PropsWithChildren } from "react";
+import { useState, type ComponentProps, type PropsWithChildren } from "react";
 import { useForm } from "react-hook-form";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenClawFormFields } from "@/components/providers/forms/OpenClawFormFields";
@@ -103,6 +103,47 @@ describe("OpenClawFormFields", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: "a11y.delete" })[1]);
     expect(lastModels(props)).toEqual([props.models[0]]);
+  });
+
+  it("removing row 1 keeps row 2's advanced panel open (REF-25)", () => {
+    const Stateful = () => {
+      const [models, setModels] = useState<Props["models"]>([
+        { id: "first", name: "First" },
+        { id: "second", name: "Second" },
+        { id: "third", name: "Third" },
+      ]);
+      return (
+        <FormShell>
+          <OpenClawFormFields
+            baseUrl="https://api.example.com/v1"
+            onBaseUrlChange={vi.fn()}
+            apiKey="sk"
+            onApiKeyChange={vi.fn()}
+            category="custom"
+            shouldShowApiKeyLink={false}
+            websiteUrl=""
+            api="openai-completions"
+            onApiChange={vi.fn()}
+            models={models}
+            onModelsChange={setModels}
+            userAgent={false}
+            onUserAgentChange={vi.fn()}
+          />
+        </FormShell>
+      );
+    };
+    render(<Stateful />);
+    openAdvanced(1);
+    expect(screen.getAllByPlaceholderText("200000")).toHaveLength(1);
+
+    fireEvent.click(screen.getAllByRole("button", { name: "a11y.delete" })[0]);
+
+    expect(screen.queryByDisplayValue("First")).not.toBeInTheDocument();
+    // "Second" is now row 1 and its panel is still the only open one.
+    const panels = screen.getAllByPlaceholderText("200000");
+    expect(panels).toHaveLength(1);
+    const secondRow = screen.getByDisplayValue("Second").closest(".rounded-lg");
+    expect(secondRow).toContainElement(panels[0]);
   });
 
   it("edits the model name", () => {

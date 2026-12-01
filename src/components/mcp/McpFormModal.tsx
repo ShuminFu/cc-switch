@@ -508,6 +508,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                 )}
               </div>
               <Input
+                aria-label={t("mcp.form.title")}
                 type="text"
                 placeholder={t("mcp.form.titlePlaceholder")}
                 value={formId}
@@ -522,6 +523,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                 {t("mcp.form.name")}
               </label>
               <Input
+                aria-label={t("mcp.form.name")}
                 type="text"
                 placeholder={t("mcp.form.namePlaceholder")}
                 value={formName}
@@ -657,6 +659,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                     {t("mcp.form.description")}
                   </label>
                   <Input
+                    aria-label={t("mcp.form.description")}
                     type="text"
                     placeholder={t("mcp.form.descriptionPlaceholder")}
                     value={formDescription}
@@ -669,6 +672,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                     {t("mcp.form.tags")}
                   </label>
                   <Input
+                    aria-label={t("mcp.form.tags")}
                     type="text"
                     placeholder={t("mcp.form.tagsPlaceholder")}
                     value={formTags}
@@ -681,6 +685,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                     {t("mcp.form.homepage")}
                   </label>
                   <Input
+                    aria-label={t("mcp.form.homepage")}
                     type="text"
                     placeholder={t("mcp.form.homepagePlaceholder")}
                     value={formHomepage}
@@ -693,6 +698,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                     {t("mcp.form.docs")}
                   </label>
                   <Input
+                    aria-label={t("mcp.form.docs")}
                     type="text"
                     placeholder={t("mcp.form.docsPlaceholder")}
                     value={formDocs}

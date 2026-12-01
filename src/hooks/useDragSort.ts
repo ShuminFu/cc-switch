@@ -14,6 +14,7 @@ import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
 import { logger } from "@/lib/log";
+import { localeForLanguage } from "@/lib/locale";
 
 const POINTER_SENSOR_OPTIONS = { activationConstraint: { distance: 8 } };
 const KEYBOARD_SENSOR_OPTIONS = {
@@ -36,13 +37,8 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
     base: Record<string, Provider>;
   } | null>(null);
 
+  const locale = localeForLanguage(i18n.resolvedLanguage || i18n.language);
   const baseSortedProviders = useMemo(() => {
-    const locale =
-      i18n.language === "zh"
-        ? "zh-CN"
-        : i18n.language === "zh-TW"
-          ? "zh-TW"
-          : "en-US";
     return Object.values(providers).sort((a, b) => {
       if (a.sortIndex !== undefined && b.sortIndex !== undefined) {
         return a.sortIndex - b.sortIndex;
@@ -58,7 +54,7 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
 
       return a.name.localeCompare(b.name, locale);
     });
-  }, [providers, i18n.language]);
+  }, [providers, locale]);
 
   const sortedProviders = useMemo(() => {
     if (!optimistic || optimistic.base !== providers) {

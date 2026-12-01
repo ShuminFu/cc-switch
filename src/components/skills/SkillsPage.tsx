@@ -410,6 +410,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   <div className="relative flex-1 min-w-0">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
+                      aria-label={t("skills.searchPlaceholder")}
                       type="text"
                       placeholder={t("skills.searchPlaceholder")}
                       value={searchQuery}
@@ -420,7 +421,10 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   {/* 仓库筛选 */}
                   <div className="w-full md:w-56">
                     <Select value={filterRepo} onValueChange={setFilterRepo}>
-                      <SelectTrigger className="bg-card border shadow-xs text-foreground">
+                      <SelectTrigger
+                        aria-label={t("skills.filter.repo")}
+                        className="bg-card border shadow-xs text-foreground"
+                      >
                         <SelectValue
                           placeholder={t("skills.filter.repo")}
                           className="text-left truncate"
@@ -458,7 +462,10 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                         )
                       }
                     >
-                      <SelectTrigger className="bg-card border shadow-xs text-foreground">
+                      <SelectTrigger
+                        aria-label={t("skills.filter.placeholder")}
+                        className="bg-card border shadow-xs text-foreground"
+                      >
                         <SelectValue
                           placeholder={t("skills.filter.placeholder")}
                           className="text-left"
@@ -498,6 +505,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   <div className="relative flex-1 min-w-0">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
+                      aria-label={t("skills.skillssh.searchPlaceholder")}
                       type="text"
                       placeholder={t("skills.skillssh.searchPlaceholder")}
                       value={skillsShInput}
@@ -583,7 +591,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   </div>
                 ) : skillsShQuery.length < 2 ? (
                   <div className="flex flex-col items-center justify-center h-64 text-center">
-                    <Search className="h-12 w-12 text-muted-foreground/30 mb-4" />
+                    <Search className="h-12 w-12 text-muted-foreground/70 mb-4" />
                     <p className="text-sm text-muted-foreground">
                       {t("skills.skillssh.searchPlaceholder")}
                     </p>

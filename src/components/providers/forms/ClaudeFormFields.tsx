@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useFetchModels } from "./hooks/useFetchModels";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
@@ -43,7 +44,6 @@ import {
 import type { CopilotModel } from "@/lib/api/copilot";
 import {
   fetchCodexOauthModels,
-  fetchModelsForConfig,
   showFetchModelsError,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
@@ -247,8 +247,6 @@ export function ClaudeFormFields({
   const fallbackUsesOneM = hasClaudeOneMMarker(claudeModel);
 
   // 通用模型获取（非 Copilot 供应商）
-  const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
-  const [isFetchingModels, setIsFetchingModels] = useState(false);
 
   const showModelFetchResult = useCallback(
     (count: number) => {
@@ -261,34 +259,24 @@ export function ClaudeFormFields({
     [t],
   );
 
+  const {
+    fetchedModels,
+    isFetching: isFetchingModels,
+    fetchModels: fetchConfigModels,
+  } = useFetchModels(
+    { baseUrl, apiKey, isFullUrl, customUserAgent },
+    { onFetched: (models) => showModelFetchResult(models.length) },
+  );
+
   const handleFetchModels = useCallback(() => {
-    if (!baseUrl || !apiKey) {
-      showFetchModelsError(null, t, {
-        hasApiKey: !!apiKey,
-        hasBaseUrl: !!baseUrl,
-      });
-      return;
-    }
     // 当 baseURL 仍是某预设的默认值时，优先使用预设上的 modelsUrl 覆写
     // 避免多走一次失败的候选请求（如 DeepSeek 把 /models 挂在根，而不是 /anthropic 子路径下）
     const matchedPreset = providerPresets.find((p) => {
       const env = (p.settingsConfig as { env?: Record<string, string> })?.env;
       return env?.ANTHROPIC_BASE_URL === baseUrl;
     });
-    const modelsUrl = matchedPreset?.modelsUrl;
-
-    setIsFetchingModels(true);
-    fetchModelsForConfig(baseUrl, apiKey, isFullUrl, modelsUrl, customUserAgent)
-      .then((models) => {
-        setFetchedModels(models);
-        showModelFetchResult(models.length);
-      })
-      .catch((err) => {
-        logger.warn("[ModelFetch] Failed:", err);
-        showFetchModelsError(err, t);
-      })
-      .finally(() => setIsFetchingModels(false));
-  }, [baseUrl, apiKey, isFullUrl, customUserAgent, showModelFetchResult, t]);
+    fetchConfigModels({ modelsUrl: matchedPreset?.modelsUrl });
+  }, [baseUrl, fetchConfigModels]);
 
   const handleFetchCopilotModels = useCallback(() => {
     if (!isCopilotAuthenticated) {
@@ -776,7 +764,7 @@ export function ClaudeFormFields({
                   onApiKeyFieldChange(v as ClaudeApiKeyField)
                 }
               >
-                <SelectTrigger>
+                <SelectTrigger aria-label={t("providerForm.authField")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -885,6 +873,9 @@ export function ClaudeFormFields({
                     </div>
                     {row.displayNameField ? (
                       <Input
+                        aria-label={t("a11y.modelDisplayName", {
+                          role: row.label,
+                        })}
                         value={row.displayName ?? ""}
                         onChange={(event) =>
                           onModelChange(

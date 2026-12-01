@@ -7,8 +7,9 @@ import { UsageDateRangePicker } from "@/components/usage/UsageDateRangePicker";
 const LOCALE = "zh-CN";
 const ts = (y: number, m: number, d: number, h = 0, min = 0) =>
   Math.floor(new Date(y, m - 1, d, h, min).getTime() / 1000);
+// A11Y-04: days are cells of a WAI-ARIA date grid.
 const dayButton = (y: number, m: number, d: number) =>
-  screen.getByRole("button", {
+  screen.getByRole("gridcell", {
     name: new Date(y, m - 1, d).toLocaleDateString(LOCALE),
   });
 const monthTitle = (y: number, m: number) =>
@@ -55,8 +56,8 @@ describe("UsageDateRangePicker (QA-09)", () => {
     expect(screen.getByDisplayValue("2025-03-12")).toBeInTheDocument();
     expect(screen.getByDisplayValue("18:30")).toBeInTheDocument();
     expect(screen.getByText(monthTitle(2025, 3))).toBeInTheDocument();
-    expect(dayButton(2025, 3, 5)).toHaveAttribute("aria-pressed", "true");
-    expect(dayButton(2025, 3, 8)).toHaveAttribute("aria-pressed", "false");
+    expect(dayButton(2025, 3, 5)).toHaveAttribute("aria-selected", "true");
+    expect(dayButton(2025, 3, 8)).toHaveAttribute("aria-selected", "false");
 
     confirm();
     expect(onApply).toHaveBeenCalledWith({

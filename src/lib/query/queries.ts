@@ -23,6 +23,7 @@ import { usageKeys } from "@/lib/query/usage";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
 import { logger } from "@/lib/log";
+import { compareStrings } from "@/lib/locale";
 
 const sortProviders = (
   providers: Record<string, Provider>,
@@ -38,7 +39,7 @@ const sortProviders = (
       const timeA = a.createdAt ?? 0;
       const timeB = b.createdAt ?? 0;
       if (timeA === timeB) {
-        return a.name.localeCompare(b.name, "zh-CN");
+        return compareStrings(a.name, b.name);
       }
       return timeA - timeB;
     })

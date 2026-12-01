@@ -8,6 +8,7 @@ import { usageScriptRunPolicy } from "@/lib/usageAutoQuery";
 import { UsageData, Provider } from "@/types";
 import { TierBadge } from "@/components/SubscriptionQuotaFooter";
 import type { QuotaTier } from "@/types/subscription";
+import { formatRelativeTime as formatRelativeTimeIntl } from "@/lib/locale";
 
 interface UsageFooterProps {
   provider: Provider;
@@ -153,7 +154,7 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
       <div className="flex flex-col items-end gap-1 text-xs whitespace-nowrap shrink-0">
         {/* 第一行：查询时间 + 刷新 */}
         <div className="flex items-center gap-2 justify-end">
-          <span className="text-[10px] text-muted-foreground/70 flex items-center gap-1">
+          <span className="text-[11px] text-muted-foreground/70 flex items-center gap-1">
             <Clock size={10} />
             {lastQueriedAt
               ? formatRelativeTime(lastQueriedAt, now, t)
@@ -204,7 +205,7 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
         {/* 第一行：更新时间和刷新按钮 */}
         <div className="flex items-center gap-2 justify-end">
           {/* 上次查询时间 */}
-          <span className="text-[10px] text-muted-foreground/70 flex items-center gap-1">
+          <span className="text-[11px] text-muted-foreground/70 flex items-center gap-1">
             <Clock size={10} />
             {lastQueriedAt
               ? formatRelativeTime(lastQueriedAt, now, t)
@@ -291,7 +292,7 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
         <div className="flex items-center gap-2">
           {/* 自动查询时间提示 */}
           {lastQueriedAt && (
-            <span className="text-[10px] text-muted-foreground/70 flex items-center gap-1">
+            <span className="text-[11px] text-muted-foreground/70 flex items-center gap-1">
               <Clock size={10} />
               {formatRelativeTime(lastQueriedAt, now, t)}
             </span>
@@ -369,7 +370,7 @@ const UsagePlanItem: React.FC<{ data: UsageData }> = ({ data }) => {
           </span>
         )}
         {isExpired && (
-          <span className="text-red-500 dark:text-red-400 font-medium text-[10px] px-1.5 py-0.5 bg-red-50 dark:bg-red-900/20 rounded-sm shrink-0">
+          <span className="text-red-500 dark:text-red-400 font-medium text-[11px] px-1.5 py-0.5 bg-red-50 dark:bg-red-900/20 rounded-sm shrink-0">
             {invalidMessage || t("usage.invalid")}
           </span>
         )}
@@ -434,26 +435,14 @@ const UsagePlanItem: React.FC<{ data: UsageData }> = ({ data }) => {
   );
 };
 
-// 格式化相对时间
+/** "just now" under a minute, then the UI language's relative time (I18N-05). */
 function formatRelativeTime(
   timestamp: number,
   now: number,
-  t: (key: string, options?: { count?: number }) => string,
+  t: (key: string) => string,
 ): string {
-  const diff = Math.floor((now - timestamp) / 1000); // 秒
-
-  if (diff < 60) {
-    return t("usage.justNow");
-  } else if (diff < 3600) {
-    const minutes = Math.floor(diff / 60);
-    return t("usage.minutesAgo", { count: minutes });
-  } else if (diff < 86400) {
-    const hours = Math.floor(diff / 3600);
-    return t("usage.hoursAgo", { count: hours });
-  } else {
-    const days = Math.floor(diff / 86400);
-    return t("usage.daysAgo", { count: days });
-  }
+  if (now - timestamp < 60000) return t("usage.justNow");
+  return formatRelativeTimeIntl(timestamp, undefined, now, "day");
 }
 
 export default UsageFooter;

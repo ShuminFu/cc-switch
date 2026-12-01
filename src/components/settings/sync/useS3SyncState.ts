@@ -3,6 +3,7 @@ import { settingsApi } from "@/lib/api";
 import type { S3SyncSettings } from "@/types";
 import { detectS3Preset, S3_PRESETS } from "./syncPresets";
 import { useSyncBackend, type SyncBackendApi } from "./useSyncBackend";
+import { formatDateTime } from "@/lib/locale";
 
 const S3_API: SyncBackendApi<S3SyncSettings> = {
   testConnection: (settings, preserveEmptySecret) =>
@@ -136,9 +137,7 @@ export function useS3SyncState({ s3Config }: { s3Config?: S3SyncSettings }) {
     hasSavedConfig: Boolean(
       s3Config?.bucket?.trim() && s3Config?.accessKeyId?.trim(),
     ),
-    lastSyncDisplay: lastSyncAt
-      ? new Date(lastSyncAt * 1000).toLocaleString()
-      : null,
+    lastSyncDisplay: lastSyncAt ? formatDateTime(lastSyncAt * 1000) : null,
     lastError,
     showAutoSyncError:
       !!lastError && s3Config?.status?.lastErrorSource === "auto",

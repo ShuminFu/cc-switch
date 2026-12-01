@@ -1,3 +1,10 @@
+import {
+  currentLocale,
+  formatNumber,
+  formatUsd,
+  localeForLanguage,
+} from "@/lib/locale";
+
 export function parseFiniteNumber(value: unknown): number | null {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : null;
@@ -28,7 +35,7 @@ export function fmtUsd(
 ): string {
   const num = parseFiniteNumber(value);
   if (num == null) return fallback;
-  return `$${num.toFixed(digits)}`;
+  return formatUsd(num, currentLocale(), digits);
 }
 
 function normalizeLanguageTag(language: string): string {
@@ -44,17 +51,8 @@ function isTraditionalChineseLanguage(normalizedLanguage: string): boolean {
   );
 }
 
-export function getLocaleFromLanguage(language: string): string {
-  if (!language) return "en-US";
-  const normalized = normalizeLanguageTag(language);
-  if (normalized === "zh") return "zh-CN";
-  if (isTraditionalChineseLanguage(normalized)) {
-    return "zh-TW";
-  }
-  if (normalized.startsWith("zh")) return "zh-CN";
-  if (normalized.startsWith("ja")) return "ja-JP";
-  return "en-US";
-}
+/** @deprecated use `localeForLanguage` from `@/lib/locale` (I18N-05). */
+export const getLocaleFromLanguage = localeForLanguage;
 
 interface I18nLike {
   resolvedLanguage?: string;
@@ -85,17 +83,17 @@ export function formatTokensShort(
     if (value >= 1e8) return `${(value / 1e8).toFixed(2)} 億`;
     // i18n-allow-cjk: CJK number units for the zh / zh-TW / ja locales
     if (value >= 1e4) return `${(value / 1e4).toFixed(decimals)} 萬`;
-    return value.toLocaleString("zh-TW");
+    return formatNumber(value, "zh-TW");
   }
   if (normalizedLang.startsWith("zh") || normalizedLang.startsWith("ja")) {
     // i18n-allow-cjk: CJK number units for the zh / zh-TW / ja locales
     if (value >= 1e8) return `${(value / 1e8).toFixed(2)} 亿`;
     // i18n-allow-cjk: CJK number units for the zh / zh-TW / ja locales
     if (value >= 1e4) return `${(value / 1e4).toFixed(decimals)} 万`;
-    return value.toLocaleString();
+    return formatNumber(value, localeForLanguage(lang));
   }
   if (value >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
   if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
   if (value >= 1e3) return `${(value / 1e3).toFixed(decimals)}K`;
-  return value.toLocaleString();
+  return formatNumber(value, localeForLanguage(lang));
 }

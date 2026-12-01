@@ -4,6 +4,7 @@ import type { LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import type { SyncEndpointChange } from "@/lib/api/settings";
+import { formatDateTime } from "@/lib/locale";
 
 // ─── Types ──────────────────────────────────────────────────
 
@@ -63,7 +64,7 @@ export function warnEndpointChanges(
 /** Format an RFC 3339 date string for display; falls back to raw string. */
 export function formatDate(rfc3339: string): string {
   const d = new Date(rfc3339);
-  return Number.isNaN(d.getTime()) ? rfc3339 : d.toLocaleString();
+  return Number.isNaN(d.getTime()) ? rfc3339 : formatDateTime(d);
 }
 
 export function formatDbCompatVersion(version?: number | null): string | null {

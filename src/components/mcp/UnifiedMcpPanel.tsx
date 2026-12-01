@@ -28,6 +28,31 @@ import {
   usePendingDeletes,
 } from "@/lib/undoableDelete";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  BulkAppToggleMenu,
+  ListToolbar,
+} from "@/components/common/ListToolbar";
+import { useListControls } from "@/hooks/useListControls";
+
+/** Text a server is found by (UX-07). */
+export function mcpSearchFields(id: string, server: McpServer) {
+  const spec = server.server as Record<string, unknown> | undefined;
+  const args = Array.isArray(spec?.args) ? (spec.args as unknown[]) : [];
+  return [
+    id,
+    server.name,
+    server.description,
+    ...(server.tags ?? []),
+    typeof spec?.command === "string" ? spec.command : undefined,
+    typeof spec?.url === "string" ? spec.url : undefined,
+    ...args.filter((a): a is string => typeof a === "string"),
+  ];
+}
+
+const mcpEntryId = ([id]: [string, McpServer]) => id;
+const mcpEntrySearchFields = ([id, server]: [string, McpServer]) =>
+  mcpSearchFields(id, server);
 
 interface UnifiedMcpPanelProps {
   onOpenChange: (open: boolean) => void;
@@ -83,6 +108,24 @@ const UnifiedMcpPanel = React.forwardRef<
     });
     return counts;
   }, [serverEntries]);
+
+  // UX-07: search + bulk enable/disable per app
+  const {
+    query,
+    setQuery,
+    visible: visibleEntries,
+    selection,
+    runBulk,
+    isBulkBusy,
+  } = useListControls(serverEntries, mcpEntryId, mcpEntrySearchFields);
+
+  const handleBulkToggle = (app: AppId, enabled: boolean) =>
+    runBulk(
+      selection.selectedIds.filter(
+        (id) => Boolean(serversMap?.[id]?.apps[app]) !== enabled,
+      ),
+      (serverId) => toggleAppMutation.mutateAsync({ serverId, app, enabled }),
+    );
 
   const handleToggleApp = async (
     serverId: string,
@@ -168,6 +211,23 @@ const UnifiedMcpPanel = React.forwardRef<
         appIds={MCP_APP_IDS}
       />
 
+      {serverEntries.length > 0 && (
+        <ListToolbar
+          query={query}
+          onQueryChange={setQuery}
+          placeholder={t("list.searchMcpPlaceholder")}
+          searchLabel={t("list.searchMcp")}
+          selection={selection}
+          bulkActions={
+            <BulkAppToggleMenu
+              appIds={MCP_APP_IDS}
+              onApply={(app, enabled) => void handleBulkToggle(app, enabled)}
+              disabled={isBulkBusy}
+            />
+          }
+        />
+      )}
+
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-24">
         {hasBlockingError(serversQuery) ? (
           <QueryError
@@ -190,10 +250,14 @@ const UnifiedMcpPanel = React.forwardRef<
               {t("mcp.emptyDescription")}
             </p>
           </div>
+        ) : visibleEntries.length === 0 ? (
+          <div className="text-center py-12 text-sm text-muted-foreground">
+            {t("list.noMatches")}
+          </div>
         ) : (
           <TooltipProvider delayDuration={300}>
             <div className="rounded-xl border border-border-default overflow-hidden">
-              {serverEntries.map(([id, server], index) => (
+              {visibleEntries.map(([id, server], index) => (
                 <UnifiedMcpListItem
                   key={id}
                   id={id}
@@ -201,7 +265,9 @@ const UnifiedMcpPanel = React.forwardRef<
                   onToggleApp={handleToggleApp}
                   onEdit={handleEdit}
                   onDelete={handleDelete}
-                  isLast={index === serverEntries.length - 1}
+                  isLast={index === visibleEntries.length - 1}
+                  selected={selection.isSelected(id)}
+                  onSelectedChange={() => selection.toggle(id)}
                 />
               ))}
             </div>
@@ -247,6 +313,8 @@ interface UnifiedMcpListItemProps {
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
   isLast?: boolean;
+  selected?: boolean;
+  onSelectedChange?: () => void;
 }
 
 const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
@@ -256,6 +324,8 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
   onEdit,
   onDelete,
   isLast,
+  selected,
+  onSelectedChange,
 }) => {
   const { t } = useTranslation();
   const name = server.name || id;
@@ -274,6 +344,13 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
 
   return (
     <ListItemRow isLast={isLast}>
+      {onSelectedChange && (
+        <Checkbox
+          aria-label={t("list.selectItem", { name })}
+          checked={selected ?? false}
+          onCheckedChange={onSelectedChange}
+        />
+      )}
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5">
           <span className="font-medium text-sm text-foreground truncate">
@@ -283,7 +360,7 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
             <button
               type="button"
               onClick={openDocs}
-              className="text-muted-foreground/60 hover:text-foreground shrink-0"
+              className="text-muted-foreground/70 hover:text-foreground shrink-0"
               title={t("mcp.presets.docs")}
             >
               <ExternalLink size={12} />
@@ -299,7 +376,7 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
           </p>
         )}
         {!description && tags && tags.length > 0 && (
-          <p className="text-xs text-muted-foreground/60 truncate">
+          <p className="text-xs text-muted-foreground/70 truncate">
             {tags.join(", ")}
           </p>
         )}

@@ -143,9 +143,9 @@
     "removeFromClaudePlugin": "Claude プラグインから解除",
     "dragToReorder": "ドラッグで並べ替え",
     "dragHandle": "ドラッグで並べ替え",
-    "searchPlaceholder": "名前・メモ・URLで検索...",
+    "searchPlaceholder": "名前・メモ・URL・モデルで検索...",
     "searchAriaLabel": "プロバイダーを検索",
-    "searchScopeHint": "名前・メモ・URL を対象に検索します。",
+    "searchScopeHint": "名前・メモ・サイト・Base URL・モデルを対象に検索します。",
     "searchCloseHint": "Esc で閉じる",
     "searchCloseAriaLabel": "検索を閉じる",
     "noSearchResults": "一致するプロバイダーがありません。",
@@ -190,6 +190,20 @@
       "corruptHint": "このプロバイダーの保存済み {{what}} を読み込めないため、読み取り専用で切り替えできません。バックアップを復元するか、削除して追加し直してください。",
       "keyUnavailable": "キー利用不可",
       "keyUnavailableHint": "このプロバイダーの API キーは、このマシンで利用できないシークレット保管庫に保存されています。プロバイダーを編集してキーを再入力してください。"
+    },
+    "share": {
+      "button": "共有／他のアプリへコピー",
+      "title": "「{{name}}」を共有",
+      "description": "このリンクを送ると別の CC Switch でプロバイダーをインポートできます。ここから別のアプリにコピーすることもできます。",
+      "includeSecrets": "API キーなどのシークレットを含める",
+      "secretsWarning": "このリンクを持つ人は誰でもあなたのキーを使えます。信頼できる経路でのみ送ってください。",
+      "linkLabel": "共有リンク",
+      "copyLink": "リンクをコピー",
+      "copied": "共有リンクをコピーしました",
+      "failed": "共有リンクを作成できませんでした：{{error}}",
+      "copyTo": "別のアプリにコピー",
+      "copiedTo": "「{{name}}」を {{app}} にコピーしました",
+      "copyToFailed": "コピーに失敗しました：{{error}}"
     }
   },
   "claudeCode": {
@@ -494,7 +508,7 @@
       "deleteFailed": "削除に失敗しました",
       "deleteConfirmTitle": "バックアップの削除を確認",
       "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。",
-      "restoreUnresolvedSecrets": "このバックアップには、このマシンのキーチェーン保管庫で解決できない API キー参照が {{count}} 件含まれています。復元後、これらのキーは入力し直すまで空になります。"
+      "restoreUnresolvedSecrets_other": "このバックアップには、このマシンのキーチェーン保管庫で解決できない API キー参照が {{count}} 件含まれています。復元後、これらのキーは入力し直すまで空になります。"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
@@ -726,9 +740,9 @@
       "ccSwitchHint": "スキルは ~/.cc-switch/skills/ に保存され、シンボリックリンクまたはコピーで各アプリに同期されます。",
       "unifiedHint": "スキルは ~/.agents/skills/ に保存されます（Agent Skills オープン標準）。対応ツール（Claude Code、Codex、Gemini CLI など）はこのディレクトリのスキルを直接検出します。",
       "confirmTitle": "スキル保存場所の移行",
-      "confirmMessage": "{{count}} 個のスキルを新しい場所に移動します。続行しますか？",
-      "migrationSuccess": "{{count}} 個のスキルを移行しました",
-      "migrationPartial": "{{migrated}} 個のスキルを移行、{{errors}} 個のエラー。詳細はログを確認してください。"
+      "confirmMessage_other": "{{count}} 個のスキルを新しい場所に移動します。続行しますか？",
+      "migrationSuccess_other": "{{count}} 個のスキルを移行しました",
+      "migrationPartial_other": "{{count}} 個のスキルを移行、{{errors}} 個のエラー。詳細はログを確認してください。"
     },
     "skillSync": {
       "title": "スキル同期方式",
@@ -822,7 +836,6 @@
     "toolInstall": "インストール",
     "toolUpdate": "更新",
     "toolReady": "準備完了",
-    "toolActionDone": "{{count}} 個のツールの{{action}}が完了しました",
     "toolActionPartial": "{{succeeded}} 個成功、{{failed}} 個失敗（{{action}}）",
     "toolActionFailed": "インストール/更新コマンドの実行に失敗しました",
     "toolNotRunnable": "インストール済みですが実行できません（バージョン未検出）",
@@ -953,11 +966,9 @@
       "description": "ライブ設定、プロキシ乗っ取り、環境変数、データベース、ファイル権限をチェックします",
       "running": "チェック中…",
       "allGood": "問題は見つかりませんでした",
-      "problems": "{{count}} 件の問題が見つかりました",
       "rerun": "再実行",
       "copyReport": "レポートをコピー",
       "reportCopied": "診断レポートをコピーしました（シークレットは伏せ字）",
-      "fixedPermissions": "{{count}} 件のファイルの権限を制限しました",
       "proxyStarted": "プロキシを起動しました",
       "fix": {
         "fixPermissions": "権限を修正",
@@ -1022,17 +1033,19 @@
         "secretVault": "API キーの保管"
       },
       "exportDiagnostics": "診断情報をエクスポート",
-      "diagnosticsSaved": "診断情報を保存しました（シークレットは除去済み）：{{path}}"
+      "diagnosticsSaved": "診断情報を保存しました（シークレットは除去済み）：{{path}}",
+      "problems_other": "{{count}} 件の問題が見つかりました",
+      "fixedPermissions_other": "{{count}} 件のファイルの権限を制限しました"
     },
     "syncEndpointChanges": {
-      "title": "同期により {{count}} 件のプロバイダーのエンドポイントが変更されました。想定どおりのホストか確認してください：",
       "reviewTitle": "エンドポイントの変更を確認",
-      "reviewContent": "リモートのスナップショットは既存の {{count}} 件のプロバイダーを別のホストに向けます。まだ何も適用されていません。",
       "reviewHint": "これらのホストに心当たりがない場合はキャンセルしてください。侵害された同期先が API キーを盗むために使う可能性があります。",
       "reviewConfirm": "スナップショットを適用",
       "added": "新しいプロバイダー",
       "current": "現在のプロバイダーになります",
-      "defaultHost": "（デフォルト / なし）"
+      "defaultHost": "（デフォルト / なし）",
+      "title_other": "同期により {{count}} 件のプロバイダーのエンドポイントが変更されました。想定どおりのホストか確認してください：",
+      "reviewContent_other": "リモートのスナップショットは既存の {{count}} 件のプロバイダーを別のホストに向けます。まだ何も適用されていません。"
     },
     "providerSecrets": {
       "title": "API キーをシステムのキーチェーンに保存",
@@ -1045,8 +1058,8 @@
       "modeKeychain": "API キーはシステムのキーチェーンに保管された鍵で暗号化されています",
       "modeDatabase": "API キーはデータベースに保存されています（キーチェーン保管はオフ）",
       "modeKeyUnavailable": "鍵を利用できません：システムのキーチェーンが使えないため、API キーはデータベースに残ります",
-      "unresolved": "保存された API キーのうち {{count}} 件が、このマシンで開けない保管庫を参照しているため空として読み込まれます。",
-      "recovery": "復旧するには、元のマシンからキーチェーン項目を復元するか、プロバイダー設定でキーを入力し直してください。"
+      "recovery": "復旧するには、元のマシンからキーチェーン項目を復元するか、プロバイダー設定でキーを入力し直してください。",
+      "unresolved_other": "保存された API キーのうち {{count}} 件が、このマシンで開けない保管庫を参照しているため空として読み込まれます。"
     },
     "syncConflict": {
       "title": "同期の競合",
@@ -1060,11 +1073,11 @@
       "bannerTitle": "同期を一時停止：別のデバイスでリモートが変更されました"
     },
     "syncMcpChanges": {
-      "content": "リモートのスナップショットは {{count}} 件の MCP サーバーコマンドを追加または変更します。次回 CLI を起動するとこのマシンで実行されます：",
       "added": "新規",
       "changed": "変更",
       "risky": "シェルを実行するか、スクリプトをダウンロードして実行します",
-      "hint": "これらのプロバイダーやコマンドに心当たりがない場合はキャンセルしてください。侵害された同期先がコードを実行したり API キーを盗んだりするおそれがあります。"
+      "hint": "これらのプロバイダーやコマンドに心当たりがない場合はキャンセルしてください。侵害された同期先がコードを実行したり API キーを盗んだりするおそれがあります。",
+      "content_other": "リモートのスナップショットは {{count}} 件の MCP サーバーコマンドを追加または変更します。次回 CLI を起動するとこのマシンで実行されます："
     },
     "toolInstallConfirm": {
       "title": "{{tools}} のインストーラーを実行しますか？",
@@ -1072,7 +1085,15 @@
       "sources": "ダウンロード元",
       "run": "実行",
       "previewFailed": "インストールコマンドを準備できませんでした"
-    }
+    },
+    "toolActionDone_other": "{{count}} 個のツールの{{action}}が完了しました",
+    "search": {
+      "label": "設定を検索",
+      "placeholder": "設定を検索…",
+      "noResults": "一致する設定はありません"
+    },
+    "autoCheckUpdates": "アップデートを自動確認",
+    "autoCheckUpdatesDescription": "起動直後に GitHub へ新しいリリースを問い合わせます。オフにすると「アップデートを確認」を押したときだけ確認します。CC Switch はテレメトリを送信しません。"
   },
   "apps": {
     "claude": "Claude",
@@ -1160,9 +1181,6 @@
     "clickToCopyPath": "クリックしてパスをコピー",
     "tocTitle": "目次",
     "justNow": "たった今",
-    "minutesAgo": "{{count}}分前",
-    "hoursAgo": "{{count}}時間前",
-    "daysAgo": "{{count}}日前",
     "roleUser": "ユーザー",
     "roleSystem": "システム",
     "roleTool": "ツール",
@@ -1175,7 +1193,23 @@
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
-    "tocDescription": "このセッション内のメッセージに移動します"
+    "tocDescription": "このセッション内のメッセージに移動します",
+    "find": {
+      "label": "セッション内を検索",
+      "placeholder": "このセッション内を検索…",
+      "position": "{{total}} 件中 {{current}} 件目",
+      "noMatches": "一致なし",
+      "previous": "前の一致",
+      "next": "次の一致",
+      "close": "検索を閉じる"
+    },
+    "export": {
+      "button": "エクスポート",
+      "markdown": "Markdown（.md）",
+      "json": "JSON（.json）",
+      "done": "セッションを {{path}} にエクスポートしました（シークレットはマスク済み）",
+      "failed": "エクスポートに失敗しました：{{error}}"
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -1384,7 +1418,6 @@
     "authFailed": "認証に失敗しました: {{error}}",
     "authTimeout": "認証がタイムアウトしました。もう一度お試しください",
     "tokenExpired": "トークンの有効期限が切れました。再認証してください",
-    "accountCount": "{{count}} アカウント",
     "selectAccount": "アカウントを選択",
     "selectAccountPlaceholder": "GitHub アカウントを選択",
     "useDefaultAccount": "デフォルトアカウントを使用",
@@ -1402,7 +1435,8 @@
     "deploymentType": "GitHub デプロイメントタイプ",
     "deploymentGitHubCom": "GitHub.com",
     "deploymentEnterprise": "GitHub Enterprise Server",
-    "enterpriseDomainPlaceholder": "例: company.ghe.com"
+    "enterpriseDomainPlaceholder": "例: company.ghe.com",
+    "accountCount_other": "{{count}} アカウント"
   },
   "codexOauth": {
     "authStatus": "認証状態",
@@ -1411,7 +1445,6 @@
     "loginRequired": "先に ChatGPT にログインしてください",
     "waitingForAuth": "認証を待機中...",
     "enterCode": "ブラウザで以下のコードを入力してください：",
-    "accountCount": "{{count}} アカウント",
     "selectAccount": "アカウントを選択",
     "selectAccountPlaceholder": "ChatGPT アカウントを選択",
     "useDefaultAccount": "デフォルトアカウントを使用",
@@ -1425,7 +1458,8 @@
     "retry": "再試行",
     "copyCode": "コードをコピー",
     "fastMode": "FAST モード",
-    "fastModeDescription": "低遅延のため service_tier=\"priority\" を送信します。既定ではオフ——オンにすると ChatGPT のクォータがより速く消費されます。"
+    "fastModeDescription": "低遅延のため service_tier=\"priority\" を送信します。既定ではオフ——オンにすると ChatGPT のクォータがより速く消費されます。",
+    "accountCount_other": "{{count}} アカウント"
   },
   "endpointTest": {
     "title": "API エンドポイント管理",
@@ -1723,9 +1757,6 @@
     "used": "使用:",
     "remaining": "残り:",
     "justNow": "たった今",
-    "minutesAgo": "{{count}} 分前",
-    "hoursAgo": "{{count}} 時間前",
-    "daysAgo": "{{count}} 日前",
     "multiplePlans": "{{count}} プラン",
     "expand": "展開",
     "collapse": "折りたたむ",
@@ -1811,7 +1842,10 @@
     "exportAs": "絞り込んだログを {{format}} でエクスポート",
     "exportDone": "{{count}} 件のリクエストログをエクスポートしました",
     "exportFailed": "エクスポートに失敗しました",
-    "openRequestDetail": "{{model}} リクエストの詳細を表示"
+    "openRequestDetail": "{{model}} リクエストの詳細を表示",
+    "viewAsTable": "表で表示",
+    "viewAsChart": "グラフで表示",
+    "trendsChartSummary_other": "{{range}} の使用量推移グラフ（{{count}} 件のデータ）。値は「表で表示」で確認できます。"
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -1975,7 +2009,6 @@
     "addCodexServer": "Codex MCP を追加",
     "editCodexServer": "Codex MCP を編集",
     "configPath": "設定パス",
-    "serverCount": "MCP サーバー: {{count}} 件",
     "enabledCount": "{{count}} 件が有効",
     "template": {
       "fetch": "クイックテンプレート: mcp-fetch"
@@ -2089,7 +2122,8 @@
         "name": "@upstash/context7-mcp",
         "description": "最新のライブラリドキュメントとコード例を提供する Context7 ドキュメント検索ツール。キー設定で上限が拡張されます"
       }
-    }
+    },
+    "serverCount_other": "MCP サーバー: {{count}} 件"
   },
   "prompts": {
     "manage": "プロンプト",
@@ -2165,7 +2199,6 @@
     "deleteFailed": "プロジェクトの削除に失敗しました: {{detail}}",
     "applySuccess": "プロジェクトを適用しました",
     "applyFailed": "プロジェクトの適用に失敗しました: {{detail}}",
-    "applyWarnings": "プロジェクトを適用しました（警告 {{warningCount}} 件）：\n{{details}}",
     "clearSuccess": "プロジェクトを使用しない状態に切り替えました",
     "directoryRules": {
       "title": "ディレクトリルール",
@@ -2177,7 +2210,8 @@
       "globHint": "パスはそのフォルダーとサブフォルダーに一致します。glob も使えます：* と ? は 1 階層内、** は複数階層、~ はホームフォルダーです。最も具体的なルールが優先されます。",
       "cliHint": "シェルフック（direnv、chpwd）から実行できます：cc-switch profile apply \"<プロジェクト>\"",
       "globPlaceholder": "~/work/*/api"
-    }
+    },
+    "applyWarnings_other": "プロジェクトを適用しました（警告 {{count}} 件）：\n{{details}}"
   },
   "workspace": {
     "title": "ワークスペースファイル",
@@ -2421,9 +2455,9 @@
     },
     "confirm": {
       "title": "環境変数を削除しますか？",
-      "message": "{{count}} 件の環境変数を削除してもよろしいですか？",
       "backupNotice": "削除前に自動バックアップを作成します。後で復元できます。再起動またはターミナル再起動後に反映されます。",
-      "confirm": "削除を確認"
+      "confirm": "削除を確認",
+      "message_other": "{{count}} 件の環境変数を削除してもよろしいですか？"
     },
     "error": {
       "noSelection": "削除する環境変数を選択してください"
@@ -2453,8 +2487,6 @@
     "installFailed": "インストールに失敗しました",
     "uninstallSuccess": "スキル {{name}} をアンインストールしました",
     "uninstallFailed": "アンインストールに失敗しました",
-    "uninstallWithWarnings": "スキル {{name}} をアンインストールしましたが、{{count}} 件のアプリフォルダを削除できませんでした",
-    "updateWithWarnings": "スキル {{name}} を更新しましたが、{{count}} 件のアプリへの同期に失敗しました",
     "update": "更新",
     "updating": "更新中...",
     "updateAvailable": "更新あり",
@@ -2463,10 +2495,8 @@
     "checkUpdates": "更新を確認",
     "checkingUpdates": "確認中...",
     "noUpdates": "すべてのスキルは最新です",
-    "updatesFound": "{{count}} 個のスキルに更新があります",
     "updateAll": "すべて更新 ({{count}})",
     "updatingAll": "更新中...",
-    "updateAllSuccess": "{{count}} 個のスキルを更新しました",
     "error": {
       "skillNotFound": "スキルが見つかりません: {{directory}}",
       "missingRepoInfo": "リポジトリ情報（owner または name）が不足しています",
@@ -2590,7 +2620,11 @@
       "successSingle": "スキル {{name}} をインストールしました",
       "successMultiple": "{{count}} 件のスキルをインストールしました",
       "noSkillsFound": "ZIP ファイルにスキルが見つかりません（SKILL.md が必要です）"
-    }
+    },
+    "uninstallWithWarnings_other": "スキル {{name}} をアンインストールしましたが、{{count}} 件のアプリフォルダを削除できませんでした",
+    "updateWithWarnings_other": "スキル {{name}} を更新しましたが、{{count}} 件のアプリへの同期に失敗しました",
+    "updatesFound_other": "{{count}} 個のスキルに更新があります",
+    "updateAllSuccess_other": "{{count}} 個のスキルを更新しました"
   },
   "deeplink": {
     "confirmImport": "プロバイダーのインポートを確認",
@@ -2604,7 +2638,6 @@
     "promptImportSuccess": "プロンプトをインポートしました",
     "promptImportSuccessDescription": "インポートされたプロンプト: {{name}}",
     "mcpImportSuccess": "MCP サーバーをインポートしました",
-    "mcpImportSuccessDescription": "{{count}} 件のサーバーをインポートしました",
     "mcpPartialSuccess": "一部のみインポート成功",
     "mcpPartialSuccessDescription": "成功: {{success}}、失敗: {{failed}}",
     "skillImportSuccess": "スキルリポジトリを追加しました",
@@ -2644,10 +2677,10 @@
       "command": "コマンド",
       "envKeys": "環境変数",
       "riskyCommand": "このサーバーはシェルインタープリターを実行するか、スクリプトをダウンロードして実行します。信頼できる提供元の場合のみインポートしてください。",
-      "mergeExisting": "既存の {{count}} 件のサーバーも対象アプリで有効にする（設定は変更されません）",
-      "skippedExisting": "既存の MCP サーバー {{count}} 件は変更されませんでした",
       "revealValue": "{{key}} の値を表示",
-      "hideValue": "{{key}} の値を隠す"
+      "hideValue": "{{key}} の値を隠す",
+      "mergeExisting_other": "既存の {{count}} 件のサーバーも対象アプリで有効にする（設定は変更されません）",
+      "skippedExisting_other": "既存の MCP サーバー {{count}} 件は変更されませんでした"
     },
     "prompt": {
       "title": "システムプロンプトをインポート",
@@ -2673,12 +2706,13 @@
     "usageBaseUrl": "使用量クエリ URL",
     "usageAutoInterval": "自動クエリ",
     "usageAutoIntervalValue": "{{minutes}} 分ごと",
-    "queuePosition": "このあと {{count}} 件のリンクが待機中です",
     "remoteFetchConsent": "このリンクは {{host}} から設定をダウンロードします。許可するまで取得は行われません。",
     "fetchRemoteConfig": "設定を取得",
     "fetchingConfig": "設定を取得しています…",
     "configMergeBlocked": "設定を読み込めなかったため、このリンクはそのままではインポートできません。",
-    "importWithoutConfig": "リモート設定なしでインポート"
+    "importWithoutConfig": "リモート設定なしでインポート",
+    "mcpImportSuccessDescription_other": "{{count}} 件のサーバーをインポートしました",
+    "queuePosition_other": "このあと {{count}} 件のリンクが待機中です"
   },
   "iconPicker": {
     "search": "アイコンを検索",
@@ -2703,9 +2737,9 @@
   },
   "migration": {
     "success": "設定の移行が完了しました",
-    "skillsSuccess": "スキルを {{count}} 件、自動的に統合管理へインポートしました",
     "skillsFailed": "スキルの自動インポートに失敗しました",
-    "skillsFailedDescription": "Skills 画面で「既存をインポート」をクリックして手動でインポートしてください（または再起動して再試行）。"
+    "skillsFailedDescription": "Skills 画面で「既存をインポート」をクリックして手動でインポートしてください（または再起動して再試行）。",
+    "skillsSuccess_other": "スキルを {{count}} 件、自動的に統合管理へインポートしました"
   },
   "health": {
     "operational": "正常",
@@ -3259,7 +3293,7 @@
     "back": "戻る",
     "close": "閉じる",
     "dismiss": "閉じる",
-    "addEndpoint": "エンドポイントを追加",
+    "addEndpoint": "追加するエンドポイント URL",
     "selectModel": "モデルを選択",
     "loading": "読み込み中",
     "confirmRename": "名前の変更を確定",
@@ -3276,7 +3310,26 @@
     "copy": "コピー",
     "showSecret": "表示",
     "hideSecret": "非表示",
-    "fullScreenPanelDescription": "Esc キーまたは戻るボタンで戻ります。"
+    "fullScreenPanelDescription": "Esc キーまたは戻るボタンで戻ります。",
+    "fallbackModel": "フォールバックモデル {{index}}",
+    "modelVariant": "モデルバリアント",
+    "claudeDesktopRoute": "Claude Desktop ローカルルート",
+    "failoverToggle": "自動フェイルオーバー",
+    "proxyTakeover": "このアプリのプロキシ引き継ぎ",
+    "appSwitcher": "アプリ",
+    "color": "カラーピッカー",
+    "colorHex": "色（16進）",
+    "projectDirectory": "プロジェクトディレクトリ",
+    "profileName": "プロファイル名",
+    "routeModelId": "モデル ID",
+    "modelDisplayName": "{{role}} の表示名",
+    "enterpriseDomain": "Enterprise ドメイン",
+    "advancedJson": "詳細設定（JSON）",
+    "valueFor": "{{name}} の値",
+    "costMultiplierFor": "{{app}} のコスト倍率",
+    "pageNumber": "ページ番号",
+    "dateOf": "{{field}}の日付",
+    "timeOf": "{{field}}の時刻"
   },
   "validation": {
     "commandRequired": "stdio タイプには command が必要です",
@@ -3305,5 +3358,51 @@
     "unsupportedServerType": "サポートされていない MCP サーバータイプ：{{type}}",
     "urlInvalid": "有効な URL を入力してください",
     "urlRequiredForType": "{{type}} タイプには URL が必要です"
+  },
+  "list": {
+    "selectAll": "すべて選択",
+    "selectItem": "{{name}} を選択",
+    "bulkActions": "一括操作",
+    "selectedCount_other": "{{count}} 件選択中",
+    "clearSelection": "選択を解除",
+    "enableIn": "有効にする",
+    "disableIn": "無効にする",
+    "disableSelected": "無効化",
+    "deleteSelected": "削除",
+    "bulkDone_other": "{{count}} 件を更新しました",
+    "bulkFailed": "{{total}} 件中 {{failed}} 件の更新に失敗しました",
+    "noMatches": "検索に一致する項目はありません",
+    "searchMcp": "MCP サーバーを検索",
+    "searchMcpPlaceholder": "名前・説明・コマンド・URL で検索…",
+    "searchSkills": "インストール済みスキルを検索",
+    "searchSkillsPlaceholder": "名前・説明・リポジトリで検索…",
+    "searchPrompts": "プロンプトを検索",
+    "searchPromptsPlaceholder": "名前・説明・内容で検索…",
+    "confirmBulkDeleteTitle": "選択した項目を削除",
+    "confirmBulkDelete_other": "選択した {{count}} 件を削除しますか？"
+  },
+  "palette": {
+    "title": "コマンドパレット",
+    "description": "入力してプロバイダーやアプリを切り替え、設定を開き、操作を実行します。",
+    "placeholder": "プロバイダー・アプリの切り替え、設定を開く…",
+    "empty": "一致するコマンドはありません",
+    "providers": "{{app}} のプロバイダー",
+    "current": "使用中",
+    "apps": "アプリ",
+    "appShortcut": "{{mod}} {{n}}",
+    "actions": "操作",
+    "runHealthCheck": "ヘルスチェックを実行",
+    "settings": "設定"
+  },
+  "shortcuts": {
+    "title": "キーボードショートカット",
+    "description": "CC Switch のどこでも使えるショートカットです。",
+    "palette": "コマンドパレットを開く",
+    "sheet": "この一覧を表示",
+    "switchApp": "1〜9 番目のアプリに切り替え",
+    "settings": "設定を開く",
+    "find": "プロバイダー検索／セッション内検索",
+    "lightweight": "軽量モードに入る",
+    "back": "戻る／閉じる"
   }
 }

@@ -117,6 +117,7 @@
 | [6.6-deeplink-safety.md](./6-security/6.6-deeplink-safety.md) | 远程配置下载限制、MCP 命令预览、未信任的用量脚本 |
 | [6.7-capture-mode.md](./6-security/6.7-capture-mode.md) | 用于问题报告的 bridge 流量抓取（需手动开启） |
 | [6.8-other-additions.md](./6-security/6.8-other-additions.md) | 轻量模式快捷键、Copilot 优化器、Hermes 实时配置 |
+| [6.9-privacy.md](./6-security/6.9-privacy.md) | 无遥测；CC Switch 访问的每个主机及时机；关闭自动检查更新 |
 
 ## 快速链接
 

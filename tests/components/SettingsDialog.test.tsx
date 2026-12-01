@@ -1,4 +1,10 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import "@testing-library/jest-dom";
 import { createContext, useContext, type ComponentProps } from "react";
@@ -387,23 +393,79 @@ describe("SettingsPage Component", () => {
     expect(onImportSuccess).toHaveBeenCalledTimes(1);
   });
 
-  it("should call saveSettings and close dialog when clicking save", async () => {
-    const onOpenChange = vi.fn();
-    importExportMock = createImportExportMock();
+  it("Advanced has no Save button; directory edits auto-save (UX-08)", async () => {
+    vi.useFakeTimers();
+    try {
+      const onOpenChange = vi.fn();
+      renderSettingsPage({ onOpenChange });
 
-    renderSettingsPage({ onOpenChange });
+      fireEvent.click(screen.getByText("settings.tabAdvanced"));
+      expect(
+        screen.queryByRole("button", { name: /common\.save/ }),
+      ).not.toBeInTheDocument();
 
-    // 保存按钮在 advanced tab 中
-    fireEvent.click(screen.getByText("settings.tabAdvanced"));
-    fireEvent.click(screen.getByRole("button", { name: /common\.save/ }));
+      fireEvent.click(screen.getByText("settings.advanced.configDir.title"));
+      fireEvent.click(screen.getByText("change-directory"));
+      fireEvent.click(screen.getByText("change-app-config"));
+      // Debounced: nothing saved while the user is still typing.
+      expect(settingsMock.saveSettings).not.toHaveBeenCalled();
 
-    await waitFor(() => {
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
       expect(settingsMock.saveSettings).toHaveBeenCalledTimes(1);
-      expect(importExportMock.clearSelection).toHaveBeenCalledTimes(1);
-      expect(importExportMock.resetStatus).toHaveBeenCalledTimes(2);
-      expect(settingsMock.acknowledgeRestart).toHaveBeenCalledTimes(1);
-      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(settingsMock.saveSettings).toHaveBeenCalledWith(undefined, {
+        silent: true,
+      });
+      expect(onOpenChange).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a pending directory save is flushed on tab switch (UX-08)", async () => {
+    renderSettingsPage();
+    fireEvent.click(screen.getByText("settings.tabAdvanced"));
+    fireEvent.click(screen.getByText("settings.advanced.configDir.title"));
+    fireEvent.click(screen.getByText("change-directory"));
+    expect(settingsMock.saveSettings).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("settings.tabGeneral"));
+    await waitFor(() =>
+      expect(settingsMock.saveSettings).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("search finds a setting on another tab and opens it (UX-08)", async () => {
+    renderSettingsPage();
+    expect(screen.getByTestId("tab-general")).toBeInTheDocument();
+
+    const search = screen.getByRole("combobox", {
+      name: "settings.search.label",
     });
+    // t() returns keys in tests, so search by a word from the key.
+    fireEvent.change(search, { target: { value: "logConfig" } });
+    const option = screen.getByRole("option", {
+      name: /settings\.advanced\.logConfig\.title/,
+    });
+    expect(option).toHaveTextContent("settings.tabAdvanced");
+
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(await screen.findByTestId("tab-advanced")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-settings-section="logConfig"]'),
+      ).toHaveAttribute("data-state", "open"),
+    );
+
+    fireEvent.change(search, { target: { value: "authCenter" } });
+    fireEvent.click(
+      screen.getByRole("option", { name: /settings\.authCenter\.title/ }),
+    );
+    expect(await screen.findByTestId("tab-auth")).toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: "no-such-setting" } });
+    expect(screen.getByText("settings.search.noResults")).toBeInTheDocument();
   });
 
   it("should show restart prompt and allow immediate restart after save", async () => {
@@ -428,7 +490,7 @@ describe("SettingsPage Component", () => {
     });
   });
 
-  it("should allow postponing restart and close dialog without restarting", async () => {
+  it("should allow postponing restart without restarting or closing", async () => {
     const onOpenChange = vi.fn();
     settingsMock = createSettingsMock({ requiresRestart: true });
 
@@ -441,9 +503,9 @@ describe("SettingsPage Component", () => {
     fireEvent.click(screen.getByText("settings.restartLater"));
 
     await waitFor(() => {
-      expect(onOpenChange).toHaveBeenCalledWith(false);
       expect(settingsMock.acknowledgeRestart).toHaveBeenCalledTimes(1);
     });
+    expect(onOpenChange).not.toHaveBeenCalled();
 
     expect(settingsApi.restart).not.toHaveBeenCalled();
     expect(toastSuccessMock).not.toHaveBeenCalled();

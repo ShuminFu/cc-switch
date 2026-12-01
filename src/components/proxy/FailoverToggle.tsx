@@ -69,6 +69,7 @@ export function FailoverToggle({ className, activeApp }: FailoverToggleProps) {
         />
       )}
       <Switch
+        aria-label={t("a11y.failoverToggle")}
         checked={isEnabled}
         onCheckedChange={handleToggle}
         disabled={setEnabled.isPending || isLoading || !takeoverEnabled}

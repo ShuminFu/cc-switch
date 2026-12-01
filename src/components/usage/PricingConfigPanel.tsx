@@ -281,6 +281,9 @@ export function PricingConfigPanel() {
                     </td>
                     <td className="px-3 py-1.5">
                       <Input
+                        aria-label={t("a11y.costMultiplierFor", {
+                          app: t(`apps.${app}`),
+                        })}
                         type="number"
                         step="0.01"
                         min="0"
@@ -311,7 +314,12 @@ export function PricingConfigPanel() {
                         }
                         disabled={isSaving}
                       >
-                        <SelectTrigger className="h-7 w-28">
+                        <SelectTrigger
+                          aria-label={t(
+                            "settings.globalProxy.pricingModelSourceLabel",
+                          )}
+                          className="h-7 w-28"
+                        >
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>

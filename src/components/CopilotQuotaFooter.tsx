@@ -9,6 +9,7 @@ import {
   TierBadge,
   utilizationColor,
 } from "@/components/SubscriptionQuotaFooter";
+import { formatRelativeTime as formatRelativeTimeIntl } from "@/lib/locale";
 
 interface CopilotQuotaFooterProps {
   meta?: ProviderMeta;
@@ -17,19 +18,14 @@ interface CopilotQuotaFooterProps {
   isCurrent?: boolean;
 }
 
-/** 格式化相对时间 */
+/** "just now" under a minute, then the UI language's relative time (I18N-05). */
 function formatRelativeTime(
   timestamp: number,
   now: number,
-  t: (key: string, options?: { count?: number }) => string,
+  t: (key: string) => string,
 ): string {
-  const diff = Math.floor((now - timestamp) / 1000);
-  if (diff < 60) return t("usage.justNow");
-  if (diff < 3600)
-    return t("usage.minutesAgo", { count: Math.floor(diff / 60) });
-  if (diff < 86400)
-    return t("usage.hoursAgo", { count: Math.floor(diff / 3600) });
-  return t("usage.daysAgo", { count: Math.floor(diff / 86400) });
+  if (now - timestamp < 60000) return t("usage.justNow");
+  return formatRelativeTimeIntl(timestamp, undefined, now, "day");
 }
 
 const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
@@ -89,11 +85,11 @@ const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
       <div className="flex flex-col items-end gap-1 text-xs whitespace-nowrap shrink-0">
         <div className="flex items-center gap-2 justify-end">
           {quota.plan && (
-            <span className="text-[10px] text-muted-foreground/70">
+            <span className="text-[11px] text-muted-foreground/70">
               {quota.plan}
             </span>
           )}
-          <span className="text-[10px] text-muted-foreground/70 flex items-center gap-1">
+          <span className="text-[11px] text-muted-foreground/70 flex items-center gap-1">
             <Clock size={10} />
             {quota.queriedAt
               ? formatRelativeTime(quota.queriedAt, now, t)
@@ -130,7 +126,7 @@ const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
         </span>
         <div className="flex items-center gap-2">
           {quota.queriedAt && (
-            <span className="text-[10px] text-muted-foreground/70 flex items-center gap-1">
+            <span className="text-[11px] text-muted-foreground/70 flex items-center gap-1">
               <Clock size={10} />
               {formatRelativeTime(quota.queriedAt, now, t)}
             </span>

@@ -30,6 +30,7 @@ import {
   type UsageSummaryByApp,
 } from "@/types/usage";
 import { QueryError, hasBlockingError } from "@/components/common/QueryState";
+import { formatNumber } from "@/lib/locale";
 
 interface UsageHeroProps {
   range: UsageRangeSelection;
@@ -237,7 +238,7 @@ export function UsageHero({
     return (
       <Card className="border border-border/50 bg-card/40 backdrop-blur-xs">
         <CardContent className="flex items-center justify-center min-h-[200px]">
-          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/50" />
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/70" />
         </CardContent>
       </Card>
     );
@@ -275,7 +276,7 @@ export function UsageHero({
                         >
                           {appLabel}
                         </span>
-                        <span className="text-muted-foreground/30">•</span>
+                        <span className="text-muted-foreground/70">•</span>
                       </>
                     )}
                     {t("usage.realTotal")}
@@ -283,9 +284,9 @@ export function UsageHero({
                   <div className="flex items-baseline gap-2">
                     <span
                       className="text-2xl md:text-3xl font-bold tabular-nums tracking-tight leading-none"
-                      title={realTotal.toLocaleString()}
+                      title={formatNumber(realTotal)}
                     >
-                      {realTotal.toLocaleString()}
+                      {formatNumber(realTotal)}
                     </span>
                     <span className="text-xs text-muted-foreground font-medium bg-muted/40 px-1.5 py-0.5 rounded-md">
                       ≈ {formatTokensShort(realTotal, lang, 2)}
@@ -296,17 +297,17 @@ export function UsageHero({
 
               <div className="flex items-center gap-5 bg-background/50 px-4 py-2.5 rounded-xl border border-border/40 shadow-xs">
                 <div className="flex flex-col">
-                  <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">
+                  <span className="text-[11px] text-muted-foreground uppercase tracking-wider font-medium">
                     {t("usage.totalRequests")}
                   </span>
                   <span className="font-semibold flex items-center gap-1.5 text-sm tabular-nums">
                     <Activity className="h-3.5 w-3.5 text-blue-500" />
-                    {requests.toLocaleString()}
+                    {formatNumber(requests)}
                   </span>
                 </div>
                 <div className="w-px h-8 bg-border/60" />
                 <div className="flex flex-col">
-                  <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">
+                  <span className="text-[11px] text-muted-foreground uppercase tracking-wider font-medium">
                     {t("usage.totalCost")}
                   </span>
                   <span className="font-semibold text-green-500 text-sm tabular-nums">
@@ -401,7 +402,7 @@ function MiniStat({
         {icon}
         <span className="text-foreground/70 tracking-wide">{label}</span>
         {tooltip && (
-          <Info className="h-3 w-3 text-muted-foreground/60 shrink-0 ml-auto" />
+          <Info className="h-3 w-3 text-muted-foreground/70 shrink-0 ml-auto" />
         )}
       </div>
       <div

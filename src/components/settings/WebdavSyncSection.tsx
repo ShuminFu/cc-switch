@@ -161,7 +161,10 @@ export function WebdavSyncSection({
           onValueChange={handleSyncTypeChange}
           disabled={webdav.backend.isLoading || s3.backend.isLoading}
         >
-          <SelectTrigger className="text-xs flex-1">
+          <SelectTrigger
+            aria-label={t("settings.syncType.label")}
+            className="text-xs flex-1"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

@@ -68,6 +68,7 @@ const MemoryTabPane: React.FC<MemoryTabPaneProps> = ({
       >
         <div className="flex items-center gap-2">
           <Switch
+            aria-label={t("hermes.memory.title")}
             checked={enabled}
             disabled={toggleMutation.isPending}
             onCheckedChange={(next) =>

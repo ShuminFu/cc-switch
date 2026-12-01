@@ -131,6 +131,7 @@
   "deeplink.remote.resolveFailedEmpty": "ホストの名前解決に失敗しました",
   "deeplink.remote.resolvesToPrivate": "ホストがプライベートまたはローカルのアドレス（{addr}）に解決されたため拒否しました",
   "deeplink.remote.tooLarge": "リモート設定が上限の {kb} KB を超えています",
+  "deeplink.share.providerNotFound": "プロバイダー「{id}」が見つかりません。",
   "env.backupFileFailed": "ファイル {backup} のバックアップに失敗しました: {e}",
   "env.cannotRestoreType": "タイプ {source_type} の環境変数は復元できません",
   "env.createBackupDirFailed": "バックアップディレクトリの作成に失敗しました: {e}",

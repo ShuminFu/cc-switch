@@ -116,6 +116,7 @@ export function ProfileManageDialog({
                 {editingId === profile.id ? (
                   <>
                     <Input
+                      aria-label={t("a11y.profileName")}
                       value={editingName}
                       onChange={(e) => setEditingName(e.target.value)}
                       className="h-7 flex-1"

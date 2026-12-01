@@ -66,10 +66,25 @@ export function check() {
   const locales = loadLocales();
   const en = locales.en;
   const problems = [];
+  // I18N-05: plural forms differ per language (en has _one/_other, ja/zh only
+  // _other), so parity compares the plural *base* key and requires `_other`.
+  const pluralBase = (k) => {
+    const m = /^(.*)_(zero|one|two|few|many|other)$/.exec(k);
+    return m ? m[1] : null;
+  };
+  const normalise = (keys) =>
+    new Set([...keys].map((k) => (pluralBase(k) !== null ? `${pluralBase(k)}_<plural>` : k)));
+  const enNorm = normalise(en);
   for (const [name, keys] of Object.entries(locales)) {
+    for (const k of keys) {
+      const base = pluralBase(k);
+      if (base !== null && !keys.has(`${base}_other`))
+        problems.push(`${name}.json has plural key ${k} without ${base}_other`);
+    }
     if (name === "en") continue;
-    const missing = [...en].filter((k) => !keys.has(k));
-    const extra = [...keys].filter((k) => !en.has(k));
+    const norm = normalise(keys);
+    const missing = [...enNorm].filter((k) => !norm.has(k));
+    const extra = [...norm].filter((k) => !enNorm.has(k));
     if (missing.length) problems.push(`${name}.json is missing ${missing.length} keys: ${missing.join(", ")}`);
     if (extra.length) problems.push(`${name}.json has ${extra.length} keys not in en.json: ${extra.join(", ")}`);
   }

@@ -1,6 +1,13 @@
 import { useTranslation } from "react-i18next";
 import type { SettingsFormState } from "@/hooks/useSettings";
-import { AppWindow, MonitorUp, Power, EyeOff, Feather } from "lucide-react";
+import {
+  AppWindow,
+  MonitorUp,
+  Power,
+  EyeOff,
+  Feather,
+  RefreshCw,
+} from "lucide-react";
 import {
   lightweightShortcutLabel,
   useLightweightMode,
@@ -53,6 +60,14 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
             </motion.div>
           )}
         </AnimatePresence>
+
+        <ToggleRow
+          icon={<RefreshCw className="h-4 w-4 text-sky-500" />}
+          title={t("settings.autoCheckUpdates")}
+          description={t("settings.autoCheckUpdatesDescription")}
+          checked={settings.autoCheckUpdates !== false}
+          onCheckedChange={(value) => onChange({ autoCheckUpdates: value })}
+        />
 
         <ToggleRow
           icon={<MonitorUp className="h-4 w-4 text-purple-500" />}

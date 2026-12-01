@@ -96,6 +96,68 @@ pub fn take_pending_deeplink() -> Option<crate::bootstrap::deeplink::PendingDeep
     crate::bootstrap::deeplink::take_pending_deeplink()
 }
 
+/// FEAT-13: a `ccswitch://` link for one provider. Secrets are left out
+/// unless `includeSecrets` is set.
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn build_provider_share_link(
+    state: State<'_, AppState>,
+    app: String,
+    providerId: String,
+    includeSecrets: bool,
+) -> Result<String, String> {
+    super::run_blocking(|| {
+        let provider = find_provider(&state, &app, &providerId)?;
+        crate::services::provider_share::build_share_link(&app, &provider, includeSecrets)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// FEAT-13: copy a provider to another app. Base URL, key, model and the
+/// display fields are mapped through the deep-link importer of the target
+/// app (the same path a shared link takes). Returns the new provider id.
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn copy_provider_to_app(
+    state: State<'_, AppState>,
+    fromApp: String,
+    providerId: String,
+    toApp: String,
+) -> Result<String, String> {
+    let request = super::run_blocking(|| {
+        let provider = find_provider(&state, &fromApp, &providerId)?;
+        let link = crate::services::provider_share::build_share_link(&fromApp, &provider, true)
+            .map_err(|e| e.to_string())?;
+        let parsed = parse_deeplink_url(&link).map_err(|e| e.to_string())?;
+        let mut merged =
+            crate::deeplink::parse_and_merge_config(&parsed).map_err(|e| e.to_string())?;
+        // Rebuild for the target app from the mapped fields only.
+        merged.app = Some(toApp.clone());
+        merged.config = None;
+        merged.config_format = None;
+        merged.enabled = Some(false);
+        Ok::<_, String>(merged)
+    })?;
+    import_provider_from_deeplink(&state, request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn find_provider(
+    state: &AppState,
+    app: &str,
+    provider_id: &str,
+) -> Result<crate::provider::Provider, String> {
+    use std::str::FromStr;
+    let app_type = crate::app_config::AppType::from_str(app).map_err(|e| e.to_string())?;
+    let providers = crate::services::provider::ProviderService::list(state, app_type)
+        .map_err(|e| e.to_string())?;
+    providers
+        .get(provider_id)
+        .cloned()
+        .ok_or_else(|| crate::tr!("deeplink.share.providerNotFound", id = provider_id))
+}
+
 /// REF-06: this domain's commands, combined in `commands::invoke_handler`.
 pub(super) fn handlers() -> super::DomainHandlers {
     super::domain_handlers![
@@ -103,5 +165,7 @@ pub(super) fn handlers() -> super::DomainHandlers {
         merge_deeplink_config,
         import_from_deeplink_unified,
         take_pending_deeplink,
+        build_provider_share_link,
+        copy_provider_to_app,
     ]
 }

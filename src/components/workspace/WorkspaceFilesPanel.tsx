@@ -123,7 +123,7 @@ const WorkspaceFilesPanel: React.FC = () => {
                   {exists ? (
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   ) : (
-                    <Circle className="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+                    <Circle className="w-3.5 h-3.5 text-muted-foreground/70 shrink-0" />
                   )}
                 </div>
                 <p className="text-xs text-muted-foreground mt-0.5">

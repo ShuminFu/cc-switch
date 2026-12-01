@@ -85,6 +85,7 @@ export function ClaudeDesktopRouteToggle({
         />
       )}
       <Switch
+        aria-label={t("a11y.claudeDesktopRoute")}
         checked={isRunning}
         onCheckedChange={handleToggle}
         disabled={isBusy}

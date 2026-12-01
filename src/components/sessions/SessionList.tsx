@@ -105,6 +105,7 @@ export function SessionList({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const {
     search,
+    snippetFor,
     setSearch,
     providerFilter,
     setProviderFilter,
@@ -329,6 +330,7 @@ export function SessionList({
         isSelected={isSelected}
         selectionMode={selectionMode}
         searchQuery={search}
+        snippet={search ? snippetFor(session) : undefined}
         isChecked={selectedSessionKeys.has(sessionKey)}
         isCheckDisabled={!session.sourcePath}
         onSelect={setSelectedKey}
@@ -406,6 +408,7 @@ export function SessionList({
             <div className="relative flex-1">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
               <Input
+                aria-label={t("sessionManager.searchPlaceholder")}
                 ref={searchInputRef}
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
@@ -754,7 +757,7 @@ export function SessionList({
               </div>
             ) : filteredSessions.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 text-center">
-                <MessageSquare className="size-8 text-muted-foreground/50 mb-2" />
+                <MessageSquare className="size-8 text-muted-foreground/70 mb-2" />
                 <p className="text-sm text-muted-foreground">
                   {t("sessionManager.noSessions")}
                 </p>

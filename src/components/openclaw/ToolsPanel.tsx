@@ -145,7 +145,10 @@ const ToolsPanel: React.FC = () => {
             setConfig((prev) => ({ ...prev, profile: value }));
           }}
         >
-          <SelectTrigger className="w-[220px]">
+          <SelectTrigger
+            aria-label={t("openclaw.tools.profile")}
+            className="w-[220px]"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -175,6 +178,7 @@ const ToolsPanel: React.FC = () => {
           {allowList.map((item, index) => (
             <div key={item.id} className="flex items-center gap-2">
               <Input
+                aria-label={t("openclaw.tools.allowList")}
                 value={item.value}
                 onChange={(e) =>
                   updateListItem(setAllowList, index, e.target.value)
@@ -215,6 +219,7 @@ const ToolsPanel: React.FC = () => {
           {denyList.map((item, index) => (
             <div key={item.id} className="flex items-center gap-2">
               <Input
+                aria-label={t("openclaw.tools.denyList")}
                 value={item.value}
                 onChange={(e) =>
                   updateListItem(setDenyList, index, e.target.value)

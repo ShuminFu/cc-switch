@@ -9,6 +9,7 @@ import React, {
 import type { UpdateInfo } from "../lib/updater";
 import { checkForUpdate } from "../lib/updater";
 import { logger } from "@/lib/log";
+import { useSettingsQuery } from "@/lib/query";
 
 interface UpdateContextValue {
   // 更新状态
@@ -116,15 +117,20 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     localStorage.removeItem(LEGACY_DISMISSED_KEY);
   }, []);
 
-  // 应用启动时自动检查更新
+  // 应用启动时自动检查更新（FEAT-15：可在设置中关闭；设置加载前不检查）
+  const { data: settings, isSuccess: settingsLoaded } = useSettingsQuery();
+  const autoCheck = settingsLoaded && settings?.autoCheckUpdates !== false;
+  const autoChecked = useRef(false);
   useEffect(() => {
+    if (!autoCheck || autoChecked.current) return;
     // 延迟1秒后检查，避免影响启动体验
     const timer = setTimeout(() => {
+      autoChecked.current = true;
       checkUpdate().catch(logger.error);
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [checkUpdate]);
+  }, [autoCheck, checkUpdate]);
 
   const value: UpdateContextValue = {
     hasUpdate,

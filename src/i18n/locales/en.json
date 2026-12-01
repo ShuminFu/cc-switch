@@ -143,9 +143,9 @@
     "removeFromClaudePlugin": "Remove from Claude plugin",
     "dragToReorder": "Drag to reorder",
     "dragHandle": "Drag to reorder",
-    "searchPlaceholder": "Search name, notes, or URL...",
+    "searchPlaceholder": "Search name, notes, URL or model...",
     "searchAriaLabel": "Search providers",
-    "searchScopeHint": "Matches provider name, notes, and URL.",
+    "searchScopeHint": "Matches provider name, notes, website, base URL and model.",
     "searchCloseHint": "Press Esc to close",
     "searchCloseAriaLabel": "Close provider search",
     "noSearchResults": "No providers match your search.",
@@ -190,6 +190,20 @@
       "corruptHint": "The stored {{what}} of this provider could not be read, so it is read-only and cannot be switched to. Restore a backup, or delete it and add it again.",
       "keyUnavailable": "Key unavailable",
       "keyUnavailableHint": "This provider's API key is stored in a secret vault that is not available on this machine. Edit the provider and enter the key again."
+    },
+    "share": {
+      "button": "Share / copy to app",
+      "title": "Share “{{name}}”",
+      "description": "Send this link to import the provider in another CC Switch, or copy it to another app here.",
+      "includeSecrets": "Include the API key and other secrets",
+      "secretsWarning": "Anyone with this link can use your key. Only send it over a channel you trust.",
+      "linkLabel": "Share link",
+      "copyLink": "Copy link",
+      "copied": "Share link copied",
+      "failed": "Could not build the share link: {{error}}",
+      "copyTo": "Copy to another app",
+      "copiedTo": "Copied “{{name}}” to {{app}}",
+      "copyToFailed": "Copy failed: {{error}}"
     }
   },
   "claudeCode": {
@@ -494,7 +508,8 @@
       "deleteFailed": "Delete failed",
       "deleteConfirmTitle": "Confirm Delete",
       "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone.",
-      "restoreUnresolvedSecrets": "This backup contains {{count}} API key reference(s) that this machine's keychain vault cannot resolve. After restoring, those keys will be empty until you re-enter them."
+      "restoreUnresolvedSecrets_one": "This backup contains {{count}} API key reference that this machine's keychain vault cannot resolve. After restoring, that key will be empty until you re-enter it.",
+      "restoreUnresolvedSecrets_other": "This backup contains {{count}} API key references that this machine's keychain vault cannot resolve. After restoring, those keys will be empty until you re-enter them."
     },
     "webdavSync": {
       "title": "WebDAV Cloud Sync",
@@ -726,9 +741,12 @@
       "ccSwitchHint": "Skills are stored in ~/.cc-switch/skills/ and synced to each app via symlink or copy.",
       "unifiedHint": "Skills are stored in ~/.agents/skills/, the Agent Skills open standard. Compatible tools (Claude Code, Codex, Gemini CLI, etc.) discover skills here natively.",
       "confirmTitle": "Migrate Skill Storage",
-      "confirmMessage": "{{count}} skill(s) will be moved to the new location. Continue?",
-      "migrationSuccess": "Successfully migrated {{count}} skill(s)",
-      "migrationPartial": "Migrated {{migrated}} skill(s), {{errors}} error(s). Check logs for details."
+      "confirmMessage_one": "{{count}} skill will be moved to the new location. Continue?",
+      "confirmMessage_other": "{{count}} skills will be moved to the new location. Continue?",
+      "migrationSuccess_one": "Successfully migrated {{count}} skill",
+      "migrationSuccess_other": "Successfully migrated {{count}} skills",
+      "migrationPartial_one": "Migrated {{count}} skill; {{errors}} failed. Check logs for details.",
+      "migrationPartial_other": "Migrated {{count}} skills; {{errors}} failed. Check logs for details."
     },
     "skillSync": {
       "title": "Skill Sync Method",
@@ -822,7 +840,6 @@
     "toolInstall": "Install",
     "toolUpdate": "Update",
     "toolReady": "Ready",
-    "toolActionDone": "{{action}} completed for {{count}} tool(s)",
     "toolActionPartial": "{{action}} succeeded for {{succeeded}}, failed for {{failed}}",
     "toolActionFailed": "Install/update command failed",
     "toolNotRunnable": "Installed but not runnable (no version detected)",
@@ -953,11 +970,9 @@
       "description": "Check live configs, proxy takeover, environment variables, database and file permissions",
       "running": "Running checks…",
       "allGood": "Everything looks good",
-      "problems": "{{count}} problem(s) found",
       "rerun": "Run again",
       "copyReport": "Copy report",
       "reportCopied": "Diagnostic report copied (secrets redacted)",
-      "fixedPermissions": "Tightened permissions on {{count}} file(s)",
       "proxyStarted": "Proxy started",
       "fix": {
         "fixPermissions": "Fix permissions",
@@ -1022,17 +1037,23 @@
         "secretVault": "API key storage"
       },
       "exportDiagnostics": "Export diagnostics",
-      "diagnosticsSaved": "Diagnostics saved (secrets removed): {{path}}"
+      "diagnosticsSaved": "Diagnostics saved (secrets removed): {{path}}",
+      "problems_one": "{{count}} problem found",
+      "problems_other": "{{count}} problems found",
+      "fixedPermissions_one": "Tightened permissions on {{count}} file",
+      "fixedPermissions_other": "Tightened permissions on {{count}} files"
     },
     "syncEndpointChanges": {
-      "title": "Sync changed the endpoint of {{count}} provider(s). Check that these hosts are expected:",
       "reviewTitle": "Review endpoint changes",
-      "reviewContent": "The remote snapshot would point {{count}} existing provider(s) at different hosts. Nothing has been applied yet.",
       "reviewHint": "If you don't recognise these hosts, cancel: a compromised sync remote could use them to capture your API keys.",
       "reviewConfirm": "Apply snapshot",
       "added": "new provider",
       "current": "becomes current",
-      "defaultHost": "(default / none)"
+      "defaultHost": "(default / none)",
+      "title_one": "Sync changed the endpoint of {{count}} provider. Check that this host is expected:",
+      "title_other": "Sync changed the endpoint of {{count}} providers. Check that these hosts are expected:",
+      "reviewContent_one": "The remote snapshot would point {{count}} existing provider at a different host. Nothing has been applied yet.",
+      "reviewContent_other": "The remote snapshot would point {{count}} existing providers at different hosts. Nothing has been applied yet."
     },
     "providerSecrets": {
       "title": "Keep API keys in the system keychain",
@@ -1045,8 +1066,9 @@
       "modeKeychain": "API keys are encrypted with a key kept in the system keychain",
       "modeDatabase": "API keys are stored in the database (keychain storage is off)",
       "modeKeyUnavailable": "Key unavailable: the system keychain cannot be used, so API keys stay in the database",
-      "unresolved": "{{count}} stored API key(s) point to a vault this machine cannot open and will be read as empty.",
-      "recovery": "To recover, restore the keychain entry from the original machine, or re-enter those keys in the provider settings."
+      "recovery": "To recover, restore the keychain entry from the original machine, or re-enter those keys in the provider settings.",
+      "unresolved_one": "{{count}} stored API key points to a vault this machine cannot open and will be read as empty.",
+      "unresolved_other": "{{count}} stored API keys point to a vault this machine cannot open and will be read as empty."
     },
     "syncConflict": {
       "title": "Sync conflict",
@@ -1060,11 +1082,12 @@
       "bannerTitle": "Sync paused: the remote changed on another device"
     },
     "syncMcpChanges": {
-      "content": "The remote snapshot would add or change {{count}} MCP server command(s). They run on your machine the next time the CLI starts:",
       "added": "new",
       "changed": "changed",
       "risky": "Runs a shell or downloads and runs a script",
-      "hint": "If you don't recognise these providers or commands, cancel: a compromised sync remote could use them to run code or capture your API keys."
+      "hint": "If you don't recognise these providers or commands, cancel: a compromised sync remote could use them to run code or capture your API keys.",
+      "content_one": "The remote snapshot would add or change {{count}} MCP server command. It runs on your machine the next time the CLI starts:",
+      "content_other": "The remote snapshot would add or change {{count}} MCP server commands. They run on your machine the next time the CLI starts:"
     },
     "toolInstallConfirm": {
       "title": "Run installer for {{tools}}?",
@@ -1072,7 +1095,16 @@
       "sources": "Downloads from",
       "run": "Run",
       "previewFailed": "Could not prepare the install command"
-    }
+    },
+    "toolActionDone_one": "{{action}} completed for {{count}} tool",
+    "toolActionDone_other": "{{action}} completed for {{count}} tools",
+    "search": {
+      "label": "Search settings",
+      "placeholder": "Search settings…",
+      "noResults": "No matching settings"
+    },
+    "autoCheckUpdates": "Check for updates automatically",
+    "autoCheckUpdatesDescription": "Ask GitHub for a newer release shortly after start. Off: only when you click “Check for updates”. CC Switch sends no telemetry."
   },
   "apps": {
     "claude": "Claude",
@@ -1160,9 +1192,6 @@
     "clickToCopyPath": "Click to copy path",
     "tocTitle": "Contents",
     "justNow": "Just now",
-    "minutesAgo": "{{count}} min ago",
-    "hoursAgo": "{{count}} hr ago",
-    "daysAgo": "{{count}} days ago",
     "roleUser": "User",
     "roleSystem": "System",
     "roleTool": "Tool",
@@ -1175,7 +1204,23 @@
     "conversationHistory": "Conversation History",
     "expandContent": "Expand full content",
     "collapseContent": "Collapse",
-    "tocDescription": "Jump to a message in this session"
+    "tocDescription": "Jump to a message in this session",
+    "find": {
+      "label": "Find in session",
+      "placeholder": "Find in this session…",
+      "position": "{{current}} of {{total}}",
+      "noMatches": "No matches",
+      "previous": "Previous match",
+      "next": "Next match",
+      "close": "Close find"
+    },
+    "export": {
+      "button": "Export",
+      "markdown": "Markdown (.md)",
+      "json": "JSON (.json)",
+      "done": "Session exported to {{path}} (secrets redacted)",
+      "failed": "Export failed: {{error}}"
+    }
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",
@@ -1384,7 +1429,6 @@
     "authFailed": "Authentication failed: {{error}}",
     "authTimeout": "Authentication timed out, please try again",
     "tokenExpired": "Token expired, please re-authenticate",
-    "accountCount": "{{count}} account(s)",
     "selectAccount": "Select Account",
     "selectAccountPlaceholder": "Select a GitHub account",
     "useDefaultAccount": "Use default account",
@@ -1402,7 +1446,9 @@
     "deploymentType": "GitHub Deployment Type",
     "deploymentGitHubCom": "GitHub.com",
     "deploymentEnterprise": "GitHub Enterprise Server",
-    "enterpriseDomainPlaceholder": "e.g. company.ghe.com"
+    "enterpriseDomainPlaceholder": "e.g. company.ghe.com",
+    "accountCount_one": "{{count}} account",
+    "accountCount_other": "{{count}} accounts"
   },
   "codexOauth": {
     "authStatus": "Auth status",
@@ -1411,7 +1457,6 @@
     "loginRequired": "Please sign in to ChatGPT first",
     "waitingForAuth": "Waiting for authorization...",
     "enterCode": "Enter the code in your browser:",
-    "accountCount": "{{count}} account(s)",
     "selectAccount": "Select account",
     "selectAccountPlaceholder": "Choose a ChatGPT account",
     "useDefaultAccount": "Use default account",
@@ -1425,7 +1470,9 @@
     "retry": "Retry",
     "copyCode": "Copy code",
     "fastMode": "FAST mode",
-    "fastModeDescription": "Send service_tier=\"priority\" for lower latency. Off by default — enabling it consumes your ChatGPT quota at a higher rate."
+    "fastModeDescription": "Send service_tier=\"priority\" for lower latency. Off by default — enabling it consumes your ChatGPT quota at a higher rate.",
+    "accountCount_one": "{{count}} account",
+    "accountCount_other": "{{count}} accounts"
   },
   "endpointTest": {
     "title": "API Endpoint Management",
@@ -1723,9 +1770,6 @@
     "used": "Used:",
     "remaining": "Remaining:",
     "justNow": "Just now",
-    "minutesAgo": "{{count}} min ago",
-    "hoursAgo": "{{count}} hr ago",
-    "daysAgo": "{{count}} day ago",
     "multiplePlans": "{{count}} plans",
     "expand": "Expand",
     "collapse": "Collapse",
@@ -1811,7 +1855,11 @@
     "exportAs": "Export filtered logs as {{format}}",
     "exportDone": "Exported {{count}} request logs",
     "exportFailed": "Export failed",
-    "openRequestDetail": "Show details of the {{model}} request"
+    "openRequestDetail": "Show details of the {{model}} request",
+    "viewAsTable": "View as table",
+    "viewAsChart": "View as chart",
+    "trendsChartSummary_one": "Usage trend chart for {{range}}, {{count}} data point. Use “View as table” to read the values.",
+    "trendsChartSummary_other": "Usage trend chart for {{range}}, {{count}} data points. Use “View as table” to read the values."
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -1975,7 +2023,6 @@
     "addCodexServer": "Add Codex MCP",
     "editCodexServer": "Edit Codex MCP",
     "configPath": "Config Path",
-    "serverCount": "{{count}} MCP server(s) configured",
     "enabledCount": "{{count}} enabled",
     "template": {
       "fetch": "Quick Template: mcp-fetch"
@@ -2089,7 +2136,9 @@
         "name": "@upstash/context7-mcp",
         "description": "Context7 documentation search tool providing latest library docs and code examples, with higher limits when configured with a key"
       }
-    }
+    },
+    "serverCount_one": "{{count}} MCP server configured",
+    "serverCount_other": "{{count}} MCP servers configured"
   },
   "prompts": {
     "manage": "Prompts",
@@ -2165,7 +2214,6 @@
     "deleteFailed": "Failed to delete project: {{detail}}",
     "applySuccess": "Project applied",
     "applyFailed": "Failed to apply project: {{detail}}",
-    "applyWarnings": "Project applied with {{warningCount}} warning(s):\n{{details}}",
     "clearSuccess": "Switched to no project",
     "directoryRules": {
       "title": "Directory rules",
@@ -2177,7 +2225,9 @@
       "globHint": "Paths match the folder and its subfolders. Globs work too: * and ? stay within one folder, ** spans folders, ~ is your home folder. The most specific rule wins.",
       "cliHint": "Shell hooks (direnv, chpwd) can run: cc-switch profile apply \"<project>\"",
       "globPlaceholder": "~/work/*/api"
-    }
+    },
+    "applyWarnings_one": "Project applied with {{count}} warning:\n{{details}}",
+    "applyWarnings_other": "Project applied with {{count}} warnings:\n{{details}}"
   },
   "workspace": {
     "title": "Workspace Files",
@@ -2421,9 +2471,10 @@
     },
     "confirm": {
       "title": "Confirm Delete Environment Variables",
-      "message": "Are you sure you want to delete {{count}} environment variable(s)?",
       "backupNotice": "A backup will be created automatically before deletion. You can restore it later. Changes take effect after restarting the application or terminal.",
-      "confirm": "Confirm Delete"
+      "confirm": "Confirm Delete",
+      "message_one": "Are you sure you want to delete {{count}} environment variable?",
+      "message_other": "Are you sure you want to delete {{count}} environment variables?"
     },
     "error": {
       "noSelection": "Please select environment variables to delete"
@@ -2453,8 +2504,6 @@
     "installFailed": "Failed to install",
     "uninstallSuccess": "Skill {{name}} uninstalled",
     "uninstallFailed": "Failed to uninstall",
-    "uninstallWithWarnings": "Skill {{name}} uninstalled, but {{count}} app folder(s) could not be cleaned up",
-    "updateWithWarnings": "Skill {{name}} updated, but syncing to {{count}} app(s) failed",
     "update": "Update",
     "updating": "Updating...",
     "updateAvailable": "Update",
@@ -2463,10 +2512,8 @@
     "checkUpdates": "Check Updates",
     "checkingUpdates": "Checking...",
     "noUpdates": "All skills are up to date",
-    "updatesFound": "{{count}} skill(s) have updates available",
     "updateAll": "Update All ({{count}})",
     "updatingAll": "Updating...",
-    "updateAllSuccess": "Successfully updated {{count}} skill(s)",
     "error": {
       "skillNotFound": "Skill not found: {{directory}}",
       "missingRepoInfo": "Missing repository info (owner or name)",
@@ -2590,7 +2637,15 @@
       "successSingle": "Skill {{name}} installed",
       "successMultiple": "Successfully installed {{count}} skills",
       "noSkillsFound": "No skills found in ZIP file (requires SKILL.md file)"
-    }
+    },
+    "uninstallWithWarnings_one": "Skill {{name}} uninstalled, but {{count}} app folder could not be cleaned up",
+    "uninstallWithWarnings_other": "Skill {{name}} uninstalled, but {{count}} app folders could not be cleaned up",
+    "updateWithWarnings_one": "Skill {{name}} updated, but syncing to {{count}} app failed",
+    "updateWithWarnings_other": "Skill {{name}} updated, but syncing to {{count}} apps failed",
+    "updatesFound_one": "{{count}} skill has an update available",
+    "updatesFound_other": "{{count}} skills have updates available",
+    "updateAllSuccess_one": "Successfully updated {{count}} skill",
+    "updateAllSuccess_other": "Successfully updated {{count}} skills"
   },
   "deeplink": {
     "confirmImport": "Confirm Import Provider",
@@ -2604,7 +2659,6 @@
     "promptImportSuccess": "Prompt imported successfully",
     "promptImportSuccessDescription": "Imported prompt: {{name}}",
     "mcpImportSuccess": "MCP Servers imported successfully",
-    "mcpImportSuccessDescription": "Successfully imported {{count}} server(s)",
     "mcpPartialSuccess": "Partial import success",
     "mcpPartialSuccessDescription": "Success: {{success}}, Failed: {{failed}}",
     "skillImportSuccess": "Skill repository added successfully",
@@ -2644,10 +2698,12 @@
       "command": "Command",
       "envKeys": "Environment variables",
       "riskyCommand": "This server runs a shell interpreter or downloads and executes a script. Only import it if you trust the source.",
-      "mergeExisting": "Also enable {{count}} existing server(s) for the target apps (their configuration will not be changed)",
-      "skippedExisting": "{{count}} existing MCP server(s) were left unchanged",
       "revealValue": "Show value of {{key}}",
-      "hideValue": "Hide value of {{key}}"
+      "hideValue": "Hide value of {{key}}",
+      "mergeExisting_one": "Also enable {{count}} existing server for the target apps (its configuration will not be changed)",
+      "mergeExisting_other": "Also enable {{count}} existing servers for the target apps (their configuration will not be changed)",
+      "skippedExisting_one": "{{count}} existing MCP server was left unchanged",
+      "skippedExisting_other": "{{count}} existing MCP servers were left unchanged"
     },
     "prompt": {
       "title": "Import System Prompt",
@@ -2673,12 +2729,15 @@
     "usageBaseUrl": "Usage Query URL",
     "usageAutoInterval": "Auto Query",
     "usageAutoIntervalValue": "Every {{minutes}} minutes",
-    "queuePosition": "{{count}} more link(s) waiting after this one",
     "remoteFetchConsent": "This link will download its configuration from {{host}}. Nothing is fetched until you allow it.",
     "fetchRemoteConfig": "Fetch configuration",
     "fetchingConfig": "Fetching configuration…",
     "configMergeBlocked": "The configuration could not be loaded, so this link cannot be imported as is.",
-    "importWithoutConfig": "Import without remote config"
+    "importWithoutConfig": "Import without remote config",
+    "mcpImportSuccessDescription_one": "Successfully imported {{count}} server",
+    "mcpImportSuccessDescription_other": "Successfully imported {{count}} servers",
+    "queuePosition_one": "{{count}} more link waiting after this one",
+    "queuePosition_other": "{{count}} more links waiting after this one"
   },
   "iconPicker": {
     "search": "Search Icons",
@@ -2703,9 +2762,10 @@
   },
   "migration": {
     "success": "Configuration migrated successfully",
-    "skillsSuccess": "Automatically imported {{count}} skill(s) into unified management",
     "skillsFailed": "Failed to auto import skills",
-    "skillsFailedDescription": "Open the Skills page and click \"Import Existing\" to import manually (or restart and try again)."
+    "skillsFailedDescription": "Open the Skills page and click \"Import Existing\" to import manually (or restart and try again).",
+    "skillsSuccess_one": "Automatically imported {{count}} skill into unified management",
+    "skillsSuccess_other": "Automatically imported {{count}} skills into unified management"
   },
   "health": {
     "operational": "Operational",
@@ -3259,7 +3319,7 @@
     "back": "Back",
     "close": "Close",
     "dismiss": "Dismiss",
-    "addEndpoint": "Add endpoint",
+    "addEndpoint": "Endpoint URL to add",
     "selectModel": "Choose a model",
     "loading": "Loading",
     "confirmRename": "Confirm rename",
@@ -3276,7 +3336,26 @@
     "copy": "Copy",
     "showSecret": "Show",
     "hideSecret": "Hide",
-    "fullScreenPanelDescription": "Press Escape or the Back button to return."
+    "fullScreenPanelDescription": "Press Escape or the Back button to return.",
+    "fallbackModel": "Fallback model {{index}}",
+    "modelVariant": "Model variant",
+    "claudeDesktopRoute": "Claude Desktop local route",
+    "failoverToggle": "Automatic failover",
+    "proxyTakeover": "Proxy takeover for this app",
+    "appSwitcher": "Apps",
+    "color": "Colour picker",
+    "colorHex": "Colour (hex)",
+    "projectDirectory": "Project directory",
+    "profileName": "Profile name",
+    "routeModelId": "Model ID",
+    "modelDisplayName": "{{role}} display name",
+    "enterpriseDomain": "Enterprise domain",
+    "advancedJson": "Advanced settings (JSON)",
+    "valueFor": "Value of {{name}}",
+    "costMultiplierFor": "Cost multiplier for {{app}}",
+    "pageNumber": "Page number",
+    "dateOf": "{{field}} date",
+    "timeOf": "{{field}} time"
   },
   "validation": {
     "commandRequired": "A stdio server needs a command",
@@ -3305,5 +3384,54 @@
     "unsupportedServerType": "Unsupported MCP server type: {{type}}",
     "urlInvalid": "Please enter a valid URL",
     "urlRequiredForType": "A {{type}} server needs a URL"
+  },
+  "list": {
+    "selectAll": "Select all",
+    "selectItem": "Select {{name}}",
+    "bulkActions": "Bulk actions",
+    "selectedCount_one": "{{count}} selected",
+    "selectedCount_other": "{{count}} selected",
+    "clearSelection": "Clear selection",
+    "enableIn": "Enable in",
+    "disableIn": "Disable in",
+    "disableSelected": "Disable",
+    "deleteSelected": "Delete",
+    "bulkDone_one": "Updated {{count}} item",
+    "bulkDone_other": "Updated {{count}} items",
+    "bulkFailed": "{{failed}} of {{total}} updates failed",
+    "noMatches": "Nothing matches your search",
+    "searchMcp": "Search MCP servers",
+    "searchMcpPlaceholder": "Search name, description, command or URL…",
+    "searchSkills": "Search installed skills",
+    "searchSkillsPlaceholder": "Search name, description or repo…",
+    "searchPrompts": "Search prompts",
+    "searchPromptsPlaceholder": "Search name, description or content…",
+    "confirmBulkDeleteTitle": "Delete selected items",
+    "confirmBulkDelete_one": "Delete {{count}} selected item?",
+    "confirmBulkDelete_other": "Delete {{count}} selected items?"
+  },
+  "palette": {
+    "title": "Command palette",
+    "description": "Type to switch provider or app, open a setting or run an action.",
+    "placeholder": "Switch provider, app, open settings…",
+    "empty": "No matching commands",
+    "providers": "{{app}} providers",
+    "current": "Current",
+    "apps": "Apps",
+    "appShortcut": "{{mod}} {{n}}",
+    "actions": "Actions",
+    "runHealthCheck": "Run health check",
+    "settings": "Settings"
+  },
+  "shortcuts": {
+    "title": "Keyboard shortcuts",
+    "description": "Shortcuts available anywhere in CC Switch.",
+    "palette": "Open the command palette",
+    "sheet": "Show this list",
+    "switchApp": "Switch to the 1st…9th app",
+    "settings": "Open settings",
+    "find": "Search providers / find in a session",
+    "lightweight": "Enter lightweight mode",
+    "back": "Go back / close"
   }
 }

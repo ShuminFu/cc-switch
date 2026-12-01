@@ -41,15 +41,13 @@ pub async fn import_provider_from_deeplink(
         .clone()
         .ok_or_else(|| AppError::InvalidInput("Missing 'app' field for provider".to_string()))?;
 
-    let api_key = merged_request.api_key.as_ref().ok_or_else(|| {
-        AppError::InvalidInput("API key is required (either in URL or config file)".to_string())
-    })?;
-
-    if api_key.is_empty() {
-        return Err(AppError::InvalidInput(
-            "API key cannot be empty".to_string(),
-        ));
-    }
+    // FEAT-13: shared links omit secrets by default, so a provider may arrive
+    // without a key; it is imported with an empty one for the user to fill in
+    // (and is not switched to, since it could not work yet).
+    let api_key_missing = merged_request
+        .api_key
+        .as_deref()
+        .is_none_or(|k| k.trim().is_empty());
 
     // Get endpoint: supports comma-separated multiple URLs (first is primary)
     let endpoint_str = merged_request.endpoint.as_ref().ok_or_else(|| {
@@ -128,7 +126,7 @@ pub async fn import_provider_from_deeplink(
     }
 
     // If enabled=true, set as current provider
-    if merged_request.enabled.unwrap_or(false) {
+    if merged_request.enabled.unwrap_or(false) && !api_key_missing {
         ProviderService::switch(state, app_type.clone(), &provider_id).await?;
         log::info!("Provider '{provider_id}' set as current for {app_type:?}");
     }

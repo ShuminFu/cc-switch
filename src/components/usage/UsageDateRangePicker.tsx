@@ -17,6 +17,7 @@ import {
 import { cn } from "@/lib/utils";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { getLocaleFromLanguage } from "./format";
+import { useCalendarGrid } from "./useCalendarGrid";
 import type { UsageRangePreset, UsageRangeSelection } from "@/types/usage";
 
 type DraftField = "start" | "end";
@@ -168,6 +169,24 @@ export function UsageDateRangePicker({
     [displayMonth],
   );
 
+  const grid = useCalendarGrid({
+    displayMonth,
+    setDisplayMonth,
+    calendarDays,
+  });
+  const { setFocusDay } = grid;
+  useEffect(() => {
+    if (open) setFocusDay(fromTs(resolveUsageRange(selection).startDate));
+  }, [open, selection, setFocusDay]);
+
+  const calendarWeeks = useMemo(() => {
+    const weeks: Date[][] = [];
+    for (let i = 0; i < calendarDays.length; i += 7) {
+      weeks.push(calendarDays.slice(i, i + 7));
+    }
+    return weeks;
+  }, [calendarDays]);
+
   const weekdayLabels = useMemo(
     () =>
       Array.from({ length: 7 }, (_, i) =>
@@ -208,8 +227,9 @@ export function UsageDateRangePicker({
       setActiveField("end");
     } else {
       // If picked end < start, treat as new start and auto-advance
+      // (keeping the start's time of day, not the end's).
       if (nextTs < draftStart) {
-        setDraftStart(nextTs);
+        setDraftStart(setDateKeepTime(draftStart, day));
         setActiveField("end");
       } else {
         setDraftEnd(nextTs);
@@ -276,6 +296,7 @@ export function UsageDateRangePicker({
         </div>
         <div className="flex items-center gap-1.5">
           <Input
+            aria-label={t("a11y.dateOf", { field: label })}
             type="date"
             className={cn(
               "h-7 flex-1 border-0 bg-transparent p-0 text-sm shadow-none focus-visible:ring-0",
@@ -296,6 +317,7 @@ export function UsageDateRangePicker({
             readOnly={isEndLive}
           />
           <Input
+            aria-label={t("a11y.timeOf", { field: label })}
             type="time"
             step={60}
             className={cn(
@@ -457,51 +479,75 @@ export function UsageDateRangePicker({
               </Button>
             </div>
 
-            {/* Weekday headers */}
-            <div className="grid grid-cols-7 text-center text-[11px] text-muted-foreground mb-0.5">
-              {weekdayLabels.map((label, i) => (
-                <div key={i} className="py-0.5">
-                  {label}
+            {/* Day grid (WAI-ARIA grid, A11Y-04) */}
+            <div
+              role="grid"
+              aria-label={displayMonth.toLocaleDateString(locale, {
+                year: "numeric",
+                month: "long",
+              })}
+              className="grid grid-cols-7 gap-px"
+            >
+              <div role="row" className="contents">
+                {weekdayLabels.map((label, i) => (
+                  <div
+                    key={i}
+                    role="columnheader"
+                    className="py-0.5 mb-0.5 text-center text-[11px] text-muted-foreground"
+                  >
+                    {label}
+                  </div>
+                ))}
+              </div>
+              {calendarWeeks.map((week) => (
+                <div
+                  key={week[0].toISOString()}
+                  role="row"
+                  className="contents"
+                >
+                  {week.map((day) => {
+                    const isCurrentMonth =
+                      day.getMonth() === displayMonth.getMonth();
+                    const isToday = isSameDay(day, today);
+                    const isStart = isSameDay(day, startDay);
+                    const isEnd = isSameDay(day, endDay);
+                    const dayStart = startOfDay(day);
+                    const inRange =
+                      dayStart >= startOfDay(startDay) &&
+                      dayStart <= startOfDay(endDay);
+                    const isEndpoint = isStart || isEnd;
+
+                    return (
+                      <button
+                        key={day.toISOString()}
+                        ref={grid.registerRef(day)}
+                        type="button"
+                        role="gridcell"
+                        tabIndex={grid.isTabStop(day) ? 0 : -1}
+                        onKeyDown={(event) => grid.onKeyDown(event, day)}
+                        onFocus={() => grid.onDayFocus(day)}
+                        aria-label={day.toLocaleDateString(locale)}
+                        aria-current={isToday ? "date" : undefined}
+                        aria-selected={isEndpoint}
+                        className={cn(
+                          "relative h-7 rounded-sm text-xs transition-colors",
+                          !isCurrentMonth && "text-muted-foreground/70",
+                          isCurrentMonth && !inRange && "hover:bg-muted",
+                          inRange &&
+                            !isEndpoint &&
+                            "bg-primary/10 text-primary",
+                          isEndpoint &&
+                            "bg-primary text-primary-foreground font-medium",
+                          isToday && !isEndpoint && "ring-1 ring-primary/40",
+                        )}
+                        onClick={() => handleDatePick(day)}
+                      >
+                        {day.getDate()}
+                      </button>
+                    );
+                  })}
                 </div>
               ))}
-            </div>
-
-            {/* Day grid */}
-            <div className="grid grid-cols-7 gap-px">
-              {calendarDays.map((day) => {
-                const isCurrentMonth =
-                  day.getMonth() === displayMonth.getMonth();
-                const isToday = isSameDay(day, today);
-                const isStart = isSameDay(day, startDay);
-                const isEnd = isSameDay(day, endDay);
-                const dayStart = startOfDay(day);
-                const inRange =
-                  dayStart >= startOfDay(startDay) &&
-                  dayStart <= startOfDay(endDay);
-                const isEndpoint = isStart || isEnd;
-
-                return (
-                  <button
-                    key={day.toISOString()}
-                    type="button"
-                    aria-label={day.toLocaleDateString(locale)}
-                    aria-current={isToday ? "date" : undefined}
-                    aria-pressed={isEndpoint}
-                    className={cn(
-                      "relative h-7 rounded-sm text-xs transition-colors",
-                      !isCurrentMonth && "text-muted-foreground/30",
-                      isCurrentMonth && !inRange && "hover:bg-muted",
-                      inRange && !isEndpoint && "bg-primary/10 text-primary",
-                      isEndpoint &&
-                        "bg-primary text-primary-foreground font-medium",
-                      isToday && !isEndpoint && "ring-1 ring-primary/40",
-                    )}
-                    onClick={() => handleDatePick(day)}
-                  >
-                    {day.getDate()}
-                  </button>
-                );
-              })}
             </div>
           </div>
         </div>

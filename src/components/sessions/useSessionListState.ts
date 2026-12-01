@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useSessionSearch } from "@/hooks/useSessionSearch";
+import {
+  useSessionContentSearch,
+  useSessionSearch,
+} from "@/hooks/useSessionSearch";
 import type { SessionMeta } from "@/types";
 import type { AppId } from "@/lib/api/types";
 import {
@@ -143,9 +146,12 @@ export function useSessionListState({
   >(() => initialGroupExpansionState.expandedDirectoryKeys);
 
   // 使用 FlexSearch 全文搜索
-  const { search: searchSessions } = useSessionSearch({
+  const { hits: contentHits, isSearching: isContentSearching } =
+    useSessionContentSearch(search);
+  const { search: searchSessions, snippetFor } = useSessionSearch({
     sessions,
     providerFilter,
+    contentHits,
   });
 
   const filteredSessions = useMemo(() => {
@@ -240,6 +246,8 @@ export function useSessionListState({
 
   return {
     search,
+    snippetFor,
+    isContentSearching,
     setSearch,
     providerFilter,
     setProviderFilter,

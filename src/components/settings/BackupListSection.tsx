@@ -25,6 +25,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { useQuery } from "@tanstack/react-query";
 import { settingsApi } from "@/lib/api/settings";
 import { queryKeys } from "@/lib/query/keys";
+import { formatDateTime } from "@/lib/locale";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
@@ -43,8 +44,7 @@ function formatBytes(bytes: number): string {
 
 function formatBackupDate(isoString: string): string {
   try {
-    const date = new Date(isoString);
-    return date.toLocaleString();
+    return formatDateTime(isoString) || isoString;
   } catch {
     return isoString;
   }
@@ -169,7 +169,10 @@ export function BackupListSection({
               onSettingsChange({ backupIntervalHours: Number(v) })
             }
           >
-            <SelectTrigger className="h-9">
+            <SelectTrigger
+              aria-label={t("settings.backupManager.intervalLabel")}
+              className="h-9"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -215,7 +218,10 @@ export function BackupListSection({
               onSettingsChange({ backupRetainCount: Number(v) })
             }
           >
-            <SelectTrigger className="h-9">
+            <SelectTrigger
+              aria-label={t("settings.backupManager.retainLabel")}
+              className="h-9"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -276,6 +282,7 @@ export function BackupListSection({
                   {editingFilename === backup.filename ? (
                     <div className="flex items-center gap-1.5">
                       <Input
+                        aria-label={t("settings.backupManager.rename")}
                         value={editValue}
                         onChange={(e) => setEditValue(e.target.value)}
                         onKeyDown={(e) => {

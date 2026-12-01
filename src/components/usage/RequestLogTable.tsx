@@ -46,6 +46,7 @@ import {
   getLocaleFromLanguage,
   parseFiniteNumber,
 } from "./format";
+import {} from "@/lib/locale";
 
 /** UX-06: status filter of the log table (class and/or exact code). */
 export interface LogStatusFilter {
@@ -391,7 +392,7 @@ export function RequestLogTable({
                                 className="tabular-nums"
                                 title={
                                   isCacheInclusive
-                                    ? `Raw: ${log.inputTokens.toLocaleString()}`
+                                    ? `Raw: ${fmtInt(log.inputTokens, locale)}`
                                     : undefined
                                 }
                               >
@@ -401,7 +402,7 @@ export function RequestLogTable({
                           })()}
                           {(log.cacheReadTokens > 0 ||
                             log.cacheCreationTokens > 0) && (
-                            <div className="text-[10px] text-muted-foreground whitespace-nowrap">
+                            <div className="text-[11px] text-muted-foreground whitespace-nowrap">
                               {[
                                 log.cacheReadTokens > 0 &&
                                   `R${fmtInt(log.cacheReadTokens, locale)}`,
@@ -530,6 +531,7 @@ export function RequestLogTable({
               </IconButton>
               <div className="flex items-center gap-1 ml-2">
                 <Input
+                  aria-label={t("a11y.pageNumber")}
                   type="text"
                   value={pageInput}
                   onChange={(e) => setPageInput(e.target.value)}

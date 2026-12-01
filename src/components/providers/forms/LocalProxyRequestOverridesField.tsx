@@ -38,6 +38,7 @@ export function LocalProxyRequestOverridesField({
             {t("providerForm.localProxyHeaderOverrides")}
           </FormLabel>
           <Textarea
+            aria-label={t("providerForm.localProxyHeaderOverrides")}
             value={headersJson}
             onChange={(event) => onHeadersJsonChange(event.target.value)}
             placeholder={'{\n  "X-Provider": "cc-switch"\n}'}
@@ -58,6 +59,7 @@ export function LocalProxyRequestOverridesField({
             {t("providerForm.localProxyBodyOverrides")}
           </FormLabel>
           <Textarea
+            aria-label={t("providerForm.localProxyBodyOverrides")}
             value={bodyJson}
             onChange={(event) => onBodyJsonChange(event.target.value)}
             placeholder={'{\n  "temperature": 0.2\n}'}

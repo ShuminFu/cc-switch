@@ -131,6 +131,7 @@
   "deeplink.remote.resolveFailedEmpty": "解析主機失敗",
   "deeplink.remote.resolvesToPrivate": "主機解析到內部網路 / 本機位址 {addr}，已拒絕",
   "deeplink.remote.tooLarge": "遠端設定超過 {kb} KB 上限",
+  "deeplink.share.providerNotFound": "找不到供應商「{id}」。",
   "env.backupFileFailed": "備份檔案 {backup} 失敗：{e}",
   "env.cannotRestoreType": "無法還原類型為 {source_type} 的環境變數",
   "env.createBackupDirFailed": "建立備份目錄失敗：{e}",

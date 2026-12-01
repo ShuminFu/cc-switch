@@ -132,6 +132,7 @@ export function FailoverQueueManager({
           </p>
         </div>
         <Switch
+          aria-label={t("proxy.failover.autoSwitch")}
           checked={isFailoverEnabled}
           onCheckedChange={handleToggleFailover}
           disabled={disabled || setFailoverEnabled.isPending}
@@ -153,7 +154,10 @@ export function FailoverQueueManager({
           onValueChange={setSelectedProviderId}
           disabled={disabled || isProvidersLoading}
         >
-          <SelectTrigger className="flex-1">
+          <SelectTrigger
+            aria-label={t("proxy.failoverQueue.selectProvider")}
+            className="flex-1"
+          >
             <SelectValue
               placeholder={t("proxy.failoverQueue.selectProvider")}
             />

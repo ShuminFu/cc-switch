@@ -17,6 +17,22 @@ vi.mock("@/lib/query/queries", async (importOriginal) => ({
 
 // Footers own their own queries and are tested elsewhere; here we only care
 // which one the card picks.
+vi.mock("@/components/providers/ProviderShareDialog", () => ({
+  ProviderShareDialog: ({
+    provider,
+    onOpenChange,
+  }: {
+    provider: { name: string };
+    onOpenChange: (open: boolean) => void;
+  }) => (
+    <div role="dialog" aria-label={`share ${provider.name}`}>
+      <button type="button" onClick={() => onOpenChange(false)}>
+        close share
+      </button>
+    </div>
+  ),
+}));
+
 vi.mock("@/components/UsageFooter", () => ({
   default: ({ inline }: { inline: boolean }) => (
     <div>{inline ? "usage-footer-inline" : "usage-footer-expanded"}</div>
@@ -413,5 +429,16 @@ describe("ProviderCard (QA-09)", () => {
     expect(edit).toBeDisabled();
     fireEvent.click(del);
     expect(props.onDelete).not.toHaveBeenCalled();
+  });
+
+  it("opens and closes the share dialog for this provider (FEAT-13)", () => {
+    renderCard();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(btn(/分享|share/i));
+    expect(
+      screen.getByRole("dialog", { name: "share Relay One" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "close share" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

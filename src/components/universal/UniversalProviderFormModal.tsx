@@ -533,6 +533,7 @@ requires_openai_auth = true`;
                     {t("universalProvider.model")}
                   </Label>
                   <Input
+                    aria-label={t("universalProvider.model")}
                     value={models.claude?.model || ""}
                     onChange={(e) =>
                       updateModel("claude", "model", e.target.value)
@@ -543,6 +544,7 @@ requires_openai_auth = true`;
                 <div className="space-y-1">
                   <Label className="text-xs">Haiku</Label>
                   <Input
+                    aria-label={"Haiku"}
                     value={models.claude?.haikuModel || ""}
                     onChange={(e) =>
                       updateModel("claude", "haikuModel", e.target.value)
@@ -553,6 +555,7 @@ requires_openai_auth = true`;
                 <div className="space-y-1">
                   <Label className="text-xs">Sonnet</Label>
                   <Input
+                    aria-label={"Sonnet"}
                     value={models.claude?.sonnetModel || ""}
                     onChange={(e) =>
                       updateModel("claude", "sonnetModel", e.target.value)
@@ -563,6 +566,7 @@ requires_openai_auth = true`;
                 <div className="space-y-1">
                   <Label className="text-xs">Opus</Label>
                   <Input
+                    aria-label={"Opus"}
                     value={models.claude?.opusModel || ""}
                     onChange={(e) =>
                       updateModel("claude", "opusModel", e.target.value)
@@ -587,6 +591,7 @@ requires_openai_auth = true`;
                     {t("universalProvider.model")}
                   </Label>
                   <Input
+                    aria-label={t("universalProvider.model")}
                     value={models.codex?.model || ""}
                     onChange={(e) =>
                       updateModel("codex", "model", e.target.value)
@@ -599,6 +604,7 @@ requires_openai_auth = true`;
                     {t("universalProvider.reasoningEffort")}
                   </Label>
                   <Input
+                    aria-label={t("universalProvider.reasoningEffort")}
                     value={models.codex?.reasoningEffort || ""}
                     onChange={(e) =>
                       updateModel("codex", "reasoningEffort", e.target.value)
@@ -622,6 +628,7 @@ requires_openai_auth = true`;
                   {t("universalProvider.model")}
                 </Label>
                 <Input
+                  aria-label={t("universalProvider.model")}
                   value={models.gemini?.model || ""}
                   onChange={(e) =>
                     updateModel("gemini", "model", e.target.value)

@@ -143,9 +143,9 @@
     "removeFromClaudePlugin": "从 Claude 插件移除",
     "dragToReorder": "拖拽以重新排序",
     "dragHandle": "拖拽排序",
-    "searchPlaceholder": "按名称/备注/网址搜索供应商...",
+    "searchPlaceholder": "搜索名称、备注、URL 或模型...",
     "searchAriaLabel": "搜索供应商",
-    "searchScopeHint": "根据名称、备注和官网链接匹配结果。",
+    "searchScopeHint": "匹配供应商名称、备注、网址、Base URL 和模型。",
     "searchCloseHint": "按 Esc 关闭",
     "searchCloseAriaLabel": "关闭供应商搜索",
     "noSearchResults": "没有符合搜索条件的供应商。",
@@ -190,6 +190,20 @@
       "corruptHint": "该供应商存储的 {{what}} 无法读取，因此为只读且无法切换。请恢复备份，或删除后重新添加。",
       "keyUnavailable": "密钥不可用",
       "keyUnavailableHint": "该供应商的 API 密钥保存在本机不可用的密钥库中。请编辑该供应商并重新输入密钥。"
+    },
+    "share": {
+      "button": "分享 / 复制到其他应用",
+      "title": "分享“{{name}}”",
+      "description": "把此链接发给他人即可在另一个 CC Switch 中导入该供应商，也可以在这里复制到其他应用。",
+      "includeSecrets": "包含 API Key 等密钥",
+      "secretsWarning": "拿到此链接的任何人都能使用你的 Key，请只通过可信渠道发送。",
+      "linkLabel": "分享链接",
+      "copyLink": "复制链接",
+      "copied": "已复制分享链接",
+      "failed": "无法生成分享链接：{{error}}",
+      "copyTo": "复制到其他应用",
+      "copiedTo": "已将“{{name}}”复制到 {{app}}",
+      "copyToFailed": "复制失败：{{error}}"
     }
   },
   "claudeCode": {
@@ -494,7 +508,7 @@
       "deleteFailed": "删除失败",
       "deleteConfirmTitle": "确认删除备份",
       "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。",
-      "restoreUnresolvedSecrets": "此备份包含 {{count}} 个本机钥匙串密钥库无法解析的 API 密钥引用。恢复后这些密钥将为空，需重新填写。"
+      "restoreUnresolvedSecrets_other": "此备份包含 {{count}} 个本机钥匙串密钥库无法解析的 API 密钥引用。恢复后这些密钥将为空，需重新填写。"
     },
     "webdavSync": {
       "title": "WebDAV 云同步",
@@ -726,9 +740,9 @@
       "ccSwitchHint": "技能存储在 ~/.cc-switch/skills/，由 CC Switch 统一管理并同步到各应用。",
       "unifiedHint": "技能存储在 ~/.agents/skills/，遵循 Agent Skills 开放标准。兼容的工具（Claude Code、Codex、Gemini CLI 等）可直接发现此目录中的技能。",
       "confirmTitle": "迁移技能存储",
-      "confirmMessage": "将移动 {{count}} 个技能到新位置，是否继续？",
-      "migrationSuccess": "已成功迁移 {{count}} 个技能",
-      "migrationPartial": "迁移了 {{migrated}} 个技能，{{errors}} 个失败，请查看日志"
+      "confirmMessage_other": "将移动 {{count}} 个技能到新位置，是否继续？",
+      "migrationSuccess_other": "已成功迁移 {{count}} 个技能",
+      "migrationPartial_other": "迁移了 {{count}} 个技能，{{errors}} 个失败，请查看日志"
     },
     "skillSync": {
       "title": "Skills 同步方式",
@@ -822,7 +836,6 @@
     "toolInstall": "安装",
     "toolUpdate": "升级",
     "toolReady": "已就绪",
-    "toolActionDone": "{{count}} 个工具{{action}}完成",
     "toolActionPartial": "{{succeeded}} 个{{action}}成功，{{failed}} 个失败",
     "toolActionFailed": "安装/升级命令执行失败",
     "toolNotRunnable": "已安装但无法运行（未探测到版本）",
@@ -953,11 +966,9 @@
       "description": "检查实时配置、代理接管、环境变量、数据库与文件权限",
       "running": "正在检查…",
       "allGood": "一切正常",
-      "problems": "发现 {{count}} 个问题",
       "rerun": "重新检查",
       "copyReport": "复制报告",
       "reportCopied": "诊断报告已复制（已隐藏密钥）",
-      "fixedPermissions": "已收紧 {{count}} 个文件的权限",
       "proxyStarted": "代理已启动",
       "fix": {
         "fixPermissions": "修复权限",
@@ -1022,17 +1033,19 @@
         "secretVault": "API 密钥存储"
       },
       "exportDiagnostics": "导出诊断包",
-      "diagnosticsSaved": "诊断包已保存（已移除密钥）：{{path}}"
+      "diagnosticsSaved": "诊断包已保存（已移除密钥）：{{path}}",
+      "problems_other": "发现 {{count}} 个问题",
+      "fixedPermissions_other": "已收紧 {{count}} 个文件的权限"
     },
     "syncEndpointChanges": {
-      "title": "同步修改了 {{count}} 个供应商的端点，请确认这些地址符合预期：",
       "reviewTitle": "确认端点变更",
-      "reviewContent": "远端快照会把 {{count}} 个现有供应商指向不同的主机，目前尚未应用任何更改。",
       "reviewHint": "如果你不认识这些主机，请取消：被入侵的同步远端可能借此窃取你的 API Key。",
       "reviewConfirm": "应用快照",
       "added": "新增供应商",
       "current": "将成为当前供应商",
-      "defaultHost": "（默认 / 无）"
+      "defaultHost": "（默认 / 无）",
+      "title_other": "同步修改了 {{count}} 个供应商的端点，请确认这些地址符合预期：",
+      "reviewContent_other": "远端快照会把 {{count}} 个现有供应商指向不同的主机，目前尚未应用任何更改。"
     },
     "providerSecrets": {
       "title": "在系统钥匙串中保存 API Key",
@@ -1045,8 +1058,8 @@
       "modeKeychain": "API 密钥已使用系统钥匙串中的密钥加密",
       "modeDatabase": "API 密钥保存在数据库中（未启用钥匙串存储）",
       "modeKeyUnavailable": "密钥不可用：无法使用系统钥匙串，API 密钥仍保存在数据库中",
-      "unresolved": "有 {{count}} 个已保存的 API 密钥指向本机无法打开的密钥库，读取时将为空。",
-      "recovery": "恢复方法：从原机器恢复钥匙串条目，或在供应商设置中重新填写这些密钥。"
+      "recovery": "恢复方法：从原机器恢复钥匙串条目，或在供应商设置中重新填写这些密钥。",
+      "unresolved_other": "有 {{count}} 个已保存的 API 密钥指向本机无法打开的密钥库，读取时将为空。"
     },
     "syncConflict": {
       "title": "同步冲突",
@@ -1060,11 +1073,11 @@
       "bannerTitle": "同步已暂停：远端已在另一台设备上被修改"
     },
     "syncMcpChanges": {
-      "content": "远端快照会新增或修改 {{count}} 个 MCP 服务器命令。它们会在下次启动 CLI 时在本机运行：",
       "added": "新增",
       "changed": "已修改",
       "risky": "会运行 shell 或下载并运行脚本",
-      "hint": "如果你不认识这些供应商或命令，请取消：被入侵的同步远端可能借此运行代码或窃取你的 API Key。"
+      "hint": "如果你不认识这些供应商或命令，请取消：被入侵的同步远端可能借此运行代码或窃取你的 API Key。",
+      "content_other": "远端快照会新增或修改 {{count}} 个 MCP 服务器命令。它们会在下次启动 CLI 时在本机运行："
     },
     "toolInstallConfirm": {
       "title": "为 {{tools}} 运行安装程序？",
@@ -1072,7 +1085,15 @@
       "sources": "下载来源",
       "run": "运行",
       "previewFailed": "无法生成安装命令"
-    }
+    },
+    "toolActionDone_other": "{{count}} 个工具{{action}}完成",
+    "search": {
+      "label": "搜索设置",
+      "placeholder": "搜索设置…",
+      "noResults": "没有匹配的设置"
+    },
+    "autoCheckUpdates": "自动检查更新",
+    "autoCheckUpdatesDescription": "启动后不久向 GitHub 查询新版本。关闭后仅在点击“检查更新”时检查。CC Switch 不发送任何遥测数据。"
   },
   "apps": {
     "claude": "Claude",
@@ -1160,9 +1181,6 @@
     "clickToCopyPath": "点击复制路径",
     "tocTitle": "对话目录",
     "justNow": "刚刚",
-    "minutesAgo": "{{count}} 分钟前",
-    "hoursAgo": "{{count}} 小时前",
-    "daysAgo": "{{count}} 天前",
     "roleUser": "用户",
     "roleSystem": "系统",
     "roleTool": "工具",
@@ -1175,7 +1193,23 @@
     "conversationHistory": "对话记录",
     "expandContent": "展开完整内容",
     "collapseContent": "收起",
-    "tocDescription": "跳转到此会话中的某条消息"
+    "tocDescription": "跳转到此会话中的某条消息",
+    "find": {
+      "label": "在会话中查找",
+      "placeholder": "在此会话中查找…",
+      "position": "第 {{current}} / {{total}} 处",
+      "noMatches": "无匹配",
+      "previous": "上一处",
+      "next": "下一处",
+      "close": "关闭查找"
+    },
+    "export": {
+      "button": "导出",
+      "markdown": "Markdown（.md）",
+      "json": "JSON（.json）",
+      "done": "会话已导出到 {{path}}（密钥已脱敏）",
+      "failed": "导出失败：{{error}}"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
@@ -1384,7 +1418,6 @@
     "authFailed": "认证失败: {{error}}",
     "authTimeout": "认证超时，请重试",
     "tokenExpired": "令牌已过期，请重新认证",
-    "accountCount": "{{count}} 个账号",
     "selectAccount": "选择账号",
     "selectAccountPlaceholder": "选择一个 GitHub 账号",
     "useDefaultAccount": "使用默认账号",
@@ -1402,7 +1435,8 @@
     "deploymentType": "GitHub 部署类型",
     "deploymentGitHubCom": "GitHub.com",
     "deploymentEnterprise": "GitHub Enterprise Server",
-    "enterpriseDomainPlaceholder": "例如：company.ghe.com"
+    "enterpriseDomainPlaceholder": "例如：company.ghe.com",
+    "accountCount_other": "{{count}} 个账号"
   },
   "codexOauth": {
     "authStatus": "认证状态",
@@ -1411,7 +1445,6 @@
     "loginRequired": "请先登录 ChatGPT 账号",
     "waitingForAuth": "等待授权中...",
     "enterCode": "请在浏览器中输入以下验证码：",
-    "accountCount": "{{count}} 个账号",
     "selectAccount": "选择账号",
     "selectAccountPlaceholder": "选择一个 ChatGPT 账号",
     "useDefaultAccount": "使用默认账号",
@@ -1425,7 +1458,8 @@
     "retry": "重试",
     "copyCode": "复制代码",
     "fastMode": "FAST 模式",
-    "fastModeDescription": "发送 service_tier=\"priority\" 换取更低延迟。默认关闭——开启后会按更高速率消耗 ChatGPT 配额。"
+    "fastModeDescription": "发送 service_tier=\"priority\" 换取更低延迟。默认关闭——开启后会按更高速率消耗 ChatGPT 配额。",
+    "accountCount_other": "{{count}} 个账号"
   },
   "endpointTest": {
     "title": "请求地址管理",
@@ -1723,9 +1757,6 @@
     "used": "已使用：",
     "remaining": "剩余：",
     "justNow": "刚刚",
-    "minutesAgo": "{{count}} 分钟前",
-    "hoursAgo": "{{count}} 小时前",
-    "daysAgo": "{{count}} 天前",
     "multiplePlans": "{{count}} 个套餐",
     "expand": "展开",
     "collapse": "收起",
@@ -1811,7 +1842,10 @@
     "exportAs": "将筛选后的日志导出为 {{format}}",
     "exportDone": "已导出 {{count}} 条请求日志",
     "exportFailed": "导出失败",
-    "openRequestDetail": "查看 {{model}} 请求的详情"
+    "openRequestDetail": "查看 {{model}} 请求的详情",
+    "viewAsTable": "以表格查看",
+    "viewAsChart": "以图表查看",
+    "trendsChartSummary_other": "{{range}} 的用量趋势图，共 {{count}} 个数据点。可通过“以表格查看”读取数值。"
   },
   "usageScript": {
     "title": "配置用量查询",
@@ -1975,7 +2009,6 @@
     "addCodexServer": "新增 Codex MCP",
     "editCodexServer": "编辑 Codex MCP",
     "configPath": "配置路径",
-    "serverCount": "已配置 {{count}} 个 MCP 服务器",
     "enabledCount": "已启用 {{count}} 个",
     "template": {
       "fetch": "快速模板：mcp-fetch"
@@ -2089,7 +2122,8 @@
         "name": "@upstash/context7-mcp",
         "description": "Context7 文档搜索工具，提供最新的库文档和代码示例，配置 key 会有更高限额"
       }
-    }
+    },
+    "serverCount_other": "已配置 {{count}} 个 MCP 服务器"
   },
   "prompts": {
     "manage": "提示词",
@@ -2165,7 +2199,6 @@
     "deleteFailed": "删除项目失败: {{detail}}",
     "applySuccess": "项目已应用",
     "applyFailed": "应用项目失败: {{detail}}",
-    "applyWarnings": "项目已应用，{{warningCount}} 条警告：\n{{details}}",
     "clearSuccess": "已切换为不使用项目",
     "directoryRules": {
       "title": "目录规则",
@@ -2177,7 +2210,8 @@
       "globHint": "路径会匹配该文件夹及其子文件夹，也支持 glob：* 和 ? 只在单层文件夹内，** 可跨多层，~ 表示主目录。最具体的规则优先。",
       "cliHint": "Shell 钩子（direnv、chpwd）可执行：cc-switch profile apply \"<项目>\"",
       "globPlaceholder": "~/work/*/api"
-    }
+    },
+    "applyWarnings_other": "项目已应用，{{count}} 条警告：\n{{details}}"
   },
   "workspace": {
     "title": "Workspace 文件管理",
@@ -2421,9 +2455,9 @@
     },
     "confirm": {
       "title": "确认删除环境变量",
-      "message": "确定要删除 {{count}} 个环境变量吗？",
       "backupNotice": "删除前将自动备份,您可以稍后恢复。删除后需要重启应用或终端才能生效。",
-      "confirm": "确认删除"
+      "confirm": "确认删除",
+      "message_other": "确定要删除 {{count}} 个环境变量吗？"
     },
     "error": {
       "noSelection": "请选择要删除的环境变量"
@@ -2453,8 +2487,6 @@
     "installFailed": "安装失败",
     "uninstallSuccess": "技能 {{name}} 已卸载",
     "uninstallFailed": "卸载失败",
-    "uninstallWithWarnings": "技能 {{name}} 已卸载，但有 {{count}} 个应用目录未能清理",
-    "updateWithWarnings": "技能 {{name}} 已更新，但同步到 {{count}} 个应用失败",
     "update": "更新",
     "updating": "更新中...",
     "updateAvailable": "可更新",
@@ -2463,10 +2495,8 @@
     "checkUpdates": "检查更新",
     "checkingUpdates": "检查中...",
     "noUpdates": "所有技能已是最新版本",
-    "updatesFound": "发现 {{count}} 个技能有可用更新",
     "updateAll": "全部更新 ({{count}})",
     "updatingAll": "更新中...",
-    "updateAllSuccess": "已成功更新 {{count}} 个技能",
     "error": {
       "skillNotFound": "技能不存在：{{directory}}",
       "missingRepoInfo": "缺少仓库信息（owner 或 name）",
@@ -2590,7 +2620,11 @@
       "successSingle": "技能 {{name}} 已安装",
       "successMultiple": "成功安装 {{count}} 个技能",
       "noSkillsFound": "ZIP 文件中未找到技能（需包含 SKILL.md 文件）"
-    }
+    },
+    "uninstallWithWarnings_other": "技能 {{name}} 已卸载，但有 {{count}} 个应用目录未能清理",
+    "updateWithWarnings_other": "技能 {{name}} 已更新，但同步到 {{count}} 个应用失败",
+    "updatesFound_other": "发现 {{count}} 个技能有可用更新",
+    "updateAllSuccess_other": "已成功更新 {{count}} 个技能"
   },
   "deeplink": {
     "confirmImport": "确认导入供应商配置",
@@ -2604,7 +2638,6 @@
     "promptImportSuccess": "提示词导入成功",
     "promptImportSuccessDescription": "已导入提示词: {{name}}",
     "mcpImportSuccess": "MCP Servers 导入成功",
-    "mcpImportSuccessDescription": "成功导入 {{count}} 个服务器",
     "mcpPartialSuccess": "部分导入成功",
     "mcpPartialSuccessDescription": "成功: {{success}}, 失败: {{failed}}",
     "skillImportSuccess": "Skill 仓库添加成功",
@@ -2644,10 +2677,10 @@
       "command": "命令",
       "envKeys": "环境变量",
       "riskyCommand": "该服务器会运行 shell 解释器或下载并执行脚本。请仅在信任来源时导入。",
-      "mergeExisting": "同时为目标应用启用 {{count}} 个已存在的服务器（不会修改其配置）",
-      "skippedExisting": "{{count}} 个已存在的 MCP 服务器保持不变",
       "revealValue": "显示 {{key}} 的值",
-      "hideValue": "隐藏 {{key}} 的值"
+      "hideValue": "隐藏 {{key}} 的值",
+      "mergeExisting_other": "同时为目标应用启用 {{count}} 个已存在的服务器（不会修改其配置）",
+      "skippedExisting_other": "{{count}} 个已存在的 MCP 服务器保持不变"
     },
     "prompt": {
       "title": "导入系统提示词",
@@ -2673,12 +2706,13 @@
     "usageBaseUrl": "用量查询地址",
     "usageAutoInterval": "自动查询",
     "usageAutoIntervalValue": "每 {{minutes}} 分钟",
-    "queuePosition": "此后还有 {{count}} 个链接等待处理",
     "remoteFetchConsent": "此链接将从 {{host}} 下载配置。在你允许之前不会发起任何请求。",
     "fetchRemoteConfig": "获取配置",
     "fetchingConfig": "正在获取配置…",
     "configMergeBlocked": "无法加载配置，因此不能按原样导入此链接。",
-    "importWithoutConfig": "不含远程配置导入"
+    "importWithoutConfig": "不含远程配置导入",
+    "mcpImportSuccessDescription_other": "成功导入 {{count}} 个服务器",
+    "queuePosition_other": "此后还有 {{count}} 个链接等待处理"
   },
   "iconPicker": {
     "search": "搜索图标",
@@ -2703,9 +2737,9 @@
   },
   "migration": {
     "success": "配置迁移成功",
-    "skillsSuccess": "已自动导入 {{count}} 个技能到统一管理",
     "skillsFailed": "自动导入技能失败",
-    "skillsFailedDescription": "请打开 Skills 页面点击“导入已有”手动导入（或重启后再试）。"
+    "skillsFailedDescription": "请打开 Skills 页面点击“导入已有”手动导入（或重启后再试）。",
+    "skillsSuccess_other": "已自动导入 {{count}} 个技能到统一管理"
   },
   "health": {
     "operational": "正常",
@@ -3259,7 +3293,7 @@
     "back": "返回",
     "close": "关闭",
     "dismiss": "忽略",
-    "addEndpoint": "添加端点",
+    "addEndpoint": "要添加的端点 URL",
     "selectModel": "选择模型",
     "loading": "加载中",
     "confirmRename": "确认重命名",
@@ -3276,7 +3310,26 @@
     "copy": "复制",
     "showSecret": "显示",
     "hideSecret": "隐藏",
-    "fullScreenPanelDescription": "按 Esc 或返回按钮即可返回。"
+    "fullScreenPanelDescription": "按 Esc 或返回按钮即可返回。",
+    "fallbackModel": "备用模型 {{index}}",
+    "modelVariant": "模型变体",
+    "claudeDesktopRoute": "Claude Desktop 本地路由",
+    "failoverToggle": "自动故障转移",
+    "proxyTakeover": "此应用的代理接管",
+    "appSwitcher": "应用",
+    "color": "颜色选择器",
+    "colorHex": "颜色（十六进制）",
+    "projectDirectory": "项目目录",
+    "profileName": "配置名称",
+    "routeModelId": "模型 ID",
+    "modelDisplayName": "{{role}} 显示名称",
+    "enterpriseDomain": "企业版域名",
+    "advancedJson": "高级设置（JSON）",
+    "valueFor": "{{name}} 的值",
+    "costMultiplierFor": "{{app}} 的成本倍率",
+    "pageNumber": "页码",
+    "dateOf": "{{field}}日期",
+    "timeOf": "{{field}}时间"
   },
   "validation": {
     "commandRequired": "stdio 类型需填写 command",
@@ -3305,5 +3358,51 @@
     "unsupportedServerType": "不支持的 MCP 服务器类型：{{type}}",
     "urlInvalid": "请输入有效的网址",
     "urlRequiredForType": "{{type}} 类型需填写 url"
+  },
+  "list": {
+    "selectAll": "全选",
+    "selectItem": "选择 {{name}}",
+    "bulkActions": "批量操作",
+    "selectedCount_other": "已选 {{count}} 项",
+    "clearSelection": "清除选择",
+    "enableIn": "启用于",
+    "disableIn": "停用于",
+    "disableSelected": "停用",
+    "deleteSelected": "删除",
+    "bulkDone_other": "已更新 {{count}} 项",
+    "bulkFailed": "{{total}} 项中有 {{failed}} 项更新失败",
+    "noMatches": "没有匹配的项目",
+    "searchMcp": "搜索 MCP 服务器",
+    "searchMcpPlaceholder": "搜索名称、描述、命令或 URL…",
+    "searchSkills": "搜索已安装技能",
+    "searchSkillsPlaceholder": "搜索名称、描述或仓库…",
+    "searchPrompts": "搜索提示词",
+    "searchPromptsPlaceholder": "搜索名称、描述或内容…",
+    "confirmBulkDeleteTitle": "删除所选项目",
+    "confirmBulkDelete_other": "确定删除所选的 {{count}} 项？"
+  },
+  "palette": {
+    "title": "命令面板",
+    "description": "输入以切换供应商或应用、打开设置或执行操作。",
+    "placeholder": "切换供应商、应用，打开设置…",
+    "empty": "没有匹配的命令",
+    "providers": "{{app}} 供应商",
+    "current": "当前",
+    "apps": "应用",
+    "appShortcut": "{{mod}} {{n}}",
+    "actions": "操作",
+    "runHealthCheck": "运行健康检查",
+    "settings": "设置"
+  },
+  "shortcuts": {
+    "title": "键盘快捷键",
+    "description": "在 CC Switch 任意位置可用的快捷键。",
+    "palette": "打开命令面板",
+    "sheet": "显示此列表",
+    "switchApp": "切换到第 1…9 个应用",
+    "settings": "打开设置",
+    "find": "搜索供应商 / 在会话中查找",
+    "lightweight": "进入轻量模式",
+    "back": "返回 / 关闭"
   }
 }

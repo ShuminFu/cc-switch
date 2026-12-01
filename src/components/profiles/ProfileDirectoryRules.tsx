@@ -69,6 +69,7 @@ export function ProfileDirectoryRules({ profiles }: Props) {
       {rules.map((rule, index) => (
         <div key={index} className="flex items-center gap-1.5">
           <Input
+            aria-label={t("a11y.projectDirectory")}
             className="h-8 flex-1 font-mono text-xs"
             placeholder={`${t("profiles.directoryRules.pathPlaceholder")}, ${t("profiles.directoryRules.globPlaceholder")}`}
             value={rule.path}

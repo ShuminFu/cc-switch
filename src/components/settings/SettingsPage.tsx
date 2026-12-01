@@ -11,7 +11,6 @@ import {
 import { motion } from "framer-motion";
 import {
   Loader2,
-  Save,
   FolderSearch,
   Database,
   Cloud,
@@ -38,6 +37,12 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { settingsApi } from "@/lib/api";
+import {
+  SettingsSearch,
+  revealSettingsSection,
+} from "@/components/settings/SettingsSearch";
+import type { SettingsSearchEntry } from "@/components/settings/settingsSearchIndex";
+import { useDebouncedSave } from "@/hooks/useDebouncedSave";
 import { LanguageSettings } from "@/components/settings/LanguageSettings";
 import { ThemeSettings } from "@/components/settings/ThemeSettings";
 import { WindowSettings } from "@/components/settings/WindowSettings";
@@ -73,22 +78,24 @@ const UsageDashboard = lazy(() =>
 
 interface SettingsDialogProps {
   open: boolean;
+  /** Kept for callers; settings save as they change, so the page never closes itself. */
   onOpenChange: (open: boolean) => void;
   onImportSuccess?: () => void | Promise<void>;
   defaultTab?: string;
+  /** FEAT-14: a section to open and scroll to (settings search id). */
+  defaultSection?: string;
 }
 
 export function SettingsPage({
   open,
-  onOpenChange,
   onImportSuccess,
   defaultTab = "general",
+  defaultSection,
 }: SettingsDialogProps) {
   const { t } = useTranslation();
   const {
     settings,
     isLoading,
-    isSaving,
     isPortable,
     appConfigDir,
     resolvedDirs,
@@ -135,6 +142,14 @@ export function SettingsPage({
   }, [open, resetStatus, defaultTab]);
 
   useEffect(() => {
+    if (!open || !defaultSection) return;
+    const frame = requestAnimationFrame(() =>
+      revealSettingsSection(defaultSection),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [open, defaultSection, isLoading]);
+
+  useEffect(() => {
     if (requiresRestart) {
       setShowRestartPrompt(true);
     }
@@ -146,38 +161,87 @@ export function SettingsPage({
     }
   }, [activeTab]);
 
-  const closeAfterSave = useCallback(() => {
-    // 保存成功后关闭：不再重置语言，避免需要“保存两次”才生效
-    acknowledgeRestart();
-    clearSelection();
-    resetStatus();
-    onOpenChange(false);
-  }, [acknowledgeRestart, clearSelection, onOpenChange, resetStatus]);
-
-  const handleSave = useCallback(async () => {
+  // UX-08: Advanced saves like every other tab — directory edits are saved
+  // shortly after the last change, and any pending save is flushed when the
+  // tab changes or the page closes, so nothing is silently left unsaved.
+  const directoryAutoSave = useDebouncedSave(async () => {
     try {
-      const result = await saveSettings(undefined, { silent: false });
-      if (!result) return;
-      if (result.requiresRestart) {
-        setShowRestartPrompt(true);
-        return;
-      }
-      closeAfterSave();
+      await saveSettings(undefined, { silent: true });
     } catch (error) {
-      logger.error("[SettingsPage] Failed to save settings", error);
+      logger.error("[SettingsPage] Failed to save directory settings", error);
     }
-  }, [closeAfterSave, saveSettings]);
+  });
+  const { flush: flushDirectorySave, schedule: scheduleDirectorySave } =
+    directoryAutoSave;
+
+  useEffect(() => {
+    if (!open) flushDirectorySave();
+  }, [open, flushDirectorySave]);
+
+  const handleTabChange = useCallback(
+    (tab: string) => {
+      flushDirectorySave();
+      setActiveTab(tab);
+    },
+    [flushDirectorySave],
+  );
+
+  const handleSearchSelect = useCallback(
+    (entry: SettingsSearchEntry) => {
+      handleTabChange(entry.tab);
+      // Wait for the tab's content to mount before revealing the section.
+      requestAnimationFrame(() => revealSettingsSection(entry.id));
+    },
+    [handleTabChange],
+  );
+
+  const handleDirectoryChange = useCallback(
+    (...args: Parameters<typeof updateDirectory>) => {
+      updateDirectory(...args);
+      scheduleDirectorySave();
+    },
+    [updateDirectory, scheduleDirectorySave],
+  );
+  const handleAppConfigDirChange = useCallback(
+    (value?: string) => {
+      updateAppConfigDir(value);
+      scheduleDirectorySave();
+    },
+    [updateAppConfigDir, scheduleDirectorySave],
+  );
+  const handleBrowseDirectory = useCallback(
+    async (...args: Parameters<typeof browseDirectory>) => {
+      await browseDirectory(...args);
+      scheduleDirectorySave();
+    },
+    [browseDirectory, scheduleDirectorySave],
+  );
+  const handleBrowseAppConfigDir = useCallback(async () => {
+    await browseAppConfigDir();
+    scheduleDirectorySave();
+  }, [browseAppConfigDir, scheduleDirectorySave]);
+  const handleResetDirectory = useCallback(
+    async (...args: Parameters<typeof resetDirectory>) => {
+      await resetDirectory(...args);
+      scheduleDirectorySave();
+    },
+    [resetDirectory, scheduleDirectorySave],
+  );
+  const handleResetAppConfigDir = useCallback(async () => {
+    await resetAppConfigDir();
+    scheduleDirectorySave();
+  }, [resetAppConfigDir, scheduleDirectorySave]);
 
   const handleRestartLater = useCallback(() => {
     setShowRestartPrompt(false);
-    closeAfterSave();
-  }, [closeAfterSave]);
+    acknowledgeRestart();
+  }, [acknowledgeRestart]);
 
   const handleRestartNow = useCallback(async () => {
     setShowRestartPrompt(false);
+    acknowledgeRestart();
     if (import.meta.env.DEV) {
       toast.success(t("settings.devModeRestartHint"), { closeButton: true });
-      closeAfterSave();
       return;
     }
 
@@ -186,10 +250,8 @@ export function SettingsPage({
     } catch (error) {
       logger.error("[SettingsPage] Failed to restart app", error);
       toast.error(t("settings.restartFailed"));
-    } finally {
-      closeAfterSave();
     }
-  }, [closeAfterSave, t]);
+  }, [acknowledgeRestart, t]);
 
   // 通用设置即时保存（无需手动点击）
   // 使用 autoSaveSettings 避免误触发系统 API（开机自启、Claude 插件等）
@@ -233,9 +295,10 @@ export function SettingsPage({
       ) : (
         <Tabs
           value={activeTab}
-          onValueChange={setActiveTab}
+          onValueChange={handleTabChange}
           className="flex flex-col h-full"
         >
+          <SettingsSearch onSelect={handleSearchSelect} />
           <TabsList className="grid w-full grid-cols-6 mb-6 glass rounded-lg">
             <TabsTrigger value="general">
               {t("settings.tabGeneral")}
@@ -337,6 +400,7 @@ export function SettingsPage({
                     >
                       <AccordionItem
                         value="directory"
+                        data-settings-section="directory"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -356,9 +420,9 @@ export function SettingsPage({
                           <DirectorySettings
                             appConfigDir={appConfigDir}
                             resolvedDirs={resolvedDirs}
-                            onAppConfigChange={updateAppConfigDir}
-                            onBrowseAppConfig={browseAppConfigDir}
-                            onResetAppConfig={resetAppConfigDir}
+                            onAppConfigChange={handleAppConfigDirChange}
+                            onBrowseAppConfig={handleBrowseAppConfigDir}
+                            onResetAppConfig={handleResetAppConfigDir}
                             claudeDir={settings.claudeConfigDir}
                             codexDir={settings.codexConfigDir}
                             geminiDir={settings.geminiConfigDir}
@@ -366,15 +430,16 @@ export function SettingsPage({
                             opencodeDir={settings.opencodeConfigDir}
                             openclawDir={settings.openclawConfigDir}
                             hermesDir={settings.hermesConfigDir}
-                            onDirectoryChange={updateDirectory}
-                            onBrowseDirectory={browseDirectory}
-                            onResetDirectory={resetDirectory}
+                            onDirectoryChange={handleDirectoryChange}
+                            onBrowseDirectory={handleBrowseDirectory}
+                            onResetDirectory={handleResetDirectory}
                           />
                         </AccordionContent>
                       </AccordionItem>
 
                       <AccordionItem
                         value="data"
+                        data-settings-section="data"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -410,6 +475,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="backup"
+                        data-settings-section="backup"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -441,6 +507,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="cloudSync"
+                        data-settings-section="cloudSync"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -468,6 +535,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="connectivityCheck"
+                        data-settings-section="connectivityCheck"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -492,6 +560,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="logConfig"
+                        data-settings-section="logConfig"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -514,6 +583,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="healthCheck"
+                        data-settings-section="healthCheck"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -555,29 +625,6 @@ export function SettingsPage({
                 </Suspense>
               </TabsContent>
             </div>
-
-            {activeTab === "advanced" && settings && (
-              <div
-                className="shrink-0 pt-4 border-t border-border-default"
-                style={{ backgroundColor: "hsl(var(--background))" }}
-              >
-                <div className="px-6 flex items-center justify-end gap-3">
-                  <Button onClick={handleSave} disabled={isSaving}>
-                    {isSaving ? (
-                      <span className="inline-flex items-center gap-2">
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        {t("settings.saving")}
-                      </span>
-                    ) : (
-                      <>
-                        <Save className="mr-2 h-4 w-4" />
-                        {t("common.save")}
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </div>
-            )}
           </div>
         </Tabs>
       )}

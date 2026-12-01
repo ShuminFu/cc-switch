@@ -108,6 +108,7 @@ function DeferredKeyInput({
 
   return (
     <Input
+      aria-label={placeholder}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => {
@@ -483,6 +484,7 @@ export function OmoFormFields({
         }
       >
         <SelectTrigger
+          aria-label={t("a11y.modelVariant")}
           className="w-28 min-w-0 h-8 overflow-hidden text-xs shrink-0"
           title={selectedVariantLabel}
         >
@@ -685,6 +687,7 @@ export function OmoFormFields({
   }) => (
     <div className="pb-2 pl-2 pr-2">
       <Textarea
+        aria-label={t("a11y.advancedJson")}
         value={draftValue}
         onChange={(e) => setAdvancedDraft(scope, draftKey, e.target.value)}
         onBlur={(e) => {
@@ -696,7 +699,7 @@ export function OmoFormFields({
         className="font-mono text-xs min-h-[130px] py-3"
       />
       {showHint && (
-        <p className="text-[10px] text-muted-foreground mt-1">
+        <p className="text-[11px] text-muted-foreground mt-1">
           {t("omo.advancedJsonHint")}
         </p>
       )}
@@ -876,7 +879,7 @@ export function OmoFormFields({
             <div className="flex items-center gap-1 text-sm font-medium">
               {def.display}
               <span className="relative inline-flex group/tip">
-                <HelpCircle className="h-3.5 w-3.5 text-muted-foreground/60 hover:text-muted-foreground cursor-help shrink-0" />
+                <HelpCircle className="h-3.5 w-3.5 text-muted-foreground/70 hover:text-muted-foreground cursor-help shrink-0" />
                 <span className="invisible opacity-0 group-hover/tip:visible group-hover/tip:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-1 z-50 w-[260px] rounded-md bg-popover text-popover-foreground border border-border shadow-md px-3 py-2 text-xs leading-relaxed font-normal pointer-events-none">
                   {t(def.tooltipKey)}
                 </span>
@@ -1048,7 +1051,7 @@ export function OmoFormFields({
         )}
         <span className="text-sm font-semibold cursor-pointer">{title}</span>
         {typeof badge === "string" ? (
-          <Badge variant="outline" className="text-[10px] h-5">
+          <Badge variant="outline" className="text-[11px] h-5">
             {badge}
           </Badge>
         ) : (
@@ -1111,7 +1114,7 @@ export function OmoFormFields({
   const renderCustomDivider = (label: string) => (
     <div className="flex items-center gap-2 py-2">
       <div className="flex-1 border-t border-border/40" />
-      <span className="text-[10px] text-muted-foreground">{label}</span>
+      <span className="text-[11px] text-muted-foreground">{label}</span>
       <div className="flex-1 border-t border-border/40" />
     </div>
   );
@@ -1181,7 +1184,7 @@ export function OmoFormFields({
         {localFilePath && (
           <span className="ml-1 text-primary/70">
             · {t("omo.source")}{" "}
-            <span className="font-mono text-[10px]">
+            <span className="font-mono text-[11px]">
               {localFilePath.replace(/^.*\//, "")}
             </span>
           </span>
@@ -1247,7 +1250,7 @@ export function OmoFormFields({
           !otherFieldsOpen && otherFieldsStr.trim() ? (
             <Badge
               variant="secondary"
-              className="text-[10px] h-5 font-mono max-w-[200px] truncate"
+              className="text-[11px] h-5 font-mono max-w-[200px] truncate"
             >
               {otherFieldsStr.trim().slice(0, 40)}
               {otherFieldsStr.trim().length > 40 ? "..." : ""}
@@ -1257,13 +1260,14 @@ export function OmoFormFields({
         children: (
           <>
             <Textarea
+              aria-label={t("omo.otherFields")}
               value={otherFieldsStr}
               onChange={(e) => onOtherFieldsStrChange(e.target.value)}
               placeholder='{ "custom_key": "value" }'
               className="font-mono text-xs min-h-[60px]"
             />
             {isSlim && (
-              <p className="mt-1 text-[10px] text-muted-foreground">
+              <p className="mt-1 text-[11px] text-muted-foreground">
                 {t("omo.slimOtherFieldsHint")}
               </p>
             )}

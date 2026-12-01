@@ -28,6 +28,10 @@ import { isMac } from "@/lib/platform";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
+import { SessionExportMenu } from "./SessionExportMenu";
+import { SessionFindBar } from "./SessionFindBar";
+import { useSessionFind } from "./useSessionFind";
+import { isTextEditableTarget } from "@/utils/domUtils";
 import {
   extractCodexPromptPreview,
   formatSessionMessagePreview,
@@ -81,11 +85,35 @@ export function SessionDetail({
     gap: 12,
   });
 
+  // FEAT-16: find in this session (Ctrl/Cmd+F)
+  const find = useSessionFind(messages, (index) =>
+    virtualizer.scrollToIndex(index, { align: "center" }),
+  );
+  const { open: openFind, close: closeFind } = find;
+
   useEffect(() => {
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
-  }, [selectedKey]);
+    closeFind();
+  }, [selectedKey, closeFind]);
+
+  useEffect(() => {
+    if (!selectedSession) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f")
+        return;
+      const active = document.activeElement;
+      // Leave Ctrl+F to other search boxes (e.g. the session list's).
+      if (isTextEditableTarget(active) && !detailRef.current?.contains(active))
+        return;
+      event.preventDefault();
+      openFind();
+    };
+    globalThis.addEventListener("keydown", onKeyDown);
+    return () => globalThis.removeEventListener("keydown", onKeyDown);
+  }, [selectedSession, openFind]);
 
   const isCodexSession = selectedSession?.providerId === "codex";
 
@@ -257,6 +285,7 @@ export function SessionDetail({
 
               {/* 右侧：操作按钮组 */}
               <div className="flex items-center gap-2 shrink-0">
+                <SessionExportMenu session={selectedSession} />
                 {isMac() && (
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -350,6 +379,7 @@ export function SessionDetail({
                     </Badge>
                   </div>
                 </div>
+                <SessionFindBar find={find} />
                 <div
                   ref={scrollContainerRef}
                   className="flex-1 overflow-y-auto px-4 pb-4 min-w-0"
@@ -360,7 +390,7 @@ export function SessionDetail({
                     </div>
                   ) : messages.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
-                      <MessageSquare className="size-8 text-muted-foreground/50 mb-2" />
+                      <MessageSquare className="size-8 text-muted-foreground/70 mb-2" />
                       <p className="text-sm text-muted-foreground">
                         {t("sessionManager.emptySession")}
                       </p>
@@ -387,8 +417,11 @@ export function SessionDetail({
                         >
                           <SessionMessageItem
                             message={messages[virtualRow.index]}
-                            isActive={activeMessageIndex === virtualRow.index}
-                            searchQuery={search}
+                            isActive={
+                              activeMessageIndex === virtualRow.index ||
+                              find.activeMessageIndex === virtualRow.index
+                            }
+                            searchQuery={find.query.trim() || search}
                             onCopy={handleMessageCopy}
                           />
                         </div>

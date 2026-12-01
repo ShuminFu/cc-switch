@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ExternalLink, Download, Trash2, Loader2 } from "lucide-react";
 import type { DiscoverableSkill } from "@/lib/api/skills";
+import { formatNumber } from "@/lib/locale";
 
 type SkillCardSkill = DiscoverableSkill & { installed: boolean };
 
@@ -78,7 +79,7 @@ export function SkillCard({
               {skill.repoOwner && skill.repoName && (
                 <Badge
                   variant="outline"
-                  className="shrink-0 text-[10px] px-1.5 py-0 h-4 border-border-default"
+                  className="shrink-0 text-[11px] px-1.5 py-0 h-4 border-border-default"
                 >
                   {skill.repoOwner}/{skill.repoName}
                 </Badge>
@@ -86,10 +87,10 @@ export function SkillCard({
               {typeof installs === "number" && (
                 <Badge
                   variant="secondary"
-                  className="shrink-0 text-[10px] px-1.5 py-0 h-4"
+                  className="shrink-0 text-[11px] px-1.5 py-0 h-4"
                 >
                   <Download className="h-2.5 w-2.5 mr-0.5" />
-                  {installs.toLocaleString()}
+                  {formatNumber(installs)}
                 </Badge>
               )}
             </div>

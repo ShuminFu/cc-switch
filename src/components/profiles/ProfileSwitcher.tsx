@@ -15,7 +15,6 @@ import {
 } from "@/components/ui/popover";
 import {
   Command,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
@@ -141,13 +140,20 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
                   error={profilesQuery.error}
                   onRetry={profilesQuery.refetch}
                 />
-              ) : (
-                <CommandEmpty>
-                  {profilesQuery.isLoading
-                    ? t("common.loading")
-                    : t("profiles.empty")}
-                </CommandEmpty>
-              )}
+              ) : profilesQuery.isLoading ? (
+                // Not a CommandEmpty: the always-listed "create from current"
+                // item would keep it hidden.
+                <div
+                  role="status"
+                  className="py-4 text-center text-sm text-muted-foreground"
+                >
+                  {t("common.loading")}
+                </div>
+              ) : profiles.length === 0 ? (
+                <div className="py-4 text-center text-sm text-muted-foreground">
+                  {t("profiles.empty")}
+                </div>
+              ) : null}
               {profiles.length > 0 && (
                 <CommandGroup>
                   {profiles.map((profile) => (
@@ -235,6 +241,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
           </DialogHeader>
           <div className="px-6 pt-3">
             <Input
+              aria-label={t("a11y.profileName")}
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               placeholder={t("profiles.namePlaceholder")}

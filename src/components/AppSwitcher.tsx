@@ -1,3 +1,5 @@
+import { useRef, type KeyboardEvent } from "react";
+import { useTranslation } from "react-i18next";
 import type { AppId } from "@/lib/api";
 import type { VisibleApps } from "@/types";
 import { ProviderIcon } from "@/components/ProviderIcon";
@@ -28,6 +30,8 @@ export function AppSwitcher({
   visibleApps,
   compact,
 }: AppSwitcherProps) {
+  const { t } = useTranslation();
+  const buttonRefs = useRef<Map<AppId, HTMLButtonElement>>(new Map());
   const handleSwitch = (app: AppId) => {
     if (app === activeApp) return;
     localStorage.setItem(STORAGE_KEY, app);
@@ -52,8 +56,44 @@ export function AppSwitcher({
     return visibleApps[app];
   });
 
+  // A11Y-04: one tab stop for the whole switcher (roving tabindex); arrow
+  // keys, Home and End move between apps, Enter / Space switch.
+  const tabStop = appsToShow.includes(activeApp) ? activeApp : appsToShow[0];
+  const handleKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    app: AppId,
+  ) => {
+    const index = appsToShow.indexOf(app);
+    let next: number | null = null;
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        next = (index + 1) % appsToShow.length;
+        break;
+      case "ArrowLeft":
+      case "ArrowUp":
+        next = (index - 1 + appsToShow.length) % appsToShow.length;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = appsToShow.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    buttonRefs.current.get(appsToShow[next])?.focus();
+  };
+
   return (
-    <div className="inline-flex bg-muted rounded-xl p-1 gap-1">
+    <div
+      role="toolbar"
+      aria-label={t("a11y.appSwitcher")}
+      aria-orientation="horizontal"
+      className="inline-flex bg-muted rounded-xl p-1 gap-1"
+    >
       {appsToShow.map((app) => {
         const badgeConfig = APP_BADGE_ICON[app];
         const BadgeIcon = badgeConfig?.icon;
@@ -61,7 +101,15 @@ export function AppSwitcher({
         return (
           <button
             key={app}
+            ref={(el) => {
+              if (el) buttonRefs.current.set(app, el);
+              else buttonRefs.current.delete(app);
+            }}
             type="button"
+            aria-pressed={isActive}
+            aria-label={appDisplayName[app]}
+            tabIndex={app === tabStop ? 0 : -1}
+            onKeyDown={(event) => handleKeyDown(event, app)}
             onClick={() => handleSwitch(app)}
             className={cn(
               "group inline-flex items-center px-3 h-8 rounded-md text-sm font-medium transition-all duration-200",
