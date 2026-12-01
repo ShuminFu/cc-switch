@@ -22,6 +22,14 @@ fn get_unix_timestamp() -> Result<i64, AppError> {
 
 pub struct PromptService;
 
+/// EX-05: tell local API subscribers.
+fn publish_prompt_changed(app: &AppType, id: &str, enabled: bool) {
+    crate::local_api::events::publish(
+        "prompt-changed",
+        serde_json::json!({ "app": app.as_str(), "promptId": id, "enabled": enabled }),
+    );
+}
+
 impl PromptService {
     pub fn get_prompts(
         state: &AppState,
@@ -201,7 +209,9 @@ impl PromptService {
             state.db.save_prompt(app.as_str(), prompt)?;
         }
 
-        write_apps(state, &affected)
+        write_apps(state, &affected)?;
+        publish_prompt_changed(&app, id, true);
+        Ok(())
     }
 
     /// AG-13: enable or disable one prompt without touching the others
@@ -228,7 +238,9 @@ impl PromptService {
         }
         prompt.enabled = enabled;
         state.db.save_prompt(app.as_str(), &prompt)?;
-        write_apps(state, &prompt.apps(app.as_str()))
+        write_apps(state, &prompt.apps(app.as_str()))?;
+        publish_prompt_changed(&app, id, enabled);
+        Ok(())
     }
 
     /// AG-13: order of the composed prompts (ids first to last).

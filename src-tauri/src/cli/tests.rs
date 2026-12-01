@@ -416,3 +416,224 @@ fn run_starts_the_cli_without_switching() {
     assert_eq!(code, exit::FAILED);
     assert!(err.contains("Missing"), "{err}");
 }
+
+// ---- QA-05 / EX-05 ---------------------------------------------------------
+
+/// The generated CLI reference, `--help`, the parser and the completions
+/// all follow `cli::spec`.
+#[test]
+fn cli_reference_matches_the_spec() {
+    crate::local_api::spec_tests::check_generated_block(
+        "docs/reference/cli.md",
+        &spec::render_markdown(),
+    );
+    let help = spec::usage();
+    let mut first_words = Vec::new();
+    for c in spec::COMMANDS {
+        assert!(help.contains(c.usage), "--help lacks {}", c.usage);
+        let (cmd, _) = parse(&args(c.example)).unwrap_or_else(|e| panic!("{}: {e}", c.usage));
+        assert_ne!(cmd, Command::Help, "{}", c.usage);
+        assert_eq!(
+            c.example[0],
+            c.usage.split(' ').next().unwrap(),
+            "example of {}",
+            c.usage
+        );
+        let word = c.usage.split(' ').next().unwrap();
+        if !first_words.contains(&word) {
+            first_words.push(word);
+        }
+    }
+    first_words.push("help");
+    let mut completed: Vec<&str> = completions::COMMANDS.split(' ').collect();
+    completed.sort_unstable();
+    first_words.sort_unstable();
+    assert_eq!(completed, first_words, "completions::COMMANDS");
+    for o in spec::OPTIONS {
+        let long = o
+            .flag
+            .split([' ', ','])
+            .find(|w| w.starts_with("--"))
+            .unwrap();
+        assert!(help.contains(long));
+        for shell in ["bash", "zsh", "fish", "pwsh"] {
+            let script = completions::script(shell).unwrap();
+            let name = long.trim_start_matches("--");
+            assert!(
+                script.contains(long) || script.contains(&format!("-l {name}")),
+                "{shell} completion lacks {long}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parses_v2_commands() {
+    let p = |list: &[&str]| parse(&args(list)).unwrap();
+    assert_eq!(p(&["proxy", "start"]).0, Command::ProxyStart);
+    let (cmd, opts) = p(&["proxy", "stop", "--restore"]);
+    assert_eq!(cmd, Command::ProxyStop);
+    assert!(opts.restore);
+    assert_eq!(
+        p(&["mcp", "disable", "fetch", "codex"]).0,
+        Command::McpToggle {
+            server: "fetch".into(),
+            app: "codex".into(),
+            enabled: false
+        }
+    );
+    assert_eq!(
+        p(&["prompts", "enable", "claude", "Writer"]).0,
+        Command::PromptsToggle {
+            app: "claude".into(),
+            prompt: "Writer".into(),
+            enabled: true
+        }
+    );
+    let (cmd, opts) = p(&["pin", "set", "claude", "Kimi", "--dir=/x"]);
+    assert_eq!(
+        cmd,
+        Command::PinSet {
+            app: "claude".into(),
+            provider: "Kimi".into()
+        }
+    );
+    assert_eq!(opts.dir.as_deref(), Some("/x"));
+    let (cmd, opts) = p(&["events", "provider-switched", "--count", "2"]);
+    assert_eq!(
+        cmd,
+        Command::Events {
+            names: vec!["provider-switched".into()]
+        }
+    );
+    assert_eq!(opts.count, Some(2));
+    assert!(parse(&args(&["events", "--count", "x"])).is_err());
+    assert!(parse(&args(&["mcp", "enable", "fetch"])).is_err());
+    assert!(parse(&args(&["proxy", "restart"])).is_err());
+    assert!(parse(&args(&["pin", "set", "claude"])).is_err());
+    assert!(Command::ProxyStop.is_mutation() && !Command::McpList.is_mutation());
+}
+
+/// Every v2 command against the running app (local API).
+#[test]
+#[serial]
+fn v2_commands_drive_the_running_app() {
+    let home = TestHome::new();
+    let db = Arc::new(Database::memory().unwrap());
+    seed(&db);
+    db.save_mcp_server(&crate::app_config::McpServer {
+        id: "fetch".into(),
+        name: "Fetch".into(),
+        server: serde_json::json!({ "command": "uvx", "env": { "K": "sk-hidden" } }),
+        apps: crate::app_config::McpApps::default(),
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: Vec::new(),
+    })
+    .unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let mut config = db.get_proxy_config().await.unwrap();
+        config.listen_port = 0;
+        db.update_proxy_config(config).await.unwrap();
+    });
+    let state = crate::store::AppState::new(db.clone());
+    crate::services::PromptService::upsert_prompt(
+        &state,
+        crate::app_config::AppType::Claude,
+        "w",
+        crate::prompt::Prompt {
+            id: "w".into(),
+            name: "Writer".into(),
+            content: "write".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let token = "cli-token-0123456789abcdef0123456789";
+    let endpoint = rt.block_on(start_test_server(
+        state,
+        Arc::new(RecordingSink::default()),
+        token,
+        home.dir.path(),
+    ));
+    crate::local_api::write_discovery_for(&endpoint, token).unwrap();
+
+    let ok = |list: &[&str]| {
+        let (code, out, err) = run_cli(list);
+        assert_eq!(code, exit::OK, "{list:?}: {err}");
+        out
+    };
+    let out = ok(&["mcp", "list"]);
+    assert_eq!(out, "Fetch  (fetch, stdio): off\n");
+    assert!(!ok(&["--json", "mcp", "list"]).contains("sk-hidden"));
+    assert_eq!(
+        ok(&["--yes", "mcp", "enable", "fetch", "codex"]),
+        "Enabled MCP server Fetch for codex.\n"
+    );
+    assert!(db.get_all_mcp_servers().unwrap()["fetch"].apps.codex);
+    assert_eq!(
+        ok(&["prompts", "list", "claude"]),
+        "claude:\n    Writer  (w)\n"
+    );
+    assert_eq!(
+        ok(&["-y", "prompts", "enable", "claude", "writer"]),
+        "Enabled claude prompt Writer.\n"
+    );
+    assert_eq!(ok(&["budgets"]), "no budgets\n");
+    assert!(ok(&["session", "cost", "s1"]).starts_with("session s1: 0 requests, $0,"));
+    assert!(ok(&["--yes", "proxy", "start"]).starts_with("proxy: running on "));
+    assert_eq!(ok(&["--yes", "proxy", "stop"]), "proxy: stopped\n");
+
+    let project = home.dir.path().join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let dir = project.display().to_string();
+    let out = ok(&["--yes", "pin", "set", "claude", "Second", "--dir", &dir]);
+    assert!(out.starts_with("Pinned claude to Second in "), "{out}");
+    assert_eq!(
+        ok(&["pin", "list", "--dir", &dir]),
+        "claude: Second  (file)\n"
+    );
+    ok(&["--yes", "pin", "remove", "claude", "--dir", &dir]);
+    assert!(ok(&["pin", "list", "--dir", &dir]).starts_with("no pins in "));
+
+    // `events`: a switch made elsewhere shows up, then the CLI exits.
+    let db2 = db.clone();
+    let switcher = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let state = crate::store::AppState::new(db2);
+        crate::services::ProviderService::switch(&state, crate::app_config::AppType::Claude, "p2")
+            .unwrap();
+    });
+    let (code, out, err) = run_cli(&["--json", "events", "provider-switched", "--count", "1"]);
+    switcher.join().unwrap();
+    assert_eq!(code, exit::OK, "{err}");
+    let ev: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(ev["event"], "provider-switched");
+    assert_eq!(ev["data"]["providerId"], "p2");
+    let (code, _, err) = run_cli(&["events", "bogus", "--count", "1"]);
+    assert_eq!(code, exit::FAILED);
+    assert!(err.contains("unknown event"), "{err}");
+    drop(rt);
+}
+
+/// `events` needs the app; the other v2 commands also work on the database.
+#[test]
+#[serial]
+fn v2_commands_in_database_mode() {
+    let _home = TestHome::new();
+    {
+        let db = Database::init().unwrap();
+        seed(&db);
+    }
+    let (code, out, err) = run_cli(&["--direct", "budgets"]);
+    assert_eq!(code, exit::OK, "{err}");
+    assert_eq!(out, "no budgets\n");
+    let (code, out, _) = run_cli(&["--direct", "mcp", "list"]);
+    assert_eq!(code, exit::OK);
+    assert_eq!(out, "no MCP servers\n");
+    let (code, _, err) = run_cli(&["--direct", "events"]);
+    assert_eq!(code, exit::UNREACHABLE);
+    assert!(err.contains("running CC Switch"), "{err}");
+}

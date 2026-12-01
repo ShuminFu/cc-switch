@@ -44,6 +44,9 @@ pub fn init(handle: AppHandle) {
 /// 调用方**不**需要持有 AppHandle，可以从任意线程/任意写入路径调用。
 /// 内部 200ms 防抖合并，绝不阻塞调用线程。
 pub fn notify_log_recorded() {
+    // EX-05: local API subscribers (works without a window, e.g. in tests).
+    static API_SCHEDULED: AtomicBool = AtomicBool::new(false);
+    crate::local_api::events::publish_coalesced(&API_SCHEDULED, EVENT_USAGE_LOG_RECORDED);
     // AppHandle 未注入（典型出现在单元测试或 setup 之前）：直接放弃。
     let Some(handle) = APP_HANDLE.get() else {
         return;
@@ -89,6 +92,8 @@ pub fn proxy_state_notification_count() -> u64 {
 /// [`notify_log_recorded`]; never blocks the caller).
 pub fn notify_proxy_state_changed() {
     PROXY_STATE_NOTIFICATIONS.fetch_add(1, Ordering::Relaxed);
+    static API_SCHEDULED: AtomicBool = AtomicBool::new(false);
+    crate::local_api::events::publish_coalesced(&API_SCHEDULED, EVENT_PROXY_STATE_CHANGED);
     let Some(handle) = APP_HANDLE.get() else {
         return;
     };

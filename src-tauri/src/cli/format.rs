@@ -167,13 +167,186 @@ pub fn human(cmd: &Command, v: &Value, remote: bool) -> String {
                 n(v, "totalCacheReadTokens"),
             ));
         }
+        Command::ProxyStart => out.push_str(&format!(
+            "proxy: running on {}:{}\n",
+            s(v, "address"),
+            n(v, "port")
+        )),
+        Command::ProxyStop => out.push_str(
+            if v.get("restored").and_then(Value::as_bool) == Some(true) {
+                "proxy: stopped, live configs restored\n"
+            } else {
+                "proxy: stopped\n"
+            },
+        ),
+        Command::Budgets
+        | Command::SessionCost { .. }
+        | Command::McpList
+        | Command::McpToggle { .. }
+        | Command::PromptsList { .. }
+        | Command::PromptsToggle { .. }
+        | Command::PinList
+        | Command::PinSet { .. }
+        | Command::PinRemove { .. } => v2(cmd, v, &mut out),
         Command::Help
         | Command::Version
         | Command::Hook { .. }
         | Command::Statusline { .. }
         | Command::Completions { .. }
         | Command::Run { .. }
+        | Command::Events { .. }
         | Command::Complete { .. } => {}
     }
     out
+}
+
+fn f(v: &Value, key: &str) -> f64 {
+    v.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn on(v: &Value, key: &str) -> bool {
+    v.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    v.get(key).and_then(Value::as_array).into_iter().flatten()
+}
+
+/// EX-05 commands.
+fn v2(cmd: &Command, v: &Value, out: &mut String) {
+    match cmd {
+        Command::Budgets => {
+            if list(v, "budgets").next().is_none() {
+                out.push_str("no budgets\n");
+            }
+            for b in list(v, "budgets") {
+                let budget = b.get("budget").cloned().unwrap_or_default();
+                out.push_str(&format!(
+                    "{}: ${:.2} / ${:.2} ({:.0}%){}  [{}]{}\n",
+                    s(&budget, "name"),
+                    f(b, "spentUsd"),
+                    f(&budget, "amountUsd"),
+                    f(b, "percent"),
+                    if on(b, "exceeded") { " exceeded" } else { "" },
+                    s(b, "periodKey"),
+                    if budget.get("enabled").and_then(Value::as_bool) == Some(false) {
+                        " (off)"
+                    } else {
+                        ""
+                    },
+                ));
+            }
+        }
+        Command::SessionCost { .. } => out.push_str(&format!(
+            "session {}: {} requests, ${}, {} input / {} output tokens, {} cache read\n",
+            s(v, "sessionId"),
+            n(v, "requests"),
+            s(v, "totalCostUsd"),
+            n(v, "inputTokens"),
+            n(v, "outputTokens"),
+            n(v, "cacheReadTokens"),
+        )),
+        Command::McpList => {
+            if list(v, "servers").next().is_none() {
+                out.push_str("no MCP servers\n");
+            }
+            for server in list(v, "servers") {
+                let apps: Vec<&str> = server
+                    .get("apps")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, on)| on.as_bool() == Some(true))
+                    .map(|(app, _)| app.as_str())
+                    .collect();
+                out.push_str(&format!(
+                    "{}  ({}, {}): {}\n",
+                    s(server, "name"),
+                    s(server, "id"),
+                    s(server, "transport"),
+                    if apps.is_empty() {
+                        "off".to_string()
+                    } else {
+                        apps.join(", ")
+                    }
+                ));
+            }
+        }
+        Command::McpToggle { .. } => out.push_str(&format!(
+            "{} MCP server {} for {}.\n",
+            if on(v, "enabled") {
+                "Enabled"
+            } else {
+                "Disabled"
+            },
+            s(v, "serverName"),
+            s(v, "app")
+        )),
+        Command::PromptsList { .. } => {
+            out.push_str(&format!(
+                "{}{}:\n",
+                s(v, "app"),
+                if on(v, "compose") {
+                    " (composition on)"
+                } else {
+                    ""
+                }
+            ));
+            for p in list(v, "prompts") {
+                let mark = if on(p, "enabled") { '*' } else { ' ' };
+                let shared = p
+                    .get("ownerApp")
+                    .and_then(Value::as_str)
+                    .map(|o| format!("  [from {o}]"))
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "  {mark} {}  ({}){shared}\n",
+                    s(p, "name"),
+                    s(p, "id")
+                ));
+            }
+        }
+        Command::PromptsToggle { .. } => out.push_str(&format!(
+            "{} {} prompt {}.\n",
+            if on(v, "enabled") {
+                "Enabled"
+            } else {
+                "Disabled"
+            },
+            s(v, "app"),
+            s(v, "promptName")
+        )),
+        Command::PinList => {
+            if list(v, "pins").next().is_none() {
+                out.push_str(&format!("no pins in {}\n", s(v, "dir")));
+            }
+            for p in list(v, "pins") {
+                let mode = p
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .map(|m| format!("  ({m})"))
+                    .unwrap_or_else(|| "  (not applied on this device)".into());
+                out.push_str(&format!("{}: {}{mode}\n", s(p, "app"), s(p, "provider")));
+            }
+        }
+        Command::PinSet { .. } => {
+            out.push_str(&format!(
+                "Pinned {} to {} in {} ({}).\n",
+                s(v, "app"),
+                s(v, "provider"),
+                s(v, "dir"),
+                s(v, "mode")
+            ));
+            warnings(v, out);
+            if let Some(hint) = v.get("hint").and_then(Value::as_str) {
+                out.push_str(&format!("use: {hint}\n"));
+            }
+        }
+        Command::PinRemove { .. } => out.push_str(&format!(
+            "Removed the {} pin in {}.\n",
+            s(v, "app"),
+            s(v, "dir")
+        )),
+        _ => {}
+    }
 }

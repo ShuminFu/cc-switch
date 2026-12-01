@@ -1,40 +1,23 @@
 //! The API's methods. Shared by the socket server and the CLI's direct
 //! database mode, so both go through the same services as the UI.
 //!
-//! | method | params | kind |
-//! |---|---|---|
-//! | `app.info` | – | read |
-//! | `apps.list` | – | read |
-//! | `providers.list` | `app` | read |
-//! | `providers.switch` | `app`, `provider` (id or name) | mutation |
-//! | `profiles.list` | – | read |
-//! | `profiles.activate` | `profile` (id or name), `scope`?, `cwd`? | mutation |
-//! | `proxy.status` | – | read |
-//! | `usage.today` | `app`? | read |
+//! Names, parameters and results are described once in [`super::spec`]
+//! (generated into `docs/reference/local-api.md`); `dispatch` refuses
+//! anything not listed there. Protocol v2 methods live in
+//! [`super::methods_v2`].
 
 use std::str::FromStr;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use super::methods_v2 as v2;
 use super::EventSink;
 use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::services::profile::{ProfileScope, ProfileService};
 use crate::services::ProviderService;
 use crate::store::AppState;
-
-/// Every method name, with whether it changes state.
-pub const METHODS: &[(&str, bool)] = &[
-    ("app.info", false),
-    ("apps.list", false),
-    ("providers.list", false),
-    ("providers.switch", true),
-    ("profiles.list", false),
-    ("profiles.activate", true),
-    ("proxy.status", false),
-    ("usage.today", false),
-];
 
 #[derive(Clone)]
 pub struct ApiContext {
@@ -54,7 +37,7 @@ impl From<AppError> for MethodError {
     }
 }
 
-fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, AppError> {
+pub(super) fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, AppError> {
     params
         .get(key)
         .and_then(Value::as_str)
@@ -63,13 +46,13 @@ fn str_param<'a>(params: &'a Value, key: &str) -> Result<&'a str, AppError> {
         .ok_or_else(|| AppError::InvalidInput(format!("missing parameter: {key}")))
 }
 
-fn app_param(params: &Value) -> Result<AppType, AppError> {
+pub(super) fn app_param(params: &Value) -> Result<AppType, AppError> {
     AppType::from_str(str_param(params, "app")?)
 }
 
 /// Service calls take blocking locks (and `ProviderService::switch` uses
 /// `block_on`), so they run on the blocking pool.
-async fn blocking<T, F>(ctx: &ApiContext, f: F) -> Result<T, AppError>
+pub(super) async fn blocking<T, F>(ctx: &ApiContext, f: F) -> Result<T, AppError>
 where
     T: Send + 'static,
     F: FnOnce(ApiContext) -> Result<T, AppError> + Send + 'static,
@@ -80,14 +63,32 @@ where
         .map_err(|e| AppError::Message(format!("local API task failed: {e}")))?
 }
 
+/// Optional boolean parameter (`default` when absent).
+pub(super) fn bool_param(params: &Value, key: &str, default: bool) -> Result<bool, AppError> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(AppError::InvalidInput(format!(
+            "parameter {key} must be true or false"
+        ))),
+    }
+}
+
 pub async fn dispatch(ctx: &ApiContext, method: &str, params: Value) -> Result<Value, MethodError> {
+    if super::spec::method(method).is_none() {
+        return Err(MethodError::NotFound);
+    }
     let result = match method {
         "app.info" => Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "protocol": super::PROTOCOL_VERSION,
+            "minProtocol": super::MIN_PROTOCOL_VERSION,
             "portable": crate::portable::is_portable(),
             "dataDir": crate::config::get_app_config_dir(),
-            "methods": METHODS.iter().map(|(m, mutation)| json!({"name": m, "mutation": mutation})).collect::<Vec<_>>(),
+            "methods": super::spec::METHODS.iter().map(|m| json!({
+                "name": m.name, "mutation": m.mutation, "since": m.since,
+            })).collect::<Vec<_>>(),
+            "events": super::spec::EVENTS.iter().map(|e| e.name).collect::<Vec<_>>(),
         })),
         "apps.list" => Ok(Value::Array(
             crate::app_adapter::adapters()
@@ -100,6 +101,20 @@ pub async fn dispatch(ctx: &ApiContext, method: &str, params: Value) -> Result<V
         "profiles.activate" => activate_profile(ctx, params).await,
         "proxy.status" => proxy_status(&ctx.state).await,
         "usage.today" => blocking(ctx, move |c| usage_today(&c.state, &params)).await,
+        "proxy.start" => v2::proxy_start(ctx).await,
+        "proxy.stop" => v2::proxy_stop(ctx, &params).await,
+        "mcp.list" => blocking(ctx, |c| v2::mcp_list(&c.state)).await,
+        "mcp.toggle" => blocking(ctx, move |c| v2::mcp_toggle(&c.state, &params)).await,
+        "prompts.list" => blocking(ctx, move |c| v2::prompts_list(&c.state, &params)).await,
+        "prompts.enable" => blocking(ctx, move |c| v2::prompts_enable(&c.state, &params)).await,
+        "budgets.list" => blocking(ctx, |c| v2::budgets_list(&c.state)).await,
+        "sessions.cost" => blocking(ctx, move |c| v2::session_cost(&c.state, &params)).await,
+        "pins.list" => blocking(ctx, move |_| v2::pins_list(&params)).await,
+        "pins.set" => blocking(ctx, move |c| v2::pins_set(&c.state, &params)).await,
+        "pins.remove" => blocking(ctx, move |c| v2::pins_remove(&c.state, &params)).await,
+        // Handled per connection by the server; reaching here means the
+        // CLI's database mode, which has no running app to listen to.
+        "events.subscribe" | "events.unsubscribe" => Err(v2::events_need_app()),
         _ => return Err(MethodError::NotFound),
     };
     result.map_err(MethodError::App)

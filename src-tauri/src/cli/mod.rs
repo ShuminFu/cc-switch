@@ -7,8 +7,10 @@
 //! the GUI uses.
 
 mod completions;
+mod events;
 mod format;
 mod run;
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -33,43 +35,6 @@ pub mod exit {
     pub const UNREACHABLE: i32 = 3;
 }
 
-const USAGE: &str = "\
-cc-switch-cli — control CC Switch from the terminal
-
-USAGE:
-    cc-switch-cli [OPTIONS] <COMMAND>
-
-COMMANDS:
-    status                         Show whether the app is running and where data lives
-    list [APP]                     List providers (all apps, or one app)
-    switch <APP> <PROVIDER>        Switch APP to PROVIDER (id or name)
-    profile list                   List projects
-    profile activate <PROJECT>     Activate a project (id or name)
-    proxy status                   Show the local proxy status
-    usage today [APP]              Show today's usage
-    run [--app APP] [--provider <PROVIDER>] [--cwd DIR] [-- ARGS...]
-                                   Start APP's CLI once with PROVIDER (no switch;
-                                   claude, codex, gemini, grokbuild; default claude;
-                                   without --provider: the project's pin, AG-01)
-    hook <SHELL>                   Print the project hook for bash|zsh|fish|pwsh
-    statusline                     Claude Code status line: reads its JSON on stdin and
-                                   prints provider, session cost, today and budget
-    statusline install|uninstall   Add / remove it in ~/.claude/settings.json
-    completions <SHELL>            Print shell completions for bash|zsh|fish|pwsh
-
-OPTIONS:
-    --scope <SCOPE>    Project scope: claude (default), codex, claude-desktop
-    -y, --yes          Do not ask for confirmation (required when not on a terminal)
-    -q, --quiet        Print only errors
-    --json             Print machine-readable JSON
-    --direct           Work on the database even if the app is running
-    --remote           Fail instead of opening the database when the app is closed
-    -h, --help         Show this help
-    -V, --version      Show the version
-
-APPS: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes
-";
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Options {
     pub json: bool,
@@ -78,6 +43,12 @@ pub struct Options {
     pub direct: bool,
     pub remote: bool,
     pub scope: Option<String>,
+    /// `proxy stop --restore`.
+    pub restore: bool,
+    /// Project folder for `pin` (default: current folder).
+    pub dir: Option<String>,
+    /// `events --count N`.
+    pub count: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +70,38 @@ pub enum Command {
     ProxyStatus,
     UsageToday {
         app: Option<String>,
+    },
+    // ---- EX-05 (local API v2) ----
+    ProxyStart,
+    ProxyStop,
+    Budgets,
+    SessionCost {
+        session: String,
+    },
+    McpList,
+    McpToggle {
+        server: String,
+        app: String,
+        enabled: bool,
+    },
+    PromptsList {
+        app: String,
+    },
+    PromptsToggle {
+        app: String,
+        prompt: String,
+        enabled: bool,
+    },
+    PinList,
+    PinSet {
+        app: String,
+        provider: String,
+    },
+    PinRemove {
+        app: String,
+    },
+    Events {
+        names: Vec<String>,
     },
     Hook {
         shell: String,
@@ -127,7 +130,17 @@ pub enum Command {
 
 impl Command {
     fn is_mutation(&self) -> bool {
-        matches!(self, Self::Switch { .. } | Self::ProfileActivate { .. })
+        matches!(
+            self,
+            Self::Switch { .. }
+                | Self::ProfileActivate { .. }
+                | Self::ProxyStart
+                | Self::ProxyStop
+                | Self::McpToggle { .. }
+                | Self::PromptsToggle { .. }
+                | Self::PinSet { .. }
+                | Self::PinRemove { .. }
+        )
     }
 }
 
@@ -159,6 +172,16 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
                 opts.scope = Some(it.next().ok_or("--scope needs a value")?.clone());
             }
             s if s.starts_with("--scope=") => opts.scope = Some(s["--scope=".len()..].to_string()),
+            "--restore" => opts.restore = true,
+            "--dir" => opts.dir = Some(it.next().ok_or("--dir needs a value")?.clone()),
+            s if s.starts_with("--dir=") => opts.dir = Some(s["--dir=".len()..].to_string()),
+            "--count" => {
+                let n = it.next().ok_or("--count needs a value")?;
+                opts.count = Some(
+                    n.parse()
+                        .map_err(|_| format!("--count: not a number: {n}"))?,
+                );
+            }
             "--" => pos.extend(it.by_ref().cloned()),
             s if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option: {s}")),
             _ => pos.push(arg.clone()),
@@ -193,6 +216,46 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
         },
         ["profile", ..] => return Err("usage: profile list | profile activate <PROJECT>".into()),
         ["proxy", "status"] | ["proxy"] => Command::ProxyStatus,
+        ["proxy", "start"] => Command::ProxyStart,
+        ["proxy", "stop"] => Command::ProxyStop,
+        ["proxy", ..] => return Err("usage: proxy status | start | stop [--restore]".into()),
+        ["budgets"] | ["budgets", "list"] => Command::Budgets,
+        ["session", "cost", session] => Command::SessionCost {
+            session: session.to_string(),
+        },
+        ["session", ..] => return Err("usage: session cost <SESSION>".into()),
+        ["mcp"] | ["mcp", "list"] => Command::McpList,
+        ["mcp", action @ ("enable" | "disable"), server, app] => Command::McpToggle {
+            server: server.to_string(),
+            app: app.to_string(),
+            enabled: *action == "enable",
+        },
+        ["mcp", ..] => return Err("usage: mcp list | mcp enable|disable <SERVER> <APP>".into()),
+        ["prompts", "list", app] => Command::PromptsList {
+            app: app.to_string(),
+        },
+        ["prompts", action @ ("enable" | "disable"), app, prompt] => Command::PromptsToggle {
+            app: app.to_string(),
+            prompt: prompt.to_string(),
+            enabled: *action == "enable",
+        },
+        ["prompts", ..] => {
+            return Err("usage: prompts list <APP> | prompts enable|disable <APP> <PROMPT>".into())
+        }
+        ["pin"] | ["pin", "list"] => Command::PinList,
+        ["pin", "set", app, provider] => Command::PinSet {
+            app: app.to_string(),
+            provider: provider.to_string(),
+        },
+        ["pin", "remove", app] => Command::PinRemove {
+            app: app.to_string(),
+        },
+        ["pin", ..] => {
+            return Err("usage: pin list | pin set <APP> <PROVIDER> | pin remove <APP>".into())
+        }
+        ["events", names @ ..] => Command::Events {
+            names: names.iter().map(|n| n.to_string()).collect(),
+        },
         ["usage", "today"] | ["usage"] => Command::UsageToday { app: None },
         ["usage", "today", app] => Command::UsageToday {
             app: Some(app.to_string()),
@@ -239,7 +302,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     };
     match &cmd {
         Command::Help => {
-            let _ = write!(out, "{USAGE}");
+            let _ = write!(out, "{}", spec::usage());
             return exit::OK;
         }
         Command::Version => {
@@ -355,6 +418,31 @@ fn confirm(cmd: &Command, opts: &Options, err: &mut dyn Write) -> bool {
             "Activate project '{profile}' ({})?",
             opts.scope.as_deref().unwrap_or("claude")
         ),
+        Command::ProxyStart => "Start the local proxy?".to_string(),
+        Command::ProxyStop if opts.restore => {
+            "Stop the local proxy and restore the live configs?".to_string()
+        }
+        Command::ProxyStop => "Stop the local proxy?".to_string(),
+        Command::McpToggle {
+            server,
+            app,
+            enabled,
+        } => format!(
+            "{} MCP server '{server}' for {app}?",
+            if *enabled { "Enable" } else { "Disable" }
+        ),
+        Command::PromptsToggle {
+            app,
+            prompt,
+            enabled,
+        } => format!(
+            "{} {app} prompt '{prompt}'?",
+            if *enabled { "Enable" } else { "Disable" }
+        ),
+        Command::PinSet { app, provider } => {
+            format!("Pin {app} to '{provider}' in {}?", pin_dir(opts))
+        }
+        Command::PinRemove { app } => format!("Remove the {app} pin in {}?", pin_dir(opts)),
         _ => return true,
     };
     if !std::io::stdin().is_terminal() {
@@ -366,6 +454,15 @@ fn confirm(cmd: &Command, opts: &Options, err: &mut dyn Write) -> bool {
     let mut answer = String::new();
     let _ = std::io::stdin().lock().read_line(&mut answer);
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Project folder of the `pin` commands.
+fn pin_dir(opts: &Options) -> String {
+    opts.dir.clone().unwrap_or_else(|| {
+        std::env::current_dir()
+            .map(|d| d.display().to_string())
+            .unwrap_or_else(|_| ".".into())
+    })
 }
 
 enum Backend {
@@ -460,6 +557,9 @@ async fn execute(cmd: Command, opts: Options, out: &mut dyn Write, err: &mut dyn
             "note: CC Switch is not running; changing the database directly"
         );
     }
+    if let Command::Events { names } = &cmd {
+        return events::watch(&mut backend, names, &opts, out, err).await;
+    }
     let result = run_command(&mut backend, &cmd, &opts).await;
     match result {
         Ok(value) if matches!(cmd, Command::Complete { .. }) => {
@@ -544,6 +644,62 @@ async fn run_command(
         }
         Command::ProxyStatus => backend.call("proxy.status", json!({})).await,
         Command::UsageToday { app } => backend.call("usage.today", json!({ "app": app })).await,
+        Command::ProxyStart => backend.call("proxy.start", json!({})).await,
+        Command::ProxyStop => {
+            backend
+                .call("proxy.stop", json!({ "restore": opts.restore }))
+                .await
+        }
+        Command::Budgets => backend.call("budgets.list", json!({})).await,
+        Command::SessionCost { session } => {
+            backend
+                .call("sessions.cost", json!({ "sessionId": session }))
+                .await
+        }
+        Command::McpList => backend.call("mcp.list", json!({})).await,
+        Command::McpToggle {
+            server,
+            app,
+            enabled,
+        } => {
+            backend
+                .call(
+                    "mcp.toggle",
+                    json!({ "server": server, "app": app, "enabled": enabled }),
+                )
+                .await
+        }
+        Command::PromptsList { app } => backend.call("prompts.list", json!({ "app": app })).await,
+        Command::PromptsToggle {
+            app,
+            prompt,
+            enabled,
+        } => {
+            backend
+                .call(
+                    "prompts.enable",
+                    json!({ "app": app, "prompt": prompt, "enabled": enabled }),
+                )
+                .await
+        }
+        Command::PinList => {
+            backend
+                .call("pins.list", json!({ "dir": pin_dir(opts) }))
+                .await
+        }
+        Command::PinSet { app, provider } => {
+            backend
+                .call(
+                    "pins.set",
+                    json!({ "dir": pin_dir(opts), "app": app, "provider": provider }),
+                )
+                .await
+        }
+        Command::PinRemove { app } => {
+            backend
+                .call("pins.remove", json!({ "dir": pin_dir(opts), "app": app }))
+                .await
+        }
         Command::Complete { what, app } => {
             let (value, key) = if what == "profiles" {
                 (backend.call("profiles.list", json!({})).await?, "profiles")
@@ -571,6 +727,7 @@ async fn run_command(
         | Command::Hook { .. }
         | Command::Statusline { .. }
         | Command::Completions { .. }
+        | Command::Events { .. }
         | Command::Run { .. } => Ok(Value::Null),
     }
 }

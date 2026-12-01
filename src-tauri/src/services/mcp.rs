@@ -86,6 +86,10 @@ impl McpService {
             } else {
                 Self::remove_server_from_app(state, server_id, &app)?;
             }
+            crate::local_api::events::publish(
+                "mcp-toggled",
+                serde_json::json!({ "serverId": server_id, "app": app.as_str(), "enabled": enabled }),
+            );
         }
 
         Ok(())

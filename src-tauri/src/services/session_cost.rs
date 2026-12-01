@@ -224,6 +224,63 @@ pub fn session_costs(
         .collect())
 }
 
+/// Logged totals of one client session id (EX-05 `sessions.cost`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTotals {
+    pub session_id: String,
+    pub requests: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    /// Decimal string (USD).
+    pub total_cost_usd: String,
+    /// Providers that served the session, first used first.
+    pub providers: Vec<String>,
+    pub first_ts: Option<i64>,
+    pub last_ts: Option<i64>,
+}
+
+/// Requests, tokens and cost logged under `session_id` (exact match only).
+pub fn totals_for_session_id(db: &Database, session_id: &str) -> Result<SessionTotals, AppError> {
+    let conn = lock_conn!(db.conn);
+    let mut stmt = conn
+        .prepare(
+            "SELECT provider_id, input_tokens, output_tokens, cache_read_tokens,
+                    total_cost_usd, created_at
+             FROM proxy_request_logs WHERE session_id = ?1 ORDER BY created_at",
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let mut rows = stmt
+        .query([session_id])
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let mut out = SessionTotals {
+        session_id: session_id.to_string(),
+        ..Default::default()
+    };
+    let mut cost = Decimal::ZERO;
+    while let Some(r) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+        let provider: String = r.get(0).unwrap_or_default();
+        let ts: i64 = r.get(5).unwrap_or_default();
+        out.requests += 1;
+        out.input_tokens += r.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
+        out.output_tokens += r.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+        out.cache_read_tokens += r.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+        cost += r
+            .get::<_, String>(4)
+            .unwrap_or_default()
+            .parse::<Decimal>()
+            .unwrap_or_default();
+        if !provider.is_empty() && !out.providers.contains(&provider) {
+            out.providers.push(provider);
+        }
+        out.first_ts = Some(out.first_ts.map_or(ts, |f| f.min(ts)));
+        out.last_ts = Some(out.last_ts.map_or(ts, |l| l.max(ts)));
+    }
+    out.total_cost_usd = cost.normalize().to_string();
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

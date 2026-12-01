@@ -15,16 +15,25 @@
 //! * **Discovery**: `local-api.json` in the CC Switch data dir names the
 //!   endpoint, the token (or its reference), the app's pid and the database
 //!   folder.
-//! * **Methods** ([`methods`]): read APIs plus a vetted set of mutations
-//!   (switch provider, activate project). Mutations call the same services
-//!   as the UI and emit the same events (`provider-switched`,
-//!   `profile-applied`) and refresh the tray, so an open window updates.
+//! * **Methods** ([`spec`] lists them, [`methods`] / [`methods_v2`] serve
+//!   them): read APIs plus a vetted set of mutations (switch provider,
+//!   activate project, MCP / prompt toggles, proxy start / stop, project
+//!   pins). Mutations call the same services as the UI and emit the same
+//!   events and refresh the tray, so an open window updates.
+//! * **Events** (v2, [`events`]): `events.subscribe` turns a connection into
+//!   a subscriber that also receives JSON-RPC notifications
+//!   (`{"method":"event","params":{"event","data","ts"}}`).
 
 pub mod client;
+pub mod events;
 pub mod methods;
+mod methods_v2;
 mod server;
+pub mod spec;
 mod transport;
 
+#[cfg(test)]
+pub(crate) mod spec_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -43,8 +52,12 @@ pub use methods::{dispatch, ApiContext};
 pub const DISCOVERY_FILE: &str = "local-api.json";
 /// Keychain account that holds the token.
 const TOKEN_ACCOUNT: &str = "local-api/token";
-/// Wire protocol version (bumped on incompatible changes).
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Wire protocol version (bumped when methods or message kinds are added).
+/// v2 (EX-05): MCP / prompt / proxy / budget / pin methods and events.
+pub const PROTOCOL_VERSION: u32 = 2;
+/// Oldest protocol whose clients still work unchanged (v1 methods and
+/// replies are kept as they were; notifications only go to subscribers).
+pub const MIN_PROTOCOL_VERSION: u32 = 1;
 
 /// Where UI-visible side effects of a mutation go.
 pub trait EventSink: Send + Sync {
@@ -76,7 +89,11 @@ impl EventSink for tauri::AppHandle {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Discovery {
+    /// Protocol version the app speaks.
     pub version: u32,
+    /// Oldest client protocol it still serves (absent before v2: 1).
+    #[serde(default = "min_version_default")]
+    pub min_version: u32,
     /// Socket path (Unix) or pipe name (Windows).
     pub endpoint: String,
     /// The token, or a keychain reference to it.
@@ -85,6 +102,10 @@ pub struct Discovery {
     /// The app's database folder (honours the user's data-dir override).
     pub data_dir: String,
     pub app_version: String,
+}
+
+fn min_version_default() -> u32 {
+    1
 }
 
 pub fn discovery_path() -> PathBuf {
@@ -119,6 +140,7 @@ fn load_or_create_token(path: &Path) -> String {
 fn write_discovery(path: &Path, endpoint: &str, token: &str) -> Result<(), AppError> {
     let discovery = Discovery {
         version: PROTOCOL_VERSION,
+        min_version: MIN_PROTOCOL_VERSION,
         endpoint: endpoint.to_string(),
         token: crate::secrets::protect_str(TOKEN_ACCOUNT, token),
         pid: std::process::id(),

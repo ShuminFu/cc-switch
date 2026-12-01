@@ -1,0 +1,1074 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/farion1231/cc-switch/docs/reference/local-api.schema.json",
+  "title": "CC Switch local API",
+  "description": "Newline-delimited JSON-RPC 2.0. Generated from src-tauri/src/local_api/spec.rs.",
+  "x-protocol": 2,
+  "x-min-protocol": 1,
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/notification"
+    }
+  ],
+  "$defs": {
+    "auth": {
+      "description": "First request on every connection.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "auth"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "token"
+          ],
+          "properties": {
+            "token": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "app_info": {
+      "description": "Version, protocol, data folder and the method / event lists.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "app.info"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      },
+      "x-since": 1,
+      "x-mutation": false,
+      "x-result": "`{ version, protocol, minProtocol, portable, dataDir, methods: [{ name, mutation, since }], events: [name] }`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli status"
+    },
+    "apps_list": {
+      "description": "Supported apps.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "apps.list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      },
+      "x-since": 1,
+      "x-mutation": false,
+      "x-result": "`[{ id, additive }]`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli list [APP]"
+    },
+    "providers_list": {
+      "description": "Providers of one app (ids, names and categories only).",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "providers.list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "claude-desktop",
+                "codex",
+                "gemini",
+                "grokbuild",
+                "opencode",
+                "openclaw",
+                "hermes"
+              ],
+              "description": "App id"
+            }
+          },
+          "required": [
+            "app"
+          ]
+        }
+      },
+      "x-since": 1,
+      "x-mutation": false,
+      "x-result": "`{ app, current, providers: [{ id, name, category, current }] }`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli list [APP]"
+    },
+    "providers_switch": {
+      "description": "Switch an app's current provider, like the tray.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "providers.switch"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "claude-desktop",
+                "codex",
+                "gemini",
+                "grokbuild",
+                "opencode",
+                "openclaw",
+                "hermes"
+              ],
+              "description": "App id"
+            },
+            "provider": {
+              "type": "string",
+              "description": "Provider id or name (case-insensitive)"
+            }
+          },
+          "required": [
+            "app",
+            "provider"
+          ]
+        }
+      },
+      "x-since": 1,
+      "x-mutation": true,
+      "x-result": "`{ app, providerId, providerName, warnings: [string] }`",
+      "x-errors": [
+        "switch.official_blocked_by_proxy"
+      ],
+      "x-cli": "cc-switch-cli switch <APP> <PROVIDER>"
+    },
+    "profiles_list": {
+      "description": "Projects and the active one per scope.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "profiles.list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      },
+      "x-since": 1,
+      "x-mutation": false,
+      "x-result": "`{ current: { <scope>: id | null }, profiles: [{ id, name }] }`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli profile list"
+    },
+    "profiles_activate": {
+      "description": "Activate a project.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "profiles.activate"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "profile": {
+              "type": "string",
+              "description": "Project id or name"
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "codex",
+                "claude-desktop"
+              ],
+              "description": "Project scope (default `claude`)"
+            },
+            "cwd": {
+              "type": "string",
+              "description": "Folder the activation comes from (project variables, CA-13)"
+            }
+          },
+          "required": [
+            "profile"
+          ]
+        }
+      },
+      "x-since": 1,
+      "x-mutation": true,
+      "x-result": "`{ profileId, profileName, scope, warnings: [string] }`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli profile activate <PROJECT>"
+    },
+    "proxy_status": {
+      "description": "Local proxy state and per-app takeover flags.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "proxy.status"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      },
+      "x-since": 1,
+      "x-mutation": false,
+      "x-result": "proxy status (`running`, `address`, `port`, counters, …) plus `takeover: { <app>: { enabled, autoFailover } }`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli proxy status"
+    },
+    "usage_today": {
+      "description": "Requests, cost and tokens since local midnight.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "usage.today"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "claude-desktop",
+                "codex",
+                "gemini",
+                "grokbuild",
+                "opencode",
+                "openclaw",
+                "hermes"
+              ],
+              "description": "Only this app"
+            }
+          },
+          "required": []
+        }
+      },
+      "x-since": 1,
+      "x-mutation": false,
+      "x-result": "`{ totalRequests, totalCost, totalInputTokens, totalOutputTokens, totalCacheReadTokens, …, since, app }`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli usage today [APP]"
+    },
+    "proxy_start": {
+      "description": "Start the local proxy (no takeover change).",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "proxy.start"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      },
+      "x-since": 2,
+      "x-mutation": true,
+      "x-result": "`{ address, port, startedAt }`",
+      "x-errors": [
+        "MESSAGE"
+      ],
+      "x-cli": "cc-switch-cli proxy start"
+    },
+    "proxy_stop": {
+      "description": "Stop the local proxy. Refused while an app is taken over, unless `restore` also restores the live configs.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "proxy.stop"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "restore": {
+              "type": "boolean",
+              "description": "End every takeover and restore the live configs first"
+            }
+          },
+          "required": []
+        }
+      },
+      "x-since": 2,
+      "x-mutation": true,
+      "x-result": "`{ stopped: true, restored }`",
+      "x-errors": [
+        "local_api.proxy_takeover_active",
+        "MESSAGE"
+      ],
+      "x-cli": "cc-switch-cli proxy stop [--restore]"
+    },
+    "mcp_list": {
+      "description": "MCP servers and the apps each is enabled for. Server specs (commands, URLs, env, headers) are never returned.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "mcp.list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      },
+      "x-since": 2,
+      "x-mutation": false,
+      "x-result": "`{ servers: [{ id, name, description, transport, tags, apps: { <app>: bool } }] }`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli mcp list"
+    },
+    "mcp_toggle": {
+      "description": "Enable or disable an MCP server for one app (writes the app's MCP config).",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "mcp.toggle"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "server": {
+              "type": "string",
+              "description": "Server id or name"
+            },
+            "app": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "claude-desktop",
+                "codex",
+                "gemini",
+                "grokbuild",
+                "opencode",
+                "openclaw",
+                "hermes"
+              ],
+              "description": "App id"
+            },
+            "enabled": {
+              "type": "boolean",
+              "description": "Enable (`true`) or disable"
+            }
+          },
+          "required": [
+            "server",
+            "app",
+            "enabled"
+          ]
+        }
+      },
+      "x-since": 2,
+      "x-mutation": true,
+      "x-result": "`{ serverId, serverName, app, enabled }`",
+      "x-errors": [
+        "mcp.claude_desktop_stdio_only"
+      ],
+      "x-cli": "cc-switch-cli mcp enable|disable <SERVER> <APP>"
+    },
+    "prompts_list": {
+      "description": "Prompts of an app (without their text).",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "prompts.list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "claude-desktop",
+                "codex",
+                "gemini",
+                "grokbuild",
+                "opencode",
+                "openclaw",
+                "hermes"
+              ],
+              "description": "App id"
+            }
+          },
+          "required": [
+            "app"
+          ]
+        }
+      },
+      "x-since": 2,
+      "x-mutation": false,
+      "x-result": "`{ app, compose, prompts: [{ id, name, description, enabled, ownerApp }] }`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli prompts list <APP>"
+    },
+    "prompts_enable": {
+      "description": "Enable a prompt (the only one, unless composition is on) or disable it.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "prompts.enable"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "claude-desktop",
+                "codex",
+                "gemini",
+                "grokbuild",
+                "opencode",
+                "openclaw",
+                "hermes"
+              ],
+              "description": "App id"
+            },
+            "prompt": {
+              "type": "string",
+              "description": "Prompt id or name"
+            },
+            "enabled": {
+              "type": "boolean",
+              "description": "Default `true`"
+            }
+          },
+          "required": [
+            "app",
+            "prompt"
+          ]
+        }
+      },
+      "x-since": 2,
+      "x-mutation": true,
+      "x-result": "`{ app, promptId, promptName, enabled, compose }`",
+      "x-errors": [
+        "prompt.unknown_variables"
+      ],
+      "x-cli": "cc-switch-cli prompts enable|disable <APP> <PROMPT>"
+    },
+    "budgets_list": {
+      "description": "Budgets with their spend in the current period (OB-01).",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "budgets.list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      },
+      "x-since": 2,
+      "x-mutation": false,
+      "x-result": "`{ budgets: [{ budget, spentUsd, remainingUsd, percent, periodKey, exceeded, sessionId? }] }`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli budgets"
+    },
+    "sessions_cost": {
+      "description": "Requests, tokens and cost logged for one session id.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "sessions.cost"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "description": "Client session id (e.g. Claude Code's)"
+            }
+          },
+          "required": [
+            "sessionId"
+          ]
+        }
+      },
+      "x-since": 2,
+      "x-mutation": false,
+      "x-result": "`{ sessionId, requests, inputTokens, outputTokens, cacheReadTokens, totalCostUsd (decimal string), providers: [id], firstTs, lastTs }`",
+      "x-errors": [],
+      "x-cli": "cc-switch-cli session cost <SESSION>"
+    },
+    "pins_list": {
+      "description": "Providers pinned in a project folder's `.cc-switch.toml` (AG-01).",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "pins.list"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "dir": {
+              "type": "string",
+              "description": "Project folder"
+            }
+          },
+          "required": [
+            "dir"
+          ]
+        }
+      },
+      "x-since": 2,
+      "x-mutation": false,
+      "x-result": "`{ dir, pins: [{ app, provider, mode?, files }] }`",
+      "x-errors": [
+        "project_pin.project_missing"
+      ],
+      "x-cli": "cc-switch-cli pin list [--dir DIR]"
+    },
+    "pins_set": {
+      "description": "Pin a provider for a project folder without switching globally.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "pins.set"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "dir": {
+              "type": "string",
+              "description": "Project folder"
+            },
+            "app": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "codex",
+                "gemini"
+              ],
+              "description": "App id"
+            },
+            "provider": {
+              "type": "string",
+              "description": "Provider id or name"
+            }
+          },
+          "required": [
+            "dir",
+            "app",
+            "provider"
+          ]
+        }
+      },
+      "x-since": 2,
+      "x-mutation": true,
+      "x-result": "`{ dir, app, provider, mode, files, warnings, hint? }`",
+      "x-errors": [
+        "project_pin.unsupported_app",
+        "project_pin.project_missing"
+      ],
+      "x-cli": "cc-switch-cli pin set <APP> <PROVIDER> [--dir DIR]"
+    },
+    "pins_remove": {
+      "description": "Remove a project pin and exactly what it wrote.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "pins.remove"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "dir": {
+              "type": "string",
+              "description": "Project folder"
+            },
+            "app": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "codex",
+                "gemini"
+              ],
+              "description": "App id"
+            }
+          },
+          "required": [
+            "dir",
+            "app"
+          ]
+        }
+      },
+      "x-since": 2,
+      "x-mutation": true,
+      "x-result": "`{ dir, app, removed: true }`",
+      "x-errors": [
+        "project_pin.unsupported_app",
+        "project_pin.project_missing"
+      ],
+      "x-cli": "cc-switch-cli pin remove <APP> [--dir DIR]"
+    },
+    "events_subscribe": {
+      "description": "Receive events on this connection as JSON-RPC notifications. Calling it again replaces the filter. Only over the socket (not in the CLI's database mode).",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "events.subscribe"
+        },
+        "params": {
+          "type": "object",
+          "properties": {
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Event names (default: all)"
+            }
+          },
+          "required": []
+        }
+      },
+      "x-since": 2,
+      "x-mutation": false,
+      "x-result": "`{ subscribed: [name] }`",
+      "x-errors": [
+        "local_api.events_need_app"
+      ],
+      "x-cli": "cc-switch-cli events [EVENT...] [--count N]"
+    },
+    "events_unsubscribe": {
+      "description": "Stop notifications on this connection.",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "method": {
+          "const": "events.unsubscribe"
+        },
+        "params": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      },
+      "x-since": 2,
+      "x-mutation": false,
+      "x-result": "`{ subscribed: [] }`",
+      "x-errors": [
+        "local_api.events_need_app"
+      ],
+      "x-cli": "cc-switch-cli events [EVENT...] [--count N]"
+    },
+    "request": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/auth"
+        },
+        {
+          "$ref": "#/$defs/app_info"
+        },
+        {
+          "$ref": "#/$defs/apps_list"
+        },
+        {
+          "$ref": "#/$defs/providers_list"
+        },
+        {
+          "$ref": "#/$defs/providers_switch"
+        },
+        {
+          "$ref": "#/$defs/profiles_list"
+        },
+        {
+          "$ref": "#/$defs/profiles_activate"
+        },
+        {
+          "$ref": "#/$defs/proxy_status"
+        },
+        {
+          "$ref": "#/$defs/usage_today"
+        },
+        {
+          "$ref": "#/$defs/proxy_start"
+        },
+        {
+          "$ref": "#/$defs/proxy_stop"
+        },
+        {
+          "$ref": "#/$defs/mcp_list"
+        },
+        {
+          "$ref": "#/$defs/mcp_toggle"
+        },
+        {
+          "$ref": "#/$defs/prompts_list"
+        },
+        {
+          "$ref": "#/$defs/prompts_enable"
+        },
+        {
+          "$ref": "#/$defs/budgets_list"
+        },
+        {
+          "$ref": "#/$defs/sessions_cost"
+        },
+        {
+          "$ref": "#/$defs/pins_list"
+        },
+        {
+          "$ref": "#/$defs/pins_set"
+        },
+        {
+          "$ref": "#/$defs/pins_remove"
+        },
+        {
+          "$ref": "#/$defs/events_subscribe"
+        },
+        {
+          "$ref": "#/$defs/events_unsubscribe"
+        }
+      ]
+    },
+    "notification": {
+      "description": "Pushed to connections that called events.subscribe (no id).",
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "event"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "event",
+            "data",
+            "ts"
+          ],
+          "properties": {
+            "event": {
+              "enum": [
+                "provider-switched",
+                "profile-applied",
+                "usage-log-recorded",
+                "budget-threshold",
+                "limit-reached",
+                "proxy-state-changed",
+                "mcp-toggled",
+                "prompt-changed",
+                "events.lagged"
+              ]
+            },
+            "data": {
+              "type": "object"
+            },
+            "ts": {
+              "type": "integer",
+              "description": "Unix milliseconds"
+            }
+          }
+        }
+      }
+    }
+  }
+}
