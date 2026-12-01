@@ -160,6 +160,25 @@ Golden tests (`proxy/golden*`) pin the bridged request/response documents.
   `src-tauri/src/commands/<feature>.rs`.
 - Arguments are camelCase on the TS side and snake_case in Rust (Tauri
   converts); results are serialized with `#[serde(rename_all = "camelCase")]`.
+- **Generated IPC types (CCS-616).** The argument and result structs/enums
+  derive `ts_rs::TS` under `cfg(test)` (`#[cfg_attr(test, derive(ts_rs::TS))]`,
+  so release builds are unchanged) and are listed in
+  `src-tauri/src/ipc_types.rs`; their TypeScript shapes, following the serde
+  attributes, are written to `src/types/generated/ipc.ts`. The type modules
+  (`src/types.ts`, `src/types/*.ts`, `src/lib/api/*.ts`) re-export them,
+  or narrow a field (a Rust `String` holding a few values, `serde_json::Value`)
+  with `Refine<Generated, { field: Narrower }>` from `src/types/refine.ts`,
+  which only accepts fields the Rust type has. Renaming a Rust field therefore
+  changes the generated type and breaks `pnpm typecheck` wherever the old
+  name is used (`tests/lib/ipcTypes.test.ts` shows this).
+  - After changing an IPC type, run `pnpm gen:ipc-types` and commit the
+    regenerated file. `cargo test` (and `pnpm check:ipc-types`, the CI
+    `Generated IPC types are up to date` step) fails while the file is stale.
+  - A new IPC type: add `#[cfg_attr(test, derive(ts_rs::TS))]` and list it in
+    `ipc_types!` (types it references are collected automatically and need
+    the derive too). Use `#[cfg_attr(test, ts(rename = "..."))]` to keep an
+    existing TypeScript name and `ts(optional)` for a field that may be
+    absent (`skip_serializing_if`).
 
 ### Query keys
 
@@ -176,6 +195,7 @@ invalidate the matching keys instead of polling.
 | Frontend tests + coverage | `pnpm test:unit` (`tests/`, Vitest + RTL + MSW), `pnpm test:coverage` |
 | Bundle budget | `pnpm build:renderer && pnpm check:bundle` |
 | Rust | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `scripts/check-block-on.sh`, `cargo deny` |
+| Generated IPC types | `pnpm check:ipc-types` (also part of `cargo test`); regenerate with `pnpm gen:ipc-types` |
 | Desktop e2e | `pnpm test:e2e` (`e2e/smoke.test.mjs`, tauri-driver; `.github/workflows/e2e.yml`) |
 | Workflows | actionlint + zizmor (`Workflow Lint` job) |
 

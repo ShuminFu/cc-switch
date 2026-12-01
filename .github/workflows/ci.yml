@@ -266,6 +266,10 @@ jobs:
         shell: bash
         run: bash scripts/check-app-type-matches.sh
 
+      - name: Generated IPC types are up to date (CCS-616)
+        # Same check as `pnpm check:ipc-types`; fix with `pnpm gen:ipc-types`.
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib ipc_types::
+
       - name: Run tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
