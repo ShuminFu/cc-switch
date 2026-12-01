@@ -497,3 +497,103 @@ fn fix25_db_error_aborts_the_switch() {
         Some("a")
     );
 }
+
+/// FIX-38: deleting a provider drops its health row.
+#[test]
+#[serial]
+fn fix38_delete_drops_provider_health() {
+    let _home = Home::new();
+    let state = state();
+    state
+        .db
+        .save_provider("claude", &claude("a", "sk-a"))
+        .expect("a");
+    state
+        .db
+        .save_provider("claude", &claude("b", "sk-b"))
+        .expect("b");
+    block_on(async {
+        for id in ["a", "b"] {
+            state
+                .db
+                .update_provider_health(id, "claude", false, Some("boom".into()))
+                .await
+                .expect("health");
+        }
+    });
+    let count = |id: &str| -> i64 {
+        let conn = state.db.conn.lock().expect("conn");
+        conn.query_row(
+            "SELECT COUNT(*) FROM provider_health WHERE provider_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .expect("count")
+    };
+    assert_eq!(count("b"), 1);
+    ProviderService::delete(&state, AppType::Claude, "b").expect("delete");
+    assert_eq!(count("b"), 0);
+    assert_eq!(count("a"), 1, "other providers keep their health");
+}
+
+/// FIX-38: reordering touches only sort_index, in one transaction: rows are not
+/// rewritten (no re-seal), rows already in place are not touched.
+#[test]
+#[serial]
+fn fix38_sort_order_updates_only_sort_index() {
+    let _home = Home::new();
+    let state = state();
+    for (i, id) in ["a", "b", "c"].iter().enumerate() {
+        let mut p = claude(id, "sk-x");
+        p.sort_index = Some(i);
+        state.db.save_provider("claude", &p).expect("save");
+    }
+    let rows_before: Vec<_> = ["a", "b", "c"]
+        .iter()
+        .map(|id| raw_row(&state.db, id))
+        .collect();
+    let generation = state.db.routing_generation();
+
+    ProviderService::update_sort_order(
+        &state,
+        AppType::Claude,
+        vec![
+            ProviderSortUpdate {
+                id: "a".into(),
+                sort_index: 2,
+            },
+            ProviderSortUpdate {
+                id: "b".into(),
+                sort_index: 1,
+            },
+            ProviderSortUpdate {
+                id: "c".into(),
+                sort_index: 0,
+            },
+            ProviderSortUpdate {
+                id: "missing".into(),
+                sort_index: 9,
+            },
+        ],
+    )
+    .expect("sort");
+
+    let order: Vec<String> = state
+        .db
+        .get_all_providers("claude")
+        .expect("list")
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(order, ["c", "b", "a"]);
+    let rows_after: Vec<_> = ["a", "b", "c"]
+        .iter()
+        .map(|id| raw_row(&state.db, id))
+        .collect();
+    assert_eq!(rows_after, rows_before, "settings/meta columns untouched");
+    assert_eq!(
+        state.db.routing_generation() - generation,
+        2,
+        "only the two rows whose index changed were written"
+    );
+}

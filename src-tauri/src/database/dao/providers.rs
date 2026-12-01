@@ -301,6 +301,12 @@ impl Database {
                 params![id, app_type],
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
+            // FIX-38: health state of a deleted provider is meaningless.
+            conn.execute(
+                "DELETE FROM provider_health WHERE provider_id = ?1 AND app_type = ?2",
+                params![id, app_type],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
             stored
                 .map(|(settings, meta)| {
                     let mut refs = crate::secret_vault::references_in(&settings);
@@ -312,6 +318,36 @@ impl Database {
         // Vault work happens outside the DB lock (it may touch the keychain).
         self.forget_secrets_if_unreferenced(&refs);
         Ok(())
+    }
+
+    /// Set `sort_index` for several providers in one transaction (FIX-38). Only
+    /// `sort_index` changes: rows are not re-sealed, and rows whose index is already
+    /// right are not touched. Unknown ids are ignored. Returns the rows changed.
+    pub fn update_sort_indices(
+        &self,
+        app_type: &str,
+        updates: &[(String, usize)],
+    ) -> Result<usize, AppError> {
+        let mut conn = lock_conn!(self.conn);
+        let tx = conn
+            .transaction()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let mut changed = 0;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "UPDATE providers SET sort_index = ?1
+                     WHERE id = ?2 AND app_type = ?3 AND sort_index IS NOT ?1",
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            for (id, index) in updates {
+                changed += stmt
+                    .execute(params![*index as i64, id, app_type])
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+        }
+        tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(changed)
     }
 
     pub fn set_current_provider(&self, app_type: &str, id: &str) -> Result<(), AppError> {

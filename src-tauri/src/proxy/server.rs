@@ -444,6 +444,14 @@ impl ProxyServer {
             .await;
     }
 
+    /// Drop the breaker of a deleted provider (FIX-38).
+    pub async fn remove_provider_circuit_breaker(&self, provider_id: &str, app_type: &str) {
+        self.state
+            .provider_router
+            .remove_provider_breaker(provider_id, app_type)
+            .await;
+    }
+
     /// 重置指定 Provider 的熔断器
     pub async fn reset_provider_circuit_breaker(&self, provider_id: &str, app_type: &str) {
         self.state

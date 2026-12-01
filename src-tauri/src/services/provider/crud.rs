@@ -412,6 +412,19 @@ impl ProviderService {
     /// 同时检查本地 settings 和数据库的当前供应商，防止删除任一端正在使用的供应商。
     /// 对于累加模式应用（OpenCode, OpenClaw），可以随时删除任意供应商，同时从 live 配置中移除。
     pub fn delete(state: &AppState, app_type: AppType, id: &str) -> Result<(), AppError> {
+        let app = app_type.as_str().to_string();
+        Self::delete_rows(state, app_type, id)?;
+        // FIX-38: a deleted provider must not keep its in-memory breaker (its DB
+        // health row goes with the row itself).
+        let proxy = state.proxy_service.clone();
+        let id = id.to_string();
+        tauri::async_runtime::spawn(async move {
+            proxy.forget_provider_breaker(&id, &app).await;
+        });
+        Ok(())
+    }
+
+    fn delete_rows(state: &AppState, app_type: AppType, id: &str) -> Result<(), AppError> {
         // Additive mode apps - no current provider concept
         if app_type.is_additive_mode() {
             // Single DB read shared across all additive-mode sub-paths below.

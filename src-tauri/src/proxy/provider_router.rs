@@ -249,6 +249,27 @@ impl ProviderRouter {
         self.reset_circuit_breaker(&circuit_key).await;
     }
 
+    /// Drop the in-memory breaker of a deleted provider (FIX-38). Returns whether
+    /// one existed.
+    pub async fn remove_provider_breaker(&self, provider_id: &str, app_type: &str) -> bool {
+        let circuit_key = format!("{app_type}:{provider_id}");
+        self.circuit_breakers
+            .write()
+            .await
+            .remove(&circuit_key)
+            .is_some()
+    }
+
+    /// Whether a breaker exists for `provider_id` (tests / diagnostics).
+    #[cfg(test)]
+    pub async fn has_provider_breaker(&self, provider_id: &str, app_type: &str) -> bool {
+        let circuit_key = format!("{app_type}:{provider_id}");
+        self.circuit_breakers
+            .read()
+            .await
+            .contains_key(&circuit_key)
+    }
+
     /// 仅释放 HalfOpen permit，不影响健康统计（neutral 接口）
     ///
     /// 用于整流器等场景：请求结果不应计入 Provider 健康度，
@@ -412,6 +433,23 @@ mod tests {
 
         let breaker = router.get_or_create_circuit_breaker("claude:test").await;
         assert!(breaker.allow_request().await.allowed);
+    }
+
+    /// FIX-38: a deleted provider's breaker can be dropped.
+    #[tokio::test]
+    #[serial]
+    async fn fix38_remove_provider_breaker_drops_in_memory_state() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        let router = ProviderRouter::new(db);
+        router.get_or_create_circuit_breaker("claude:gone").await;
+        router.get_or_create_circuit_breaker("claude:kept").await;
+        assert!(router.has_provider_breaker("gone", "claude").await);
+
+        assert!(router.remove_provider_breaker("gone", "claude").await);
+        assert!(!router.has_provider_breaker("gone", "claude").await);
+        assert!(router.has_provider_breaker("kept", "claude").await);
+        assert!(!router.remove_provider_breaker("gone", "claude").await);
     }
 
     #[tokio::test]
