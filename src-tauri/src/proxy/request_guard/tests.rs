@@ -404,6 +404,33 @@ async fn desktop_gateway_routes_follow_the_remote_peer_rules() {
     );
 }
 
+/// SEC-09: with "Allow other devices" off, other devices cannot use the
+/// Desktop gateway either, even with its token; this machine still can.
+#[tokio::test]
+async fn desktop_gateway_refuses_remote_peers_while_lan_clients_are_disabled() {
+    let h = harness().await;
+    let gateway = crate::claude_desktop_config::get_or_create_gateway_token(&h.db).unwrap();
+    let peer = "192.168.1.95:1";
+    assert_eq!(
+        call_desktop(&h.state, peer, &gateway, None, false).await,
+        StatusCode::OK
+    );
+    access_token::set_lan_clients_enabled(&h.db, false).unwrap();
+    assert_eq!(
+        call_desktop(&h.state, peer, &gateway, None, false).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call_desktop(&h.state, "127.0.0.1:1", &gateway, None, false).await,
+        StatusCode::OK
+    );
+    access_token::set_lan_clients_enabled(&h.db, true).unwrap();
+    assert_eq!(
+        call_desktop(&h.state, peer, &gateway, None, false).await,
+        StatusCode::OK
+    );
+}
+
 /// SEC-09: an IPv6 host can use any address of its /64, so failures are
 /// counted per /64 (IPv4-mapped addresses count as their IPv4 address).
 #[tokio::test]

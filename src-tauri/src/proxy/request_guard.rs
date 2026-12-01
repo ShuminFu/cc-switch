@@ -245,9 +245,19 @@ pub async fn guard(
     // remote peer's bad gateway token counts towards its backoff here.
     if verdict.is_ok() && desktop_gateway {
         if let Some(ip) = remote_peer {
-            match super::handlers::validate_claude_desktop_gateway_auth(&state, req.headers()) {
-                Ok(()) => state.guard.record_success(ip),
-                Err(_) => state.guard.record_failure(ip, now),
+            // Other devices only while "Allow other devices" is on.
+            let lan_enabled = state
+                .guard
+                .accepted_tokens(&state.db)
+                .await
+                .is_some_and(|accepted| accepted.lan_enabled);
+            if !lan_enabled {
+                verdict = Err(GuardRejection::LanDisabled);
+            } else {
+                match super::handlers::validate_claude_desktop_gateway_auth(&state, req.headers()) {
+                    Ok(()) => state.guard.record_success(ip),
+                    Err(_) => state.guard.record_failure(ip, now),
+                }
             }
         }
     }
