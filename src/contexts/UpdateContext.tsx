@@ -142,6 +142,11 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** 与 useUpdate 相同，但在 UpdateProvider 之外返回 undefined（Doctor 面板 / 测试用） */
+export function useOptionalUpdate() {
+  return useContext(UpdateContext);
+}
+
 export function useUpdate() {
   const context = useContext(UpdateContext);
   if (!context) {

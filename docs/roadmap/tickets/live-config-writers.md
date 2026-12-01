@@ -218,7 +218,8 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
 ### LIVE-F3 · Live-config backup browser
 **P2 · M · depends on LIVE-08.** For each app and file, list backups with timestamp and size, a diff against the current file, and one-click restore (atomic, 0600).
 
-### LIVE-F4 · Config-location doctor
+### LIVE-F4 · Config-location doctor · ✅ Done
+> status: `services/doctor/locations.rs` resolves each app's directory with its source (CC Switch override, CLI env var such as `CLAUDE_CONFIG_DIR` / `CODEX_HOME` / `XDG_CONFIG_HOME` / `HERMES_HOME`, or default), symlink target, and for each live file the mode (Unix), group/other access, BOM, CRLF and whether it parses (JSON, JSONC/JSON5, TOML, YAML, dotenv; errors redacted). Shown as "Config locations" in the Doctor panel; problems become checks with fixes: chmod 600, convert (strip BOM + CRLF→LF, original kept as `<file>.doctor-backup`, confirmed first), open in editor / open folder. Not done: the macOS login-shell env comparison from LIVE-14 step 3.
 **P2 · M · depends on LIVE-14.** One page that shows, for each app, the resolved directory and why (override, environment variable or default), whether it is a symlink and where it points, permissions, BOM/CRLF, and whether the file parses. Each problem gets a fix button: chmod 600, convert, or open in editor.
 
 ### LIVE-F5 · Verify after write

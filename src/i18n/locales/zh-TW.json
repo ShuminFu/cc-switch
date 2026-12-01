@@ -3324,7 +3324,15 @@
   },
   "crash": {
     "lastRunTitle": "CC Switch 上次執行時當機了",
-    "openLogFolder": "開啟日誌目錄"
+    "openLogFolder": "開啟日誌目錄",
+    "recoveryDescription": "CC Switch 上次執行時意外結束。你可以查看當機記錄、匯出診斷包，或在 GitHub 上回報問題。",
+    "noLog": "crash.log 為空或不存在。",
+    "redactedNote": "顯示、匯出或傳送到 GitHub 的內容皆已移除 API Key、權杖與家目錄路徑。",
+    "view": "查看當機記錄",
+    "exportBundle": "匯出診斷包",
+    "openIssue": "在 GitHub 回報",
+    "loadFailed": "無法讀取當機記錄",
+    "openIssueFailed": "無法開啟瀏覽器"
   },
   "shortcuts": {
     "title": "鍵盤快捷鍵",
@@ -3333,5 +3341,129 @@
     "submitWizard": "送出 MCP 精靈",
     "back": "返回 / 關閉",
     "showHelp": "顯示此說明"
+  },
+  "doctor": {
+    "tab": "診斷",
+    "open": "開啟診斷",
+    "recheck": "重新檢查",
+    "running": "正在檢查…",
+    "notRun": "尚未執行檢查",
+    "summary": "{{problems}} 個問題 · 檢查於 {{time}}",
+    "runFailed": "檢查失敗：{{detail}}",
+    "problemsTitle": "問題",
+    "noProblems": "未發現問題。",
+    "infoTitle": "提示",
+    "appUpdate": "CC Switch {{version}} 已可用（見「關於」）。",
+    "overall": {
+      "ok": "一切正常",
+      "info": "正常，有提示",
+      "warning": "有需要注意的問題",
+      "error": "有功能已損壞"
+    },
+    "category": {
+      "config": "設定檔",
+      "environment": "環境變數",
+      "proxy": "代理",
+      "integration": "整合",
+      "sessions": "工作階段",
+      "startup": "啟動自我檢查"
+    },
+    "codes": {
+      "dirFromEnv": "{{app}} 設定目錄由環境變數 {{detail}} 指定",
+      "dirSymlinkBroken": "{{app}} 設定目錄是指向不存在位置的符號連結",
+      "fileSymlinkBroken": "{{app}} 設定檔是指向不存在檔案的符號連結",
+      "fileParseError": "{{app}} 設定檔無法解析",
+      "filePermissive": "{{app}} 設定檔可被其他使用者讀取（權限 {{detail}}）",
+      "fileBom": "{{app}} 設定檔以 UTF-8 BOM 開頭，部分工具無法讀取",
+      "fileCrlf": "{{app}} 設定檔使用 Windows（CRLF）換行",
+      "envConflict": "環境變數覆寫了 {{app}} 的設定：{{detail}}",
+      "takeoverBroken": "{{app}} 已被代理接管，但代理未執行：其請求會全部失敗",
+      "claudeDesktopProxyStopped": "Claude Desktop 使用本機路由，但代理未執行",
+      "claudeDesktopStaleModels": "Claude Desktop profile 中有非 claude-* 模型名稱，新版可能拒絕載入",
+      "claudeDesktopMissingRoutes": "Claude Desktop 供應商啟用了模型對應，但沒有有效路由",
+      "claudeDesktopGatewayToken": "Claude Desktop 本機路由 token 尚未產生",
+      "claudeDesktopBaseUrlMismatch": "Claude Desktop profile 指向的位址與目前供應商不一致",
+      "openclawHealth": "OpenClaw 設定問題：{{detail}}",
+      "providerUnhealthy": "{{app}} 供應商被熔斷器標記為不健康",
+      "sessionScanFailed": "無法掃描 {{app}} 工作階段",
+      "logDirNotWritable": "記錄目錄無法寫入",
+      "autoLaunchMissing": "已開啟開機自動啟動，但系統中沒有註冊",
+      "autoLaunchUnknown": "無法檢查開機自動啟動的註冊狀態",
+      "singleInstanceNoBus": "沒有 D-Bus 工作階段匯流排：再次開啟 CC Switch 會啟動第二個執行個體",
+      "windowOffscreen": "視窗不在任何已連接的螢幕上"
+    },
+    "fixes": {
+      "chmod600": "收緊權限（chmod 600）",
+      "normalizeText": "轉換",
+      "openFile": "在編輯器中開啟",
+      "openFolder": "開啟資料夾",
+      "repairAutoLaunch": "重新註冊",
+      "centerWindow": "移回視窗",
+      "startProxy": "啟動代理",
+      "removeEnvVars": "刪除變數",
+      "reapplyProvider": "重新套用供應商",
+      "openApp": "查看"
+    },
+    "confirm": {
+      "normalizeText": "移除 {{target}} 的 BOM 並將換行轉換為 LF？原檔案會以 .doctor-backup 副本保存在旁邊。",
+      "removeEnvVars": "刪除這些 {{app}} 環境變數（{{detail}}）？刪除前會寫入備份，可還原。",
+      "reapplyProvider": "將目前的 {{app}} 供應商重新寫入其 live 設定？"
+    },
+    "fix": {
+      "done": "已修復",
+      "failed": "修復失敗",
+      "noCurrentProvider": "沒有可重新套用的目前供應商"
+    },
+    "export": {
+      "button": "匯出診斷包",
+      "success": "診斷包已儲存",
+      "failed": "無法匯出診斷包"
+    },
+    "startupToast": {
+      "title": "啟動自我檢查發現 {{count}} 個問題",
+      "description": "開啟診斷查看詳情與一鍵修復。"
+    },
+    "toolUpdates": {
+      "toast": "有 {{count}} 個 CLI 工具可更新",
+      "view": "查看"
+    },
+    "tray": {
+      "problems": "{{count}} 個問題",
+      "toolUpdates": "{{count}} 個工具可更新"
+    },
+    "locations": {
+      "title": "設定位置",
+      "description": "各應用程式的設定從哪裡讀取、為什麼，以及每個檔案的狀態。",
+      "missing": "不存在",
+      "symlink": "→ {{target}}",
+      "parses": "可解析",
+      "parseError": "解析錯誤",
+      "notInstalled": "未找到",
+      "source": {
+        "override": "CC Switch 覆寫",
+        "env": "環境變數 {{name}}",
+        "default": "預設"
+      }
+    },
+    "logs": {
+      "title": "記錄",
+      "refresh": "重新整理",
+      "copy": "複製最近 {{count}} 行",
+      "openFolder": "開啟記錄資料夾",
+      "filterLevel": "顯示",
+      "search": "搜尋記錄",
+      "previousRun": "上次執行",
+      "follow": "跟隨",
+      "runtimeLevel": "記錄層級",
+      "noFile": "尚無記錄檔。",
+      "empty": "沒有符合的行。",
+      "footer": "{{shown}} / {{matched}} 行 · {{file}}",
+      "truncated": "（只讀取檔案末尾）",
+      "loadFailed": "無法讀取記錄",
+      "levelChanged": "記錄層級已設為 {{level}}",
+      "levelChangeFailed": "無法變更記錄層級",
+      "copied": "已複製 {{count}} 行",
+      "copyFailed": "複製失敗"
+    }
   }
 }

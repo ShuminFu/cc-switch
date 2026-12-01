@@ -49,6 +49,7 @@ import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { SyncPassphraseField } from "@/components/settings/SyncPassphraseField";
 import { KeychainSecretsField } from "@/components/settings/KeychainSecretsField";
 import { AboutSection } from "@/components/settings/AboutSection";
+import { DoctorPanel } from "@/components/doctor/DoctorPanel";
 import { ProxyTabContent } from "@/components/settings/ProxyTabContent";
 import { ConnectivityCheckConfigPanel } from "@/components/usage/ConnectivityCheckConfigPanel";
 import { UsageDashboard } from "@/components/usage/UsageDashboard";
@@ -229,7 +230,7 @@ export function SettingsPage({
           onValueChange={setActiveTab}
           className="flex flex-col h-full"
         >
-          <TabsList className="grid w-full grid-cols-6 mb-6 glass rounded-lg">
+          <TabsList className="grid w-full grid-cols-7 mb-6 glass rounded-lg">
             <TabsTrigger value="general">
               {t("settings.tabGeneral")}
             </TabsTrigger>
@@ -241,6 +242,7 @@ export function SettingsPage({
               {t("settings.tabAdvanced")}
             </TabsTrigger>
             <TabsTrigger value="usage">{t("usage.title")}</TabsTrigger>
+            <TabsTrigger value="doctor">{t("doctor.tab")}</TabsTrigger>
             <TabsTrigger value="about">{t("common.about")}</TabsTrigger>
           </TabsList>
 
@@ -542,6 +544,10 @@ export function SettingsPage({
                     </Accordion>
                   </motion.div>
                 ) : null}
+              </TabsContent>
+
+              <TabsContent value="doctor" className="mt-0 pb-4">
+                <DoctorPanel />
               </TabsContent>
 
               <TabsContent value="about" className="mt-0">

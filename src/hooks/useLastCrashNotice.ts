@@ -1,29 +1,20 @@
-import { useEffect } from "react";
-import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
+import { useCallback, useEffect, useState } from "react";
 import { settingsApi } from "@/lib/api";
 
 /**
- * 上次运行崩溃时提示一次，并提供打开日志目录的入口（PLAT-07 / PLAT-F4）。
+ * 上次运行崩溃时返回崩溃摘要（已脱敏），由 App 渲染崩溃恢复对话框
+ * （PLAT-07 / PLAT-F4）。标记文件由后端读取后即删除，每次崩溃只提示一次。
  * 自 App.tsx 拆出（REF-20）。
  */
 export function useLastCrashNotice() {
-  const { t } = useTranslation();
+  const [summary, setSummary] = useState<string | null>(null);
+
   useEffect(() => {
     let cancelled = false;
     settingsApi
       .takeLastCrash()
-      .then((summary) => {
-        if (cancelled || !summary) return;
-        toast.warning(t("crash.lastRunTitle"), {
-          description: summary.split("\n")[0],
-          duration: 20000,
-          closeButton: true,
-          action: {
-            label: t("crash.openLogFolder"),
-            onClick: () => void settingsApi.openAppConfigFolder(),
-          },
-        });
+      .then((value) => {
+        if (!cancelled && value) setSummary(value);
       })
       .catch(() => {
         // 非 Tauri 环境或命令不可用：忽略
@@ -31,6 +22,8 @@ export function useLastCrashNotice() {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 启动时只检查一次
   }, []);
+
+  const dismiss = useCallback(() => setSummary(null), []);
+  return { crashSummary: summary, dismissCrash: dismiss };
 }

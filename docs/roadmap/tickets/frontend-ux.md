@@ -210,7 +210,8 @@ Paired with USE-17.
 ### UX-F5 · Persistent filter bar
 **P3 · S.** Filter inline by category, in-config state and failover membership.
 
-### UX-F6 · Doctor panel
+### UX-F6 · Doctor panel · ✅ Done
+> status: Settings → Doctor (`src/components/doctor/DoctorPanel.tsx`) shows one list of checks from `run_doctor` (`src-tauri/src/services/doctor/`): broken takeover (proxy stopped while an app is taken over), Claude Desktop profile drift (proxy stopped, stale model names, missing routes, gateway token, base-URL mismatch), OpenClaw health warnings, env conflicts, unhealthy providers (circuit breaker), session-scan failures, config-file problems (LIVE-F4) and the startup self-check (PLAT-F6). Each check carries its fixes: backend ones go through `apply_doctor_fix` (chmod 600, strip BOM / CRLF with a `.doctor-backup` copy, open file / folder, re-register auto-launch, move the window back), UI ones reuse existing commands (start proxy, remove env vars with backup, re-apply the current provider, show the app). Rewriting fixes ask for confirmation; file fixes are only accepted for the live files the Doctor itself inspects. Tests: `services/doctor` unit tests, `tests/components/DoctorPanel.test.tsx`.
 **P2 · M · overlaps with PLAT-F3 and LIVE-F4.** Bring together the scattered status signals (Claude Desktop status, OpenClaw health, env warnings, broken takeover), each with a one-click fix.
 
 ### UX-F7 · Activity log with revert

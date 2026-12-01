@@ -216,20 +216,26 @@ Line references are against `613fef7`.
 
 ## Feature tickets from this area
 
-### PLAT-F1 · Diagnostics bundle export
+### PLAT-F1 · Diagnostics bundle export · ✅ Done
+> status: "Export diagnostics" (Doctor panel and crash prompt) calls `export_diagnostics_bundle`, which zips `README.txt`, `system.json` (app / OS / arch / schema + DB `user_version`), `doctor.json` (all checks, config locations and the masked env-conflict report), `tool-versions.json` (the UI's cached version report), `settings.json` (every secret-looking field blanked via `sync_secrets::redact_value`), the tail (5 MiB) of every `logs/*.log` (current, previous, rotated) and `crash.log` / `crash.log.old`. Every entry goes through `session_manager::redact::redact_secrets` and the home directory becomes `~`. Tests: `services/doctor/bundle.rs`.
 **P2 · M.** One click zips the current and previous logs, `crash.log`, app and OS versions, the tool version report, the masked env-conflict report, redacted settings and the schema version.
 
-### PLAT-F2 · In-app log viewer
+### PLAT-F2 · In-app log viewer · ✅ Done
+> status: Doctor panel → Logs (`LogViewer.tsx`) reads the redacted tail (last 2 MiB) of `cc-switch.log` or the previous run's `cc-switch.prev.log` through `read_app_log`: level filter, search (applied after redaction), follow mode (3 s), runtime log level (existing `set_log_config` → `set_max_level`), copy the last 200 lines, open the log folder. Tests: `services/doctor/logs.rs`, `tests/components/LogViewer.test.tsx`.
 **P3 · M.** Tail the log with level filters and search, change the log level at runtime (`commands/settings.rs:~713` already calls `set_max_level`), and copy the last 200 lines.
 
-### PLAT-F3 · Health dashboard
+### PLAT-F3 · Health dashboard · ✅ Done
+> status: merged into the Doctor panel (UX-F6): proxy status / broken takeover, circuit-breaker state (unhealthy providers while the proxy runs), tool health (via the tool update check), env conflicts, updater status (app update row) and session-scan errors. `useHealthMonitor` refreshes the report every 30 min and pushes the overall state to the tray with `set_tray_health`: the tooltip and a top menu item ("🔴/🟠/🔵 N problems · M tool updates") that opens the Doctor; Tauri cannot recolour the tray icon portably, so the badge is the emoji marker in the tooltip and menu. Per-provider reachability probes are not run by the dashboard (they cost requests); it reports the breaker's view instead.
 **P2 · M.** One page combining provider reachability, proxy status and breaker state (PRX-F4), tool health, env conflicts, updater status and session-scan errors. Mirror the overall status as a red/amber/green tray badge.
 
-### PLAT-F4 · Crash recovery prompt
+### PLAT-F4 · Crash recovery prompt · ✅ Done
+> status: replaces the PLAT-07 toast with `CrashRecoveryDialog`: View (redacted `crash.log` tail via `get_crash_report`), Export bundle (PLAT-F1), Report on GitHub (prefilled `issues/new` URL with version, OS, summary and a bounded, redacted log tail), open log folder. `take_last_crash` now redacts the summary too. Tests: `commands/doctor.rs` (URL redaction / length), `tests/components/CrashRecoveryDialog.test.tsx`.
 **P2 · S · depends on PLAT-07.** On launch, offer View, Export bundle, or Open a prefilled, redacted GitHub issue.
 
-### PLAT-F5 · Tool update notifications
+### PLAT-F5 · Tool update notifications · ✅ Done
+> status: "Update all" with streamed output already existed in About (PLAT-09/10). Added: `useHealthMonitor` checks tool versions once every 24 h (last check kept per viewer in localStorage, first check 30 s after launch), writes the results into the same query cache About uses, shows a toast with a "View" action that opens About, and counts outdated tools in the tray badge. Tests: `tests/lib/health.test.ts`, `tests/hooks/useHealthMonitor.test.tsx`.
 **P3 · S · depends on PLAT-09/10.** Check every 24 hours, show a tray badge, and offer "update all" with streamed output.
 
-### PLAT-F6 · Startup self-check
+### PLAT-F6 · Startup self-check · ✅ Done
+> status: `services/doctor/startup.rs`, run 8 s after launch as part of the Doctor report (a toast offers to open the Doctor when anything is wrong): log directory writable (write probe), auto-launch on in settings but not registered (fix: re-register for the current path), single-instance channel (Linux: no D-Bus session bus means a second launch starts a second copy), and the main window on a connected monitor (≥100×50 px visible on one monitor; fix: centre). Tests: unit tests for each rule.
 **P3 · S.** Check the auto-launch path, the single-instance socket, that the log directory is writable, and that the window is on a connected monitor.

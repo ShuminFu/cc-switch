@@ -11,6 +11,10 @@ import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import { useScanUnmanagedSkills } from "@/hooks/useSkills";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { useLastCrashNotice } from "@/hooks/useLastCrashNotice";
+import { useHealthMonitor } from "@/hooks/useHealthMonitor";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { CrashRecoveryDialog } from "@/components/doctor/CrashRecoveryDialog";
+import { OPEN_APP_EVENT } from "@/lib/health";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useWindowControls } from "@/hooks/useWindowControls";
 import { useEnvConflicts } from "@/hooks/useEnvConflicts";
@@ -72,8 +76,28 @@ function App() {
     persistView(currentView);
   }, [currentView]);
 
-  // 上次运行崩溃：提示一次，并提供打开日志目录的入口（PLAT-07 / PLAT-F4）
-  useLastCrashNotice();
+  // 上次运行崩溃：显示崩溃恢复对话框（PLAT-07 / PLAT-F4）
+  const { crashSummary, dismissCrash } = useLastCrashNotice();
+
+  // Doctor（UX-F6）：托盘健康项 / 启动自检提示 / 工具更新提示都会打开设置页对应标签
+  const openSettingsTab = (tab: SettingsTab) => {
+    setSettingsDefaultTab(tab);
+    setCurrentView("settings");
+  };
+  useHealthMonitor({
+    onOpenDoctor: () => openSettingsTab("doctor"),
+    onOpenAbout: () => openSettingsTab("about"),
+  });
+  useTauriEvent("open-doctor", () => openSettingsTab("doctor"));
+  useEffect(() => {
+    const onOpenApp = (event: Event) => {
+      const app = (event as CustomEvent<string | null>).detail;
+      if (app) setActiveApp(app as AppId);
+      setCurrentView("providers");
+    };
+    window.addEventListener(OPEN_APP_EVENT, onOpenApp);
+    return () => window.removeEventListener(OPEN_APP_EVENT, onOpenApp);
+  }, []);
 
   const { data: settingsData } = useSettingsQuery();
   const useAppWindowControls =
@@ -366,6 +390,7 @@ function App() {
       <DeepLinkImportDialog />
       <FirstRunNoticeDialog />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      <CrashRecoveryDialog summary={crashSummary} onClose={dismissCrash} />
     </div>
   );
 }

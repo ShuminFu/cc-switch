@@ -3324,7 +3324,15 @@
   },
   "crash": {
     "lastRunTitle": "CC Switch crashed last time",
-    "openLogFolder": "Open log folder"
+    "openLogFolder": "Open log folder",
+    "recoveryDescription": "CC Switch quit unexpectedly during the last run. You can look at the crash log, export a diagnostics bundle or report the problem on GitHub.",
+    "noLog": "crash.log is empty or missing.",
+    "redactedNote": "API keys, tokens and your home directory are removed from everything shown, exported or sent to GitHub.",
+    "view": "View crash log",
+    "exportBundle": "Export diagnostics",
+    "openIssue": "Report on GitHub",
+    "loadFailed": "Could not read the crash log",
+    "openIssueFailed": "Could not open the browser"
   },
   "shortcuts": {
     "title": "Keyboard shortcuts",
@@ -3333,5 +3341,129 @@
     "submitWizard": "Submit the MCP wizard",
     "back": "Go back / close",
     "showHelp": "Show this help"
+  },
+  "doctor": {
+    "tab": "Doctor",
+    "open": "Open Doctor",
+    "recheck": "Check again",
+    "running": "Running checks…",
+    "notRun": "Checks have not run yet",
+    "summary": "{{problems}} problem(s) · checked at {{time}}",
+    "runFailed": "Checks failed: {{detail}}",
+    "problemsTitle": "Problems",
+    "noProblems": "No problems found.",
+    "infoTitle": "Notes",
+    "appUpdate": "CC Switch {{version}} is available (see About).",
+    "overall": {
+      "ok": "Everything looks healthy",
+      "info": "Healthy, with notes",
+      "warning": "Some things need attention",
+      "error": "Something is broken"
+    },
+    "category": {
+      "config": "Config files",
+      "environment": "Environment variables",
+      "proxy": "Proxy",
+      "integration": "Integrations",
+      "sessions": "Sessions",
+      "startup": "Startup self-check"
+    },
+    "codes": {
+      "dirFromEnv": "{{app}} config directory is set by the {{detail}} environment variable",
+      "dirSymlinkBroken": "{{app}} config directory is a symlink to a missing location",
+      "fileSymlinkBroken": "{{app}} config file is a symlink to a missing file",
+      "fileParseError": "{{app}} config file cannot be parsed",
+      "filePermissive": "{{app}} config file is readable by other users (mode {{detail}})",
+      "fileBom": "{{app}} config file starts with a UTF-8 BOM, which some tools reject",
+      "fileCrlf": "{{app}} config file uses Windows (CRLF) line endings",
+      "envConflict": "Environment variables override {{app}} settings: {{detail}}",
+      "takeoverBroken": "{{app}} is taken over by the proxy, but the proxy is not running: its requests fail",
+      "claudeDesktopProxyStopped": "Claude Desktop uses local routing, but the proxy is not running",
+      "claudeDesktopStaleModels": "Claude Desktop profile has non-claude model names that newer versions may reject",
+      "claudeDesktopMissingRoutes": "Claude Desktop provider has model mapping enabled but no valid route",
+      "claudeDesktopGatewayToken": "Claude Desktop local routing token has not been generated",
+      "claudeDesktopBaseUrlMismatch": "Claude Desktop profile points to a different address than the current provider",
+      "openclawHealth": "OpenClaw config problem: {{detail}}",
+      "providerUnhealthy": "{{app}} provider is marked unhealthy by the circuit breaker",
+      "sessionScanFailed": "Could not scan {{app}} sessions",
+      "logDirNotWritable": "The log directory is not writable",
+      "autoLaunchMissing": "Launch at login is on, but it is not registered with the system",
+      "autoLaunchUnknown": "Could not check the launch-at-login registration",
+      "singleInstanceNoBus": "No D-Bus session bus: opening CC Switch twice starts a second copy",
+      "windowOffscreen": "The window is outside every connected monitor"
+    },
+    "fixes": {
+      "chmod600": "Restrict (chmod 600)",
+      "normalizeText": "Convert",
+      "openFile": "Open in editor",
+      "openFolder": "Open folder",
+      "repairAutoLaunch": "Re-register",
+      "centerWindow": "Move window back",
+      "startProxy": "Start proxy",
+      "removeEnvVars": "Remove variables",
+      "reapplyProvider": "Re-apply provider",
+      "openApp": "Show"
+    },
+    "confirm": {
+      "normalizeText": "Remove the BOM and convert line endings to LF in {{target}}? A copy of the original is kept next to it as .doctor-backup.",
+      "removeEnvVars": "Remove these {{app}} environment variables ({{detail}})? A backup is written first and can be restored.",
+      "reapplyProvider": "Write the current {{app}} provider to its live config again?"
+    },
+    "fix": {
+      "done": "Fixed",
+      "failed": "Fix failed",
+      "noCurrentProvider": "No current provider to re-apply"
+    },
+    "export": {
+      "button": "Export diagnostics",
+      "success": "Diagnostics bundle saved",
+      "failed": "Could not export diagnostics"
+    },
+    "startupToast": {
+      "title": "Startup self-check found {{count}} problem(s)",
+      "description": "Open Doctor to see details and one-click fixes."
+    },
+    "toolUpdates": {
+      "toast": "{{count}} CLI tool update(s) available",
+      "view": "View"
+    },
+    "tray": {
+      "problems": "{{count}} problem(s)",
+      "toolUpdates": "{{count}} tool update(s)"
+    },
+    "locations": {
+      "title": "Config locations",
+      "description": "Where each app's config is read from and why, with the state of each file.",
+      "missing": "missing",
+      "symlink": "→ {{target}}",
+      "parses": "parses",
+      "parseError": "parse error",
+      "notInstalled": "not found",
+      "source": {
+        "override": "CC Switch override",
+        "env": "env {{name}}",
+        "default": "default"
+      }
+    },
+    "logs": {
+      "title": "Logs",
+      "refresh": "Refresh",
+      "copy": "Copy last {{count}} lines",
+      "openFolder": "Open log folder",
+      "filterLevel": "Show",
+      "search": "Search logs",
+      "previousRun": "Previous run",
+      "follow": "Follow",
+      "runtimeLevel": "Log level",
+      "noFile": "No log file yet.",
+      "empty": "No matching lines.",
+      "footer": "{{shown}} of {{matched}} lines · {{file}}",
+      "truncated": "(only the end of the file is read)",
+      "loadFailed": "Could not read the log",
+      "levelChanged": "Log level set to {{level}}",
+      "levelChangeFailed": "Could not change the log level",
+      "copied": "Copied {{count}} lines",
+      "copyFailed": "Could not copy"
+    }
   }
 }

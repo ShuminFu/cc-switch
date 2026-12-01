@@ -3324,7 +3324,15 @@
   },
   "crash": {
     "lastRunTitle": "CC Switch は前回クラッシュしました",
-    "openLogFolder": "ログフォルダを開く"
+    "openLogFolder": "ログフォルダを開く",
+    "recoveryDescription": "前回の実行中に CC Switch が予期せず終了しました。クラッシュログの確認、診断パッケージのエクスポート、GitHub での報告ができます。",
+    "noLog": "crash.log が空か存在しません。",
+    "redactedNote": "表示・エクスポート・GitHub への送信内容から API キー、トークン、ホームディレクトリは取り除かれています。",
+    "view": "クラッシュログを表示",
+    "exportBundle": "診断をエクスポート",
+    "openIssue": "GitHub で報告",
+    "loadFailed": "クラッシュログを読み込めません",
+    "openIssueFailed": "ブラウザを開けません"
   },
   "shortcuts": {
     "title": "キーボードショートカット",
@@ -3333,5 +3341,129 @@
     "submitWizard": "MCP ウィザードを送信",
     "back": "戻る / 閉じる",
     "showHelp": "このヘルプを表示"
+  },
+  "doctor": {
+    "tab": "診断",
+    "open": "診断を開く",
+    "recheck": "再チェック",
+    "running": "チェック中…",
+    "notRun": "まだチェックしていません",
+    "summary": "問題 {{problems}} 件 · {{time}} にチェック",
+    "runFailed": "チェックに失敗しました: {{detail}}",
+    "problemsTitle": "問題",
+    "noProblems": "問題は見つかりませんでした。",
+    "infoTitle": "お知らせ",
+    "appUpdate": "CC Switch {{version}} が利用可能です（「情報」を参照）。",
+    "overall": {
+      "ok": "すべて正常です",
+      "info": "正常（お知らせあり）",
+      "warning": "注意が必要な項目があります",
+      "error": "壊れている機能があります"
+    },
+    "category": {
+      "config": "設定ファイル",
+      "environment": "環境変数",
+      "proxy": "プロキシ",
+      "integration": "連携",
+      "sessions": "セッション",
+      "startup": "起動時セルフチェック"
+    },
+    "codes": {
+      "dirFromEnv": "{{app}} の設定ディレクトリは環境変数 {{detail}} で指定されています",
+      "dirSymlinkBroken": "{{app}} の設定ディレクトリは存在しない場所へのシンボリックリンクです",
+      "fileSymlinkBroken": "{{app}} の設定ファイルは存在しないファイルへのシンボリックリンクです",
+      "fileParseError": "{{app}} の設定ファイルを解析できません",
+      "filePermissive": "{{app}} の設定ファイルが他のユーザーから読めます（権限 {{detail}}）",
+      "fileBom": "{{app}} の設定ファイルが UTF-8 BOM で始まっており、一部のツールが読めません",
+      "fileCrlf": "{{app}} の設定ファイルは Windows（CRLF）改行です",
+      "envConflict": "環境変数が {{app}} の設定を上書きしています: {{detail}}",
+      "takeoverBroken": "{{app}} はプロキシに引き継がれていますが、プロキシが停止しています（リクエストはすべて失敗します）",
+      "claudeDesktopProxyStopped": "Claude Desktop はローカルルーティングを使用していますが、プロキシが停止しています",
+      "claudeDesktopStaleModels": "Claude Desktop のプロファイルに claude-* 以外のモデル名があり、新しいバージョンで拒否される可能性があります",
+      "claudeDesktopMissingRoutes": "Claude Desktop のプロバイダーでモデルマッピングが有効ですが、有効なルートがありません",
+      "claudeDesktopGatewayToken": "Claude Desktop のローカルルーティングトークンが未生成です",
+      "claudeDesktopBaseUrlMismatch": "Claude Desktop のプロファイルが現在のプロバイダーと異なるアドレスを指しています",
+      "openclawHealth": "OpenClaw の設定の問題: {{detail}}",
+      "providerUnhealthy": "{{app}} のプロバイダーがサーキットブレーカーにより異常とマークされています",
+      "sessionScanFailed": "{{app}} のセッションをスキャンできません",
+      "logDirNotWritable": "ログディレクトリに書き込めません",
+      "autoLaunchMissing": "ログイン時の起動がオンですが、システムに登録されていません",
+      "autoLaunchUnknown": "ログイン時の起動の登録状態を確認できません",
+      "singleInstanceNoBus": "D-Bus セッションバスがありません。CC Switch を再度開くと 2 つ目が起動します",
+      "windowOffscreen": "ウィンドウが接続中のどのモニターにもありません"
+    },
+    "fixes": {
+      "chmod600": "権限を制限（chmod 600）",
+      "normalizeText": "変換",
+      "openFile": "エディタで開く",
+      "openFolder": "フォルダを開く",
+      "repairAutoLaunch": "再登録",
+      "centerWindow": "ウィンドウを戻す",
+      "startProxy": "プロキシを起動",
+      "removeEnvVars": "変数を削除",
+      "reapplyProvider": "プロバイダーを再適用",
+      "openApp": "表示"
+    },
+    "confirm": {
+      "normalizeText": "{{target}} の BOM を削除し、改行を LF に変換しますか？元のファイルは .doctor-backup として隣に保存されます。",
+      "removeEnvVars": "これらの {{app}} 環境変数（{{detail}}）を削除しますか？先にバックアップが作成され、復元できます。",
+      "reapplyProvider": "現在の {{app}} プロバイダーを live 設定に再度書き込みますか？"
+    },
+    "fix": {
+      "done": "修正しました",
+      "failed": "修正に失敗しました",
+      "noCurrentProvider": "再適用できる現在のプロバイダーがありません"
+    },
+    "export": {
+      "button": "診断をエクスポート",
+      "success": "診断パッケージを保存しました",
+      "failed": "診断をエクスポートできません"
+    },
+    "startupToast": {
+      "title": "起動時セルフチェックで問題が {{count}} 件見つかりました",
+      "description": "診断を開いて詳細とワンクリック修正を確認してください。"
+    },
+    "toolUpdates": {
+      "toast": "CLI ツールの更新が {{count}} 件あります",
+      "view": "表示"
+    },
+    "tray": {
+      "problems": "問題 {{count}} 件",
+      "toolUpdates": "ツール更新 {{count}} 件"
+    },
+    "locations": {
+      "title": "設定の場所",
+      "description": "各アプリの設定の読み込み元とその理由、各ファイルの状態。",
+      "missing": "なし",
+      "symlink": "→ {{target}}",
+      "parses": "解析可",
+      "parseError": "解析エラー",
+      "notInstalled": "見つかりません",
+      "source": {
+        "override": "CC Switch の上書き",
+        "env": "環境変数 {{name}}",
+        "default": "デフォルト"
+      }
+    },
+    "logs": {
+      "title": "ログ",
+      "refresh": "更新",
+      "copy": "最新 {{count}} 行をコピー",
+      "openFolder": "ログフォルダを開く",
+      "filterLevel": "表示",
+      "search": "ログを検索",
+      "previousRun": "前回の実行",
+      "follow": "追従",
+      "runtimeLevel": "ログレベル",
+      "noFile": "ログファイルはまだありません。",
+      "empty": "一致する行はありません。",
+      "footer": "{{matched}} 行中 {{shown}} 行 · {{file}}",
+      "truncated": "（ファイルの末尾のみ読み込み）",
+      "loadFailed": "ログを読み込めません",
+      "levelChanged": "ログレベルを {{level}} に設定しました",
+      "levelChangeFailed": "ログレベルを変更できません",
+      "copied": "{{count}} 行をコピーしました",
+      "copyFailed": "コピーできません"
+    }
   }
 }
