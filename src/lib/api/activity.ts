@@ -1,4 +1,6 @@
 import { commands } from "@/types/generated/commands";
+import type { ActivityEvent } from "@/types/generated/ActivityEvent";
+export type { ActivityEvent };
 
 export type ActivityKind =
   | "failover_switched"
@@ -22,18 +24,8 @@ export type ActivityKind =
   | "team_bundle_invalid"
   | "remote_action";
 
-export interface ActivityEvent {
-  id: number;
-  kind: ActivityKind | string;
-  app: string | null;
-  payload: Record<string, unknown> | null;
-  /** Unix milliseconds. */
-  createdAt: number;
-  read: boolean;
-}
-
 export const activityApi = {
-  list: (limit = 100) => commands.listActivity<ActivityEvent[]>({ limit }),
+  list: (limit = 100) => commands.listActivity({ limit }),
   unreadCount: () => commands.getUnreadActivityCount(),
   markAllRead: () => commands.markAllActivityRead(),
   clear: () => commands.clearActivity(),

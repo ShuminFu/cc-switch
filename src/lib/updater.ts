@@ -34,12 +34,7 @@ export async function checkForUpdate(
 ): Promise<
   { status: "up-to-date" } | { status: "available"; info: UpdateInfo }
 > {
-  const info = await commands.checkAppUpdate<{
-    currentVersion: string;
-    availableVersion: string;
-    notes?: string | null;
-    pubDate?: string | null;
-  } | null>({ locale: i18n.language || "en" });
+  const info = await commands.checkAppUpdate({ locale: i18n.language || "en" });
 
   if (!info) {
     return { status: "up-to-date" };

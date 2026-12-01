@@ -66,22 +66,35 @@ fn openclaw_write_lock() -> &'static Mutex<()> {
 // ============================================================================
 
 /// OpenClaw 健康检查警告
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenClawHealthWarning {
     pub code: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub path: Option<String>,
 }
 
 /// OpenClaw 写入结果
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenClawWriteOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub backup_path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<OpenClawHealthWarning>>", optional))]
     pub warnings: Vec<OpenClawHealthWarning>,
 }
 
@@ -130,52 +143,89 @@ pub struct OpenClawModelCost {
 }
 
 /// OpenClaw 默认模型配置（agents.defaults.model）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenClawDefaultModel {
     pub primary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     pub fallbacks: Vec<String>,
     #[serde(flatten)]
+    #[cfg_attr(test, ts(skip))]
     pub extra: HashMap<String, Value>,
 }
 
 /// OpenClaw 模型目录条目（agents.defaults.models 中的值）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenClawModelCatalogEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub alias: Option<String>,
     #[serde(flatten)]
+    #[cfg_attr(test, ts(skip))]
     pub extra: HashMap<String, Value>,
 }
 
 /// OpenClaw agents.defaults 配置
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenClawAgentsDefaults {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub model: Option<OpenClawDefaultModel>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub models: Option<HashMap<String, OpenClawModelCatalogEntry>>,
     #[serde(flatten)]
+    #[cfg_attr(test, ts(skip))]
     pub extra: HashMap<String, Value>,
 }
 
 /// OpenClaw env 配置（openclaw.json 的 env 节点）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenClawEnvConfig {
     #[serde(flatten)]
+    #[cfg_attr(test, ts(skip))]
     pub vars: HashMap<String, Value>,
 }
 
 /// OpenClaw tools 配置（openclaw.json 的 tools 节点）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenClawToolsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     pub allow: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
     pub deny: Vec<String>,
     #[serde(flatten)]
+    #[cfg_attr(test, ts(skip))]
     pub extra: HashMap<String, Value>,
 }
 

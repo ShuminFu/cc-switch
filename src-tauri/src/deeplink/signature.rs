@@ -35,6 +35,11 @@ pub const SIG_PARAM: &str = "sig";
 const CONTEXT: &str = "ccswitch-deeplink-v1";
 
 /// Signature state of a parsed deep link, shown by the import dialog.
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignatureStatus {

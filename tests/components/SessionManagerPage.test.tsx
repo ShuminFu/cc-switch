@@ -196,7 +196,7 @@ describe("SessionManagerPage", () => {
         sessionId: "codex-session-3",
         title: "Gamma Session",
         summary: "Gamma summary",
-        projectDir: null,
+        projectDir: undefined,
         createdAt: 0,
         lastActiveAt: 5,
         sourcePath: "/mock/codex/session-3.jsonl",

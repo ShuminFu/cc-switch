@@ -185,17 +185,17 @@ pub fn update_model_pricing(
     let model_id = model_id.trim().to_string();
     let display_name = display_name.trim().to_string();
     if model_id.is_empty() {
-        return Err(AppError::localized(
+        return Err(AppError::coded(
             "usage.modelIdRequired",
-            "模型 ID 不能为空",
             "Model ID is required",
+            serde_json::json!({}),
         ));
     }
     if display_name.is_empty() {
-        return Err(AppError::localized(
+        return Err(AppError::coded(
             "usage.displayNameRequired",
-            "显示名称不能为空",
             "Display name is required",
+            serde_json::json!({}),
         ));
     }
 
@@ -206,17 +206,17 @@ pub fn update_model_pricing(
         ("cache_creation_cost", &cache_creation_cost),
     ] {
         let parsed = Decimal::from_str(value.trim()).map_err(|e| {
-            AppError::localized(
+            AppError::coded(
                 "usage.invalidPrice",
-                format!("{label} 价格无效: {value} - {e}"),
                 format!("{label} price is invalid: {value} - {e}"),
+                serde_json::json!({ "label": label, "value": value, "detail": e.to_string() }),
             )
         })?;
         if parsed < Decimal::ZERO {
-            return Err(AppError::localized(
-                "usage.invalidPrice",
-                format!("{label} 价格必须为非负数: {value}"),
+            return Err(AppError::coded(
+                "usage.negativePrice",
                 format!("{label} price must be non-negative: {value}"),
+                serde_json::json!({ "label": label, "value": value }),
             ));
         }
     }
@@ -237,7 +237,7 @@ pub fn update_model_pricing(
                 cache_creation_cost.trim()
             ],
         )
-        .map_err(|e| AppError::Database(format!("更新模型定价失败: {e}")))?;
+        .map_err(|e| AppError::Database(format!("update model pricing: {e}")))?;
     }
 
     if let Err(e) = db.backfill_missing_usage_costs_for_model(&model_id) {
@@ -267,7 +267,7 @@ pub fn delete_model_pricing(state: State<'_, AppState>, model_id: String) -> Res
         "DELETE FROM model_pricing WHERE model_id = ?1",
         rusqlite::params![model_id],
     )
-    .map_err(|e| AppError::Database(format!("删除模型定价失败: {e}")))?;
+    .map_err(|e| AppError::Database(format!("delete model pricing: {e}")))?;
 
     log::info!("已删除模型定价: {model_id}");
     Ok(())
@@ -290,7 +290,7 @@ pub fn sync_session_usage(
             result.errors.extend(codex_result.errors);
         }
         Err(e) => {
-            result.errors.push(format!("Codex 同步失败: {e}"));
+            result.errors.push(format!("Codex sync failed: {e}"));
         }
     }
 
@@ -303,7 +303,7 @@ pub fn sync_session_usage(
             result.errors.extend(gemini_result.errors);
         }
         Err(e) => {
-            result.errors.push(format!("Gemini 同步失败: {e}"));
+            result.errors.push(format!("Gemini sync failed: {e}"));
         }
     }
 
@@ -316,7 +316,7 @@ pub fn sync_session_usage(
             result.errors.extend(opencode_result.errors);
         }
         Err(e) => {
-            result.errors.push(format!("OpenCode 同步失败: {e}"));
+            result.errors.push(format!("OpenCode sync failed: {e}"));
         }
     }
 
@@ -332,6 +332,11 @@ pub fn get_usage_data_sources(
 }
 
 /// 模型定价信息
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPricingInfo {

@@ -56,10 +56,16 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
 ];
 
 /// A database backup entry for the UI
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupEntry {
     pub filename: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
     pub created_at: String, // ISO 8601
 }

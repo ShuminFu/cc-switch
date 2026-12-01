@@ -9,16 +9,24 @@ use serde::Serialize;
 /// Maximum number of events kept; older rows are pruned on insert.
 pub const ACTIVITY_CAP: i64 = 500;
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityEvent {
+    #[cfg_attr(test, ts(type = "number"))]
     pub id: i64,
     /// Event type, e.g. `failover_switched` (see `services::activity::ActivityKind`).
     pub kind: String,
     pub app: Option<String>,
     /// Structured details used by the UI to render a localized message.
+    #[cfg_attr(test, ts(type = "Record<string, unknown> | null"))]
     pub payload: serde_json::Value,
     /// Unix milliseconds.
+    #[cfg_attr(test, ts(type = "number"))]
     pub created_at: i64,
     pub read: bool,
 }

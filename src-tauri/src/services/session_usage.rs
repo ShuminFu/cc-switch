@@ -25,6 +25,11 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// 同步结果
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSyncResult {
@@ -35,6 +40,11 @@ pub struct SessionSyncResult {
 }
 
 /// 数据来源分布
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataSourceSummary {

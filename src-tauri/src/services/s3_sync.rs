@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::OnceLock;
 
+use super::sync_results::{RemoteSnapshotInfo, SyncTransferResult};
 use chrono::Utc;
-use serde_json::Value;
 
 use crate::error::AppError;
 use crate::services::s3::{self, S3Credentials};
@@ -50,7 +50,7 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
-) -> Result<Value, AppError> {
+) -> Result<SyncTransferResult, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
 
@@ -96,14 +96,14 @@ pub async fn upload(
         &super::sync_transport::S3Transport::new(settings.clone()),
     )
     .await;
-    Ok(serde_json::json!({ "status": "uploaded" }))
+    Ok(SyncTransferResult::uploaded())
 }
 
 /// Download remote snapshot and apply to local database + skills.
 pub async fn download(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
-) -> Result<Value, AppError> {
+) -> Result<SyncTransferResult, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
 
@@ -142,11 +142,13 @@ pub async fn download(
         &super::sync_transport::S3Transport::new(settings.clone()),
     )
     .await;
-    Ok(serde_json::json!({ "status": "downloaded" }))
+    Ok(SyncTransferResult::downloaded())
 }
 
 /// Fetch remote manifest info without downloading artifacts.
-pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value>, AppError> {
+pub async fn fetch_remote_info(
+    settings: &S3SyncSettings,
+) -> Result<Option<RemoteSnapshotInfo>, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
     let manifest_key = s3_key(settings, REMOTE_MANIFEST);
@@ -162,18 +164,18 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
 
     let compatible = validate_manifest_compat(&manifest, RemoteLayout::Current).is_ok();
 
-    let payload = serde_json::json!({
-        "deviceName": manifest.device_name,
-        "createdAt": manifest.created_at,
-        "snapshotId": manifest.snapshot_id,
-        "version": manifest.version,
-        "protocolVersion": manifest.version,
-        "dbCompatVersion": manifest.db_compat_version,
-        "compatible": compatible,
-        "artifacts": manifest.artifacts.keys().collect::<Vec<_>>(),
-        "layout": RemoteLayout::Current.as_str(),
-        "remotePath": s3_dir_display(settings),
-    });
+    let payload = RemoteSnapshotInfo {
+        device_name: manifest.device_name.clone(),
+        created_at: manifest.created_at.clone(),
+        snapshot_id: manifest.snapshot_id.clone(),
+        version: manifest.version,
+        protocol_version: manifest.version,
+        db_compat_version: manifest.db_compat_version,
+        compatible,
+        artifacts: manifest.artifacts.keys().cloned().collect(),
+        layout: RemoteLayout::Current.as_str(),
+        remote_path: s3_dir_display(settings),
+    };
 
     Ok(Some(payload))
 }

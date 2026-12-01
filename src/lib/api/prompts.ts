@@ -2,26 +2,10 @@ import { commands } from "@/types/generated/commands";
 import type { PromptVersion } from "@/types/generated/PromptVersion";
 import type { PromptSettings } from "@/types/generated/PromptSettings";
 import type { AppId } from "./types";
+import type { Prompt } from "@/types/generated/Prompt";
+export type { Prompt };
 
 export type { PromptVersion, PromptSettings };
-
-export interface Prompt {
-  id: string;
-  name: string;
-  content: string;
-  description?: string;
-  enabled: boolean;
-  createdAt?: number;
-  updatedAt?: number;
-  /** AG-13: position among composed prompts (lower first). */
-  sortIndex?: number;
-  /** AG-14: other apps this prompt is also written to. */
-  targetApps?: string[];
-  /** CA-13: render {{variables}} when writing the file. */
-  templated?: boolean;
-  /** AG-14: set when the prompt belongs to another app and is shared. */
-  ownerApp?: string;
-}
 
 export const promptsApi = {
   async getPrompts(app: AppId): Promise<Record<string, Prompt>> {
@@ -55,7 +39,7 @@ export const promptsApi = {
     promptId: string,
     versionId: number,
   ): Promise<Prompt> {
-    return await commands.restorePromptVersion<Prompt>({
+    return await commands.restorePromptVersion({
       app,
       promptId,
       versionId,

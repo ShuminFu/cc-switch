@@ -1,4 +1,6 @@
 import { commands } from "@/types/generated/commands";
+import type { TrashItem } from "@/types/generated/TrashItem";
+export type { TrashItem };
 
 export type TrashKind =
   | "provider"
@@ -9,20 +11,8 @@ export type TrashKind =
   | "universalProvider"
   | "session";
 
-export interface TrashItem {
-  id: string;
-  kind: TrashKind;
-  /** App id for providers and prompts; null for the other kinds. */
-  app: string | null;
-  itemId: string;
-  name: string;
-  /** Unix seconds. */
-  deletedAt: number;
-  expiresAt: number;
-}
-
 export const trashApi = {
-  list: () => commands.listTrash<TrashItem[]>(),
+  list: () => commands.listTrash(),
   restore: (id: string) => commands.restoreTrashItem({ id }),
   remove: (id: string) => commands.deleteTrashItem({ id }),
   empty: () => commands.emptyTrash(),
@@ -35,7 +25,7 @@ export const trashApi = {
     itemId: string,
     app?: string | null,
   ): Promise<boolean> => {
-    const items = await commands.listTrash<TrashItem[]>();
+    const items = await commands.listTrash();
     // The list is newest first.
     const entry = items.find(
       (item) =>

@@ -29,7 +29,7 @@ pub async fn open_external(app: AppHandle, url: String) -> Result<bool, AppError
 
     app.opener()
         .open_url(&url, None::<String>)
-        .map_err(|e| format!("打开链接失败: {e}"))?;
+        .map_err(|e| AppError::failed("open_link", e))?;
 
     Ok(true)
 }
@@ -40,14 +40,14 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, AppError> {
     // Clipboard access can block on some platforms and may have thread/loop constraints
     tokio::task::spawn_blocking(move || {
         let mut clipboard =
-            arboard::Clipboard::new().map_err(|e| format!("访问系统剪贴板失败: {e}"))?;
+            arboard::Clipboard::new().map_err(|e| AppError::failed("clipboard", e))?;
         clipboard
             .set_text(text)
-            .map_err(|e| format!("写入系统剪贴板失败: {e}"))?;
+            .map_err(|e| AppError::failed("clipboard", e))?;
         Ok(true)
     })
     .await
-    .map_err(|e| format!("剪贴板任务执行失败: {e}"))?
+    .map_err(|e| AppError::failed("clipboard", e))?
 }
 
 /// 检查更新
@@ -59,7 +59,7 @@ pub async fn check_for_updates(handle: AppHandle) -> Result<bool, AppError> {
             "https://github.com/farion1231/cc-switch/releases/latest",
             None::<String>,
         )
-        .map_err(|e| format!("打开更新页面失败: {e}"))?;
+        .map_err(|e| AppError::failed("open_update_page", e))?;
 
     Ok(true)
 }
@@ -91,6 +91,11 @@ pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPaylo
     Ok(crate::init_status::take_skills_migration_result())
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(serde::Serialize)]
 pub struct ToolVersion {
     name: String,
@@ -101,6 +106,10 @@ pub struct ToolVersion {
     /// 供前端区分"未安装"与"已安装·无法运行"，无需匹配 error 文案反推语义。
     installed_but_broken: bool,
     /// 工具运行环境: "windows", "wsl", "macos", "linux", "unknown"
+    #[cfg_attr(
+        test,
+        ts(type = "\"windows\" | \"wsl\" | \"macos\" | \"linux\" | \"unknown\"")
+    )]
     env_type: String,
     /// 当 env_type 为 "wsl" 时，返回该工具绑定的 WSL distro（用于按 distro 探测 shells）
     wsl_distro: Option<String>,
@@ -213,7 +222,7 @@ fn run_tool_lifecycle_silently(command_line: &str, _label: &str) -> Result<(), A
         .arg("-c")
         .arg(command_line)
         .output()
-        .map_err(|e| format!("启动安装进程失败: {e}"))?;
+        .map_err(|e| AppError::failed("install_tool", e))?;
     finish_lifecycle_output(&output)
 }
 
@@ -226,7 +235,8 @@ fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), Ap
 
     let bat_file =
         std::env::temp_dir().join(format!("cc_switch_{}_{}.bat", label, std::process::id()));
-    write_launcher_file(&bat_file, command_line).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+    write_launcher_file(&bat_file, command_line)
+        .map_err(|e| AppError::failed("install_tool", e))?;
 
     let output = Command::new("cmd")
         .arg("/C")
@@ -235,7 +245,7 @@ fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), Ap
         .output();
     let _ = std::fs::remove_file(&bat_file);
 
-    finish_lifecycle_output(&output.map_err(|e| format!("启动安装进程失败: {e}"))?)
+    finish_lifecycle_output(&output.map_err(|e| AppError::failed("install_tool", e))?)
 }
 
 /// 把子进程退出结果转成 `Result`：成功返回 `Ok`；失败提取 stderr（空则回退 stdout）
@@ -254,7 +264,7 @@ fn finish_lifecycle_output(output: &std::process::Output) -> Result<(), AppError
     let detail = last_lines(raw, 8);
     Err(if detail.is_empty() {
         AppError::from(format!(
-            "命令执行失败 (exit code: {:?})",
+            "command failed (exit code: {:?})",
             output.status.code()
         ))
     } else {
@@ -1269,7 +1279,7 @@ pub async fn open_provider_terminal(
     let plan = launch::build_plan(&app_type, &provider, &[], &std::env::temp_dir())?;
     launch_terminal_with_plan(&plan, launch_cwd.as_deref()).map_err(|e| {
         plan.cleanup();
-        AppError::Message(format!("启动终端失败: {e}"))
+        AppError::failed("launch_terminal", e)
     })?;
 
     Ok(true)
@@ -1299,6 +1309,7 @@ mod cli_discovery;
 #[allow(unused_imports)]
 use cli_discovery::*;
 mod install_planning;
+pub(crate) use install_planning::ToolInstallationReport;
 #[allow(unused_imports)]
 use install_planning::*;
 mod terminal;
@@ -1315,7 +1326,7 @@ pub(crate) fn open_terminal_with_plan(
 
 /// Validated working directory for a terminal launch.
 pub(crate) fn resolve_terminal_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, AppError> {
-    resolve_launch_cwd(cwd).map_err(AppError::Message)
+    resolve_launch_cwd(cwd)
 }
 #[allow(unused_imports)]
 use terminal::*;

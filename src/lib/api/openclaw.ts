@@ -116,6 +116,10 @@ export const openclawApi = {
   async getLiveProvider(
     providerId: string,
   ): Promise<Record<string, unknown> | null> {
-    return await commands.getOpenclawLiveProvider({ providerId });
+    // The fragment is copied verbatim from openclaw.json (`JsonValue`).
+    const live = await commands.getOpenclawLiveProvider({ providerId });
+    return live && typeof live === "object" && !Array.isArray(live)
+      ? live
+      : null;
   },
 };

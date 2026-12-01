@@ -6,59 +6,30 @@
  */
 
 import { commands } from "@/types/generated/commands";
-
-/**
- * GitHub 设备码响应
- */
-export interface CopilotDeviceCodeResponse {
-  device_code: string;
-  user_code: string;
-  verification_uri: string;
-  expires_in: number;
-  interval: number;
-}
-
-/**
- * GitHub 账号信息（公开信息）
- */
-export interface GitHubAccount {
-  /** GitHub 用户 ID（唯一标识） */
-  id: string;
-  /** GitHub 用户名 */
-  login: string;
-  /** 头像 URL */
-  avatar_url: string | null;
-  /** 认证时间戳（Unix 秒） */
-  authenticated_at: number;
-  /** GitHub 域名（github.com 或 GHES 域名） */
-  github_domain: string;
-}
-
-/**
- * Copilot 认证状态（多账号版本）
- */
-export interface CopilotAuthStatus {
-  /** 是否已认证（有任意账号）- 向后兼容 */
-  authenticated: boolean;
-  /** 默认账号 ID */
-  default_account_id: string | null;
-  /** 旧认证数据迁移失败时的状态消息 */
-  migration_error?: string | null;
-  /** 第一个账号的用户名 - 向后兼容 */
-  username: string | null;
-  /** Copilot Token 过期时间 - 向后兼容 */
-  expires_at: number | null;
-  /** 所有已认证账号列表 */
-  accounts: GitHubAccount[];
-}
+import type { GitHubDeviceCodeResponse } from "@/types/generated/GitHubDeviceCodeResponse";
+import type { GitHubAccount } from "@/types/generated/GitHubAccount";
+import type { CopilotAuthStatus } from "@/types/generated/CopilotAuthStatus";
+import type { CopilotModel } from "@/types/generated/CopilotModel";
+import type { QuotaDetail } from "@/types/generated/QuotaDetail";
+import type { QuotaSnapshots } from "@/types/generated/QuotaSnapshots";
+import type { CopilotUsageResponse } from "@/types/generated/CopilotUsageResponse";
+export type {
+  GitHubDeviceCodeResponse as CopilotDeviceCodeResponse,
+  GitHubAccount,
+  CopilotAuthStatus,
+  CopilotModel,
+  QuotaDetail,
+  QuotaSnapshots,
+  CopilotUsageResponse,
+};
 
 /**
  * 启动 GitHub OAuth 设备码流程
  *
  * @returns 设备码响应，包含用户码和验证 URL
  */
-export async function copilotStartDeviceFlow(): Promise<CopilotDeviceCodeResponse> {
-  return commands.copilotStartDeviceFlow<CopilotDeviceCodeResponse>();
+export async function copilotStartDeviceFlow(): Promise<GitHubDeviceCodeResponse> {
+  return commands.copilotStartDeviceFlow();
 }
 
 /**
@@ -81,7 +52,7 @@ export async function copilotPollForAuth(deviceCode: string): Promise<boolean> {
  * @returns 认证状态，包含是否已认证、用户名和过期时间
  */
 export async function copilotGetAuthStatus(): Promise<CopilotAuthStatus> {
-  return commands.copilotGetAuthStatus<CopilotAuthStatus>();
+  return commands.copilotGetAuthStatus();
 }
 
 /**
@@ -101,16 +72,6 @@ export async function copilotIsAuthenticated(): Promise<boolean> {
 }
 
 /**
- * Copilot 可用模型
- */
-export interface CopilotModel {
-  id: string;
-  name: string;
-  vendor: string;
-  model_picker_enabled: boolean;
-}
-
-/**
  * 获取有效的 Copilot Token
  *
  * 内部使用，用于代理请求。
@@ -127,35 +88,7 @@ export async function copilotGetToken(): Promise<string> {
  * @returns 可用模型列表
  */
 export async function copilotGetModels(): Promise<CopilotModel[]> {
-  return commands.copilotGetModels<CopilotModel[]>();
-}
-
-/**
- * 配额详情
- */
-export interface QuotaDetail {
-  entitlement: number;
-  remaining: number;
-  percent_remaining: number;
-  unlimited: boolean;
-}
-
-/**
- * 配额快照
- */
-export interface QuotaSnapshots {
-  chat: QuotaDetail;
-  completions: QuotaDetail;
-  premium_interactions: QuotaDetail;
-}
-
-/**
- * Copilot 使用量响应
- */
-export interface CopilotUsageResponse {
-  copilot_plan: string;
-  quota_reset_date: string;
-  quota_snapshots: QuotaSnapshots;
+  return commands.copilotGetModels();
 }
 
 /**
@@ -164,7 +97,7 @@ export interface CopilotUsageResponse {
  * @returns 使用量信息，包含计划类型、重置日期和配额快照
  */
 export async function copilotGetUsage(): Promise<CopilotUsageResponse> {
-  return commands.copilotGetUsage<CopilotUsageResponse>();
+  return commands.copilotGetUsage();
 }
 
 // ==================== 多账号管理 API ====================
@@ -175,7 +108,7 @@ export async function copilotGetUsage(): Promise<CopilotUsageResponse> {
  * @returns 账号列表
  */
 export async function copilotListAccounts(): Promise<GitHubAccount[]> {
-  return commands.copilotListAccounts<GitHubAccount[]>();
+  return commands.copilotListAccounts();
 }
 
 /**
@@ -190,7 +123,7 @@ export async function copilotListAccounts(): Promise<GitHubAccount[]> {
 export async function copilotPollForAccount(
   deviceCode: string,
 ): Promise<GitHubAccount | null> {
-  return commands.copilotPollForAccount<GitHubAccount | null>({
+  return commands.copilotPollForAccount({
     deviceCode,
   });
 }
@@ -238,7 +171,7 @@ export async function copilotGetTokenForAccount(
 export async function copilotGetModelsForAccount(
   accountId: string,
 ): Promise<CopilotModel[]> {
-  return commands.copilotGetModelsForAccount<CopilotModel[]>({
+  return commands.copilotGetModelsForAccount({
     accountId,
   });
 }
@@ -252,7 +185,7 @@ export async function copilotGetModelsForAccount(
 export async function copilotGetUsageForAccount(
   accountId: string,
 ): Promise<CopilotUsageResponse> {
-  return commands.copilotGetUsageForAccount<CopilotUsageResponse>({
+  return commands.copilotGetUsageForAccount({
     accountId,
   });
 }

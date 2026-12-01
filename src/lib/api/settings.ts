@@ -1,35 +1,30 @@
 // REF-04: generated, typed wrappers (src-tauri/src/ipc_bindings.rs).
 import { commands } from "@/types/generated/commands";
-import type {
-  Settings,
-  WebDavSyncSettings,
-  S3SyncSettings,
-  RemoteSnapshotInfo,
-} from "@/types";
+import type { Settings, WebDavSyncSettings, S3SyncSettings } from "@/types";
 import type { AppId } from "./types";
-
-export interface ConfigTransferResult {
-  success: boolean;
-  message: string;
-  filePath?: string;
-  backupId?: string;
-}
-
-export interface WebDavTestResult {
-  success: boolean;
-  message?: string;
-}
-
-export interface CodexUnifyHistoryRestoreResult {
-  restoredJsonlFiles: number;
-  restoredStateRows: number;
-  /** 还原被跳过的原因（如当前目录没有账本）；存在时不应报成功 */
-  skippedReason?: string;
-}
-
-export interface WebDavSyncResult {
-  status: string;
-}
+import type { OperationResult } from "@/types/generated/OperationResult";
+import type { ToolVersion } from "@/types/generated/ToolVersion";
+import type { SyncTransferResult } from "@/types/generated/SyncTransferResult";
+import type { RemoteInfoResponse } from "@/types/generated/RemoteInfoResponse";
+import type { ToolInstallationReport } from "@/types/generated/ToolInstallationReport";
+import type { RectifierConfig } from "@/types/generated/RectifierConfig";
+import type { OptimizerConfig } from "@/types/generated/OptimizerConfig";
+import type { LogConfig } from "@/types/generated/LogConfig";
+import type { BackupEntry } from "@/types/generated/BackupEntry";
+import type { CodexUnifyHistoryRestoreResult } from "@/types/generated/CodexUnifyHistoryRestoreResult";
+export type {
+  ToolInstallationReport,
+  RectifierConfig,
+  OptimizerConfig,
+  LogConfig,
+  BackupEntry,
+  CodexUnifyHistoryRestoreResult,
+};
+export type {
+  OperationResult as ConfigTransferResult,
+  OperationResult as WebDavTestResult,
+  SyncTransferResult as WebDavSyncResult,
+};
 
 export const settingsApi = {
   async get(): Promise<Settings> {
@@ -128,11 +123,11 @@ export const settingsApi = {
   async exportConfigToFile(
     filePath: string,
     includeSecrets = true,
-  ): Promise<ConfigTransferResult> {
+  ): Promise<OperationResult> {
     return await commands.exportConfigToFile({ filePath, includeSecrets });
   },
 
-  async importConfigFromFile(filePath: string): Promise<ConfigTransferResult> {
+  async importConfigFromFile(filePath: string): Promise<OperationResult> {
     return await commands.importConfigFromFile({ filePath });
   },
 
@@ -141,34 +136,32 @@ export const settingsApi = {
   async webdavTestConnection(
     settings: WebDavSyncSettings,
     preserveEmptyPassword = true,
-  ): Promise<WebDavTestResult> {
+  ): Promise<OperationResult> {
     return await commands.webdavTestConnection({
       settings,
       preserveEmptyPassword,
     });
   },
 
-  async webdavSyncUpload(): Promise<WebDavSyncResult> {
+  async webdavSyncUpload(): Promise<SyncTransferResult> {
     return await commands.webdavSyncUpload();
   },
 
-  async webdavSyncDownload(): Promise<WebDavSyncResult> {
+  async webdavSyncDownload(): Promise<SyncTransferResult> {
     return await commands.webdavSyncDownload();
   },
 
   async webdavSyncSaveSettings(
     settings: WebDavSyncSettings,
     passwordTouched = false,
-  ): Promise<{ success: boolean }> {
+  ): Promise<OperationResult> {
     return await commands.webdavSyncSaveSettings({
       settings,
       passwordTouched,
     });
   },
 
-  async webdavSyncFetchRemoteInfo(): Promise<
-    RemoteSnapshotInfo | { empty: true }
-  > {
+  async webdavSyncFetchRemoteInfo(): Promise<RemoteInfoResponse> {
     return await commands.webdavSyncFetchRemoteInfo();
   },
 
@@ -177,40 +170,37 @@ export const settingsApi = {
   async s3TestConnection(
     settings: S3SyncSettings,
     preserveEmptyPassword = true,
-  ): Promise<WebDavTestResult> {
+  ): Promise<OperationResult> {
     return await commands.s3TestConnection({
       settings,
       preserveEmptyPassword,
     });
   },
 
-  async s3SyncUpload(): Promise<WebDavSyncResult> {
+  async s3SyncUpload(): Promise<SyncTransferResult> {
     return await commands.s3SyncUpload();
   },
 
-  async s3SyncDownload(): Promise<WebDavSyncResult> {
+  async s3SyncDownload(): Promise<SyncTransferResult> {
     return await commands.s3SyncDownload();
   },
 
   async s3SyncSaveSettings(
     settings: S3SyncSettings,
     passwordTouched: boolean,
-  ): Promise<{ success: boolean }> {
+  ): Promise<OperationResult> {
     return await commands.s3SyncSaveSettings({
       settings,
       passwordTouched,
     });
   },
 
-  async s3SyncFetchRemoteInfo(): Promise<RemoteSnapshotInfo | { empty: true }> {
+  async s3SyncFetchRemoteInfo(): Promise<RemoteInfoResponse> {
     return await commands.s3SyncFetchRemoteInfo();
   },
 
   async syncCurrentProvidersLive(): Promise<void> {
-    const result = (await commands.syncCurrentProvidersLive()) as {
-      success?: boolean;
-      message?: string;
-    };
+    const result = await commands.syncCurrentProvidersLive();
     if (!result?.success) {
       throw new Error(result?.message || "Sync current providers failed");
     }
@@ -243,17 +233,7 @@ export const settingsApi = {
       string,
       { wslShell?: string | null; wslShellFlag?: string | null }
     >,
-  ): Promise<
-    Array<{
-      name: string;
-      version: string | null;
-      latest_version: string | null;
-      error: string | null;
-      installed_but_broken: boolean;
-      env_type: "windows" | "wsl" | "macos" | "linux" | "unknown";
-      wsl_distro: string | null;
-    }>
-  > {
+  ): Promise<ToolVersion[]> {
     return await commands.getToolVersions({ tools, wslShellByTool });
   },
 
@@ -313,41 +293,6 @@ export interface ToolInstallation {
   error: string | null;
   source: string;
   is_path_default: boolean;
-}
-
-/** 一次"探测工具安装分布"的结果。字段对应后端 ToolInstallationReport。 */
-export interface ToolInstallationReport {
-  tool: string;
-  installs: ToolInstallation[];
-  is_conflict: boolean;
-  needs_confirmation: boolean;
-  command: string;
-  anchored: boolean;
-}
-
-export interface RectifierConfig {
-  enabled: boolean;
-  requestThinkingSignature: boolean;
-  requestThinkingBudget: boolean;
-  requestMediaFallback: boolean;
-  requestMediaHeuristic: boolean;
-}
-
-export interface OptimizerConfig {
-  enabled: boolean;
-  thinkingOptimizer: boolean;
-  cacheInjection: boolean;
-}
-
-export interface LogConfig {
-  enabled: boolean;
-  level: "error" | "warn" | "info" | "debug" | "trace";
-}
-
-export interface BackupEntry {
-  filename: string;
-  sizeBytes: number;
-  createdAt: string;
 }
 
 export const backupsApi = {

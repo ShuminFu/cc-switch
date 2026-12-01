@@ -140,6 +140,11 @@ pub const COPILOT_API_VERSION: &str = "2025-10-01";
 pub const COPILOT_INTEGRATION_ID: &str = "vscode-chat";
 
 /// Copilot 使用量响应
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CopilotUsageResponse {
     /// Copilot 计划类型
@@ -154,6 +159,11 @@ pub struct CopilotUsageResponse {
 }
 
 /// Copilot API 端点信息
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CopilotEndpoints {
     /// API 端点 URL
@@ -164,6 +174,11 @@ pub struct CopilotEndpoints {
 }
 
 /// 配额快照
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuotaSnapshots {
     /// Chat 配额
@@ -175,11 +190,18 @@ pub struct QuotaSnapshots {
 }
 
 /// 配额详情
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuotaDetail {
     /// 总配额
+    #[cfg_attr(test, ts(type = "number"))]
     pub entitlement: i64,
     /// 剩余配额
+    #[cfg_attr(test, ts(type = "number"))]
     pub remaining: i64,
     /// 剩余百分比
     pub percent_remaining: f64,
@@ -188,6 +210,11 @@ pub struct QuotaDetail {
 }
 
 /// Copilot 可用模型
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CopilotModel {
     /// 模型 ID（用于 API 调用）
@@ -268,6 +295,11 @@ impl From<std::io::Error> for CopilotAuthError {
 }
 
 /// GitHub 设备码响应
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubDeviceCodeResponse {
     /// 设备码（用于轮询）
@@ -277,8 +309,10 @@ pub struct GitHubDeviceCodeResponse {
     /// 验证 URL
     pub verification_uri: String,
     /// 过期时间（秒）
+    #[cfg_attr(test, ts(type = "number"))]
     pub expires_in: u64,
     /// 轮询间隔（秒）
+    #[cfg_attr(test, ts(type = "number"))]
     pub interval: u64,
 }
 
@@ -325,6 +359,11 @@ pub struct GitHubUser {
 }
 
 /// GitHub 账号（公开信息，返回给前端）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubAccount {
     /// GitHub 用户 ID（字符串形式，作为唯一标识）
@@ -334,6 +373,7 @@ pub struct GitHubAccount {
     /// 头像 URL
     pub avatar_url: Option<String>,
     /// 认证时间戳
+    #[cfg_attr(test, ts(type = "number"))]
     pub authenticated_at: i64,
     /// GitHub 域名（github.com 或 GHES 域名）
     #[serde(default = "default_github_domain")]
@@ -353,6 +393,11 @@ impl From<&GitHubAccountData> for GitHubAccount {
 }
 
 /// Copilot 认证状态（支持多账号）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CopilotAuthStatus {
     /// 所有已认证的账号
@@ -366,6 +411,7 @@ pub struct CopilotAuthStatus {
     /// GitHub 用户名（向后兼容：第一个账号的用户名）
     pub username: Option<String>,
     /// Copilot 令牌过期时间（向后兼容：第一个账号的过期时间）
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub expires_at: Option<i64>,
 }
 

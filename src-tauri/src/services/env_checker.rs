@@ -2,11 +2,17 @@ use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "windows"))]
 use std::fs;
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvConflict {
     pub var_name: String,
     pub var_value: String,
+    #[cfg_attr(test, ts(type = "\"system\" | \"file\""))]
     pub source_type: String, // "system" | "file"
     pub source_path: String, // Registry path or file path
 }

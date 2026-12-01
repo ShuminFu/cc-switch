@@ -1,6 +1,11 @@
 use serde::Serialize;
 use std::sync::{OnceLock, RwLock};
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize)]
 pub struct InitErrorPayload {
     pub path: String,
@@ -8,13 +13,16 @@ pub struct InitErrorPayload {
     /// 错误类别。`Some("db_version_too_new")` 表示数据库版本过新（应用过旧），
     /// 前端据此展示「升级应用」恢复界面而非直接退出。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub kind: Option<String>,
     /// 磁盘上数据库的 user_version（数据库版本过新时填充）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub db_version: Option<i32>,
     /// 当前应用支持的 SCHEMA_VERSION（数据库版本过新时填充）。
     /// 当升级到最新版后 db_version 仍 > supported_version，说明可能由第三方客户端创建。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub supported_version: Option<i32>,
 }
 
@@ -66,10 +74,16 @@ pub fn take_migration_success() -> bool {
 // Skills SSOT 迁移结果状态
 // ============================================================
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillsMigrationPayload {
     pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub error: Option<String>,
 }
 

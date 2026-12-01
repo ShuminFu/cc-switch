@@ -112,6 +112,11 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
 pub struct ProviderService;
 
 /// Result of a provider switch operation, including any non-fatal warnings
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, serde::Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchResult {

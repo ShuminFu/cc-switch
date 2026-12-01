@@ -71,12 +71,18 @@ pub fn set_global_proxy_url(
 }
 
 /// 代理测试结果
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyTestResult {
     /// 是否连接成功
     pub success: bool,
     /// 延迟（毫秒）
+    #[cfg_attr(test, ts(type = "number"))]
     pub latency_ms: u64,
     /// 错误信息
     pub error: Option<String>,
@@ -171,6 +177,11 @@ pub fn get_upstream_proxy_status() -> UpstreamProxyStatus {
 }
 
 /// 出站代理状态信息
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamProxyStatus {
@@ -181,6 +192,11 @@ pub struct UpstreamProxyStatus {
 }
 
 /// 检测到的代理信息
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedProxy {

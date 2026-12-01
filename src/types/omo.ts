@@ -1,11 +1,5 @@
-export interface OmoLocalFileData {
-  agents?: Record<string, Record<string, unknown>>;
-  categories?: Record<string, Record<string, unknown>>;
-  otherFields?: Record<string, unknown>;
-  filePath: string;
-  lastModified?: string;
-}
-
+import type { OmoLocalFileData } from "@/types/generated/OmoLocalFileData";
+export type { OmoLocalFileData };
 export interface OmoAgentDef {
   key: string;
   display: string;

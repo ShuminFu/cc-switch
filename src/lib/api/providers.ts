@@ -7,6 +7,10 @@ import type {
   UniversalProvidersMap,
 } from "@/types";
 import type { AppId } from "./types";
+import type { SwitchResult } from "@/types/generated/SwitchResult";
+import type { ClaudeDesktopStatus } from "@/types/generated/ClaudeDesktopStatus";
+import type { ClaudeDesktopDefaultRoute } from "@/types/generated/ClaudeDesktopDefaultRoute";
+export type { SwitchResult, ClaudeDesktopStatus, ClaudeDesktopDefaultRoute };
 
 export interface ProviderSortUpdate {
   id: string;
@@ -18,33 +22,8 @@ export interface ProviderSwitchEvent {
   providerId: string;
 }
 
-export interface SwitchResult {
-  warnings: string[];
-}
-
 export interface OpenTerminalOptions {
   cwd?: string;
-}
-
-export interface ClaudeDesktopStatus {
-  supported: boolean;
-  configured: boolean;
-  appliedId?: string | null;
-  profilePath?: string | null;
-  configLibraryPath?: string | null;
-  mode?: "direct" | "proxy" | null;
-  expectedBaseUrl?: string | null;
-  actualBaseUrl?: string | null;
-  proxyRunning: boolean;
-  staleRawModels: boolean;
-  missingRouteMappings: boolean;
-  gatewayTokenConfigured: boolean;
-}
-
-export interface ClaudeDesktopDefaultRoute {
-  routeId: string;
-  envKey: string;
-  supports1m: boolean;
 }
 
 export const providersApi = {

@@ -5,32 +5,10 @@
  */
 
 import { commands } from "@/types/generated/commands";
-
-/**
- * 代理测试结果
- */
-export interface ProxyTestResult {
-  success: boolean;
-  latencyMs: number;
-  error: string | null;
-}
-
-/**
- * 出站代理状态
- */
-export interface UpstreamProxyStatus {
-  enabled: boolean;
-  proxyUrl: string | null;
-}
-
-/**
- * 检测到的代理
- */
-export interface DetectedProxy {
-  url: string;
-  proxyType: string;
-  port: number;
-}
+import type { ProxyTestResult } from "@/types/generated/ProxyTestResult";
+import type { UpstreamProxyStatus } from "@/types/generated/UpstreamProxyStatus";
+import type { DetectedProxy } from "@/types/generated/DetectedProxy";
+export type { ProxyTestResult, UpstreamProxyStatus, DetectedProxy };
 
 /**
  * 获取全局代理 URL
@@ -63,7 +41,7 @@ export async function setGlobalProxyUrl(url: string): Promise<void> {
  * @returns 测试结果，包含是否成功、延迟和错误信息
  */
 export async function testProxyUrl(url: string): Promise<ProxyTestResult> {
-  return commands.testProxyUrl<ProxyTestResult>({ url });
+  return commands.testProxyUrl({ url });
 }
 
 /**
@@ -72,7 +50,7 @@ export async function testProxyUrl(url: string): Promise<ProxyTestResult> {
  * @returns 代理状态，包含是否启用和代理 URL
  */
 export async function getUpstreamProxyStatus(): Promise<UpstreamProxyStatus> {
-  return commands.getUpstreamProxyStatus<UpstreamProxyStatus>();
+  return commands.getUpstreamProxyStatus();
 }
 
 /**
@@ -81,5 +59,5 @@ export async function getUpstreamProxyStatus(): Promise<UpstreamProxyStatus> {
  * @returns 检测到的代理列表
  */
 export async function scanLocalProxies(): Promise<DetectedProxy[]> {
-  return commands.scanLocalProxies<DetectedProxy[]>();
+  return commands.scanLocalProxies();
 }

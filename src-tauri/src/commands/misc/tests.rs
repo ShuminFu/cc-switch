@@ -1720,7 +1720,7 @@ fn resolve_launch_cwd_rejects_missing_directory() {
     let error = resolve_launch_cwd(Some(missing.to_string_lossy().into_owned()))
         .expect_err("missing directory should fail");
 
-    assert!(error.contains("目录不存在"));
+    assert_eq!(error.code(), "launch.dir_not_found");
 }
 
 #[cfg(target_os = "macos")]

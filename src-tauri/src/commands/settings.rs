@@ -86,9 +86,11 @@ pub async fn save_settings(
             if let Err(rollback_err) = crate::settings::update_settings(existing) {
                 log::error!("回滚统一会话开关设置失败: {rollback_err}");
             }
-            return Err(AppError::from(format!(
-                "统一 Codex 会话历史开关未生效（live 配置重写失败）: {err}"
-            )));
+            return Err(AppError::coded(
+                "codex_unify.live_rewrite_failed",
+                format!("Unified Codex session history did not take effect (live config rewrite failed): {err}"),
+                serde_json::json!({ "detail": err.to_string() }),
+            ));
         }
 
         if unify_codex_enabled {
@@ -127,6 +129,11 @@ pub async fn save_settings(
     Ok(true)
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexUnifyHistoryRestoreResult {
@@ -134,6 +141,7 @@ pub struct CodexUnifyHistoryRestoreResult {
     pub restored_state_rows: usize,
     /// 还原被跳过的原因（如当前目录没有账本），前端据此提示而非报"成功 0 项"。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub skipped_reason: Option<String>,
 }
 
@@ -215,10 +223,9 @@ fn channel_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, App
         .collect::<Result<Vec<_>, _>>()?;
     app.updater_builder()
         .endpoints(endpoints)
-        .map_err(|e| format!("初始化更新器失败: {e}"))?
+        .map_err(|e| AppError::failed("init_updater", e))?
         .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))
-        .map_err(AppError::from)
+        .map_err(|e| AppError::failed("init_updater", e))
 }
 
 /// Pick release notes for `locale` from the manifest's `notes_i18n` map,
@@ -242,6 +249,11 @@ pub(crate) fn localized_notes(
         .or_else(|| fallback.map(str::to_string))
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateInfo {
@@ -261,7 +273,7 @@ pub async fn check_app_update(
     let Some(update) = updater
         .check()
         .await
-        .map_err(|e| format!("检查更新失败: {e}"))?
+        .map_err(|e| AppError::failed("check_update", e))?
     else {
         return Ok(None);
     };
@@ -289,7 +301,7 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, AppError
     let Some(update) = updater
         .check()
         .await
-        .map_err(|e| format!("检查更新失败: {e}"))?
+        .map_err(|e| AppError::failed("check_update", e))?
     else {
         return Ok(false);
     };
@@ -312,7 +324,7 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, AppError
             || {},
         )
         .await
-        .map_err(|e| format!("下载更新失败: {e}"))?;
+        .map_err(|e| AppError::failed("download_update", e))?;
 
     log::info!("开始安装应用更新: {}", update.version);
     // PL-10: keep the running version for a one-click rollback (best effort).
@@ -331,8 +343,10 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, AppError
         crate::destroy_single_instance_lock(&app);
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
         update.install(bytes).map_err(|e| {
-            format!(
-                "Windows 更新安装失败: {e}。已执行退出前清理，代理或 Live 接管可能已暂停；请重启应用或重新开启代理后再试。"
+            AppError::coded(
+                "update.windows_install_failed",
+                format!("Installing the Windows update failed: {e}. Cleanup before exit has already run, so the proxy or live takeover may be paused; restart the app or turn the proxy back on, then try again."),
+                serde_json::json!({ "detail": e.to_string() }),
             )
         })?;
         Ok(true)
@@ -343,7 +357,7 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, AppError
         // macOS/Linux install() 会返回；先安装，避免安装失败时误停代理/撤回接管。
         update
             .install(bytes)
-            .map_err(|e| format!("安装更新失败: {e}"))?;
+            .map_err(|e| AppError::failed("install_update", e))?;
 
         crate::save_window_state_before_exit(&app);
         crate::cleanup_before_exit(&app).await;
@@ -364,11 +378,11 @@ pub async fn check_app_update_available(app: AppHandle) -> Result<Option<String>
     let updater = app
         .updater_builder()
         .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
+        .map_err(|e| AppError::failed("init_updater", e))?;
     let update = updater
         .check()
         .await
-        .map_err(|e| format!("检查更新失败: {e}"))?;
+        .map_err(|e| AppError::failed("check_update", e))?;
     Ok(update.map(|u| u.version))
 }
 
@@ -393,9 +407,11 @@ pub async fn set_app_config_dir_override(
 #[tauri::command]
 pub async fn set_auto_launch(enabled: bool) -> Result<bool, AppError> {
     if enabled {
-        crate::auto_launch::enable_auto_launch().map_err(|e| format!("启用开机自启失败: {e}"))?;
+        crate::auto_launch::enable_auto_launch()
+            .map_err(|e| AppError::failed("enable_auto_launch", e))?;
     } else {
-        crate::auto_launch::disable_auto_launch().map_err(|e| format!("禁用开机自启失败: {e}"))?;
+        crate::auto_launch::disable_auto_launch()
+            .map_err(|e| AppError::failed("disable_auto_launch", e))?;
     }
     Ok(true)
 }

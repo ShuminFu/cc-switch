@@ -1,11 +1,9 @@
 #![allow(non_snake_case)]
 
-use serde_json::{json, Value};
+use crate::services::sync_results::{OperationResult, RemoteInfoResponse, SyncTransferResult};
 use tauri::State;
 
-use crate::commands::sync_support::{
-    attach_warning, post_sync_warning_from_result, run_post_import_sync,
-};
+use crate::commands::sync_support::{post_sync_warning_from_result, run_post_import_sync};
 use crate::error::AppError;
 use crate::services::s3_sync as s3_sync_service;
 use crate::settings::{self, S3SyncSettings};
@@ -17,23 +15,26 @@ fn persist_sync_error(settings: &mut S3SyncSettings, error: &AppError, source: &
     let _ = settings::update_s3_sync_status(settings.status.clone());
 }
 
-fn s3_not_configured_error() -> String {
-    AppError::localized(
+fn s3_not_configured_error() -> AppError {
+    AppError::coded(
         "s3.sync.not_configured",
-        "未配置 S3 同步",
         "S3 sync is not configured.",
+        serde_json::json!({}),
     )
-    .to_string()
 }
 
-fn s3_sync_disabled_error() -> String {
-    AppError::localized("s3.sync.disabled", "S3 同步未启用", "S3 sync is disabled.").to_string()
+fn s3_sync_disabled_error() -> AppError {
+    AppError::coded(
+        "s3.sync.disabled",
+        "S3 sync is disabled.",
+        serde_json::json!({}),
+    )
 }
 
 fn require_enabled_s3_settings() -> Result<S3SyncSettings, AppError> {
     let settings = settings::get_s3_sync_settings().ok_or_else(s3_not_configured_error)?;
     if !settings.enabled {
-        return Err(AppError::from(s3_sync_disabled_error()));
+        return Err(s3_sync_disabled_error());
     }
     Ok(settings)
 }
@@ -80,19 +81,16 @@ where
 pub async fn s3_test_connection(
     settings: S3SyncSettings,
     #[allow(non_snake_case)] preserveEmptyPassword: Option<bool>,
-) -> Result<Value, AppError> {
+) -> Result<OperationResult, AppError> {
     let preserve_empty = preserveEmptyPassword.unwrap_or(true);
     let resolved =
         resolve_secret_for_request(settings, settings::get_s3_sync_settings(), preserve_empty);
     s3_sync_service::check_connection(&resolved).await?;
-    Ok(json!({
-        "success": true,
-        "message": "S3 connection ok"
-    }))
+    Ok(OperationResult::ok_with("S3 connection ok"))
 }
 
 #[tauri::command]
-pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, AppError> {
+pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<SyncTransferResult, AppError> {
     let db = state.db.clone();
     let mut settings = require_enabled_s3_settings()?;
 
@@ -103,7 +101,7 @@ pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, AppErro
 }
 
 #[tauri::command]
-pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, AppError> {
+pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<SyncTransferResult, AppError> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
     let mut settings = require_enabled_s3_settings()?;
@@ -123,7 +121,7 @@ pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, AppEr
     if let Some(msg) = warning.as_ref() {
         log::warn!("[S3] post-download sync warning: {msg}");
     }
-    result = attach_warning(result, warning);
+    result.warning = warning;
 
     Ok(result)
 }
@@ -132,7 +130,7 @@ pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, AppEr
 pub async fn s3_sync_save_settings(
     settings: S3SyncSettings,
     #[allow(non_snake_case)] passwordTouched: Option<bool>,
-) -> Result<Value, AppError> {
+) -> Result<OperationResult, AppError> {
     let password_touched = passwordTouched.unwrap_or(false);
     let existing = settings::get_s3_sync_settings();
     let mut sync_settings =
@@ -146,14 +144,14 @@ pub async fn s3_sync_save_settings(
     sync_settings.normalize();
     sync_settings.validate()?;
     settings::set_s3_sync_settings(Some(sync_settings))?;
-    Ok(json!({ "success": true }))
+    Ok(OperationResult::ok())
 }
 
 #[tauri::command]
-pub async fn s3_sync_fetch_remote_info() -> Result<Value, AppError> {
+pub async fn s3_sync_fetch_remote_info() -> Result<RemoteInfoResponse, AppError> {
     let settings = require_enabled_s3_settings()?;
     let info = s3_sync_service::fetch_remote_info(&settings).await?;
-    Ok(info.unwrap_or(json!({ "empty": true })))
+    Ok(RemoteInfoResponse::from(info))
 }
 
 #[cfg(test)]
@@ -316,10 +314,7 @@ mod tests {
         .expect("seed disabled s3 settings");
 
         let err = require_enabled_s3_settings().expect_err("disabled settings should fail");
-        assert!(
-            err.to_string().contains("disabled") || err.to_string().contains("未启用"),
-            "unexpected error: {err}"
-        );
+        assert!(err.code() == "s3.sync.disabled", "unexpected error: {err}");
     }
 
     #[test]

@@ -1,7 +1,10 @@
 import { commands } from "@/types/generated/commands";
+import type { ProfileDto } from "@/types/generated/ProfileDto";
+import type { ProfilesResponse } from "@/types/generated/ProfilesResponse";
+export type { ProfileDto as Profile, ProfilesResponse };
 
 /**
- * Profile 操作的应用分组（与后端 services/profile.rs 的 ProfileScope 严格对应）
+ * ProfileDto 操作的应用分组（与后端 services/profile.rs 的 ProfileScope 严格对应）
  *
  * 项目实体全应用共享，但快照/应用/当前指针按组进行；Claude Code 与
  * Claude Desktop 的供应商独立切换，因此各自有独立分组。
@@ -18,7 +21,7 @@ export interface PerApp<T> {
 }
 
 /**
- * 项目 Profile 的配置快照（与后端 ProfilePayload 严格对应）
+ * 项目 ProfileDto 的配置快照（与后端 ProfilePayload 严格对应）
  *
  * 所有槽位 null = 该侧从未拍过快照（应用时不动），与"拍到的就是空集"
  * （空数组，应用时清空启用）严格区分。
@@ -28,14 +31,6 @@ export interface ProfilePayload {
   mcp: PerApp<string[] | null>;
   skills: PerApp<string[] | null>;
   prompts: PerApp<string | null>;
-}
-
-export interface Profile {
-  id: string;
-  name: string;
-  payload: ProfilePayload;
-  createdAt?: number;
-  updatedAt?: number;
 }
 
 /** 每个分组当前激活的项目 id（未使用项目时为 null）
@@ -49,11 +44,6 @@ export interface CurrentProfileIds {
   codex: string | null;
 }
 
-export interface ProfilesResponse {
-  profiles: Profile[];
-  currentIds: CurrentProfileIds;
-}
-
 export const profilesApi = {
   /**
    * 获取所有项目及各分组当前激活项目 id
@@ -65,7 +55,7 @@ export const profilesApi = {
   /**
    * 创建新项目（只拍发起页所属分组的当前状态，其余分组槽位留空）
    */
-  async create(name: string, scope: ProfileScope): Promise<Profile> {
+  async create(name: string, scope: ProfileScope): Promise<ProfileDto> {
     return await commands.createProfile({ name, scope });
   },
 
@@ -76,7 +66,7 @@ export const profilesApi = {
   async update(
     id: string,
     options: { name?: string; resnapshot?: boolean; scope?: ProfileScope },
-  ): Promise<Profile> {
+  ): Promise<ProfileDto> {
     return await commands.updateProfile({
       id,
       name: options.name,

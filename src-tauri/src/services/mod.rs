@@ -64,6 +64,7 @@ pub mod sync_poll;
 mod sync_props_tests;
 pub mod sync_protocol;
 pub mod sync_records;
+pub mod sync_results;
 pub mod sync_transport;
 pub mod team_bundle;
 pub mod trash;

@@ -1,21 +1,7 @@
 import { commands } from "@/types/generated/commands";
-
-export interface DailyMemoryFileInfo {
-  filename: string;
-  date: string;
-  sizeBytes: number;
-  modifiedAt: number;
-  preview: string;
-}
-
-export interface DailyMemorySearchResult {
-  filename: string;
-  date: string;
-  sizeBytes: number;
-  modifiedAt: number;
-  snippet: string;
-  matchCount: number;
-}
+import type { DailyMemoryFileInfo } from "@/types/generated/DailyMemoryFileInfo";
+import type { DailyMemorySearchResult } from "@/types/generated/DailyMemorySearchResult";
+export type { DailyMemoryFileInfo, DailyMemorySearchResult };
 
 export const workspaceApi = {
   async readFile(filename: string): Promise<string | null> {
@@ -27,7 +13,7 @@ export const workspaceApi = {
   },
 
   async listDailyMemoryFiles(): Promise<DailyMemoryFileInfo[]> {
-    return commands.listDailyMemoryFiles<DailyMemoryFileInfo[]>();
+    return commands.listDailyMemoryFiles();
   },
 
   async readDailyMemoryFile(filename: string): Promise<string | null> {
@@ -45,7 +31,7 @@ export const workspaceApi = {
   async searchDailyMemoryFiles(
     query: string,
   ): Promise<DailyMemorySearchResult[]> {
-    return commands.searchDailyMemoryFiles<DailyMemorySearchResult[]>({
+    return commands.searchDailyMemoryFiles({
       query,
     });
   },

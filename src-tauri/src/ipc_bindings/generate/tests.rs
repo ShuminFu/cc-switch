@@ -166,6 +166,38 @@ fn positional_command_args_match_rust_signatures() {
 fn object_wrappers_render_typed_arguments() {
     let rendered = super::render();
     assert!(rendered.contains(
-        "  queryProviderUsage: <R = unknown>(args: { providerId: string; app: string }) => invoke<R>(\"queryProviderUsage\", args),"
+        "  queryProviderUsage: (args: { providerId: string; app: string }) => invoke<UsageResult>(\"queryProviderUsage\", args),"
     ));
+}
+
+/// CA-09: every wrapper returns a concrete type. A command whose return is
+/// not generated must not fall back to `unknown` / a caller-chosen type
+/// argument; arbitrary JSON is allowed only for the commands listed (with the
+/// reason) in `JSON_VALUE_COMMANDS`.
+#[test]
+fn wrappers_have_concrete_return_types() {
+    use super::object_commands::{JSON_VALUE, JSON_VALUE_COMMANDS};
+    let rendered = super::render();
+    assert!(!rendered.contains("<R = unknown>"), "generic wrapper left");
+    assert!(
+        !rendered.contains("invoke<unknown>"),
+        "wrapper returns unknown"
+    );
+    let allowed: BTreeSet<&str> = JSON_VALUE_COMMANDS.iter().map(|(n, _)| *n).collect();
+    let returning_json: BTreeSet<&str> = object_commands()
+        .iter()
+        .filter(|c| {
+            c.ret
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .any(|w| w == JSON_VALUE)
+        })
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(
+        returning_json, allowed,
+        "commands returning JsonValue must be listed, with the reason, in JSON_VALUE_COMMANDS"
+    );
+    assert!(JSON_VALUE_COMMANDS.iter().all(|(_, why)| !why.is_empty()));
+    // Positional wrappers must not return `unknown` either.
+    assert!(commands().iter().all(|c| c.ret != "unknown"));
 }

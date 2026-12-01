@@ -4,23 +4,36 @@ use super::*;
 #[allow(unused_imports)]
 use crate::error::AppError;
 
-pub(super) fn resolve_launch_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
+pub(super) fn resolve_launch_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, AppError> {
     let Some(raw_path) = cwd.filter(|value| !value.trim().is_empty()) else {
         return Ok(None);
     };
 
     if raw_path.contains('\n') || raw_path.contains('\r') {
-        return Err("目录路径包含非法换行符".to_string());
+        return Err(AppError::coded(
+            "launch.dir_invalid",
+            "The folder path contains a line break",
+            serde_json::json!({}),
+        ));
     }
 
     let path = Path::new(&raw_path);
     if !path.exists() {
-        return Err(format!("目录不存在: {raw_path}"));
+        return Err(AppError::coded(
+            "launch.dir_not_found",
+            format!("Folder not found: {raw_path}"),
+            serde_json::json!({ "path": raw_path }),
+        ));
     }
 
-    let resolved = std::fs::canonicalize(path).map_err(|e| format!("解析目录失败: {e}"))?;
+    let resolved = std::fs::canonicalize(path).map_err(|e| AppError::io(path, e))?;
     if !resolved.is_dir() {
-        return Err(format!("选择的路径不是文件夹: {}", resolved.display()));
+        let path = resolved.display().to_string();
+        return Err(AppError::coded(
+            "launch.not_a_directory",
+            format!("Not a folder: {path}"),
+            serde_json::json!({ "path": path }),
+        ));
     }
 
     // Strip Windows extended-length prefix that canonicalize produces,
@@ -65,7 +78,7 @@ pub(super) fn launch_terminal_with_plan(
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (plan, cwd);
-        Err("不支持的操作系统".into())
+        Err("unsupported operating system".into())
     }
 }
 
@@ -173,11 +186,11 @@ pub(super) fn launch_macos_terminal(
     let script_content = build_posix_launcher_script(plan, &shell, cwd, &script_file);
 
     write_launcher_file(&script_file, &script_content)
-        .map_err(|e| format!("写入启动脚本失败: {e}"))?;
+        .map_err(|e| format!("failed to write the launch script: {e}"))?;
 
     // Make script executable
     std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o700))
-        .map_err(|e| format!("设置脚本权限失败: {e}"))?;
+        .map_err(|e| format!("failed to set the script permissions: {e}"))?;
 
     // Try the preferred terminal first, fall back to Terminal.app if it fails
     // Note: Kitty doesn't need the -e flag, others do
@@ -263,12 +276,12 @@ pub(super) fn run_terminal_osascript(
         .arg("-e")
         .arg(applescript)
         .output()
-        .map_err(|e| format!("执行 osascript 失败: {e}"))?;
+        .map_err(|e| format!("failed to run osascript: {e}"))?;
 
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
         return Err(AppError::from(format!(
-            "{terminal_label} 执行失败 (exit code: {:?}): {}",
+            "{terminal_label} failed (exit code: {:?}): {}",
             output.status.code(),
             stderr
         )));
@@ -395,12 +408,12 @@ pub(super) fn launch_macos_open_app(
 
     let output = cmd
         .output()
-        .map_err(|e| format!("启动 {app_name} 失败: {e}"))?;
+        .map_err(|e| format!("failed to start {app_name}: {e}"))?;
 
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
         return Err(AppError::from(format!(
-            "{} 启动失败 (exit code: {:?}): {}",
+            "{} failed to start (exit code: {:?}): {}",
             app_name,
             output.status.code(),
             stderr
@@ -448,11 +461,13 @@ pub(super) fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), App
     let warp_url = warp_url.to_string();
     cmd.arg(warp_url);
 
-    let output = cmd.output().map_err(|e| format!("启动 Warp 失败: {e}"))?;
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to start Warp: {e}"))?;
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
         return Err(AppError::from(format!(
-            "Warp 启动失败 (exit code: {:?}): {}",
+            "Warp failed to start (exit code: {:?}): {}",
             output.status.code(),
             stderr
         )));
@@ -491,10 +506,10 @@ pub(super) fn launch_linux_terminal(
     let script_content = build_posix_launcher_script(plan, &shell, cwd, &script_file);
 
     write_launcher_file(&script_file, &script_content)
-        .map_err(|e| format!("写入启动脚本失败: {e}"))?;
+        .map_err(|e| format!("failed to write the launch script: {e}"))?;
 
     std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o700))
-        .map_err(|e| format!("设置脚本权限失败: {e}"))?;
+        .map_err(|e| format!("failed to set the script permissions: {e}"))?;
 
     // Build terminal list: preferred terminal first (if specified), then defaults
     let terminals_to_try: Vec<(&str, Vec<&str>)> = if let Some(ref pref) = preferred {
@@ -520,7 +535,7 @@ pub(super) fn launch_linux_terminal(
             .collect()
     };
 
-    let mut last_error = String::from("未找到可用的终端");
+    let mut last_error = String::from("no usable terminal found");
 
     for (terminal, args) in terminals_to_try {
         // Check if terminal exists in common paths
@@ -539,7 +554,7 @@ pub(super) fn launch_linux_terminal(
             match result {
                 Ok(_) => return Ok(()),
                 Err(e) => {
-                    last_error = format!("执行 {} 失败: {}", terminal, e);
+                    last_error = format!("failed to run {}: {}", terminal, e);
                 }
             }
         }
@@ -579,7 +594,8 @@ pub(super) fn launch_windows_terminal(
     ));
     let content = build_windows_launcher_batch(plan, cwd);
 
-    write_launcher_file(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+    write_launcher_file(&bat_file, &content)
+        .map_err(|e| format!("failed to write the batch file: {e}"))?;
 
     let bat_path = bat_file.to_string_lossy();
     let ps_cmd = format!("& '{}'", bat_path);
@@ -663,12 +679,12 @@ pub(super) fn run_windows_start_command(
         .args(&full_args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("启动 {} 失败: {e}", terminal_name))?;
+        .map_err(|e| format!("failed to start {}: {e}", terminal_name))?;
 
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
         return Err(AppError::from(format!(
-            "{} 启动失败 (exit code: {:?}): {}",
+            "{} failed to start (exit code: {:?}): {}",
             terminal_name,
             output.status.code(),
             stderr
@@ -713,9 +729,9 @@ read -r _
         use std::os::unix::fs::PermissionsExt;
 
         write_launcher_file(&script_file, &script_content)
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
+            .map_err(|e| format!("failed to write the launch script: {e}"))?;
         std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("设置脚本权限失败: {e}"))?;
+            .map_err(|e| format!("failed to set the script permissions: {e}"))?;
 
         let preferred = crate::settings::get_preferred_terminal();
         let terminal = preferred.as_deref().unwrap_or("terminal");
@@ -748,9 +764,9 @@ read -r _
         use std::process::Command;
 
         write_launcher_file(&script_file, &script_content)
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
+            .map_err(|e| format!("failed to write the launch script: {e}"))?;
         std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("设置脚本权限失败: {e}"))?;
+            .map_err(|e| format!("failed to set the script permissions: {e}"))?;
 
         let preferred = crate::settings::get_preferred_terminal();
         let default_terminals = [
@@ -784,7 +800,7 @@ read -r _
                 .collect()
         };
 
-        let mut last_error = String::from("未找到可用的终端");
+        let mut last_error = String::from("no usable terminal found");
 
         for (terminal, args) in terminals_to_try {
             let terminal_exists = which_command(terminal)
@@ -801,7 +817,7 @@ read -r _
                 match spawn_result {
                     Ok(_) => return Ok(()),
                     Err(e) => {
-                        last_error = format!("执行 {} 失败: {}", terminal, e);
+                        last_error = format!("failed to run {}: {}", terminal, e);
                     }
                 }
             }
@@ -822,7 +838,8 @@ read -r _
             label = label,
             cmd = command_line,
         );
-        write_launcher_file(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+        write_launcher_file(&bat_file, &content)
+            .map_err(|e| format!("failed to write the batch file: {e}"))?;
 
         let bat_path = bat_file.to_string_lossy();
         let ps_cmd = format!("& '{}'", bat_path);
@@ -859,6 +876,6 @@ read -r _
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (temp_dir, pid, command_line, label);
-        Err("不支持的操作系统".into())
+        Err("unsupported operating system".into())
     }
 }

@@ -9,6 +9,8 @@ import type { CleanupPlan } from "@/types/generated/CleanupPlan";
 import type { CleanupResult } from "@/types/generated/CleanupResult";
 import type { CleanupTarget } from "@/types/generated/CleanupTarget";
 import type { SessionMessage, SessionMeta } from "@/types";
+import type { DeleteSessionOutcome } from "@/types/generated/DeleteSessionOutcome";
+export type { DeleteSessionOutcome as DeleteSessionResult };
 
 export type {
   CleanupCandidate,
@@ -41,11 +43,6 @@ export interface DeleteSessionOptions {
   sourcePath: string;
 }
 
-export interface DeleteSessionResult extends DeleteSessionOptions {
-  success: boolean;
-  error?: string;
-}
-
 export const sessionsApi = {
   async list(): Promise<SessionMeta[]> {
     return await commands.listSessions();
@@ -69,7 +66,7 @@ export const sessionsApi = {
 
   async deleteMany(
     items: DeleteSessionOptions[],
-  ): Promise<DeleteSessionResult[]> {
+  ): Promise<DeleteSessionOutcome[]> {
     return await commands.deleteSessions({ items });
   },
 

@@ -11,19 +11,32 @@ use crate::proxy::providers::copilot_auth::{
 const AUTH_PROVIDER_GITHUB_COPILOT: &str = "github_copilot";
 const AUTH_PROVIDER_CODEX_OAUTH: &str = "codex_oauth";
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ManagedAuthAccount {
     pub id: String,
+    #[cfg_attr(test, ts(type = "\"github_copilot\" | \"codex_oauth\""))]
     pub provider: String,
     pub login: String,
     pub avatar_url: Option<String>,
+    #[cfg_attr(test, ts(type = "number"))]
     pub authenticated_at: i64,
     pub is_default: bool,
     pub github_domain: String,
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ManagedAuthStatus {
+    #[cfg_attr(test, ts(type = "\"github_copilot\" | \"codex_oauth\""))]
     pub provider: String,
     pub authenticated: bool,
     pub default_account_id: Option<String>,
@@ -31,13 +44,21 @@ pub struct ManagedAuthStatus {
     pub accounts: Vec<ManagedAuthAccount>,
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ManagedAuthDeviceCodeResponse {
+    #[cfg_attr(test, ts(type = "\"github_copilot\" | \"codex_oauth\""))]
     pub provider: String,
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub expires_in: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub interval: u64,
 }
 

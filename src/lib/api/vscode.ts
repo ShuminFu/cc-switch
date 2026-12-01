@@ -2,12 +2,9 @@ import { commands } from "@/types/generated/commands";
 import type { CustomEndpoint } from "@/types";
 import type { AppId } from "./types";
 
-export interface EndpointLatencyResult {
-  url: string;
-  latency: number | null;
-  status?: number;
-  error?: string;
-}
+import type { EndpointLatency } from "@/types/generated/EndpointLatency";
+
+export type { EndpointLatency as EndpointLatencyResult };
 
 export const vscodeApi = {
   async getLiveProviderSettings(appId: AppId) {
@@ -17,7 +14,7 @@ export const vscodeApi = {
   async testApiEndpoints(
     urls: string[],
     options?: { timeoutSecs?: number },
-  ): Promise<EndpointLatencyResult[]> {
+  ): Promise<EndpointLatency[]> {
     return await commands.testApiEndpoints({
       urls,
       timeoutSecs: options?.timeoutSecs,

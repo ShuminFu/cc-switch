@@ -1,6 +1,6 @@
 use crate::deeplink::{
     import_mcp_from_deeplink, import_prompt_from_deeplink, import_provider_from_deeplink,
-    import_skill_from_deeplink, parse_deeplink_url, DeepLinkImportRequest,
+    import_skill_from_deeplink, parse_deeplink_url, DeepLinkImportRequest, McpImportError,
 };
 use crate::error::AppError;
 use crate::store::AppState;
@@ -43,47 +43,74 @@ pub fn import_from_deeplink(
     Ok(provider_id)
 }
 
+/// Result of [`import_from_deeplink_unified`], tagged by resource `type`.
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum DeepLinkImportResult {
+    Provider {
+        id: String,
+    },
+    Prompt {
+        id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Mcp {
+        #[cfg_attr(test, ts(type = "number"))]
+        imported_count: usize,
+        imported_ids: Vec<String>,
+        failed: Vec<McpImportError>,
+    },
+    Skill {
+        key: String,
+    },
+    Profile {
+        #[cfg_attr(test, ts(type = "\"activate\" | \"import\""))]
+        action: &'static str,
+        id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        warnings: Option<Vec<String>>,
+    },
+}
+
 /// Import resource from a deep link request (unified handler)
 #[tauri::command]
 pub async fn import_from_deeplink_unified(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,
-) -> Result<serde_json::Value, AppError> {
+) -> Result<DeepLinkImportResult, AppError> {
     log::info!("Importing {} resource from deep link", request.resource);
 
     match request.resource.as_str() {
         "provider" => {
             let request = crate::deeplink::resolve_remote_config(&request).await?;
             let provider_id = import_provider_from_deeplink(&state, request)?;
-            Ok(serde_json::json!({
-                "type": "provider",
-                "id": provider_id
-            }))
+            Ok(DeepLinkImportResult::Provider { id: provider_id })
         }
         "prompt" => {
             let prompt_id = import_prompt_from_deeplink(&state, request)?;
-            Ok(serde_json::json!({
-                "type": "prompt",
-                "id": prompt_id
-            }))
+            Ok(DeepLinkImportResult::Prompt { id: prompt_id })
         }
         "mcp" => {
             let result = import_mcp_from_deeplink(&state, request)?;
-            // Add type field to the result
-            Ok(serde_json::json!({
-                "type": "mcp",
-                "importedCount": result.imported_count,
-                "importedIds": result.imported_ids,
-                "failed": result.failed
-            }))
+            Ok(DeepLinkImportResult::Mcp {
+                imported_count: result.imported_count,
+                imported_ids: result.imported_ids,
+                failed: result.failed,
+            })
         }
         "skill" => {
             let skill_key = import_skill_from_deeplink(&state, request)?;
-            Ok(serde_json::json!({
-                "type": "skill",
-                "key": skill_key
-            }))
+            Ok(DeepLinkImportResult::Skill { key: skill_key })
         }
         "profile" => import_profile_from_deeplink(app, state.inner().clone(), request).await,
         _ => Err(AppError::from(format!(
@@ -100,7 +127,7 @@ async fn import_profile_from_deeplink(
     app: tauri::AppHandle,
     state: AppState,
     request: DeepLinkImportRequest,
-) -> Result<serde_json::Value, crate::error::AppError> {
+) -> Result<DeepLinkImportResult, crate::error::AppError> {
     use crate::services::profile::ProfileScope;
     use crate::services::profile_link;
 
@@ -112,19 +139,24 @@ async fn import_profile_from_deeplink(
                 crate::error::AppError::InvalidInput(format!("config is not UTF-8: {e}"))
             })?;
             let profile = profile_link::import_profile(&state, &text)?;
-            Ok(serde_json::json!({ "type": "profile", "action": "import", "id": profile.id, "name": profile.name }))
+            Ok(DeepLinkImportResult::Profile {
+                action: "import",
+                id: profile.id,
+                name: Some(profile.name),
+                warnings: None,
+            })
         }
         _ => {
             let scope = ProfileScope::parse(request.scope.as_deref().unwrap_or("claude"))?;
             let name = request.name.clone().unwrap_or_default();
             let (id, warnings) = profile_link::activate_by_name(&state, &name, scope)?;
             crate::commands::emit_profile_apply_events(&app, &state, &id, scope);
-            Ok(serde_json::json!({
-                "type": "profile",
-                "action": "activate",
-                "id": id,
-                "warnings": warnings
-            }))
+            Ok(DeepLinkImportResult::Profile {
+                action: "activate",
+                id,
+                name: None,
+                warnings: Some(warnings),
+            })
         }
     })
     .await

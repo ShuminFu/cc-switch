@@ -15,19 +15,30 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 /// 使用量汇总
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummary {
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_requests: u64,
     pub total_cost: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_input_tokens: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_output_tokens: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_cache_creation_tokens: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_cache_read_tokens: u64,
     pub success_rate: f32,
     /// input + output + cache_creation + cache_read — the total tokens
     /// actually processed by the model (including cache hits). Used as the
     /// headline "real consumption" number in the usage hero.
+    #[cfg_attr(test, ts(type = "number"))]
     pub real_total_tokens: u64,
     /// cache_read / (input + cache_creation + cache_read). Range 0.0–1.0.
     /// Reported as a fraction; multiply by 100 in UI for percentage display.
@@ -35,6 +46,11 @@ pub struct UsageSummary {
 }
 
 /// Per-app-type usage summary used by the dashboard breakdown rail.
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummaryByApp {
@@ -61,40 +77,66 @@ fn derive_real_total_and_hit_rate(
 }
 
 /// 每日统计
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyStats {
     pub date: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub request_count: u64,
     pub total_cost: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_tokens: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_input_tokens: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_output_tokens: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_cache_creation_tokens: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_cache_read_tokens: u64,
 }
 
 /// Provider 统计
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStats {
     pub provider_id: String,
     pub provider_name: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub request_count: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_tokens: u64,
     pub total_cost: String,
     pub success_rate: f32,
+    #[cfg_attr(test, ts(type = "number"))]
     pub avg_latency_ms: u64,
     /// Prompt-cache hit rate: cache reads / cacheable input (0..1, PX-07).
     pub cache_hit_rate: f64,
 }
 
 /// 模型统计
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelStats {
     pub model: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub request_count: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub total_tokens: u64,
     pub total_cost: String,
     pub avg_cost_per_request: String,
@@ -113,6 +155,11 @@ pub struct LogFilters {
 }
 
 /// 分页请求日志响应
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaginatedLogs {
@@ -123,16 +170,23 @@ pub struct PaginatedLogs {
 }
 
 /// 请求日志详情
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestLogDetail {
     pub request_id: String,
     pub provider_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub provider_name: Option<String>,
     pub app_type: String,
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub request_model: Option<String>,
     pub cost_multiplier: String,
     pub input_tokens: u32,
@@ -141,6 +195,7 @@ pub struct RequestLogDetail {
     pub cache_creation_tokens: u32,
     /// Internal storage semantics; omitted from the UI/API payload.
     #[serde(skip)]
+    #[cfg_attr(test, ts(type = "number"))]
     pub input_token_semantics: i64,
     pub input_cost_usd: String,
     pub output_cost_usd: String,
@@ -148,16 +203,22 @@ pub struct RequestLogDetail {
     pub cache_creation_cost_usd: String,
     pub total_cost_usd: String,
     pub is_streaming: bool,
+    #[cfg_attr(test, ts(type = "number"))]
     pub latency_ms: u64,
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub first_token_ms: Option<u64>,
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub duration_ms: Option<u64>,
     pub status_code: u16,
     pub error_message: Option<String>,
+    #[cfg_attr(test, ts(type = "number"))]
     pub created_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub data_source: Option<String>,
     /// 写入时实际用于计价的模型名。None = v11 前的历史行，"" = 未计价的错误行。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub pricing_model: Option<String>,
 }
 

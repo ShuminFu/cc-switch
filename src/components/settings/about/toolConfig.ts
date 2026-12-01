@@ -2,18 +2,8 @@
 
 import type { AppId } from "@/lib/api/types";
 import { isWindows } from "@/lib/platform";
-
-export interface ToolVersion {
-  name: string;
-  version: string | null;
-  latest_version: string | null;
-  error: string | null;
-  // 后端已定位到可执行文件但 --version 报错（装了却跑不起来）。直接读此字段，
-  // 不要靠匹配 error 文案反推——避免前端与后端字符串硬耦合。
-  installed_but_broken: boolean;
-  env_type: "windows" | "wsl" | "macos" | "linux" | "unknown";
-  wsl_distro: string | null;
-}
+import type { ToolVersion } from "@/types/generated/ToolVersion";
+export type { ToolVersion };
 
 export const TOOL_NAMES = [
   "claude",

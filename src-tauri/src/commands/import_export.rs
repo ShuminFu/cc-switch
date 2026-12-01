@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-use serde_json::{json, Value};
+use serde_json::json;
 use std::path::PathBuf;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
@@ -12,6 +12,7 @@ use crate::database::backup::BackupEntry;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::services::provider::ProviderService;
+use crate::services::sync_results::OperationResult;
 use crate::store::AppState;
 
 // ─── File import/export ──────────────────────────────────────
@@ -22,22 +23,19 @@ pub async fn export_config_to_file(
     #[allow(non_snake_case)] filePath: String,
     #[allow(non_snake_case)] includeSecrets: Option<bool>,
     state: State<'_, AppState>,
-) -> Result<Value, AppError> {
+) -> Result<OperationResult, AppError> {
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let target_path = PathBuf::from(&filePath);
         // FEAT-06: explicit choice to leave API keys out of the export.
         db.export_sql_with_secrets(&target_path, includeSecrets.unwrap_or(true))?;
-        Ok::<_, AppError>(json!({
-            "success": true,
-            "message": "SQL exported successfully",
-            "filePath": filePath
-        }))
+        Ok::<_, AppError>(OperationResult {
+            file_path: Some(filePath),
+            ..OperationResult::ok_with("SQL exported successfully")
+        })
     })
     .await
-    .map_err(|e| format!("导出配置失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
-    .map_err(AppError::from)
+    .map_err(|e| AppError::failed("export_config", e))?
 }
 
 /// 从 SQL 备份导入数据库
@@ -45,7 +43,7 @@ pub async fn export_config_to_file(
 pub async fn import_config_from_file(
     #[allow(non_snake_case)] filePath: String,
     state: State<'_, AppState>,
-) -> Result<Value, AppError> {
+) -> Result<OperationResult, AppError> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -64,26 +62,21 @@ pub async fn import_config_from_file(
         Ok::<_, AppError>(success_payload_with_warning(backup_id, warning))
     })
     .await
-    .map_err(|e| format!("导入配置失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
-    .map_err(AppError::from)
+    .map_err(|e| AppError::failed("import_config", e))?
 }
 
 #[tauri::command]
-pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<Value, AppError> {
+pub async fn sync_current_providers_live(
+    state: State<'_, AppState>,
+) -> Result<OperationResult, AppError> {
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let app_state = AppState::new(db);
         ProviderService::sync_current_to_live(&app_state)?;
-        Ok::<_, AppError>(json!({
-            "success": true,
-            "message": "Live configuration synchronized"
-        }))
+        Ok::<_, AppError>(OperationResult::ok_with("Live configuration synchronized"))
     })
     .await
-    .map_err(|e| format!("同步当前供应商失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
-    .map_err(AppError::from)
+    .map_err(|e| AppError::failed("sync_live_config", e))?
 }
 
 // ─── File dialogs ────────────────────────────────────────────

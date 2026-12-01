@@ -57,6 +57,11 @@ pub enum SkillStorageLocation {
 }
 
 /// 可发现的技能（来自仓库）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoverableSkill {
     /// 唯一标识: "owner/name:directory"
@@ -82,6 +87,11 @@ pub struct DiscoverableSkill {
 }
 
 /// 技能对象（兼容旧 API，内部使用 DiscoverableSkill）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Skill {
     /// 唯一标识: "owner/name:directory" 或 "local:directory"
@@ -109,6 +119,11 @@ pub struct Skill {
 }
 
 /// 仓库配置
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillRepo {
     /// GitHub 用户/组织名
@@ -175,14 +190,25 @@ impl Default for SkillStore {
 }
 
 /// Skill 卸载结果
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillUninstallResult {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub backup_path: Option<String>,
 }
 
 /// Skill 更新检测结果
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillUpdateInfo {
@@ -197,6 +223,11 @@ pub struct SkillUpdateInfo {
 }
 
 /// Skill 存储位置迁移结果
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationResult {
@@ -230,6 +261,11 @@ struct SkillsShApiSkill {
 }
 
 /// skills.sh 搜索结果（返回给前端）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillsShSearchResult {
@@ -239,6 +275,11 @@ pub struct SkillsShSearchResult {
 }
 
 /// skills.sh 可安装技能（返回给前端）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillsShDiscoverableSkill {
@@ -248,15 +289,22 @@ pub struct SkillsShDiscoverableSkill {
     pub repo_owner: String,
     pub repo_name: String,
     pub repo_branch: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub installs: u64,
     pub readme_url: Option<String>,
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillBackupEntry {
     pub backup_id: String,
     pub backup_path: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub created_at: i64,
     pub skill: InstalledSkill,
 }

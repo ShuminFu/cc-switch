@@ -83,6 +83,11 @@ impl SecretBackend for MemoryBackend {
 }
 
 /// Current secure-storage state, reported to the UI.
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretStatus {

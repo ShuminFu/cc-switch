@@ -1,3 +1,25 @@
+import type { RequestLogDetail } from "@/types/generated/RequestLogDetail";
+import type { SessionSyncResult } from "@/types/generated/SessionSyncResult";
+import type { DataSourceSummary } from "@/types/generated/DataSourceSummary";
+import type { PaginatedLogs } from "@/types/generated/PaginatedLogs";
+import type { ModelPricingInfo } from "@/types/generated/ModelPricingInfo";
+import type { UsageSummary } from "@/types/generated/UsageSummary";
+import type { UsageSummaryByApp } from "@/types/generated/UsageSummaryByApp";
+import type { DailyStats } from "@/types/generated/DailyStats";
+import type { ProviderStats } from "@/types/generated/ProviderStats";
+import type { ModelStats } from "@/types/generated/ModelStats";
+export type {
+  RequestLogDetail as RequestLog,
+  SessionSyncResult,
+  DataSourceSummary,
+  PaginatedLogs,
+  ModelPricingInfo as ModelPricing,
+  UsageSummary,
+  UsageSummaryByApp,
+  DailyStats,
+  ProviderStats,
+  ModelStats,
+};
 // 使用统计相关类型定义
 
 export interface TokenUsage {
@@ -5,114 +27,6 @@ export interface TokenUsage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
-}
-
-export interface RequestLog {
-  requestId: string;
-  providerId: string;
-  providerName?: string;
-  appType: string;
-  model: string;
-  requestModel?: string;
-  /** 写入时实际用于计价的模型名；路由接管 + request 计价模式下可能与 model 不同 */
-  pricingModel?: string;
-  costMultiplier: string;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-  inputCostUsd: string;
-  outputCostUsd: string;
-  cacheReadCostUsd: string;
-  cacheCreationCostUsd: string;
-  totalCostUsd: string;
-  isStreaming: boolean;
-  latencyMs: number;
-  firstTokenMs?: number;
-  durationMs?: number;
-  statusCode: number;
-  errorMessage?: string;
-  createdAt: number;
-  dataSource?: string;
-}
-
-export interface SessionSyncResult {
-  imported: number;
-  skipped: number;
-  filesScanned: number;
-  errors: string[];
-}
-
-export interface DataSourceSummary {
-  dataSource: string;
-  requestCount: number;
-  totalCostUsd: string;
-}
-
-export interface PaginatedLogs {
-  data: RequestLog[];
-  total: number;
-  page: number;
-  pageSize: number;
-}
-
-export interface ModelPricing {
-  modelId: string;
-  displayName: string;
-  inputCostPerMillion: string;
-  outputCostPerMillion: string;
-  cacheReadCostPerMillion: string;
-  cacheCreationCostPerMillion: string;
-}
-
-export interface UsageSummary {
-  totalRequests: number;
-  totalCost: string;
-  totalInputTokens: number;
-  totalOutputTokens: number;
-  totalCacheCreationTokens: number;
-  totalCacheReadTokens: number;
-  successRate: number;
-  /** input + output + cache_creation + cache_read, all cache-normalized */
-  realTotalTokens: number;
-  /** cache_read / (input + cache_creation + cache_read), range 0–1 */
-  cacheHitRate: number;
-}
-
-export interface UsageSummaryByApp {
-  appType: string;
-  summary: UsageSummary;
-}
-
-export interface DailyStats {
-  date: string;
-  requestCount: number;
-  totalCost: string;
-  totalTokens: number;
-  totalInputTokens: number;
-  totalOutputTokens: number;
-  totalCacheCreationTokens: number;
-  totalCacheReadTokens: number;
-}
-
-export interface ProviderStats {
-  providerId: string;
-  providerName: string;
-  requestCount: number;
-  totalTokens: number;
-  totalCost: string;
-  successRate: number;
-  avgLatencyMs: number;
-  /** Prompt-cache hit rate, 0..1 (PX-07). */
-  cacheHitRate?: number;
-}
-
-export interface ModelStats {
-  model: string;
-  requestCount: number;
-  totalTokens: number;
-  totalCost: string;
-  avgCostPerRequest: string;
 }
 
 export interface LogFilters {
@@ -227,7 +141,7 @@ export function isNonNegativeDecimalString(value: string): boolean {
 }
 
 type UsageCostLog = Pick<
-  RequestLog,
+  RequestLogDetail,
   | "inputTokens"
   | "outputTokens"
   | "cacheReadTokens"
@@ -235,7 +149,7 @@ type UsageCostLog = Pick<
   | "totalCostUsd"
   | "statusCode"
 > &
-  Partial<Pick<RequestLog, "costMultiplier">>;
+  Partial<Pick<RequestLogDetail, "costMultiplier">>;
 
 export function hasUsageTokens(log: UsageCostLog): boolean {
   return (

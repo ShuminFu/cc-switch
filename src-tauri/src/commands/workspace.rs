@@ -44,12 +44,19 @@ fn validate_daily_memory_filename(filename: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyMemoryFileInfo {
     pub filename: String,
     pub date: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub modified_at: u64,
     pub preview: String,
 }
@@ -177,12 +184,19 @@ fn ceil_char_boundary(s: &str, mut i: usize) -> usize {
 }
 
 /// Search result for daily memory full-text search.
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyMemorySearchResult {
     pub filename: String,
     pub date: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub modified_at: u64,
     pub snippet: String,
     pub match_count: usize,

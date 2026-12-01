@@ -23,6 +23,11 @@ use crate::store::AppState;
 /// How long trashed items are kept before being purged.
 pub const TRASH_RETENTION_DAYS: i64 = 30;
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TrashKind {
@@ -53,6 +58,11 @@ pub struct TrashEntry {
 }
 
 /// Summary sent to the UI (no payload, which may hold secrets).
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashItem {
@@ -61,7 +71,9 @@ pub struct TrashItem {
     pub app: Option<String>,
     pub item_id: String,
     pub name: String,
+    #[cfg_attr(test, ts(type = "number"))]
     pub deleted_at: i64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub expires_at: i64,
 }
 
