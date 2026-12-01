@@ -510,6 +510,27 @@ impl RequestForwarder {
         let effective_endpoint = prepared.effective_endpoint.clone();
         let passthrough_query = prepared.passthrough_query.clone();
         let outbound_model = prepared.outbound_model.clone();
+        // CCS-917: the handler checked the request model, alias and rule
+        // override; provider model mapping (and the later rewrites) happen
+        // here, so the inbound key's allowlist also covers the model that
+        // would actually be sent. Refused before any upstream call.
+        if let (Some(identity), Some(model)) = (
+            extensions.get::<crate::proxy::inbound_keys::InboundIdentity>(),
+            outbound_model.as_deref(),
+        ) {
+            if !identity.allows_model(model) {
+                log::info!(
+                    "[{}] outbound model {model} is not allowed for the inbound key",
+                    app_type.as_str()
+                );
+                return Err(ProxyError::RouteUnavailable {
+                    status: 403,
+                    message: format!("Model {model} is not allowed for this CC Switch key"),
+                    retry_after_secs: None,
+                    budget_scope: None,
+                });
+            }
+        }
         let codex_anthropic_one_m = prepared.codex_anthropic_one_m;
         let request_is_streaming = prepared.request_is_streaming;
         let filtered_body: &Value = &prepared.body;

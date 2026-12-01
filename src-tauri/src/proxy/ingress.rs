@@ -726,12 +726,13 @@ pub struct Ingress {
 
 /// Takes a slot of the request's inbound key limits, if it has any
 /// (CCS-1308). TPM is charged with the body size / 4, the estimate routing
-/// uses for context size.
+/// uses for context size, under the request's trace id; the usage writer
+/// replaces it by the reported tokens (`LimitRegistry::correct`).
 // The rejection is returned straight to the client; boxing it buys nothing.
 #[allow(clippy::result_large_err)]
 fn acquire_key_limits(
     registry: &std::sync::Arc<super::routing::limits::LimitRegistry>,
-    request: &Request,
+    request: &mut Request,
 ) -> Result<Option<super::routing::limits::LimitPermit>, Response> {
     let Some(identity) = request
         .extensions()
@@ -749,12 +750,15 @@ fn acquire_key_limits(
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(|bytes| (bytes / 4).max(1))
         .unwrap_or(1);
-    match registry.try_acquire_for_key(&identity.id, &limits, estimate) {
+    let key_id = identity.id.clone();
+    let key_name = identity.name.clone();
+    let trace_id = super::trace::ensure_id(request);
+    match registry.try_acquire_for_key(&key_id, &limits, estimate, Some(trace_id)) {
         Ok(permit) => Ok(Some(permit)),
         Err(blocked) => {
             log::info!(
                 "[Ingress] inbound key {} is over its {} limit ({})",
-                identity.name,
+                key_name,
                 blocked.kind.as_str(),
                 blocked.detail
             );
@@ -816,7 +820,7 @@ pub async fn middleware(
     if let Err(response) = authenticate(&ingress.policy, &mut request).await {
         return response;
     }
-    match acquire_key_limits(&ingress.limits, &request) {
+    match acquire_key_limits(&ingress.limits, &mut request) {
         Ok(None) => next.run(request).await,
         Ok(Some(permit)) => next.run(request).await.map(|inner| {
             axum::body::Body::new(HoldPermit {

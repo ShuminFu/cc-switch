@@ -154,3 +154,88 @@ async fn key_rate_limit_expiry_and_app_scope() {
     }
     harness.stop().await;
 }
+
+/// CCS-917: provider-level model mapping is checked too. The provider maps
+/// every haiku model to `expensive-1`; a key allowed only `cheap-*` sends
+/// `cheap-haiku`, which passes the handler's check but would reach the
+/// upstream as `expensive-1`: 403, and the upstream is never called.
+#[tokio::test]
+#[serial_test::serial]
+async fn allowlist_checks_the_provider_mapped_model() {
+    let upstream = spawn_upstream(upstream_body()).await;
+    let mut provider = claude_provider(&upstream.url, None);
+    provider.settings_config["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = json!("expensive-1");
+    let harness = Harness::start(provider).await;
+    let key = create_key(
+        &harness,
+        InboundKeyInput {
+            name: "cheap only".into(),
+            allowed_models: vec!["cheap-*".into()],
+            ..Default::default()
+        },
+    );
+
+    let (status, body) = harness.post_with_key(&key.secret, "cheap-haiku").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("expensive-1"), "{body}");
+    assert!(upstream.requests.lock().unwrap().is_empty());
+
+    // A model the provider does not map is sent as is.
+    let (status, body) = harness.post_with_key(&key.secret, "cheap-y").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(upstream.requests.lock().unwrap().len(), 1);
+
+    inbound_keys::delete(&harness.db, &key.key.id).unwrap();
+    harness.stop().await;
+}
+
+/// CCS-1308: the key's TPM is charged with the body size / 4 at ingress and
+/// replaced by the reported usage once the usage row is written.
+#[tokio::test]
+#[serial_test::serial]
+async fn key_tpm_charge_is_corrected_from_usage() {
+    let upstream = spawn_upstream(upstream_body()).await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let key = create_key(
+        &harness,
+        InboundKeyInput {
+            name: "tpm".into(),
+            tpm: Some(1_000_000),
+            ..Default::default()
+        },
+    );
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let resp = client
+        .post(format!("{}/v1/messages", harness.base))
+        .header("x-api-key", &key.secret)
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": "model-a",
+            "max_tokens": 16,
+            "messages": [{"role": "user", "content": "x".repeat(40_000)}]
+        }))
+        .send()
+        .await
+        .expect("request to proxy");
+    assert_eq!(resp.status().as_u16(), 200);
+    let _ = resp.text().await;
+
+    let registry = harness.server.provider_router().limits().clone();
+    let tokens = || {
+        registry
+            .usage("key")
+            .into_iter()
+            .find(|u| u.provider_id == key.key.id)
+            .map(|u| u.tokens_last_minute)
+    };
+    // The usage row is written asynchronously.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokens() != Some(3) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // Upstream usage: 2 input + 1 output, instead of ~10,000 estimated.
+    assert_eq!(tokens(), Some(3));
+
+    inbound_keys::delete(&harness.db, &key.key.id).unwrap();
+    harness.stop().await;
+}

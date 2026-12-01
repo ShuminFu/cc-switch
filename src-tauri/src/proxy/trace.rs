@@ -98,10 +98,18 @@ where
 
 /// Axum middleware: assigns the trace ID, scopes the handler and the
 /// response body, and echoes the ID in a response header.
-pub async fn middleware(
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
+/// The trace ID chosen for a request before [`middleware`] runs, so an
+/// outer layer (the ingress key limits, CCS-1308) charges under the same id
+/// the usage row will carry.
+#[derive(Clone)]
+struct AssignedTraceId(String);
+
+/// The trace ID of `request`: one assigned earlier, else the client's valid
+/// `x-cc-switch-request-id`, else a new one. It is remembered on the request.
+pub fn ensure_id(request: &mut axum::extract::Request) -> String {
+    if let Some(AssignedTraceId(id)) = request.extensions().get::<AssignedTraceId>() {
+        return id.clone();
+    }
     let id = request
         .headers()
         .get(TRACE_HEADER)
@@ -113,6 +121,15 @@ pub async fn middleware(
         })
         .map(str::to_string)
         .unwrap_or_else(generate);
+    request.extensions_mut().insert(AssignedTraceId(id.clone()));
+    id
+}
+
+pub async fn middleware(
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let id = ensure_id(&mut request);
     super::metrics::global().request_started();
     let mut span = super::otel::begin_request(
         &id,

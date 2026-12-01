@@ -632,15 +632,18 @@ pub fn inbound_key_slot(key_id: &str) -> BreakerKey {
 
 impl LimitRegistry {
     /// Takes a slot of inbound key `key_id`'s limits without waiting
-    /// (CCS-1308). The permit holds a concurrency slot until dropped.
+    /// (CCS-1308). The permit holds a concurrency slot until dropped. The
+    /// TPM charge is an estimate; [`Self::correct`] with
+    /// [`inbound_key_slot`] and `trace_id` replaces it by the actual usage.
     pub fn try_acquire_for_key(
         self: &Arc<Self>,
         key_id: &str,
         limits: &ProviderLimits,
         raw_estimate: u64,
+        trace_id: Option<String>,
     ) -> Result<LimitPermit, Blocked> {
         let slot = inbound_key_slot(key_id);
-        let result = self.try_acquire(&slot, limits, raw_estimate, None);
+        let result = self.try_acquire(&slot, limits, raw_estimate, trace_id);
         if result.is_err() {
             if let Some(state) = self.lock().get_mut(&slot) {
                 state.rejected += 1;

@@ -445,6 +445,15 @@ impl ProviderRouter {
                         trace_id,
                         actual,
                     );
+                    // CCS-1308: the inbound key's TPM was charged with the
+                    // body size / 4 at ingress; replace it too.
+                    if let Some(key_id) = &log.inbound_key_id {
+                        limits.correct(
+                            &crate::proxy::routing::limits::inbound_key_slot(key_id),
+                            trace_id,
+                            actual,
+                        );
+                    }
                 }
             }
             // CCS-703 / CCS-1008: TTFT of streaming answers and the total
