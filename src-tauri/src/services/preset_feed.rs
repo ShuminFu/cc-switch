@@ -74,8 +74,8 @@ const PRESET_APPS: &[&str] = &[
     "hermes",
 ];
 
-/// Vendor metadata fields a feed may set (mirrors `VENDOR_META_KEYS` in
-/// `src/config/vendors/registry.ts`).
+/// Registry entry fields a feed vendor may set (mirrors `VENDOR_ENTRY_KEYS` in
+/// `src/config/vendors/registry.ts`; a frontend test compares the two lists).
 const VENDOR_KEYS: &[&str] = &[
     "websiteUrl",
     "apiKeyUrl",
@@ -86,7 +86,72 @@ const VENDOR_KEYS: &[&str] = &[
     "partnerPromotionKey",
     "category",
     "nameKey",
+    "providerId",
+    "endpoints",
+    "models",
+    "defaults",
+    "overrides",
+    "apps",
 ];
+
+/// Wire protocols of a vendor's `endpoints` (mirrors `VENDOR_PROTOCOLS`).
+const VENDOR_PROTOCOLS: &[&str] = &["anthropic", "openaiChat", "openaiResponses", "gemini"];
+
+fn is_https_url(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| s.starts_with("https://"))
+}
+
+/// Shape check of one feed vendor entry (the REF-18 registry entry schema).
+/// The feed is signed, so this guards against malformed data, not attackers:
+/// everything the frontend projects from must have the type it expects.
+fn validate_vendor(name: &str, meta: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let is_app_map = |value: &Value| {
+        value.as_object().is_some_and(|m| {
+            m.iter()
+                .all(|(app, v)| PRESET_APPS.contains(&app.as_str()) && v.is_object())
+        })
+    };
+    for (key, value) in meta {
+        if !VENDOR_KEYS.contains(&key.as_str()) {
+            return Err(format!("vendor {name}: unknown field {key}"));
+        }
+        let ok = match key.as_str() {
+            "isPartner" | "primePartner" => value.is_boolean(),
+            "endpoints" => value.as_object().is_some_and(|m| {
+                m.iter().all(|(protocol, spec)| {
+                    VENDOR_PROTOCOLS.contains(&protocol.as_str())
+                        && spec.as_object().is_some_and(|s| {
+                            s.get("baseUrl").is_some_and(is_https_url)
+                                && s.iter().all(|(k, v)| match k.as_str() {
+                                    "baseUrl" => true,
+                                    "endpointCandidates" => {
+                                        v.as_array().is_some_and(|a| a.iter().all(is_https_url))
+                                    }
+                                    _ => false,
+                                })
+                        })
+                })
+            }),
+            "models" => value.as_array().is_some_and(|models| {
+                models.iter().all(|m| {
+                    m.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.trim().is_empty())
+                })
+            }),
+            "defaults" | "overrides" => is_app_map(value),
+            "apps" => value.as_array().is_some_and(|apps| {
+                apps.iter()
+                    .all(|a| a.as_str().is_some_and(|a| PRESET_APPS.contains(&a)))
+            }),
+            _ => value.is_string(),
+        };
+        if !ok {
+            return Err(format!("vendor {name}: bad {key}"));
+        }
+    }
+    Ok(())
+}
 
 /// The signed envelope, exactly as served.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -213,20 +278,7 @@ fn validate_payload(p: &FeedPayload) -> Result<(), FeedError> {
         if name.trim().is_empty() {
             return Err(FeedError::Invalid("vendor with empty name".into()));
         }
-        for (key, value) in meta {
-            if !VENDOR_KEYS.contains(&key.as_str()) {
-                return Err(FeedError::Invalid(format!(
-                    "vendor {name}: unknown field {key}"
-                )));
-            }
-            let ok = match key.as_str() {
-                "isPartner" | "primePartner" => value.is_boolean(),
-                _ => value.is_string(),
-            };
-            if !ok {
-                return Err(FeedError::Invalid(format!("vendor {name}: bad {key}")));
-            }
-        }
+        validate_vendor(name, meta).map_err(FeedError::Invalid)?;
     }
     for (app, presets) in &p.presets {
         if !PRESET_APPS.contains(&app.as_str()) {
@@ -635,6 +687,22 @@ mod tests {
     }
 
     #[test]
+    fn bundled_vendor_registry_is_a_valid_feed_vendors_section() {
+        // The feed ships `vendors` in the REF-18 registry.json shape: every
+        // bundled entry (endpoints, models, defaults, overrides) must pass.
+        let registry: serde_json::Map<String, Value> =
+            serde_json::from_str(include_str!("../../../src/config/vendors/registry.json"))
+                .unwrap();
+        assert!(!registry.is_empty());
+        for (name, entry) in &registry {
+            validate_vendor(name, entry.as_object().unwrap()).unwrap();
+        }
+        let keys = Keys::new();
+        let p = json!({"schema": 1, "vendors": registry});
+        assert!(verify_envelope(&keys.sign(1, "3.0.0", &p), &keys.public(), "3.17.0").is_ok());
+    }
+
+    #[test]
     fn feed_cannot_reach_user_providers_or_carry_bad_rows() {
         let keys = Keys::new();
         let cases = [
@@ -644,6 +712,16 @@ mod tests {
             json!({"schema": 1, "presets": {"claude": [{"settingsConfig": {}}]}}),
             json!({"schema": 1, "vendors": {"X": {"settingsConfig": {}}}}),
             json!({"schema": 1, "vendors": {"X": {"isPartner": "yes"}}}),
+            // registry entry schema (REF-18)
+            json!({"schema": 1, "vendors": {"X": {"endpoints": {"grpc": {"baseUrl": "https://x"}}}}}),
+            json!({"schema": 1, "vendors": {"X": {"endpoints": {"anthropic": {"baseUrl": "http://x"}}}}}),
+            json!({"schema": 1, "vendors": {"X": {"endpoints": {"anthropic": {}}}}}),
+            json!({"schema": 1, "vendors": {"X": {"endpoints": {"anthropic": {"baseUrl": "https://x", "apiKey": "k"}}}}}),
+            json!({"schema": 1, "vendors": {"X": {"endpoints": {"anthropic": {"baseUrl": "https://x", "endpointCandidates": ["ftp://x"]}}}}}),
+            json!({"schema": 1, "vendors": {"X": {"models": [{"name": "no id"}]}}}),
+            json!({"schema": 1, "vendors": {"X": {"overrides": {"providers": {}}}}}),
+            json!({"schema": 1, "vendors": {"X": {"defaults": {"codex": "x"}}}}),
+            json!({"schema": 1, "vendors": {"X": {"apps": ["claude", "vscode"]}}}),
             json!({"schema": 1, "pricing": {"models": [{"id": "m", "name": "m", "input": "-1", "output": "1", "cacheRead": "0", "cacheWrite": "0"}]}}),
             json!({"schema": 1, "balanceAdapters": [{"id": "x", "hosts": ["a.example"], "url": "https://b.example/"}]}),
         ];
