@@ -142,4 +142,71 @@ mod tests {
     fn run_blocking_runs_inline_without_a_runtime() {
         assert_eq!(run_blocking(|| 7), 7);
     }
+
+    /// FIX-35 AC measurement: a session-usage sync of 10k files runs as an
+    /// async command, so the runtime keeps serving other work (other IPC
+    /// commands, events) while it runs; Tauri's main/UI thread is not
+    /// involved at all. Prints the sync time and the longest stall of a 5 ms
+    /// ticker running alongside.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "measurement: writes 10k session files"]
+    #[serial_test::serial]
+    async fn session_usage_sync_of_10k_files_keeps_runtime_responsive() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use tauri::Manager;
+
+        let home = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let projects = home.path().join(".claude").join("projects").join("bench");
+        std::fs::create_dir_all(&projects).unwrap();
+        const FILES: usize = 10_000;
+        for i in 0..FILES {
+            let line = format!(
+                r#"{{"type":"assistant","message":{{"id":"msg_{i}","model":"claude-opus-4-6","usage":{{"input_tokens":3,"output_tokens":150,"cache_read_input_tokens":5,"cache_creation_input_tokens":10}},"stop_reason":"end_turn"}},"timestamp":"2026-04-05T12:00:00Z","sessionId":"s{i}"}}"#
+            );
+            std::fs::write(projects.join(format!("s{i}.jsonl")), format!("{line}\n")).unwrap();
+        }
+
+        let db = Arc::new(crate::database::Database::memory().unwrap());
+        let app = tauri::test::mock_app();
+        app.manage(crate::store::AppState::new(db));
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let ticker = {
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                let mut longest = std::time::Duration::ZERO;
+                let mut last = std::time::Instant::now();
+                while !stop.load(Ordering::Relaxed) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    longest = longest.max(last.elapsed());
+                    last = std::time::Instant::now();
+                }
+                longest
+            })
+        };
+        let started = std::time::Instant::now();
+        let result = super::super::usage::sync_session_usage(app.state())
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        stop.store(true, Ordering::Relaxed);
+        let longest_stall = ticker.await.unwrap();
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        println!(
+            "FIX-35: sync_session_usage scanned {} files ({} imported) in {:.0} ms; \
+             longest stall of a concurrent 5 ms ticker: {:.1} ms",
+            result.files_scanned,
+            result.imported,
+            elapsed.as_secs_f64() * 1000.0,
+            longest_stall.as_secs_f64() * 1000.0
+        );
+        assert!(result.files_scanned as usize >= FILES);
+        assert!(longest_stall < std::time::Duration::from_millis(250));
+    }
 }
