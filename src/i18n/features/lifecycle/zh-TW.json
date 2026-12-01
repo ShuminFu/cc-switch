@@ -37,11 +37,29 @@
     "revertAfter": "還原到此時",
     "revertBefore": "復原此次切換",
     "confirmTitle": "還原設定檔？",
-    "confirmAfter": "將把 {{count}} 個檔案還原為此次切換剛完成時的內容。還原操作會被記錄，可再次復原。",
-    "confirmBefore": "將把 {{count}} 個檔案還原為此次切換之前的內容。還原操作會被記錄，可再次復原。",
+    "confirmAfter": "{{count}} 個檔案將回到此次切換剛完成時的狀態：若之後未變更則逐位元組還原，否則還原當時的供應商。還原會被記錄，可再次復原。",
+    "confirmBefore": "{{count}} 個檔案將回到此次切換之前的狀態：若之後未變更則逐位元組還原，否則還原當時的供應商。還原會被記錄，可再次復原。",
     "confirm": "還原",
     "reverted": "設定檔已還原",
-    "revertFailed": "還原失敗：{{error}}"
+    "revertFailed": "還原失敗：{{error}}",
+    "source": {
+      "manual": "應用程式",
+      "tray": "系統匣",
+      "cli": "命令列",
+      "autoSwitch": "自動切換",
+      "failover": "故障轉移",
+      "profile": "專案",
+      "revert": "還原",
+      "syncApply": "同步",
+      "import": "匯入",
+      "edit": "編輯"
+    },
+    "groupHint": "與其他紀錄由同一操作寫入",
+    "groupCount": "{{count}} 個應用程式",
+    "revertGroup": "復原整個操作",
+    "confirmGroup": "將依從新到舊的順序復原此操作的全部 {{count}} 筆紀錄。還原會被記錄，可再次復原。",
+    "readOnly": "唯讀（較新版本寫入）",
+    "providerRestored": "設定檔在該時間點之後有過變更，已改為還原當時的供應商，而非逐位元組還原檔案"
   },
   "projectBindings": {
     "mode": "模式",
@@ -55,7 +73,10 @@
     "autoSwitchHint": "工作階段索引中出現此目錄下的新工作階段時，切換該應用的全域供應商。CLI 在啟動時讀取設定，因此對之後啟動的工作階段生效。",
     "bind": "綁定",
     "bound": "已綁定目錄",
-    "unbind": "移除綁定"
+    "unbind": "移除綁定",
+    "gitExcludeTitle": "避免 API 金鑰進入 git？",
+    "gitExcludeMessage": "此專案是 git 儲存庫，cc-switch 要寫入的檔案（包含 API 金鑰）未被忽略。cc-switch 可以將其加入 .git/info/exclude（僅影響本機複本）；否則不會建立綁定。",
+    "gitExcludeConfirm": "排除並綁定"
   },
   "teamBundles": {
     "hint": "將供應商、MCP 伺服器和提示詞作為簽章檔案分享；匯入時會驗證簽章並逐項審查。",
@@ -88,5 +109,12 @@
     "routingSummary": "{{rules}} 條規則，{{aliases}} 個別名",
     "routingReplaces": "匯入會取代該應用程式的路由規則和別名；預算和限額保持不變。預設不勾選。",
     "routingAnyProvider": "一般供應商"
+  },
+  "secretReveal": {
+    "reveal": "顯示金鑰",
+    "hide": "隱藏金鑰",
+    "confirmTitle": "以明文顯示 API 金鑰？",
+    "confirmMessage": "這些檔案中的 API 金鑰與權杖已被遮蓋。顯示後會在螢幕上完整呈現，可能出現在截圖或螢幕分享中。",
+    "confirm": "顯示"
   }
 }

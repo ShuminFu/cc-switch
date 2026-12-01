@@ -103,20 +103,24 @@ impl FailoverService {
         state: &AppState,
         app_type: &AppType,
         provider_id: &str,
+        source: crate::services::switch_history::SwitchSource,
     ) -> Result<ManualSwitchOutcome, AppError> {
         let app = app_type.as_str();
         let (proxy_enabled, auto_failover_enabled) = state.db.get_proxy_flags_sync(app);
         state.db.set_proxy_flags_sync(app, proxy_enabled, false)?;
 
-        match crate::services::ProviderService::switch(state, app_type.clone(), provider_id) {
-            Ok(result) => {
-                // Recently used providers lead the tray list (CCS-729).
-                crate::services::quick_switch::record_switch(&state.db, app_type, provider_id);
-                Ok(ManualSwitchOutcome {
-                    proxy_enabled,
-                    warnings: result.warnings,
-                })
-            }
+        // The post-switch hook records the recent provider (CCS-729), emits
+        // the event and refreshes the tray (CCS-1201).
+        match crate::services::ProviderService::switch_with(
+            state,
+            app_type.clone(),
+            provider_id,
+            &crate::services::provider::SwitchContext::new(source),
+        ) {
+            Ok(result) => Ok(ManualSwitchOutcome {
+                proxy_enabled,
+                warnings: result.warnings,
+            }),
             Err(err) => {
                 if let Err(restore_err) =
                     state

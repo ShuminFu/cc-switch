@@ -349,6 +349,8 @@ ipc_types! {
     crate::services::subscription::SubscriptionQuota,
     crate::services::switch_history::SwitchHistoryEntry,
     crate::services::switch_history::SwitchHistoryFileDiff,
+    crate::services::switch_history::RevertResult,
+    crate::services::switch_history::RevertResult,
     crate::services::team_bundle::BundleSelection,
     crate::services::team_bundle::EntityRef,
     crate::services::team_bundle::SigningKeyInfo,

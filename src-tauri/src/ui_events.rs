@@ -32,6 +32,11 @@ pub fn init(handle: AppHandle) {
     let _ = APP_HANDLE.set(handle);
 }
 
+/// The running app, once setup has run (`None` in the CLI and in tests).
+pub fn app_handle() -> Option<&'static AppHandle> {
+    APP_HANDLE.get()
+}
+
 fn emit(event: &str) {
     if let Some(handle) = APP_HANDLE.get() {
         if let Err(e) = handle.emit(event, ()) {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 
@@ -121,6 +121,51 @@ fn emit_auto_sync_status_updated<B: SyncBackend>(
     }
 }
 
+/// Event telling the UI that another device's rows were merged into the
+/// database (CCS-1018): every query is stale.
+pub const EVENT_SYNC_REMOTE_MERGED: &str = "sync-remote-merged";
+
+/// Emits [`EVENT_SYNC_REMOTE_MERGED`] (no-op without a running app).
+pub(crate) fn emit_remote_merged() {
+    #[cfg(test)]
+    observed::record(EVENT_SYNC_REMOTE_MERGED);
+    if let Some(handle) = crate::ui_events::app_handle() {
+        if let Err(err) = handle.emit(EVENT_SYNC_REMOTE_MERGED, ()) {
+            log::debug!("failed to emit {EVENT_SYNC_REMOTE_MERGED}: {err}");
+        }
+    }
+}
+
+/// Whether an upload merged another device's rows into the database first
+/// (CCS-1018).
+pub(crate) fn upload_merged_remote(result: &serde_json::Value) -> bool {
+    result
+        .get("mergedRemote")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
+/// CCS-1018: after an upload merged another device's rows, the live files
+/// follow the database and the UI refreshes. The caller holds every app's
+/// switch lock (CCS-1017).
+pub(crate) async fn resync_after_merge(state: &crate::store::AppState) -> Result<(), AppError> {
+    let state = state.shared_handle();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::services::provider::ProviderService::sync_current_to_live_locked(
+            &state,
+            &crate::services::provider::SwitchContext::new(
+                crate::services::switch_history::SwitchSource::SyncApply,
+            ),
+        )?;
+        crate::settings::reload_settings()
+    })
+    .await
+    .map_err(|e| AppError::Message(e.to_string()))
+    .and_then(|r| r);
+    emit_remote_merged();
+    result
+}
+
 async fn run_auto_sync_upload<B: SyncBackend>(
     db: &crate::database::Database,
     app: &AppHandle,
@@ -133,10 +178,24 @@ async fn run_auto_sync_upload<B: SyncBackend>(
         return Ok(());
     };
 
+    // CCS-1017/1018: an upload may merge another device's rows; switches
+    // wait until the merge and the live re-sync after it are done.
+    let state = app.try_state::<crate::store::AppState>();
+    let _switch_guards = match state.as_ref() {
+        Some(state) => crate::services::provider::lock_all_switches(&state.proxy_service).await,
+        None => Vec::new(),
+    };
     let result =
         sync_backend::run_with_sync_lock(B::upload(db, &mut sync_settings, false, false)).await;
     match result {
-        Ok(_) => {
+        Ok(value) => {
+            if let Some(state) = state.as_ref() {
+                if upload_merged_remote(&value) {
+                    if let Err(err) = resync_after_merge(state.inner()).await {
+                        log::warn!("[{}] live sync after a merge failed: {err}", B::LABEL);
+                    }
+                }
+            }
             emit_auto_sync_status_updated::<B>(app, "success", None);
             Ok(())
         }

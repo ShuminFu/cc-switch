@@ -1148,6 +1148,11 @@ export type RetryPolicy = {
   retryOn: Array<RetryOn>,
   neverRetry: Array<number>,
 };
+export type RevertResult = {
+  entries: Array<SwitchHistoryEntry>,
+  byteIdentical: boolean,
+  warnings: Array<string>,
+};
 export type RoutingDecision = {
   app: string,
   rule: string | null,
@@ -1228,6 +1233,7 @@ export type SessionManagerSettings = {
   resumeTemplates?: { [key in string]: string },
   dataDirs?: { [key in string]: string },
   maskSecrets: boolean,
+  sessionTrashMaxMb?: number,
 };
 export type SessionMessage = {
   role: string,
@@ -1493,6 +1499,8 @@ export type SwitchHistoryEntry = {
   toId: string | null,
   toName: string | null,
   files: Array<SwitchHistoryFile>,
+  source: SwitchSource | null,
+  groupId: string | null,
 };
 export type SwitchHistoryFile = {
   path: string,
@@ -1527,6 +1535,7 @@ export type SwitchPreviewWriteMode = "write" | "proxyHotSwitch";
 export type SwitchResult = {
   warnings: Array<string>,
 };
+export type SwitchSource = "manual" | "tray" | "cli" | "autoSwitch" | "failover" | "profile" | "revert" | "syncApply" | "import" | "edit" | "unknown";
 export type SyncEncryptionStatus = {
   enabled: boolean,
   backend: string,
@@ -1711,6 +1720,7 @@ export type WebDavSyncSettings = {
   remoteRoot?: string,
   profile?: string,
   status?: WebDavSyncStatus,
+  allowInsecureHttp?: boolean,
 };
 export type WebDavSyncStatus = {
   lastSyncAt?: number,

@@ -70,6 +70,7 @@ import type {
   SwitchPreview,
   SwitchHistoryEntry,
   SwitchHistoryFileDiff,
+  SwitchRevertResult,
   SwitchRevertTarget,
   ProjectBinding,
   ProjectBindingMode,
@@ -1563,7 +1564,7 @@ export interface Commands {
     result: SwitchResult;
   };
   preview_switch: {
-    args: { id: string; app: AppId };
+    args: { id: string; app: AppId; reveal?: boolean };
     result: SwitchPreview;
   };
   list_switch_history: {
@@ -1571,7 +1572,7 @@ export interface Commands {
     result: SwitchHistoryEntry[];
   };
   get_switch_history_diff: {
-    args: { id: string };
+    args: { id: string; reveal?: boolean };
     result: SwitchHistoryFileDiff[];
   };
   get_mcp_health: {
@@ -1638,6 +1639,7 @@ export interface Commands {
       app: AppId;
       providerId: string;
       mode: ProjectBindingMode;
+      excludeFromGit?: boolean;
     };
     result: ProjectBinding;
   };
@@ -1647,7 +1649,11 @@ export interface Commands {
   };
   revert_switch_history: {
     args: { id: string; target: SwitchRevertTarget };
-    result: SwitchHistoryEntry;
+    result: SwitchRevertResult;
+  };
+  revert_switch_history_group: {
+    args: { groupId: string; target: SwitchRevertTarget };
+    result: SwitchRevertResult;
   };
   switch_proxy_provider: {
     args: { appType: string; providerId: string };

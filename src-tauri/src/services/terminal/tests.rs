@@ -790,3 +790,92 @@ fn real_macos_terminals_run_the_launch_script() {
     assert!(tried.contains(&"terminal"), "Terminal.app not found");
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+/// CCS-1024: a Codex provider runs with a generated `CODEX_HOME` that holds
+/// its base URL and key.
+#[test]
+fn codex_launch_plan_writes_a_private_codex_home() {
+    let config = serde_json::json!({
+        "auth": { "OPENAI_API_KEY": "sk-codex-launch-test-1234" },
+        "config": "model_provider = \"relay\"\nmodel = \"gpt-5\"\n\n[model_providers.relay]\nname = \"relay\"\nbase_url = \"https://relay.example/v1\"\nwire_api = \"responses\"\n"
+    });
+    let plan = plan_launch(&crate::app_config::AppType::Codex, &config, "relay/1").unwrap();
+    assert_eq!(plan.tool, "codex");
+    let home = plan.temp_dirs[0].clone();
+    let env: std::collections::HashMap<_, _> = plan.env.iter().cloned().collect();
+    assert_eq!(env["CODEX_HOME"], home.to_string_lossy());
+    assert_eq!(env["OPENAI_API_KEY"], "sk-codex-launch-test-1234");
+    let toml = std::fs::read_to_string(home.join("config.toml")).unwrap();
+    assert!(toml.contains("base_url = \"https://relay.example/v1\""));
+    assert!(toml.contains("model_provider = \"relay\""));
+    let auth = std::fs::read_to_string(home.join("auth.json")).unwrap();
+    assert!(auth.contains("sk-codex-launch-test-1234"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&home), 0o700);
+        assert_eq!(mode(&home.join("auth.json")), 0o600);
+        assert_eq!(mode(&home.join("config.toml")), 0o600);
+
+        // The launcher removes the directory once codex exits.
+        let body = provider_script_body(&plan, None, None);
+        assert!(body.contains("codex"), "{body}");
+        assert!(
+            body.contains(&format!("rm -rf -- '{}'", home.display())),
+            "{body}"
+        );
+        assert!(body.contains("unset CODEX_HOME OPENAI_API_KEY"), "{body}");
+        assert!(
+            !body.contains("sk-codex-launch-test-1234"),
+            "no key in the script"
+        );
+    }
+    plan.cleanup();
+    assert!(!home.exists());
+}
+
+/// CCS-1024: a Codex provider whose key lives only in the TOML still gets it.
+#[test]
+fn codex_launch_plan_reads_a_bearer_token_from_toml() {
+    let config = serde_json::json!({
+        "config": "model_provider = \"r\"\n[model_providers.r]\nbase_url = \"https://r.example\"\nexperimental_bearer_token = \"tok-in-toml-5678\"\n"
+    });
+    let plan = plan_launch(&crate::app_config::AppType::Codex, &config, "r").unwrap();
+    let auth = std::fs::read_to_string(plan.temp_dirs[0].join("auth.json")).unwrap();
+    assert!(auth.contains("tok-in-toml-5678"));
+    plan.cleanup();
+}
+
+/// CCS-1024: Gemini exports its env block (key and base URL once each).
+#[test]
+fn gemini_launch_plan_exports_the_env_block() {
+    let config = serde_json::json!({
+        "env": {
+            "GEMINI_API_KEY": "AIza-test",
+            "GOOGLE_GEMINI_BASE_URL": "https://g.example",
+            "bad name; rm -rf /": "x"
+        },
+        "config": {}
+    });
+    let plan = plan_launch(&crate::app_config::AppType::Gemini, &config, "g").unwrap();
+    assert_eq!(plan.tool, "gemini");
+    let names: Vec<&str> = plan.env.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, vec!["GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"]);
+    assert!(plan.temp_dirs.is_empty() && plan.temp_files.is_empty());
+}
+
+#[test]
+fn claude_env_vars_are_not_duplicated() {
+    let config = serde_json::json!({
+        "env": { "ANTHROPIC_BASE_URL": "https://a.example", "ANTHROPIC_AUTH_TOKEN": "sk-x" }
+    });
+    assert_eq!(extract_env_vars_from_config(&config).len(), 2);
+}
+
+#[test]
+fn batch_set_lines_escape_percent_and_reject_quotes() {
+    assert_eq!(batch_set_line("K", "a%b&c").unwrap(), "set \"K=a%%b&c\"");
+    assert!(batch_set_line("K", "a\"b").is_err());
+    assert!(batch_set_line("1K", "v").is_err());
+}
