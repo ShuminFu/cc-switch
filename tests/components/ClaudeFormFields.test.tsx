@@ -20,6 +20,14 @@ const modelFetchApiMock = vi.hoisted(() => ({
   showFetchModelsError: vi.fn(),
 }));
 
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
+}));
+vi.mock("sonner", () => ({ toast: toastMock }));
+
 vi.mock("@/lib/api/copilot", () => ({
   copilotGetModels: copilotApiMock.copilotGetModels,
   copilotGetModelsForAccount: copilotApiMock.copilotGetModelsForAccount,
@@ -212,5 +220,138 @@ describe("ClaudeFormFields", () => {
       "CLAUDE_CODE_SUBAGENT_MODEL",
       "shared-model[1M]",
     );
+  });
+
+  // REF-26: fetch feedback and per-role model editing pinned before the
+  // split into a state hook and presentational parts.
+  describe("model fetching feedback", () => {
+    beforeEach(() => {
+      Object.values(toastMock).forEach((fn) => fn.mockReset());
+    });
+
+    const clickFetch = () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: "providerForm.fetchModels" }),
+      );
+
+    it("asks to log in before fetching Copilot models", () => {
+      renderCopilotForm({ isCopilotAuthenticated: false });
+      clickFetch();
+      expect(toastMock.error).toHaveBeenCalledWith("copilot.loginRequired");
+      expect(copilotApiMock.copilotGetModelsForAccount).not.toHaveBeenCalled();
+    });
+
+    it("reports an empty and a failed Copilot model list", async () => {
+      renderCopilotForm();
+      clickFetch();
+      await waitFor(() =>
+        expect(toastMock.info).toHaveBeenCalledWith(
+          "providerForm.fetchModelsEmpty",
+        ),
+      );
+
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      copilotApiMock.copilotGetModelsForAccount.mockRejectedValueOnce(
+        new Error("offline"),
+      );
+      clickFetch();
+      await waitFor(() =>
+        expect(toastMock.error).toHaveBeenCalledWith(
+          "copilot.loadModelsFailed",
+        ),
+      );
+    });
+
+    it("offers fetched Copilot models grouped by vendor", async () => {
+      copilotApiMock.copilotGetModelsForAccount.mockResolvedValue([
+        { id: "gpt-5.5", name: "GPT", vendor: "OpenAI" },
+        { id: "claude-sonnet-4", name: "Sonnet", vendor: "Anthropic" },
+      ]);
+      renderCopilotForm();
+      clickFetch();
+      await waitFor(() =>
+        expect(toastMock.success).toHaveBeenCalledWith(
+          "providerForm.fetchModelsSuccess",
+        ),
+      );
+      expect(
+        screen.getAllByRole("button", { name: "a11y.selectModel" }).length,
+      ).toBeGreaterThan(0);
+    });
+
+    it("asks to log in before fetching Codex OAuth models and reports errors", async () => {
+      const { unmount } = renderCodexOauthForm({
+        isCodexOauthAuthenticated: false,
+      });
+      clickFetch();
+      expect(toastMock.error).toHaveBeenCalledWith("codexOauth.loginRequired");
+      unmount();
+
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      modelFetchApiMock.fetchCodexOauthModels.mockRejectedValueOnce("nope");
+      renderCodexOauthForm();
+      clickFetch();
+      await waitFor(() =>
+        expect(modelFetchApiMock.showFetchModelsError).toHaveBeenCalled(),
+      );
+    });
+  });
+
+  describe("per-role models", () => {
+    const renderCustom = (overrides: Partial<ClaudeFormFieldsProps> = {}) =>
+      renderCopilotForm({
+        isCopilotPreset: false,
+        usesOAuth: false,
+        isCopilotAuthenticated: false,
+        category: "custom",
+        ...overrides,
+      });
+
+    it("keeps the display name in sync while it mirrors the model", () => {
+      const onModelChange = vi.fn();
+      renderCustom({
+        defaultSonnetModel: "sonnet-a",
+        defaultSonnetModelName: "sonnet-a",
+        onModelChange,
+      });
+      fireEvent.change(document.getElementById("claudeDefaultSonnetModel")!, {
+        target: { value: "sonnet-b" },
+      });
+      expect(onModelChange).toHaveBeenCalledWith(
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "sonnet-b",
+      );
+      expect(onModelChange).toHaveBeenCalledWith(
+        "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+        "sonnet-b",
+      );
+    });
+
+    it("leaves a custom display name alone", () => {
+      const onModelChange = vi.fn();
+      renderCustom({
+        defaultSonnetModel: "sonnet-a",
+        defaultSonnetModelName: "My Sonnet",
+        onModelChange,
+      });
+      fireEvent.change(document.getElementById("claudeDefaultSonnetModel")!, {
+        target: { value: "sonnet-b" },
+      });
+      expect(onModelChange).toHaveBeenCalledTimes(1);
+    });
+
+    it("toggles the 1M context marker on a role", () => {
+      const onModelChange = vi.fn();
+      renderCustom({
+        defaultSonnetModel: "sonnet-a",
+        defaultSonnetModelName: "",
+        onModelChange,
+      });
+      fireEvent.click(screen.getAllByRole("checkbox")[0]);
+      expect(onModelChange).toHaveBeenCalledWith(
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "sonnet-a[1M]",
+      );
+    });
   });
 });
