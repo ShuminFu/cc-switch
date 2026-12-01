@@ -9,6 +9,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useQueryClient } from "@tanstack/react-query";
+import { queryKeys } from "@/lib/query/keys";
+import {
+  invalidateAfterDataReplace,
+  invalidateSyncSettings,
+} from "@/lib/query/invalidation";
 import { toast } from "sonner";
 import { settingsApi } from "@/lib/api";
 import {
@@ -388,7 +393,8 @@ export function useSyncBackend<K extends SyncKind>(
         setJustSaved(false);
         justSavedTimerRef.current = null;
       }, 2000);
-      await queryClient.invalidateQueries();
+      // Only the settings changed; the connection test need not wait.
+      void invalidateSyncSettings(queryClient);
     } catch (error) {
       pendingSecretRef.current = null;
       toast.error(t(`${ns}.saveFailed`, { error: backendErrorText(error, t) }));
@@ -444,7 +450,11 @@ export function useSyncBackend<K extends SyncKind>(
           await api.upload(force);
         }
         toast.success(t(`${ns}.uploadSuccess`));
-        await queryClient.invalidateQueries();
+        // Upload changes the sync status and the remote snapshots only.
+        void invalidateSyncSettings(queryClient);
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.remoteSnapshots(kind),
+        });
       } catch (error) {
         const reason = reinitialize ? null : syncReinitReason(error);
         if (reason) {
@@ -507,7 +517,7 @@ export function useSyncBackend<K extends SyncKind>(
     try {
       await api.download();
       toast.success(t(`${ns}.downloadSuccess`));
-      await queryClient.invalidateQueries();
+      await invalidateAfterDataReplace(queryClient);
     } catch (error) {
       const reason = syncReinitReason(error);
       if (reason) {

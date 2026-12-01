@@ -187,3 +187,26 @@ export type X = UnlistenFn;
     ).toEqual([]);
   });
 });
+
+describe("lint: targeted query invalidation (CCS-1037)", () => {
+  it("rejects invalidating every query, also in hooks and src/lib/query", async () => {
+    const code = `import type { QueryClient } from "@tanstack/react-query";
+import { queryKeys } from "@/lib/query/keys";
+export async function f(qc: QueryClient) {
+  await qc.invalidateQueries();
+  await qc.refetchQueries();
+  await qc.invalidateQueries({ queryKey: queryKeys.settings });
+}
+`;
+    for (const file of [
+      "src/components/settings/NewSection.tsx",
+      "src/hooks/useNewThing.ts",
+      "src/lib/query/newThing.ts",
+    ]) {
+      expect(await restrictedSyntax(file, code), file).toEqual([
+        expect.stringMatching(/CCS-1037/),
+        expect.stringMatching(/CCS-1037/),
+      ]);
+    }
+  });
+});

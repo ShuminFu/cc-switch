@@ -14,6 +14,7 @@ import {
   type SyncTarget,
 } from "@/lib/api/settings";
 import { queryKeys } from "@/lib/query/keys";
+import { invalidateAfterDataReplace } from "@/lib/query/invalidation";
 import { backendErrorText } from "@/utils/errorUtils";
 
 /** Minimum passphrase length enforced by the backend (sync_crypto.rs). */
@@ -267,7 +268,7 @@ export function RemoteSnapshotsPanel({
     try {
       await settingsApi.restoreRemoteSnapshot(target, entry.snapshotId);
       toast.success(t("settings.remoteSnapshots.restoreSuccess"));
-      await queryClient.invalidateQueries();
+      await invalidateAfterDataReplace(queryClient);
     } catch (restoreError) {
       toast.error(
         t("settings.remoteSnapshots.restoreFailed", {

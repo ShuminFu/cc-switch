@@ -74,6 +74,14 @@ const RESTRICTED_SYNTAX = [
     message:
       "An event handler drops the mutateAsync promise; call mutate() instead (CCS-1025).",
   },
+  // CCS-1037: refetching every query (providers, usage, quotas, health)
+  // after a local change is never needed.
+  {
+    selector:
+      "CallExpression[callee.property.name=/^(invalidateQueries|refetchQueries|resetQueries)$/][arguments.length=0]",
+    message:
+      "Pass a query key (or use invalidateAfterDataReplace from @/lib/query/invalidation) instead of invalidating every query (CCS-1037).",
+  },
   // CCS-904: the provider list key has exactly one definition
   // (providersListOptions); this holds even in the legacy files below.
   {
