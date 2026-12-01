@@ -918,7 +918,8 @@ Today failover is an ordered queue only (`failover_switch.rs`, `circuit_breaker.
 **Type** feature · **Priority** P2 · **Size** M
 `services/mcp.rs:~142` says "OpenClaw MCP support is still in development (Issue #4834)", and MCP sync skips OpenClaw (`~230`). Implement `project_mcp` for OpenClaw's config, with import, export and round-trip tests.
 
-### FEAT-11 · Grok Build parity pack · 🟡 Docs done
+### FEAT-11 · Grok Build parity pack · 🟡 Docs done; usage parser blocked on log format
+> Checked again 2026-12-01: the repository has no Grok Build log sample with token usage. The only known on-disk format is the session one used by `session_manager/providers/grokbuild.rs` (`sessions/**/summary.json` with `info.id`, titles and timestamps, plus `chat_history.jsonl` with `type`/`content`/`timestamp` per message), and neither the parser's fixtures nor those fields carry token counts or model ids per turn. Writing `session_usage_grok.rs` without a real sample would mean guessing field names, so it stays blocked until someone provides a `chat_history.jsonl` / summary from a recent Grok Build version that records usage (or xAI documents it). The subscription quota query is blocked the same way (no documented endpoint).
 **Type** feature · **Priority** P1 · **Size** M
 Grok Build (#5453) landed after 3.17.0 and still lacks:
 - [ ] A local session-log usage parser (`services/session_usage_grok.rs`, mirroring the Codex and Gemini parsers).
