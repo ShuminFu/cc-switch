@@ -927,7 +927,8 @@
     "syncEncryption": {
       "label": "同步加密口令",
       "placeholder": "可選，留空則不加密上傳",
-      "hint": "設定後，上傳到 WebDAV/S3 的資料庫與 Skills 會加密（XChaCha20-Poly1305），其他裝置需填寫相同口令才能下載。口令只保存在本機，遺失後已加密的快照無法復原。"
+      "hint": "設定後，上傳到 WebDAV/S3 的資料庫與 Skills 會加密（XChaCha20-Poly1305），其他裝置需填寫相同口令才能下載。口令只保存在本機，遺失後已加密的快照無法復原。",
+      "secretsStrippedHint": "未設定口令：上傳時不包含 API Key 等密鑰。其他裝置上已有的供應商會保留各自的密鑰；設定口令後才會同步密鑰。"
     }
   },
   "apps": {

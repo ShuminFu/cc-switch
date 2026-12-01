@@ -161,6 +161,15 @@ impl Database {
         result
     }
 
+    /// 同步导出，但先在内存副本中把密钥替换为占位符（FEAT-12：未设置同步口令时使用）
+    pub(crate) fn export_sql_string_for_sync_stripped(&self) -> Result<String, AppError> {
+        let copy = self.snapshot_to_memory()?;
+        let stripped = crate::services::sync_secrets::strip_secrets(&copy)
+            .map_err(|e| AppError::Database(format!("剥离同步密钥失败: {e}")))?;
+        log::info!("同步上传未加密：已剥离 {stripped} 个密钥字段");
+        Self::dump_sql(&copy, SYNC_SKIP_TABLES)
+    }
+
     /// 导出为 SQLite 兼容的 SQL 文本
     pub fn export_sql(&self, target_path: &Path) -> Result<(), AppError> {
         let dump = self.export_sql_string()?;
@@ -243,6 +252,9 @@ impl Database {
             Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
             // 仅同步导入（携带保留表）时恢复设备本地 settings / proxy_config 运行时状态
             Self::restore_device_local_state(local_snapshot, &temp_conn)?;
+            // 未加密上传时密钥被替换为占位符：按同一行回填本机密钥，没有则清空（FEAT-12）
+            crate::services::sync_secrets::restore_secrets(&temp_conn, local_snapshot)
+                .map_err(|e| AppError::Database(format!("回填同步密钥失败: {e}")))?;
         }
 
         // 使用 Backup 将临时库原子写回主库
@@ -1203,6 +1215,55 @@ mod tests {
         assert!(db.has_syncable_content()?);
         // 新建内存库没有用户数据（不依赖是否预置官方供应商时也至少不会报错）
         let _ = initially;
+        Ok(())
+    }
+
+    /// FEAT-12: an unencrypted sync upload carries no API keys; importing it keeps
+    /// this device's keys for providers it already has and clears the rest.
+    #[test]
+    fn stripped_sync_round_trip_keeps_local_keys() -> Result<(), AppError> {
+        let remote_db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(remote_db.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta) VALUES
+                 ('shared', 'claude', 'Shared', '{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"sk-remote\",\"ANTHROPIC_BASE_URL\":\"https://r\"}}', '{}'),
+                 ('remote-only', 'claude', 'Remote', '{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"sk-remote-only\"}}', '{}')",
+                [],
+            )?;
+        }
+        let sql = remote_db.export_sql_string_for_sync_stripped()?;
+        assert!(!sql.contains("sk-remote"), "no key leaves the device");
+
+        let local_db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(local_db.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta) VALUES
+                 ('shared', 'claude', 'Shared', '{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"sk-local\"}}', '{}')",
+                [],
+            )?;
+        }
+        local_db.import_sql_string_for_sync(&sql)?;
+
+        let conn = crate::database::lock_conn!(local_db.conn);
+        let get = |id: &str| -> String {
+            conn.query_row(
+                "SELECT settings_config FROM providers WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let shared = get("shared");
+        assert!(shared.contains("sk-local"), "local key kept: {shared}");
+        assert!(
+            shared.contains("https://r"),
+            "non-secret fields come from remote"
+        );
+        let remote_only = get("remote-only");
+        assert!(!remote_only.contains(crate::services::sync_secrets::MARKER));
+        assert!(remote_only.contains("\"ANTHROPIC_AUTH_TOKEN\":\"\""));
         Ok(())
     }
 

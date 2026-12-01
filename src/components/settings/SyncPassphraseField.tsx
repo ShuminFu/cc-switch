@@ -41,6 +41,11 @@ export function SyncPassphraseField({
       <p className="text-xs text-muted-foreground">
         {t("settings.syncEncryption.hint")}
       </p>
+      {!(value ?? "").trim() && (
+        <p className="text-xs text-amber-600 dark:text-amber-400">
+          {t("settings.syncEncryption.secretsStrippedHint")}
+        </p>
+      )}
     </div>
   );
 }

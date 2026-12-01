@@ -28,6 +28,7 @@ pub mod sql_helpers;
 pub mod subscription;
 pub(crate) mod sync_crypto;
 pub mod sync_protocol;
+pub(crate) mod sync_secrets;
 pub(crate) mod sync_stream;
 pub mod usage_cache;
 pub mod usage_stats;

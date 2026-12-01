@@ -22,6 +22,11 @@ pub(crate) use super::webdav_sync::archive::{
 /// Retains historic "webdav" naming for backward compatibility with existing remotes.
 pub(crate) const PROTOCOL_FORMAT: &str = "cc-switch-webdav-sync";
 pub(crate) const PROTOCOL_VERSION: u32 = 2;
+/// 密钥已剥离的快照声明的协议版本（FEAT-12）。旧版客户端只接受 `PROTOCOL_VERSION`，
+/// 会拒绝这类快照，而不是把占位符当作 API Key 写进 live 配置；本版本两者都接受。
+pub(crate) const PROTOCOL_VERSION_SECRETS_STRIPPED: u32 = PROTOCOL_VERSION + 1;
+/// manifest.secrets 的取值：密钥已剥离
+pub(crate) const SECRETS_STRIPPED: &str = "stripped";
 pub(crate) const DB_COMPAT_VERSION: u32 = 6;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
@@ -81,6 +86,9 @@ pub(crate) struct SyncManifest {
     /// artifact 加密方案（FEAT-12）；None = 明文。`snapshot_id` 始终基于明文计算。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<String>,
+    /// 密钥处理方式（FEAT-12）：`stripped` = 未加密上传，密钥已替换为占位符
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,9 +131,14 @@ impl RemoteLayout {
 
 pub(crate) fn build_local_snapshot(
     db: &crate::database::Database,
+    strip_secrets: bool,
 ) -> Result<LocalSnapshot, AppError> {
     // Export database to SQL string
-    let sql_string = db.export_sql_string_for_sync()?;
+    let sql_string = if strip_secrets {
+        db.export_sql_string_for_sync_stripped()?
+    } else {
+        db.export_sql_string_for_sync()?
+    };
     let db_sql = sql_string.into_bytes();
 
     // Pack skills into deterministic ZIP（留在临时文件里，不读入内存，SYNC-10）
@@ -165,7 +178,11 @@ pub(crate) fn build_local_snapshot(
     let local_snapshot_id = snapshot_id.clone();
     let manifest = SyncManifest {
         format: PROTOCOL_FORMAT.to_string(),
-        version: PROTOCOL_VERSION,
+        version: if strip_secrets {
+            PROTOCOL_VERSION_SECRETS_STRIPPED
+        } else {
+            PROTOCOL_VERSION
+        },
         db_compat_version: Some(DB_COMPAT_VERSION),
         device_name: detect_system_device_name().unwrap_or_else(|| "Unknown Device".to_string()),
         created_at: Utc::now().to_rfc3339(),
@@ -175,6 +192,7 @@ pub(crate) fn build_local_snapshot(
         app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         retained_paths: Vec::new(),
         encryption: None,
+        secrets: strip_secrets.then(|| SECRETS_STRIPPED.to_string()),
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -231,11 +249,15 @@ impl LocalSnapshot {
 pub(crate) fn build_upload_snapshot(
     db: &crate::database::Database,
 ) -> Result<LocalSnapshot, AppError> {
-    let mut snapshot = build_local_snapshot(db)?;
-    if let Some(passphrase) = configured_sync_passphrase() {
-        snapshot.encrypt_with(&passphrase)?;
+    // 有口令：加密完整数据；无口令：明文上传但剥离密钥（FEAT-12）
+    match configured_sync_passphrase() {
+        Some(passphrase) => {
+            let mut snapshot = build_local_snapshot(db, false)?;
+            snapshot.encrypt_with(&passphrase)?;
+            Ok(snapshot)
+        }
+        None => build_local_snapshot(db, true),
     }
-    Ok(snapshot)
 }
 
 /// 下载并校验后的 artifact 按 manifest 解密（FEAT-12）。未加密时原样返回。
@@ -423,7 +445,8 @@ pub(crate) fn validate_manifest_compat(
             ),
         ));
     }
-    if manifest.version != PROTOCOL_VERSION {
+    if manifest.version != PROTOCOL_VERSION && manifest.version != PROTOCOL_VERSION_SECRETS_STRIPPED
+    {
         return Err(localized(
             "sync.manifest_version_incompatible",
             format!(
@@ -789,6 +812,7 @@ mod tests {
             app_version: None,
             retained_paths: Vec::new(),
             encryption: None,
+            secrets: None,
         }
     }
 
@@ -820,10 +844,18 @@ mod tests {
     fn validate_manifest_compat_rejects_wrong_version() {
         let manifest = manifest_with(
             PROTOCOL_FORMAT,
-            PROTOCOL_VERSION + 1,
+            PROTOCOL_VERSION_SECRETS_STRIPPED + 1,
             Some(DB_COMPAT_VERSION),
         );
         assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_err());
+        // FEAT-12: secrets-stripped snapshots use PROTOCOL_VERSION + 1, which this
+        // version accepts (and older clients refuse)
+        let stripped = manifest_with(
+            PROTOCOL_FORMAT,
+            PROTOCOL_VERSION_SECRETS_STRIPPED,
+            Some(DB_COMPAT_VERSION),
+        );
+        assert!(validate_manifest_compat(&stripped, RemoteLayout::Current).is_ok());
     }
 
     #[test]
@@ -1055,6 +1087,7 @@ mod atomic_upload_tests {
             app_version: None,
             retained_paths: Vec::new(),
             encryption: None,
+            secrets: None,
         };
         LocalSnapshot {
             manifest_bytes: serde_json::to_vec(&manifest).unwrap(),

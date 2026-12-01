@@ -927,7 +927,8 @@
     "syncEncryption": {
       "label": "Sync encryption passphrase",
       "placeholder": "Optional — leave empty to upload unencrypted",
-      "hint": "When set, the database and skills uploaded to WebDAV/S3 are encrypted (XChaCha20-Poly1305). Other devices need the same passphrase to download. It is stored only on this device; if you lose it, encrypted snapshots cannot be recovered."
+      "hint": "When set, the database and skills uploaded to WebDAV/S3 are encrypted (XChaCha20-Poly1305). Other devices need the same passphrase to download. It is stored only on this device; if you lose it, encrypted snapshots cannot be recovered.",
+      "secretsStrippedHint": "No passphrase is set, so API keys and other secrets are left out of uploads. Other devices keep their own keys for providers they already have; set a passphrase to sync keys too."
     }
   },
   "apps": {

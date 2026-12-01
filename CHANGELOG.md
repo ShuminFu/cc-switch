@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Unencrypted cloud sync no longer uploads API keys** (FEAT-12): without a sync passphrase, keys and tokens in providers, MCP servers and universal providers are replaced by a placeholder before upload; importing keeps each device's own keys. Older app versions refuse these snapshots instead of importing placeholders. Set a passphrase to sync keys (encrypted).
 - **Encrypted cloud sync** (FEAT-12): set a sync passphrase and WebDAV/S3 uploads are encrypted with XChaCha20-Poly1305 (Argon2id key); other devices need the same passphrase to download.
 - **Command allowlist for the webview** (PLAT-14): all 310 backend commands are declared to Tauri's ACL and granted explicitly to the main window, with process-launching, external-link and arbitrary-request commands in a separate high-risk permission set. A test fails CI if a registered command is not granted.
 - **Skill archives can no longer write outside the skills folder** (zip-slip), and downloads are capped in size, entry count and uncompressed size.
