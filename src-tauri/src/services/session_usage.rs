@@ -22,7 +22,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -190,32 +190,43 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     let file_modified = metadata_modified_nanos(&metadata);
 
     // 检查同步状态
-    let (last_modified, last_offset) = get_sync_state(db, &file_path_str)?;
+    let state = get_byte_sync_state(db, &file_path_str)?;
 
     // 文件未变化则跳过
-    if file_modified <= last_modified {
+    if file_modified <= state.last_modified {
         return Ok((0, 0));
     }
 
-    // 从上次偏移位置开始增量解析
-    let file = fs::File::open(file_path)
+    // FIX-26: resume at the stored byte offset instead of re-reading the file
+    // from the start. A file now shorter than that offset was truncated or
+    // rotated: read it again from the start (rows are upserted by message id,
+    // so nothing is counted twice).
+    let plan = plan_resume(&state, metadata.len());
+    let mut file = fs::File::open(file_path)
         .map_err(|e| AppError::Config(crate::tr!("sessionUsage.openFileFailed", e)))?;
+    if plan.start_byte > 0 {
+        file.seek(SeekFrom::Start(plan.start_byte))
+            .map_err(|e| AppError::Config(crate::tr!("sessionUsage.openFileFailed", e)))?;
+    }
     let reader = BufReader::new(file);
 
-    let mut line_offset: i64 = 0;
+    let mut line_offset: i64 = plan.base_line;
+    let mut byte_offset: u64 = plan.start_byte;
     let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
     let mut current_session_id: Option<String> = None;
 
-    for (line, complete) in JsonlLines::new(reader) {
+    let mut lines = JsonlLines::new(reader);
+    while let Some((line, complete)) = lines.next() {
         // FIX-26: a trailing line without '\n' is still being written. Stop before
         // it so the stored offset never moves past it; the next sync reads it whole.
         if !complete {
             break;
         }
         line_offset += 1;
+        byte_offset += lines.last_len();
 
-        // 跳过已处理的行
-        if line_offset <= last_offset {
+        // 跳过已处理的行（仅旧版只记了行号的同步状态需要）
+        if line_offset <= plan.skip_lines {
             continue;
         }
 
@@ -362,7 +373,13 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     }
 
     // 更新同步状态
-    update_sync_state_on(&tx, &file_path_str, file_modified, line_offset)?;
+    update_byte_sync_state_on(
+        &tx,
+        &file_path_str,
+        file_modified,
+        line_offset,
+        byte_offset as i64,
+    )?;
     tx.commit()
         .map_err(|e| AppError::Database(crate::tr!("sessionUsage.updateSyncStateFailed", e)))?;
     drop(conn);
@@ -399,6 +416,11 @@ impl<R: BufRead> JsonlLines<R> {
             buf: Vec::new(),
         }
     }
+
+    /// Bytes of the line last returned, terminator included (FIX-26 byte offsets).
+    pub(crate) fn last_len(&self) -> u64 {
+        self.buf.len() as u64
+    }
 }
 
 impl<R: BufRead> Iterator for JsonlLines<R> {
@@ -424,6 +446,103 @@ impl<R: BufRead> Iterator for JsonlLines<R> {
             }
         }
     }
+}
+
+/// Sync progress of one file, with the FIX-26 byte offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ByteSyncState {
+    pub last_modified: i64,
+    pub last_line_offset: i64,
+    /// `None` for rows written before schema v18 (line offsets only).
+    pub last_byte_offset: Option<i64>,
+}
+
+/// Where to resume reading a file (FIX-26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResumePlan {
+    /// Byte to seek to before reading.
+    pub start_byte: u64,
+    /// Line count already consumed before `start_byte`.
+    pub base_line: i64,
+    /// Complete lines (counted from the start) to skip without parsing; only
+    /// for legacy rows that recorded a line number but no byte offset.
+    pub skip_lines: i64,
+}
+
+/// FIX-26: resume at the byte offset; restart when the file is now shorter
+/// than it (truncated or rotated); legacy rows skip by line count once.
+pub(crate) fn plan_resume(state: &ByteSyncState, file_len: u64) -> ResumePlan {
+    match state.last_byte_offset {
+        Some(offset) if offset >= 0 && (offset as u64) <= file_len => ResumePlan {
+            start_byte: offset as u64,
+            base_line: state.last_line_offset,
+            skip_lines: 0,
+        },
+        Some(offset) => {
+            log::info!(
+                "[SESSION-SYNC] 文件变短（{offset} > {file_len} 字节），视为截断/轮转，从头重新读取"
+            );
+            ResumePlan {
+                start_byte: 0,
+                base_line: 0,
+                skip_lines: 0,
+            }
+        }
+        None => ResumePlan {
+            start_byte: 0,
+            base_line: 0,
+            skip_lines: state.last_line_offset,
+        },
+    }
+}
+
+/// [`get_sync_state`] plus the FIX-26 byte offset.
+pub(crate) fn get_byte_sync_state(
+    db: &Database,
+    file_path: &str,
+) -> Result<ByteSyncState, AppError> {
+    let conn = lock_conn!(db.conn);
+    let result = conn.query_row(
+        "SELECT last_modified, last_line_offset, last_byte_offset
+         FROM session_log_sync WHERE file_path = ?1",
+        rusqlite::params![file_path],
+        |row| {
+            Ok(ByteSyncState {
+                last_modified: row.get(0)?,
+                last_line_offset: row.get(1)?,
+                last_byte_offset: row.get(2)?,
+            })
+        },
+    );
+    Ok(result.unwrap_or_default())
+}
+
+/// [`update_sync_state_on`] plus the FIX-26 byte offset.
+pub(crate) fn update_byte_sync_state_on(
+    conn: &rusqlite::Connection,
+    file_path: &str,
+    last_modified: i64,
+    last_line_offset: i64,
+    last_byte_offset: i64,
+) -> Result<(), AppError> {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    conn.execute(
+        "INSERT OR REPLACE INTO session_log_sync
+           (file_path, last_modified, last_line_offset, last_synced_at, last_byte_offset)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![
+            file_path,
+            last_modified,
+            last_line_offset,
+            now,
+            last_byte_offset
+        ],
+    )
+    .map_err(|e| AppError::Database(crate::tr!("sessionUsage.updateSyncStateFailed", e)))?;
+    Ok(())
 }
 
 /// 获取 session_log_sync 表中某条目的同步进度。
@@ -910,6 +1029,151 @@ mod tests {
             .unwrap()
             .set_modified(later)
             .unwrap();
+    }
+
+    fn request_ids(db: &Database) -> Vec<String> {
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT request_id FROM proxy_request_logs ORDER BY request_id")
+            .unwrap();
+        let ids = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        ids
+    }
+
+    /// FIX-26: an incremental sync resumes at the stored byte offset (the end of
+    /// the last complete line) instead of re-reading the file from the start.
+    #[test]
+    fn fix26_resumes_at_byte_offset_and_stops_at_last_newline() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+        let key = file.to_string_lossy().to_string();
+
+        let a = assistant_line("msg_a", 50, Some("end_turn"));
+        let b = assistant_line("msg_b", 60, Some("end_turn"));
+        fs::write(&file, format!("{a}\n{}", &b[..10])).unwrap();
+        assert_eq!(sync_single_file(&db, &file)?.0, 1);
+        let state = get_byte_sync_state(&db, &key)?;
+        assert_eq!(state.last_byte_offset, Some(a.len() as i64 + 1));
+        assert_eq!(state.last_line_offset, 1);
+
+        // Rewrite the already-read first line in place (same length, other id).
+        // Re-reading from the start would import it; resuming does not.
+        let a_other = a.replace("msg_a", "msg_x");
+        assert_eq!(a_other.len(), a.len());
+        fs::write(&file, format!("{a_other}\n{b}\n")).unwrap();
+        bump_mtime(&file, 5);
+        assert_eq!(sync_single_file(&db, &file)?.0, 1, "only b");
+        assert_eq!(request_ids(&db), ["session:msg_a", "session:msg_b"]);
+        let state = get_byte_sync_state(&db, &key)?;
+        assert_eq!(
+            state.last_byte_offset,
+            Some(fs::metadata(&file).unwrap().len() as i64)
+        );
+        assert_eq!(state.last_line_offset, 2);
+        Ok(())
+    }
+
+    /// FIX-26: a file that became shorter than the stored offset was truncated
+    /// or rotated; it is read again from the start without double counting.
+    #[test]
+    fn fix26_truncated_or_rotated_file_restarts_from_the_start() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+        let key = file.to_string_lossy().to_string();
+
+        let a = assistant_line("msg_a", 50, Some("end_turn"));
+        let b = assistant_line("msg_b", 60, Some("end_turn"));
+        fs::write(&file, format!("{a}\n{b}\n")).unwrap();
+        assert_eq!(sync_single_file(&db, &file)?.0, 2);
+
+        // Rotated: a new, shorter file under the same name.
+        let c = assistant_line("msg_c", 70, Some("end_turn"));
+        fs::write(&file, format!("{c}\n")).unwrap();
+        bump_mtime(&file, 5);
+        assert_eq!(sync_single_file(&db, &file)?.0, 1, "c read from the start");
+        let state = get_byte_sync_state(&db, &key)?;
+        assert_eq!(state.last_byte_offset, Some(c.len() as i64 + 1));
+        assert_eq!(state.last_line_offset, 1);
+
+        // Truncated and rewritten with a line seen before: upserted, not doubled.
+        fs::write(&file, format!("{a}\n")).unwrap();
+        bump_mtime(&file, 10);
+        sync_single_file(&db, &file)?;
+        assert_eq!(
+            request_ids(&db),
+            ["session:msg_a", "session:msg_b", "session:msg_c"]
+        );
+        Ok(())
+    }
+
+    /// FIX-26: rows written before schema v18 have a line offset but no byte
+    /// offset; their next sync skips those lines once and records the bytes.
+    #[test]
+    fn fix26_legacy_line_offset_is_converted_to_bytes() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("session.jsonl");
+        let key = file.to_string_lossy().to_string();
+
+        let a = assistant_line("msg_a", 50, Some("end_turn"));
+        let b = assistant_line("msg_b", 60, Some("end_turn"));
+        fs::write(&file, format!("{a}\n{b}\n")).unwrap();
+        update_sync_state(&db, &key, 1, 1)?; // legacy: line 1 done, no bytes
+        assert_eq!(get_byte_sync_state(&db, &key)?.last_byte_offset, None);
+
+        assert_eq!(sync_single_file(&db, &file)?.0, 1, "a was already imported");
+        assert_eq!(request_ids(&db), ["session:msg_b"]);
+        let state = get_byte_sync_state(&db, &key)?;
+        assert_eq!(state.last_byte_offset, Some((a.len() + b.len() + 2) as i64));
+        Ok(())
+    }
+
+    #[test]
+    fn fix26_plan_resume() {
+        let state = |bytes| ByteSyncState {
+            last_modified: 1,
+            last_line_offset: 7,
+            last_byte_offset: bytes,
+        };
+        assert_eq!(
+            plan_resume(&state(Some(100)), 150),
+            ResumePlan {
+                start_byte: 100,
+                base_line: 7,
+                skip_lines: 0
+            }
+        );
+        assert_eq!(
+            plan_resume(&state(Some(100)), 100),
+            ResumePlan {
+                start_byte: 100,
+                base_line: 7,
+                skip_lines: 0
+            }
+        );
+        assert_eq!(
+            plan_resume(&state(Some(100)), 99),
+            ResumePlan {
+                start_byte: 0,
+                base_line: 0,
+                skip_lines: 0
+            },
+            "offset > size: truncated or rotated"
+        );
+        assert_eq!(
+            plan_resume(&state(None), 10),
+            ResumePlan {
+                start_byte: 0,
+                base_line: 0,
+                skip_lines: 7
+            }
+        );
     }
 
     /// FIX-26: a file synced while Claude Code is mid-write imports every message
