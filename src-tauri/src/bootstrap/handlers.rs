@@ -269,6 +269,7 @@ pub(crate) fn invoke_handler(
         crate::commands::save_fx_config,
         crate::commands::refresh_fx_rates,
         crate::commands::get_usage_data_quality,
+        crate::commands::get_quota_windows,
         // Stream health check
         crate::commands::check_provider_reachability,
         crate::commands::check_all_providers_reachability,

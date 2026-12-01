@@ -154,6 +154,7 @@ permissions = [
   "allow-get-proxy-config-for-app",
   "allow-get-proxy-status",
   "allow-get-proxy-takeover-status",
+  "allow-get-quota-windows",
   "allow-get-rate-limit-cooldowns",
   "allow-get-reachability-config",
   "allow-get-rectifier-config",

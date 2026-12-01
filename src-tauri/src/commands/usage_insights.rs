@@ -118,3 +118,41 @@ pub async fn get_usage_data_quality(
     let db = state.db.clone();
     blocking(move || db.get_usage_data_quality(&scope)).await
 }
+
+/// Plan quota reset windows (with the spend inside each) for the trend chart
+/// overlay (USE-F7). Reads the subscription quota already cached by the app;
+/// never calls a vendor API.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_quota_windows(
+    state: State<'_, AppState>,
+    app_type: Option<String>,
+) -> Result<Vec<crate::services::usage_stats::insights::quota_windows::QuotaWindow>, AppError> {
+    use crate::services::usage_stats::insights::quota_windows::windows_from_quota;
+    use std::str::FromStr;
+    let apps: Vec<String> = match app_type.filter(|a| !a.is_empty() && a != "all") {
+        Some(app) => vec![app],
+        None => ["claude", "codex", "gemini"].map(String::from).to_vec(),
+    };
+    let mut windows = Vec::new();
+    for app in &apps {
+        let Ok(parsed) = crate::app_config::AppType::from_str(app) else {
+            continue;
+        };
+        if let Some(w) = state
+            .usage_cache
+            .with_subscription(&parsed, |q| windows_from_quota(app, q))
+        {
+            windows.extend(w);
+        }
+    }
+    if windows.is_empty() {
+        return Ok(windows);
+    }
+    let db = state.db.clone();
+    blocking(move || {
+        db.fill_quota_window_spend(&mut windows, chrono::Utc::now().timestamp())?;
+        Ok(windows)
+    })
+    .await
+}

@@ -9,11 +9,14 @@ import {
   Tooltip,
   ResponsiveContainer,
   Legend,
+  ReferenceArea,
 } from "recharts";
 import { useUsageTrends } from "@/lib/query/usage";
 import { fmtInt, getLocaleFromLanguage, parseFiniteNumber } from "./format";
 import { resolveUsageRange } from "@/lib/usageRange";
 import { useMoneyFormatter } from "./useMoneyFormatter";
+import { useQuotaWindows } from "@/lib/query/usageInsights";
+import { quotaBandsForChart } from "./quotaBands";
 import type { UsageRangeSelection } from "@/types/usage";
 
 interface UsageTrendChartProps {
@@ -49,6 +52,11 @@ export function UsageTrendChart({
       refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     },
   );
+
+  // 套餐额度窗口叠加（USE-F7）：只读应用已缓存的额度快照，不触发供应商请求
+  const { data: quotaWindows } = useQuotaWindows(appType, {
+    refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
+  });
 
   if (isLoading || isError) {
     return (
@@ -86,6 +94,7 @@ export function UsageTrendChart({
               day: "2-digit",
             }),
         hour: pointDate.getHours(),
+        ts: Math.floor(pointDate.getTime() / 1000),
         inputTokens: stat.totalInputTokens,
         outputTokens: stat.totalOutputTokens,
         cacheCreationTokens: stat.totalCacheCreationTokens,
@@ -95,6 +104,13 @@ export function UsageTrendChart({
     }) || [];
 
   const displayData = chartData;
+  const quotaBands = quotaBandsForChart(
+    chartData,
+    quotaWindows ?? [],
+    isHourly ? 60 * 60 : 24 * 60 * 60,
+  );
+  const quotaLabel = (tier: string) =>
+    t(`usageInsights.quota.tiers.${tier}`, tier.replace(/_/g, " "));
 
   const CustomTooltip = ({ active, payload, label }: any) => {
     if (active && payload && payload.length) {
@@ -192,6 +208,30 @@ export function UsageTrendChart({
               tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
               tickFormatter={(value) => `$${value}`}
             />
+            {quotaBands.map((band) => (
+              <ReferenceArea
+                key={band.key}
+                yAxisId="tokens"
+                x1={band.x1}
+                x2={band.x2}
+                fill={band.window.current ? "#0ea5e9" : "#94a3b8"}
+                fillOpacity={band.window.current ? 0.12 : 0.06}
+                strokeOpacity={0}
+                ifOverflow="extendDomain"
+                label={
+                  band.window.current
+                    ? {
+                        value: `${quotaLabel(band.window.tier)} ${Math.round(
+                          band.window.utilization ?? 0,
+                        )}%`,
+                        position: "insideTopLeft",
+                        fontSize: 10,
+                        fill: "hsl(var(--muted-foreground))",
+                      }
+                    : undefined
+                }
+              />
+            ))}
             <Tooltip content={<CustomTooltip />} />
             <Legend />
             <Area
@@ -247,6 +287,29 @@ export function UsageTrendChart({
           </AreaChart>
         </ResponsiveContainer>
       </div>
+      {quotaBands.some((b) => b.window.current) && (
+        <div
+          className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground"
+          data-testid="quota-overlay-legend"
+        >
+          {quotaBands
+            .filter((b) => b.window.current)
+            .map((b) => (
+              <span key={b.key} className="flex items-center gap-1.5">
+                <span className="inline-block h-2 w-3 rounded-sm bg-sky-500/30" />
+                {t("usageInsights.quota.legend", {
+                  app: t(
+                    `usage.appFilter.${b.window.appType}`,
+                    b.window.appType,
+                  ),
+                  tier: quotaLabel(b.window.tier),
+                  percent: Math.round(b.window.utilization ?? 0),
+                  spend: money(b.window.spendUsd, 2),
+                })}
+              </span>
+            ))}
+        </div>
+      )}
     </div>
   );
 }

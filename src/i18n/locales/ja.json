@@ -3724,6 +3724,15 @@
       "lastFile_one": "最終取り込み: {{time}}（{{count}} ファイルを追跡）",
       "lastFile_other": "最終取り込み: {{time}}（{{count}} ファイルを追跡）",
       "lastProxy": "最後のプロキシリクエスト: {{time}}"
+    },
+    "quota": {
+      "legend": "{{app}} {{tier}}ウィンドウ：クォータ使用率 {{percent}}%、記録された支出 {{spend}}",
+      "tiers": {
+        "five_hour": "5 時間",
+        "seven_day": "週間",
+        "seven_day_opus": "週間 Opus",
+        "seven_day_sonnet": "週間 Sonnet"
+      }
     }
   }
 }

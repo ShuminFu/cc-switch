@@ -17,6 +17,7 @@ pub mod export;
 pub mod forecast;
 pub mod fx;
 pub mod projects;
+pub mod quota_windows;
 pub mod sync_status;
 pub mod whatif;
 

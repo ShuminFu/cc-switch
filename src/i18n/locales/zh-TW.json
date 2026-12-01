@@ -3724,6 +3724,15 @@
       "lastFile_one": "最近匯入檔案：{{time}}（追蹤 {{count}} 個檔案）",
       "lastFile_other": "最近匯入檔案：{{time}}（追蹤 {{count}} 個檔案）",
       "lastProxy": "最近一次代理請求：{{time}}"
+    },
+    "quota": {
+      "legend": "{{app}} {{tier}}視窗：已用額度 {{percent}}%，記錄花費 {{spend}}",
+      "tiers": {
+        "five_hour": "5 小時",
+        "seven_day": "每週",
+        "seven_day_opus": "每週 Opus",
+        "seven_day_sonnet": "每週 Sonnet"
+      }
     }
   }
 }

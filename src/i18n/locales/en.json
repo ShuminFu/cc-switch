@@ -3724,6 +3724,15 @@
       "lastFile_one": "Last file imported: {{time}} ({{count}} file tracked)",
       "lastFile_other": "Last file imported: {{time}} ({{count}} files tracked)",
       "lastProxy": "Last proxied request: {{time}}"
+    },
+    "quota": {
+      "legend": "{{app}} {{tier}} window: {{percent}}% of quota used, {{spend}} recorded",
+      "tiers": {
+        "five_hour": "5-hour",
+        "seven_day": "weekly",
+        "seven_day_opus": "weekly Opus",
+        "seven_day_sonnet": "weekly Sonnet"
+      }
     }
   }
 }

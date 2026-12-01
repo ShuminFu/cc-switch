@@ -3724,6 +3724,15 @@
       "lastFile_one": "最近导入文件：{{time}}（跟踪 {{count}} 个文件）",
       "lastFile_other": "最近导入文件：{{time}}（跟踪 {{count}} 个文件）",
       "lastProxy": "最近一次代理请求：{{time}}"
+    },
+    "quota": {
+      "legend": "{{app}} {{tier}}窗口：已用额度 {{percent}}%，记录花费 {{spend}}",
+      "tiers": {
+        "five_hour": "5 小时",
+        "seven_day": "每周",
+        "seven_day_opus": "每周 Opus",
+        "seven_day_sonnet": "每周 Sonnet"
+      }
     }
   }
 }

@@ -50,6 +50,12 @@ export const usageInsightKeys = {
       "data-quality",
       ...scopeKey(range, filters),
     ] as const,
+  quotaWindows: (appType?: string) =>
+    [
+      ...usageInsightKeys.all,
+      "quota-windows",
+      appType && appType !== "all" ? appType : null,
+    ] as const,
   projects: (range: UsageRangeSelection, filters: UsageScopeFilters) =>
     [...usageInsightKeys.all, "projects", ...scopeKey(range, filters)] as const,
 };
@@ -140,6 +146,22 @@ export function useDataQuality(
         toUsageScope(resolveUsageRange(range), filters),
       ),
     enabled: options?.enabled ?? true,
+    refetchInterval: options?.refetchInterval ?? false,
+  });
+}
+
+/**
+ * Plan quota windows for the trend chart (USE-F7). The backend reads the
+ * subscription quota already cached by the app, so this never calls a
+ * vendor API (unlike the subscription quota query itself, see USE-15).
+ */
+export function useQuotaWindows(
+  appType: string | undefined,
+  options?: InsightQueryOptions,
+) {
+  return useQuery({
+    queryKey: usageInsightKeys.quotaWindows(appType),
+    queryFn: () => usageInsightsApi.getQuotaWindows(appType),
     refetchInterval: options?.refetchInterval ?? false,
   });
 }

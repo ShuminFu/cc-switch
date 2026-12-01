@@ -4,6 +4,7 @@ import {
   type FxConfig,
   type MonthForecast,
   type ProjectStats,
+  type QuotaWindow,
   type UsageExportDataset,
   type UsageExportFormat,
   type UsageExportResult,
@@ -18,6 +19,7 @@ export type {
   FxConfig,
   MonthForecast,
   ProjectStats,
+  QuotaWindow,
   UsageExportDataset,
   UsageExportFormat,
   UsageExportResult,
@@ -79,4 +81,9 @@ export const usageInsightsApi = {
 
   getDataQuality: (scope: UsageScope): Promise<DataQualityReport> =>
     unwrap(commands.getUsageDataQuality(scope)),
+
+  getQuotaWindows: (appType?: string): Promise<QuotaWindow[]> =>
+    unwrap(
+      commands.getQuotaWindows(appType && appType !== "all" ? appType : null),
+    ),
 };

@@ -98,6 +98,19 @@ async getUsageDataQuality(scope: UsageScope) : Promise<Result<DataQualityReport,
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Plan quota reset windows (with the spend inside each) for the trend chart
+ * overlay (USE-F7). Reads the subscription quota already cached by the app;
+ * never calls a vendor API.
+ */
+async getQuotaWindows(appType: string | null) : Promise<Result<QuotaWindow[], CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_quota_windows", { appType }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -166,6 +179,23 @@ project: string | null;
  * Last path component (or the whole label when it is not a path).
  */
 displayName: string | null; requestCount: number; sessionCount: number; totalTokens: number; totalCost: string; lastUsedAt: number }
+export type QuotaWindow = { appType: string; 
+/**
+ * Tier id, e.g. `five_hour`, `seven_day`
+ */
+tier: string; startTs: number; endTs: number; 
+/**
+ * The window containing "now" (has utilization); earlier cycles are history
+ */
+current: boolean; 
+/**
+ * 0–100, current window only
+ */
+utilization: number | null; 
+/**
+ * Spend recorded inside the window (up to now)
+ */
+spendUsd: string }
 export type SourceDedup = { dataSource: string; totalRows: number; 
 /**
  * Session rows hidden because a proxy row already counted them
