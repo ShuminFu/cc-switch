@@ -957,6 +957,9 @@ fn prop_backfill_cost_equals_live_cost() -> Result<(), AppError> {
         if usage.input_tokens == 0 && usage.output_tokens == 0 {
             usage.output_tokens = 1; // the backfill only touches rows with usage
         }
+        // CCS-1004: part of the cache writes may be 1-hour writes.
+        usage.cache_creation_1h_tokens =
+            rng.below(u64::from(usage.cache_creation_tokens) + 1) as u32;
 
         // What the live path would have recorded with pricing available.
         let live = CostCalculator::calculate_for_app(app_type, &usage, &pricing, multiplier);
@@ -1020,6 +1023,75 @@ fn prop_backfill_cost_equals_live_cost() -> Result<(), AppError> {
         );
         assert_eq!(stored, want, "{request_id}");
     }
+    Ok(())
+}
+
+/// CCS-1004: the 1-hour share of the cache writes is stored with the row,
+/// so a backfilled row prices 1,000 1-hour tokens at the 1-hour rate
+/// (2x input) and a mixed 5 m / 1 h row is split, as the live path does.
+#[test]
+fn backfill_prices_stored_one_hour_cache_writes_at_the_one_hour_rate() -> Result<(), AppError> {
+    use crate::proxy::usage::logger::{RequestLog, UsageLogger};
+    use crate::proxy::usage::parser::TokenUsage;
+
+    let db = Database::memory()?;
+    let logger = UsageLogger::new(&db);
+    for (id, cache_creation, one_hour) in [("one-hour", 1_000, 1_000), ("mixed", 1_000, 400)] {
+        logger.log_request(&RequestLog {
+            request_id: id.to_string(),
+            provider_id: "p".to_string(),
+            app_type: "claude".to_string(),
+            model: "cache-model".to_string(),
+            request_model: "cache-model".to_string(),
+            pricing_model: "cache-model".to_string(),
+            usage: TokenUsage {
+                output_tokens: 1,
+                cache_creation_tokens: cache_creation,
+                cache_creation_1h_tokens: one_hour,
+                ..Default::default()
+            },
+            cost: None,
+            latency_ms: 1,
+            first_token_ms: None,
+            status_code: 200,
+            error_message: None,
+            session_id: None,
+            provider_type: None,
+            is_streaming: false,
+            cost_multiplier: "1".to_string(),
+            inbound_key_id: None,
+        })?;
+    }
+    {
+        let conn = lock_conn!(db.conn);
+        let stored: i64 = conn.query_row(
+            "SELECT cache_creation_1h_tokens FROM proxy_request_logs WHERE request_id = 'mixed'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(stored, 400);
+        // Input $10 / M (1-hour writes $20 / M), 5-minute writes $12.50 / M.
+        conn.execute(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+                output_cost_per_million, cache_read_cost_per_million, cache_creation_cost_per_million)
+             VALUES ('cache-model', 'cache-model', '10', '0', '1', '12.5')",
+            [],
+        )?;
+    }
+    assert_eq!(db.backfill_missing_usage_costs()?, 2);
+    let conn = lock_conn!(db.conn);
+    let cost = |id: &str| -> String {
+        conn.query_row(
+            "SELECT cache_creation_cost_usd FROM proxy_request_logs WHERE request_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    // 1,000 x $20 / M.
+    assert_eq!(cost("one-hour"), "0.020000");
+    // 600 x $12.50 / M + 400 x $20 / M.
+    assert_eq!(cost("mixed"), "0.015500");
     Ok(())
 }
 

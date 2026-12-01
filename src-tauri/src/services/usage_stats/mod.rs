@@ -202,6 +202,11 @@ pub struct RequestLogDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub routing_explanation: Option<String>,
+    /// The 1-hour share of `cache_creation_tokens` (CCS-1004); read by the
+    /// cost backfill only.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub cache_creation_1h_tokens: u32,
 }
 
 /// 把 26 列（可选第 27 列 trace_id）的查询结果映射为 `RequestLogDetail`。
@@ -251,6 +256,12 @@ fn row_to_request_log_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reques
         inbound_key_id: row.get::<_, Option<String>>(27).ok().flatten(),
         // Optional column 29 (CCS-1306).
         routing_explanation: row.get::<_, Option<String>>(28).ok().flatten(),
+        // Optional column 30 (CCS-1004).
+        cache_creation_1h_tokens: row
+            .get::<_, Option<i64>>(29)
+            .ok()
+            .flatten()
+            .map_or(0, |v| v.clamp(0, i64::from(u32::MAX)) as u32),
     })
 }
 

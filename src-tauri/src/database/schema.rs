@@ -210,7 +210,8 @@ impl Database {
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
             data_source TEXT NOT NULL DEFAULT 'proxy', trace_id TEXT,
             usage_missing INTEGER NOT NULL DEFAULT 0,
-            inbound_key_id TEXT
+            inbound_key_id TEXT,
+            cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
         Self::create_inbound_keys_table(conn)?;
         Self::create_v23_tables(conn)?;
@@ -585,6 +586,11 @@ impl Database {
                         log::info!("Migrating database v22 -> v23 (routing explanations, shadow samples, learned capabilities, shadow rollups)");
                         Self::migrate_v22_to_v23(conn)?;
                         Self::set_user_version(conn, 23)?;
+                    }
+                    23 => {
+                        log::info!("Migrating database v23 -> v24 (1-hour cache write tokens)");
+                        Self::migrate_v23_to_v24(conn)?;
+                        Self::set_user_version(conn, 24)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(

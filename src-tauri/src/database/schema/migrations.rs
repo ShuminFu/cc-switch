@@ -1042,6 +1042,21 @@ impl Database {
         Self::create_v23_tables(conn)
     }
 
+    /// v23 -> v24: `proxy_request_logs.cache_creation_1h_tokens` (CCS-1004).
+    /// The 1-hour share of `cache_creation_tokens`, stored so the cost
+    /// backfill prices it at the 1-hour rate; older rows keep 0 (5 m rate).
+    pub(super) fn migrate_v23_to_v24(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            Self::add_column_if_missing(
+                conn,
+                "proxy_request_logs",
+                "cache_creation_1h_tokens",
+                "INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
+        Ok(())
+    }
+
     /// Inbound API keys of the proxy (CCS-711); only key hashes are stored.
     pub(crate) fn create_inbound_keys_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute(

@@ -120,8 +120,8 @@ pub(crate) fn insert_request_log_from(
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                 latency_ms, first_token_ms, status_code, error_message, session_id,
                 provider_type, is_streaming, cost_multiplier, created_at, trace_id, usage_missing,
-                inbound_key_id, data_source
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
+                inbound_key_id, data_source, cache_creation_1h_tokens
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
             rusqlite::params![
                 log.request_id,
                 log.provider_id,
@@ -152,6 +152,10 @@ pub(crate) fn insert_request_log_from(
                 usage_missing as i64,
                 log.inbound_key_id,
                 data_source,
+                // CCS-1004: the 1-hour share of the cache writes.
+                log.usage
+                    .cache_creation_1h_tokens
+                    .min(log.usage.cache_creation_tokens),
             ],
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;

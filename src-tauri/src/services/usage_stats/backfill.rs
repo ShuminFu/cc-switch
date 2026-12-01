@@ -110,7 +110,9 @@ impl Database {
                         input_cost_usd, output_cost_usd, cache_read_cost_usd,
                         cache_creation_cost_usd, total_cost_usd, is_streaming, latency_ms,
                         first_token_ms, duration_ms, status_code, error_message, created_at,
-                        data_source, pricing_model, input_token_semantics
+                        data_source, pricing_model, input_token_semantics,
+                        NULL AS trace_id, NULL AS inbound_key_id, NULL AS routing_explanation,
+                        cache_creation_1h_tokens
              FROM proxy_request_logs
              WHERE rowid > ?1 AND rowid <= ?2
                AND CAST(total_cost_usd AS REAL) <= 0
@@ -240,6 +242,8 @@ impl Database {
             output_tokens: log.output_tokens,
             cache_read_tokens: log.cache_read_tokens,
             cache_creation_tokens: log.cache_creation_tokens,
+            // CCS-1004: the stored 1-hour share is priced at the 1-hour rate.
+            cache_creation_1h_tokens: log.cache_creation_1h_tokens,
             ..Default::default()
         };
         let semantics =
