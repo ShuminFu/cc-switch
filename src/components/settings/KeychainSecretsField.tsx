@@ -145,9 +145,7 @@ export function KeychainSecretsField() {
             count: status.fileSecrets,
           })}
           {status.filePath ? (
-            <span className="block break-all font-mono">
-              {status.filePath}
-            </span>
+            <span className="block break-all font-mono">{status.filePath}</span>
           ) : null}
         </p>
       ) : null}
