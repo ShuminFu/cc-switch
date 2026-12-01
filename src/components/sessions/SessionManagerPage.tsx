@@ -15,6 +15,9 @@ import { requestSettingsFocus } from "@/lib/settingsNavigation";
 import { SessionListToolbar } from "./SessionListToolbar";
 import { SessionList } from "./SessionList";
 import { SessionDetail } from "./SessionDetail";
+import { SessionCleanupDialog } from "./SessionCleanupDialog";
+import { annotationFor } from "./annotations";
+import { useSessionAnnotations } from "@/hooks/useSessionAnnotations";
 import { formatSessionTitle, getSessionKey } from "./utils";
 
 export function SessionManagerPage({ appId }: { appId: string }) {
@@ -46,6 +49,9 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   );
   const [isBatchDeleting, setIsBatchDeleting] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  // AG-11: pins sort first; `#tag` filters by tag.
+  const { annotations, save: saveAnnotation } = useSessionAnnotations();
 
   const {
     search,
@@ -64,7 +70,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     toggleProviderGroup,
     toggleDirectoryGroup,
     handleCollapseAllGroups,
-  } = useSessionFilters({ sessions, appId, isLoading });
+  } = useSessionFilters({ sessions, appId, isLoading, annotations });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -388,6 +394,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                   onBatchDelete={openBatchDeleteDialog}
                   onCollapseAllGroups={handleCollapseAllGroups}
                   onRefresh={() => void refetch()}
+                  onCleanup={() => setCleanupOpen(true)}
                 />
               </CardHeader>
               {search.trim() && contentSearchStatus?.enabled === false && (
@@ -419,6 +426,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                     search={search}
                     contentHits={contentHits}
                     costs={sessionCosts}
+                    annotations={annotations}
                     selectedSessionKeys={selectedSessionKeys}
                     toggleSessionChecked={toggleSessionChecked}
                     toggleSessionGroupChecked={toggleSessionGroupChecked}
@@ -436,10 +444,21 @@ export function SessionManagerPage({ appId }: { appId: string }) {
               onCopy={handleCopy}
               onResume={handleResume}
               onDelete={(session) => setDeleteTargets([session])}
+              annotation={
+                selectedSession
+                  ? annotationFor(annotations, selectedSession)
+                  : undefined
+              }
+              onSaveAnnotation={(a) => {
+                saveAnnotation(a).catch((error: unknown) =>
+                  toast.error(extractErrorMessage(error), { error }),
+                );
+              }}
             />
           </div>
         </div>
       </div>
+      <SessionCleanupDialog open={cleanupOpen} onOpenChange={setCleanupOpen} />
       <ConfirmDialog
         isOpen={Boolean(deleteTargets)}
         title={

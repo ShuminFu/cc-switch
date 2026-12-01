@@ -487,8 +487,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Two projects pinned to different providers run side by side; the global `~/.claude/settings.json` is byte-for-byte unchanged (test with captured writes).
-- [ ] Unpinning removes exactly the keys CC Switch added.
+- [x] Two projects pinned to different providers run side by side; the global `~/.claude/settings.json` is byte-for-byte unchanged (test with captured writes).
+- [x] Unpinning removes exactly the keys CC Switch added.
 - [ ] The manual documents the precedence assumed per CLI, verified against each CLI's docs.
 
 **Depends on:** AG-04 (Codex), RT-05 (proxy mode)
@@ -599,8 +599,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Import → edit → disable → enable round-trips the file byte-for-byte when unchanged.
-- [ ] Agents appear in sync records, global search and team bundles.
+- [x] Import → edit → disable → enable round-trips the file byte-for-byte when unchanged.
+- [x] Agents appear in sync records, global search and team bundles.
 
 **Depends on:** —
 
@@ -621,7 +621,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A command enabled for three apps produces three valid files (golden tests); disabling removes only CC Switch-owned files.
+- [x] A command enabled for three apps produces three valid files (golden tests); disabling removes only CC Switch-owned files.
 
 **Depends on:** —
 
@@ -685,8 +685,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A fixture session with `Edit`, `Write` and `Bash` calls renders diffs and commands (component test).
-- [ ] Export (UX-12) includes the tool calls; the 5 MB export budget still holds.
+- [x] A fixture session with `Edit`, `Write` and `Bash` calls renders diffs and commands (component test).
+- [x] Export (UX-12) includes the tool calls; the 5 MB export budget still holds.
 
 **Depends on:** —
 
@@ -707,8 +707,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Annotations survive a full re-index and session file moves with the same id.
-- [ ] Migration follows `docs/dev/database.md` (version bump, idempotent, test).
+- [x] Annotations survive a full re-index and session file moves with the same id.
+- [x] Migration follows `docs/dev/database.md` (version bump, idempotent, test).
 
 **Depends on:** —
 
@@ -729,7 +729,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Dry run lists exactly the files that would be removed; restore from trash brings them back.
+- [x] Dry run lists exactly the files that would be removed; restore from trash brings them back.
 
 **Depends on:** AG-11 (pins)
 

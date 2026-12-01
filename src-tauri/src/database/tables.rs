@@ -99,6 +99,58 @@ impl Database {
         .map_err(|e| AppError::Database(format!("create prompt_versions: {e}")))
     }
 
+    /// AG-11 (v28): pins, notes and tags of sessions, keyed by
+    /// `(provider_id, session_id)` so they survive re-indexing and moved
+    /// session files. Local to this device (sessions are local files).
+    pub(crate) fn create_session_annotations_table(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_annotations (
+                provider_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                note TEXT,
+                tags TEXT NOT NULL DEFAULT '[]',
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (provider_id, session_id)
+            );",
+        )
+        .map_err(|e| AppError::Database(format!("create session_annotations: {e}")))
+    }
+
+    /// AG-06 / AG-07 (v28): subagent and slash-command libraries. `content`
+    /// is the Markdown file exactly as imported or edited; per-app
+    /// enablement lives in `resource_app_enablement` (`agent` / `command`).
+    /// `library_versions` keeps their edit history (like `prompt_versions`).
+    pub(crate) fn create_library_tables(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS subagents (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at INTEGER,
+                updated_at INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS slash_commands (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at INTEGER,
+                updated_at INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS library_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                content TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'edit',
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_library_versions_item
+            ON library_versions(kind, item_id, id);",
+        )
+        .map_err(|e| AppError::Database(format!("create library tables: {e}")))
+    }
+
     pub(crate) fn create_enablement_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS resource_app_enablement (

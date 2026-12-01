@@ -9,6 +9,7 @@ import {
   ListTree,
   List,
   ChevronsDownUp,
+  Eraser,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -54,6 +55,8 @@ interface SessionListToolbarProps {
   onBatchDelete: () => void;
   onCollapseAllGroups: () => void;
   onRefresh: () => void;
+  /** AG-12: open the cleanup dialog. */
+  onCleanup?: () => void;
 }
 
 /** Session list header: search, view mode, provider filter and batch actions. */
@@ -79,6 +82,7 @@ export function SessionListToolbar({
   onBatchDelete,
   onCollapseAllGroups,
   onRefresh,
+  onCleanup,
 }: SessionListToolbarProps) {
   const { t } = useTranslation();
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -353,6 +357,24 @@ export function SessionListToolbar({
             </TooltipTrigger>
             <TooltipContent>{t("common.refresh")}</TooltipContent>
           </Tooltip>
+          {onCleanup && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  aria-label={t("sessionManager.cleanup.title")}
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  onClick={onCleanup}
+                >
+                  <Eraser className="size-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                {t("sessionManager.cleanup.title")}
+              </TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </div>
       {selectionMode && (

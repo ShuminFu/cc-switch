@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::app_config::{AppType, McpServer};
+use crate::database::dao::library::{LibraryItem, LibraryKind};
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::provider::Provider;
@@ -75,6 +76,18 @@ pub struct BundlePrompt {
     pub description: Option<String>,
 }
 
+/// AG-06 / AG-07: a subagent or slash command (Markdown, no secrets).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleLibraryItem {
+    pub id: String,
+    pub name: String,
+    pub content: String,
+    /// Apps the item is enabled for.
+    #[serde(default)]
+    pub apps: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BundleProfile {
@@ -102,6 +115,10 @@ pub struct TeamBundle {
     pub prompts: Vec<BundlePrompt>,
     #[serde(default)]
     pub profiles: Vec<BundleProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<BundleLibraryItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<BundleLibraryItem>,
 }
 
 /// One item of a bundle, keyed like a sync record (`provider:claude/x`).
@@ -112,6 +129,8 @@ enum Item {
     SkillRepo(BundleSkillRepo),
     Prompt(BundlePrompt),
     Profile(BundleProfile),
+    Agent(BundleLibraryItem),
+    Command(BundleLibraryItem),
 }
 
 impl Item {
@@ -123,6 +142,8 @@ impl Item {
             Item::SkillRepo(r) => record_key("skill_repo", &[esc(&r.owner), esc(&r.name)]),
             Item::Prompt(p) => record_key("prompt", &[esc(&p.app), esc(&p.id)]),
             Item::Profile(p) => record_key("profile", &[esc(&p.id)]),
+            Item::Agent(a) => record_key("agent", &[esc(&a.id)]),
+            Item::Command(c) => record_key("command", &[esc(&c.id)]),
         }
     }
     fn kind(&self) -> &'static str {
@@ -132,6 +153,8 @@ impl Item {
             Item::SkillRepo(_) => "skill_repo",
             Item::Prompt(_) => "prompt",
             Item::Profile(_) => "profile",
+            Item::Agent(_) => "agent",
+            Item::Command(_) => "command",
         }
     }
     fn name(&self) -> String {
@@ -141,6 +164,7 @@ impl Item {
             Item::SkillRepo(r) => format!("{}/{}", r.owner, r.name),
             Item::Prompt(p) => p.name.clone(),
             Item::Profile(p) => p.name.clone(),
+            Item::Agent(a) | Item::Command(a) => a.name.clone(),
         }
     }
     fn json(&self) -> Value {
@@ -150,6 +174,7 @@ impl Item {
             Item::SkillRepo(r) => serde_json::to_value(r),
             Item::Prompt(p) => serde_json::to_value(p),
             Item::Profile(p) => serde_json::to_value(p),
+            Item::Agent(a) | Item::Command(a) => serde_json::to_value(a),
         };
         v.unwrap_or(Value::Null)
     }
@@ -165,6 +190,8 @@ fn items(bundle: &TeamBundle) -> Vec<Item> {
     out.extend(bundle.skills.iter().cloned().map(Item::SkillRepo));
     out.extend(bundle.prompts.iter().cloned().map(Item::Prompt));
     out.extend(bundle.profiles.iter().cloned().map(Item::Profile));
+    out.extend(bundle.agents.iter().cloned().map(Item::Agent));
+    out.extend(bundle.commands.iter().cloned().map(Item::Command));
     out
 }
 
@@ -537,7 +564,44 @@ fn local_item_json(state: &AppState, item: &Item) -> Result<Option<Value>, AppEr
             .db
             .get_profile(&p.id)?
             .map(|l| serde_json::json!({"id": l.id, "name": l.name, "payload": l.payload})),
+        Item::Agent(a) => library_json(state, LibraryKind::Agent, &a.id)?,
+        Item::Command(c) => library_json(state, LibraryKind::Command, &c.id)?,
     })
+}
+
+fn library_json(state: &AppState, kind: LibraryKind, id: &str) -> Result<Option<Value>, AppError> {
+    Ok(state.db.get_library_item(kind, id)?.map(
+        |l| serde_json::json!({"id": l.id, "name": l.name, "content": l.content, "apps": l.apps}),
+    ))
+}
+
+/// Upsert a bundled library item and enable it for exactly its apps.
+fn apply_library_item(
+    state: &AppState,
+    kind: LibraryKind,
+    b: &BundleLibraryItem,
+) -> Result<(), AppError> {
+    use crate::services::library;
+    let existing = state.db.get_library_item(kind, &b.id)?;
+    let item = LibraryItem {
+        id: b.id.clone(),
+        name: b.name.clone(),
+        content: b.content.clone(),
+        apps: Vec::new(),
+        created_at: existing.as_ref().and_then(|e| e.created_at),
+        updated_at: None,
+    };
+    library::upsert(&state.db, kind, item)?;
+    for app in kind.apps() {
+        let want = b.apps.iter().any(|a| a == app.as_str());
+        let has = existing
+            .as_ref()
+            .is_some_and(|e| e.apps.iter().any(|a| a == app.as_str()));
+        if want != has {
+            library::set_enabled(&state.db, kind, &b.id, app, want)?;
+        }
+    }
+    Ok(())
 }
 
 fn local_record_hashes(state: &AppState) -> Result<HashMap<String, String>, AppError> {
@@ -781,6 +845,8 @@ fn apply_item(
                 updated_at: Some(now),
             })?;
         }
+        Item::Agent(a) => apply_library_item(state, LibraryKind::Agent, a)?,
+        Item::Command(c) => apply_library_item(state, LibraryKind::Command, c)?,
     }
     Ok(())
 }
@@ -826,6 +892,8 @@ fn remove_item(state: &AppState, key: &str) -> Result<(), AppError> {
         ("profile", [id]) => {
             state.db.delete_profile(id)?;
         }
+        ("agent", [id]) => crate::services::library::delete(&state.db, LibraryKind::Agent, id)?,
+        ("command", [id]) => crate::services::library::delete(&state.db, LibraryKind::Command, id)?,
         _ => {}
     }
     Ok(())
@@ -935,6 +1003,8 @@ pub fn export_bundle(
         skills: Vec::new(),
         prompts: Vec::new(),
         profiles: Vec::new(),
+        agents: Vec::new(),
+        commands: Vec::new(),
     };
     for app in AppType::all() {
         for (id, p) in state.db.get_all_providers(app.as_str())? {
@@ -989,6 +1059,26 @@ pub fn export_bundle(
         };
         if wanted(&Item::Profile(item.clone()).key()) {
             bundle.profiles.push(item);
+        }
+    }
+    for kind in [LibraryKind::Agent, LibraryKind::Command] {
+        for l in state.db.list_library_items(kind)? {
+            let item = BundleLibraryItem {
+                id: l.id,
+                name: l.name,
+                content: l.content,
+                apps: l.apps,
+            };
+            let wrapped = match kind {
+                LibraryKind::Agent => Item::Agent(item.clone()),
+                LibraryKind::Command => Item::Command(item.clone()),
+            };
+            if wanted(&wrapped.key()) {
+                match kind {
+                    LibraryKind::Agent => bundle.agents.push(item),
+                    LibraryKind::Command => bundle.commands.push(item),
+                }
+            }
         }
     }
     let mut value =
@@ -1224,5 +1314,53 @@ mod tests {
             parsed.providers[0].settings_config["env"]["ANTHROPIC_BASE_URL"],
             "https://x"
         );
+    }
+
+    /// AG-06 / AG-07: agents and commands travel in bundles and sync records.
+    #[test]
+    #[serial]
+    fn agents_and_commands_are_bundle_items_and_sync_records() {
+        let (home, state) = setup();
+        let agent = crate::services::library::upsert(
+            &state.db,
+            LibraryKind::Agent,
+            LibraryItem {
+                id: "rev".into(),
+                name: "reviewer".into(),
+                content: "---\ndescription: Reviews\n---\nBe careful.\n".into(),
+                apps: Vec::new(),
+                created_at: None,
+                updated_at: None,
+            },
+        )
+        .unwrap();
+        crate::services::library::set_enabled(
+            &state.db,
+            LibraryKind::Agent,
+            &agent.id,
+            &AppType::Claude,
+            true,
+        )
+        .unwrap();
+        let records = sync_records::local_records(&state.db).unwrap();
+        assert!(records.contains_key("agent:rev"), "{:?}", records.keys());
+
+        let text = export_bundle(&state, "Acme", 1, None).unwrap();
+        let bundle = parse_bundle(text.as_bytes()).unwrap();
+        assert_eq!(bundle.agents.len(), 1);
+        assert_eq!(bundle.agents[0].apps, vec!["claude".to_string()]);
+        assert!(bundle.commands.is_empty());
+
+        // A member without the agent gets the row and the file.
+        crate::services::library::delete(&state.db, LibraryKind::Agent, "rev").unwrap();
+        let file = home.path().join(".claude/agents/reviewer.md");
+        assert!(!file.exists());
+        apply_item(&state, &Item::Agent(bundle.agents[0].clone()), None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "---\ndescription: Reviews\n---\nBe careful.\n"
+        );
+        remove_item(&state, "agent:rev").unwrap();
+        assert!(!file.exists());
     }
 }

@@ -1112,6 +1112,34 @@
       "launched": "Reprise avec {{name}} (le fournisseur actif ne change pas)",
       "failed": "Reprise impossible : {{error}}",
       "none": "Aucun fournisseur pour cette application"
+    },
+    "annotations": {
+      "pinned": "Épinglée",
+      "pin": "Épingler",
+      "unpin": "Désépingler",
+      "tags": "Étiquettes",
+      "tagsPlaceholder": "Étiquettes séparées par des virgules (recherche avec #étiquette)",
+      "note": "Note",
+      "notePlaceholder": "Une note pour cette session"
+    },
+    "tools": {
+      "input": "Entrée",
+      "result": "Résultat de l'outil",
+      "error": "Erreur de l'outil"
+    },
+    "cleanup": {
+      "title": "Nettoyer les sessions",
+      "description": "Trouvez les sessions anciennes ou volumineuses et placez-les dans la corbeille. Les sessions épinglées ne sont jamais incluses ; restauration possible pendant 30 jours.",
+      "olderThanDays": "Plus ancien que (jours)",
+      "minSizeMb": "Au moins (Mo)",
+      "project": "Le dossier du projet contient",
+      "summary": "{{count}} sessions sélectionnées · {{size}}",
+      "skippedPinned": "{{count}} épinglées ignorées",
+      "none": "Aucune session ne correspond à ces filtres.",
+      "preview": "Aperçu",
+      "moveToTrash": "Mettre à la corbeille",
+      "done": "{{count}} sessions ({{size}}) placées dans la corbeille",
+      "failed": "{{count}} sessions n'ont pas pu être déplacées"
     }
   },
   "console": {
@@ -3601,7 +3629,8 @@
     "kindUniversalProvider": "Fournisseur universel",
     "undoRestored": "Restauré",
     "undoUnavailable": "Rien à restaurer : l'élément n'est plus dans la corbeille.",
-    "undoFailed": "Échec de la restauration : {{error}}"
+    "undoFailed": "Échec de la restauration : {{error}}",
+    "kindSession": "Session ({{app}})"
   },
   "activity": {
     "title": "Activité",
@@ -3747,7 +3776,9 @@
         "provider": "Fournisseurs",
         "mcp": "Serveurs MCP",
         "skill": "Skills",
-        "prompt": "Prompts"
+        "prompt": "Prompts",
+        "agent": "Sous-agents",
+        "command": "Commandes slash"
       }
     },
     "onboarding": {
@@ -3953,7 +3984,9 @@
       "prompt": "Prompt",
       "profile": "Profil",
       "skill_repo": "Dépôt de skills",
-      "setting": "Paramètre"
+      "setting": "Paramètre",
+      "agent": "Sous-agent",
+      "command": "Commande slash"
     },
     "conflicts": {
       "title": "Résoudre les conflits de synchronisation",
@@ -4200,6 +4233,45 @@
       "empty": "Aucun fournisseur Codex pour l'instant.",
       "expose": "Exposer {{name}} comme profil Codex",
       "envKey": "Clé API depuis ${{name}}"
+    },
+    "library": {
+      "saved": "{{name}} enregistré",
+      "imported": "{{count}} importés, {{skipped}} déjà présents ignorés",
+      "addedToProject": "Ajouté à {{dir}}",
+      "importFrom": "Importer depuis {{app}}",
+      "new": "Nouveau",
+      "empty": "Rien pour l'instant. Créez-en un ou importez vos fichiers existants.",
+      "addToProject": "Ajouter à un projet…",
+      "enableFor": "Utiliser {{name}} dans {{app}}",
+      "edit": "Modifier",
+      "name": "Nom de fichier (sans extension)",
+      "content": "Markdown (front matter + prompt)",
+      "history": "Historique",
+      "useVersion": "Utiliser cette version",
+      "agent": {
+        "title": "Sous-agents",
+        "description": "Une bibliothèque de sous-agents, écrits dans ~/.claude/agents et le dossier agents d'OpenCode pour les applications activées. Vos propres fichiers ne sont jamais écrasés ni supprimés.",
+        "newTitle": "Nouveau sous-agent"
+      },
+      "command": {
+        "title": "Commandes slash",
+        "description": "Une bibliothèque de commandes, écrites comme commandes Claude Code, prompts Codex et commandes Gemini CLI (TOML) pour les applications activées. $ARGUMENTS devient {{args}} pour Gemini CLI.",
+        "newTitle": "Nouvelle commande slash"
+      }
+    },
+    "pins": {
+      "title": "Épingler un fournisseur par projet",
+      "description": "Le projet utilise ce fournisseur tandis que la configuration globale reste sur l'actuel : deux projets peuvent tourner côte à côte. .cc-switch.toml ne nomme que le fournisseur ; les clés vont dans des fichiers locaux ignorés par git (ou une règle de routage quand le proxy tourne). Désépingler retire exactement ce qui a été ajouté.",
+      "chooseProject": "Choisir un projet…",
+      "provider": "Fournisseur pour {{app}}",
+      "pin": "Épingler",
+      "unpin": "Désépingler",
+      "unpinned": "Épinglage retiré",
+      "mode": {
+        "file": "Épinglé dans les fichiers du projet",
+        "route": "Épinglé comme règle de routage du proxy",
+        "profile": "Épinglé comme profil Codex"
+      }
     }
   },
   "passthrough": {

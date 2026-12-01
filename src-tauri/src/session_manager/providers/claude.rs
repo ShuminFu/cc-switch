@@ -81,8 +81,18 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
         }
 
         let ts = value.get("timestamp").and_then(parse_timestamp_to_ms);
+        // AG-10: keep tool calls with their input, and tool results.
+        let parts = message
+            .get("content")
+            .map(crate::session_manager::parts::from_claude_content)
+            .unwrap_or_default();
 
-        messages.push(SessionMessage { role, content, ts });
+        messages.push(SessionMessage {
+            role,
+            content,
+            ts,
+            parts,
+        });
     }
 
     Ok(messages)

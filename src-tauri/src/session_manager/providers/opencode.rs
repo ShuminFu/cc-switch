@@ -232,6 +232,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             role,
             content,
             ts: if ts > 0 { Some(ts) } else { None },
+            parts: Vec::new(),
         })
         .collect();
 
@@ -321,6 +322,7 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
             role,
             content,
             ts: Some(ts),
+            parts: Vec::new(),
         });
     }
 

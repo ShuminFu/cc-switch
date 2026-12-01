@@ -32,6 +32,8 @@ pub enum TrashKind {
     Skill,
     Profile,
     UniversalProvider,
+    /// AG-12: a session's files, moved here by the cleanup.
+    Session,
 }
 
 /// A trashed item. `payload` is the full serialized object.
@@ -40,7 +42,8 @@ pub enum TrashKind {
 pub struct TrashEntry {
     pub id: String,
     pub kind: TrashKind,
-    /// App id for providers and prompts; `None` for the other kinds.
+    /// App id for providers and prompts (provider id for sessions); `None`
+    /// for the other kinds.
     pub app: Option<String>,
     pub item_id: String,
     pub name: String,
@@ -95,8 +98,8 @@ fn entry_path(dir: &Path, id: &str) -> Result<PathBuf, AppError> {
     Ok(dir.join(format!("{id}.json")))
 }
 
-/// Directory holding the files of a trashed skill.
-fn files_dir(dir: &Path, id: &str) -> Result<PathBuf, AppError> {
+/// Directory holding the files of a trashed skill or session.
+pub(crate) fn files_dir(dir: &Path, id: &str) -> Result<PathBuf, AppError> {
     if !is_valid_entry_id(id) {
         return Err(AppError::InvalidInput(format!("invalid trash id: {id}")));
     }
@@ -582,6 +585,7 @@ pub fn restore(state: &AppState, id: &str) -> Result<(), AppError> {
         TrashKind::Skill => restore_skill(state, &dir, &entry)?,
         TrashKind::Profile => restore_profile(state, &entry)?,
         TrashKind::UniversalProvider => restore_universal(state, &entry)?,
+        TrashKind::Session => crate::session_manager::cleanup::restore_entry(&dir, &entry)?,
     }
     remove_in(&dir, id)
 }

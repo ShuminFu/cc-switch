@@ -1112,6 +1112,34 @@
       "launched": "Resuming with {{name}} (the active provider is unchanged)",
       "failed": "Could not resume: {{error}}",
       "none": "No providers for this app"
+    },
+    "annotations": {
+      "pinned": "Pinned",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "tags": "Tags",
+      "tagsPlaceholder": "Tags, comma separated (search with #tag)",
+      "note": "Note",
+      "notePlaceholder": "A note for this session"
+    },
+    "tools": {
+      "input": "Input",
+      "result": "Tool result",
+      "error": "Tool error"
+    },
+    "cleanup": {
+      "title": "Clean up sessions",
+      "description": "Find old or large sessions and move them to the trash. Pinned sessions are never included; restore them from the trash for 30 days.",
+      "olderThanDays": "Older than (days)",
+      "minSizeMb": "At least (MB)",
+      "project": "Project folder contains",
+      "summary": "{{count}} sessions selected · {{size}}",
+      "skippedPinned": "{{count}} pinned skipped",
+      "none": "No sessions match these filters.",
+      "preview": "Preview",
+      "moveToTrash": "Move to trash",
+      "done": "Moved {{count}} sessions ({{size}}) to the trash",
+      "failed": "{{count}} sessions could not be moved"
     }
   },
   "console": {
@@ -3601,7 +3629,8 @@
     "kindUniversalProvider": "Universal provider",
     "undoRestored": "Restored",
     "undoUnavailable": "Nothing to restore: the item is no longer in the trash.",
-    "undoFailed": "Restore failed: {{error}}"
+    "undoFailed": "Restore failed: {{error}}",
+    "kindSession": "Session ({{app}})"
   },
   "activity": {
     "title": "Activity",
@@ -3747,7 +3776,9 @@
         "provider": "Providers",
         "mcp": "MCP servers",
         "skill": "Skills",
-        "prompt": "Prompts"
+        "prompt": "Prompts",
+        "agent": "Subagents",
+        "command": "Slash commands"
       }
     },
     "onboarding": {
@@ -3953,7 +3984,9 @@
       "prompt": "Prompt",
       "profile": "Profile",
       "skill_repo": "Skill repository",
-      "setting": "Setting"
+      "setting": "Setting",
+      "agent": "Subagent",
+      "command": "Slash command"
     },
     "conflicts": {
       "title": "Resolve sync conflicts",
@@ -4200,6 +4233,45 @@
       "empty": "No Codex providers yet.",
       "expose": "Expose {{name}} as a Codex profile",
       "envKey": "API key from ${{name}}"
+    },
+    "library": {
+      "saved": "Saved {{name}}",
+      "imported": "Imported {{count}}, skipped {{skipped}} already in the library",
+      "addedToProject": "Added to {{dir}}",
+      "importFrom": "Import from {{app}}",
+      "new": "New",
+      "empty": "Nothing here yet. Create one or import the files you already have.",
+      "addToProject": "Add to a project…",
+      "enableFor": "Use {{name}} in {{app}}",
+      "edit": "Edit",
+      "name": "File name (without extension)",
+      "content": "Markdown (front matter + prompt)",
+      "history": "History",
+      "useVersion": "Use this version",
+      "agent": {
+        "title": "Subagents",
+        "description": "One library of subagents, written to ~/.claude/agents and OpenCode's agents folder for the apps you enable. Files you wrote yourself are never overwritten or removed.",
+        "newTitle": "New subagent"
+      },
+      "command": {
+        "title": "Slash commands",
+        "description": "One command library, written as Claude Code commands, Codex prompts and Gemini CLI commands (TOML) for the apps you enable. $ARGUMENTS becomes {{args}} for Gemini CLI.",
+        "newTitle": "New slash command"
+      }
+    },
+    "pins": {
+      "title": "Pin a provider per project",
+      "description": "The project uses this provider while the global config stays on the current one, so two projects can run side by side. .cc-switch.toml only names the provider; keys go into git-ignored local files (or a routing rule when the proxy runs). Unpin removes exactly what was added.",
+      "chooseProject": "Choose project…",
+      "provider": "Provider for {{app}}",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "unpinned": "Pin removed",
+      "mode": {
+        "file": "Pinned in project files",
+        "route": "Pinned as a proxy routing rule",
+        "profile": "Pinned as a Codex profile"
+      }
     }
   },
   "passthrough": {

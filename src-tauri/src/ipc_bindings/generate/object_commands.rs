@@ -363,6 +363,19 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         // OB-03
         cmd("get_claude_status_line", vec![], ty::<crate::services::statusline::ClaudeStatusLineInfo>()),
         cmd("set_claude_status_line", vec![("enabled", boolean())], ty::<crate::services::statusline::ClaudeStatusLineInfo>()),
+        // commands/project_pin.rs
+        cmd("list_project_pins", vec![("projectDir", s())], array(ty::<crate::services::project_pin::ProjectPin>())),
+        cmd("pin_project_provider", vec![("projectDir", s()), ("app", s()), ("provider", s())], ty::<crate::services::project_pin::PinOutcome>()),
+        cmd("unpin_project_provider", vec![("projectDir", s()), ("app", s())], void()),
+        // commands/library.rs
+        cmd("list_library_items", vec![("kind", ty::<crate::database::dao::library::LibraryKind>())], array(ty::<crate::services::library::LibraryEntry>())),
+        cmd("save_library_item", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("item", ty::<crate::database::dao::library::LibraryItem>())], ty::<crate::database::dao::library::LibraryItem>()),
+        cmd("delete_library_item", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("id", s())], void()),
+        cmd("set_library_item_enabled", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("id", s()), ("app", s()), ("enabled", boolean())], ty::<crate::database::dao::library::LibraryItem>()),
+        cmd("import_library_items", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("app", s())], ty::<crate::services::library::LibraryImportResult>()),
+        cmd("list_library_versions", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("id", s())], array(ty::<crate::database::dao::library::LibraryVersion>())),
+        cmd("restore_library_version", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("id", s()), ("versionId", num())], ty::<crate::database::dao::library::LibraryItem>()),
+        cmd("set_library_item_in_project", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("id", s()), ("app", s()), ("projectDir", s()), ("enabled", boolean())], void()),
         // commands/session_manager.rs
         cmd("delete_session", vec![("providerId", s()), ("sessionId", s()), ("sourcePath", s())], boolean()),
         cmd_untyped("delete_sessions", vec![("items", array(unknown()))]),
@@ -371,6 +384,10 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("launch_session_terminal", vec![("command", s()), ("cwd?", opt(s())), ("customConfig?", opt(s()))], boolean()),
         cmd("launch_session_with_provider", vec![("app", s()), ("providerId", s()), ("command", s()), ("cwd?", opt(s()))], boolean()),
         cmd_untyped("list_sessions", vec![]),
+        cmd("list_session_annotations", vec![], array(ty::<crate::database::dao::session_annotations::SessionAnnotation>())),
+        cmd("set_session_annotation", vec![("annotation", ty::<crate::database::dao::session_annotations::SessionAnnotation>())], ty::<crate::database::dao::session_annotations::SessionAnnotation>()),
+        cmd("plan_session_cleanup", vec![("filter", ty::<crate::session_manager::cleanup::CleanupFilter>())], ty::<crate::session_manager::cleanup::CleanupPlan>()),
+        cmd("run_session_cleanup", vec![("targets", array(ty::<crate::session_manager::cleanup::CleanupTarget>()))], ty::<crate::session_manager::cleanup::CleanupResult>()),
         // commands/settings.rs
         cmd_untyped("check_app_update", vec![("locale?", opt(s()))]),
         cmd("check_app_update_available", vec![], opt(s())),

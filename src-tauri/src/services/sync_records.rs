@@ -87,6 +87,33 @@ pub(crate) const KINDS: &[KindSpec] = &[
         }],
         local_prefixes: &[],
     },
+    // AG-06 / AG-07: subagent and slash-command libraries.
+    KindSpec {
+        kind: "agent",
+        table: "subagents",
+        keys: &["id"],
+        ignore: &[],
+        children: &[ChildSpec {
+            table: "resource_app_enablement",
+            link: ENABLEMENT_LINK,
+            filter: Some(("resource_type", "agent")),
+            ignore: &[],
+        }],
+        local_prefixes: &[],
+    },
+    KindSpec {
+        kind: "command",
+        table: "slash_commands",
+        keys: &["id"],
+        ignore: &[],
+        children: &[ChildSpec {
+            table: "resource_app_enablement",
+            link: ENABLEMENT_LINK,
+            filter: Some(("resource_type", "command")),
+            ignore: &[],
+        }],
+        local_prefixes: &[],
+    },
     KindSpec {
         kind: "prompt",
         table: "prompts",

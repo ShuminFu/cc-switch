@@ -1112,6 +1112,34 @@
       "launched": "Retomando com {{name}} (o provedor ativo não muda)",
       "failed": "Não foi possível retomar: {{error}}",
       "none": "Nenhum provedor para este app"
+    },
+    "annotations": {
+      "pinned": "Fixada",
+      "pin": "Fixar",
+      "unpin": "Desafixar",
+      "tags": "Tags",
+      "tagsPlaceholder": "Tags separadas por vírgula (busque com #tag)",
+      "note": "Nota",
+      "notePlaceholder": "Uma nota para esta sessão"
+    },
+    "tools": {
+      "input": "Entrada",
+      "result": "Resultado da ferramenta",
+      "error": "Erro da ferramenta"
+    },
+    "cleanup": {
+      "title": "Limpar sessões",
+      "description": "Encontre sessões antigas ou grandes e mova-as para a lixeira. Sessões fixadas nunca são incluídas; restaure-as da lixeira por 30 dias.",
+      "olderThanDays": "Mais antigo que (dias)",
+      "minSizeMb": "Pelo menos (MB)",
+      "project": "A pasta do projeto contém",
+      "summary": "{{count}} sessões selecionadas · {{size}}",
+      "skippedPinned": "{{count}} fixadas ignoradas",
+      "none": "Nenhuma sessão corresponde a esses filtros.",
+      "preview": "Pré-visualizar",
+      "moveToTrash": "Mover para a lixeira",
+      "done": "{{count}} sessões ({{size}}) movidas para a lixeira",
+      "failed": "{{count}} sessões não puderam ser movidas"
     }
   },
   "console": {
@@ -3601,7 +3629,8 @@
     "kindUniversalProvider": "Provedor universal",
     "undoRestored": "Restaurado",
     "undoUnavailable": "Nada a restaurar: o item não está mais na lixeira.",
-    "undoFailed": "Falha ao restaurar: {{error}}"
+    "undoFailed": "Falha ao restaurar: {{error}}",
+    "kindSession": "Sessão ({{app}})"
   },
   "activity": {
     "title": "Atividade",
@@ -3747,7 +3776,9 @@
         "provider": "Provedores",
         "mcp": "Servidores MCP",
         "skill": "Skills",
-        "prompt": "Prompts"
+        "prompt": "Prompts",
+        "agent": "Subagentes",
+        "command": "Comandos de barra"
       }
     },
     "onboarding": {
@@ -3953,7 +3984,9 @@
       "prompt": "Prompt",
       "profile": "Perfil",
       "skill_repo": "Repositório de skills",
-      "setting": "Configuração"
+      "setting": "Configuração",
+      "agent": "Subagente",
+      "command": "Comando de barra"
     },
     "conflicts": {
       "title": "Resolver conflitos de sincronização",
@@ -4200,6 +4233,45 @@
       "empty": "Ainda não há provedores do Codex.",
       "expose": "Expor {{name}} como perfil do Codex",
       "envKey": "Chave de API de ${{name}}"
+    },
+    "library": {
+      "saved": "{{name}} salvo",
+      "imported": "{{count}} importados, {{skipped}} já existentes ignorados",
+      "addedToProject": "Adicionado a {{dir}}",
+      "importFrom": "Importar do {{app}}",
+      "new": "Novo",
+      "empty": "Nada aqui ainda. Crie um ou importe os arquivos que você já tem.",
+      "addToProject": "Adicionar a um projeto…",
+      "enableFor": "Usar {{name}} no {{app}}",
+      "edit": "Editar",
+      "name": "Nome do arquivo (sem extensão)",
+      "content": "Markdown (front matter + prompt)",
+      "history": "Histórico",
+      "useVersion": "Usar esta versão",
+      "agent": {
+        "title": "Subagentes",
+        "description": "Uma biblioteca de subagentes, gravados em ~/.claude/agents e na pasta agents do OpenCode para os apps que você ativar. Arquivos criados por você nunca são sobrescritos nem removidos.",
+        "newTitle": "Novo subagente"
+      },
+      "command": {
+        "title": "Comandos de barra",
+        "description": "Uma biblioteca de comandos, gravados como comandos do Claude Code, prompts do Codex e comandos do Gemini CLI (TOML) para os apps que você ativar. $ARGUMENTS vira {{args}} no Gemini CLI.",
+        "newTitle": "Novo comando de barra"
+      }
+    },
+    "pins": {
+      "title": "Fixar um provedor por projeto",
+      "description": "O projeto usa este provedor enquanto a configuração global continua no atual, então dois projetos rodam lado a lado. O .cc-switch.toml só nomeia o provedor; as chaves vão para arquivos locais ignorados pelo git (ou uma regra de roteamento quando o proxy está ativo). Desafixar remove exatamente o que foi adicionado.",
+      "chooseProject": "Escolher projeto…",
+      "provider": "Provedor para {{app}}",
+      "pin": "Fixar",
+      "unpin": "Desafixar",
+      "unpinned": "Fixação removida",
+      "mode": {
+        "file": "Fixado nos arquivos do projeto",
+        "route": "Fixado como regra de roteamento do proxy",
+        "profile": "Fixado como perfil do Codex"
+      }
     }
   },
   "passthrough": {

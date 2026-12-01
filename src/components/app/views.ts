@@ -93,7 +93,7 @@ export function isViewAvailable(
     case "hermesMemory":
       return activeApp === "hermes";
     case "agentConfig":
-      return activeApp === "claude" || activeApp === "codex";
+      return ["claude", "codex", "gemini", "opencode"].includes(activeApp);
     default:
       return true;
   }

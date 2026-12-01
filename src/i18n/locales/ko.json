@@ -1112,6 +1112,34 @@
       "launched": "{{name}}(으)로 재개합니다 (활성 공급자는 그대로)",
       "failed": "재개할 수 없습니다: {{error}}",
       "none": "이 앱의 공급자가 없습니다"
+    },
+    "annotations": {
+      "pinned": "고정됨",
+      "pin": "고정",
+      "unpin": "고정 해제",
+      "tags": "태그",
+      "tagsPlaceholder": "태그, 쉼표로 구분 (#태그 로 검색)",
+      "note": "메모",
+      "notePlaceholder": "이 세션에 대한 메모"
+    },
+    "tools": {
+      "input": "입력",
+      "result": "도구 결과",
+      "error": "도구 오류"
+    },
+    "cleanup": {
+      "title": "세션 정리",
+      "description": "오래되었거나 큰 세션을 찾아 휴지통으로 옮깁니다. 고정된 세션은 포함되지 않으며, 30일 동안 휴지통에서 복원할 수 있습니다.",
+      "olderThanDays": "경과 일수 이상",
+      "minSizeMb": "최소 (MB)",
+      "project": "프로젝트 폴더에 포함",
+      "summary": "{{count}}개 세션 선택됨 · {{size}}",
+      "skippedPinned": "고정된 {{count}}개 건너뜀",
+      "none": "조건에 맞는 세션이 없습니다.",
+      "preview": "미리 보기",
+      "moveToTrash": "휴지통으로 이동",
+      "done": "{{count}}개 세션({{size}})을 휴지통으로 옮겼습니다",
+      "failed": "{{count}}개 세션을 이동하지 못했습니다"
     }
   },
   "console": {
@@ -3601,7 +3629,8 @@
     "kindUniversalProvider": "통합 공급자",
     "undoRestored": "복원했습니다",
     "undoUnavailable": "복원할 항목이 없습니다. 이미 휴지통에서 사라졌습니다.",
-    "undoFailed": "복원 실패: {{error}}"
+    "undoFailed": "복원 실패: {{error}}",
+    "kindSession": "세션 ({{app}})"
   },
   "activity": {
     "title": "활동",
@@ -3747,7 +3776,9 @@
         "provider": "공급자",
         "mcp": "MCP 서버",
         "skill": "Skill",
-        "prompt": "프롬프트"
+        "prompt": "프롬프트",
+        "agent": "서브에이전트",
+        "command": "슬래시 명령"
       }
     },
     "onboarding": {
@@ -3953,7 +3984,9 @@
       "prompt": "프롬프트",
       "profile": "프로필",
       "skill_repo": "Skill 저장소",
-      "setting": "설정"
+      "setting": "설정",
+      "agent": "서브에이전트",
+      "command": "슬래시 명령"
     },
     "conflicts": {
       "title": "동기화 충돌 해결",
@@ -4200,6 +4233,45 @@
       "empty": "Codex 공급자가 아직 없습니다.",
       "expose": "{{name}}을(를) Codex 프로필로 노출",
       "envKey": "API 키: ${{name}}"
+    },
+    "library": {
+      "saved": "{{name}} 저장됨",
+      "imported": "{{count}}개 가져옴, 이미 있는 {{skipped}}개 건너뜀",
+      "addedToProject": "{{dir}}에 추가됨",
+      "importFrom": "{{app}}에서 가져오기",
+      "new": "새로 만들기",
+      "empty": "아직 없습니다. 새로 만들거나 기존 파일을 가져오세요.",
+      "addToProject": "프로젝트에 추가…",
+      "enableFor": "{{app}}에서 {{name}} 사용",
+      "edit": "편집",
+      "name": "파일 이름 (확장자 제외)",
+      "content": "Markdown (프런트 매터 + 프롬프트)",
+      "history": "기록",
+      "useVersion": "이 버전 사용",
+      "agent": {
+        "title": "서브에이전트",
+        "description": "서브에이전트 라이브러리입니다. 활성화한 앱에 따라 ~/.claude/agents 와 OpenCode의 agents 폴더에 기록합니다. 직접 작성한 파일은 덮어쓰거나 삭제하지 않습니다.",
+        "newTitle": "새 서브에이전트"
+      },
+      "command": {
+        "title": "슬래시 명령",
+        "description": "명령 라이브러리입니다. 활성화한 앱에 따라 Claude Code 명령, Codex 프롬프트, Gemini CLI 명령(TOML)으로 기록합니다. Gemini CLI에서는 $ARGUMENTS가 {{args}}가 됩니다.",
+        "newTitle": "새 슬래시 명령"
+      }
+    },
+    "pins": {
+      "title": "프로젝트별 공급자 고정",
+      "description": "전역 설정은 현재 공급자를 유지한 채 이 프로젝트만 이 공급자를 사용하므로 두 프로젝트를 나란히 실행할 수 있습니다. .cc-switch.toml에는 공급자 이름만 적고, 키는 git이 무시하는 로컬 파일(프록시 실행 중에는 라우팅 규칙)에 들어갑니다. 고정 해제는 추가한 내용만 정확히 제거합니다.",
+      "chooseProject": "프로젝트 선택…",
+      "provider": "{{app}} 공급자",
+      "pin": "고정",
+      "unpin": "고정 해제",
+      "unpinned": "고정이 해제되었습니다",
+      "mode": {
+        "file": "프로젝트 파일에 고정됨",
+        "route": "프록시 라우팅 규칙으로 고정됨",
+        "profile": "Codex 프로필로 고정됨"
+      }
     }
   },
   "passthrough": {

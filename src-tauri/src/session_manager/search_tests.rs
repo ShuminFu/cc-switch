@@ -31,6 +31,7 @@ fn msg(role: &str, content: &str) -> SessionMessage {
         role: role.into(),
         content: content.into(),
         ts: None,
+        parts: Vec::new(),
     }
 }
 

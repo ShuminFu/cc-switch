@@ -16,6 +16,10 @@ import type { CaptureSettings } from "./CaptureSettings";
 import type { CapturedBodies } from "./CapturedBodies";
 import type { CircuitBreakerStats } from "./CircuitBreakerStats";
 import type { ClaudeStatusLineInfo } from "./ClaudeStatusLineInfo";
+import type { CleanupFilter } from "./CleanupFilter";
+import type { CleanupPlan } from "./CleanupPlan";
+import type { CleanupResult } from "./CleanupResult";
+import type { CleanupTarget } from "./CleanupTarget";
 import type { CodexProfileEntry } from "./CodexProfileEntry";
 import type { ConflictSide } from "./ConflictSide";
 import type { CostForecast } from "./CostForecast";
@@ -43,6 +47,11 @@ import type { IntegrityReport } from "./IntegrityReport";
 import type { KeyRotationResult } from "./KeyRotationResult";
 import type { KeyUsage } from "./KeyUsage";
 import type { LatencyReport } from "./LatencyReport";
+import type { LibraryEntry } from "./LibraryEntry";
+import type { LibraryImportResult } from "./LibraryImportResult";
+import type { LibraryItem } from "./LibraryItem";
+import type { LibraryKind } from "./LibraryKind";
+import type { LibraryVersion } from "./LibraryVersion";
 import type { LiveChangePreview } from "./LiveChangePreview";
 import type { LiveDrift } from "./LiveDrift";
 import type { LiveHook } from "./LiveHook";
@@ -55,10 +64,12 @@ import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
 import type { PassthroughEntry } from "./PassthroughEntry";
 import type { PassthroughSettings } from "./PassthroughSettings";
+import type { PinOutcome } from "./PinOutcome";
 import type { PluginInfo } from "./PluginInfo";
 import type { PresetStatus } from "./PresetStatus";
 import type { ProjectMcpApp } from "./ProjectMcpApp";
 import type { ProjectMcpState } from "./ProjectMcpState";
+import type { ProjectPin } from "./ProjectPin";
 import type { ProjectStats } from "./ProjectStats";
 import type { PromptSettings } from "./PromptSettings";
 import type { PromptVersion } from "./PromptVersion";
@@ -84,6 +95,7 @@ import type { RoutingSimulationResult } from "./RoutingSimulationResult";
 import type { ScheduledBackupEntry } from "./ScheduledBackupEntry";
 import type { ScheduledBackupSettings } from "./ScheduledBackupSettings";
 import type { SecretScanSettings } from "./SecretScanSettings";
+import type { SessionAnnotation } from "./SessionAnnotation";
 import type { SessionCost } from "./SessionCost";
 import type { SessionSearchResult } from "./SessionSearchResult";
 import type { SessionSearchStatus } from "./SessionSearchStatus";
@@ -453,6 +465,17 @@ export const commands = {
   setCodexProfileExposed: (args: { providerId: string; exposed: boolean }) => invoke<void>("set_codex_profile_exposed", args),
   getClaudeStatusLine: () => invoke<ClaudeStatusLineInfo>("get_claude_status_line"),
   setClaudeStatusLine: (args: { enabled: boolean }) => invoke<ClaudeStatusLineInfo>("set_claude_status_line", args),
+  listProjectPins: (args: { projectDir: string }) => invoke<ProjectPin[]>("list_project_pins", args),
+  pinProjectProvider: (args: { projectDir: string; app: string; provider: string }) => invoke<PinOutcome>("pin_project_provider", args),
+  unpinProjectProvider: (args: { projectDir: string; app: string }) => invoke<void>("unpin_project_provider", args),
+  listLibraryItems: (args: { kind: LibraryKind }) => invoke<LibraryEntry[]>("list_library_items", args),
+  saveLibraryItem: (args: { kind: LibraryKind; item: LibraryItem }) => invoke<LibraryItem>("save_library_item", args),
+  deleteLibraryItem: (args: { kind: LibraryKind; id: string }) => invoke<void>("delete_library_item", args),
+  setLibraryItemEnabled: (args: { kind: LibraryKind; id: string; app: string; enabled: boolean }) => invoke<LibraryItem>("set_library_item_enabled", args),
+  importLibraryItems: (args: { kind: LibraryKind; app: string }) => invoke<LibraryImportResult>("import_library_items", args),
+  listLibraryVersions: (args: { kind: LibraryKind; id: string }) => invoke<LibraryVersion[]>("list_library_versions", args),
+  restoreLibraryVersion: (args: { kind: LibraryKind; id: string; versionId: number }) => invoke<LibraryItem>("restore_library_version", args),
+  setLibraryItemInProject: (args: { kind: LibraryKind; id: string; app: string; projectDir: string; enabled: boolean }) => invoke<void>("set_library_item_in_project", args),
   deleteSession: (args: { providerId: string; sessionId: string; sourcePath: string }) => invoke<boolean>("delete_session", args),
   deleteSessions: <R = unknown>(args: { items: unknown[] }) => invoke<R>("delete_sessions", args),
   exportSession: (args: { providerId: string; sessionId: string; sourcePath: string; title?: string | null; projectDir?: string | null; format: "markdown" | "html"; mask: boolean }) => invoke<string | null>("export_session", args),
@@ -460,6 +483,10 @@ export const commands = {
   launchSessionTerminal: (args: { command: string; cwd?: string | null; customConfig?: string | null }) => invoke<boolean>("launch_session_terminal", args),
   launchSessionWithProvider: (args: { app: string; providerId: string; command: string; cwd?: string | null }) => invoke<boolean>("launch_session_with_provider", args),
   listSessions: <R = unknown>() => invoke<R>("list_sessions"),
+  listSessionAnnotations: () => invoke<SessionAnnotation[]>("list_session_annotations"),
+  setSessionAnnotation: (args: { annotation: SessionAnnotation }) => invoke<SessionAnnotation>("set_session_annotation", args),
+  planSessionCleanup: (args: { filter: CleanupFilter }) => invoke<CleanupPlan>("plan_session_cleanup", args),
+  runSessionCleanup: (args: { targets: CleanupTarget[] }) => invoke<CleanupResult>("run_session_cleanup", args),
   checkAppUpdate: <R = unknown>(args?: { locale?: string | null }) => invoke<R>("check_app_update", args),
   checkAppUpdateAvailable: () => invoke<string | null>("check_app_update_available"),
   getAppConfigDirOverride: () => invoke<string | null>("get_app_config_dir_override"),

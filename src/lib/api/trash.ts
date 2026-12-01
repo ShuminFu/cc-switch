@@ -6,7 +6,8 @@ export type TrashKind =
   | "prompt"
   | "skill"
   | "profile"
-  | "universalProvider";
+  | "universalProvider"
+  | "session";
 
 export interface TrashItem {
   id: string;

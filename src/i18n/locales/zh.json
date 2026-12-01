@@ -1112,6 +1112,34 @@
       "launched": "正在使用 {{name}} 恢复（当前供应商不变）",
       "failed": "无法恢复：{{error}}",
       "none": "该应用没有供应商"
+    },
+    "annotations": {
+      "pinned": "已置顶",
+      "pin": "置顶",
+      "unpin": "取消置顶",
+      "tags": "标签",
+      "tagsPlaceholder": "标签，用逗号分隔（用 #标签 搜索）",
+      "note": "备注",
+      "notePlaceholder": "为该会话添加备注"
+    },
+    "tools": {
+      "input": "输入",
+      "result": "工具结果",
+      "error": "工具错误"
+    },
+    "cleanup": {
+      "title": "清理会话",
+      "description": "查找旧的或较大的会话并移到回收站。置顶会话不会被包含；30 天内可从回收站恢复。",
+      "olderThanDays": "早于（天）",
+      "minSizeMb": "至少（MB）",
+      "project": "项目目录包含",
+      "summary": "已选择 {{count}} 个会话 · {{size}}",
+      "skippedPinned": "跳过 {{count}} 个置顶会话",
+      "none": "没有符合条件的会话。",
+      "preview": "预览",
+      "moveToTrash": "移到回收站",
+      "done": "已将 {{count}} 个会话（{{size}}）移到回收站",
+      "failed": "{{count}} 个会话无法移动"
     }
   },
   "console": {
@@ -3601,7 +3629,8 @@
     "kindUniversalProvider": "统一供应商",
     "undoRestored": "已恢复",
     "undoUnavailable": "无可恢复内容：该项已不在回收站中。",
-    "undoFailed": "恢复失败：{{error}}"
+    "undoFailed": "恢复失败：{{error}}",
+    "kindSession": "会话（{{app}}）"
   },
   "activity": {
     "title": "活动",
@@ -3747,7 +3776,9 @@
         "provider": "供应商",
         "mcp": "MCP 服务器",
         "skill": "技能",
-        "prompt": "提示词"
+        "prompt": "提示词",
+        "agent": "子代理",
+        "command": "斜杠命令"
       }
     },
     "onboarding": {
@@ -3953,7 +3984,9 @@
       "prompt": "提示词",
       "profile": "项目",
       "skill_repo": "Skill 仓库",
-      "setting": "设置"
+      "setting": "设置",
+      "agent": "子代理",
+      "command": "斜杠命令"
     },
     "conflicts": {
       "title": "处理同步冲突",
@@ -4200,6 +4233,45 @@
       "empty": "还没有 Codex 供应商。",
       "expose": "将 {{name}} 暴露为 Codex profile",
       "envKey": "API Key 来自 ${{name}}"
+    },
+    "library": {
+      "saved": "已保存 {{name}}",
+      "imported": "已导入 {{count}} 个，跳过 {{skipped}} 个已存在的条目",
+      "addedToProject": "已添加到 {{dir}}",
+      "importFrom": "从 {{app}} 导入",
+      "new": "新建",
+      "empty": "暂无条目。新建一个或导入已有文件。",
+      "addToProject": "添加到项目…",
+      "enableFor": "在 {{app}} 中使用 {{name}}",
+      "edit": "编辑",
+      "name": "文件名（不含扩展名）",
+      "content": "Markdown（front matter + 提示词）",
+      "history": "历史版本",
+      "useVersion": "使用此版本",
+      "agent": {
+        "title": "子代理",
+        "description": "统一的子代理库，按启用的应用写入 ~/.claude/agents 和 OpenCode 的 agents 目录。你自己写的文件不会被覆盖或删除。",
+        "newTitle": "新建子代理"
+      },
+      "command": {
+        "title": "斜杠命令",
+        "description": "统一的命令库，按启用的应用写成 Claude Code 命令、Codex prompts 和 Gemini CLI 命令（TOML）。$ARGUMENTS 在 Gemini CLI 中会变为 {{args}}。",
+        "newTitle": "新建斜杠命令"
+      }
+    },
+    "pins": {
+      "title": "按项目固定供应商",
+      "description": "该项目使用此供应商，全局配置保持当前供应商，两个项目可以同时运行。.cc-switch.toml 只记录供应商名称；密钥写入被 git 忽略的本地文件（代理运行时改为路由规则）。取消固定会准确移除添加的内容。",
+      "chooseProject": "选择项目…",
+      "provider": "{{app}} 的供应商",
+      "pin": "固定",
+      "unpin": "取消固定",
+      "unpinned": "已取消固定",
+      "mode": {
+        "file": "已写入项目文件",
+        "route": "已作为代理路由规则固定",
+        "profile": "已作为 Codex profile 固定"
+      }
     }
   },
   "passthrough": {

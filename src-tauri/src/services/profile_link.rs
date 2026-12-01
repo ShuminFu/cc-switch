@@ -121,7 +121,9 @@ pub fn activate_by_name(
 /// Contents of a `.cc-switch.toml` project file.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct ProjectFile {
-    /// Profile name to activate in this directory tree.
+    /// Profile name to activate in this directory tree (optional since a
+    /// file may only pin providers, AG-01).
+    #[serde(default)]
     pub profile: String,
     /// Profile scope; defaults to `claude`.
     #[serde(default)]

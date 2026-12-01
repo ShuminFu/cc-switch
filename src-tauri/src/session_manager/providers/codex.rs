@@ -234,6 +234,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
         let payload_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
 
         // Codex uses separate payload types for tool interactions
+        let mut parts = Vec::new();
         let (role, content) = match payload_type {
             "message" => {
                 let role = payload
@@ -244,19 +245,22 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
                 let content = payload.get("content").map(extract_text).unwrap_or_default();
                 (role, content)
             }
-            "function_call" => {
+            "function_call" | "custom_tool_call" => {
                 let name = payload
                     .get("name")
                     .and_then(Value::as_str)
                     .unwrap_or("unknown");
+                // AG-10: the call with its arguments.
+                parts.push(crate::session_manager::parts::codex_call(payload));
                 ("assistant".to_string(), format!("[Tool: {name}]"))
             }
-            "function_call_output" => {
+            "function_call_output" | "custom_tool_call_output" => {
                 let output = payload
                     .get("output")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                parts.push(crate::session_manager::parts::codex_output(payload));
                 ("tool".to_string(), output)
             }
             _ => continue,
@@ -268,7 +272,12 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
 
         let ts = value.get("timestamp").and_then(parse_timestamp_to_ms);
 
-        messages.push(SessionMessage { role, content, ts });
+        messages.push(SessionMessage {
+            role,
+            content,
+            ts,
+            parts,
+        });
     }
 
     Ok(messages)

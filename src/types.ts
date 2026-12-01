@@ -2,6 +2,7 @@ import type { AppSettings as GeneratedAppSettings } from "./types/generated/AppS
 import type { Provider as GeneratedProvider } from "./types/generated/Provider";
 import type { ProviderMeta as GeneratedProviderMeta } from "./types/generated/ProviderMeta";
 import type { Language } from "./i18n/languages";
+import type { MessagePart } from "./types/generated/MessagePart";
 export type ProviderCategory =
   | "official" // 官方
   | "cn_official" // 开源官方（原"国产官方"）
@@ -347,6 +348,8 @@ export interface SessionMessage {
   role: string;
   content: string;
   ts?: number;
+  /** AG-10: text, tool calls and tool results (Claude Code / Codex). */
+  parts?: MessagePart[];
 }
 
 // MCP 服务器连接参数（宽松：允许扩展字段）

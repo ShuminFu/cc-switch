@@ -1,6 +1,8 @@
+pub mod cleanup;
 pub mod export;
 pub mod index;
 pub mod mask;
+pub mod parts;
 pub mod providers;
 pub mod search;
 pub mod terminal;
@@ -38,6 +40,10 @@ pub struct SessionMessage {
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ts: Option<i64>,
+    /// AG-10: text, tool calls (with input) and tool results, for Claude
+    /// Code and Codex messages that involve tools; empty otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<parts::MessagePart>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

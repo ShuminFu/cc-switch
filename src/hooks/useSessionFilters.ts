@@ -8,6 +8,12 @@ import {
   getSessionKey,
   groupSessionsByProviderAndDirectory,
 } from "@/components/sessions/utils";
+import {
+  filterByTags,
+  parseTagQuery,
+  pinnedFirst,
+  type AnnotationMap,
+} from "@/components/sessions/annotations";
 
 export const SESSION_LIST_VIEW_MODE_STORAGE_KEY =
   "cc-switch.sessionManager.listViewMode";
@@ -117,6 +123,8 @@ interface UseSessionFiltersOptions {
   sessions: SessionMeta[];
   appId: string;
   isLoading: boolean;
+  /** AG-11: pins sort first; `#tag` in the search filters by tag. */
+  annotations?: AnnotationMap;
 }
 
 /**
@@ -128,6 +136,7 @@ export function useSessionFilters({
   sessions,
   appId,
   isLoading,
+  annotations,
 }: UseSessionFiltersOptions) {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
@@ -158,11 +167,15 @@ export function useSessionFilters({
     hits: contentHits,
     isSearching: isContentSearching,
     status: contentSearchStatus,
-  } = useSessionContentSearch(search);
+  } = useSessionContentSearch(parseTagQuery(search).text);
 
   const filteredSessions = useMemo(() => {
-    const metaMatches = searchSessions(search);
-    if (contentHits.size === 0) return metaMatches;
+    const { tags, text } = parseTagQuery(search);
+    const map: AnnotationMap = annotations ?? new Map();
+    const finish = (list: SessionMeta[]) =>
+      pinnedFirst(filterByTags(list, tags, map), map);
+    const metaMatches = searchSessions(text);
+    if (contentHits.size === 0) return finish(metaMatches);
     // Metadata matches first, then sessions found only by their messages
     // (in rank order), within the provider filter.
     const seen = new Set(metaMatches.map(getSessionKey));
@@ -176,8 +189,15 @@ export function useSessionFilters({
       }
       contentOnly.push(session);
     }
-    return [...metaMatches, ...contentOnly];
-  }, [searchSessions, search, contentHits, sessions, providerFilter]);
+    return finish([...metaMatches, ...contentOnly]);
+  }, [
+    searchSessions,
+    search,
+    contentHits,
+    sessions,
+    providerFilter,
+    annotations,
+  ]);
 
   const groupedSessions = useMemo(
     () =>

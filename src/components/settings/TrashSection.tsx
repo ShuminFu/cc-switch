@@ -37,6 +37,9 @@ export function TrashSection() {
     if (item?.kind === "profile") {
       await queryClient.invalidateQueries({ queryKey: ["profiles"] });
     }
+    if (item?.kind === "session") {
+      await queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    }
     if (item?.kind === "universalProvider") {
       await queryClient.invalidateQueries({ queryKey: ["universalProviders"] });
     }
@@ -56,6 +59,8 @@ export function TrashSection() {
         return t("trash.kindProfile");
       case "universalProvider":
         return t("trash.kindUniversalProvider");
+      case "session":
+        return t("trash.kindSession");
     }
   };
 

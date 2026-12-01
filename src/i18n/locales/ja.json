@@ -1112,6 +1112,34 @@
       "launched": "{{name}} で再開しています（有効なプロバイダーは変わりません）",
       "failed": "再開できませんでした: {{error}}",
       "none": "このアプリのプロバイダーがありません"
+    },
+    "annotations": {
+      "pinned": "ピン留め済み",
+      "pin": "ピン留め",
+      "unpin": "ピン留めを解除",
+      "tags": "タグ",
+      "tagsPlaceholder": "タグ（カンマ区切り、#タグ で検索）",
+      "note": "メモ",
+      "notePlaceholder": "このセッションのメモ"
+    },
+    "tools": {
+      "input": "入力",
+      "result": "ツールの結果",
+      "error": "ツールのエラー"
+    },
+    "cleanup": {
+      "title": "セッションを整理",
+      "description": "古いまたは大きなセッションを探してゴミ箱に移動します。ピン留めしたセッションは対象外です。30 日間はゴミ箱から復元できます。",
+      "olderThanDays": "経過日数以上",
+      "minSizeMb": "サイズ下限（MB）",
+      "project": "プロジェクトフォルダーに含む文字列",
+      "summary": "{{count}} 件のセッションを選択 · {{size}}",
+      "skippedPinned": "ピン留め {{count}} 件をスキップ",
+      "none": "条件に一致するセッションはありません。",
+      "preview": "プレビュー",
+      "moveToTrash": "ゴミ箱に移動",
+      "done": "{{count}} 件のセッション（{{size}}）をゴミ箱に移動しました",
+      "failed": "{{count}} 件のセッションを移動できませんでした"
     }
   },
   "console": {
@@ -3601,7 +3629,8 @@
     "kindUniversalProvider": "ユニバーサルプロバイダー",
     "undoRestored": "復元しました",
     "undoUnavailable": "復元できる項目がありません。ゴミ箱にもう存在しません。",
-    "undoFailed": "復元に失敗しました: {{error}}"
+    "undoFailed": "復元に失敗しました: {{error}}",
+    "kindSession": "セッション（{{app}}）"
   },
   "activity": {
     "title": "アクティビティ",
@@ -3747,7 +3776,9 @@
         "provider": "プロバイダー",
         "mcp": "MCP サーバー",
         "skill": "スキル",
-        "prompt": "プロンプト"
+        "prompt": "プロンプト",
+        "agent": "サブエージェント",
+        "command": "スラッシュコマンド"
       }
     },
     "onboarding": {
@@ -3953,7 +3984,9 @@
       "prompt": "プロンプト",
       "profile": "プロファイル",
       "skill_repo": "スキルリポジトリ",
-      "setting": "設定"
+      "setting": "設定",
+      "agent": "サブエージェント",
+      "command": "スラッシュコマンド"
     },
     "conflicts": {
       "title": "同期の競合を解決",
@@ -4200,6 +4233,45 @@
       "empty": "Codex のプロバイダーはまだありません。",
       "expose": "{{name}} を Codex プロファイルとして公開",
       "envKey": "API キーは ${{name}} から"
+    },
+    "library": {
+      "saved": "{{name}} を保存しました",
+      "imported": "{{count}} 件をインポート、ライブラリにある {{skipped}} 件をスキップ",
+      "addedToProject": "{{dir}} に追加しました",
+      "importFrom": "{{app}} からインポート",
+      "new": "新規",
+      "empty": "まだありません。新規作成するか既存のファイルをインポートしてください。",
+      "addToProject": "プロジェクトに追加…",
+      "enableFor": "{{app}} で {{name}} を使う",
+      "edit": "編集",
+      "name": "ファイル名（拡張子なし）",
+      "content": "Markdown（フロントマター + プロンプト）",
+      "history": "履歴",
+      "useVersion": "この版を使う",
+      "agent": {
+        "title": "サブエージェント",
+        "description": "サブエージェントのライブラリ。有効にしたアプリの ~/.claude/agents や OpenCode の agents フォルダーに書き込みます。自分で書いたファイルは上書き・削除しません。",
+        "newTitle": "新しいサブエージェント"
+      },
+      "command": {
+        "title": "スラッシュコマンド",
+        "description": "コマンドのライブラリ。有効にしたアプリに Claude Code コマンド、Codex プロンプト、Gemini CLI コマンド（TOML）として書き込みます。Gemini CLI では $ARGUMENTS が {{args}} になります。",
+        "newTitle": "新しいスラッシュコマンド"
+      }
+    },
+    "pins": {
+      "title": "プロジェクトごとにプロバイダーを固定",
+      "description": "グローバル設定は現在のプロバイダーのまま、このプロジェクトだけがこのプロバイダーを使うので、2 つのプロジェクトを並行して動かせます。.cc-switch.toml にはプロバイダー名だけを書き、キーは git で無視されるローカルファイル（プロキシ稼働中はルーティングルール）に入ります。固定解除で追加した内容だけを取り除きます。",
+      "chooseProject": "プロジェクトを選択…",
+      "provider": "{{app}} のプロバイダー",
+      "pin": "固定",
+      "unpin": "固定解除",
+      "unpinned": "固定を解除しました",
+      "mode": {
+        "file": "プロジェクトファイルで固定",
+        "route": "プロキシのルーティングルールとして固定",
+        "profile": "Codex プロファイルとして固定"
+      }
     }
   },
   "passthrough": {

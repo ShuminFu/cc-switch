@@ -1112,6 +1112,34 @@
       "launched": "Reanudando con {{name}} (el proveedor activo no cambia)",
       "failed": "No se pudo reanudar: {{error}}",
       "none": "No hay proveedores para esta aplicación"
+    },
+    "annotations": {
+      "pinned": "Fijada",
+      "pin": "Fijar",
+      "unpin": "Desfijar",
+      "tags": "Etiquetas",
+      "tagsPlaceholder": "Etiquetas separadas por comas (busca con #etiqueta)",
+      "note": "Nota",
+      "notePlaceholder": "Una nota para esta sesión"
+    },
+    "tools": {
+      "input": "Entrada",
+      "result": "Resultado de la herramienta",
+      "error": "Error de la herramienta"
+    },
+    "cleanup": {
+      "title": "Limpiar sesiones",
+      "description": "Busca sesiones antiguas o grandes y muévelas a la papelera. Las sesiones fijadas nunca se incluyen; se pueden restaurar durante 30 días.",
+      "olderThanDays": "Más antiguo que (días)",
+      "minSizeMb": "Al menos (MB)",
+      "project": "La carpeta del proyecto contiene",
+      "summary": "{{count}} sesiones seleccionadas · {{size}}",
+      "skippedPinned": "{{count}} fijadas omitidas",
+      "none": "Ninguna sesión coincide con estos filtros.",
+      "preview": "Vista previa",
+      "moveToTrash": "Mover a la papelera",
+      "done": "{{count}} sesiones ({{size}}) movidas a la papelera",
+      "failed": "No se pudieron mover {{count}} sesiones"
     }
   },
   "console": {
@@ -3601,7 +3629,8 @@
     "kindUniversalProvider": "Proveedor universal",
     "undoRestored": "Restaurado",
     "undoUnavailable": "No hay nada que restaurar: el elemento ya no está en la papelera.",
-    "undoFailed": "Error al restaurar: {{error}}"
+    "undoFailed": "Error al restaurar: {{error}}",
+    "kindSession": "Sesión ({{app}})"
   },
   "activity": {
     "title": "Actividad",
@@ -3747,7 +3776,9 @@
         "provider": "Proveedores",
         "mcp": "Servidores MCP",
         "skill": "Skills",
-        "prompt": "Prompts"
+        "prompt": "Prompts",
+        "agent": "Subagentes",
+        "command": "Comandos de barra"
       }
     },
     "onboarding": {
@@ -3953,7 +3984,9 @@
       "prompt": "Prompt",
       "profile": "Perfil",
       "skill_repo": "Repositorio de skills",
-      "setting": "Ajuste"
+      "setting": "Ajuste",
+      "agent": "Subagente",
+      "command": "Comando de barra"
     },
     "conflicts": {
       "title": "Resolver conflictos de sincronización",
@@ -4200,6 +4233,45 @@
       "empty": "Todavía no hay proveedores de Codex.",
       "expose": "Exponer {{name}} como perfil de Codex",
       "envKey": "Clave API desde ${{name}}"
+    },
+    "library": {
+      "saved": "{{name}} guardado",
+      "imported": "{{count}} importados, {{skipped}} ya existentes omitidos",
+      "addedToProject": "Añadido a {{dir}}",
+      "importFrom": "Importar de {{app}}",
+      "new": "Nuevo",
+      "empty": "Aún no hay nada. Crea uno o importa los archivos que ya tienes.",
+      "addToProject": "Añadir a un proyecto…",
+      "enableFor": "Usar {{name}} en {{app}}",
+      "edit": "Editar",
+      "name": "Nombre de archivo (sin extensión)",
+      "content": "Markdown (front matter + prompt)",
+      "history": "Historial",
+      "useVersion": "Usar esta versión",
+      "agent": {
+        "title": "Subagentes",
+        "description": "Una biblioteca de subagentes que se escriben en ~/.claude/agents y en la carpeta agents de OpenCode para las apps que actives. Tus propios archivos nunca se sobrescriben ni se eliminan.",
+        "newTitle": "Nuevo subagente"
+      },
+      "command": {
+        "title": "Comandos de barra",
+        "description": "Una biblioteca de comandos que se escriben como comandos de Claude Code, prompts de Codex y comandos de Gemini CLI (TOML) para las apps que actives. $ARGUMENTS se convierte en {{args}} en Gemini CLI.",
+        "newTitle": "Nuevo comando de barra"
+      }
+    },
+    "pins": {
+      "title": "Fijar un proveedor por proyecto",
+      "description": "El proyecto usa este proveedor mientras la configuración global sigue con el actual, así que dos proyectos pueden ejecutarse a la vez. .cc-switch.toml solo nombra el proveedor; las claves van a archivos locales ignorados por git (o a una regla de enrutamiento si el proxy está activo). Desfijar quita exactamente lo añadido.",
+      "chooseProject": "Elegir proyecto…",
+      "provider": "Proveedor para {{app}}",
+      "pin": "Fijar",
+      "unpin": "Desfijar",
+      "unpinned": "Fijación eliminada",
+      "mode": {
+        "file": "Fijado en archivos del proyecto",
+        "route": "Fijado como regla de enrutamiento del proxy",
+        "profile": "Fijado como perfil de Codex"
+      }
     }
   },
   "passthrough": {

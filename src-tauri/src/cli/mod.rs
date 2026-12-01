@@ -47,9 +47,10 @@ COMMANDS:
     profile activate <PROJECT>     Activate a project (id or name)
     proxy status                   Show the local proxy status
     usage today [APP]              Show today's usage
-    run [--app APP] --provider <PROVIDER> [--cwd DIR] [-- ARGS...]
+    run [--app APP] [--provider <PROVIDER>] [--cwd DIR] [-- ARGS...]
                                    Start APP's CLI once with PROVIDER (no switch;
-                                   claude, codex, gemini, grokbuild; default claude)
+                                   claude, codex, gemini, grokbuild; default claude;
+                                   without --provider: the project's pin, AG-01)
     hook <SHELL>                   Print the project hook for bash|zsh|fish|pwsh
     statusline                     Claude Code status line: reads its JSON on stdin and
                                    prints provider, session cost, today and budget

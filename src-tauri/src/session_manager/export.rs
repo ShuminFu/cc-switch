@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 
 use super::mask::mask_secrets;
+use super::parts::{self, MessagePart};
 use super::SessionMessage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -105,6 +106,13 @@ pub fn render_markdown(header: &ExportHeader, messages: &[SessionMessage], mask:
             out.push_str(&ts);
         }
         out.push_str("\n\n");
+        if !m.parts.is_empty() {
+            // AG-10: tool calls with their diffs / commands, and results.
+            for part in &m.parts {
+                markdown_part(&mut out, part, mask);
+            }
+            continue;
+        }
         let content = text(&m.content, mask);
         // Tool output and other non-prose roles keep their layout in a fence.
         let role = m.role.to_ascii_lowercase();
@@ -117,6 +125,128 @@ pub fn render_markdown(header: &ExportHeader, messages: &[SessionMessage], mask:
         }
     }
     out
+}
+
+/// What a tool call shows: a diff, a shell command, or its input as JSON.
+enum CallView {
+    Diff(String),
+    Command(String),
+    Input(String),
+}
+
+fn call_view(name: &str, input: &serde_json::Value) -> CallView {
+    if let Some(d) = parts::diff_of(name, input) {
+        return CallView::Diff(d);
+    }
+    if let Some(c) = parts::command_of(name, input) {
+        return CallView::Command(c);
+    }
+    CallView::Input(serde_json::to_string_pretty(input).unwrap_or_default())
+}
+
+fn fenced(out: &mut String, lang: &str, body: &str) {
+    let fence = fence_for(body);
+    let _ = write!(
+        out,
+        "{fence}{lang}\n{}\n{fence}\n",
+        body.trim_end_matches('\n')
+    );
+}
+
+fn markdown_part(out: &mut String, part: &MessagePart, mask: bool) {
+    let masked;
+    let part = if mask {
+        masked = parts::masked(part);
+        &masked
+    } else {
+        part
+    };
+    match part {
+        MessagePart::Text { text } => {
+            out.push_str(text.trim_end());
+            out.push_str("\n\n");
+        }
+        MessagePart::ToolCall { name, input, .. } => {
+            let _ = writeln!(out, "**Tool: {name}**\n");
+            match call_view(name, input) {
+                CallView::Diff(d) => fenced(out, "diff", &d),
+                CallView::Command(c) => fenced(out, "sh", &format!("$ {c}")),
+                CallView::Input(j) => fenced(out, "json", &j),
+            }
+            out.push('\n');
+        }
+        MessagePart::ToolResult {
+            output, is_error, ..
+        } => {
+            out.push_str(if *is_error {
+                "**Tool error**\n\n"
+            } else {
+                "**Tool result**\n\n"
+            });
+            fenced(out, "", output);
+            out.push('\n');
+        }
+    }
+}
+
+fn html_part(out: &mut String, part: &MessagePart, mask: bool) {
+    let masked;
+    let part = if mask {
+        masked = parts::masked(part);
+        &masked
+    } else {
+        part
+    };
+    match part {
+        MessagePart::Text { text } => {
+            out.push_str("<pre>");
+            escape_html_into(out, text);
+            out.push_str("</pre>");
+        }
+        MessagePart::ToolCall { name, input, .. } => {
+            out.push_str("<div class=\"tool\"><strong>Tool: ");
+            escape_html_into(out, name);
+            out.push_str("</strong>");
+            match call_view(name, input) {
+                CallView::Diff(d) => {
+                    out.push_str("<pre class=\"diff\">");
+                    for line in d.lines() {
+                        let class = match line.as_bytes().first() {
+                            Some(b'+') if !line.starts_with("+++") => "add",
+                            Some(b'-') if !line.starts_with("---") => "del",
+                            _ => "ctx",
+                        };
+                        let _ = write!(out, "<span class=\"{class}\">");
+                        escape_html_into(out, line);
+                        out.push_str("</span>\n");
+                    }
+                    out.push_str("</pre>");
+                }
+                CallView::Command(c) => {
+                    out.push_str("<pre>$ ");
+                    escape_html_into(out, &c);
+                    out.push_str("</pre>");
+                }
+                CallView::Input(j) => {
+                    out.push_str("<pre>");
+                    escape_html_into(out, &j);
+                    out.push_str("</pre>");
+                }
+            }
+            out.push_str("</div>");
+        }
+        MessagePart::ToolResult {
+            output, is_error, ..
+        } => {
+            out.push_str(if *is_error {
+                "<div class=\"tool error\"><strong>Tool error</strong><pre>"
+            } else {
+                "<div class=\"tool\"><strong>Tool result</strong><pre>"
+            });
+            escape_html_into(out, output);
+            out.push_str("</pre></div>");
+        }
+    }
 }
 
 fn escape_html_into(out: &mut String, s: &str) {
@@ -147,7 +277,9 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;color:var(--m
 article{background:var(--card);border:1px solid var(--border);border-left:4px solid var(--other);border-radius:8px;padding:12px 16px;margin:0 0 12px}\
 article.user{border-left-color:var(--user)}article.assistant{border-left-color:var(--assistant)}\
 header{display:flex;gap:12px;align-items:baseline;font-size:12px;color:var(--muted);margin-bottom:6px}header strong{color:var(--fg);font-size:13px}\
-pre{margin:0;white-space:pre-wrap;word-wrap:break-word;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}";
+pre{margin:0;white-space:pre-wrap;word-wrap:break-word;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}\
+.tool{border:1px solid var(--border);border-radius:6px;padding:6px 10px;margin:6px 0;font-size:12px}.tool.error{border-color:#cf222e}\
+.diff .add{color:#1a7f37}.diff .del{color:#cf222e}.diff .ctx{color:var(--muted)}";
 
 pub fn render_html(header: &ExportHeader, messages: &[SessionMessage], mask: bool) -> String {
     let body_len: usize = messages.iter().map(|m| m.content.len() + 160).sum();
@@ -198,9 +330,17 @@ pub fn render_html(header: &ExportHeader, messages: &[SessionMessage], mask: boo
             out.push_str(&ts);
             out.push_str("</time>");
         }
-        out.push_str("</header><pre>");
-        escape_html_into(&mut out, &text(&m.content, mask));
-        out.push_str("</pre></article>\n");
+        out.push_str("</header>");
+        if m.parts.is_empty() {
+            out.push_str("<pre>");
+            escape_html_into(&mut out, &text(&m.content, mask));
+            out.push_str("</pre>");
+        } else {
+            for part in &m.parts {
+                html_part(&mut out, part, mask);
+            }
+        }
+        out.push_str("</article>\n");
     }
     out.push_str("</main>\n</body>\n</html>\n");
     out

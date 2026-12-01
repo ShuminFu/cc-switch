@@ -2,9 +2,25 @@ import { commands } from "@/types/generated/commands";
 import type { SessionSearchHit } from "@/types/generated/SessionSearchHit";
 import type { SessionSearchStatus } from "@/types/generated/SessionSearchStatus";
 import type { SessionCost } from "@/types/generated/SessionCost";
+import type { SessionAnnotation } from "@/types/generated/SessionAnnotation";
+import type { CleanupCandidate } from "@/types/generated/CleanupCandidate";
+import type { CleanupFilter } from "@/types/generated/CleanupFilter";
+import type { CleanupPlan } from "@/types/generated/CleanupPlan";
+import type { CleanupResult } from "@/types/generated/CleanupResult";
+import type { CleanupTarget } from "@/types/generated/CleanupTarget";
 import type { SessionMessage, SessionMeta } from "@/types";
 
-export type { SessionCost, SessionSearchHit, SessionSearchStatus };
+export type {
+  CleanupCandidate,
+  CleanupFilter,
+  CleanupPlan,
+  CleanupResult,
+  CleanupTarget,
+  SessionAnnotation,
+  SessionCost,
+  SessionSearchHit,
+  SessionSearchStatus,
+};
 
 export type SessionExportFormat = "markdown" | "html";
 
@@ -73,6 +89,18 @@ export const sessionsApi = {
    */
   export: (options: SessionExportOptions) =>
     commands.exportSession({ ...options }),
+
+  /** AG-11: pins, notes and tags (keyed by provider + session id). */
+  annotations: async (): Promise<SessionAnnotation[]> =>
+    (await commands.listSessionAnnotations()) ?? [],
+  setAnnotation: (annotation: SessionAnnotation) =>
+    commands.setSessionAnnotation({ annotation }),
+
+  /** AG-12: dry run, then move the chosen sessions to the trash. */
+  planCleanup: (filter: CleanupFilter) =>
+    commands.planSessionCleanup({ filter }),
+  runCleanup: (targets: CleanupTarget[]) =>
+    commands.runSessionCleanup({ targets }),
 
   /** AG-09: resume with a chosen provider; the live config is not switched. */
   launchWithProvider: (options: {

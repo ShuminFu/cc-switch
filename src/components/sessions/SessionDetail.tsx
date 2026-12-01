@@ -26,6 +26,9 @@ import {
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { redactSecrets } from "@/utils/redactSecrets";
 import { SessionMessageItem } from "./SessionMessageItem";
+import { collectToolResults, maskParts } from "./SessionToolParts";
+import { SessionAnnotationEditor } from "./SessionAnnotationEditor";
+import type { SessionAnnotation } from "@/lib/api/sessions";
 import { SessionExportMenu } from "./SessionExportMenu";
 import { ResumeWithProviderMenu } from "./ResumeWithProviderMenu";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
@@ -48,6 +51,9 @@ interface SessionDetailProps {
   onCopy: (text: string, successMessage: string) => Promise<void>;
   onResume: () => Promise<void>;
   onDelete: (session: SessionMeta) => void;
+  /** AG-11: the selected session's pin, note and tags. */
+  annotation?: SessionAnnotation;
+  onSaveAnnotation?: (annotation: SessionAnnotation) => void;
 }
 
 /** Right-hand pane: session metadata, actions and the virtualized transcript. */
@@ -59,6 +65,8 @@ export function SessionDetail({
   onCopy,
   onResume,
   onDelete,
+  annotation,
+  onSaveAnnotation,
 }: SessionDetailProps) {
   const { t } = useTranslation();
   const detailRef = useRef<HTMLDivElement | null>(null);
@@ -86,10 +94,16 @@ export function SessionDetail({
   const messages = useMemo(
     () =>
       maskSecrets
-        ? rawMessages.map((m) => ({ ...m, content: redactSecrets(m.content) }))
+        ? rawMessages.map((m) => ({
+            ...m,
+            content: redactSecrets(m.content),
+            parts: m.parts ? maskParts(m.parts) : undefined,
+          }))
         : rawMessages,
     [rawMessages, maskSecrets],
   );
+  // AG-10: command output shown next to the command.
+  const toolResults = useMemo(() => collectToolResults(messages), [messages]);
 
   const virtualizer = useVirtualizer({
     count: messages.length,
@@ -246,6 +260,13 @@ export function SessionDetail({
                     </Tooltip>
                   )}
                 </div>
+                {onSaveAnnotation && (
+                  <SessionAnnotationEditor
+                    session={selectedSession}
+                    annotation={annotation}
+                    onSave={onSaveAnnotation}
+                  />
+                )}
               </div>
 
               {/* 右侧：操作按钮组 */}
@@ -404,6 +425,7 @@ export function SessionDetail({
                             message={messages[virtualRow.index]}
                             isActive={activeMessageIndex === virtualRow.index}
                             searchQuery={search}
+                            toolResults={toolResults}
                             onCopy={handleMessageCopy}
                           />
                         </div>

@@ -20,5 +20,6 @@ We record significant technical decisions here (DX-06). Copy [0000-template.md](
 | [0014](0014-shared-config-ownership.md) | Writing into files CC Switch does not own (ownership records, in-place edits, no shared secrets) |
 | [0015](0015-live-overlay-and-launcher.md) | Live-config overlay for agent settings; unswitched CLI launcher |
 | [0016](0016-route-planning-and-provider-transport.md) | One route planner, per-provider transport, and scanned prompts |
+| [0017](0017-project-pins-and-agent-libraries.md) | Per-project provider pins (recorded keys, proxy rules) and file-based agent libraries |
 | [0018](0018-request-scoped-budgets-and-status-line.md) | Request-scoped budgets, rolling windows and the Claude Code status line |
 | [0020](0020-passthrough-routes.md) | Passthrough routes (per provider) for additive and declarative apps |
