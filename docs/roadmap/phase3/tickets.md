@@ -1287,7 +1287,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] CI validates that every query references a metric `metrics.rs` emits.
+- [x] CI validates that every query references a metric `metrics.rs` emits.
 
 **Depends on:** —
 

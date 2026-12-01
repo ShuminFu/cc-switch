@@ -540,6 +540,112 @@ mod tests {
         assert!(check_exposition(bad_hist).is_err());
     }
 
+    /// Every sample name `render` can emit (histogram series included).
+    fn emitted_metric_names() -> std::collections::BTreeSet<String> {
+        reset_for_tests();
+        let mut sample = log("p", 200, 10);
+        sample.extras.request_tag = Some(crate::proxy::request_meta::TAG_CACHE_HIT.into());
+        observe_request_log(&sample);
+        observe_request_log(&log("p", 500, 10));
+        let text = render(&[("claude:p".into(), CircuitState::Closed)]);
+        reset_for_tests();
+        text.lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| l.split(['{', ' ']).next())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// `cc_switch_*` metric names in a PromQL expression (recording-rule
+    /// names such as `cc_switch:requests:rate5m` contain `:` and are skipped).
+    fn referenced_metrics(expr: &str) -> Vec<String> {
+        let re = regex::Regex::new(r"[A-Za-z0-9_:]*cc_switch[A-Za-z0-9_:]*").unwrap();
+        re.find_iter(expr)
+            .map(|m| m.as_str().to_string())
+            .filter(|m| !m.contains(':'))
+            .collect()
+    }
+
+    fn collect_queries(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    match (k.as_str(), v) {
+                        ("expr" | "query" | "definition", serde_json::Value::String(s)) => {
+                            out.push(s.clone())
+                        }
+                        _ => collect_queries(v, out),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| collect_queries(v, out)),
+            _ => {}
+        }
+    }
+
+    /// OB-09: every query of the Grafana dashboard (panels and template
+    /// variables) references only metrics this module emits.
+    #[test]
+    #[serial_test::serial]
+    fn grafana_dashboard_queries_reference_emitted_metrics() {
+        let emitted = emitted_metric_names();
+        assert!(emitted.contains("cc_switch_request_duration_seconds_bucket"));
+        let dashboard: serde_json::Value =
+            serde_json::from_str(include_str!("../../../integrations/grafana/cc-switch.json"))
+                .expect("dashboard is valid JSON");
+        let mut queries = Vec::new();
+        collect_queries(&dashboard["panels"], &mut queries);
+        collect_queries(&dashboard["templating"], &mut queries);
+        let promql: Vec<&String> = queries.iter().filter(|q| q.contains("cc_switch")).collect();
+        assert!(promql.len() >= 12, "{queries:?}");
+        for query in promql {
+            let names = referenced_metrics(query);
+            assert!(!names.is_empty(), "no metric in {query}");
+            for name in names {
+                assert!(
+                    emitted.contains(&name),
+                    "dashboard query uses {name}, which metrics.rs does not emit: {query}"
+                );
+            }
+        }
+        // Every panel except rows has at least one query.
+        for panel in dashboard["panels"].as_array().unwrap() {
+            if panel["type"] != "row" {
+                let targets = panel["targets"].as_array().map(Vec::len).unwrap_or(0);
+                assert!(targets > 0, "panel {} has no query", panel["title"]);
+            }
+        }
+    }
+
+    /// The Prometheus rules (PX-12) are held to the same check.
+    #[test]
+    #[serial_test::serial]
+    fn prometheus_rules_reference_emitted_metrics() {
+        let emitted = emitted_metric_names();
+        let rules: serde_json::Value = serde_yaml::from_str(include_str!(
+            "../../../integrations/prometheus/cc-switch.rules.yml"
+        ))
+        .expect("rules are valid YAML");
+        let mut queries = Vec::new();
+        collect_queries(&rules, &mut queries);
+        assert!(!queries.is_empty());
+        for query in &queries {
+            for name in referenced_metrics(query) {
+                assert!(emitted.contains(&name), "rules use {name}: {query}");
+            }
+        }
+    }
+
+    #[test]
+    fn query_scanner_finds_metric_names() {
+        assert_eq!(
+            referenced_metrics(
+                "sum(rate(cc_switch_requests_total{app=~\"$app\"}[5m])) / cc_switch:requests:rate5m"
+            ),
+            vec!["cc_switch_requests_total".to_string()]
+        );
+    }
+
     #[test]
     fn metrics_are_off_by_default() {
         let db = Database::memory().unwrap();
