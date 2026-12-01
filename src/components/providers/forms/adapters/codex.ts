@@ -12,6 +12,13 @@ import type { ProviderFormAdapter } from "./types";
 
 /** Codex provider form (REF-19). */
 export const codexAdapter: ProviderFormAdapter = {
+  capabilities: {
+    fullUrl: true,
+    modelRouting: true,
+    localProxyOverrides: true,
+    advancedConfig: true,
+  },
+
   presetEntries: () => indexedEntries("codex", codexProviderPresets),
 
   applyPreset: (entry, ctx) => {

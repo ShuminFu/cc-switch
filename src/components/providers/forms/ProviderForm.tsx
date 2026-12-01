@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  useCallback,
+  type ReactNode,
+} from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -105,6 +111,7 @@ import {
   isFullFormApp,
   providerFormAdapters,
   type ActivePreset,
+  type FullFormAppId,
   type PresetApplyContext,
 } from "./adapters";
 import { resolveManagedAccountId } from "@/lib/authBinding";
@@ -208,7 +215,8 @@ function ProviderFormFull({
   const [endpointAutoSelect, setEndpointAutoSelect] = useState<boolean>(
     () => initialData?.meta?.endpointAutoSelect ?? true,
   );
-  const supportsFullUrl = appId === "claude" || appId === "codex";
+  const adapter = providerFormAdapters[appId];
+  const supportsFullUrl = adapter.capabilities.fullUrl === true;
   const [localIsFullUrl, setLocalIsFullUrl] = useState<boolean>(() => {
     if (!supportsFullUrl) return false;
     return initialData?.meta?.isFullUrl ?? false;
@@ -247,7 +255,7 @@ function ProviderFormFull({
   const isAnyOmoCategory = isOmoCategory || isOmoSlimCategory;
   // 规则路由（PRX-F1）适用于经本地代理改写请求体的应用
   const supportsModelRouting =
-    !isAnyOmoCategory && (appId === "claude" || appId === "codex");
+    !isAnyOmoCategory && adapter.capabilities.modelRouting === true;
 
   useEffect(() => {
     setSelectedPresetId(initialData ? null : "custom");
@@ -576,7 +584,6 @@ function ProviderFormFull({
     [t],
   );
 
-  const adapter = providerFormAdapters[appId];
   const presetEntries = useMemo(() => adapter.presetEntries(), [adapter]);
 
   const {
@@ -780,38 +787,21 @@ function ProviderFormFull({
   } = useHermesLiveProviderIds(appId === "hermes");
 
   const additiveExistingProviderKeys = useMemo(() => {
-    if (appId === "opencode" && !isAnyOmoCategory) {
-      return Array.from(
-        new Set(
-          [...existingOpencodeKeys, ...opencodeLiveProviderIds].filter(
-            (key) => key !== providerId,
-          ),
-        ),
-      );
-    }
-
-    if (appId === "openclaw") {
-      return Array.from(
-        new Set(
-          [
-            ...openclawForm.existingOpenclawKeys,
-            ...openclawLiveProviderIds,
-          ].filter((key) => key !== providerId),
-        ),
-      );
-    }
-
-    if (appId === "hermes") {
-      return Array.from(
-        new Set(
-          [...hermesForm.existingHermesKeys, ...hermesLiveProviderIds].filter(
-            (key) => key !== providerId,
-          ),
-        ),
-      );
-    }
-
-    return [];
+    // 各追加式应用已占用的供应商标识（REF-19：按应用查表）
+    const takenKeys: Partial<Record<FullFormAppId, string[]>> = {
+      opencode: isAnyOmoCategory
+        ? undefined
+        : [...existingOpencodeKeys, ...opencodeLiveProviderIds],
+      openclaw: [
+        ...openclawForm.existingOpenclawKeys,
+        ...openclawLiveProviderIds,
+      ],
+      hermes: [...hermesForm.existingHermesKeys, ...hermesLiveProviderIds],
+    };
+    const keys = takenKeys[appId];
+    return keys
+      ? Array.from(new Set(keys.filter((key) => key !== providerId)))
+      : [];
   }, [
     appId,
     existingOpencodeKeys,
@@ -884,7 +874,8 @@ function ProviderFormFull({
   const [isCommonConfigModalOpen, setIsCommonConfigModalOpen] = useState(false);
 
   const shouldApplyLocalProxyRequestOverrides =
-    (appId === "claude" || appId === "codex") && category !== "official";
+    adapter.capabilities.localProxyOverrides === true &&
+    category !== "official";
 
   const translateMessage = (message: SubmitMessage): string => {
     if (!message.options) return t(message.key);
@@ -1312,6 +1303,377 @@ function ProviderFormFull({
     />
   );
 
+  // 各应用专属字段（REF-19：按应用查表，只渲染当前应用的那一项）
+  const appFields: Record<FullFormAppId, () => ReactNode> = {
+    claude: () => (
+      <ClaudeFormFields
+        providerId={providerId}
+        shouldShowApiKey={
+          (category !== "cloud_provider" ||
+            hasApiKeyField(form.getValues("settingsConfig"), "claude")) &&
+          shouldShowApiKey(form.getValues("settingsConfig"), isEditMode)
+        }
+        apiKey={apiKey}
+        onApiKeyChange={handleApiKeyChange}
+        category={category}
+        shouldShowApiKeyLink={shouldShowClaudeApiKeyLink}
+        websiteUrl={claudeWebsiteUrl}
+        isPartner={isClaudePartner}
+        partnerPromotionKey={claudePartnerPromotionKey}
+        isCopilotPreset={
+          templatePreset?.providerType === "github_copilot" ||
+          initialData?.meta?.providerType === "github_copilot" ||
+          baseUrl.includes("githubcopilot.com")
+        }
+        isCodexOauthPreset={
+          templatePreset?.providerType === "codex_oauth" ||
+          initialData?.meta?.providerType === "codex_oauth"
+        }
+        usesOAuth={
+          templatePreset?.requiresOAuth === true ||
+          templatePreset?.providerType === "github_copilot" ||
+          initialData?.meta?.providerType === "github_copilot" ||
+          baseUrl.includes("githubcopilot.com") ||
+          templatePreset?.providerType === "codex_oauth" ||
+          initialData?.meta?.providerType === "codex_oauth"
+        }
+        isCopilotAuthenticated={isCopilotAuthenticated}
+        selectedGitHubAccountId={selectedGitHubAccountId}
+        onGitHubAccountSelect={setSelectedGitHubAccountId}
+        isCodexOauthAuthenticated={isCodexOauthAuthenticated}
+        selectedCodexAccountId={selectedCodexAccountId}
+        onCodexAccountSelect={setSelectedCodexAccountId}
+        codexFastMode={codexFastMode}
+        onCodexFastModeChange={setCodexFastMode}
+        templateValueEntries={templateValueEntries}
+        templateValues={templateValues}
+        templatePresetName={templatePreset?.name || ""}
+        onTemplateValueChange={handleTemplateValueChange}
+        shouldShowSpeedTest={shouldShowSpeedTest}
+        baseUrl={baseUrl}
+        onBaseUrlChange={handleClaudeBaseUrlChange}
+        isEndpointModalOpen={isEndpointModalOpen}
+        onEndpointModalToggle={setIsEndpointModalOpen}
+        onCustomEndpointsChange={
+          isEditMode ? undefined : setDraftCustomEndpoints
+        }
+        autoSelect={endpointAutoSelect}
+        onAutoSelectChange={setEndpointAutoSelect}
+        showEndpointTools
+        shouldShowModelSelector={category !== "official"}
+        claudeModel={claudeModel}
+        defaultHaikuModel={defaultHaikuModel}
+        defaultHaikuModelName={defaultHaikuModelName}
+        defaultSonnetModel={defaultSonnetModel}
+        defaultSonnetModelName={defaultSonnetModelName}
+        defaultOpusModel={defaultOpusModel}
+        defaultOpusModelName={defaultOpusModelName}
+        defaultFableModel={defaultFableModel}
+        defaultFableModelName={defaultFableModelName}
+        subagentModel={subagentModel}
+        onModelChange={handleModelChange}
+        speedTestEndpoints={speedTestEndpoints}
+        apiFormat={localApiFormat}
+        onApiFormatChange={handleApiFormatChange}
+        apiKeyField={localApiKeyField}
+        onApiKeyFieldChange={handleApiKeyFieldChange}
+        isFullUrl={localIsFullUrl}
+        onFullUrlChange={setLocalIsFullUrl}
+        customUserAgent={customUserAgent}
+        onCustomUserAgentChange={setCustomUserAgent}
+        localProxyHeadersOverride={localProxyHeadersOverride}
+        onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
+        localProxyBodyOverride={localProxyBodyOverride}
+        onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
+      />
+    ),
+    codex: () => (
+      <CodexFormFields
+        providerId={providerId}
+        codexApiKey={codexApiKey}
+        onApiKeyChange={handleCodexApiKeyChange}
+        category={category}
+        shouldShowApiKeyLink={shouldShowCodexApiKeyLink}
+        websiteUrl={codexWebsiteUrl}
+        isPartner={isCodexPartner}
+        partnerPromotionKey={codexPartnerPromotionKey}
+        shouldShowSpeedTest={shouldShowSpeedTest}
+        codexBaseUrl={codexBaseUrl}
+        onBaseUrlChange={handleCodexBaseUrlChange}
+        isFullUrl={localIsFullUrl}
+        onFullUrlChange={setLocalIsFullUrl}
+        isEndpointModalOpen={isCodexEndpointModalOpen}
+        onEndpointModalToggle={setIsCodexEndpointModalOpen}
+        onCustomEndpointsChange={
+          isEditMode ? undefined : setDraftCustomEndpoints
+        }
+        autoSelect={endpointAutoSelect}
+        onAutoSelectChange={setEndpointAutoSelect}
+        codexModel={codexModel}
+        onModelChange={handleCodexModelChange}
+        apiFormat={localCodexApiFormat}
+        onApiFormatChange={handleCodexApiFormatChange}
+        anthropicAuthField={localCodexAnthropicAuthField}
+        onAnthropicAuthFieldChange={setLocalCodexAnthropicAuthField}
+        impersonateClaudeCode={localCodexImpersonateClaudeCode}
+        onImpersonateClaudeCodeChange={setLocalCodexImpersonateClaudeCode}
+        maxOutputTokens={localCodexMaxOutputTokens}
+        onMaxOutputTokensChange={setLocalCodexMaxOutputTokens}
+        codexChatReasoning={codexChatReasoning}
+        onCodexChatReasoningChange={setCodexChatReasoning}
+        promptCacheRouting={promptCacheRouting}
+        onPromptCacheRoutingChange={setPromptCacheRouting}
+        catalogModels={codexCatalogModels}
+        onCatalogModelsChange={setCodexCatalogModels}
+        speedTestEndpoints={speedTestEndpoints}
+        customUserAgent={customUserAgent}
+        onCustomUserAgentChange={setCustomUserAgent}
+        localProxyHeadersOverride={localProxyHeadersOverride}
+        onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
+        localProxyBodyOverride={localProxyBodyOverride}
+        onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
+      />
+    ),
+    gemini: () => (
+      <GeminiFormFields
+        providerId={providerId}
+        shouldShowApiKey={shouldShowApiKey(
+          form.getValues("settingsConfig"),
+          isEditMode,
+        )}
+        apiKey={geminiApiKey}
+        onApiKeyChange={handleGeminiApiKeyChange}
+        category={category}
+        shouldShowApiKeyLink={shouldShowGeminiApiKeyLink}
+        websiteUrl={geminiWebsiteUrl}
+        isPartner={isGeminiPartner}
+        partnerPromotionKey={geminiPartnerPromotionKey}
+        shouldShowSpeedTest={shouldShowSpeedTest}
+        baseUrl={geminiBaseUrl}
+        onBaseUrlChange={handleGeminiBaseUrlChange}
+        isEndpointModalOpen={isEndpointModalOpen}
+        onEndpointModalToggle={setIsEndpointModalOpen}
+        onCustomEndpointsChange={setDraftCustomEndpoints}
+        autoSelect={endpointAutoSelect}
+        onAutoSelectChange={setEndpointAutoSelect}
+        shouldShowModelField={true}
+        model={geminiModel}
+        onModelChange={handleGeminiModelChange}
+        speedTestEndpoints={speedTestEndpoints}
+      />
+    ),
+    opencode: () =>
+      isAnyOmoCategory ? (
+        <OmoFormFields
+          modelOptions={omoModelOptions}
+          modelVariantsMap={omoModelVariantsMap}
+          presetMetaMap={omoPresetMetaMap}
+          agents={omoDraft.omoAgents}
+          onAgentsChange={omoDraft.setOmoAgents}
+          categories={category === "omo" ? omoDraft.omoCategories : undefined}
+          onCategoriesChange={
+            category === "omo" ? omoDraft.setOmoCategories : undefined
+          }
+          otherFieldsStr={omoDraft.omoOtherFieldsStr}
+          onOtherFieldsStrChange={omoDraft.setOmoOtherFieldsStr}
+          isSlim={category === "omo-slim"}
+        />
+      ) : (
+        <OpenCodeFormFields
+          npm={opencodeForm.opencodeNpm}
+          onNpmChange={opencodeForm.handleOpencodeNpmChange}
+          apiKey={opencodeForm.opencodeApiKey}
+          onApiKeyChange={opencodeForm.handleOpencodeApiKeyChange}
+          category={category}
+          shouldShowApiKeyLink={shouldShowOpencodeApiKeyLink}
+          websiteUrl={opencodeWebsiteUrl}
+          isPartner={isOpencodePartner}
+          partnerPromotionKey={opencodePartnerPromotionKey}
+          baseUrl={opencodeForm.opencodeBaseUrl}
+          onBaseUrlChange={opencodeForm.handleOpencodeBaseUrlChange}
+          headers={opencodeForm.opencodeHeaders}
+          onHeadersChange={opencodeForm.handleOpencodeHeadersChange}
+          models={opencodeForm.opencodeModels}
+          onModelsChange={opencodeForm.handleOpencodeModelsChange}
+          extraOptions={opencodeForm.opencodeExtraOptions}
+          onExtraOptionsChange={opencodeForm.handleOpencodeExtraOptionsChange}
+        />
+      ),
+    openclaw: () => (
+      <OpenClawFormFields
+        baseUrl={openclawForm.openclawBaseUrl}
+        onBaseUrlChange={openclawForm.handleOpenclawBaseUrlChange}
+        apiKey={openclawForm.openclawApiKey}
+        onApiKeyChange={openclawForm.handleOpenclawApiKeyChange}
+        category={category}
+        shouldShowApiKeyLink={shouldShowOpenclawApiKeyLink}
+        websiteUrl={openclawWebsiteUrl}
+        isPartner={isOpenclawPartner}
+        partnerPromotionKey={openclawPartnerPromotionKey}
+        api={openclawForm.openclawApi}
+        onApiChange={openclawForm.handleOpenclawApiChange}
+        models={openclawForm.openclawModels}
+        onModelsChange={openclawForm.handleOpenclawModelsChange}
+        userAgent={openclawForm.openclawUserAgent}
+        onUserAgentChange={openclawForm.handleOpenclawUserAgentChange}
+      />
+    ),
+    hermes: () => (
+      <HermesFormFields
+        baseUrl={hermesForm.hermesBaseUrl}
+        onBaseUrlChange={hermesForm.handleHermesBaseUrlChange}
+        apiKey={hermesForm.hermesApiKey}
+        onApiKeyChange={hermesForm.handleHermesApiKeyChange}
+        category={category}
+        shouldShowApiKeyLink={shouldShowHermesApiKeyLink}
+        websiteUrl={hermesWebsiteUrl}
+        isPartner={isHermesPartner}
+        partnerPromotionKey={hermesPartnerPromotionKey}
+        apiMode={hermesForm.hermesApiMode}
+        onApiModeChange={hermesForm.handleHermesApiModeChange}
+        models={hermesForm.hermesModels}
+        onModelsChange={hermesForm.handleHermesModelsChange}
+        rateLimitDelay={hermesForm.hermesRateLimitDelay}
+        onRateLimitDelayChange={hermesForm.handleHermesRateLimitDelayChange}
+      />
+    ),
+  };
+
+  // 配置编辑器：各应用使用不同的编辑器（REF-19：按应用查表）
+  const additiveJsonEditor = (placeholder: string) => (
+    <>
+      <div className="space-y-2">
+        <Label htmlFor="settingsConfig">{t("provider.configJson")}</Label>
+        <JsonEditor
+          value={form.getValues("settingsConfig")}
+          onChange={(config) => form.setValue("settingsConfig", config)}
+          placeholder={placeholder}
+          rows={14}
+          showValidation={true}
+          language="json"
+          darkMode={isDarkMode}
+        />
+      </div>
+      {settingsConfigErrorField}
+    </>
+  );
+  const configEditors: Record<FullFormAppId, () => ReactNode> = {
+    codex: () => (
+      <>
+        <CodexConfigEditor
+          authValue={codexAuth}
+          configValue={codexConfig}
+          providerName={form.watch("name")}
+          showRemoteCompaction={category !== "official"}
+          isProxyTakeover={isProxyTakeover}
+          onAuthChange={setCodexAuth}
+          onConfigChange={handleCodexConfigChange}
+          useCommonConfig={useCodexCommonConfigFlag}
+          onCommonConfigToggle={handleCodexCommonConfigToggle}
+          commonConfigSnippet={codexCommonConfigSnippet}
+          onCommonConfigSnippetChange={handleCodexCommonConfigSnippetChange}
+          onCommonConfigErrorClear={clearCodexCommonConfigError}
+          commonConfigError={codexCommonConfigError}
+          authError={codexAuthError}
+          configError={codexConfigError}
+          onExtract={handleCodexExtract}
+          isExtracting={isCodexExtracting}
+        />
+        {settingsConfigErrorField}
+      </>
+    ),
+    gemini: () => (
+      <>
+        <GeminiConfigEditor
+          envValue={geminiEnv}
+          configValue={geminiConfig}
+          onEnvChange={handleGeminiEnvChange}
+          onConfigChange={handleGeminiConfigChange}
+          useCommonConfig={useGeminiCommonConfigFlag}
+          onCommonConfigToggle={handleGeminiCommonConfigToggle}
+          commonConfigSnippet={geminiCommonConfigSnippet}
+          onCommonConfigSnippetChange={handleGeminiCommonConfigSnippetChange}
+          onCommonConfigErrorClear={clearGeminiCommonConfigError}
+          commonConfigError={geminiCommonConfigError}
+          envError={envError}
+          configError={geminiConfigError}
+          onExtract={handleGeminiExtract}
+          isExtracting={isGeminiExtracting}
+        />
+        {settingsConfigErrorField}
+      </>
+    ),
+    opencode: () =>
+      isAnyOmoCategory ? (
+        <div className="space-y-2">
+          <Label>{t("provider.configJson")}</Label>
+          <JsonEditor
+            value={omoDraft.mergedOmoJsonPreview}
+            onChange={() => {}}
+            rows={14}
+            showValidation={false}
+            language="json"
+            darkMode={isDarkMode}
+          />
+        </div>
+      ) : (
+        <>
+          <div className="space-y-2">
+            <Label htmlFor="settingsConfig">{t("provider.configJson")}</Label>
+            <JsonEditor
+              value={form.getValues("settingsConfig")}
+              onChange={(config) => form.setValue("settingsConfig", config)}
+              placeholder={`{
+          "npm": "@ai-sdk/openai-compatible",
+          "options": {
+            "baseURL": "https://your-api-endpoint.com",
+            "apiKey": "your-api-key-here"
+          },
+          "models": {}
+        }`}
+              rows={14}
+              showValidation={true}
+              language="json"
+              darkMode={isDarkMode}
+            />
+          </div>
+          {settingsConfigErrorField}
+        </>
+      ),
+    openclaw: () =>
+      additiveJsonEditor(`{
+  "baseUrl": "https://api.example.com/v1",
+  "apiKey": "your-api-key-here",
+  "api": "openai-completions",
+  "models": []
+}`),
+    hermes: () =>
+      additiveJsonEditor(`{
+  "name": "my-provider",
+  "base_url": "https://api.example.com/v1",
+  "api_key": ""
+}`),
+    claude: () => (
+      <>
+        <CommonConfigEditor
+          value={form.getValues("settingsConfig")}
+          onChange={(value) => form.setValue("settingsConfig", value)}
+          useCommonConfig={useCommonConfig}
+          onCommonConfigToggle={handleCommonConfigToggle}
+          commonConfigSnippet={commonConfigSnippet}
+          onCommonConfigSnippetChange={handleCommonConfigSnippetChange}
+          commonConfigError={commonConfigError}
+          onEditClick={() => setIsCommonConfigModalOpen(true)}
+          isModalOpen={isCommonConfigModalOpen}
+          onModalClose={() => setIsCommonConfigModalOpen(false)}
+          onExtract={handleClaudeExtract}
+          isExtracting={isClaudeExtracting}
+        />
+        {settingsConfigErrorField}
+      </>
+    ),
+  };
+
   return (
     <>
       <Form {...form}>
@@ -1348,400 +1710,9 @@ function ProviderFormFull({
             }
           />
 
-          {appId === "claude" && (
-            <ClaudeFormFields
-              providerId={providerId}
-              shouldShowApiKey={
-                (category !== "cloud_provider" ||
-                  hasApiKeyField(form.getValues("settingsConfig"), "claude")) &&
-                shouldShowApiKey(form.getValues("settingsConfig"), isEditMode)
-              }
-              apiKey={apiKey}
-              onApiKeyChange={handleApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowClaudeApiKeyLink}
-              websiteUrl={claudeWebsiteUrl}
-              isPartner={isClaudePartner}
-              partnerPromotionKey={claudePartnerPromotionKey}
-              isCopilotPreset={
-                templatePreset?.providerType === "github_copilot" ||
-                initialData?.meta?.providerType === "github_copilot" ||
-                baseUrl.includes("githubcopilot.com")
-              }
-              isCodexOauthPreset={
-                templatePreset?.providerType === "codex_oauth" ||
-                initialData?.meta?.providerType === "codex_oauth"
-              }
-              usesOAuth={
-                templatePreset?.requiresOAuth === true ||
-                templatePreset?.providerType === "github_copilot" ||
-                initialData?.meta?.providerType === "github_copilot" ||
-                baseUrl.includes("githubcopilot.com") ||
-                templatePreset?.providerType === "codex_oauth" ||
-                initialData?.meta?.providerType === "codex_oauth"
-              }
-              isCopilotAuthenticated={isCopilotAuthenticated}
-              selectedGitHubAccountId={selectedGitHubAccountId}
-              onGitHubAccountSelect={setSelectedGitHubAccountId}
-              isCodexOauthAuthenticated={isCodexOauthAuthenticated}
-              selectedCodexAccountId={selectedCodexAccountId}
-              onCodexAccountSelect={setSelectedCodexAccountId}
-              codexFastMode={codexFastMode}
-              onCodexFastModeChange={setCodexFastMode}
-              templateValueEntries={templateValueEntries}
-              templateValues={templateValues}
-              templatePresetName={templatePreset?.name || ""}
-              onTemplateValueChange={handleTemplateValueChange}
-              shouldShowSpeedTest={shouldShowSpeedTest}
-              baseUrl={baseUrl}
-              onBaseUrlChange={handleClaudeBaseUrlChange}
-              isEndpointModalOpen={isEndpointModalOpen}
-              onEndpointModalToggle={setIsEndpointModalOpen}
-              onCustomEndpointsChange={
-                isEditMode ? undefined : setDraftCustomEndpoints
-              }
-              autoSelect={endpointAutoSelect}
-              onAutoSelectChange={setEndpointAutoSelect}
-              showEndpointTools
-              shouldShowModelSelector={category !== "official"}
-              claudeModel={claudeModel}
-              defaultHaikuModel={defaultHaikuModel}
-              defaultHaikuModelName={defaultHaikuModelName}
-              defaultSonnetModel={defaultSonnetModel}
-              defaultSonnetModelName={defaultSonnetModelName}
-              defaultOpusModel={defaultOpusModel}
-              defaultOpusModelName={defaultOpusModelName}
-              defaultFableModel={defaultFableModel}
-              defaultFableModelName={defaultFableModelName}
-              subagentModel={subagentModel}
-              onModelChange={handleModelChange}
-              speedTestEndpoints={speedTestEndpoints}
-              apiFormat={localApiFormat}
-              onApiFormatChange={handleApiFormatChange}
-              apiKeyField={localApiKeyField}
-              onApiKeyFieldChange={handleApiKeyFieldChange}
-              isFullUrl={localIsFullUrl}
-              onFullUrlChange={setLocalIsFullUrl}
-              customUserAgent={customUserAgent}
-              onCustomUserAgentChange={setCustomUserAgent}
-              localProxyHeadersOverride={localProxyHeadersOverride}
-              onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
-              localProxyBodyOverride={localProxyBodyOverride}
-              onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
-            />
-          )}
+          {appFields[appId]()}
 
-          {appId === "codex" && (
-            <CodexFormFields
-              providerId={providerId}
-              codexApiKey={codexApiKey}
-              onApiKeyChange={handleCodexApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowCodexApiKeyLink}
-              websiteUrl={codexWebsiteUrl}
-              isPartner={isCodexPartner}
-              partnerPromotionKey={codexPartnerPromotionKey}
-              shouldShowSpeedTest={shouldShowSpeedTest}
-              codexBaseUrl={codexBaseUrl}
-              onBaseUrlChange={handleCodexBaseUrlChange}
-              isFullUrl={localIsFullUrl}
-              onFullUrlChange={setLocalIsFullUrl}
-              isEndpointModalOpen={isCodexEndpointModalOpen}
-              onEndpointModalToggle={setIsCodexEndpointModalOpen}
-              onCustomEndpointsChange={
-                isEditMode ? undefined : setDraftCustomEndpoints
-              }
-              autoSelect={endpointAutoSelect}
-              onAutoSelectChange={setEndpointAutoSelect}
-              codexModel={codexModel}
-              onModelChange={handleCodexModelChange}
-              apiFormat={localCodexApiFormat}
-              onApiFormatChange={handleCodexApiFormatChange}
-              anthropicAuthField={localCodexAnthropicAuthField}
-              onAnthropicAuthFieldChange={setLocalCodexAnthropicAuthField}
-              impersonateClaudeCode={localCodexImpersonateClaudeCode}
-              onImpersonateClaudeCodeChange={setLocalCodexImpersonateClaudeCode}
-              maxOutputTokens={localCodexMaxOutputTokens}
-              onMaxOutputTokensChange={setLocalCodexMaxOutputTokens}
-              codexChatReasoning={codexChatReasoning}
-              onCodexChatReasoningChange={setCodexChatReasoning}
-              promptCacheRouting={promptCacheRouting}
-              onPromptCacheRoutingChange={setPromptCacheRouting}
-              catalogModels={codexCatalogModels}
-              onCatalogModelsChange={setCodexCatalogModels}
-              speedTestEndpoints={speedTestEndpoints}
-              customUserAgent={customUserAgent}
-              onCustomUserAgentChange={setCustomUserAgent}
-              localProxyHeadersOverride={localProxyHeadersOverride}
-              onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
-              localProxyBodyOverride={localProxyBodyOverride}
-              onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
-            />
-          )}
-
-          {appId === "gemini" && (
-            <GeminiFormFields
-              providerId={providerId}
-              shouldShowApiKey={shouldShowApiKey(
-                form.getValues("settingsConfig"),
-                isEditMode,
-              )}
-              apiKey={geminiApiKey}
-              onApiKeyChange={handleGeminiApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowGeminiApiKeyLink}
-              websiteUrl={geminiWebsiteUrl}
-              isPartner={isGeminiPartner}
-              partnerPromotionKey={geminiPartnerPromotionKey}
-              shouldShowSpeedTest={shouldShowSpeedTest}
-              baseUrl={geminiBaseUrl}
-              onBaseUrlChange={handleGeminiBaseUrlChange}
-              isEndpointModalOpen={isEndpointModalOpen}
-              onEndpointModalToggle={setIsEndpointModalOpen}
-              onCustomEndpointsChange={setDraftCustomEndpoints}
-              autoSelect={endpointAutoSelect}
-              onAutoSelectChange={setEndpointAutoSelect}
-              shouldShowModelField={true}
-              model={geminiModel}
-              onModelChange={handleGeminiModelChange}
-              speedTestEndpoints={speedTestEndpoints}
-            />
-          )}
-
-          {appId === "opencode" && !isAnyOmoCategory && (
-            <OpenCodeFormFields
-              npm={opencodeForm.opencodeNpm}
-              onNpmChange={opencodeForm.handleOpencodeNpmChange}
-              apiKey={opencodeForm.opencodeApiKey}
-              onApiKeyChange={opencodeForm.handleOpencodeApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowOpencodeApiKeyLink}
-              websiteUrl={opencodeWebsiteUrl}
-              isPartner={isOpencodePartner}
-              partnerPromotionKey={opencodePartnerPromotionKey}
-              baseUrl={opencodeForm.opencodeBaseUrl}
-              onBaseUrlChange={opencodeForm.handleOpencodeBaseUrlChange}
-              headers={opencodeForm.opencodeHeaders}
-              onHeadersChange={opencodeForm.handleOpencodeHeadersChange}
-              models={opencodeForm.opencodeModels}
-              onModelsChange={opencodeForm.handleOpencodeModelsChange}
-              extraOptions={opencodeForm.opencodeExtraOptions}
-              onExtraOptionsChange={
-                opencodeForm.handleOpencodeExtraOptionsChange
-              }
-            />
-          )}
-
-          {appId === "opencode" &&
-            (category === "omo" || category === "omo-slim") && (
-              <OmoFormFields
-                modelOptions={omoModelOptions}
-                modelVariantsMap={omoModelVariantsMap}
-                presetMetaMap={omoPresetMetaMap}
-                agents={omoDraft.omoAgents}
-                onAgentsChange={omoDraft.setOmoAgents}
-                categories={
-                  category === "omo" ? omoDraft.omoCategories : undefined
-                }
-                onCategoriesChange={
-                  category === "omo" ? omoDraft.setOmoCategories : undefined
-                }
-                otherFieldsStr={omoDraft.omoOtherFieldsStr}
-                onOtherFieldsStrChange={omoDraft.setOmoOtherFieldsStr}
-                isSlim={category === "omo-slim"}
-              />
-            )}
-
-          {/* OpenClaw 专属字段 */}
-          {appId === "openclaw" && (
-            <OpenClawFormFields
-              baseUrl={openclawForm.openclawBaseUrl}
-              onBaseUrlChange={openclawForm.handleOpenclawBaseUrlChange}
-              apiKey={openclawForm.openclawApiKey}
-              onApiKeyChange={openclawForm.handleOpenclawApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowOpenclawApiKeyLink}
-              websiteUrl={openclawWebsiteUrl}
-              isPartner={isOpenclawPartner}
-              partnerPromotionKey={openclawPartnerPromotionKey}
-              api={openclawForm.openclawApi}
-              onApiChange={openclawForm.handleOpenclawApiChange}
-              models={openclawForm.openclawModels}
-              onModelsChange={openclawForm.handleOpenclawModelsChange}
-              userAgent={openclawForm.openclawUserAgent}
-              onUserAgentChange={openclawForm.handleOpenclawUserAgentChange}
-            />
-          )}
-
-          {/* Hermes 专属字段 */}
-          {appId === "hermes" && (
-            <HermesFormFields
-              baseUrl={hermesForm.hermesBaseUrl}
-              onBaseUrlChange={hermesForm.handleHermesBaseUrlChange}
-              apiKey={hermesForm.hermesApiKey}
-              onApiKeyChange={hermesForm.handleHermesApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowHermesApiKeyLink}
-              websiteUrl={hermesWebsiteUrl}
-              isPartner={isHermesPartner}
-              partnerPromotionKey={hermesPartnerPromotionKey}
-              apiMode={hermesForm.hermesApiMode}
-              onApiModeChange={hermesForm.handleHermesApiModeChange}
-              models={hermesForm.hermesModels}
-              onModelsChange={hermesForm.handleHermesModelsChange}
-              rateLimitDelay={hermesForm.hermesRateLimitDelay}
-              onRateLimitDelayChange={
-                hermesForm.handleHermesRateLimitDelayChange
-              }
-            />
-          )}
-
-          {/* 配置编辑器：Codex、Claude、Gemini 分别使用不同的编辑器 */}
-          {appId === "codex" ? (
-            <>
-              <CodexConfigEditor
-                authValue={codexAuth}
-                configValue={codexConfig}
-                providerName={form.watch("name")}
-                showRemoteCompaction={category !== "official"}
-                isProxyTakeover={isProxyTakeover}
-                onAuthChange={setCodexAuth}
-                onConfigChange={handleCodexConfigChange}
-                useCommonConfig={useCodexCommonConfigFlag}
-                onCommonConfigToggle={handleCodexCommonConfigToggle}
-                commonConfigSnippet={codexCommonConfigSnippet}
-                onCommonConfigSnippetChange={
-                  handleCodexCommonConfigSnippetChange
-                }
-                onCommonConfigErrorClear={clearCodexCommonConfigError}
-                commonConfigError={codexCommonConfigError}
-                authError={codexAuthError}
-                configError={codexConfigError}
-                onExtract={handleCodexExtract}
-                isExtracting={isCodexExtracting}
-              />
-              {settingsConfigErrorField}
-            </>
-          ) : appId === "gemini" ? (
-            <>
-              <GeminiConfigEditor
-                envValue={geminiEnv}
-                configValue={geminiConfig}
-                onEnvChange={handleGeminiEnvChange}
-                onConfigChange={handleGeminiConfigChange}
-                useCommonConfig={useGeminiCommonConfigFlag}
-                onCommonConfigToggle={handleGeminiCommonConfigToggle}
-                commonConfigSnippet={geminiCommonConfigSnippet}
-                onCommonConfigSnippetChange={
-                  handleGeminiCommonConfigSnippetChange
-                }
-                onCommonConfigErrorClear={clearGeminiCommonConfigError}
-                commonConfigError={geminiCommonConfigError}
-                envError={envError}
-                configError={geminiConfigError}
-                onExtract={handleGeminiExtract}
-                isExtracting={isGeminiExtracting}
-              />
-              {settingsConfigErrorField}
-            </>
-          ) : appId === "opencode" &&
-            (category === "omo" || category === "omo-slim") ? (
-            <div className="space-y-2">
-              <Label>{t("provider.configJson")}</Label>
-              <JsonEditor
-                value={omoDraft.mergedOmoJsonPreview}
-                onChange={() => {}}
-                rows={14}
-                showValidation={false}
-                language="json"
-                darkMode={isDarkMode}
-              />
-            </div>
-          ) : appId === "opencode" &&
-            category !== "omo" &&
-            category !== "omo-slim" ? (
-            <>
-              <div className="space-y-2">
-                <Label htmlFor="settingsConfig">
-                  {t("provider.configJson")}
-                </Label>
-                <JsonEditor
-                  value={form.getValues("settingsConfig")}
-                  onChange={(config) => form.setValue("settingsConfig", config)}
-                  placeholder={`{
-  "npm": "@ai-sdk/openai-compatible",
-  "options": {
-    "baseURL": "https://your-api-endpoint.com",
-    "apiKey": "your-api-key-here"
-  },
-  "models": {}
-}`}
-                  rows={14}
-                  showValidation={true}
-                  language="json"
-                  darkMode={isDarkMode}
-                />
-              </div>
-              {settingsConfigErrorField}
-            </>
-          ) : appId === "openclaw" || appId === "hermes" ? (
-            <>
-              <div className="space-y-2">
-                <Label htmlFor="settingsConfig">
-                  {t("provider.configJson")}
-                </Label>
-                <JsonEditor
-                  value={form.getValues("settingsConfig")}
-                  onChange={(config) => form.setValue("settingsConfig", config)}
-                  placeholder={
-                    appId === "hermes"
-                      ? `{
-  "name": "my-provider",
-  "base_url": "https://api.example.com/v1",
-  "api_key": ""
-}`
-                      : `{
-  "baseUrl": "https://api.example.com/v1",
-  "apiKey": "your-api-key-here",
-  "api": "openai-completions",
-  "models": []
-}`
-                  }
-                  rows={14}
-                  showValidation={true}
-                  language="json"
-                  darkMode={isDarkMode}
-                />
-              </div>
-              <FormField
-                control={form.control}
-                name="settingsConfig"
-                render={() => (
-                  <FormItem className="space-y-0">
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </>
-          ) : (
-            <>
-              <CommonConfigEditor
-                value={form.getValues("settingsConfig")}
-                onChange={(value) => form.setValue("settingsConfig", value)}
-                useCommonConfig={useCommonConfig}
-                onCommonConfigToggle={handleCommonConfigToggle}
-                commonConfigSnippet={commonConfigSnippet}
-                onCommonConfigSnippetChange={handleCommonConfigSnippetChange}
-                commonConfigError={commonConfigError}
-                onEditClick={() => setIsCommonConfigModalOpen(true)}
-                isModalOpen={isCommonConfigModalOpen}
-                onModalClose={() => setIsCommonConfigModalOpen(false)}
-                onExtract={handleClaudeExtract}
-                isExtracting={isClaudeExtracting}
-              />
-              {settingsConfigErrorField}
-            </>
-          )}
+          {configEditors[appId]()}
 
           {supportsModelRouting && (
             <ModelRoutingRulesEditor
@@ -1752,17 +1723,14 @@ function ProviderFormFull({
             />
           )}
 
-          {!isAnyOmoCategory &&
-            appId !== "opencode" &&
-            appId !== "openclaw" &&
-            appId !== "hermes" && (
-              <ProviderAdvancedConfig
-                pricingConfig={pricingConfig}
-                onPricingConfigChange={setPricingConfig}
-                budgetConfig={budgetConfig}
-                onBudgetConfigChange={setBudgetConfig}
-              />
-            )}
+          {!isAnyOmoCategory && adapter.capabilities.advancedConfig && (
+            <ProviderAdvancedConfig
+              pricingConfig={pricingConfig}
+              onPricingConfigChange={setPricingConfig}
+              budgetConfig={budgetConfig}
+              onBudgetConfigChange={setBudgetConfig}
+            />
+          )}
 
           {showButtons && (
             <div className="flex justify-end gap-2">

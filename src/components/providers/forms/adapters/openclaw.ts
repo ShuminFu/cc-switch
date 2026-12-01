@@ -7,6 +7,8 @@ import type { ProviderFormAdapter } from "./types";
 
 /** OpenClaw provider form (REF-19). */
 export const openclawAdapter: ProviderFormAdapter = {
+  capabilities: {},
+
   presetEntries: () => indexedEntries("openclaw", openclawProviderPresets),
 
   applyPreset: (entry, ctx) => {

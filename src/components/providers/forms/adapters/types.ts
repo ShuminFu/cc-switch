@@ -100,6 +100,17 @@ export interface PresetApplyContext {
  * by app id instead of branching on `appId === "…"`.
  */
 export interface ProviderFormAdapter {
+  /** Static per-app capabilities of the form; absent means "no". */
+  capabilities: {
+    /** Base URL may be a full endpoint (meta.isFullUrl). */
+    fullUrl?: boolean;
+    /** Model routing rules (PRX-F1): requests are rewritten by the local proxy. */
+    modelRouting?: boolean;
+    /** Local proxy request header/body overrides (non-official providers only). */
+    localProxyOverrides?: boolean;
+    /** Pricing / budget section (ProviderAdvancedConfig). */
+    advancedConfig?: boolean;
+  };
   /** Preset entries offered by the selector, in display order. */
   presetEntries: () => PresetEntry[];
   /**

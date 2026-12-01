@@ -7,6 +7,8 @@ import type { ProviderFormAdapter } from "./types";
 
 /** OpenCode provider form, including the OMO / OMO Slim categories (REF-19). */
 export const opencodeAdapter: ProviderFormAdapter = {
+  capabilities: {},
+
   presetEntries: () => indexedEntries("opencode", opencodeProviderPresets),
 
   applyPreset: (entry, ctx) => {

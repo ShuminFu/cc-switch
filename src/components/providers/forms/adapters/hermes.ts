@@ -7,6 +7,8 @@ import type { ProviderFormAdapter } from "./types";
 
 /** Hermes Agent provider form (REF-19). */
 export const hermesAdapter: ProviderFormAdapter = {
+  capabilities: {},
+
   presetEntries: () => indexedEntries("hermes", hermesProviderPresets),
 
   applyPreset: (entry, ctx) => {

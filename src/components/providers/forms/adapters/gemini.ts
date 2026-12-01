@@ -8,6 +8,8 @@ import type { ProviderFormAdapter } from "./types";
 
 /** Gemini CLI provider form (REF-19). */
 export const geminiAdapter: ProviderFormAdapter = {
+  capabilities: { advancedConfig: true },
+
   presetEntries: () => indexedEntries("gemini", geminiProviderPresets),
 
   applyPreset: (entry, ctx) => {

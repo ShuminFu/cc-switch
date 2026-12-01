@@ -8,6 +8,13 @@ import type { ProviderFormAdapter } from "./types";
 
 /** Claude Code provider form (REF-19). */
 export const claudeAdapter: ProviderFormAdapter = {
+  capabilities: {
+    fullUrl: true,
+    modelRouting: true,
+    localProxyOverrides: true,
+    advancedConfig: true,
+  },
+
   presetEntries: () =>
     indexedEntries(
       "claude",
