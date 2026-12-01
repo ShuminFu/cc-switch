@@ -149,8 +149,14 @@ impl CostCalculator {
             Decimal::from(usage.output_tokens) * pricing.output_cost_per_million / million;
         let cache_read_cost =
             Decimal::from(usage.cache_read_tokens) * pricing.cache_read_cost_per_million / million;
-        let cache_creation_cost = Decimal::from(usage.cache_creation_tokens)
+        // CCS-1004: 1-hour cache writes cost more than 5-minute ones.
+        let one_hour = usage
+            .cache_creation_1h_tokens
+            .min(usage.cache_creation_tokens);
+        let five_min = usage.cache_creation_tokens - one_hour;
+        let cache_creation_cost = (Decimal::from(five_min)
             * pricing.cache_creation_cost_per_million
+            + Decimal::from(one_hour) * pricing.cache_creation_1h_cost_per_million())
             / million;
 
         // 总成本 = 各项基础成本之和 × 倍率
@@ -201,11 +207,120 @@ impl ModelPricing {
             cache_creation_cost_per_million: Decimal::from_str(cache_creation)?,
         })
     }
+
+    /// Price of 1-hour prompt-cache writes (CCS-1004): 2x the input price,
+    /// as Anthropic bills them (5-minute writes are 1.25x and use
+    /// `cache_creation_cost_per_million`).
+    pub fn cache_creation_1h_cost_per_million(&self) -> Decimal {
+        self.input_cost_per_million * CACHE_WRITE_1H_INPUT_MULTIPLIER
+    }
 }
+
+/// 1-hour cache writes cost this many times the input price.
+pub const CACHE_WRITE_1H_INPUT_MULTIPLIER: Decimal = Decimal::TWO;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CCS-1004 AC: a golden body with 1,000 1-hour cache-write tokens is
+    /// priced at the 1-hour rate (2x input); a mixed 5 m / 1 h body is split.
+    #[test]
+    fn one_hour_cache_writes_are_priced_at_the_one_hour_rate() {
+        let pricing = ModelPricing::from_strings("3", "15", "0.3", "3.75").unwrap();
+        let body = serde_json::json!({
+            "id": "msg_1h",
+            "model": "claude-test",
+            "usage": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 1000,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 0,
+                    "ephemeral_1h_input_tokens": 1000
+                }
+            }
+        });
+        let usage = TokenUsage::from_claude_response(&body).unwrap();
+        assert_eq!(usage.cache_creation_tokens, 1000);
+        assert_eq!(usage.cache_creation_1h_tokens, 1000);
+        let cost = CostCalculator::calculate(&usage, &pricing, Decimal::ONE);
+        // 1000 * $6 / M
+        assert_eq!(
+            cost.cache_creation_cost,
+            Decimal::from_str("0.006").unwrap()
+        );
+        assert_eq!(cost.total_cost, Decimal::from_str("0.006").unwrap());
+
+        let mixed = serde_json::json!({
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 3000,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 2000,
+                    "ephemeral_1h_input_tokens": 1000
+                }
+            }
+        });
+        let usage = TokenUsage::from_claude_response(&mixed).unwrap();
+        assert_eq!(usage.cache_creation_tokens, 3000);
+        assert_eq!(usage.cache_creation_1h_tokens, 1000);
+        let cost = CostCalculator::calculate(&usage, &pricing, Decimal::ONE);
+        // 2000 * $3.75 / M + 1000 * $6 / M = 0.0075 + 0.006
+        assert_eq!(
+            cost.cache_creation_cost,
+            Decimal::from_str("0.0135").unwrap()
+        );
+
+        // Breakdown without the total field: the total is 5 m + 1 h.
+        let breakdown_only = serde_json::json!({
+            "usage": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 200,
+                    "ephemeral_1h_input_tokens": 100
+                }
+            }
+        });
+        let usage = TokenUsage::from_claude_response(&breakdown_only).unwrap();
+        assert_eq!(
+            (usage.cache_creation_tokens, usage.cache_creation_1h_tokens),
+            (300, 100)
+        );
+    }
+
+    /// CCS-1004: streaming usage carries the split too.
+    #[test]
+    fn one_hour_cache_writes_are_parsed_from_streams() {
+        let events = vec![
+            serde_json::json!({
+                "type": "message_start",
+                "message": {
+                    "id": "msg_s",
+                    "model": "claude-test",
+                    "usage": {
+                        "input_tokens": 5,
+                        "output_tokens": 1,
+                        "cache_creation_input_tokens": 1500,
+                        "cache_creation": {
+                            "ephemeral_5m_input_tokens": 500,
+                            "ephemeral_1h_input_tokens": 1000
+                        }
+                    }
+                }
+            }),
+            serde_json::json!({
+                "type": "message_delta",
+                "usage": {"output_tokens": 7}
+            }),
+        ];
+        let usage = TokenUsage::from_claude_stream_events(&events).unwrap();
+        assert_eq!(usage.cache_creation_tokens, 1500);
+        assert_eq!(usage.cache_creation_1h_tokens, 1000);
+        assert_eq!(usage.output_tokens, 7);
+    }
 
     #[test]
     fn test_cost_calculation() {
@@ -215,6 +330,7 @@ mod tests {
             cache_read_tokens: 200,
             cache_creation_tokens: 100,
             model: None,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         };
 
@@ -247,6 +363,7 @@ mod tests {
             cache_read_tokens: 200,
             cache_creation_tokens: 100,
             model: None,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         };
 
@@ -274,6 +391,7 @@ mod tests {
             cache_read_tokens: 600,
             cache_creation_tokens: 0,
             model: None,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         };
         let pricing = ModelPricing::from_strings("10", "0", "1", "0").unwrap();
@@ -293,6 +411,7 @@ mod tests {
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
             model: None,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         };
 
@@ -315,6 +434,7 @@ mod tests {
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
             model: None,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         };
 
@@ -332,6 +452,7 @@ mod tests {
             cache_read_tokens: 1,
             cache_creation_tokens: 1,
             model: None,
+            cache_creation_1h_tokens: 0,
             message_id: None,
         };
 
