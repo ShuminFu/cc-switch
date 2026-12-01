@@ -244,6 +244,7 @@ impl Database {
         result
     }
 
+    #[cfg(test)]
     /// 同步导出，但先在内存副本中把密钥替换为占位符（FEAT-12：未设置同步口令时使用）
     pub(crate) fn export_sql_string_for_sync_stripped(&self) -> Result<String, AppError> {
         self.export_sql_string_for_sync_stripped_with(&[])
@@ -297,6 +298,7 @@ impl Database {
         self.import_sql_string_inner(sql_raw, &[])
     }
 
+    #[cfg(test)]
     /// Import SQL generated for sync, then restore local-only tables from the
     /// current device snapshot before replacing the main database.
     pub(crate) fn import_sql_string_for_sync(&self, sql_raw: &str) -> Result<String, AppError> {
