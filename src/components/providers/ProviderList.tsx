@@ -30,6 +30,11 @@ import {
   useHermesModelConfig,
 } from "@/hooks/useHermes";
 import { useReachabilityCheck } from "@/hooks/useReachabilityCheck";
+import {
+  sortByHealth,
+  useProvidersLiveHealth,
+} from "@/hooks/useProviderLiveHealth";
+import { ProviderHealthToolbar } from "@/components/providers/ProviderHealthToolbar";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import { ProviderEmptyState } from "@/components/providers/ProviderEmptyState";
 import {
@@ -423,6 +428,20 @@ export function ProviderList({
     filteredProviders.length > 0 &&
     filteredProviders.every((provider) => selectedIds.has(provider.id));
 
+  // 实时健康：按健康度排序与"全部检测"（UX-F3）
+  const [sortByHealthOn, setSortByHealthOn] = useState(false);
+  const healthOf = useProvidersLiveHealth(
+    appId,
+    filteredProviders.map((p) => p.id),
+    isProxyRunning,
+  );
+  const displayedProviders = sortByHealthOn
+    ? sortByHealth(filteredProviders, healthOf)
+    : filteredProviders;
+  const testTargets = filteredProviders
+    .filter((p) => p.category !== "official")
+    .map((p) => ({ id: p.id, name: p.name }));
+
   const claudeDesktopStatusMessages = useMemo(() => {
     if (appId !== "claude-desktop" || !claudeDesktopStatus) return [];
 
@@ -506,16 +525,17 @@ export function ProviderList({
 
   const renderProviderList = () => (
     <DndContext
-      sensors={sensors}
+      // 按健康度排序时禁用拖拽，避免把临时顺序写回 sort_index
+      sensors={sortByHealthOn ? [] : sensors}
       collisionDetection={closestCenter}
       onDragEnd={handleDragEnd}
     >
       <SortableContext
-        items={filteredProviders.map((provider) => provider.id)}
+        items={displayedProviders.map((provider) => provider.id)}
         strategy={verticalListSortingStrategy}
       >
         <div className="space-y-3">
-          {filteredProviders.map((provider) => {
+          {displayedProviders.map((provider) => {
             const isOmo = provider.category === "omo";
             const isOmoSlim = provider.category === "omo-slim";
             const isOmoCurrent = isOmo && provider.id === (currentOmoId || "");
@@ -738,7 +758,17 @@ export function ProviderList({
             : t("providerFilter.noResults")}
         </div>
       ) : (
-        renderProviderList()
+        <>
+          {sortedProviders.length > 1 && (
+            <ProviderHealthToolbar
+              targets={testTargets}
+              check={checkProvider}
+              sortByHealth={sortByHealthOn}
+              onSortByHealthChange={setSortByHealthOn}
+            />
+          )}
+          {renderProviderList()}
+        </>
       )}
     </div>
   );

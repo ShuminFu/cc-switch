@@ -6,6 +6,7 @@ import {
   Globe,
   ShieldAlert,
   Stethoscope,
+  Wand2,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -23,6 +24,8 @@ import { FailoverQueueManager } from "@/components/proxy/FailoverQueueManager";
 import { BreakerDashboard } from "@/components/proxy/BreakerDashboard";
 import { HealthProbePanel } from "@/components/proxy/HealthProbePanel";
 import { RequestInspectorPanel } from "@/components/proxy/RequestInspectorPanel";
+import { TakeoverWizard } from "@/components/proxy/TakeoverWizard";
+import { Button } from "@/components/ui/button";
 import { RectifierConfigPanel } from "@/components/settings/RectifierConfigPanel";
 import { GlobalProxySettings } from "@/components/settings/GlobalProxySettings";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -42,6 +45,7 @@ export function ProxyTabContent({
   const { t } = useTranslation();
   const [showProxyConfirm, setShowProxyConfirm] = useState(false);
   const [showFailoverConfirm, setShowFailoverConfirm] = useState(false);
+  const [showWizard, setShowWizard] = useState(false);
 
   const {
     isRunning,
@@ -99,6 +103,21 @@ export function ProxyTabContent({
       transition={{ duration: 0.3 }}
       className="space-y-4"
     >
+      <div className="flex items-center justify-between gap-3 rounded-xl glass-card px-6 py-3">
+        <p className="text-sm text-muted-foreground">
+          {t("takeoverWizard.entryHint")}
+        </p>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => setShowWizard(true)}
+          data-testid="open-takeover-wizard"
+        >
+          <Wand2 className="mr-1 h-4 w-4" />
+          {t("takeoverWizard.open")}
+        </Button>
+      </div>
+
       <Accordion type="multiple" defaultValue={[]} className="w-full space-y-4">
         {/* Local Proxy */}
         <AccordionItem
@@ -309,6 +328,16 @@ export function ProxyTabContent({
           </AccordionContent>
         </AccordionItem>
       </Accordion>
+
+      <TakeoverWizard
+        open={showWizard}
+        onOpenChange={setShowWizard}
+        onProxyConfirmed={() =>
+          settings?.proxyConfirmed
+            ? undefined
+            : onAutoSave({ proxyConfirmed: true })
+        }
+      />
 
       <ConfirmDialog
         isOpen={showProxyConfirm}

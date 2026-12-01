@@ -3862,6 +3862,21 @@
       "self_override": "不能轉到目前供應商本身"
     }
   },
+  "providerHealth": {
+    "reason": {
+      "circuitOpen": "已熔斷",
+      "halfOpen": "恢復中（半開）",
+      "rateLimited": "限流冷卻中",
+      "operational": "正常",
+      "degraded": "較慢",
+      "unreachable": "無法連通",
+      "untested": "尚未檢測"
+    },
+    "testAll": "全部檢測",
+    "sortByHealth": "依健康度排序",
+    "sortHint": "正常在前，其次較慢、未檢測、故障；開啟時暫停拖曳排序",
+    "testAllDone": "已檢測 {{total}} 個：{{ok}} 正常，{{slow}} 較慢，{{failed}} 失敗"
+  },
   "proxyFeatures": {
     "diagnostics": {
       "title": "診斷",
@@ -3933,5 +3948,39 @@
       "confirmTitle": "重播此請求？",
       "confirmMessage": "這會經本機代理把同樣的請求再次傳送到所選供應商。這是真實請求，可能產生費用。"
     }
+  },
+  "takeoverWizard": {
+    "open": "引導設定",
+    "entryHint": "第一次使用接管？引導設定會一次完成啟動代理、接管應用與建立故障轉移佇列。",
+    "title": "設定代理接管",
+    "description": "啟動本機代理，選擇要接管的應用以及作為備援的供應商。",
+    "steps": {
+      "proxy": "代理",
+      "apps": "應用",
+      "failover": "故障轉移",
+      "verify": "核對"
+    },
+    "proxyIntro": "接管會讓應用的請求經過本機代理，從而自動切換供應商並故障轉移。",
+    "proxyRunning": "代理已在執行。",
+    "proxyStopped": "代理尚未執行。",
+    "startProxy": "啟動代理",
+    "next": "下一步",
+    "appsIntro": "哪些應用要使用本機代理？",
+    "appsHint": "取消勾選已接管的應用會還原其原始設定。",
+    "applyApps": "接管",
+    "failoverIntro": "選擇依清單順序回退的供應商。不開啟故障轉移則一律使用目前供應商。",
+    "noAppsSelected": "未選擇任何應用。",
+    "noProviders": "此應用還沒有供應商。",
+    "autoFailover": "自動故障轉移",
+    "applyFailover": "儲存並核對",
+    "verifyIntro": "狀態核對",
+    "check": {
+      "proxy": "本機代理正在執行",
+      "takeover": "{{app}} 已接管",
+      "queue": "{{app}} 故障轉移佇列有 {{n}} 個供應商"
+    },
+    "recheck": "重新核對",
+    "restoreAll": "全部還原",
+    "stepFailed": "此步驟失敗"
   }
 }

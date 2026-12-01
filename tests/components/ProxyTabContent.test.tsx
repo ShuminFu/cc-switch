@@ -64,6 +64,10 @@ vi.mock("@/components/proxy/HealthProbePanel", () => ({
 vi.mock("@/components/proxy/RequestInspectorPanel", () => ({
   RequestInspectorPanel: () => null,
 }));
+vi.mock("@/components/proxy/TakeoverWizard", () => ({
+  TakeoverWizard: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="takeover-wizard" /> : null,
+}));
 vi.mock("@/components/settings/RectifierConfigPanel", () => ({
   RectifierConfigPanel: () => null,
 }));
@@ -192,5 +196,12 @@ describe("ProxyTabContent (UX-26)", () => {
     render(<ProxyTabContent settings={settings()} onAutoSave={vi.fn()} />);
     expect(screen.getByTestId("queue-claude").dataset.disabled).toBe("true");
     expect(screen.getByText(/需要先启动|proxyRequired/)).toBeInTheDocument();
+  });
+
+  it("opens the guided takeover wizard (UX-F1)", () => {
+    render(<ProxyTabContent settings={settings()} onAutoSave={vi.fn()} />);
+    expect(screen.queryByTestId("takeover-wizard")).toBeNull();
+    fireEvent.click(screen.getByTestId("open-takeover-wizard"));
+    expect(screen.getByTestId("takeover-wizard")).toBeTruthy();
   });
 });

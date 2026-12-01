@@ -3862,6 +3862,21 @@
       "self_override": "Cannot route to this same provider"
     }
   },
+  "providerHealth": {
+    "reason": {
+      "circuitOpen": "Circuit open",
+      "halfOpen": "Recovering (half-open)",
+      "rateLimited": "Rate limited",
+      "operational": "Healthy",
+      "degraded": "Slow",
+      "unreachable": "Unreachable",
+      "untested": "Not checked yet"
+    },
+    "testAll": "Test all",
+    "sortByHealth": "Sort by health",
+    "sortHint": "Healthy first, then slow, untested and failing; drag-to-sort is paused while on",
+    "testAllDone": "Checked {{total}}: {{ok}} healthy, {{slow}} slow, {{failed}} failed"
+  },
   "proxyFeatures": {
     "diagnostics": {
       "title": "Diagnostics",
@@ -3933,5 +3948,39 @@
       "confirmTitle": "Replay this request?",
       "confirmMessage": "This sends the same request again through the local proxy to the chosen provider. It is a real request and may be billed."
     }
+  },
+  "takeoverWizard": {
+    "open": "Guided setup",
+    "entryHint": "New to takeover? The guided setup starts the proxy, takes over your apps and builds the failover queue in one go.",
+    "title": "Set up proxy takeover",
+    "description": "Start the local proxy, choose which apps it takes over and which providers back them up.",
+    "steps": {
+      "proxy": "Proxy",
+      "apps": "Apps",
+      "failover": "Failover",
+      "verify": "Verify"
+    },
+    "proxyIntro": "Takeover routes your apps through the local proxy so it can switch providers and fail over automatically.",
+    "proxyRunning": "The proxy is already running.",
+    "proxyStopped": "The proxy is not running yet.",
+    "startProxy": "Start proxy",
+    "next": "Next",
+    "appsIntro": "Which apps should use the local proxy?",
+    "appsHint": "Unchecking an app that is taken over restores its original configuration.",
+    "applyApps": "Take over",
+    "failoverIntro": "Pick the providers to fall back to, in list order. Leave failover off to stay on the current provider.",
+    "noAppsSelected": "No apps selected.",
+    "noProviders": "No providers for this app yet.",
+    "autoFailover": "Auto failover",
+    "applyFailover": "Save and verify",
+    "verifyIntro": "Status checklist",
+    "check": {
+      "proxy": "Local proxy is running",
+      "takeover": "{{app}} is taken over",
+      "queue": "{{app}} failover queue has {{n}} provider(s)"
+    },
+    "recheck": "Check again",
+    "restoreAll": "Restore everything",
+    "stepFailed": "This step failed"
   }
 }

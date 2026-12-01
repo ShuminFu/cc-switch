@@ -25,6 +25,7 @@ export function useReachabilityCheck(appId: AppId) {
     async (
       providerId: string,
       providerName: string,
+      options?: { silent?: boolean },
     ): Promise<ReachabilityResult | null> => {
       setCheckingIds((prev) => new Set(prev).add(providerId));
 
@@ -35,6 +36,9 @@ export function useReachabilityCheck(appId: AppId) {
           ...result,
           testedAt: result.testedAt || Date.now(),
         });
+
+        // 批量检测（UX-F3 "全部检测"）只在结束时汇总提示一次
+        if (options?.silent) return result;
 
         if (result.status === "operational") {
           toast.success(
@@ -74,6 +78,7 @@ export function useReachabilityCheck(appId: AppId) {
 
         return result;
       } catch (e) {
+        if (options?.silent) return null;
         toast.error(
           t("streamCheck.error", {
             providerName: providerName,

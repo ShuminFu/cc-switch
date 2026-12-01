@@ -3862,6 +3862,21 @@
       "self_override": "同じプロバイダーにはルーティングできません"
     }
   },
+  "providerHealth": {
+    "reason": {
+      "circuitOpen": "サーキットオープン",
+      "halfOpen": "回復中（ハーフオープン）",
+      "rateLimited": "レート制限中",
+      "operational": "正常",
+      "degraded": "低速",
+      "unreachable": "到達不能",
+      "untested": "未チェック"
+    },
+    "testAll": "すべてテスト",
+    "sortByHealth": "健全性で並べ替え",
+    "sortHint": "正常→低速→未チェック→障害の順。オン中はドラッグ並べ替えを停止します",
+    "testAllDone": "{{total}} 件をチェック: 正常 {{ok}}、低速 {{slow}}、失敗 {{failed}}"
+  },
   "proxyFeatures": {
     "diagnostics": {
       "title": "診断",
@@ -3933,5 +3948,39 @@
       "confirmTitle": "このリクエストを再送しますか？",
       "confirmMessage": "ローカルプロキシ経由で同じリクエストを選択したプロバイダーに再送します。実際のリクエストのため課金される場合があります。"
     }
+  },
+  "takeoverWizard": {
+    "open": "ガイド付き設定",
+    "entryHint": "テイクオーバーは初めてですか？ガイド付き設定でプロキシ起動・アプリのテイクオーバー・フェイルオーバーキュー作成をまとめて行えます。",
+    "title": "プロキシテイクオーバーの設定",
+    "description": "ローカルプロキシを起動し、テイクオーバーするアプリとバックアップのプロバイダーを選びます。",
+    "steps": {
+      "proxy": "プロキシ",
+      "apps": "アプリ",
+      "failover": "フェイルオーバー",
+      "verify": "確認"
+    },
+    "proxyIntro": "テイクオーバーするとアプリのリクエストがローカルプロキシを経由し、プロバイダーの切り替えやフェイルオーバーが自動化されます。",
+    "proxyRunning": "プロキシは既に起動しています。",
+    "proxyStopped": "プロキシはまだ起動していません。",
+    "startProxy": "プロキシを起動",
+    "next": "次へ",
+    "appsIntro": "どのアプリでローカルプロキシを使いますか？",
+    "appsHint": "テイクオーバー中のアプリのチェックを外すと元の設定に戻ります。",
+    "applyApps": "テイクオーバー",
+    "failoverIntro": "リスト順にフォールバックするプロバイダーを選びます。フェイルオーバーをオフにすると現在のプロバイダーのままです。",
+    "noAppsSelected": "アプリが選択されていません。",
+    "noProviders": "このアプリにはまだプロバイダーがありません。",
+    "autoFailover": "自動フェイルオーバー",
+    "applyFailover": "保存して確認",
+    "verifyIntro": "ステータスチェックリスト",
+    "check": {
+      "proxy": "ローカルプロキシが起動中",
+      "takeover": "{{app}} をテイクオーバー済み",
+      "queue": "{{app}} のフェイルオーバーキューに {{n}} 件"
+    },
+    "recheck": "再確認",
+    "restoreAll": "すべて元に戻す",
+    "stepFailed": "このステップに失敗しました"
   }
 }

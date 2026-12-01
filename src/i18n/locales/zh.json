@@ -3862,6 +3862,21 @@
       "self_override": "不能转到当前供应商自身"
     }
   },
+  "providerHealth": {
+    "reason": {
+      "circuitOpen": "已熔断",
+      "halfOpen": "恢复中（半开）",
+      "rateLimited": "限流冷却中",
+      "operational": "正常",
+      "degraded": "较慢",
+      "unreachable": "无法连通",
+      "untested": "尚未检测"
+    },
+    "testAll": "全部检测",
+    "sortByHealth": "按健康度排序",
+    "sortHint": "正常在前，其次较慢、未检测、故障；开启时暂停拖拽排序",
+    "testAllDone": "已检测 {{total}} 个：{{ok}} 正常，{{slow}} 较慢，{{failed}} 失败"
+  },
   "proxyFeatures": {
     "diagnostics": {
       "title": "诊断",
@@ -3933,5 +3948,39 @@
       "confirmTitle": "回放该请求？",
       "confirmMessage": "这会经本地代理把同样的请求再次发送到所选供应商。这是真实请求，可能产生费用。"
     }
+  },
+  "takeoverWizard": {
+    "open": "引导设置",
+    "entryHint": "第一次使用接管？引导设置会一次完成启动代理、接管应用与构建故障转移队列。",
+    "title": "设置代理接管",
+    "description": "启动本地代理，选择要接管的应用以及作为备用的供应商。",
+    "steps": {
+      "proxy": "代理",
+      "apps": "应用",
+      "failover": "故障转移",
+      "verify": "核对"
+    },
+    "proxyIntro": "接管会让应用的请求经过本地代理，从而自动切换供应商并故障转移。",
+    "proxyRunning": "代理已在运行。",
+    "proxyStopped": "代理尚未运行。",
+    "startProxy": "启动代理",
+    "next": "下一步",
+    "appsIntro": "哪些应用要使用本地代理？",
+    "appsHint": "取消勾选已接管的应用会恢复其原始配置。",
+    "applyApps": "接管",
+    "failoverIntro": "选择按列表顺序回退的供应商。不开启故障转移则始终使用当前供应商。",
+    "noAppsSelected": "未选择任何应用。",
+    "noProviders": "该应用还没有供应商。",
+    "autoFailover": "自动故障转移",
+    "applyFailover": "保存并核对",
+    "verifyIntro": "状态核对",
+    "check": {
+      "proxy": "本地代理正在运行",
+      "takeover": "{{app}} 已接管",
+      "queue": "{{app}} 故障转移队列有 {{n}} 个供应商"
+    },
+    "recheck": "重新核对",
+    "restoreAll": "全部恢复",
+    "stepFailed": "该步骤失败"
   }
 }
