@@ -54,4 +54,21 @@ describe("SessionSearchInput (REF-22)", () => {
     fireEvent.blur(input);
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it("takes focus on mount and still fills the caller's ref (DEP-04)", () => {
+    const inputRef = { current: null as HTMLInputElement | null };
+    render(
+      <SessionSearchInput
+        inputRef={inputRef}
+        value=""
+        onChange={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const input = screen.getByPlaceholderText(
+      "sessionManager.searchPlaceholder",
+    );
+    expect(document.activeElement).toBe(input);
+    expect(inputRef.current).toBe(input);
+  });
 });

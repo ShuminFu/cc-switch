@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -141,6 +141,9 @@ function ModelCombobox({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  // Shared by the combobox trigger and its popover so aria-controls (required
+  // for role="combobox") points at the element the trigger opens.
+  const listboxId = useId();
 
   const selectedLabel = options.find((o) => o.value === value)?.label;
 
@@ -158,6 +161,7 @@ function ModelCombobox({
           type="button"
           role="combobox"
           aria-expanded={open}
+          aria-controls={listboxId}
           className="flex flex-1 h-8 items-center justify-between whitespace-nowrap rounded-md border border-border-default bg-background px-3 py-1 text-sm shadow-sm ring-offset-background focus:outline-none focus-visible:outline-none focus:border-border-default focus-visible:border-border-default focus:ring-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <span className={cn("truncate", !value && "text-muted-foreground")}>
@@ -178,6 +182,7 @@ function ModelCombobox({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        id={listboxId}
         side="bottom"
         align="start"
         sideOffset={6}

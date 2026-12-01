@@ -1,4 +1,4 @@
-import type { Ref } from "react";
+import { useCallback, type MutableRefObject, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,18 @@ export function SessionSearchInput({
   onClose,
 }: SessionSearchInputProps) {
   const { t } = useTranslation();
+  // The search box only mounts when the user opens it, so it takes focus on
+  // mount; the caller's ref is still filled for its own focus handling.
+  const setInput = useCallback(
+    (element: HTMLInputElement | null) => {
+      if (typeof inputRef === "function") inputRef(element);
+      else if (inputRef)
+        (inputRef as MutableRefObject<HTMLInputElement | null>).current =
+          element;
+      element?.focus();
+    },
+    [inputRef],
+  );
   const closeAndClear = () => {
     onClose();
     onChange("");
@@ -33,12 +45,11 @@ export function SessionSearchInput({
     <div className="relative flex-1">
       <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
       <Input
-        ref={inputRef}
+        ref={setInput}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder={t("sessionManager.searchPlaceholder")}
         className="h-8 pl-8 pr-8 text-sm"
-        autoFocus
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             closeAndClear();

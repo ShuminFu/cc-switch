@@ -571,14 +571,21 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               return (
                 <div
                   key={entry.id}
-                  onClick={() => handleSelect(entry.url)}
-                  className={`group flex cursor-pointer items-center justify-between px-3 py-2.5 rounded-lg border transition text-foreground ${
+                  className={`group relative flex cursor-pointer items-center justify-between px-3 py-2.5 rounded-lg border transition text-foreground ${
                     isSelected
                       ? "border-primary/70 bg-primary/5 shadow-sm"
                       : "border-border-default bg-background hover:bg-muted"
                   }`}
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                  {/* The select button's ::after covers the whole row, so a
+                      click anywhere selects (as before) while the row itself
+                      stays a plain container next to the remove button. */}
+                  <button
+                    type="button"
+                    onClick={() => handleSelect(entry.url)}
+                    aria-pressed={isSelected}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
+                  >
                     {/* 选择指示器 */}
                     <div
                       className={`h-1.5 w-1.5 flex-shrink-0 rounded-full transition ${
@@ -594,7 +601,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
                         {entry.url}
                       </div>
                     </div>
-                  </div>
+                  </button>
 
                   {/* 右侧信息 */}
                   <div className="flex items-center gap-2">
@@ -631,11 +638,12 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
 
                     <button
                       type="button"
+                      aria-label={t("common.delete")}
                       onClick={(event) => {
                         event.stopPropagation();
                         handleRemoveEndpoint(entry);
                       }}
-                      className="opacity-0 transition hover:text-red-600 group-hover:opacity-100 dark:hover:text-red-400"
+                      className="relative z-10 opacity-0 transition hover:text-red-600 group-hover:opacity-100 focus-visible:opacity-100 dark:hover:text-red-400"
                     >
                       <X className="h-4 w-4" />
                     </button>

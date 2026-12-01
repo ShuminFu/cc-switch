@@ -58,6 +58,9 @@ export function PromptConfirmation({
         ) : (
           <>
             <pre
+              // Scroll container: keyboard users need focus to scroll it (axe
+              // scrollable-region-focusable), which this rule doesn't model.
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
               tabIndex={0}
               className="mt-1 max-h-80 overflow-auto bg-muted/50 p-2 rounded text-xs whitespace-pre-wrap border"
             >

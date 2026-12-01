@@ -38,14 +38,19 @@ export default tseslint.config(
       "react-hooks/rules-of-hooks": "error",
       "react-hooks/exhaustive-deps": "warn",
       // a11y 推荐规则全部降级为 warn；推荐配置中本就关闭的规则（含已废弃的
-      // label-has-for，由 label-has-associated-control 取代）保持关闭（DEP-04）
+      // label-has-for，由 label-has-associated-control 取代）保持关闭（DEP-04）。
+      // 保留推荐配置自带的规则选项（例如 img 的 onError/onLoad 不算交互），
+      // 只把级别改为 warn。
       ...Object.fromEntries(
         Object.entries(jsxA11y.configs.recommended.rules)
           .filter(([, level]) => {
             const severity = Array.isArray(level) ? level[0] : level;
             return severity !== "off" && severity !== 0;
           })
-          .map(([rule]) => [rule, "warn"]),
+          .map(([rule, level]) => [
+            rule,
+            Array.isArray(level) ? ["warn", ...level.slice(1)] : "warn",
+          ]),
       ),
       "@typescript-eslint/no-explicit-any": "warn",
       "@typescript-eslint/no-unused-vars": [

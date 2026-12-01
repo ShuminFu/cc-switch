@@ -36,6 +36,7 @@ import { backupsApi, type BackupEntry } from "@/lib/api/settings";
 import { ContentSummaryDiff } from "./ContentSummaryDiff";
 import { diffContentSummary, summaryLosesItems } from "@/utils/contentSummary";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { focusOnMount } from "@/utils/domUtils";
 import { queryKeys } from "@/lib/query/keys";
 
 interface BackupListSectionProps {
@@ -422,7 +423,7 @@ export function BackupListSection({
                           "settings.backupManager.namePlaceholder",
                           { defaultValue: "Enter new name" },
                         )}
-                        autoFocus
+                        ref={focusOnMount}
                         disabled={isRenaming}
                       />
                       <Button

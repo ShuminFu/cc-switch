@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { profilesApi } from "@/lib/api/profiles";
 import { settingsApi } from "@/lib/api";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { focusOnMount } from "@/utils/domUtils";
 import {
   Dialog,
   DialogContent,
@@ -215,7 +216,7 @@ export function ProfileManageDialog({
                       value={editingName}
                       onChange={(e) => setEditingName(e.target.value)}
                       className="h-7 flex-1"
-                      autoFocus
+                      ref={focusOnMount}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") saveRename();
                         if (e.key === "Escape") cancelRename();
