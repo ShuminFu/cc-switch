@@ -1,433 +1,54 @@
-import React, { useMemo, useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { Save, Plus, AlertCircle, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import JsonEditor from "@/components/JsonEditor";
-import type { AppId } from "@/lib/api/types";
-import { McpServer, McpServerSpec } from "@/types";
-import { mcpPresets, getMcpPresetWithDescription } from "@/config/mcpPresets";
+import { mcpPresets } from "@/config/mcpPresets";
 import McpWizardModal from "./McpWizardModal";
-import { extractErrorMessage } from "@/utils/errorUtils";
-import {
-  tomlToMcpServer,
-  extractIdFromToml,
-  mcpServerToToml,
-} from "@/utils/tomlUtils";
-import { normalizeTomlText } from "@/utils/textNormalization";
-import { parseSmartMcpJson } from "@/utils/formatters";
-import { useMcpValidation } from "./useMcpValidation";
-import { useUpsertMcpServer } from "@/hooks/useMcp";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
-import { useValuesDirtyTracker } from "@/hooks/useFormDirtyTracker";
+import { McpFormModalProps, useMcpFormState } from "./useMcpFormState";
 
-interface McpFormModalProps {
-  editingId?: string;
-  initialData?: McpServer;
-  onSave: () => Promise<void>;
-  onClose: () => void;
-  existingIds?: string[];
-  defaultFormat?: "json" | "toml";
-  defaultEnabledApps?: AppId[];
-}
-
-const McpFormModal: React.FC<McpFormModalProps> = ({
-  editingId,
-  initialData,
-  onSave,
-  onClose,
-  existingIds = [],
-  defaultFormat = "json",
-  defaultEnabledApps = ["claude", "codex", "gemini", "grokbuild"],
-}) => {
+function McpFormModal(props: McpFormModalProps) {
+  const { onClose } = props;
   const { t } = useTranslation();
-  const { formatTomlError, validateTomlConfig, validateJsonConfig } =
-    useMcpValidation();
-
-  const upsertMutation = useUpsertMcpServer();
-
-  const [formId, setFormId] = useState(
-    () => editingId || initialData?.id || "",
-  );
-  const [formName, setFormName] = useState(initialData?.name || "");
-  const [formDescription, setFormDescription] = useState(
-    initialData?.description || "",
-  );
-  const [formHomepage, setFormHomepage] = useState(initialData?.homepage || "");
-  const [formDocs, setFormDocs] = useState(initialData?.docs || "");
-  const [formTags, setFormTags] = useState(initialData?.tags?.join(", ") || "");
-
-  const [enabledApps, setEnabledApps] = useState<{
-    claude: boolean;
-    codex: boolean;
-    gemini: boolean;
-    grokbuild: boolean;
-    opencode: boolean;
-    openclaw: boolean;
-    hermes: boolean;
-  }>(() => {
-    if (initialData?.apps) {
-      return {
-        ...initialData.apps,
-        grokbuild: initialData.apps.grokbuild ?? false,
-      };
-    }
-    return {
-      claude: defaultEnabledApps.includes("claude"),
-      codex: defaultEnabledApps.includes("codex"),
-      gemini: defaultEnabledApps.includes("gemini"),
-      grokbuild: defaultEnabledApps.includes("grokbuild"),
-      opencode: defaultEnabledApps.includes("opencode"),
-      openclaw: defaultEnabledApps.includes("openclaw"),
-      hermes: defaultEnabledApps.includes("hermes"),
-    };
-  });
-
-  const isEditing = !!editingId;
-
-  const hasAdditionalInfo = !!(
-    initialData?.description ||
-    initialData?.tags?.length ||
-    initialData?.homepage ||
-    initialData?.docs
-  );
-
-  const [showMetadata, setShowMetadata] = useState(
-    isEditing ? hasAdditionalInfo : false,
-  );
-
-  const useTomlFormat = useMemo(() => {
-    if (initialData?.server) {
-      return defaultFormat === "toml";
-    }
-    return defaultFormat === "toml";
-  }, [defaultFormat, initialData]);
-
-  const [formConfig, setFormConfig] = useState(() => {
-    const spec = initialData?.server;
-    if (!spec) return "";
-    if (useTomlFormat) {
-      return mcpServerToToml(spec);
-    }
-    return JSON.stringify(spec, null, 2);
-  });
-
-  const [configError, setConfigError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [isWizardOpen, setIsWizardOpen] = useState(false);
-  const [idError, setIdError] = useState("");
-  const [isDarkMode, setIsDarkMode] = useState(false);
-
-  useEffect(() => {
-    setIsDarkMode(document.documentElement.classList.contains("dark"));
-
-    const observer = new MutationObserver(() => {
-      setIsDarkMode(document.documentElement.classList.contains("dark"));
-    });
-
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class"],
-    });
-
-    return () => observer.disconnect();
-  }, []);
-
-  const useToml = useTomlFormat;
-
-  const wizardInitialSpec = useMemo(() => {
-    const fallback = initialData?.server;
-    if (!formConfig.trim()) {
-      return fallback;
-    }
-
-    if (useToml) {
-      try {
-        return tomlToMcpServer(formConfig);
-      } catch {
-        return fallback;
-      }
-    }
-
-    try {
-      const parsed = JSON.parse(formConfig);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as McpServerSpec;
-      }
-      return fallback;
-    } catch {
-      return fallback;
-    }
-  }, [formConfig, initialData, useToml]);
-
-  const [selectedPreset, setSelectedPreset] = useState<number | null>(
-    isEditing ? null : -1,
-  );
-
-  const handleIdChange = (value: string) => {
-    setFormId(value);
-    if (!isEditing) {
-      const exists = existingIds.includes(value.trim());
-      setIdError(exists ? t("mcp.error.idExists") : "");
-    }
-  };
-
-  const ensureUniqueId = (base: string): string => {
-    let candidate = base.trim();
-    if (!candidate) candidate = "mcp-server";
-    if (!existingIds.includes(candidate)) return candidate;
-    let i = 1;
-    while (existingIds.includes(`${candidate}-${i}`)) i++;
-    return `${candidate}-${i}`;
-  };
-
-  const applyPreset = (index: number) => {
-    if (index < 0 || index >= mcpPresets.length) return;
-    const preset = mcpPresets[index];
-    const presetWithDesc = getMcpPresetWithDescription(preset, t);
-
-    const id = ensureUniqueId(presetWithDesc.id);
-    setFormId(id);
-    setFormName(presetWithDesc.name || presetWithDesc.id);
-    setFormDescription(presetWithDesc.description || "");
-    setFormHomepage(presetWithDesc.homepage || "");
-    setFormDocs(presetWithDesc.docs || "");
-    setFormTags(presetWithDesc.tags?.join(", ") || "");
-
-    if (useToml) {
-      const toml = mcpServerToToml(presetWithDesc.server);
-      setFormConfig(toml);
-      setConfigError(validateTomlConfig(toml));
-    } else {
-      const json = JSON.stringify(presetWithDesc.server, null, 2);
-      setFormConfig(json);
-      setConfigError(validateJsonConfig(json));
-    }
-    setSelectedPreset(index);
-  };
-
-  const applyCustom = () => {
-    setSelectedPreset(-1);
-    setFormId("");
-    setFormName("");
-    setFormDescription("");
-    setFormHomepage("");
-    setFormDocs("");
-    setFormTags("");
-    setFormConfig("");
-    setConfigError("");
-  };
-
-  const handleConfigChange = (value: string) => {
-    const nextValue = useToml ? normalizeTomlText(value) : value;
-    setFormConfig(nextValue);
-
-    if (useToml) {
-      const err = validateTomlConfig(nextValue);
-      if (err) {
-        setConfigError(err);
-        return;
-      }
-
-      if (nextValue.trim() && !formId.trim()) {
-        const extractedId = extractIdFromToml(nextValue);
-        if (extractedId) {
-          setFormId(extractedId);
-        }
-      }
-    } else {
-      try {
-        const result = parseSmartMcpJson(value);
-        const configJson = JSON.stringify(result.config);
-        const validationErr = validateJsonConfig(configJson);
-
-        if (validationErr) {
-          setConfigError(validationErr);
-          return;
-        }
-
-        if (result.id && !formId.trim() && !isEditing) {
-          const uniqueId = ensureUniqueId(result.id);
-          setFormId(uniqueId);
-
-          if (!formName.trim()) {
-            setFormName(result.id);
-          }
-        }
-
-        setConfigError("");
-      } catch (err: unknown) {
-        const errorMessage =
-          (err instanceof Error && err.message) || String(err);
-        setConfigError(t("mcp.error.jsonInvalid") + ": " + errorMessage);
-      }
-    }
-  };
-
-  const handleWizardApply = (title: string, json: string) => {
-    setFormId(title);
-    if (!formName.trim()) {
-      setFormName(title);
-    }
-    if (useToml) {
-      try {
-        const server = JSON.parse(json) as McpServerSpec;
-        const toml = mcpServerToToml(server);
-        setFormConfig(toml);
-        setConfigError(validateTomlConfig(toml));
-      } catch {
-        setConfigError(t("mcp.error.jsonInvalid"));
-      }
-    } else {
-      setFormConfig(json);
-      setConfigError(validateJsonConfig(json));
-    }
-  };
-
-  const handleSubmit = async () => {
-    const trimmedId = formId.trim();
-    if (!trimmedId) {
-      toast.error(t("mcp.error.idRequired"), { duration: 3000 });
-      return;
-    }
-
-    if (!isEditing && existingIds.includes(trimmedId)) {
-      setIdError(t("mcp.error.idExists"));
-      return;
-    }
-
-    let serverSpec: McpServerSpec;
-
-    if (useToml) {
-      const tomlError = validateTomlConfig(formConfig);
-      setConfigError(tomlError);
-      if (tomlError) {
-        toast.error(t("mcp.error.tomlInvalid"), { duration: 3000 });
-        return;
-      }
-
-      if (!formConfig.trim()) {
-        serverSpec = {
-          type: "stdio",
-          command: "",
-          args: [],
-        };
-      } else {
-        try {
-          serverSpec = tomlToMcpServer(formConfig);
-        } catch (e: unknown) {
-          const msg = (e instanceof Error && e.message) || String(e);
-          setConfigError(formatTomlError(msg));
-          toast.error(t("mcp.error.tomlInvalid"), { duration: 4000 });
-          return;
-        }
-      }
-    } else {
-      if (!formConfig.trim()) {
-        serverSpec = {
-          type: "stdio",
-          command: "",
-          args: [],
-        };
-      } else {
-        try {
-          const result = parseSmartMcpJson(formConfig);
-          serverSpec = result.config as McpServerSpec;
-        } catch (e: unknown) {
-          const errorMessage = (e instanceof Error && e.message) || String(e);
-          setConfigError(t("mcp.error.jsonInvalid") + ": " + errorMessage);
-          toast.error(t("mcp.error.jsonInvalid"), { duration: 4000 });
-          return;
-        }
-      }
-    }
-
-    if (serverSpec?.type === "stdio" && !serverSpec?.command?.trim()) {
-      toast.error(t("mcp.error.commandRequired"), { duration: 3000 });
-      return;
-    }
-    if (
-      (serverSpec?.type === "http" || serverSpec?.type === "sse") &&
-      !serverSpec?.url?.trim()
-    ) {
-      toast.error(t("mcp.wizard.urlRequired"), { duration: 3000 });
-      return;
-    }
-
-    setSaving(true);
-    try {
-      const nameTrimmed = (formName || trimmedId).trim();
-      const finalName = nameTrimmed || trimmedId;
-
-      const entry: McpServer = {
-        ...(initialData ? { ...initialData } : {}),
-        id: trimmedId,
-        name: finalName,
-        server: serverSpec,
-        apps: enabledApps,
-      };
-
-      const descriptionTrimmed = formDescription.trim();
-      if (descriptionTrimmed) {
-        entry.description = descriptionTrimmed;
-      } else {
-        delete entry.description;
-      }
-
-      const homepageTrimmed = formHomepage.trim();
-      if (homepageTrimmed) {
-        entry.homepage = homepageTrimmed;
-      } else {
-        delete entry.homepage;
-      }
-
-      const docsTrimmed = formDocs.trim();
-      if (docsTrimmed) {
-        entry.docs = docsTrimmed;
-      } else {
-        delete entry.docs;
-      }
-
-      const parsedTags = formTags
-        .split(",")
-        .map((tag) => tag.trim())
-        .filter((tag) => tag.length > 0);
-      if (parsedTags.length > 0) {
-        entry.tags = parsedTags;
-      } else {
-        delete entry.tags;
-      }
-
-      await upsertMutation.mutateAsync(entry);
-      toast.success(t("common.success"), { closeButton: true });
-      await onSave();
-    } catch (error: unknown) {
-      // Backend errors arrive already rendered in the UI language (I18N-03).
-      const detail = extractErrorMessage(error);
-      toast.error(detail || t("mcp.error.saveFailed"), {
-        duration: detail ? 6000 : 4000,
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const { isDirty, trackerProps } = useValuesDirtyTracker({
+  const {
     formId,
     formName,
+    setFormName,
     formDescription,
+    setFormDescription,
     formHomepage,
+    setFormHomepage,
     formDocs,
+    setFormDocs,
     formTags,
+    setFormTags,
     enabledApps,
+    setEnabledApps,
+    isEditing,
+    showMetadata,
+    setShowMetadata,
     formConfig,
-  });
-
-  const getFormTitle = () => {
-    return isEditing ? t("mcp.editServer") : t("mcp.addServer");
-  };
+    configError,
+    saving,
+    isWizardOpen,
+    setIsWizardOpen,
+    idError,
+    isDarkMode,
+    useToml,
+    wizardInitialSpec,
+    selectedPreset,
+    handleIdChange,
+    applyPreset,
+    applyCustom,
+    handleConfigChange,
+    handleWizardApply,
+    handleSubmit,
+    isDirty,
+    trackerProps,
+    getFormTitle,
+  } = useMcpFormState(props);
 
   return (
     <>
@@ -763,6 +384,6 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       />
     </>
   );
-};
+}
 
 export default McpFormModal;
