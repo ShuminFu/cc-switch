@@ -24,4 +24,5 @@ Once `keychain-linux` and `e2e-desktop` are green, make the checks required: `no
 | `jetbrains` | CA-23 | `jetbrains.yml` `core`, `plugin`, `smoke` | plugin core tests, platform tests + verifier, runIde smoke under Xvfb (publish stays off) | `gh workflow run jetbrains.yml --ref main` | _pending_ |
 | `catalog-dry-run` | CA-02 | `catalog.yml` `publish` | build, sign and check catalog.json without uploading | `gh workflow run catalog.yml --ref main -f dry_run=true` | _pending_ |
 | `release-beta` | CA-01, CA-04, CA-05, MO-02 | `release.yml` `release`, `publish-release`, `assemble-latest-json`, `proxy-image`, `vscode-extension` | signed beta release: signature table in the run summary, CLI signing, .vsix, GHCR proxy image | `git tag v<next>-beta.1 && git push origin v<next>-beta.1` | _pending_ |
+| `release-stable` | CA-05, CA-06 | `release.yml` `assemble-latest-json`, `vscode-extension`, `package-submit` | first stable release after the secrets: package manifests, Marketplace / Open VSX publish, package-manager PRs | `git tag v<next> && git push origin v<next>` | _pending_ |
 <!-- /ci-first-runs -->

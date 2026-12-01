@@ -41,9 +41,19 @@ Within 48 h of a stable release (ticket target), a maintainer with the accounts 
 | AUR | `git push` of `PKGBUILD` + `.SRCINFO` to `ssh://aur@aur.archlinux.org/cc-switch-bin.git` | AUR account with the package's SSH key |
 | Flathub | first time: submission PR to `flathub/flathub`; afterwards PRs to `flathub/com.ccswitch.desktop` | Flathub review; see below |
 
-Automating the submissions is possible once the secrets exist (a release job using `brew bump-cask-pr`, `wingetcreate` with a PAT, an AUR deploy key); they are deliberately not part of this change.
+**Updates after the first submission (CA-06).** The release job `package-submit` runs `scripts/submit-packages.mjs` on every stable tag. Each channel runs only when its secret exists, so the job does nothing until the owner sets them up:
 
-**Flathub readiness.** The generated manifest builds from the released `.deb` files (Flathub accepts prebuilt binaries of redistributable apps; CC Switch is MIT). Before the first submission it still needs the GNOME runtime bumped to a supported version, `--filesystem=home` narrowed to the folders CC Switch manages (`~/.cc-switch`, `~/.claude`, `~/.codex`, `~/.gemini`, …) because reviewers require minimal permissions, and screenshots in the metainfo.
+| Channel | Runner | Secret / variable | What it does |
+|---|---|---|---|
+| Homebrew | macOS | `HOMEBREW_GITHUB_API_TOKEN` (PAT, `public_repo`) | `brew bump-cask-pr --version X.Y.Z cc-switch` |
+| winget | Windows | `WINGET_GITHUB_TOKEN` (PAT, `public_repo`) | `wingetcreate submit` with the generated manifests |
+| Scoop | Linux | `SCOOP_GITHUB_TOKEN` + variable `SCOOP_BUCKET_REPO` (`owner/bucket`) | PR updating `bucket/cc-switch.json` |
+| AUR | Linux | `AUR_SSH_PRIVATE_KEY` (key registered on the AUR account) | pushes `PKGBUILD` + `.SRCINFO` to `cc-switch-bin` |
+| Flathub | Linux | `FLATHUB_TOKEN` (+ optional variable `FLATHUB_MIN_RUNTIME`) | PR to `flathub/com.ccswitch.desktop`, only once `flathub-check` passes |
+
+Try it locally without side effects: `node scripts/submit-packages.mjs --tag v3.18.0 --manifests packaging/out --dry-run`. `node scripts/submit-packages.mjs flathub-check --manifests packaging/out --min-runtime <oldest supported GNOME runtime>` lists what still blocks Flathub review. Tests: `tests/scripts/packageSubmit.test.ts`.
+
+**Flathub readiness.** The generated manifest builds from the released `.deb` files (Flathub accepts prebuilt binaries of redistributable apps; CC Switch is MIT). Before the first submission it still needs the GNOME runtime bumped to a supported version, `--filesystem=home` narrowed to the folders CC Switch manages (`~/.cc-switch`, `~/.claude`, `~/.codex`, `~/.gemini`, …) because reviewers require minimal permissions. Screenshots and the OARS content rating are in the metainfo (CA-06); `submit-packages.mjs flathub-check` reports what is left.
 
 # Headless proxy service (MO-02)
 

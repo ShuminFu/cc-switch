@@ -107,6 +107,14 @@ export const INVENTORY = [
     run: "git tag v<next>-beta.1 && git push origin v<next>-beta.1",
     what: "signed beta release: signature table in the run summary, CLI signing, .vsix, GHCR proxy image",
   },
+  {
+    id: "release-stable",
+    ticket: "CA-05, CA-06",
+    workflow: "release.yml",
+    jobs: ["assemble-latest-json", "vscode-extension", "package-submit"],
+    run: "git tag v<next> && git push origin v<next>",
+    what: "first stable release after the secrets: package manifests, Marketplace / Open VSX publish, package-manager PRs",
+  },
 ];
 
 /** Status checks branch protection on `main` should require (job names). */

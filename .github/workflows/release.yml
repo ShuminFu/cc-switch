@@ -932,6 +932,75 @@ jobs:
           fi
           gh release upload updater-beta beta.json --clobber --repo "$GITHUB_REPOSITORY"
 
+  # CA-06: version-bump submissions to Homebrew (macOS), winget (Windows),
+  # Scoop, AUR and Flathub (Linux) from the generated manifests. Each channel
+  # runs only when its secret exists (scripts/lib/package-submit.mjs), so
+  # this is a no-op until the owner has done the first manual submissions.
+  package-submit:
+    name: Package submissions (${{ matrix.os }})
+    if: ${{ !contains(github.ref_name, '-') }}
+    needs: assemble-latest-json
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            channels: scoop,aur,flatpak
+          - os: macos-14
+            channels: homebrew
+          - os: windows-2022
+            channels: winget
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+
+      - name: Download package manifests
+        uses: actions/download-artifact@v8
+        with:
+          name: package-manifests
+          path: package-manifests
+
+      - name: AUR SSH key
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "${AUR_SSH_PRIVATE_KEY:-}" ] || exit 0
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          install -m 600 /dev/null ~/.ssh/aur
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          ssh-keyscan -t ed25519 aur.archlinux.org >> ~/.ssh/known_hosts
+          printf 'Host aur.archlinux.org\n  User aur\n  IdentityFile ~/.ssh/aur\n' >> ~/.ssh/config
+
+      - name: Install wingetcreate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile "$env:RUNNER_TEMP\wingetcreate.exe"
+          "WINGETCREATE=$env:RUNNER_TEMP\wingetcreate.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Submit
+        shell: bash
+        env:
+          HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
+          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          SCOOP_GITHUB_TOKEN: ${{ secrets.SCOOP_GITHUB_TOKEN }}
+          SCOOP_BUCKET_REPO: ${{ vars.SCOOP_BUCKET_REPO }}
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          FLATHUB_TOKEN: ${{ secrets.FLATHUB_TOKEN }}
+          FLATHUB_MIN_RUNTIME: ${{ vars.FLATHUB_MIN_RUNTIME }}
+        run: |
+          node scripts/submit-packages.mjs --tag "$GITHUB_REF_NAME" --manifests package-manifests \
+            --channels "${{ matrix.channels }}" --summary "$GITHUB_STEP_SUMMARY"
+
   # CA-05: VS Code extension. The .vsix goes on every release; stable tags
   # also publish to the Marketplace (VSCE_PAT) and Open VSX (OVSX_PAT) when
   # those secrets exist, skipping a registry that already has the version.

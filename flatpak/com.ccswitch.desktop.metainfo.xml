@@ -22,4 +22,18 @@
 
   <url type="homepage">https://github.com/farion1231/cc-switch</url>
   <url type="bugtracker">https://github.com/farion1231/cc-switch/issues</url>
+
+  <!-- CA-06: Flathub requires screenshots and an OARS rating. -->
+  <screenshots>
+    <screenshot type="default">
+      <caption>Providers of the current app, with one-click switching</caption>
+      <image>https://raw.githubusercontent.com/farion1231/cc-switch/main/assets/screenshots/main-en.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Adding a provider from a preset</caption>
+      <image>https://raw.githubusercontent.com/farion1231/cc-switch/main/assets/screenshots/add-en.png</image>
+    </screenshot>
+  </screenshots>
+
+  <content_rating type="oars-1.1" />
 </component>
