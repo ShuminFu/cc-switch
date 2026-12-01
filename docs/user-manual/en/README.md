@@ -87,7 +87,7 @@ CC Switch User Manual
 | [3.3-skills.md](./3-extensions/3.3-skills.md) | Discover skills, install/uninstall, repository management |
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | Session Manager: browse, search, resume, delete sessions |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | Workspace files and daily memory (OpenClaw) |
-| [3.6-team-bundles.md](./3-extensions/3.6-team-bundles.md) | Signed team bundles, preset packs, trusted signers and vendor keys |
+| [3.6-team-bundles.md](./3-extensions/3.6-team-bundles.md) | Signed (and encrypted) team bundles, preset packs and trusted signing keys |
 | [3.7-session-trash.md](./3-extensions/3.7-session-trash.md) | Session trash and restore, session export |
 
 ### 4. Proxy & High Availability

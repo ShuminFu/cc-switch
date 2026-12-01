@@ -3,6 +3,7 @@
  * status, "back up now" and import of a downloaded encrypted remote copy.
  * Rendered inside the backup accordion (settings chunk, not startup).
  */
+import { lazy, Suspense } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
@@ -13,6 +14,16 @@ import { ToggleRow } from "@/components/ui/toggle-row";
 import { backupScheduleApi } from "@/lib/api/backupSchedule";
 import { queryKeys } from "@/lib/query/keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { withFeatureLocale } from "@/i18n/featureLocales";
+
+// CCS-1318: full export / restore, lazy with its feature locale.
+const FullBackupSection = lazy(
+  withFeatureLocale("fullBackup", () =>
+    import("./FullBackupSection").then((m) => ({
+      default: m.FullBackupSection,
+    })),
+  ),
+);
 
 interface BackupScheduleSectionProps {
   remoteUpload: boolean;
@@ -151,6 +162,9 @@ export function BackupScheduleSection({
           {t("settings.backupSchedule.importEncrypted")}
         </Button>
       </div>
+      <Suspense fallback={null}>
+        <FullBackupSection />
+      </Suspense>
     </div>
   );
 }

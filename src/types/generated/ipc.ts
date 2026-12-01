@@ -411,6 +411,20 @@ export type FetchedModel = {
   id: string,
   ownedBy: string | null,
 };
+export type FullExportSummary = {
+  providers: number,
+  historyEntries: number,
+  packs: number,
+  unresolvedKeyRefs: Array<UnresolvedKeyRef>,
+};
+export type FullRestoreReport = {
+  safetyBackup: string,
+  settingsRestored: boolean,
+  trustedKeysAdded: number,
+  historyEntries: number,
+  packsRestored: number,
+  unresolvedKeyRefs: Array<UnresolvedKeyRef>,
+};
 export type GeminiModelConfig = {
   model?: string,
 };
@@ -1657,6 +1671,13 @@ export type UnmanagedSkill = {
   description?: string,
   foundIn: Array<string>,
   path: string,
+};
+export type UnresolvedKeyRef = {
+  app: string,
+  providerId: string,
+  providerName: string,
+  refId: string,
+  field: string,
 };
 export type UpstreamApiFormat = "anthropic" | "openai_chat" | "openai_responses" | "gemini_native";
 export type UpstreamProxyStatus = {

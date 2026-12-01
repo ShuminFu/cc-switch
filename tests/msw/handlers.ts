@@ -456,6 +456,7 @@ export const handlers = [
       ["list_outdated_pack_scripts", []],
       ["list_inbound_keys", []],
       ["list_db_backups", []],
+      ["list_unresolved_key_refs", []],
       ["get_tool_versions", []],
       ["get_skill_repos", []],
       ["get_secret_storage_backend", "file"],

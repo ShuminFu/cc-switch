@@ -270,6 +270,35 @@ pub fn remove(key_id: &str) -> Result<bool, AppError> {
     Ok(true)
 }
 
+/// Raw store file, for the full export (CCS-1318).
+pub(crate) fn export_file() -> Option<Vec<u8>> {
+    let _guard = guard();
+    let keys = load_locked();
+    serde_json::to_vec_pretty(&StoreFile { keys }).ok()
+}
+
+/// Merges keys of a full export into the store (CCS-1318).
+pub(crate) fn import_file(bytes: &[u8]) -> Result<usize, AppError> {
+    let incoming: StoreFile =
+        serde_json::from_slice(bytes).map_err(|e| invalid(format!("trusted keys: {e}")))?;
+    let _guard = guard();
+    let mut keys = load_locked();
+    let mut added = 0;
+    for key in incoming.keys {
+        if key_id(&key.public_key).as_deref() != Some(key.key_id.as_str()) {
+            continue;
+        }
+        if !keys.iter().any(|k| k.key_id == key.key_id) {
+            added += 1;
+        }
+        for purpose in key.purposes {
+            upsert(&mut keys, &key.name, &key.public_key, purpose);
+        }
+    }
+    write_store(&keys)?;
+    Ok(added)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

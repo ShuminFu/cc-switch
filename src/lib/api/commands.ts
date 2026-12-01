@@ -51,6 +51,11 @@ import type {
 import type { ManagedOverview } from "./managedSettings";
 import type { BackupScheduleStatus } from "./backupSchedule";
 import type {
+  FullExportSummary,
+  FullRestoreReport,
+  UnresolvedKeyRef,
+} from "./fullBackup";
+import type {
   OutdatedPackScript,
   PackPreset,
   PackScriptUpdateReport,
@@ -636,6 +641,22 @@ export interface Commands {
   import_encrypted_backup: {
     args: { filePath?: string };
     result: string | null;
+  };
+  export_full_backup: {
+    args: { passphrase: string; filePath?: string };
+    result: FullExportSummary | null;
+  };
+  restore_full_backup: {
+    args: { passphrase?: string; filePath?: string };
+    result: FullRestoreReport | null;
+  };
+  list_unresolved_key_refs: {
+    args: void;
+    result: UnresolvedKeyRef[];
+  };
+  reenter_provider_key: {
+    args: { app: string; providerId: string; refId: string; key: string };
+    result: void;
   };
   list_session_trash: {
     args: void;
@@ -1959,6 +1980,10 @@ export const COMMAND_NAMES = [
   "get_backup_schedule_status",
   "run_scheduled_backup_now",
   "import_encrypted_backup",
+  "export_full_backup",
+  "restore_full_backup",
+  "list_unresolved_key_refs",
+  "reenter_provider_key",
   "list_session_trash",
   "restore_session_from_trash",
   "purge_session_trash",

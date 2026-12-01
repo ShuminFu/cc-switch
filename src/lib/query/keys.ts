@@ -34,6 +34,8 @@ export const queryKeys = {
   projectBindings: ["projectBindings"] as const,
   /** The one trust store for bundle and pack signing keys (CCS-1204). */
   trustedKeys: ["trustedKeys"] as const,
+  /** Provider keys the keychain cannot resolve (CCS-1318). */
+  unresolvedKeyRefs: ["unresolvedKeyRefs"] as const,
   teamBundles: {
     signingKey: ["teamBundles", "signingKey"] as const,
     prompts: (appId: string) => ["teamBundles", "prompts", appId] as const,

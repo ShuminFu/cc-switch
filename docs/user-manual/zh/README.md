@@ -87,7 +87,7 @@
 | [3.3-skills.md](./3-extensions/3.3-skills.md) | 发现技能、安装卸载、仓库管理 |
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | 会话浏览、搜索过滤、恢复与删除 |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | OpenClaw 工作区文件、每日记忆 |
-| [3.6-team-bundles.md](./3-extensions/3.6-team-bundles.md) | 签名团队配置包、预设包、受信任的签名者与供应商密钥 |
+| [3.6-team-bundles.md](./3-extensions/3.6-team-bundles.md) | 签名（可加密）团队配置包、预设包与受信任的签名密钥 |
 | [3.7-session-trash.md](./3-extensions/3.7-session-trash.md) | 会话回收站与恢复、会话导出 |
 
 ### 4. 代理与高可用
