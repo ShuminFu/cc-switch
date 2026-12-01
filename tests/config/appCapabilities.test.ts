@@ -40,6 +40,10 @@ describe("app capabilities (REF-10)", () => {
       "hermes",
     ]);
     expect(MCP_APP_IDS).toEqual(SKILLS_APP_IDS);
+    // every MCP-capable app has a flag in the generated `McpApps` (REF-24)
+    expect(MCP_APP_IDS).toEqual(
+      APP_IDS.filter((id) => APP_CAPABILITIES[id].mcp),
+    );
     expect(APP_CAPABILITIES.openclaw.mcp).toBe(false);
     expect(APP_CAPABILITIES["claude-desktop"].prompts).toBe(false);
   });

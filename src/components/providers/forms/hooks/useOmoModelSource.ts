@@ -157,6 +157,7 @@ export function useOmoModelSource({
       for (const [modelId, model] of Object.entries(
         parsedConfig.models || {},
       )) {
+        if (!model) continue;
         const modelName =
           typeof model.name === "string" && model.name.trim()
             ? model.name

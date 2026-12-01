@@ -467,18 +467,9 @@ export type McpServerSpec = import("./lib/api/bindings/mcp").McpServerSpec & {
   [key: string]: unknown;
 };
 
-// v3.7.0: MCP 服务器应用启用状态
-export interface McpApps {
-  claude: boolean;
-  "claude-desktop"?: boolean;
-  codex: boolean;
-  gemini: boolean;
-  grokbuild: boolean;
-  opencode: boolean;
-  /** OpenClaw 不支持 MCP，后端从不发送此字段（REF-02 发现的漂移） */
-  openclaw?: boolean;
-  hermes: boolean;
-}
+/** v3.7.0: MCP 服务器应用启用状态，由 Rust 生成（REF-24）。
+ * 只包含支持 MCP 的应用：没有 `claude-desktop` / `openclaw`。 */
+export type McpApps = import("./lib/api/bindings/mcp").McpApps;
 
 // MCP 服务器条目（v3.7.0 统一结构）
 export interface McpServer {
@@ -574,34 +565,14 @@ export type UniversalProvidersMap = Record<string, UniversalProvider>;
 // OpenCode 专属配置（v3.9.2+）
 // ============================================================================
 
-// OpenCode 模型配置
-export interface OpenCodeModel {
-  name: string;
-  limit?: {
-    context?: number;
-    output?: number;
-  };
-  options?: Record<string, unknown>; // 模型级别额外选项（provider 路由等）
-  // 支持任意额外字段（cost、modalities、thinking、variants 等）
-  [key: string]: unknown;
-}
-
-// OpenCode 供应商选项
-export interface OpenCodeProviderOptions {
-  baseURL?: string;
-  apiKey?: string;
-  headers?: Record<string, string>;
-  // 支持额外选项（timeout, setCacheKey 等）
-  [key: string]: unknown;
-}
-
-// OpenCode 供应商配置（settings_config 结构）
-export interface OpenCodeProviderConfig {
-  npm: string; // AI SDK 包名，如 "@ai-sdk/openai-compatible"
-  name?: string; // 供应商显示名称
-  options: OpenCodeProviderOptions;
-  models: Record<string, OpenCodeModel>;
-}
+/** OpenCode 供应商配置（settings_config 结构），由 Rust 生成（REF-24）；
+ * 未列出的字段（cost、modalities、timeout 等）原样保留 */
+export type OpenCodeProviderConfig =
+  import("./lib/api/bindings/provider_settings").OpenCodeProviderConfig;
+export type OpenCodeProviderOptions =
+  import("./lib/api/bindings/provider_settings").OpenCodeProviderOptions;
+export type OpenCodeModel =
+  import("./lib/api/bindings/provider_settings").OpenCodeModel;
 
 // OpenCode MCP 服务器配置（与统一格式不同）
 export interface OpenCodeMcpServerSpec {
@@ -620,25 +591,9 @@ export interface OpenCodeMcpServerSpec {
 // OpenClaw 专属配置（v3.11.0+）
 // ============================================================================
 
-// OpenClaw 模型配置
-export interface OpenClawModel {
-  id: string;
-  name: string;
-  alias?: string;
-  reasoning?: boolean; // 是否支持推理模式（如 o1、DeepSeek R1）
-  input?: string[]; // 支持的输入类型（如 ["text"]、["text", "image"]）
-  cost?: {
-    input: number;
-    output: number;
-    cacheRead?: number; // 缓存读取价格
-    cacheWrite?: number; // 缓存写入价格
-  };
-  contextWindow?: number;
-  maxTokens?: number; // 最大输出 token 数
-  compat?: {
-    maxTokensField?: string; // 最大输出 token 请求字段名（如 "max_tokens"）
-  };
-}
+/** OpenClaw 模型条目，由 Rust 生成（REF-24） */
+export type OpenClawModel =
+  import("./lib/api/bindings/provider_settings").OpenClawModel;
 
 // OpenClaw 默认模型配置（agents.defaults.model）
 export interface OpenClawDefaultModel {
@@ -659,16 +614,9 @@ export type OpenClawWriteOutcome =
 
 export type OpenClawToolsProfile = "minimal" | "coding" | "messaging" | "full";
 
-// OpenClaw 供应商配置（settings_config 结构）
-// 对应 OpenClaw 的 models.providers.<provider-id> 配置
-export interface OpenClawProviderConfig {
-  baseUrl?: string; // API 端点
-  apiKey?: string; // API 密钥
-  api?: string; // API 协议类型（如 "openai-completions"、"anthropic"）
-  models?: OpenClawModel[]; // 可用模型列表
-  headers?: Record<string, string>; // 自定义请求头（如 User-Agent）
-  authHeader?: boolean; // 供应商自定义认证开关（如 Longcat）
-}
+/** OpenClaw 供应商配置（models.providers.<provider-id>），由 Rust 生成（REF-24） */
+export type OpenClawProviderConfig =
+  import("./lib/api/bindings/provider_settings").OpenClawProviderConfig;
 
 // OpenClaw agents.defaults 完整配置
 export interface OpenClawAgentsDefaults {

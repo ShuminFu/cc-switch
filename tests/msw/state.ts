@@ -164,7 +164,6 @@ let mcpConfigs: McpConfigState = {
         gemini: false,
         grokbuild: false,
         opencode: false,
-        openclaw: false,
         hermes: false,
       },
       server: {
@@ -185,7 +184,6 @@ let mcpConfigs: McpConfigState = {
         gemini: false,
         grokbuild: false,
         opencode: false,
-        openclaw: false,
         hermes: false,
       },
       server: {
@@ -236,7 +234,6 @@ export const resetProviderState = () => {
           gemini: false,
           grokbuild: false,
           opencode: false,
-          openclaw: false,
           hermes: false,
         },
         server: {
@@ -257,7 +254,6 @@ export const resetProviderState = () => {
           gemini: false,
           grokbuild: false,
           opencode: false,
-          openclaw: false,
           hermes: false,
         },
         server: {

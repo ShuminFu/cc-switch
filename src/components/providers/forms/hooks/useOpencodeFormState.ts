@@ -1,5 +1,6 @@
 import { useState, useCallback } from "react";
 import type { OpenCodeModel, OpenCodeProviderConfig } from "@/types";
+import { toRecord } from "@/types/providerSettings";
 import {
   OPENCODE_DEFAULT_NPM,
   OPENCODE_DEFAULT_CONFIG,
@@ -78,16 +79,14 @@ export function useOpencodeFormState({
   >(() => {
     if (appId !== "opencode") return {};
     const headers = initialOpencodeOptions.headers;
-    return headers && typeof headers === "object"
-      ? (headers as Record<string, string>)
-      : {};
+    return typeof headers === "object" ? toRecord(headers) : {};
   });
 
   const [opencodeModels, setOpencodeModels] = useState<
     Record<string, OpenCodeModel>
   >(() => {
     if (appId !== "opencode") return {};
-    return initialOpencodeConfig?.models || {};
+    return toRecord(initialOpencodeConfig?.models);
   });
 
   const [opencodeExtraOptions, setOpencodeExtraOptions] = useState<
@@ -98,11 +97,11 @@ export function useOpencodeFormState({
   });
 
   const updateOpencodeSettings = useCallback(
-    (updater: (config: Record<string, any>) => void) => {
+    (updater: (config: OpenCodeProviderConfig) => void) => {
       try {
-        const config = JSON.parse(
+        const config: OpenCodeProviderConfig = JSON.parse(
           getSettingsConfig() || OPENCODE_DEFAULT_CONFIG,
-        ) as Record<string, any>;
+        );
         updater(config);
         onSettingsConfigChange(JSON.stringify(config, null, 2));
       } catch {
@@ -149,6 +148,7 @@ export function useOpencodeFormState({
       setOpencodeHeaders(headers);
       updateOpencodeSettings((config) => {
         if (!config.options) config.options = {};
+        const options = config.options;
 
         const nextHeaders: Record<string, string> = {};
         for (const [key, value] of Object.entries(headers)) {
@@ -159,9 +159,9 @@ export function useOpencodeFormState({
         }
 
         if (Object.keys(nextHeaders).length > 0) {
-          config.options.headers = nextHeaders;
+          options.headers = nextHeaders;
         } else {
-          delete config.options.headers;
+          delete options.headers;
         }
       });
     },
@@ -183,10 +183,11 @@ export function useOpencodeFormState({
       setOpencodeExtraOptions(options);
       updateOpencodeSettings((config) => {
         if (!config.options) config.options = {};
+        const opts = config.options;
 
-        for (const k of Object.keys(config.options)) {
+        for (const k of Object.keys(opts)) {
           if (!isKnownOpencodeOptionKey(k)) {
-            delete config.options[k];
+            delete opts[k];
           }
         }
 
@@ -194,9 +195,9 @@ export function useOpencodeFormState({
           const trimmedKey = k.trim();
           if (trimmedKey && !k.startsWith(OPENCODE_EXTRA_OPTION_DRAFT_PREFIX)) {
             try {
-              config.options[trimmedKey] = JSON.parse(v);
+              opts[trimmedKey] = JSON.parse(v);
             } catch {
-              config.options[trimmedKey] = v;
+              opts[trimmedKey] = v;
             }
           }
         }
@@ -210,8 +211,8 @@ export function useOpencodeFormState({
     setOpencodeNpm(config?.npm || OPENCODE_DEFAULT_NPM);
     setOpencodeBaseUrl(config?.options?.baseURL || "");
     setOpencodeApiKey(config?.options?.apiKey || "");
-    setOpencodeHeaders(config?.options?.headers || {});
-    setOpencodeModels(config?.models || {});
+    setOpencodeHeaders(toRecord(config?.options?.headers));
+    setOpencodeModels(toRecord(config?.models));
     setOpencodeExtraOptions(toOpencodeExtraOptions(config?.options || {}));
   }, []);
 

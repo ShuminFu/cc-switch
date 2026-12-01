@@ -39,6 +39,28 @@ impl<T: specta::Type> specta::Type for Shaped<T> {
     }
 }
 
+/// Exported as TS `unknown` (REF-24); see [`ExtraFields`].
+pub struct TsUnknown;
+
+impl specta::Type for TsUnknown {
+    fn inline(
+        _type_map: &mut specta::TypeCollection,
+        _generics: specta::Generics,
+    ) -> specta::datatype::DataType {
+        specta::datatype::DataType::Unknown
+    }
+}
+
+/// TS type for a `#[serde(flatten)] extra: HashMap<String, Value>` catch-all,
+/// applied with `#[specta(type = crate::bindings::ExtraFields)]` (REF-24).
+///
+/// By default specta renders the flattened map as an intersection with a
+/// `JsonValue` index signature, which narrows every named field to
+/// `T & JsonValue` and rejects UI values that are not JSON-shaped in TS terms.
+/// An `unknown` index signature keeps the named fields exact while still
+/// admitting the unknown keys the backend round-trips. Runtime is unaffected.
+pub type ExtraFields = std::collections::HashMap<String, TsUnknown>;
+
 /// `{ success, message? }` from connection tests
 #[derive(serde::Serialize, specta::Type)]
 #[serde(rename = "SyncTestResult")]
@@ -765,7 +787,7 @@ mod tests {
                 .typ::<crate::provider::GeminiSettingsShape>()
                 .typ::<crate::provider::GrokBuildSettingsShape>()
                 .typ::<crate::provider::OpenCodeProviderConfig>()
-                .typ::<crate::openclaw_config::OpenClawProviderConfig>()
+                .typ::<crate::provider::OpenClawProviderConfigShape>()
                 .typ::<crate::provider::HermesSettingsShape>(),
             "provider_settings.ts",
         );

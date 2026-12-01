@@ -7,6 +7,7 @@ import {
   type HermesModel,
   type HermesProviderSettingsConfig,
 } from "@/config/hermesProviderPresets";
+import { settingsOf } from "@/types/providerSettings";
 
 interface UseHermesFormStateParams {
   initialData?: {
@@ -18,11 +19,11 @@ interface UseHermesFormStateParams {
   getSettingsConfig: () => string;
 }
 
-const HERMES_DEFAULT_CONFIG_OBJ = {
+const HERMES_DEFAULT_CONFIG_OBJ: HermesProviderSettingsConfig = {
   name: "",
   base_url: "",
   api_key: "",
-} as const;
+};
 
 export const HERMES_DEFAULT_CONFIG = JSON.stringify(
   HERMES_DEFAULT_CONFIG_OBJ,
@@ -47,19 +48,18 @@ export interface HermesFormState {
   resetHermesState: (config?: Partial<HermesProviderSettingsConfig>) => void;
 }
 
-function parseHermesField<T>(
+function parseHermesField<K extends keyof HermesProviderSettingsConfig>(
   initialData: UseHermesFormStateParams["initialData"],
-  field: string,
-  fallback: T,
-): T {
+  field: K,
+  fallback: NonNullable<HermesProviderSettingsConfig[K]>,
+): NonNullable<HermesProviderSettingsConfig[K]> {
   try {
     if (initialData?.settingsConfig) {
-      return (initialData.settingsConfig[field] as T) || fallback;
+      return (
+        settingsOf(initialData.settingsConfig, "hermes")[field] || fallback
+      );
     }
-    return (
-      ((HERMES_DEFAULT_CONFIG_OBJ as Record<string, unknown>)[field] as T) ||
-      fallback
-    );
+    return HERMES_DEFAULT_CONFIG_OBJ[field] || fallback;
   } catch {
     return fallback;
   }
@@ -103,17 +103,12 @@ export function useHermesFormState({
 
   const [hermesApiMode, setHermesApiMode] = useState<HermesApiMode>(() => {
     if (appId !== "hermes") return HERMES_DEFAULT_API_MODE;
-    const stored = parseHermesField<HermesApiMode | "">(
-      initialData,
-      "api_mode",
-      "",
-    );
-    return stored || HERMES_DEFAULT_API_MODE;
+    return parseHermesField(initialData, "api_mode", HERMES_DEFAULT_API_MODE);
   });
 
   const [hermesModels, setHermesModels] = useState<HermesModel[]>(() => {
     if (appId !== "hermes") return [];
-    return parseHermesField<HermesModel[]>(initialData, "models", []);
+    return parseHermesField(initialData, "models", []);
   });
 
   const [hermesRateLimitDelay, setHermesRateLimitDelay] = useState<
@@ -124,9 +119,11 @@ export function useHermesFormState({
   });
 
   const updateHermesConfig = useCallback(
-    (updater: (config: Record<string, unknown>) => void) => {
+    (updater: (config: HermesProviderSettingsConfig) => void) => {
       try {
-        const config = JSON.parse(getSettingsConfig() || HERMES_DEFAULT_CONFIG);
+        const config: HermesProviderSettingsConfig = JSON.parse(
+          getSettingsConfig() || HERMES_DEFAULT_CONFIG,
+        );
         updater(config);
         onSettingsConfigChange(JSON.stringify(config, null, 2));
       } catch {

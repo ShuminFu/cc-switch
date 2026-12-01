@@ -934,6 +934,7 @@ pub struct OpenCodeProviderOptions {
 
     /// 额外选项（timeout, setCacheKey 等）
     /// 使用 flatten 捕获所有未明确定义的字段
+    #[specta(type = crate::bindings::ExtraFields)]
     #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, Value>,
 }
@@ -948,12 +949,14 @@ pub struct OpenCodeModel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<OpenCodeModelLimit>,
 
-    /// 模型额外选项（provider 路由等）
+    /// 模型额外选项（provider 路由等）；值由 UI 自由编辑，TS 中为 `unknown`
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<crate::bindings::ExtraFields>)]
     pub options: Option<HashMap<String, Value>>,
 
     /// 额外字段（cost、modalities、thinking、variants 等）
     /// 使用 flatten 捕获所有未明确定义的字段
+    #[specta(type = crate::bindings::ExtraFields)]
     #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, Value>,
 }
@@ -1636,6 +1639,10 @@ pub struct HermesSettingsShape {
     /// Seconds between consecutive requests to this provider
     #[serde(skip_serializing_if = "Option::is_none")]
     rate_limit_delay: Option<f64>,
+    /// Unknown fields, round-tripped unchanged
+    #[serde(flatten)]
+    #[specta(type = crate::bindings::ExtraFields)]
+    extra: std::collections::HashMap<String, serde_json::Value>,
 }
 
 #[derive(serde::Serialize, specta::Type)]
@@ -1652,9 +1659,97 @@ pub enum HermesApiModeShape {
 #[serde(rename = "HermesModel")]
 #[allow(dead_code)]
 pub struct HermesModelShape {
+    /// Model ID; becomes the YAML key and the value written to `model.default`
+    id: String,
+    /// Display label (UI only, not serialized to YAML)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// Overrides the auto-detected context window
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_length: Option<u64>,
+}
+
+/// OpenClaw `models.providers.<id>` entry as the CC Switch UI reads and writes it
+/// (REF-24). Mirrors `openclaw_config::OpenClawProviderConfig`, which stays the
+/// (de)serialization type, and additionally names the extras the UI edits but the
+/// backend only passes through untyped (`authHeader`, per-model `reasoning`,
+/// `input`, `maxTokens`, `compat`, cost cache prices). Fields the backend reads
+/// as `Option` are `?: T | null`; `#[serde(default)]` collections are `?: T`.
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "OpenClawProviderConfig", rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct OpenClawProviderConfigShape {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_key: Option<String>,
+    /// API protocol, e.g. "openai-completions", "anthropic-messages"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api: Option<String>,
+    #[specta(optional)]
+    models: Vec<OpenClawModelShape>,
+    #[specta(optional)]
+    headers: std::collections::HashMap<String, String>,
+    /// Provider-specific auth switch (e.g. Longcat)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth_header: Option<bool>,
+    /// Unknown fields, round-tripped unchanged
+    #[serde(flatten)]
+    #[specta(type = crate::bindings::ExtraFields)]
+    extra: std::collections::HashMap<String, serde_json::Value>,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "OpenClawModel", rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct OpenClawModelShape {
     id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    context_length: Option<u64>,
+    alias: Option<String>,
+    /// Supports reasoning mode (e.g. o1, DeepSeek R1)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<bool>,
+    /// Supported input kinds, e.g. `["text", "image"]`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost: Option<OpenClawModelCostShape>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_window: Option<u32>,
+    /// Max output tokens
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compat: Option<OpenClawModelCompatShape>,
+    /// Unknown fields, round-tripped unchanged
+    #[serde(flatten)]
+    #[specta(type = crate::bindings::ExtraFields)]
+    extra: std::collections::HashMap<String, serde_json::Value>,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "OpenClawModelCost", rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct OpenClawModelCostShape {
+    input: f64,
+    output: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_read: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_write: Option<f64>,
+    /// Unknown fields, round-tripped unchanged
+    #[serde(flatten)]
+    #[specta(type = crate::bindings::ExtraFields)]
+    extra: std::collections::HashMap<String, serde_json::Value>,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "OpenClawModelCompat", rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct OpenClawModelCompatShape {
+    /// Request field name for max output tokens (e.g. "max_tokens")
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens_field: Option<String>,
 }

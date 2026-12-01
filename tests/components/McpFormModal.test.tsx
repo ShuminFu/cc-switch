@@ -456,7 +456,6 @@ type = "stdio"
       gemini: false,
       grokbuild: false,
       opencode: false,
-      openclaw: false,
       hermes: false,
     });
     expect(onSave).toHaveBeenCalledTimes(1);

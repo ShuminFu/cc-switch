@@ -84,12 +84,10 @@ export function parseOpencodeConfig(
     npm: parsed.npm || OPENCODE_DEFAULT_NPM,
     options:
       parsed.options && typeof parsed.options === "object"
-        ? (parsed.options as OpenCodeProviderConfig["options"])
+        ? parsed.options
         : {},
     models:
-      parsed.models && typeof parsed.models === "object"
-        ? (parsed.models as Record<string, OpenCodeModel>)
-        : {},
+      parsed.models && typeof parsed.models === "object" ? parsed.models : {},
   });
 
   try {
@@ -116,12 +114,10 @@ export function parseOpencodeConfigStrict(
     npm: parsed.npm || OPENCODE_DEFAULT_NPM,
     options:
       parsed.options && typeof parsed.options === "object"
-        ? (parsed.options as OpenCodeProviderConfig["options"])
+        ? parsed.options
         : {},
     models:
-      parsed.models && typeof parsed.models === "object"
-        ? (parsed.models as Record<string, OpenCodeModel>)
-        : {},
+      parsed.models && typeof parsed.models === "object" ? parsed.models : {},
   };
 }
 

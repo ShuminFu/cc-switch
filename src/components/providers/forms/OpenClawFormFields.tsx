@@ -420,7 +420,7 @@ export function OpenClawFormFields({
                       {t("openclaw.modelName", { defaultValue: "显示名称" })}
                     </label>
                     <Input
-                      value={model.name}
+                      value={model.name ?? undefined}
                       onChange={(e) =>
                         handleModelChange(index, "name", e.target.value)
                       }

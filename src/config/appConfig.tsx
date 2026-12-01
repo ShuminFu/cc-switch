@@ -73,8 +73,25 @@ export const PER_PROVIDER_ROUTING_APPS = [
 export const isPerProviderRoutingApp = (id: AppId): boolean =>
   (PER_PROVIDER_ROUTING_APPS as readonly AppId[]).includes(id);
 
-/** App IDs shown in MCP panels (excludes OpenClaw) */
-export const MCP_APP_IDS: AppId[] = appsWith("mcp");
+/** 有 MCP 启用标记的应用，即 Rust `McpApps` 的字段（REF-24） */
+export type McpAppId = keyof import("@/lib/api/bindings/mcp").McpApps;
+
+// `Record<McpAppId, true>` fails to compile if this list drifts from the
+// generated `McpApps` (a missing or an extra app).
+const MCP_APP_FLAGS: Record<McpAppId, true> = {
+  claude: true,
+  codex: true,
+  gemini: true,
+  grokbuild: true,
+  opencode: true,
+  hermes: true,
+};
+
+export const isMcpApp = (id: AppId): id is McpAppId => id in MCP_APP_FLAGS;
+
+/** App IDs shown in MCP panels (excludes OpenClaw); `tests/config/appCapabilities.test.ts`
+ * checks that the filter drops no app the capability table marks `mcp` */
+export const MCP_APP_IDS: McpAppId[] = appsWith("mcp").filter(isMcpApp);
 
 /** 支持提示词文件的应用 */
 export const PROMPTS_APP_IDS: AppId[] = appsWith("prompts");

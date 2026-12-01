@@ -34,18 +34,18 @@ export interface OpenclawFormState {
   resetOpenclawState: (config?: OpenClawProviderConfig) => void;
 }
 
-function parseOpenclawField<T>(
+function parseOpenclawField<K extends keyof OpenClawProviderConfig>(
   initialData: UseOpenclawFormStateParams["initialData"],
-  field: string,
-  fallback: T,
-): T {
+  field: K,
+  fallback: NonNullable<OpenClawProviderConfig[K]>,
+): NonNullable<OpenClawProviderConfig[K]> {
   try {
-    const config = JSON.parse(
+    const config: OpenClawProviderConfig = JSON.parse(
       initialData?.settingsConfig
         ? JSON.stringify(initialData.settingsConfig)
         : OPENCLAW_DEFAULT_CONFIG,
     );
-    return (config[field] as T) || fallback;
+    return config[field] || fallback;
   } catch {
     return fallback;
   }
@@ -89,23 +89,19 @@ export function useOpenclawFormState({
 
   const [openclawModels, setOpenclawModels] = useState<OpenClawModel[]>(() => {
     if (appId !== "openclaw") return [];
-    return parseOpenclawField<OpenClawModel[]>(initialData, "models", []);
+    return parseOpenclawField(initialData, "models", []);
   });
 
   const [openclawUserAgent, setOpenclawUserAgent] = useState<boolean>(() => {
     if (appId !== "openclaw") return true;
-    const headers = parseOpenclawField<Record<string, string>>(
-      initialData,
-      "headers",
-      {},
-    );
+    const headers = parseOpenclawField(initialData, "headers", {});
     return "User-Agent" in headers;
   });
 
   const updateOpenclawConfig = useCallback(
-    (updater: (config: Record<string, any>) => void) => {
+    (updater: (config: OpenClawProviderConfig) => void) => {
       try {
-        const config = JSON.parse(
+        const config: OpenClawProviderConfig = JSON.parse(
           getSettingsConfig() || OPENCLAW_DEFAULT_CONFIG,
         );
         updater(config);

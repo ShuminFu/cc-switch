@@ -36,11 +36,27 @@ export type GeminiSettings = { env?: Partial<{ [key in string]: string }> | null
  */
 export type GrokBuildSettings = { config?: string | null }
 export type HermesApiMode = "chat_completions" | "anthropic_messages" | "codex_responses" | "bedrock_converse"
-export type HermesModel = { id: string; name?: string | null; context_length?: number | null }
+export type HermesModel = { 
+/**
+ * Model ID; becomes the YAML key and the value written to `model.default`
+ */
+id: string; 
+/**
+ * Display label (UI only, not serialized to YAML)
+ */
+name?: string | null; 
+/**
+ * Overrides the auto-detected context window
+ */
+context_length?: number | null }
 /**
  * Hermes `custom_providers[]` entry as CC Switch stores it (REF-24).
  */
-export type HermesSettings = { name: string; base_url?: string | null; api_key?: string | null; api_mode?: HermesApiMode | null; 
+export type HermesSettings = 
+/**
+ * Unknown fields, round-tripped unchanged
+ */
+(Partial<{ [key in string]: unknown }>) & { name: string; base_url?: string | null; api_key?: string | null; api_mode?: HermesApiMode | null; 
 /**
  * UI-side ordered list; serialized to YAML as a dict keyed by id
  */
@@ -50,18 +66,54 @@ models?: HermesModel[] | null;
  */
 rate_limit_delay?: number | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+export type OpenClawModel = 
 /**
- * OpenClaw 模型成本配置
+ * Unknown fields, round-tripped unchanged
  */
-export type OpenClawModelCost = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { input: number; output: number }
+(Partial<{ [key in string]: unknown }>) & { id: string; name?: string | null; alias?: string | null; 
 /**
- * OpenClaw 模型条目
+ * Supports reasoning mode (e.g. o1, DeepSeek R1)
  */
-export type OpenClawModelEntry = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { id: string; name?: string | null; alias?: string | null; cost?: OpenClawModelCost | null; contextWindow?: number | null }
+reasoning?: boolean | null; 
 /**
- * OpenClaw 供应商配置（对应 models.providers 中的条目）
+ * Supported input kinds, e.g. `["text", "image"]`
  */
-export type OpenClawProviderConfig = (Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { baseUrl?: string | null; apiKey?: string | null; api?: string | null; models: OpenClawModelEntry[]; headers: Partial<{ [key in string]: string }> }
+input?: string[] | null; cost?: OpenClawModelCost | null; contextWindow?: number | null; 
+/**
+ * Max output tokens
+ */
+maxTokens?: number | null; compat?: OpenClawModelCompat | null }
+export type OpenClawModelCompat = { 
+/**
+ * Request field name for max output tokens (e.g. "max_tokens")
+ */
+maxTokensField?: string | null }
+export type OpenClawModelCost = 
+/**
+ * Unknown fields, round-tripped unchanged
+ */
+(Partial<{ [key in string]: unknown }>) & { input: number; output: number; cacheRead?: number | null; cacheWrite?: number | null }
+/**
+ * OpenClaw `models.providers.<id>` entry as the CC Switch UI reads and writes it
+ * (REF-24). Mirrors `openclaw_config::OpenClawProviderConfig`, which stays the
+ * (de)serialization type, and additionally names the extras the UI edits but the
+ * backend only passes through untyped (`authHeader`, per-model `reasoning`,
+ * `input`, `maxTokens`, `compat`, cost cache prices). Fields the backend reads
+ * as `Option` are `?: T | null`; `#[serde(default)]` collections are `?: T`.
+ */
+export type OpenClawProviderConfig = 
+/**
+ * Unknown fields, round-tripped unchanged
+ */
+(Partial<{ [key in string]: unknown }>) & { baseUrl?: string | null; apiKey?: string | null; 
+/**
+ * API protocol, e.g. "openai-completions", "anthropic-messages"
+ */
+api?: string | null; models?: OpenClawModel[]; headers?: Partial<{ [key in string]: string }>; 
+/**
+ * Provider-specific auth switch (e.g. Longcat)
+ */
+authHeader?: boolean | null }
 /**
  * OpenCode 模型定义
  */
@@ -70,7 +122,7 @@ export type OpenCodeModel =
  * 额外字段（cost、modalities、thinking、variants 等）
  * 使用 flatten 捕获所有未明确定义的字段
  */
-(Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { 
+(Partial<{ [key in string]: unknown }>) & { 
 /**
  * 模型显示名称
  */
@@ -80,9 +132,9 @@ name: string;
  */
 limit?: OpenCodeModelLimit | null; 
 /**
- * 模型额外选项（provider 路由等）
+ * 模型额外选项（provider 路由等）；值由 UI 自由编辑，TS 中为 `unknown`
  */
-options?: Partial<{ [key in string]: JsonValue }> | null }
+options?: Partial<{ [key in string]: unknown }> | null }
 /**
  * OpenCode 模型限制
  */
@@ -133,7 +185,7 @@ export type OpenCodeProviderOptions =
  * 额外选项（timeout, setCacheKey 等）
  * 使用 flatten 捕获所有未明确定义的字段
  */
-(Partial<{ [key in string]: null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }> }>) & { 
+(Partial<{ [key in string]: unknown }>) & { 
 /**
  * API 基础 URL
  */

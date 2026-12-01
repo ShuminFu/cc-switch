@@ -45,15 +45,11 @@ export function isHermesReadOnlyProvider(settingsConfig: unknown): boolean {
  * `max_tokens` at the per-model level — writing it produces an "unknown field"
  * warning on Hermes startup. Max tokens is a per-request parameter, not a
  * provider-level config.
+ *
+ * 由 Rust 生成（REF-24）。
  */
-export interface HermesModel {
-  /** Model ID — becomes the YAML key and the value written to top-level model.default. */
-  id: string;
-  /** Optional display label (UI only, not serialized to YAML). */
-  name?: string;
-  /** Override the auto-detected context window. */
-  context_length?: number;
-}
+export type HermesModel =
+  import("@/lib/api/bindings/provider_settings").HermesModel;
 
 /**
  * Top-level `model:` defaults suggested by a preset.
@@ -116,17 +112,10 @@ export interface HermesProviderPreset {
   suggestedDefaults?: HermesSuggestedDefaults;
 }
 
-export interface HermesProviderSettingsConfig {
-  name: string;
-  base_url?: string;
-  api_key?: string;
-  api_mode?: HermesApiMode;
-  /** UI-side ordered list; serialized to YAML as a dict keyed by id. */
-  models?: HermesModel[];
-  /** Delay in seconds between consecutive requests to this provider. */
-  rate_limit_delay?: number;
-  [key: string]: unknown;
-}
+/** Hermes `custom_providers[]` entry, generated from Rust (REF-24); unknown
+ * fields are preserved. */
+export type HermesProviderSettingsConfig =
+  import("@/lib/api/bindings/provider_settings").HermesSettings;
 
 export const hermesProviderPresets: HermesProviderPreset[] = [
   {

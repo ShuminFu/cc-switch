@@ -33,3 +33,19 @@ export const settingsOf = <A extends keyof ProviderSettingsByApp>(
   (settingsConfig && typeof settingsConfig === "object"
     ? settingsConfig
     : {}) as ProviderSettingsFor<A>;
+
+/**
+ * Generated map fields (`HashMap<String, V>` in Rust) are typed
+ * `Partial<Record<string, V>>`, since a lookup may miss. Form state keeps a
+ * plain `Record<string, V>`; this converts at that boundary. JSON never holds
+ * `undefined`, so for parsed settings this is a plain shallow copy.
+ */
+export const toRecord = <V>(
+  map: Partial<Record<string, V>> | null | undefined,
+): Record<string, V> => {
+  const out: Record<string, V> = {};
+  for (const [key, value] of Object.entries(map ?? {})) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+};
