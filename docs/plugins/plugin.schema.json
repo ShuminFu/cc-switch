@@ -129,6 +129,16 @@
             "path": { "$ref": "#/$defs/keyPath" },
             "format": { "enum": ["standard", "gemini", "typed", "goose"] }
           }
+        },
+        "proxy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["protocol", "baseUrlField"],
+          "description": "CA-18: the app can be routed through the local proxy. While taken over, the base URL field is written as http://127.0.0.1:<port>/x/<app-id>/<provider-id>; the CLI must append the API path to it.",
+          "properties": {
+            "protocol": { "enum": ["openai", "anthropic", "gemini"] },
+            "baseUrlField": { "$ref": "#/$defs/field", "description": "A declared field used by at least one write." }
+          }
         }
       }
     }

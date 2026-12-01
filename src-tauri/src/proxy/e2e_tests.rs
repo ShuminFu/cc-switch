@@ -23,6 +23,7 @@ use crate::services::ProxyService;
 
 mod codex_body;
 mod harness;
+mod passthrough;
 mod routing_rt;
 mod soak;
 pub(crate) mod tls_fixture;
@@ -50,6 +51,8 @@ struct MockUpstream {
     script: Arc<Mutex<VecDeque<MockResponse>>>,
     hits: Arc<AtomicUsize>,
     last_headers: Arc<Mutex<Option<HeaderMap>>>,
+    /// Path and query of the last request (RT-01 passthrough).
+    last_path: Arc<Mutex<Option<String>>>,
     last_body: Arc<Mutex<Option<Value>>>,
     /// Raw bytes of every request body received, in order.
     raw_bodies: Arc<Mutex<Vec<Bytes>>>,
@@ -76,7 +79,7 @@ impl MockUpstream {
     async fn serve(self) -> String {
         let state = self.clone();
         let app = axum::Router::new().fallback(
-            move |method: axum::http::Method, headers: HeaderMap, body: Bytes| {
+            move |method: axum::http::Method, uri: axum::http::Uri, headers: HeaderMap, body: Bytes| {
             let state = state.clone();
             async move {
                 // Connection pre-warming (PX-13) probes with HEAD; it is not
@@ -89,6 +92,8 @@ impl MockUpstream {
                 }
                 state.hits.fetch_add(1, Ordering::SeqCst);
                 *state.last_headers.lock().unwrap() = Some(headers);
+                *state.last_path.lock().unwrap() =
+                    uri.path_and_query().map(|pq| pq.to_string());
                 *state.last_body.lock().unwrap() = serde_json::from_slice(&body).ok();
                 state.raw_bodies.lock().unwrap().push(body);
                 let next = state

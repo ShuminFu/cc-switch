@@ -417,6 +417,10 @@ impl ProxyService {
             }
         }
 
+        if let Err(e) = self.restore_passthrough_takeovers().await {
+            errors.push(e);
+        }
+
         if errors.is_empty() {
             Ok(())
         } else {

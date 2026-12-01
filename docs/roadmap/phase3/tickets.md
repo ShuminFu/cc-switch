@@ -817,8 +817,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] One e2e scenario per protocol (Anthropic, OpenAI chat, Google) in `proxy/e2e_tests.rs` logs usage with the right `app_type`.
-- [ ] Stopping the proxy restores each rewritten provider exactly.
+- [x] One e2e scenario per protocol (Anthropic, OpenAI chat, Google) in `proxy/e2e_tests.rs` logs usage with the right `app_type`.
+- [x] Stopping the proxy restores each rewritten provider exactly.
 
 **Depends on:** —
 
@@ -839,7 +839,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] e2e: primary returns 503 ×N, the breaker opens and the fallback serves; usage rows name the serving provider.
+- [x] e2e: primary returns 503 ×N, the breaker opens and the fallback serves; usage rows name the serving provider.
 
 **Depends on:** RT-01
 
@@ -1073,7 +1073,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Qwen Code requests through the proxy are logged with `app_type = qwen-code` (e2e with a fake upstream).
+- [x] Qwen Code requests through the proxy are logged with `app_type = qwen-code` (e2e with a fake upstream).
 
 **Depends on:** RT-01
 

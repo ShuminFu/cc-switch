@@ -482,6 +482,7 @@ mod detection;
 mod hot_switch;
 mod lifecycle;
 mod live_io;
+mod passthrough_takeover;
 mod stop;
 mod takeover;
 #[cfg(test)]

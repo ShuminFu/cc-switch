@@ -4158,5 +4158,20 @@
       "expose": "{{name}}을(를) Codex 프로필로 노출",
       "envKey": "API 키: ${{name}}"
     }
+  },
+  "passthrough": {
+    "title": "로컬 프록시를 통해 라우팅",
+    "routedCount": "라우팅됨: {{count}}",
+    "description": "라우팅된 공급자의 기본 URL은 프록시가 실행되는 동안 로컬 프록시를 가리키므로 사용량, 예산, 요청 검사기가 적용됩니다. 프록시를 중지하면 복원됩니다. 공급자가 실패하면 대체 공급자(같은 프로토콜)가 응답합니다.",
+    "route": "{{name}}을(를) 프록시를 통해 라우팅",
+    "fallbacks": "대체:",
+    "saveFailed": "프록시 라우팅을 업데이트할 수 없습니다",
+    "declarativeTitle": "로컬 프록시를 통해 라우팅",
+    "declarativeDescription": "프록시가 실행되는 동안 현재 공급자의 기본 URL을 로컬 프록시로 지정합니다(사용량, 예산, 검사기). 프록시를 중지하면 복원됩니다.",
+    "protocol": {
+      "anthropic": "Anthropic",
+      "openai": "OpenAI",
+      "gemini": "Gemini"
+    }
   }
 }

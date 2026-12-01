@@ -926,3 +926,32 @@ fn goose_and_aider_work_through_the_service() {
         assert!(set_mcp_servers(&db, "aider", vec!["time".into()]).is_err());
     });
 }
+
+// ---------------------------------------------------------------------------
+// CA-18: proxy section
+// ---------------------------------------------------------------------------
+
+#[test]
+fn proxy_section_must_name_a_written_field() {
+    let with_proxy = |field: &str| {
+        let mut v = minimal_spec("~/.x/config.json");
+        v["provider"]["fields"] = json!([{ "key": "apiKey" }, { "key": "baseUrl" }]);
+        v["proxy"] = json!({ "protocol": "openai", "baseUrlField": field });
+        parse(v)
+    };
+    // baseUrl is declared but no write uses it.
+    assert!(with_proxy("baseUrl").is_err());
+    assert!(with_proxy("model").is_err());
+    let mut ok = minimal_spec("~/.x/config.json");
+    ok["provider"]["fields"] = json!([{ "key": "apiKey" }, { "key": "baseUrl" }]);
+    ok["provider"]["writes"] = json!([
+        { "file": "f", "path": "key", "value": "{{apiKey}}" },
+        { "file": "f", "path": "url", "value": "{{baseUrl}}" }
+    ]);
+    ok["proxy"] = json!({ "protocol": "anthropic", "baseUrlField": "baseUrl" });
+    assert!(parse(ok.clone()).is_ok());
+    ok["proxy"]["protocol"] = json!("grpc");
+    assert!(parse(ok).is_err(), "unknown protocol");
+    assert!(builtin("qwen-code").proxy.is_some());
+    assert!(builtin("goose").proxy.is_none(), "Goose joins URLs");
+}

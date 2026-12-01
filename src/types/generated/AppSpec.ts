@@ -3,5 +3,6 @@ import type { DeclaredFile } from "./DeclaredFile";
 import type { McpSpec } from "./McpSpec";
 import type { PresetSpec } from "./PresetSpec";
 import type { ProviderSpec } from "./ProviderSpec";
+import type { ProxySpec } from "./ProxySpec";
 
-export type AppSpec = { id: string, name: string, homepage?: string, files: Array<DeclaredFile>, provider: ProviderSpec, presets: Array<PresetSpec>, mcp?: McpSpec, };
+export type AppSpec = { id: string, name: string, homepage?: string, files: Array<DeclaredFile>, provider: ProviderSpec, presets: Array<PresetSpec>, mcp?: McpSpec, proxy?: ProxySpec, };

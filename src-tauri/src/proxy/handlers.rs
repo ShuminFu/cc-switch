@@ -117,6 +117,9 @@ pub use count_tokens::*;
 mod gemini;
 #[allow(unused_imports)]
 pub use gemini::*;
+mod passthrough;
+#[allow(unused_imports)]
+pub use passthrough::*;
 mod sse_aggregate;
 #[allow(unused_imports)]
 pub use sse_aggregate::*;

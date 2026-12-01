@@ -5,6 +5,23 @@ use super::*;
 
 /// Write live configuration snapshot for a provider
 pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Result<(), AppError> {
+    // RT-01: a provider routed through the proxy keeps its passthrough URL
+    // when CC Switch rewrites it; the database keeps the real one.
+    let routed;
+    let provider =
+        match crate::proxy::passthrough::active_url_for_provider(app_type.as_str(), &provider.id) {
+            Some(url) => {
+                let mut p = provider.clone();
+                p.settings_config = crate::proxy::passthrough::with_base_url(
+                    app_type,
+                    &p.settings_config,
+                    Some(&url),
+                );
+                routed = p;
+                &routed
+            }
+            None => provider,
+        };
     match app_type {
         AppType::Claude => {
             let path = get_claude_settings_path();

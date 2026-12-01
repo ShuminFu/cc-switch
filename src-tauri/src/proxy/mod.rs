@@ -35,6 +35,7 @@ pub mod metrics;
 pub mod model_mapper;
 pub(crate) mod outbound_body;
 pub mod outbound_route;
+pub mod passthrough;
 pub(crate) mod prewarm;
 pub mod provider_router;
 pub mod providers;

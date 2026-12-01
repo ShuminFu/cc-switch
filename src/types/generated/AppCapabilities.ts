@@ -27,4 +27,10 @@ deeplinkProvider: boolean,
 /**
  * The session manager can list this app's sessions.
  */
-sessions: boolean, };
+sessions: boolean, 
+/**
+ * Single providers can be routed through the proxy's passthrough
+ * routes (RT-01; additive apps, whose live config keeps several
+ * providers, have no app-wide takeover).
+ */
+proxyPassthrough: boolean, };

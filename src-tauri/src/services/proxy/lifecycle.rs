@@ -63,6 +63,9 @@ impl ProxyService {
         // 5. 保存服务器实例
         *self.server.write().await = Some(server);
 
+        // RT-01 / CA-18: opted-in additive providers and declarative apps.
+        self.apply_passthrough_takeovers().await;
+
         log::info!("代理服务器已启动: {}:{}", info.address, info.port);
         crate::usage_events::notify_proxy_state_changed();
         Ok(info)

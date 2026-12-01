@@ -512,6 +512,23 @@ pub(crate) fn build_router(state: ProxyState) -> Router {
         .route("/gemini/v1beta/*path", any(handlers::handle_gemini))
         // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
         .route("/gemini/v1/*path", any(handlers::handle_gemini))
+        // RT-01 / CA-18: passthrough routes keyed by app and provider id.
+        .route(
+            "/opencode/:provider_id/*rest",
+            any(handlers::handle_opencode_passthrough),
+        )
+        .route(
+            "/openclaw/:provider_id/*rest",
+            any(handlers::handle_openclaw_passthrough),
+        )
+        .route(
+            "/hermes/:provider_id/*rest",
+            any(handlers::handle_hermes_passthrough),
+        )
+        .route(
+            "/x/:app_id/:provider_id/*rest",
+            any(handlers::handle_declarative_passthrough),
+        )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             super::request_tools::request_tools_layer,

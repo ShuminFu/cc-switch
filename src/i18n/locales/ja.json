@@ -4158,5 +4158,20 @@
       "expose": "{{name}} を Codex プロファイルとして公開",
       "envKey": "API キーは ${{name}} から"
     }
+  },
+  "passthrough": {
+    "title": "ローカルプロキシ経由でルーティング",
+    "routedCount": "ルーティング中：{{count}}",
+    "description": "ルーティングされたプロバイダーは、プロキシ実行中はベース URL がローカルプロキシを指すため、使用量・予算・リクエストインスペクターが適用されます。プロキシ停止時に元に戻ります。プロバイダーが失敗すると、フォールバック（同じプロトコル）が応答します。",
+    "route": "{{name}} をプロキシ経由でルーティング",
+    "fallbacks": "フォールバック：",
+    "saveFailed": "プロキシのルーティングを更新できませんでした",
+    "declarativeTitle": "ローカルプロキシ経由でルーティング",
+    "declarativeDescription": "プロキシ実行中、現在のプロバイダーのベース URL をローカルプロキシに向けます（使用量・予算・インスペクター）。プロキシ停止時に元に戻ります。",
+    "protocol": {
+      "anthropic": "Anthropic",
+      "openai": "OpenAI",
+      "gemini": "Gemini"
+    }
   }
 }

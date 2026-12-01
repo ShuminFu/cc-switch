@@ -20,7 +20,7 @@ Supporting a new CLI meant a new `AppType` variant and code in a dozen places (l
 ## Consequences
 
 * Adding a CLI whose configuration is "some keys in a JSON or .env file plus an MCP object" is a data change. A sample plugin (`docs/plugins/examples/acme-cli.json`) adds a fictional app with providers and MCP without Rust changes.
-* Declarative apps get providers and MCP only. Proxy takeover, failover, usage tracking, sessions, skills and prompts still need a full `AppType` integration.
+* Declarative apps get providers and MCP only. Proxy takeover, failover, usage tracking, sessions, skills and prompts still need a full `AppType` integration. (Since ADR-0020 a spec may declare a `proxy` section: its provider can be routed through the proxy's passthrough route with usage tracking.)
 * API keys of declarative providers (any secret-looking field such as `apiKey`) are moved to the system keychain when secure storage is on, like other provider secrets (SR-01); older plaintext state is migrated on first read, and keychain entries of deleted providers are removed.
 * Catalog-distributed plugins would need a signature check like the catalog (ADR-0003); only local plugins are supported for now.
 * Usage-script templates are not a plugin kind yet; they can be added as another optional, data-only section.

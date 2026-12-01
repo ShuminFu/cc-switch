@@ -4158,5 +4158,20 @@
       "expose": "将 {{name}} 暴露为 Codex profile",
       "envKey": "API Key 来自 ${{name}}"
     }
+  },
+  "passthrough": {
+    "title": "通过本地代理路由",
+    "routedCount": "已路由：{{count}}",
+    "description": "路由的供应商在代理运行期间将 Base URL 指向本地代理，从而记录用量、应用预算并显示在请求检查器中。停止代理时恢复原地址。供应商失败时由备用供应商（同一协议）接替。",
+    "route": "通过代理路由 {{name}}",
+    "fallbacks": "备用：",
+    "saveFailed": "无法更新代理路由",
+    "declarativeTitle": "通过本地代理路由",
+    "declarativeDescription": "代理运行期间将当前供应商的 Base URL 指向本地代理（用量、预算、检查器）。停止代理时恢复。",
+    "protocol": {
+      "anthropic": "Anthropic",
+      "openai": "OpenAI",
+      "gemini": "Gemini"
+    }
   }
 }

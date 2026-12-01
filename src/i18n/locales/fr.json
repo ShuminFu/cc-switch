@@ -4158,5 +4158,20 @@
       "expose": "Exposer {{name}} comme profil Codex",
       "envKey": "Clé API depuis ${{name}}"
     }
+  },
+  "passthrough": {
+    "title": "Passer par le proxy local",
+    "routedCount": "Routés : {{count}}",
+    "description": "Tant que le proxy tourne, l'URL de base d'un fournisseur routé pointe vers le proxy local : l'utilisation, les budgets et l'inspecteur de requêtes s'appliquent. L'arrêt du proxy la restaure. Les fournisseurs de secours (même protocole) prennent le relais en cas d'échec.",
+    "route": "Router {{name}} via le proxy",
+    "fallbacks": "Secours :",
+    "saveFailed": "Impossible de mettre à jour le routage du proxy",
+    "declarativeTitle": "Passer par le proxy local",
+    "declarativeDescription": "Fait pointer l'URL de base du fournisseur actuel vers le proxy local tant qu'il tourne (utilisation, budgets, inspecteur). Restaurée à l'arrêt du proxy.",
+    "protocol": {
+      "anthropic": "Anthropic",
+      "openai": "OpenAI",
+      "gemini": "Gemini"
+    }
   }
 }

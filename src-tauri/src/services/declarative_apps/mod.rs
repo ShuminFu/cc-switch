@@ -165,7 +165,7 @@ pub fn specs(db: &Database) -> Vec<(AppSpec, Option<String>)> {
     out
 }
 
-fn find_spec(db: &Database, app_id: &str) -> Result<AppSpec, AppError> {
+pub(crate) fn find_spec(db: &Database, app_id: &str) -> Result<AppSpec, AppError> {
     specs(db)
         .into_iter()
         .find(|(s, _)| s.id == app_id)
@@ -234,7 +234,7 @@ pub fn save_provider(
     check_values(&spec, &provider)?;
     let mut state = load_state(db, app_id);
     if state.current.as_deref() == Some(provider.id.as_str()) {
-        engine::apply_provider(&spec, &provider.values)?;
+        engine::apply_provider(&spec, &live_values(&spec, &provider))?;
     }
     match state.providers.iter_mut().find(|p| p.id == provider.id) {
         Some(existing) => *existing = provider,
@@ -274,10 +274,58 @@ pub fn switch_provider(
         .iter()
         .find(|p| p.id == provider_id)
         .ok_or_else(|| AppError::InvalidInput(format!("unknown provider '{provider_id}'")))?;
-    engine::apply_provider(&spec, &provider.values)?;
+    engine::apply_provider(&spec, &live_values(&spec, provider))?;
     state.current = Some(provider_id.to_string());
     save_state(db, app_id, &state)?;
     Ok(state)
+}
+
+/// The values written for `provider`: while the app is taken over by the
+/// proxy (CA-18), the base URL field points at its passthrough route.
+pub fn live_values(spec: &AppSpec, provider: &DeclarativeProvider) -> BTreeMap<String, String> {
+    let mut values = provider.values.clone();
+    if let Some(proxy) = &spec.proxy {
+        if let Some(url) = crate::proxy::passthrough::active_url_for_app(&spec.id, &provider.id) {
+            values.insert(proxy.base_url_field.clone(), url);
+        }
+    }
+    values
+}
+
+/// CA-18: an app with a `proxy` section and one of its providers.
+pub fn passthrough_provider(
+    db: &Database,
+    app_id: &str,
+    provider_id: &str,
+) -> Result<(AppSpec, DeclarativeProvider), AppError> {
+    let spec = find_spec(db, app_id)?;
+    if spec.proxy.is_none() {
+        return Err(AppError::InvalidInput(format!(
+            "app '{app_id}' cannot be routed through the proxy"
+        )));
+    }
+    let provider = load_state(db, app_id)
+        .providers
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| AppError::InvalidInput(format!("unknown provider '{provider_id}'")))?;
+    Ok((spec, provider))
+}
+
+/// CA-18: declarative apps with a `proxy` section, with their current provider.
+pub fn proxy_capable(db: &Database) -> Vec<(AppSpec, Option<DeclarativeProvider>)> {
+    specs(db)
+        .into_iter()
+        .filter(|(spec, _)| spec.proxy.is_some())
+        .map(|(spec, _)| {
+            let state = load_state(db, &spec.id);
+            let current = state
+                .current
+                .as_deref()
+                .and_then(|id| state.providers.iter().find(|p| p.id == id).cloned());
+            (spec, current)
+        })
+        .collect()
 }
 
 /// Sync exactly `server_ids` (from the MCP list) into the app's file:

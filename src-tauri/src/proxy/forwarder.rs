@@ -168,6 +168,10 @@ pub struct RequestForwarder {
     routing_target: Option<(String, Option<String>)>,
     /// Database for provider hooks (PX-10).
     db: Option<Arc<crate::database::Database>>,
+    /// Passthrough routes (RT-01, CA-18): the app the request is accounted
+    /// to (breakers, slots, hooks, status) instead of the protocol's app type.
+    /// Such requests never switch a live config.
+    accounting_app: Option<&'static str>,
 }
 
 impl RequestForwarder {
@@ -286,7 +290,21 @@ impl RequestForwarder {
             meta: None,
             routing_target: None,
             db: None,
+            accounting_app: None,
         }
+    }
+
+    /// Account the request to `app` and allow up to `max_attempts`
+    /// providers (the passthrough chain, RT-01/RT-02).
+    pub fn with_passthrough(mut self, app: &'static str, max_attempts: usize) -> Self {
+        self.accounting_app = Some(app);
+        self.max_attempts = max_attempts.max(1);
+        self
+    }
+
+    /// The app id breakers, slots and hooks are keyed on.
+    fn accounting_app<'a>(&self, app_type: &'a AppType) -> &'a str {
+        self.accounting_app.unwrap_or(app_type.as_str())
     }
 
     /// Attach the request metadata, the matched routing target and the
@@ -312,6 +330,7 @@ impl RequestForwarder {
     /// (PX-04/05) never switch live configs.
     fn should_switch_to(&self, provider: &Provider) -> bool {
         self.routing_target.is_none()
+            && self.accounting_app.is_none()
             && !self.is_side_request()
             && self.current_provider_id_at_start.as_str() != provider.id.as_str()
     }

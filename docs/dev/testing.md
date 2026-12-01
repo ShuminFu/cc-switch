@@ -61,6 +61,7 @@ Newer scenarios live in submodules of `e2e_tests/` (they see the parent's harnes
 
 * `harness.rs`: `Harness::app("codex", &[("p1", codex_settings("p1", &url))], failover, customize)` for any app, `h.post(path, body, headers)`, `peak_for_path` (proxy heap while one request runs) and `plain_upstream_with(status, payload)`.
 * `codex_body.rs` (CA-14), `transport.rs` (CA-15, CA-16, RT-07: a CONNECT/forwarding test proxy and a TLS upstream signed by the throwaway CA in `tls_fixture.rs`), `routing_rt.rs` (RT-03..RT-06, RT-08).
+* `passthrough.rs` (RT-01, RT-02, CA-18): additive apps (one scenario per protocol: OpenCode/Anthropic, Hermes/OpenAI chat, OpenClaw/Gemini) and Qwen Code through their passthrough routes. These write the app's live file into the test HOME and opt providers in *before* `boot` starts the proxy, then assert the rewritten base URL, the upstream path (`MockUpstream::last_path`), the `app_type` of the usage row, and the byte-exact file after `stop`.
 * `soak.rs` (QA-06): many streaming clients with failover and breaker churn; checks that no request is lost or answered twice and that heap (`test_alloc::live_bytes`) and open file descriptors return within 10% of their post-warm-up values. `proxy_soak_short` runs in the normal suite; the 10-minute, 100-client run is `#[ignore]`d and run nightly by `.github/workflows/soak.yml`:
 
   ```bash

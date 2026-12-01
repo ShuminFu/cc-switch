@@ -90,7 +90,9 @@ pub enum ErrorProtocol {
 impl ErrorProtocol {
     pub fn from_app(app_type: &str) -> Self {
         match app_type {
-            "codex" | "grokbuild" => Self::OpenAi,
+            // Additive apps default to OpenAI-compatible providers; their
+            // passthrough requests pass the protocol's app type (RT-01).
+            "codex" | "grokbuild" | "opencode" | "openclaw" | "hermes" => Self::OpenAi,
             "gemini" => Self::Gemini,
             _ => Self::Anthropic,
         }
