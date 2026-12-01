@@ -14,6 +14,7 @@ import {
 import { usageSyncApi } from "@/lib/api/usageSync";
 import type { DeviceUsageTotals } from "@/lib/api/bindings/sync_remote";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 const PERIODS = [7, 30, 90] as const;
 
@@ -34,7 +35,7 @@ export function CrossDeviceUsageCard() {
   const [days, setDays] = useState<number>(30);
   const [refreshing, setRefreshing] = useState(false);
   const { data } = useQuery({
-    queryKey: ["cross-device-usage", days],
+    queryKey: queryKeys.crossDeviceUsage(days),
     queryFn: () => usageSyncApi.getCrossDeviceUsage(days),
     staleTime: 30_000,
     // 切换时间范围时保留上一份数据，卡片不闪烁
@@ -65,7 +66,7 @@ export function CrossDeviceUsageCard() {
     try {
       await usageSyncApi.syncRefreshRemoteUsage();
       await queryClient.invalidateQueries({
-        queryKey: ["cross-device-usage"],
+        queryKey: queryKeys.crossDeviceUsageAll,
       });
     } catch (error) {
       toast.error(

@@ -402,9 +402,9 @@ export const useSetSessionAnnotationMutation = () => {
       await queryClient.cancelQueries({
         queryKey: queryKeys.sessionAnnotations,
       });
-      const previous = queryClient.getQueryData<SessionAnnotation[]>([
-        "sessionAnnotations",
-      ]);
+      const previous = queryClient.getQueryData<SessionAnnotation[]>(
+        queryKeys.sessionAnnotations,
+      );
       queryClient.setQueryData<SessionAnnotation[]>(
         ["sessionAnnotations"],
         (current) => {
@@ -417,7 +417,10 @@ export const useSetSessionAnnotationMutation = () => {
     },
     onError: (error, _input, context) => {
       if (context?.previous) {
-        queryClient.setQueryData(["sessionAnnotations"], context.previous);
+        queryClient.setQueryData(
+          queryKeys.sessionAnnotations,
+          context.previous,
+        );
       }
       toast.error(extractErrorMessage(error) || t("common.error"));
     },
@@ -439,7 +442,7 @@ export const useDeleteSessionMutation = () => {
       return input;
     },
     onSuccess: async (input) => {
-      queryClient.setQueryData<SessionMeta[]>(["sessions"], (current) =>
+      queryClient.setQueryData<SessionMeta[]>(queryKeys.sessions, (current) =>
         (current ?? []).filter(
           (session) =>
             !(
@@ -450,7 +453,10 @@ export const useDeleteSessionMutation = () => {
         ),
       );
       queryClient.removeQueries({
-        queryKey: ["sessionMessages", input.providerId, input.sourcePath],
+        queryKey: queryKeys.sessionMessagesFor(
+          input.providerId,
+          input.sourcePath,
+        ),
       });
 
       await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });

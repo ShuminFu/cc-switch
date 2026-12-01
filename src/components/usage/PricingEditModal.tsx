@@ -12,6 +12,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { fmtUsd } from "./format";
 import { isNonNegativeDecimalString, type ModelPricing } from "@/types/usage";
 import { ModelsDevPickerDialog } from "./ModelsDevPickerDialog";
+import { usageKeys } from "@/lib/query/usage";
 
 interface PricingEditModalProps {
   open: boolean;
@@ -135,7 +136,7 @@ export function PricingEditModal({
                     .repriceModelHistory(modelId, true)
                     .then(async (result) => {
                       await queryClient.invalidateQueries({
-                        queryKey: ["usage"],
+                        queryKey: usageKeys.all,
                       });
                       toast.success(
                         t("usage.repriceDone", { count: result.updated }),

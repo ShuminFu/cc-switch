@@ -20,6 +20,7 @@ import type {
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { ContentSummaryDiff } from "@/components/settings/ContentSummaryDiff";
 import { formatDate } from "./format";
+import { queryKeys } from "@/lib/query/keys";
 
 interface RemoteSnapshotBrowserProps {
   /** The enabled sync backend; nothing is rendered when sync is off */
@@ -41,13 +42,13 @@ export function RemoteSnapshotBrowser({
   const [restoring, setRestoring] = useState(false);
 
   const snapshots = useQuery({
-    queryKey: ["remote-snapshots", transport],
+    queryKey: queryKeys.remoteSnapshots(transport),
     queryFn: () => settingsApi.syncListRemoteSnapshots(transport!),
     enabled: open && transport !== null,
     staleTime: 0,
   });
   const current = useQuery({
-    queryKey: ["content-summary"],
+    queryKey: queryKeys.contentSummary,
     queryFn: () => backupsApi.getContentSummary(),
     enabled: selected !== null,
     staleTime: 0,

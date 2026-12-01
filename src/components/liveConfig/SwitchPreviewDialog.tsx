@@ -14,6 +14,7 @@ import { liveConfigApi } from "@/lib/api/liveConfig";
 import type { AppId } from "@/lib/api";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { DiffView, fileName } from "./DiffView";
+import { queryKeys } from "@/lib/query/keys";
 
 interface SwitchPreviewDialogProps {
   appId: AppId;
@@ -36,7 +37,7 @@ export function SwitchPreviewDialog({
   const { t } = useTranslation();
   const open = provider !== null;
   const { data, isLoading, error } = useQuery({
-    queryKey: ["liveConfig", "switchPreview", appId, provider?.id],
+    queryKey: queryKeys.liveConfigSwitchPreview(appId, provider?.id),
     queryFn: () => liveConfigApi.previewSwitch(appId, provider!.id),
     enabled: open,
     gcTime: 0,

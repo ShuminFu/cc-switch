@@ -27,6 +27,7 @@ import {
 import type { AppId } from "@/lib/api";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { DiffView, fileName } from "./DiffView";
+import { queryKeys } from "@/lib/query/keys";
 
 export const BACKUP_APPS: AppId[] = [
   "claude",
@@ -60,7 +61,7 @@ export function LiveBackupsPanel() {
   const [restoreTarget, setRestoreTarget] = useState<Selected | null>(null);
   const [loadingDiff, setLoadingDiff] = useState<string | null>(null);
 
-  const queryKey = ["liveConfig", "backups", appId] as const;
+  const queryKey = queryKeys.liveConfigBackups(appId);
   const { data: files = [], isLoading } = useQuery({
     queryKey,
     queryFn: () => liveConfigApi.listBackups(appId),
@@ -87,7 +88,9 @@ export function LiveBackupsPanel() {
       toast.error(extractErrorMessage(error));
     } finally {
       setRestoreTarget(null);
-      await queryClient.invalidateQueries({ queryKey: ["liveConfig"] });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.liveConfigAll,
+      });
     }
   };
 

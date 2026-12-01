@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { proxyApi } from "@/lib/api/proxy";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 const LOOPBACK_ADDRESSES = new Set(["127.0.0.1", "::1", "localhost", ""]);
 
@@ -29,7 +30,7 @@ export function LanAccessNotice({ listenAddress }: { listenAddress: string }) {
   const exposed = !isLoopbackListenAddress(listenAddress);
 
   const { data: token } = useQuery({
-    queryKey: ["proxyAccessToken"],
+    queryKey: queryKeys.proxyAccessToken,
     queryFn: () => proxyApi.getProxyAccessToken(),
     enabled: exposed,
     staleTime: Infinity,
@@ -50,7 +51,7 @@ export function LanAccessNotice({ listenAddress }: { listenAddress: string }) {
   const rotate = async () => {
     try {
       const next = await proxyApi.rotateProxyAccessToken();
-      queryClient.setQueryData(["proxyAccessToken"], next);
+      queryClient.setQueryData(queryKeys.proxyAccessToken, next);
       toast.success(t("proxy.lanAccess.rotated"));
     } catch (e) {
       toast.error(extractErrorMessage(e));

@@ -37,6 +37,8 @@ type RequestLogsKey = {
 // Query keys
 export const usageKeys = {
   all: ["usage"] as const,
+  dataSources: ["usage", "data-sources"] as const,
+  rollupTimezone: ["usage", "rollupTimezone"] as const,
   summary: (
     preset: UsageRangeSelection["preset"],
     customStartDate: number | undefined,

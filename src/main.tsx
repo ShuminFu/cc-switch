@@ -9,6 +9,7 @@ import i18n from "./i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/components/theme-provider";
 import { queryClient } from "@/lib/query";
+import { installFocusRefetchProbe } from "@/lib/query/focusRefetchProbe";
 import { Toaster } from "@/components/ui/sonner";
 import { installToastDefaults } from "@/lib/errors/notify";
 
@@ -103,6 +104,11 @@ async function bootstrap() {
   } catch (e) {
     // 忽略拉取错误，继续渲染
     console.error("拉取初始化错误失败", e);
+  }
+
+  if (import.meta.env.DEV) {
+    // REF-03：开发构建下记录每次窗口聚焦触发的查询数（控制台 debug 级别）
+    installFocusRefetchProbe(queryClient);
   }
 
   ReactDOM.createRoot(document.getElementById("root")!).render(

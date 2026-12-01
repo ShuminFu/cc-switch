@@ -23,6 +23,7 @@ import {
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { queryKeys } from "@/lib/query/keys";
 import { settingsOf } from "@/types/providerSettings";
+import { subscriptionKeys } from "@/lib/query/subscription";
 
 /**
  * Hook for managing provider actions (add, update, delete, switch)
@@ -340,7 +341,7 @@ export function useProviderActions(
           queryKey: usageKeys.script(provider.id, activeApp),
         });
         await queryClient.invalidateQueries({
-          queryKey: ["subscription", "quota", activeApp],
+          queryKey: subscriptionKeys.quota(activeApp),
         });
         toast.success(
           t("provider.usageSaved", {

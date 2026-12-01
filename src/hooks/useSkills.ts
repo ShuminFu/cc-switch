@@ -298,7 +298,7 @@ export function useInstallSkillsFromZip() {
  */
 export function useCheckSkillUpdates() {
   return useQuery({
-    queryKey: ["skills", "updates"],
+    queryKey: queryKeys.skillsUpdates,
     queryFn: () => skillsApi.checkUpdates(),
     enabled: false,
     staleTime: 5 * 60 * 1000,
@@ -363,7 +363,7 @@ export function useSetSkillPin() {
  */
 export function useSkillAutoCheckUpdates() {
   return useQuery({
-    queryKey: ["skills", "autoCheckUpdates"],
+    queryKey: queryKeys.skillsAutoCheckUpdates,
     queryFn: () => skillsApi.getAutoCheckUpdates(),
   });
 }
@@ -373,7 +373,7 @@ export function useSetSkillAutoCheckUpdates() {
   return useMutation({
     mutationFn: (enabled: boolean) => skillsApi.setAutoCheckUpdates(enabled),
     onSuccess: (_, enabled) => {
-      queryClient.setQueryData(["skills", "autoCheckUpdates"], enabled);
+      queryClient.setQueryData(queryKeys.skillsAutoCheckUpdates, enabled);
     },
   });
 }
@@ -390,7 +390,7 @@ export function useSearchSkillsSh(
   offset: number,
 ) {
   return useQuery({
-    queryKey: ["skills", "skillssh", query, limit, offset],
+    queryKey: queryKeys.skillsSh(query, limit, offset),
     queryFn: () => skillsApi.searchSkillsSh(query, limit, offset),
     enabled: query.length >= 2,
     staleTime: 5 * 60 * 1000,

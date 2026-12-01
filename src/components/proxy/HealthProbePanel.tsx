@@ -24,9 +24,10 @@ import {
   type HealthProbeConfig,
   type ProbeRecord,
 } from "@/lib/api/proxyFeatures";
+import { queryKeys } from "@/lib/query/keys";
 
-const CONFIG_KEY = ["healthProbeConfig"] as const;
-const HISTORY_KEY = ["healthProbeHistory"] as const;
+const CONFIG_KEY = queryKeys.healthProbeConfig;
+const HISTORY_KEY = queryKeys.healthProbeHistory;
 const INTERVALS = [60, 120, 300, 600, 1800, 3600];
 
 const OUTCOME_STYLE: Record<ProbeRecord["outcome"], string> = {

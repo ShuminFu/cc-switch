@@ -17,9 +17,10 @@ import { liveConfigApi } from "@/lib/api/liveConfig";
 import type { AppId } from "@/lib/api";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { DiffView, fileName } from "./DiffView";
+import { queryKeys } from "@/lib/query/keys";
 
 export const liveExternalEditsKey = (appId: AppId) =>
-  ["liveConfig", "externalEdits", appId] as const;
+  queryKeys.liveConfigExternalEdits(appId);
 
 /**
  * LIVE-F2: "Modified outside CC Switch" banner. Rechecked whenever the window
@@ -51,7 +52,9 @@ export function LiveExternalEditsBanner({ appId }: { appId: AppId }) {
     try {
       await action();
       toast.success(success);
-      await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.providers(appId),
+      });
     } catch (error) {
       toast.error(extractErrorMessage(error));
     } finally {

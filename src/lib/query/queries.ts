@@ -335,7 +335,7 @@ export const useSessionAnnotationsQuery = () => {
 /** 跟随会话列表刷新的扫描失败信息（SESS-07） */
 export const useSessionScanIssuesQuery = (sessionsUpdatedAt: number) => {
   return useQuery({
-    queryKey: ["sessionScanIssues", sessionsUpdatedAt],
+    queryKey: queryKeys.sessionScanIssues(sessionsUpdatedAt),
     queryFn: async () => {
       try {
         return await sessionsApi.scanIssues();
@@ -361,7 +361,7 @@ export const useSessionMessagesQuery = (
   mask = false,
 ) => {
   return useInfiniteQuery({
-    queryKey: ["sessionMessages", providerId, sourcePath, mask],
+    queryKey: queryKeys.sessionMessages(providerId, sourcePath, mask),
     queryFn: ({ pageParam }) =>
       sessionsApi.getMessagesPage(
         providerId!,

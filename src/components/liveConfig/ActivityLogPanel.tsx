@@ -8,8 +8,9 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { liveConfigApi, type ActivityEntry } from "@/lib/api/liveConfig";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { fileName } from "./DiffView";
+import { queryKeys } from "@/lib/query/keys";
 
-export const activityLogKey = ["liveConfig", "activity"] as const;
+export const activityLogKey = queryKeys.liveConfigActivity;
 
 /**
  * UX-F7: timeline of config-changing actions with "restore to before this".
@@ -33,8 +34,8 @@ export function ActivityLogPanel() {
 
   const refresh = () =>
     Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["liveConfig"] }),
-      queryClient.invalidateQueries({ queryKey: ["providers"] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.liveConfigAll }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.providersAll }),
     ]);
 
   const revert = async (entry: ActivityEntry, force: boolean) => {

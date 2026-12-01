@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Info } from "lucide-react";
 import { usageApi } from "@/lib/api/usage";
+import { usageKeys } from "@/lib/query/usage";
 
 /** `+480` → `UTC+08:00` */
 export function formatUtcOffset(minutes: number): string {
@@ -19,7 +20,7 @@ export function formatUtcOffset(minutes: number): string {
 export function RollupTimezoneNotice() {
   const { t } = useTranslation();
   const { data } = useQuery({
-    queryKey: ["usage", "rollupTimezone"],
+    queryKey: usageKeys.rollupTimezone,
     queryFn: () => usageApi.getRollupTimezoneInfo(),
     staleTime: 10 * 60 * 1000,
   });

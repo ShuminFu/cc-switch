@@ -61,12 +61,12 @@ export function FailoverQueueManager({
   // 故障转移开关状态（每个应用独立）
   const { data: isFailoverEnabled = false } = useAutoFailoverEnabled(appType);
   const { data: routingStrategy = "priority" } = useQuery({
-    queryKey: ["routingStrategy", appType],
+    queryKey: queryKeys.routingStrategy(appType),
     queryFn: () => failoverApi.getRoutingStrategy(appType),
   });
   // 429 冷却中的供应商（PRX-F4）：仅故障转移开启时轮询
   const { data: cooldowns = {} } = useQuery({
-    queryKey: ["rateLimitCooldowns", appType],
+    queryKey: queryKeys.rateLimitCooldowns(appType),
     queryFn: () => failoverApi.getRateLimitCooldowns(appType),
     enabled: isFailoverEnabled,
     refetchInterval: isFailoverEnabled ? 5000 : false,
@@ -75,7 +75,7 @@ export function FailoverQueueManager({
     mutationFn: (strategy: RoutingStrategy) =>
       failoverApi.setRoutingStrategy(appType, strategy),
     onSuccess: (strategy) =>
-      queryClient.setQueryData(["routingStrategy", appType], strategy),
+      queryClient.setQueryData(queryKeys.routingStrategy(appType), strategy),
     onError: (error) =>
       notifyError(t("proxy.failover.routing.saveFailed"), error),
   });

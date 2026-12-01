@@ -36,6 +36,7 @@ import { backupsApi, type BackupEntry } from "@/lib/api/settings";
 import { ContentSummaryDiff } from "./ContentSummaryDiff";
 import { diffContentSummary, summaryLosesItems } from "@/utils/contentSummary";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
@@ -114,7 +115,7 @@ export function BackupListSection({
   );
   // 恢复前对比当前数据与备份中的数量（DB-F1）
   const { data: currentSummary } = useQuery({
-    queryKey: ["content-summary"],
+    queryKey: queryKeys.contentSummary,
     queryFn: () => backupsApi.getContentSummary(),
     enabled: !!confirmFilename,
     staleTime: 0,

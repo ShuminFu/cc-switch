@@ -39,8 +39,8 @@ export function useBulkProviderActions(appId: AppId) {
       await queryClient.invalidateQueries({
         queryKey: queryKeys.opencodeLiveProviderIds,
       });
-      await queryClient.invalidateQueries({ queryKey: ["omo"] });
-      await queryClient.invalidateQueries({ queryKey: ["omo-slim"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.omoAll });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.omoSlimAll });
     } else if (appId === "openclaw") {
       await queryClient.invalidateQueries({
         queryKey: openclawKeys.liveProviderIds,

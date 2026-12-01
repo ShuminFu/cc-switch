@@ -24,7 +24,7 @@ export const useProfilesQuery = () => {
 /** 当前项目是否在应用后被改动（PROF-03）；窗口重新聚焦时自动刷新 */
 export const useProfileStatusQuery = (scope: ProfileScope | undefined) => {
   return useQuery({
-    queryKey: ["profileStatus", scope],
+    queryKey: queryKeys.profileStatusFor(scope),
     queryFn: () => profilesApi.status(scope!),
     enabled: !!scope,
     staleTime: 5_000,

@@ -185,11 +185,10 @@ export function useRemoveFromFailoverQueue() {
       });
       // 清除该供应商的熔断器统计缓存
       queryClient.invalidateQueries({
-        queryKey: [
-          "circuitBreakerStats",
+        queryKey: queryKeys.circuitBreakerStats(
           variables.providerId,
           variables.appType,
-        ],
+        ),
       });
     },
   });
@@ -225,12 +224,11 @@ export function useSetAutoFailoverEnabled() {
       await queryClient.cancelQueries({
         queryKey: queryKeys.autoFailoverEnabled(appType),
       });
-      const previousValue = queryClient.getQueryData<boolean>([
-        "autoFailoverEnabled",
-        appType,
-      ]);
+      const previousValue = queryClient.getQueryData<boolean>(
+        queryKeys.autoFailoverEnabled(appType),
+      );
 
-      queryClient.setQueryData(["autoFailoverEnabled", appType], enabled);
+      queryClient.setQueryData(queryKeys.autoFailoverEnabled(appType), enabled);
 
       return { previousValue, appType };
     },

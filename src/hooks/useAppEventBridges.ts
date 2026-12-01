@@ -159,7 +159,7 @@ export function useAppEventBridges(
   // 定时检查发现 Skill 更新（SKILL-F1）：写入更新缓存，技能页随即显示“全部更新”
   useTauriEvent<SkillUpdateInfo[]>("skill-updates-available", (updates) => {
     if (!Array.isArray(updates) || updates.length === 0) return;
-    queryClient.setQueryData(["skills", "updates"], updates);
+    queryClient.setQueryData(queryKeys.skillsUpdates, updates);
     toast.info(t("skills.autoCheck.found", { count: updates.length }), {
       closeButton: true,
     });

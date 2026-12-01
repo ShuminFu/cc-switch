@@ -32,6 +32,7 @@ import {
   type ModelRoutingRule,
   type RuleValidationError,
 } from "@/lib/api/proxyFeatures";
+import { queryKeys } from "@/lib/query/keys";
 
 const NO_OVERRIDE = "__none__";
 
@@ -101,7 +102,7 @@ export function ModelRoutingRulesEditor({
   const cleaned = normalizeRulesForSave(debouncedRules) ?? [];
 
   const { data: errors = [] } = useQuery({
-    queryKey: ["modelRoutingValidate", appId, providerId, cleaned],
+    queryKey: queryKeys.modelRoutingValidate(appId, providerId, cleaned),
     queryFn: () =>
       proxyFeaturesApi.validateModelRoutingRules(
         appId,
@@ -111,7 +112,7 @@ export function ModelRoutingRulesEditor({
     enabled: cleaned.length > 0,
   });
   const { data: preview } = useQuery({
-    queryKey: ["modelRoutingPreview", cleaned, debouncedModel],
+    queryKey: queryKeys.modelRoutingPreview(cleaned, debouncedModel),
     queryFn: () =>
       proxyFeaturesApi.previewModelRouting(cleaned, debouncedModel.trim()),
     enabled: debouncedModel.trim().length > 0,

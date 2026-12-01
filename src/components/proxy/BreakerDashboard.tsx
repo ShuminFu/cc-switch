@@ -55,7 +55,7 @@ export function BreakerDashboard({ appType }: { appType: string }) {
         queryKey: queryKeys.providerHealthAll,
       });
       void queryClient.invalidateQueries({
-        queryKey: ["rateLimitCooldowns", appType],
+        queryKey: queryKeys.rateLimitCooldowns(appType),
       });
     },
     onError: (error) =>
@@ -76,7 +76,9 @@ export function BreakerDashboard({ appType }: { appType: string }) {
       void queryClient.invalidateQueries({
         queryKey: breakerDashboardKey(appType),
       });
-      void queryClient.invalidateQueries({ queryKey: ["healthProbeHistory"] });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.healthProbeHistory,
+      });
     },
     onError: (error) =>
       notifyError(t("proxyFeatures.breaker.probeFailed"), error),

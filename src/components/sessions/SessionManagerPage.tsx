@@ -553,7 +553,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
       if (deletedKeys.length > 0) {
         const deletedKeySet = new Set(deletedKeys);
-        queryClient.setQueryData<SessionMeta[]>(["sessions"], (current) =>
+        queryClient.setQueryData<SessionMeta[]>(queryKeys.sessions, (current) =>
           (current ?? []).filter(
             (session) => !deletedKeySet.has(getSessionKey(session)),
           ),
@@ -564,7 +564,10 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         .filter((result) => result.success)
         .forEach((result) => {
           queryClient.removeQueries({
-            queryKey: ["sessionMessages", result.providerId, result.sourcePath],
+            queryKey: queryKeys.sessionMessagesFor(
+              result.providerId,
+              result.sourcePath,
+            ),
           });
         });
 
