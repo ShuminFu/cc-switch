@@ -141,6 +141,36 @@ export function contributingSectionDiffs(markdown) {
   return diffs;
 }
 
+/**
+ * CCS-1426: CHANGELOG starts with an `## [Unreleased]` section, and every
+ * language's installation page shows the download verification commands
+ * and the release channels.
+ */
+export function releaseDocProblems({ changelog, installation }) {
+  const problems = [];
+  const first = /^## \[([^\]]+)\]/m.exec(changelog)?.[1];
+  if (first !== "Unreleased") {
+    problems.push(
+      `CHANGELOG.md: the first section must be "## [Unreleased]" (found "${first ?? "none"}")`,
+    );
+  }
+  for (const [lang, text] of Object.entries(installation)) {
+    for (const needle of [
+      "SHA256SUMS",
+      "gh attestation verify",
+      "SmartScreen",
+      "beta",
+    ]) {
+      if (!text.includes(needle)) {
+        problems.push(
+          `docs/user-manual/${lang}/1-getting-started/1.2-installation.md: missing "${needle}" (download verification / release channels)`,
+        );
+      }
+    }
+  }
+  return problems;
+}
+
 function listFiles(dir, base = dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -185,6 +215,21 @@ function main() {
     problems.push(`CONTRIBUTING.md mentions ${p}, which does not exist`);
   }
   problems.push(...contributingSectionDiffs(contributing));
+
+  problems.push(
+    ...releaseDocProblems({
+      changelog: fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8"),
+      installation: Object.fromEntries(
+        LANGS.map((l) => [
+          l,
+          fs.readFileSync(
+            path.join(manual, l, "1-getting-started/1.2-installation.md"),
+            "utf8",
+          ),
+        ]),
+      ),
+    }),
+  );
 
   for (const f of fs.readdirSync(root)) {
     if (f.endsWith(".md") && !ROOT_DOCS.has(f)) {

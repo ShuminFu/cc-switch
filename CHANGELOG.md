@@ -5,6 +5,37 @@ All notable changes to CC Switch will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Everything merged since v3.17.0. The database schema moves from v13 to v21: the app backs the database up before migrating (`~/.cc-switch/backups/`), and an older release refuses to open a migrated database, so keep that backup if you may go back. The release notes of the next version are drafted from this section and the commit log (`pnpm release:notes --scaffold`).
+
+### Added
+
+- **Routing policy for the local proxy**: ordered model routing rules (model glob/regex, images, tools, context size, time window) and model aliases, with a "test a request" preview; load-balancing strategies (priority, weighted round robin, least latency, least cost, sticky session); rate-limit-aware cooldowns from `retry-after` and quota headers; per-provider concurrency and RPM/TPM limits; a configurable retry policy; shadow and A/B routing.
+- **Budgets and quotas**: daily and monthly USD budgets per provider, app or globally, enforced by the router (block, fail over or warn), with alerts at 80 % and 100 %; upstream quota headers and subscription quotas demote exhausted providers.
+- **Inbound API keys and LAN sharing**: per-client keys with usage attribution, budgets, model and app scopes, rate limits, expiry and rotation; other devices on the network must present a key.
+- **Observability**: an opt-in Prometheus `/metrics` endpoint (loopback only) and OpenTelemetry trace export over OTLP/HTTP, without prompt content unless enabled.
+- **Per-project providers and auto-switch**: bind a directory to a provider, either written into the project's own config or switched when a session starts there.
+- **Signed team bundles and preset packs**: share providers, MCP servers, prompts and routing rules as a minisign-signed file; install signed provider presets and usage scripts from trusted vendors.
+- **`cc-switch` command-line companion**: list, switch and inspect providers from a terminal.
+- **Command palette, global search, tray quick switch and a global-hotkey mini switcher.**
+- **Switch history** with diffs and one-click revert, and a **preview of the files a switch writes**.
+- **Session trash**: deleted sessions are kept for 30 days and can be restored; session export.
+- **Update channels**: Stable and Beta, chosen in Settings → About.
+- **Diagnostics bundle**: Settings → About → Export diagnostics writes a zip of recent logs, the crash log, versions, settings, proxy status and recent switches with API keys, tokens and passwords removed.
+- MCP server health checks, scheduled backups, desktop notifications, a provider health dashboard, onboarding, theming and density options, a German translation, usage export.
+
+### Changed
+
+- The log of the previous session is kept as `cc-switch.prev.log` instead of being deleted at start; each log file is capped at 10 MB and `crash.log` at 1 MB.
+- Release builds keep symbol names, so crash reports name the functions in their backtrace.
+- Sync merges per row with tombstones instead of replacing the whole snapshot.
+
+### Security
+
+- The local proxy binds to loopback unless LAN access is enabled, and then requires inbound keys; request bodies are read with a size limit.
+- Release assets come with `SHA256SUMS`, SBOMs and build-provenance attestations; see "Verify Your Download" in the installation guide.
+
 ## [3.17.0] - 2026-07-13
 
 Development since v3.16.5 is headlined by project profiles — named snapshots of provider/MCP/Skills/prompt state, switchable per scope from a new header switcher or the tray (schema v12) — and a deep Codex push: official ChatGPT-subscription sessions can now route through the local proxy takeover with a corrected client identity, gpt-5.6 lands across context-window injection and Sol/Terra/Luna pricing with 1.25× cache-write rates, and a native Anthropic Messages upstream joins the Codex format options. A proxy-correctness wave makes the Responses↔Anthropic bridges fail closed and round-trip reasoning/tool results losslessly, strengthens prompt-cache breakpoint injection, and fixes cache-write accounting across historical token semantics (schema v13); a config.toml hardening batch stops deleted MCP servers from resurrecting, fails MCP sync closed on unparseable files, extends switch-time common-config autosync to Codex, and moves the common-config merge to backend toml_edit. Usage tooling gains Zhipu team-plan quota queries, Codex sub-agent and free-plan accounting, and transient-failure retry, while Kimi For Coding's 256K window finally takes effect — rounded out by a Codex default-model form field, renamed-session titles, OpenCode form and live-sync fixes, and preset updates (SudoCode sponsorship, LongCat-2.0, GPT-5.6 defaults, Hunyuan Hy3 pricing).

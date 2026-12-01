@@ -2,14 +2,20 @@
 
 ## Supported Versions / 支持的版本
 
-Only the latest release of CC Switch receives security updates.
+Security fixes go into the latest stable release and the current beta. Update to the newest version of your channel to receive them.
 
-仅最新版本的 CC Switch 会收到安全更新。
+安全修复会进入最新稳定版和当前测试版。请更新到所在通道的最新版本以获取修复。
 
 | Version / 版本 | Supported / 是否支持 |
 |----------------|---------------------|
-| Latest 3.x     | ✅ Yes / 是          |
-| < 3.0          | ❌ No / 否           |
+| Latest stable release (3.17.x) / 最新稳定版（3.17.x） | ✅ Yes / 是 |
+| Latest beta pre-release / 最新测试版 | ✅ Yes, fixed in the next beta / 是，在下一个测试版中修复 |
+| Older 3.x releases / 更早的 3.x 版本 | ❌ No, please update / 否，请更新 |
+| < 3.0 | ❌ No / 否 |
+
+Each release lists the SHA-256 of every file in `SHA256SUMS` and carries GitHub build-provenance attestations; see [Verify Your Download](./docs/user-manual/en/1-getting-started/1.2-installation.md#verify-your-download) for the commands.
+
+每个版本都在 `SHA256SUMS` 中列出所有文件的 SHA-256，并附带 GitHub 构建来源证明；校验命令见[校验下载文件](./docs/user-manual/zh/1-getting-started/1.2-installation.md#校验下载文件)。
 
 ## Reporting a Vulnerability / 报告漏洞
 

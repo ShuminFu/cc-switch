@@ -7,6 +7,7 @@ import {
   mentionedPaths,
   missingContributingPaths,
   missingGuideTranslations,
+  releaseDocProblems,
 } from "../../scripts/check-docs.mjs";
 
 const root = path.resolve(__dirname, "../..");
@@ -68,5 +69,39 @@ describe("missingGuideTranslations", () => {
     expect(missingGuideTranslations(["notes.md"])).toEqual([
       "docs/guides/notes.md: name guides <name>-{en,zh,ja}.md",
     ]);
+  });
+});
+
+describe("release docs (CCS-1426)", () => {
+  const install = (lang) =>
+    fs.readFileSync(
+      path.join(
+        root,
+        `docs/user-manual/${lang}/1-getting-started/1.2-installation.md`,
+      ),
+      "utf8",
+    );
+
+  it("the repository passes", () => {
+    expect(
+      releaseDocProblems({
+        changelog: fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8"),
+        installation: {
+          en: install("en"),
+          zh: install("zh"),
+          ja: install("ja"),
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  it("requires [Unreleased] first and the verification commands", () => {
+    const problems = releaseDocProblems({
+      changelog: "# Changelog\n\n## [3.17.0] - 2026-07-13\n",
+      installation: { ja: "## インストール\n" },
+    });
+    expect(problems[0]).toContain('must be "## [Unreleased]"');
+    expect(problems.join("\n")).toContain('missing "SHA256SUMS"');
+    expect(problems.join("\n")).toContain('missing "gh attestation verify"');
   });
 });
