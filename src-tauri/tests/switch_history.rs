@@ -1,12 +1,14 @@
-//! CCS-715: every switch is recorded; reverting restores byte-identical
-//! files and the provider of that point; the timeline survives a restart;
-//! retention is configurable.
+//! CCS-715 / CCS-1015: every switch is recorded; reverting goes through the
+//! switch pipeline: byte-identical files when nothing changed since the
+//! entry, the provider of that point otherwise; the timeline survives a
+//! restart; retention is configurable.
 
 use serde_json::json;
 
 use cc_switch_lib::{
     get_claude_settings_path, get_codex_auth_path, get_codex_config_path, revert_switch,
     update_settings, AppSettings, AppType, Provider, ProviderService, RevertTarget, SwitchHistory,
+    SwitchSource,
 };
 
 #[path = "support.rs"]
@@ -27,7 +29,7 @@ fn claude(id: &str, url: &str) -> Provider {
 }
 
 #[test]
-fn switches_are_recorded_and_revert_is_byte_identical() {
+fn switches_are_recorded_and_revert_follows_the_pipeline() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     ensure_test_home();
     reset_test_fs();
@@ -42,9 +44,7 @@ fn switches_are_recorded_and_revert_is_byte_identical() {
     let path = get_claude_settings_path();
 
     ProviderService::switch(&state, AppType::Claude, "a").unwrap();
-    let after_a = std::fs::read(&path).unwrap();
     ProviderService::switch(&state, AppType::Claude, "b").unwrap();
-    let after_b = std::fs::read(&path).unwrap();
     // The user edits the file by hand, then switches on.
     std::fs::write(&path, b"{\"env\":{\"HAND\":\"edited\"}}\r\n").unwrap();
     let hand_edited = std::fs::read(&path).unwrap();
@@ -52,36 +52,48 @@ fn switches_are_recorded_and_revert_is_byte_identical() {
 
     let entries = history().list(Some("claude"));
     assert_eq!(entries.len(), 3, "{entries:#?}");
+    assert!(entries
+        .iter()
+        .all(|e| e.source == Some(SwitchSource::Manual)));
     let to_b = entries
         .iter()
         .find(|e| e.to_id.as_deref() == Some("b"))
-        .unwrap();
+        .unwrap()
+        .clone();
     assert_eq!(to_b.from_id.as_deref(), Some("a"));
     assert_eq!(to_b.to_name.as_deref(), Some("B"));
-    let to_c = &entries[0];
+    let to_c = entries[0].clone();
     assert_eq!(to_c.to_id.as_deref(), Some("c"));
 
-    // Back to right after the switch to b.
-    futures::executor::block_on(revert_switch(&state, &to_b.id, RevertTarget::After)).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), after_b);
+    // Undo the last switch, nothing changed since: the hand-edited bytes
+    // come back exactly.
+    let result = revert_switch(&state, &to_c.id, RevertTarget::Before).unwrap();
+    assert!(result.byte_identical, "{:?}", result.warnings);
+    assert_eq!(std::fs::read(&path).unwrap(), hand_edited);
     assert_eq!(
         state.db.get_current_provider("claude").unwrap().as_deref(),
         Some("b")
     );
-    // Back to right before it.
-    futures::executor::block_on(revert_switch(&state, &to_b.id, RevertTarget::Before)).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), after_a);
+
+    // The files changed after the switch to b: going back before it
+    // restores provider a (a normal switch), with a warning.
+    let result = revert_switch(&state, &to_b.id, RevertTarget::Before).unwrap();
+    assert!(!result.byte_identical);
+    assert_eq!(
+        result.warnings,
+        vec!["filesChangedSince:claude".to_string()]
+    );
+    let live: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], "https://a.test");
     assert_eq!(
         state.db.get_current_provider("claude").unwrap().as_deref(),
         Some("a")
     );
-    // Undo the last switch: the hand-edited bytes come back exactly.
-    futures::executor::block_on(revert_switch(&state, &to_c.id, RevertTarget::Before)).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), hand_edited);
 
     // Reverts are recorded too, and a new store (restart) sees everything.
     let reloaded = history().list(None);
-    assert_eq!(reloaded.len(), 6);
+    assert_eq!(reloaded.len(), 5);
+    assert_eq!(reloaded[0].source, Some(SwitchSource::Revert));
     let diff = history().diff(&to_b.id).unwrap();
     assert!(diff[0].diff.contains("https://b.test"));
 }
@@ -113,7 +125,8 @@ fn codex_two_file_switch_reverts_both_files() {
 
     let entry = history().list(Some("codex"))[0].clone();
     assert_eq!(entry.files.len(), 2);
-    futures::executor::block_on(revert_switch(&state, &entry.id, RevertTarget::Before)).unwrap();
+    let result = revert_switch(&state, &entry.id, RevertTarget::Before).unwrap();
+    assert!(result.byte_identical);
     assert_eq!(std::fs::read(get_codex_auth_path()).unwrap(), auth_x);
     assert_eq!(std::fs::read(get_codex_config_path()).unwrap(), config_x);
 }
@@ -209,6 +222,6 @@ fn planted_keys_are_not_stored_in_clear() {
         .into_iter()
         .find(|e| e.to_id.as_deref() == Some("b"))
         .unwrap();
-    futures::executor::block_on(revert_switch(&state, &to_b.id, RevertTarget::Before)).unwrap();
+    revert_switch(&state, &to_b.id, RevertTarget::Before).unwrap();
     assert_eq!(std::fs::read(get_claude_settings_path()).unwrap(), after_a);
 }

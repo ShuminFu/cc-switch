@@ -70,6 +70,7 @@ import type {
   SwitchPreview,
   SwitchHistoryEntry,
   SwitchHistoryFileDiff,
+  SwitchRevertResult,
   SwitchRevertTarget,
   ProjectBinding,
   ProjectBindingMode,
@@ -1643,7 +1644,11 @@ export interface Commands {
   };
   revert_switch_history: {
     args: { id: string; target: SwitchRevertTarget };
-    result: SwitchHistoryEntry;
+    result: SwitchRevertResult;
+  };
+  revert_switch_history_group: {
+    args: { groupId: string; target: SwitchRevertTarget };
+    result: SwitchRevertResult;
   };
   switch_proxy_provider: {
     args: { appType: string; providerId: string };

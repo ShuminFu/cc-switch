@@ -37,11 +37,29 @@
     "revertAfter": "恢复到此时",
     "revertBefore": "撤销此次切换",
     "confirmTitle": "恢复配置文件？",
-    "confirmAfter": "将把 {{count}} 个文件恢复为此次切换刚完成时的内容。恢复操作会被记录，可再次撤销。",
-    "confirmBefore": "将把 {{count}} 个文件恢复为此次切换之前的内容。恢复操作会被记录，可再次撤销。",
+    "confirmAfter": "{{count}} 个文件将回到此次切换刚完成时的状态：若之后未变化则逐字节恢复，否则恢复当时的供应商。恢复会被记录，可再次撤销。",
+    "confirmBefore": "{{count}} 个文件将回到此次切换之前的状态：若之后未变化则逐字节恢复，否则恢复当时的供应商。恢复会被记录，可再次撤销。",
     "confirm": "恢复",
     "reverted": "配置文件已恢复",
-    "revertFailed": "恢复失败：{{error}}"
+    "revertFailed": "恢复失败：{{error}}",
+    "source": {
+      "manual": "应用",
+      "tray": "托盘",
+      "cli": "命令行",
+      "autoSwitch": "自动切换",
+      "failover": "故障转移",
+      "profile": "项目",
+      "revert": "恢复",
+      "syncApply": "同步",
+      "import": "导入",
+      "edit": "编辑"
+    },
+    "groupHint": "与其他记录由同一操作写入",
+    "groupCount": "{{count}} 个应用",
+    "revertGroup": "撤销整个操作",
+    "confirmGroup": "将按从新到旧的顺序撤销此操作的全部 {{count}} 条记录。恢复会被记录，可再次撤销。",
+    "readOnly": "只读（更新版本写入）",
+    "providerRestored": "配置文件在该时间点之后发生过变化，已改为恢复当时的供应商，而不是逐字节恢复文件"
   },
   "projectBindings": {
     "mode": "模式",

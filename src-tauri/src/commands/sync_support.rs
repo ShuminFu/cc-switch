@@ -14,6 +14,19 @@ pub(crate) fn run_post_import_sync(app_state: AppState) -> Result<(), AppError> 
     Ok(())
 }
 
+/// [`run_post_import_sync`] for a caller that holds every app's switch lock
+/// across the import and this sync (CCS-1017).
+pub(crate) fn run_post_import_sync_locked(app_state: AppState) -> Result<(), AppError> {
+    ProviderService::sync_current_to_live_locked(
+        &app_state,
+        &crate::services::provider::SwitchContext::new(
+            crate::services::switch_history::SwitchSource::SyncApply,
+        ),
+    )?;
+    settings::reload_settings()?;
+    Ok(())
+}
+
 fn post_sync_warning<E: std::fmt::Display>(err: E) -> String {
     AppError::localized(
         "sync.post_operation_sync_failed",

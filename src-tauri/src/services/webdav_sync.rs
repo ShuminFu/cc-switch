@@ -161,13 +161,14 @@ pub async fn upload_with_options(
         )
         .await?
     };
+    let merged_remote = outcome.merged_remote;
     let _persisted = persist_sync_success_best_effort(
         settings,
         outcome.manifest_hash,
         outcome.etag,
         persist_sync_success,
     );
-    Ok(serde_json::json!({ "status": "uploaded" }))
+    Ok(serde_json::json!({ "status": "uploaded", "mergedRemote": merged_remote }))
 }
 
 /// Download remote snapshot and apply to local database + skills.

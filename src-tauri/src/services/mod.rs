@@ -21,6 +21,8 @@ pub mod quick_switch;
 pub(crate) mod quota;
 pub mod s3;
 pub mod s3_sync;
+#[cfg(test)]
+mod seams_tests;
 pub mod session_usage;
 pub mod session_usage_codex;
 pub mod session_usage_gemini;

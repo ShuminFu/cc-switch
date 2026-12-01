@@ -441,8 +441,13 @@ fn failed_tray_switch_restores_failover_flags() {
         .expect("seed flags");
     assert_eq!(state.db.get_proxy_flags_sync(app.as_str()), (true, true));
 
-    let err = super::switch_provider_from_tray(&state, &app, "does-not-exist")
-        .expect_err("switching to a missing provider fails");
+    let err = super::switch_provider_from_tray(
+        &state,
+        &app,
+        "does-not-exist",
+        crate::services::switch_history::SwitchSource::Tray,
+    )
+    .expect_err("switching to a missing provider fails");
     assert!(err.to_string().contains("does-not-exist"), "{err}");
     assert_eq!(
         state.db.get_proxy_flags_sync(app.as_str()),
@@ -454,4 +459,68 @@ fn failed_tray_switch_restores_failover_flags() {
         Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
         None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
     }
+}
+
+/// CCS-1404: a tray menu event, dispatched in a mock Tauri runtime, switches
+/// the provider through the pipeline (database, history with source Tray,
+/// one post-switch hook run, which rebuilds the tray); a click on a missing
+/// provider reports the failure and restores the failover flags.
+#[test]
+#[serial_test::serial]
+fn tray_menu_event_switches_the_provider_in_a_mock_runtime() {
+    use crate::services::provider::pipeline_tests::{state_with_claude, TestHome};
+    use crate::services::provider::post_switch::observed;
+    use crate::services::switch_history::{SwitchHistory, SwitchSource};
+    use tauri::{Listener, Manager};
+
+    let _home = TestHome::new();
+    let state = state_with_claude(&["a", "b"]);
+    state.db.set_current_provider("claude", "a").unwrap();
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app");
+    app.manage(state.shared_handle());
+    let handle = app.handle().clone();
+    let failures = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    {
+        let failures = failures.clone();
+        handle.listen("tray-switch-failed", move |event| {
+            failures.lock().unwrap().push(event.payload().to_string());
+        });
+    }
+
+    let wait_for = |done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+
+    observed::take();
+    assert!(super::handle_provider_tray_event(&handle, "claude_b"));
+    wait_for(&|| !observed::peek().is_empty());
+    assert_eq!(
+        state.db.get_current_provider("claude").unwrap().as_deref(),
+        Some("b")
+    );
+    let entry = SwitchHistory::default_store().list(Some("claude"))[0].clone();
+    assert_eq!(entry.source, Some(SwitchSource::Tray));
+    assert_eq!(entry.to_id.as_deref(), Some("b"));
+    let effects = observed::take();
+    assert_eq!(effects.len(), 1, "one hook run: event + tray rebuild");
+    assert_eq!(effects[0].source, SwitchSource::Tray);
+    assert!(effects[0].recent_recorded);
+
+    // A failing click: error event, failover flags restored, no switch.
+    state.db.set_proxy_flags_sync("claude", true, true).unwrap();
+    assert!(super::handle_provider_tray_event(&handle, "claude_missing"));
+    wait_for(&|| !failures.lock().unwrap().is_empty());
+    assert!(failures.lock().unwrap()[0].contains("missing"));
+    assert_eq!(state.db.get_proxy_flags_sync("claude"), (true, true));
+    assert_eq!(
+        state.db.get_current_provider("claude").unwrap().as_deref(),
+        Some("b")
+    );
+    assert!(observed::take().is_empty());
 }
