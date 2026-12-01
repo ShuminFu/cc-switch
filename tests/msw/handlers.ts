@@ -434,6 +434,7 @@ export const handlers = [
       ["get_installed_skills", []],
       ["list_remote_snapshots", []],
       ["get_session_scan_status", []],
+      ["search_sessions", []],
       ["get_common_config_snippet", null],
       ["get_prompts", {}],
       ["get_current_prompt_file_content", null],
