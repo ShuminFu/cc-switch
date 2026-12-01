@@ -34,9 +34,8 @@ use crate::store::AppState;
 
 // Re-export sub-module functions for external access
 pub use live::{
-    import_default_config, import_hermes_providers_from_live, import_openclaw_providers_from_live,
-    import_opencode_providers_from_live, read_live_settings,
-    should_import_default_config_on_startup, update_toml_common_config_snippet,
+    import_default_config, read_live_settings, should_import_default_config_on_startup,
+    update_toml_common_config_snippet,
 };
 pub use post_switch::{SwitchContext, SwitchOutcome};
 pub(crate) use preview::unified_diff;
@@ -53,11 +52,25 @@ pub(crate) use live::{
 };
 
 // Internal re-exports
-use live::{
-    remove_hermes_provider_from_live, remove_openclaw_provider_from_live,
-    remove_opencode_provider_from_live, write_gemini_live,
-};
+use adapters::AppAdapter as _;
+use live::write_gemini_live;
 use usage::validate_usage_script;
+
+/// Imports the providers of OpenCode's live config (CCS-1202: the adapter
+/// owns the per-app import).
+pub fn import_opencode_providers_from_live(state: &AppState) -> Result<usize, AppError> {
+    adapters::OpenCodeAdapter.import_from_live(state)
+}
+
+/// Imports the providers of OpenClaw's live config.
+pub fn import_openclaw_providers_from_live(state: &AppState) -> Result<usize, AppError> {
+    adapters::OpenClawAdapter.import_from_live(state)
+}
+
+/// Imports the providers of Hermes' live config.
+pub fn import_hermes_providers_from_live(state: &AppState) -> Result<usize, AppError> {
+    adapters::HermesAdapter.import_from_live(state)
+}
 
 /// The built-in Codex official provider is safe to select during takeover:
 /// Codex keeps ownership of its ChatGPT login and the proxy only forwards the
@@ -755,14 +768,11 @@ impl ProviderService {
                         crate::services::OmoService::delete_config_file(variant)?;
                     }
                 } else {
-                    remove_opencode_provider_from_live(id)?;
+                    adapters::adapter_for(&app_type).remove_from_live(id)?;
                 }
             }
-            AppType::OpenClaw => {
-                remove_openclaw_provider_from_live(id)?;
-            }
-            AppType::Hermes => {
-                remove_hermes_provider_from_live(id)?;
+            AppType::OpenClaw | AppType::Hermes => {
+                adapters::adapter_for(&app_type).remove_from_live(id)?;
             }
             _ => {
                 return Err(AppError::Message(format!(
