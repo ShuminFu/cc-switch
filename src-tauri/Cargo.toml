@@ -126,6 +126,8 @@ panic = "unwind"
 strip = "symbols"
 
 [dev-dependencies]
+# CCS-1404: tray tests dispatch menu events in a mock Tauri runtime.
+tauri = { version = "2.8.2", features = ["test", "tray-icon", "protocol-asset", "image-png"] }
 serial_test = "3"
 tempfile = "3"
 # CCS-616: TypeScript bindings for IPC types, derived only under cfg(test).

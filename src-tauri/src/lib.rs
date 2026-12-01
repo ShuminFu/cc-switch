@@ -76,7 +76,10 @@ pub use services::{
     profile::{ProfilePayload, ProfileScope, ProfileService},
     provider::reapply_current_codex_official_live,
     skill::{migrate_skills_to_ssot, ImportSkillSelection},
-    switch_history::{revert as revert_switch, RevertTarget, SwitchHistory},
+    switch_history::{
+        revert as revert_switch, revert_group as revert_switch_group, RevertTarget, SwitchHistory,
+        SwitchSource,
+    },
     ConfigService, EndpointLatency, McpService, PromptService, ProviderService, ProxyService,
     SkillService, SpeedtestService,
 };
@@ -407,6 +410,7 @@ pub fn run() {
             commands::list_switch_history,
             commands::get_switch_history_diff,
             commands::revert_switch_history,
+            commands::revert_switch_history_group,
             commands::list_project_bindings,
             commands::bind_project_provider,
             commands::unbind_project_provider,

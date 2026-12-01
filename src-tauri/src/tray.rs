@@ -493,7 +493,10 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
 }
 
 /// 处理供应商托盘事件
-pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool {
+pub fn handle_provider_tray_event<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    event_id: &str,
+) -> bool {
     for section in TRAY_SECTIONS.iter() {
         if let Some(suffix) = event_id.strip_prefix(section.prefix) {
             // 处理 Auto 点击
@@ -527,9 +530,15 @@ pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> boo
 
 /// 处理 Auto 点击：启用 proxy 和 auto_failover（逻辑在 FailoverService，
 /// 托盘只负责刷新菜单与通知前端，CCS-612）
-fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), AppError> {
+fn handle_auto_click<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    app_type: &AppType,
+) -> Result<(), AppError> {
     if let Some(app_state) = app.try_state::<AppState>() {
         let app_type_str = app_type.as_str();
+        let previous = crate::settings::get_effective_current_provider(&app_state.db, app_type)
+            .ok()
+            .flatten();
         let p1_provider_id = futures::executor::block_on(
             crate::services::failover::FailoverService::enable_auto_mode(
                 app_state.inner(),
@@ -538,26 +547,26 @@ fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), A
         )
         .inspect_err(|e| log::error!("[Tray] 启用 Auto 模式失败: {e}"))?;
 
-        // 4) 更新托盘菜单
-        if let Ok(new_menu) = create_tray_menu(app, app_state.inner()) {
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                let _ = tray.set_menu(Some(new_menu));
-            }
-        }
+        // The switch to P1 is a hot switch: record it and run the
+        // post-switch hook (event, tray menu; CCS-1201).
+        crate::services::provider::post_switch::after_hot_switch(
+            app_state.inner(),
+            app_type,
+            previous,
+            &p1_provider_id,
+            &crate::services::provider::SwitchContext::new(
+                crate::services::switch_history::SwitchSource::Tray,
+            ),
+        );
 
-        // 5) 发射事件到前端
         let event_data = serde_json::json!({
             "appType": app_type_str,
             "proxyEnabled": true,
             "autoFailoverEnabled": true,
             "providerId": p1_provider_id
         });
-        if let Err(e) = app.emit("proxy-flags-changed", event_data.clone()) {
+        if let Err(e) = app.emit("proxy-flags-changed", event_data) {
             log::error!("发射 proxy-flags-changed 事件失败: {e}");
-        }
-        // 发射 provider-switched 事件（保持向后兼容，Auto 切换也算一种切换）
-        if let Err(e) = app.emit("provider-switched", event_data) {
-            log::error!("发射 provider-switched 事件失败: {e}");
         }
     }
     Ok(())
@@ -578,9 +587,14 @@ pub(crate) fn switch_provider_from_tray(
     state: &AppState,
     app_type: &AppType,
     provider_id: &str,
+    source: crate::services::switch_history::SwitchSource,
 ) -> Result<TraySwitchOutcome, AppError> {
-    let outcome =
-        crate::services::failover::FailoverService::manual_switch(state, app_type, provider_id)?;
+    let outcome = crate::services::failover::FailoverService::manual_switch(
+        state,
+        app_type,
+        provider_id,
+        source,
+    )?;
     Ok(TraySwitchOutcome {
         proxy_enabled: outcome.proxy_enabled,
         warnings: outcome.warnings,
@@ -588,8 +602,8 @@ pub(crate) fn switch_provider_from_tray(
 }
 
 /// 处理供应商点击：关闭 auto_failover + 切换供应商
-fn handle_provider_click(
-    app: &tauri::AppHandle,
+fn handle_provider_click<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     app_type: &AppType,
     provider_id: &str,
 ) -> Result<(), AppError> {
@@ -598,55 +612,49 @@ fn handle_provider_click(
 
         // 切换供应商（关闭 auto_failover；失败时恢复原 failover 状态）。
         // 需要本地路由的供应商也不在这里自动启动代理，由用户在页面/设置中手动开启。
-        let proxy_enabled =
-            match switch_provider_from_tray(app_state.inner(), app_type, provider_id) {
-                Ok(outcome) => {
-                    if !outcome.warnings.is_empty() {
-                        let payload = serde_json::json!({
-                            "appType": app_type_str,
-                            "providerId": provider_id,
-                            "warnings": outcome.warnings,
-                        });
-                        if let Err(e) = app.emit("tray-switch-warnings", payload) {
-                            log::error!("发射 tray-switch-warnings 事件失败: {e}");
-                        }
-                    }
-                    outcome.proxy_enabled
-                }
-                Err(err) => {
-                    // 托盘没有窗口可显示错误：发事件给前端弹 toast（CCS-524）
+        let proxy_enabled = match switch_provider_from_tray(
+            app_state.inner(),
+            app_type,
+            provider_id,
+            crate::services::switch_history::SwitchSource::Tray,
+        ) {
+            Ok(outcome) => {
+                if !outcome.warnings.is_empty() {
                     let payload = serde_json::json!({
                         "appType": app_type_str,
                         "providerId": provider_id,
-                        "error": err.to_string(),
+                        "warnings": outcome.warnings,
                     });
-                    if let Err(e) = app.emit("tray-switch-failed", payload) {
-                        log::error!("发射 tray-switch-failed 事件失败: {e}");
+                    if let Err(e) = app.emit("tray-switch-warnings", payload) {
+                        log::error!("发射 tray-switch-warnings 事件失败: {e}");
                     }
-                    return Err(err);
                 }
-            };
-
-        // 更新托盘菜单
-        if let Ok(new_menu) = create_tray_menu(app, app_state.inner()) {
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                let _ = tray.set_menu(Some(new_menu));
+                outcome.proxy_enabled
             }
-        }
+            Err(err) => {
+                // 托盘没有窗口可显示错误：发事件给前端弹 toast（CCS-524）
+                let payload = serde_json::json!({
+                    "appType": app_type_str,
+                    "providerId": provider_id,
+                    "error": err.to_string(),
+                });
+                if let Err(e) = app.emit("tray-switch-failed", payload) {
+                    log::error!("发射 tray-switch-failed 事件失败: {e}");
+                }
+                return Err(err);
+            }
+        };
 
-        // 发射事件到前端
+        // The post-switch hook already emitted provider-switched and rebuilt
+        // the tray menu (CCS-1201); the failover flag changed here.
         let event_data = serde_json::json!({
             "appType": app_type_str,
             "proxyEnabled": proxy_enabled,
             "autoFailoverEnabled": false,
             "providerId": provider_id
         });
-        if let Err(e) = app.emit("proxy-flags-changed", event_data.clone()) {
+        if let Err(e) = app.emit("proxy-flags-changed", event_data) {
             log::error!("发射 proxy-flags-changed 事件失败: {e}");
-        }
-        // 发射 provider-switched 事件（保持向后兼容）
-        if let Err(e) = app.emit("provider-switched", event_data) {
-            log::error!("发射 provider-switched 事件失败: {e}");
         }
     }
     Ok(())

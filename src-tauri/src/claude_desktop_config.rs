@@ -207,6 +207,21 @@ pub fn get_status(db: &Database, proxy_running: bool) -> Result<ClaudeDesktopSta
     })
 }
 
+/// The files a Claude Desktop switch writes (empty where Claude Desktop is
+/// not supported), for the switch history (CCS-1016).
+pub fn live_paths() -> Vec<PathBuf> {
+    current_platform_paths()
+        .map(|paths| {
+            vec![
+                paths.normal_config_path,
+                paths.threep_config_path,
+                paths.profile_path,
+                paths.meta_path,
+            ]
+        })
+        .unwrap_or_default()
+}
+
 pub fn get_config_library_path() -> Result<PathBuf, AppError> {
     Ok(current_platform_paths()?.config_library_path)
 }

@@ -61,34 +61,16 @@ pub struct ProfilesResponse {
     pub current_ids: CurrentProfileIds,
 }
 
-/// Profile 应用完成后的统一收尾：发事件 + 重建托盘菜单
+/// Profile 应用完成后的统一收尾：发 profile-applied + 重建托盘菜单
 ///
-/// 只对项目所属分组内的应用发 provider-switched。UI 与托盘两个入口必须
-/// 共用此函数，保证事件 payload 形状一致（前端 App.tsx 的
-/// provider-switched 监听依赖该形状）。
+/// 每个被切换的应用已由切换管线的 post-switch hook 发过 provider-switched
+///（CCS-1201，payload 形状统一）。UI 与托盘两个入口共用此函数。
 pub fn emit_profile_apply_events(
     app: &tauri::AppHandle,
-    state: &AppState,
+    _state: &AppState,
     profile_id: &str,
     scope: ProfileScope,
 ) {
-    for app_type in scope.apps().iter() {
-        let app_str = app_type.as_str();
-        let (proxy_enabled, auto_failover_enabled) = state.db.get_proxy_flags_sync(app_str);
-        let provider_id = crate::settings::get_effective_current_provider(&state.db, app_type)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let event_data = serde_json::json!({
-            "appType": app_str,
-            "proxyEnabled": proxy_enabled,
-            "autoFailoverEnabled": auto_failover_enabled,
-            "providerId": provider_id,
-        });
-        if let Err(e) = app.emit("provider-switched", event_data) {
-            log::error!("发射 provider-switched 事件失败: {e}");
-        }
-    }
     if let Err(e) = app.emit(
         "profile-applied",
         serde_json::json!({ "profileId": profile_id, "scope": scope.as_str() }),

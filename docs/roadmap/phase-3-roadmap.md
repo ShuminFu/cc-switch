@@ -2451,7 +2451,11 @@ CCS-1303 (dry run for every writer) ──► uses CCS-907's redacted diffs
    must not report every provider as conflicting. Ship a one-time re-hash on upgrade.
 3. **Revert through the switch pipeline (CCS-1015)** changes "byte-identical revert" (a CCS-715 AC):
    backfill and MCP re-projection mean a revert restores the provider, not necessarily the exact
-   bytes. Decide which guarantee the UI promises.
+   bytes. Decide which guarantee the UI promises. *Decided:* when the live files are still as the
+   entry left them, the restored files are byte-identical (the CCS-715 AC still holds for that
+   case); when they changed since, the revert warns and restores the provider of that point
+   through the normal switch path. The timeline's confirm text and result toast say which one
+   happened (`RevertResult.byteIdentical`).
 4. **Encrypting history and backup blobs (CCS-907)** ties them to the OS keychain; losing the keychain
    loses history. Offer an export with a passphrase.
 5. **Startup budget (CCS-1101/1103).** Dropping the English fallback assumes `check:i18n` parity

@@ -6,7 +6,6 @@ use crate::app_config::AppType;
 use crate::database::FailoverQueueItem;
 use crate::provider::Provider;
 use crate::store::AppState;
-use tauri::Emitter;
 
 /// 获取故障转移队列
 #[tauri::command]
@@ -108,6 +107,10 @@ pub async fn set_auto_failover_enabled(
         (String::new(), None)
     };
 
+    let previous_provider = crate::settings::get_effective_current_provider(&state.db, &app_type)
+        .ok()
+        .flatten();
+
     // 开启前先切到 P1。只有切换成功后才写入 auto_failover_enabled=true，
     // 避免 P1 不可切换（例如 official provider）时留下“开关已开但目标未切”的脏状态。
     if enabled {
@@ -136,13 +139,18 @@ pub async fn set_auto_failover_enabled(
         .map_err(|e| e.to_string())?;
 
     if enabled {
-        // 发射 provider-switched 事件（让前端刷新当前供应商）
-        let event_data = serde_json::json!({
-            "appType": app_type,
-            "providerId": p1_provider_id,
-            "source": "failoverEnabled"
-        });
-        let _ = app.emit("provider-switched", event_data);
+        // The switch to P1: history entry, provider-switched and the tray
+        // menu through the post-switch hook (CCS-1201).
+        crate::services::provider::post_switch::after_hot_switch(
+            &state,
+            &app_type,
+            previous_provider,
+            &p1_provider_id,
+            &crate::services::provider::SwitchContext::new(
+                crate::services::switch_history::SwitchSource::Manual,
+            ),
+        );
+        return Ok(());
     }
 
     // 刷新托盘菜单，确保状态同步

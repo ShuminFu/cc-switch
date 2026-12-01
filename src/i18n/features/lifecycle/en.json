@@ -37,11 +37,29 @@
     "revertAfter": "Revert to this point",
     "revertBefore": "Undo this switch",
     "confirmTitle": "Restore config files?",
-    "confirmAfter": "{{count}} file(s) are restored exactly as they were right after this switch. The restore is recorded and can be undone.",
-    "confirmBefore": "{{count}} file(s) are restored exactly as they were right before this switch. The restore is recorded and can be undone.",
+    "confirmAfter": "{{count}} file(s) go back to their state right after this switch: exactly, if they have not changed since; otherwise the provider of that point is restored. The restore is recorded and can be undone.",
+    "confirmBefore": "{{count}} file(s) go back to their state right before this switch: exactly, if they have not changed since; otherwise the provider of that point is restored. The restore is recorded and can be undone.",
     "confirm": "Restore",
     "reverted": "Config files restored",
-    "revertFailed": "Restore failed: {{error}}"
+    "revertFailed": "Restore failed: {{error}}",
+    "source": {
+      "manual": "App",
+      "tray": "Tray",
+      "cli": "CLI",
+      "autoSwitch": "Auto-switch",
+      "failover": "Failover",
+      "profile": "Profile",
+      "revert": "Revert",
+      "syncApply": "Sync",
+      "import": "Import",
+      "edit": "Edit"
+    },
+    "groupHint": "Recorded by one operation together with other entries",
+    "groupCount": "{{count}} apps",
+    "revertGroup": "Undo operation",
+    "confirmGroup": "All {{count}} entries of this operation are undone, newest first. The restore is recorded and can be undone.",
+    "readOnly": "Read-only (newer version)",
+    "providerRestored": "The config files changed after this point, so its provider was restored instead of the exact files"
   },
   "projectBindings": {
     "mode": "Mode",

@@ -1118,6 +1118,11 @@ export type RetryPolicy = {
   retryOn: Array<RetryOn>,
   neverRetry: Array<number>,
 };
+export type RevertResult = {
+  entries: Array<SwitchHistoryEntry>,
+  byteIdentical: boolean,
+  warnings: Array<string>,
+};
 export type RoutingDecision = {
   app: string,
   rule: string | null,
@@ -1460,6 +1465,8 @@ export type SwitchHistoryEntry = {
   toId: string | null,
   toName: string | null,
   files: Array<SwitchHistoryFile>,
+  source: SwitchSource | null,
+  groupId: string | null,
 };
 export type SwitchHistoryFile = {
   path: string,
@@ -1494,6 +1501,7 @@ export type SwitchPreviewWriteMode = "write" | "proxyHotSwitch";
 export type SwitchResult = {
   warnings: Array<string>,
 };
+export type SwitchSource = "manual" | "tray" | "cli" | "autoSwitch" | "failover" | "profile" | "revert" | "syncApply" | "import" | "edit" | "unknown";
 export type SyncEncryptionStatus = {
   enabled: boolean,
   backend: string,

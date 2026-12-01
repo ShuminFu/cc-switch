@@ -1,17 +1,28 @@
 //! Switch history timeline with diff and one-click revert (CCS-715).
 //!
-//! Every provider switch that changes an app's live files records an entry
-//! (time, app, from → to, and per file the content before and after the
-//! switch). Contents are stored once each, content-addressed, in a
-//! [`BackupStore`] namespace (`~/.cc-switch/switch-history/blobs/`, 0600);
-//! the entries live in `~/.cc-switch/switch-history/history.json`, so the
-//! timeline survives restarts. Retention (number of entries kept) is the
-//! `switchHistoryRetain` setting; blobs no entry references are deleted.
+//! Every writer of an app's live files records an entry (time, app,
+//! from → to, the [`SwitchSource`] that caused it, an optional group of
+//! entries made by one operation, and per file the content before and after
+//! the change): provider switches from every entry point, hot switches and
+//! failover (pointer-only entries, the live files belong to the proxy),
+//! sync applies, imports and edits of the current provider (CCS-1016).
+//! Contents are stored once each, content-addressed, in a [`BackupStore`]
+//! namespace (`~/.cc-switch/switch-history/blobs/`, 0600); the entries live
+//! in `~/.cc-switch/switch-history/history.json`, so the timeline survives
+//! restarts. Retention (number of entries kept) is the `switchHistoryRetain`
+//! setting; blobs no entry references are deleted.
 //!
-//! Reverting restores the files of an entry byte for byte to their state
-//! right before or right after that switch, points the app's current
-//! provider at the matching provider and is itself recorded, so it can be
-//! undone too.
+//! Reverting goes through the switch pipeline (CCS-1015): the outgoing
+//! provider is backfilled from the live files, the files are restored, the
+//! app's MCP servers are re-projected, the revert is recorded (so it can be
+//! undone too) and the post-switch hook runs. The guarantee the UI gives:
+//! when the live files are still exactly as the entry left them, the
+//! restored files are byte-identical to the recorded ones. When they changed
+//! since (a later switch, an MCP toggle, a hand edit), the revert warns and
+//! restores the provider of that point instead: its configuration is written
+//! as a normal switch would, which keeps MCP servers enabled since then.
+//! Reverting a group (CCS-1304) reverts every entry of one operation, newest
+//! first, under the switch locks of all apps involved.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -23,6 +34,7 @@ use sha2::{Digest, Sha256};
 use crate::app_config::AppType;
 use crate::backup_store::BackupStore;
 use crate::error::AppError;
+use crate::services::provider::{SwitchContext, SwitchOutcome};
 use crate::store::AppState;
 
 /// Default number of entries kept.
@@ -54,6 +66,36 @@ pub struct SwitchHistoryFile {
     pub after_id: Option<String>,
 }
 
+/// What caused a recorded change (CCS-1016).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum SwitchSource {
+    /// The main window (provider list, command palette, deep link confirm).
+    Manual,
+    /// The tray menu or the mini switcher.
+    Tray,
+    /// The `cc-switch` command line.
+    Cli,
+    /// A per-project auto-switch binding (CCS-717).
+    AutoSwitch,
+    /// The proxy failed over to another provider.
+    Failover,
+    /// A profile was applied.
+    Profile,
+    /// A history entry was reverted.
+    Revert,
+    /// A sync download, restore or database import rewrote the live files.
+    SyncApply,
+    /// A team bundle or deep-link import.
+    Import,
+    /// The current provider (or its common config) was edited.
+    Edit,
+    /// A source written by a newer version.
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -78,7 +120,29 @@ pub struct SwitchHistoryEntry {
     pub from_name: Option<String>,
     pub to_id: Option<String>,
     pub to_name: Option<String>,
+    /// Empty for a pointer-only entry (hot switch, failover).
     pub files: Vec<SwitchHistoryFile>,
+    /// `None` for entries recorded before sources existed.
+    #[serde(default)]
+    pub source: Option<SwitchSource>,
+    /// Entries written by one operation (a profile apply, an import, a group
+    /// revert) share a group id and can be reverted together (CCS-1304).
+    #[serde(default)]
+    pub group_id: Option<String>,
+}
+
+/// Everything about a change except the file contents (see
+/// [`SwitchHistory::record`]).
+#[derive(Debug, Clone)]
+pub struct RecordMeta {
+    pub app: String,
+    pub kind: SwitchHistoryKind,
+    pub source: SwitchSource,
+    pub group_id: Option<String>,
+    /// (provider id, provider name) before the change.
+    pub from: (Option<String>, Option<String>),
+    /// (provider id, provider name) after the change.
+    pub to: (Option<String>, Option<String>),
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -228,14 +292,12 @@ impl SwitchHistory {
     }
 
     /// Records the change from `before` to `after` (same paths, same order).
-    /// Returns `None` when no file changed.
-    #[allow(clippy::too_many_arguments)]
+    /// Returns `None` when no file changed and the provider pointer stayed
+    /// the same; a pointer change without file changes is recorded as a
+    /// pointer-only entry.
     pub fn record(
         &self,
-        app: &str,
-        kind: SwitchHistoryKind,
-        from: (Option<String>, Option<String>),
-        to: (Option<String>, Option<String>),
+        meta: &RecordMeta,
         before: &FilesState,
         after: &FilesState,
         retain: usize,
@@ -252,7 +314,7 @@ impl SwitchHistory {
                 after_id: new.as_deref().map(|b| self.put_blob(b)).transpose()?,
             });
         }
-        if files.is_empty() {
+        if files.is_empty() && meta.from.0 == meta.to.0 {
             return Ok(None);
         }
         let now = chrono::Utc::now();
@@ -262,14 +324,16 @@ impl SwitchHistory {
                 now.timestamp_millis(),
                 &uuid::Uuid::new_v4().simple().to_string()[..8]
             ),
-            app: app.to_string(),
+            app: meta.app.clone(),
             at: now.timestamp_millis(),
-            kind,
-            from_id: from.0,
-            from_name: from.1,
-            to_id: to.0,
-            to_name: to.1,
+            kind: meta.kind,
+            from_id: meta.from.0.clone(),
+            from_name: meta.from.1.clone(),
+            to_id: meta.to.0.clone(),
+            to_name: meta.to.1.clone(),
             files,
+            source: Some(meta.source),
+            group_id: meta.group_id.clone(),
         };
         let LoadedIndex {
             raw: mut entries,
@@ -439,32 +503,39 @@ fn provider_name(state: &AppState, app: &AppType, id: Option<&str>) -> Option<St
         .map(|p| p.name)
 }
 
-/// Records a switch of `app` from `from` to `to` (no-op in a dry run).
-pub(crate) fn record_switch(
+/// Records a change of `app`'s live files and/or current provider (no-op
+/// in a dry run). Failures are logged: the change itself already happened.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_change(
     state: &AppState,
     app: &AppType,
+    kind: SwitchHistoryKind,
+    ctx: &SwitchContext,
     from: Option<&str>,
-    to: &str,
+    to: Option<&str>,
     before: &FilesState,
     after: &FilesState,
-) {
+) -> Option<SwitchHistoryEntry> {
     if crate::dry_run::active() {
-        return;
+        return None;
     }
-    let result = SwitchHistory::default_store().record(
-        app.as_str(),
-        SwitchHistoryKind::Switch,
-        (from.map(str::to_string), provider_name(state, app, from)),
-        (Some(to.to_string()), provider_name(state, app, Some(to))),
-        before,
-        after,
-        retain_count(),
-    );
-    if let Err(err) = result {
-        log::warn!(
-            "Failed to record the {} switch in the history: {err}",
-            app.as_str()
-        );
+    let meta = RecordMeta {
+        app: app.as_str().to_string(),
+        kind,
+        source: ctx.source,
+        group_id: ctx.group_id.clone(),
+        from: (from.map(str::to_string), provider_name(state, app, from)),
+        to: (to.map(str::to_string), provider_name(state, app, to)),
+    };
+    match SwitchHistory::default_store().record(&meta, before, after, retain_count()) {
+        Ok(entry) => entry,
+        Err(err) => {
+            log::warn!(
+                "Failed to record the {} change in the history: {err}",
+                app.as_str()
+            );
+            None
+        }
     }
 }
 
@@ -473,80 +544,303 @@ pub(crate) fn tracked_paths(app: &AppType) -> Vec<PathBuf> {
     crate::services::provider::adapters::adapter_for(app).live_paths()
 }
 
-/// Reverts entry `id` (CCS-715): restores its files, points the app's
-/// current provider at the provider of that point and records the revert.
-pub async fn revert(
-    state: &AppState,
-    id: &str,
-    target: RevertTarget,
-) -> Result<SwitchHistoryEntry, AppError> {
+/// Result of a revert (CCS-1015).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct RevertResult {
+    /// The entries the revert recorded (none when nothing changed).
+    pub entries: Vec<SwitchHistoryEntry>,
+    /// Every restored file is byte-identical to the recorded content: the
+    /// live files were still as the reverted entries left them.
+    pub byte_identical: bool,
+    /// `filesChangedSince:<app>`: the live files changed after the entry, so
+    /// the provider of that point was restored instead of the bytes. Also
+    /// the warnings of the switches made.
+    pub warnings: Vec<String>,
+}
+
+/// One reverted entry, before the post-switch hook ran.
+struct RevertStep {
+    outcome: SwitchOutcome,
+    byte_identical: bool,
+    warnings: Vec<String>,
+}
+
+fn read_only_error() -> AppError {
+    AppError::localized(
+        "switch_history.read_only",
+        "该记录由更新版本的 CC Switch 写入，只能查看，不能恢复。",
+        "This entry was written by a newer version of CC Switch; it can be viewed but not reverted.",
+    )
+}
+
+impl SwitchHistory {
+    /// Entries of one group, newest first.
+    pub fn group(&self, group_id: &str) -> Vec<SwitchHistoryEntry> {
+        let mut entries = self.list(None);
+        entries.retain(|e| e.group_id.as_deref() == Some(group_id));
+        entries
+    }
+
+    /// Whether the files of `entry` currently hold exactly their `side`
+    /// contents. A missing blob counts as "changed".
+    fn files_match(&self, entry: &SwitchHistoryEntry, side: RevertTarget) -> bool {
+        entry.files.iter().all(|file| {
+            let blob = match side {
+                RevertTarget::Before => &file.before_id,
+                RevertTarget::After => &file.after_id,
+            };
+            let expected = match blob.as_deref().map(|b| self.read_blob(b)).transpose() {
+                Ok(expected) => expected,
+                Err(_) => return false,
+            };
+            std::fs::read(&file.path).ok() == expected
+        })
+    }
+}
+
+/// Reverts entry `id` (CCS-715, CCS-1015) through the switch pipeline:
+/// backfill → restore → MCP re-projection → record → post-switch hook.
+pub fn revert(state: &AppState, id: &str, target: RevertTarget) -> Result<RevertResult, AppError> {
     let history = SwitchHistory::default_store();
     let entry = history.get(id).ok_or_else(|| not_found(id))?;
     if entry.kind == SwitchHistoryKind::Unknown {
-        return Err(AppError::localized(
-            "switch_history.read_only",
-            "该记录由更新版本的 CC Switch 写入，只能查看，不能恢复。",
-            "This entry was written by a newer version of CC Switch; it can be viewed but not reverted.",
-        ));
+        return Err(read_only_error());
     }
     let app: AppType = entry.app.parse()?;
-    let _switch_guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
+    let step = {
+        let _switch_guard = crate::services::provider::lock_switch_blocking(state, &app);
+        revert_locked(state, &history, &entry, target, None)?
+    };
+    Ok(finish_revert(state, vec![step]))
+}
 
-    let taken_over = state
-        .db
-        .get_live_backup(app.as_str())
-        .await
-        .ok()
-        .flatten()
-        .is_some()
-        || state
-            .proxy_service
-            .detect_takeover_in_live_config_for_app(&app);
-    if taken_over {
-        return Err(AppError::localized(
-            "switch_history.proxy_takeover",
-            "代理接管期间不能恢复配置文件，请先关闭代理接管。",
-            "Config files cannot be reverted while the proxy has taken over this app; turn takeover off first.",
-        ));
+/// Reverts every entry of group `group_id` (CCS-1304): newest first when
+/// going back to `Before`, oldest first for `After`, under the switch locks
+/// of every app involved. The revert entries form a new group.
+pub fn revert_group(
+    state: &AppState,
+    group_id: &str,
+    target: RevertTarget,
+) -> Result<RevertResult, AppError> {
+    let history = SwitchHistory::default_store();
+    let mut entries = history.group(group_id);
+    if entries.is_empty() {
+        return Err(not_found(group_id));
     }
+    if entries.iter().any(|e| e.kind == SwitchHistoryKind::Unknown) {
+        return Err(read_only_error());
+    }
+    if target == RevertTarget::After {
+        entries.reverse();
+    }
+    let mut apps = Vec::new();
+    for entry in &entries {
+        let app: AppType = entry.app.parse()?;
+        if !apps.contains(&app) {
+            apps.push(app);
+        }
+    }
+    let new_group = crate::services::provider::post_switch::new_group_id();
+    let mut steps = Vec::new();
+    let failure = {
+        let _guards = crate::services::provider::lock_switches_blocking(state, &apps);
+        let mut failure = None;
+        for entry in &entries {
+            match revert_locked(state, &history, entry, target, Some(&new_group)) {
+                Ok(step) => steps.push(step),
+                Err(err) => {
+                    failure = Some(err);
+                    break;
+                }
+            }
+        }
+        failure
+    };
+    let result = finish_revert(state, steps);
+    match failure {
+        Some(err) => Err(err),
+        None => Ok(result),
+    }
+}
 
-    let paths: Vec<PathBuf> = entry.files.iter().map(|f| PathBuf::from(&f.path)).collect();
-    let before = FilesState::capture(&paths);
-    let previous = crate::settings::get_effective_current_provider(&state.db, &app)?;
-    history.restore_files(id, target)?;
-    let after = FilesState::capture(&paths);
+/// Runs the post-switch hook of each step (locks released).
+fn finish_revert(state: &AppState, steps: Vec<RevertStep>) -> RevertResult {
+    let mut result = RevertResult {
+        entries: Vec::new(),
+        byte_identical: true,
+        warnings: Vec::new(),
+    };
+    for step in steps {
+        if step.outcome.entry.is_some() || step.outcome.pointer_changed() {
+            crate::services::provider::post_switch::after_switch(state, &step.outcome);
+        }
+        result.byte_identical &= step.byte_identical;
+        result.warnings.extend(step.warnings);
+        result.entries.extend(step.outcome.entry);
+    }
+    result
+}
 
+/// Reverts one entry; the caller holds the app's switch lock.
+fn revert_locked(
+    state: &AppState,
+    history: &SwitchHistory,
+    entry: &SwitchHistoryEntry,
+    target: RevertTarget,
+    group_id: Option<&str>,
+) -> Result<RevertStep, AppError> {
+    use crate::services::provider::ProviderService;
+
+    let app: AppType = entry.app.parse()?;
+    let ctx = SwitchContext {
+        source: SwitchSource::Revert,
+        group_id: group_id.map(str::to_string),
+    };
     let target_provider = match target {
         RevertTarget::Before => entry.from_id.clone(),
         RevertTarget::After => entry.to_id.clone(),
-    };
-    if let Some(provider_id) = target_provider.as_deref() {
-        let exists = state
+    }
+    .filter(|id| {
+        state
             .db
-            .get_provider_by_id(provider_id, app.as_str())?
-            .is_some();
-        if exists && !app.is_additive_mode() {
+            .get_provider_by_id(id, app.as_str())
+            .ok()
+            .flatten()
+            .is_some()
+    });
+    let taken_over = crate::services::provider::has_live_backup(state, &app)
+        || state
+            .proxy_service
+            .detect_takeover_in_live_config_for_app(&app);
+    let unchanged = !entry.files.is_empty() && history.files_match(entry, RevertTarget::After);
+
+    let mut warnings = Vec::new();
+    if unchanged && !taken_over {
+        return restore_bytes(
+            state,
+            history,
+            entry,
+            target,
+            target_provider,
+            &ctx,
+            warnings,
+        );
+    }
+    if !entry.files.is_empty() {
+        warnings.push(format!("filesChangedSince:{}", app.as_str()));
+    }
+    let Some(provider_id) = target_provider else {
+        // No provider to restore at that point (e.g. the first switch of an
+        // app): only the recorded bytes can bring it back.
+        if taken_over || entry.files.is_empty() {
+            return Err(AppError::localized(
+                "switch_history.nothing_to_restore",
+                "该记录没有可恢复的供应商，代理接管期间也不能恢复配置文件。",
+                "This entry has no provider to restore, and config files cannot be restored while the proxy has taken over this app.",
+            ));
+        }
+        return restore_bytes(state, history, entry, target, None, &ctx, warnings);
+    };
+    // Provider-level restore: a normal switch to the provider of that point
+    // (backfill, live write, MCP re-projection, record).
+    let current = crate::settings::get_effective_current_provider(&state.db, &app)?;
+    if current.as_deref() == Some(provider_id.as_str()) && !taken_over {
+        let providers = state.db.get_all_providers(app.as_str())?;
+        let mut backfill = crate::services::provider::SwitchResult::default();
+        ProviderService::backfill_outgoing(state, &app, &providers, &provider_id, &mut backfill);
+        warnings.extend(backfill.warnings);
+    }
+    let outcome = ProviderService::switch_locked(state, app, &provider_id, &ctx)?;
+    warnings.extend(outcome.warnings.iter().cloned());
+    Ok(RevertStep {
+        outcome,
+        byte_identical: false,
+        warnings,
+    })
+}
+
+/// The byte-level restore: the live files are written back exactly as
+/// recorded, the outgoing provider is backfilled first and MCP servers are
+/// re-projected after.
+fn restore_bytes(
+    state: &AppState,
+    history: &SwitchHistory,
+    entry: &SwitchHistoryEntry,
+    target: RevertTarget,
+    target_provider: Option<String>,
+    ctx: &SwitchContext,
+    mut warnings: Vec<String>,
+) -> Result<RevertStep, AppError> {
+    let app: AppType = entry.app.parse()?;
+    let mut paths = tracked_paths(&app);
+    for file in &entry.files {
+        let path = PathBuf::from(&file.path);
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    let before = FilesState::capture(&paths);
+    let previous = crate::settings::get_effective_current_provider(&state.db, &app)?;
+
+    // Live edits since the switch belong to the outgoing provider.
+    if let (Some(current), Some(target_id)) = (previous.as_deref(), target_provider.as_deref()) {
+        if current != target_id {
+            let providers = state.db.get_all_providers(app.as_str())?;
+            let mut backfill = crate::services::provider::SwitchResult::default();
+            crate::services::provider::ProviderService::backfill_outgoing(
+                state,
+                &app,
+                &providers,
+                current,
+                &mut backfill,
+            );
+            warnings.extend(backfill.warnings);
+        }
+    }
+
+    history.restore_files(&entry.id, target)?;
+
+    if let Some(provider_id) = target_provider.as_deref() {
+        if !app.is_additive_mode() {
             crate::settings::set_current_provider(&app, Some(provider_id))?;
             state.db.set_current_provider(app.as_str(), provider_id)?;
         }
     }
+    // The restored file may carry an old MCP table (Codex `[mcp_servers]`
+    // lives in config.toml): project the current MCP state again.
+    if let Err(err) = crate::services::McpService::sync_enabled_for_app(state, &app) {
+        log::warn!("MCP re-projection after a revert failed: {err}");
+        warnings.push(format!("mcp_sync_failed:{}", app.as_str()));
+    }
+    let byte_identical = history.files_match(entry, target);
 
-    let recorded = history.record(
-        app.as_str(),
+    let after = FilesState::capture(&paths);
+    let to = target_provider.or_else(|| previous.clone());
+    let recorded = record_change(
+        state,
+        &app,
         SwitchHistoryKind::Revert,
-        (
-            previous.clone(),
-            provider_name(state, &app, previous.as_deref()),
-        ),
-        (
-            target_provider.clone(),
-            provider_name(state, &app, target_provider.as_deref()),
-        ),
+        ctx,
+        previous.as_deref(),
+        to.as_deref(),
         &before,
         &after,
-        retain_count(),
-    )?;
-    Ok(recorded.unwrap_or(entry))
+    );
+    Ok(RevertStep {
+        outcome: SwitchOutcome {
+            app,
+            from_id: previous,
+            to_id: to,
+            source: SwitchSource::Revert,
+            hot: false,
+            warnings: Vec::new(),
+            entry: recorded,
+        },
+        byte_identical,
+        warnings,
+    })
 }
 
 #[cfg(test)]
@@ -574,10 +868,14 @@ mod tests {
         let s1 = FilesState::capture(&paths);
         let first = history
             .record(
-                "claude",
-                SwitchHistoryKind::Switch,
-                (Some("a".into()), Some("A".into())),
-                (Some("b".into()), Some("B".into())),
+                &RecordMeta {
+                    app: "claude".into(),
+                    kind: SwitchHistoryKind::Switch,
+                    source: SwitchSource::Manual,
+                    group_id: None,
+                    from: (Some("a".into()), Some("A".into())),
+                    to: (Some("b".into()), Some("B".into())),
+                },
                 &s0,
                 &s1,
                 10,
@@ -590,10 +888,14 @@ mod tests {
         let s2 = FilesState::capture(&paths);
         history
             .record(
-                "claude",
-                SwitchHistoryKind::Switch,
-                (Some("b".into()), None),
-                (Some("c".into()), None),
+                &RecordMeta {
+                    app: "claude".into(),
+                    kind: SwitchHistoryKind::Switch,
+                    source: SwitchSource::Manual,
+                    group_id: None,
+                    from: (Some("b".into()), None),
+                    to: (Some("c".into()), None),
+                },
                 &s1,
                 &s2,
                 10,
@@ -635,10 +937,14 @@ mod tests {
             let next = FilesState::capture(&paths);
             history
                 .record(
-                    "codex",
-                    SwitchHistoryKind::Switch,
-                    (None, None),
-                    (Some(format!("p{i}")), None),
+                    &RecordMeta {
+                        app: "codex".into(),
+                        kind: SwitchHistoryKind::Switch,
+                        source: SwitchSource::Manual,
+                        group_id: None,
+                        from: (None, None),
+                        to: (Some(format!("p{i}")), None),
+                    },
                     &previous,
                     &next,
                     3,
@@ -678,10 +984,14 @@ mod tests {
         let after = FilesState::capture(&paths);
         history
             .record(
-                "claude",
-                SwitchHistoryKind::Switch,
-                (None, None),
-                (Some(content.into()), None),
+                &RecordMeta {
+                    app: "claude".into(),
+                    kind: SwitchHistoryKind::Switch,
+                    source: SwitchSource::Manual,
+                    group_id: None,
+                    from: (None, None),
+                    to: (Some(content.into()), None),
+                },
                 &before,
                 &after,
                 retain,
@@ -773,10 +1083,14 @@ mod tests {
         let history = SwitchHistory::at(tmp.path().join("history"));
         let recorded = history
             .record(
-                "claude",
-                SwitchHistoryKind::Switch,
-                (None, None),
-                (None, None),
+                &RecordMeta {
+                    app: "claude".into(),
+                    kind: SwitchHistoryKind::Switch,
+                    source: SwitchSource::Manual,
+                    group_id: None,
+                    from: (None, None),
+                    to: (None, None),
+                },
                 &state,
                 &state,
                 10,

@@ -9,7 +9,7 @@ use crate::database::Database;
 use crate::error::AppError;
 use std::collections::HashSet;
 use std::sync::Arc;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tokio::sync::RwLock;
 
 /// 故障转移切换管理器
@@ -92,41 +92,43 @@ impl FailoverSwitchManager {
 
         log::info!("[FO-001] 切换: {app_type} → {provider_name}");
 
-        let mut switched = false;
+        let Some(app) = app_handle else {
+            return Ok(false);
+        };
+        let Some(app_state) = app.try_state::<crate::store::AppState>() else {
+            return Ok(false);
+        };
+        Self::switch_and_record(app_state.inner(), app_type, provider_id).await
+    }
 
-        if let Some(app) = app_handle {
-            if let Some(app_state) = app.try_state::<crate::store::AppState>() {
-                switched = app_state
-                    .proxy_service
-                    .hot_switch_provider(app_type, provider_id)
-                    .await
-                    .map_err(|e| AppError::Message(e.to_string()))?
-                    .logical_target_changed;
-
-                if !switched {
-                    return Ok(false);
-                }
-
-                if let Ok(new_menu) = crate::tray::create_tray_menu(app, app_state.inner()) {
-                    if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
-                        if let Err(e) = tray.set_menu(Some(new_menu)) {
-                            log::error!("[Failover] 更新托盘菜单失败: {e}");
-                        }
-                    }
-                }
-            }
-
-            // 发射事件到前端
-            let event_data = serde_json::json!({
-                "appType": app_type,
-                "providerId": provider_id,
-                "source": "failover"  // 标识来源是故障转移
-            });
-            if let Err(e) = app.emit("provider-switched", event_data) {
-                log::error!("[Failover] 发射事件失败: {e}");
-            }
+    /// The failover switch itself: a hot switch, then a pointer-only history
+    /// entry (source `Failover`) and the post-switch hook, which emits
+    /// `provider-switched` (the frontend raises the failover notification
+    /// from its source) and rebuilds the tray menu (CCS-1201).
+    pub(crate) async fn switch_and_record(
+        state: &crate::store::AppState,
+        app_type: &str,
+        provider_id: &str,
+    ) -> Result<bool, AppError> {
+        let app: crate::app_config::AppType = app_type.parse()?;
+        let previous = crate::settings::get_effective_current_provider(&state.db, &app)?;
+        let switched = state
+            .proxy_service
+            .hot_switch_provider(app_type, provider_id)
+            .await
+            .map_err(|e| AppError::Message(e.to_string()))?
+            .logical_target_changed;
+        if switched {
+            crate::services::provider::post_switch::after_hot_switch(
+                state,
+                &app,
+                previous,
+                provider_id,
+                &crate::services::provider::SwitchContext::new(
+                    crate::services::switch_history::SwitchSource::Failover,
+                ),
+            );
         }
-
         Ok(switched)
     }
 }

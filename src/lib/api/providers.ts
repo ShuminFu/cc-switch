@@ -12,6 +12,7 @@ import type {
   ProjectBinding,
   ProjectBindingMode,
   ProviderSortUpdate,
+  RevertResult as SwitchRevertResult,
   SwitchHistoryEntry,
   SwitchHistoryFileDiff,
   SwitchPreview,
@@ -23,8 +24,10 @@ export type {
   ProjectBinding,
   ProjectBindingMode,
   ProviderSortUpdate,
+  RevertResult as SwitchRevertResult,
   SwitchHistoryEntry,
   SwitchHistoryFileDiff,
+  SwitchSource,
   SwitchPreview,
   SwitchPreviewFile,
   SwitchResult,
@@ -108,8 +111,19 @@ export const providersApi = {
   async revertSwitchHistory(
     id: string,
     target: SwitchRevertTarget,
-  ): Promise<SwitchHistoryEntry> {
+  ): Promise<SwitchRevertResult> {
     return await typedInvoke("revert_switch_history", { id, target });
+  },
+
+  /** Reverts every entry of one operation (CCS-1304). */
+  async revertSwitchHistoryGroup(
+    groupId: string,
+    target: SwitchRevertTarget,
+  ): Promise<SwitchRevertResult> {
+    return await typedInvoke("revert_switch_history_group", {
+      groupId,
+      target,
+    });
   },
 
   async listProjectBindings(): Promise<ProjectBinding[]> {

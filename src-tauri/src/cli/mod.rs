@@ -546,7 +546,8 @@ pub fn stop_app_server(app: &tauri::AppHandle) {
     }
 }
 
-/// Emits the same events as a tray switch so the GUI refreshes at once.
+/// Emits the events a tray switch adds to the post-switch hook (which
+/// already emitted provider-switched and rebuilt the tray menu, CCS-1201).
 struct AppNotifier {
     app: tauri::AppHandle,
 }
@@ -565,13 +566,9 @@ impl ops::Notifier for AppNotifier {
             "autoFailoverEnabled": false,
             "providerId": provider_id,
         });
-        if let Err(e) = self.app.emit("proxy-flags-changed", payload.clone()) {
+        if let Err(e) = self.app.emit("proxy-flags-changed", payload) {
             log::error!("emit proxy-flags-changed failed: {e}");
         }
-        if let Err(e) = self.app.emit("provider-switched", payload) {
-            log::error!("emit provider-switched failed: {e}");
-        }
-        crate::tray::refresh_tray_menu(&self.app);
     }
 
     fn profile_applied(&self, profile_id: &str, scope: crate::services::profile::ProfileScope) {

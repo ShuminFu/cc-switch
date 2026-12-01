@@ -37,11 +37,29 @@
     "revertAfter": "Auf diesen Stand zurücksetzen",
     "revertBefore": "Diesen Wechsel rückgängig machen",
     "confirmTitle": "Konfigurationsdateien wiederherstellen?",
-    "confirmAfter": "{{count}} Datei(en) werden genau so wiederhergestellt wie direkt nach diesem Wechsel. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
-    "confirmBefore": "{{count}} Datei(en) werden genau so wiederhergestellt wie direkt vor diesem Wechsel. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
+    "confirmAfter": "{{count}} Datei(en) kehren zum Stand direkt nach diesem Wechsel zurück: exakt, wenn sie sich seitdem nicht geändert haben, sonst wird der damalige Anbieter wiederhergestellt. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
+    "confirmBefore": "{{count}} Datei(en) kehren zum Stand direkt vor diesem Wechsel zurück: exakt, wenn sie sich seitdem nicht geändert haben, sonst wird der damalige Anbieter wiederhergestellt. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
     "confirm": "Wiederherstellen",
     "reverted": "Konfigurationsdateien wiederhergestellt",
-    "revertFailed": "Wiederherstellung fehlgeschlagen: {{error}}"
+    "revertFailed": "Wiederherstellung fehlgeschlagen: {{error}}",
+    "source": {
+      "manual": "Anwendung",
+      "tray": "Infobereich",
+      "cli": "Kommandozeile",
+      "autoSwitch": "Auto-Wechsel",
+      "failover": "Ausfallumschaltung",
+      "profile": "Profil",
+      "revert": "Wiederherstellung",
+      "syncApply": "Synchronisierung",
+      "import": "Importieren",
+      "edit": "Bearbeitung"
+    },
+    "groupHint": "Zusammen mit anderen Einträgen von einem Vorgang aufgezeichnet",
+    "groupCount": "{{count}} Apps",
+    "revertGroup": "Vorgang rückgängig machen",
+    "confirmGroup": "Alle {{count}} Einträge dieses Vorgangs werden rückgängig gemacht, der neueste zuerst. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
+    "readOnly": "Schreibgeschützt (neuere Version)",
+    "providerRestored": "Die Konfigurationsdateien wurden nach diesem Zeitpunkt geändert, daher wurde der damalige Anbieter statt der exakten Dateien wiederhergestellt"
   },
   "projectBindings": {
     "mode": "Modus",

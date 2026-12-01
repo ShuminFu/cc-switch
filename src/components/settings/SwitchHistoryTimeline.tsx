@@ -1,11 +1,20 @@
 /**
  * Switch history timeline with per-file diff and one-click revert (CCS-715).
+ * Each entry shows what caused it (CCS-1016); entries of one operation
+ * (a profile apply, an import) can be undone together (CCS-1304). Entries
+ * written by a newer version are listed read-only.
  */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { ChevronDown, ChevronRight, RotateCcw, Undo2 } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Layers,
+  RotateCcw,
+  Undo2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -21,6 +30,7 @@ import { UnifiedDiffView } from "@/components/common/UnifiedDiffView";
 import { providersApi, type AppId } from "@/lib/api";
 import type {
   SwitchHistoryEntry,
+  SwitchRevertResult,
   SwitchRevertTarget,
 } from "@/lib/api/providers";
 import { queryKeys } from "@/lib/query/keys";
@@ -90,6 +100,8 @@ export function SwitchHistoryTimeline({
   const [pending, setPending] = useState<{
     entry: SwitchHistoryEntry;
     target: SwitchRevertTarget;
+    /** Revert every entry of the entry's group. */
+    group: boolean;
   } | null>(null);
   const [retainDraft, setRetainDraft] = useState(String(retain ?? 50));
 
@@ -103,12 +115,23 @@ export function SwitchHistoryTimeline({
     mutationFn: ({
       entry,
       target,
+      group,
     }: {
       entry: SwitchHistoryEntry;
       target: SwitchRevertTarget;
-    }) => providersApi.revertSwitchHistory(entry.id, target),
-    onSuccess: async () => {
-      toast.success(t("switchHistory.reverted"));
+      group: boolean;
+    }): Promise<SwitchRevertResult> =>
+      group && entry.groupId
+        ? providersApi.revertSwitchHistoryGroup(entry.groupId, target)
+        : providersApi.revertSwitchHistory(entry.id, target),
+    onSuccess: async (result) => {
+      if (result.byteIdentical) {
+        toast.success(t("switchHistory.reverted"));
+      } else {
+        // The files changed after the entry: the provider of that point was
+        // restored instead of the exact bytes (CCS-1015).
+        toast.warning(t("switchHistory.providerRestored"));
+      }
       await queryClient.invalidateQueries({
         queryKey: queryKeys.switchHistory.all,
       });
@@ -124,6 +147,14 @@ export function SwitchHistoryTimeline({
 
   const name = (id?: string | null, label?: string | null) =>
     label || id || t("switchHistory.none");
+
+  // Entries per group: the group action is offered when it spans several.
+  const groupSizes = new Map<string, number>();
+  for (const entry of history.data ?? []) {
+    if (entry.groupId) {
+      groupSizes.set(entry.groupId, (groupSizes.get(entry.groupId) ?? 0) + 1);
+    }
+  }
 
   return (
     <div className="space-y-3" data-settings-anchor="switchHistory">
@@ -210,6 +241,23 @@ export function SwitchHistoryTimeline({
                   <span className="rounded bg-muted px-1.5 py-0.5 text-xs">
                     {t(`apps.${entry.app}`)}
                   </span>
+                  {entry.source && entry.source !== "unknown" && (
+                    <span className="rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
+                      {t(`switchHistory.source.${entry.source}`)}
+                    </span>
+                  )}
+                  {entry.groupId &&
+                    (groupSizes.get(entry.groupId) ?? 0) > 1 && (
+                      <span
+                        className="flex items-center gap-1 text-xs text-muted-foreground"
+                        title={t("switchHistory.groupHint")}
+                      >
+                        <Layers className="h-3.5 w-3.5" />
+                        {t("switchHistory.groupCount", {
+                          count: groupSizes.get(entry.groupId) ?? 0,
+                        })}
+                      </span>
+                    )}
                   <span className="truncate">
                     {t(
                       entry.kind === "revert"
@@ -222,26 +270,50 @@ export function SwitchHistoryTimeline({
                     )}
                   </span>
                 </button>
-                <div className="flex gap-1">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={revert.isPending}
-                    onClick={() => setPending({ entry, target: "after" })}
-                  >
-                    <RotateCcw className="mr-1 h-3.5 w-3.5" />
-                    {t("switchHistory.revertAfter")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={revert.isPending}
-                    onClick={() => setPending({ entry, target: "before" })}
-                  >
-                    <Undo2 className="mr-1 h-3.5 w-3.5" />
-                    {t("switchHistory.revertBefore")}
-                  </Button>
-                </div>
+                {entry.kind === "unknown" ? (
+                  <span className="text-xs text-muted-foreground">
+                    {t("switchHistory.readOnly")}
+                  </span>
+                ) : (
+                  <div className="flex gap-1">
+                    {entry.groupId &&
+                      (groupSizes.get(entry.groupId) ?? 0) > 1 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={revert.isPending}
+                          onClick={() =>
+                            setPending({ entry, target: "before", group: true })
+                          }
+                        >
+                          <Layers className="mr-1 h-3.5 w-3.5" />
+                          {t("switchHistory.revertGroup")}
+                        </Button>
+                      )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={revert.isPending}
+                      onClick={() =>
+                        setPending({ entry, target: "after", group: false })
+                      }
+                    >
+                      <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                      {t("switchHistory.revertAfter")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={revert.isPending}
+                      onClick={() =>
+                        setPending({ entry, target: "before", group: false })
+                      }
+                    >
+                      <Undo2 className="mr-1 h-3.5 w-3.5" />
+                      {t("switchHistory.revertBefore")}
+                    </Button>
+                  </div>
+                )}
               </div>
               {open && (
                 <div className="mt-3">
@@ -257,12 +329,18 @@ export function SwitchHistoryTimeline({
         isOpen={pending !== null}
         variant="info"
         title={t("switchHistory.confirmTitle")}
-        message={t(
-          pending?.target === "before"
-            ? "switchHistory.confirmBefore"
-            : "switchHistory.confirmAfter",
-          { count: pending?.entry.files.length ?? 0 },
-        )}
+        message={
+          pending?.group
+            ? t("switchHistory.confirmGroup", {
+                count: groupSizes.get(pending.entry.groupId ?? "") ?? 0,
+              })
+            : t(
+                pending?.target === "before"
+                  ? "switchHistory.confirmBefore"
+                  : "switchHistory.confirmAfter",
+                { count: pending?.entry.files.length ?? 0 },
+              )
+        }
         confirmText={t("switchHistory.confirm")}
         onConfirm={() => {
           if (pending) revert.mutate(pending);

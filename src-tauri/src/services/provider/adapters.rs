@@ -335,7 +335,7 @@ impl AppAdapter for ClaudeDesktopAdapter {
     }
 
     fn live_paths(&self) -> Vec<PathBuf> {
-        Vec::new()
+        crate::claude_desktop_config::live_paths()
     }
 
     fn read_live(&self) -> Result<Value, AppError> {
@@ -732,7 +732,10 @@ impl AppAdapter for OpenCodeAdapter {
     }
 
     fn live_paths(&self) -> Vec<PathBuf> {
-        vec![crate::opencode_config::get_opencode_config_path()]
+        // OMO / OMO Slim switches write their own files (CCS-1016).
+        let mut paths = vec![crate::opencode_config::get_opencode_config_path()];
+        paths.extend(crate::services::OmoService::tracked_config_paths());
+        paths
     }
 
     fn read_live(&self) -> Result<Value, AppError> {
