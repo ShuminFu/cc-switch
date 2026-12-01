@@ -64,6 +64,18 @@ impl Snapshot {
     /// 把一个用例的一份输出计入摘要。路径形式的用例名只保留文件名。
     pub(super) fn check(&mut self, case: &str, output: &str) {
         let case = case.rsplit(['/', '\\']).next().unwrap_or(case);
+        // 审阅快照变更时用 `BRIDGE_DUMP_DIR=<dir>` 把明文输出写出来，前后两次 diff
+        if let Some(dir) = std::env::var_os("BRIDGE_DUMP_DIR") {
+            use std::io::Write;
+            let dir = PathBuf::from(dir).join(self.suite);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(format!("{}.txt", case.replace([' ', '#'], "_"))))
+                .unwrap();
+            writeln!(file, "{output}").unwrap();
+        }
         let hasher = self.hashers.entry(case.to_string()).or_default();
         hasher.update((output.len() as u64).to_le_bytes());
         hasher.update(output.as_bytes());

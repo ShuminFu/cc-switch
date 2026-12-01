@@ -175,8 +175,9 @@ impl ProtocolCodec for AnthropicCodec {
                     BlockStart::Text { initial } => json!({"type": "text", "text": initial}),
                     BlockStart::Reasoning => json!({"type": "thinking", "thinking": ""}),
                     BlockStart::NativeReasoning { block } => block,
+                    // 参数随后以 input_json_delta 到达；与 Anthropic 一样带空的 `input`
                     BlockStart::ToolUse { id, name, .. } => {
-                        json!({"type": "tool_use", "id": id, "name": name})
+                        json!({"type": "tool_use", "id": id, "name": name, "input": {}})
                     }
                 };
                 (
