@@ -67,6 +67,35 @@ pub(crate) fn rectifier_retry_should_fail_over(err: &ProxyError) -> bool {
     }
 }
 
+/// 一次供应商尝试的固定上下文（REF-12）：整流器在同一供应商上重试时共用
+struct AttemptCtx<'a> {
+    app_type: &'a AppType,
+    method: &'a http::Method,
+    provider: &'a Provider,
+    endpoint: &'a str,
+    headers: &'a axum::http::HeaderMap,
+    extensions: &'a Extensions,
+    adapter: &'a dyn ProviderAdapter,
+    app_type_str: &'a str,
+    used_half_open_permit: bool,
+}
+
+/// 同供应商重试的日志文案（保持原有日志码不变）
+struct RetryLabels<'a> {
+    succeeded: &'a str,
+    failed: &'a str,
+    /// 写入 status.last_error 的整流类型（"整流" / "budget 整流" / "media 降级"）
+    kind: &'a str,
+}
+
+/// 同供应商重试的结果
+enum RetryOutcome {
+    /// 已有最终结果（成功，或客户端错误需直接返回）
+    Finished(Box<Result<ForwardResult, ForwardError>>),
+    /// 本家上游 / 网络问题：换下一家供应商
+    FailOver,
+}
+
 pub struct ForwardResult {
     pub response: ProxyResponse,
     pub provider: Provider,
@@ -298,6 +327,89 @@ impl RequestForwarder {
                 );
             }
         });
+    }
+
+    /// 整流后在同一供应商上重试一次（REF-12：媒体降级、thinking 签名、budget 三条路径共用）。
+    /// 成功走 `commit_success`；失败交给 `handle_rectifier_retry_failure` 决定换家还是返回。
+    async fn retry_same_provider(
+        &self,
+        attempt: &AttemptCtx<'_>,
+        body: &Value,
+        labels: RetryLabels<'_>,
+        last_error: &mut Option<ProxyError>,
+        last_provider: &mut Option<Provider>,
+    ) -> RetryOutcome {
+        let app_type_str = attempt.app_type_str;
+        match self
+            .forward(
+                attempt.app_type,
+                attempt.method,
+                attempt.provider,
+                attempt.endpoint,
+                body,
+                attempt.headers,
+                attempt.extensions,
+                attempt.adapter,
+            )
+            .await
+        {
+            Ok((response, claude_api_format, outbound_model)) => {
+                log::info!("[{app_type_str}] {}", labels.succeeded);
+                RetryOutcome::Finished(Box::new(Ok(self
+                    .commit_success(
+                        attempt.provider,
+                        app_type_str,
+                        attempt.used_half_open_permit,
+                        response,
+                        claude_api_format,
+                        outbound_model,
+                    )
+                    .await)))
+            }
+            Err(retry_err) => {
+                log::warn!("[{app_type_str}] {}: {retry_err}", labels.failed);
+                match self
+                    .handle_rectifier_retry_failure(
+                        retry_err,
+                        attempt.provider,
+                        app_type_str,
+                        attempt.used_half_open_permit,
+                        labels.kind,
+                        last_error,
+                        last_provider,
+                    )
+                    .await
+                {
+                    Some(err) => RetryOutcome::Finished(Box::new(Err(err))),
+                    None => RetryOutcome::FailOver,
+                }
+            }
+        }
+    }
+
+    /// 客户端层错误（换哪家供应商都会被拒绝）：中性归还 HalfOpen 许可、不计入熔断器，
+    /// 记一次失败请求并把错误返回给客户端（REF-12：原先在整流器各分支复制多份）。
+    async fn reject_client_error(
+        &self,
+        provider: &Provider,
+        app_type_str: &str,
+        used_half_open_permit: bool,
+        e: ProxyError,
+    ) -> ForwardError {
+        self.router
+            .release_permit_neutral(&provider.id, app_type_str, used_half_open_permit)
+            .await;
+        let mut status = self.status.write().await;
+        status.failed_requests += 1;
+        status.last_error = Some(e.to_string());
+        if status.total_requests > 0 {
+            status.success_rate =
+                (status.success_requests as f32 / status.total_requests as f32) * 100.0;
+        }
+        ForwardError {
+            error: e,
+            provider: Some(provider.clone()),
+        }
     }
 
     /// 一次尝试成功后的统一收尾（REF-12：原先在主路径与三个整流器重试路径各复制一份）：
@@ -573,6 +685,18 @@ impl RequestForwarder {
             };
 
             // 转发请求（每个 Provider 只尝试一次，重试由客户端控制）
+            // 本次尝试的固定上下文，供整流器的同供应商重试共用
+            let attempt = AttemptCtx {
+                app_type,
+                method: &method,
+                provider,
+                endpoint,
+                headers: &headers,
+                extensions: &extensions,
+                adapter: adapter.as_ref(),
+                app_type_str,
+                used_half_open_permit,
+            };
             let attempt_started = std::time::Instant::now();
             let forward_result = self
                 .forward(
@@ -644,53 +768,21 @@ impl RequestForwarder {
                             );
 
                             match self
-                                .forward(
-                                    app_type,
-                                    &method,
-                                    provider,
-                                    endpoint,
+                                .retry_same_provider(
+                                    &attempt,
                                     &media_body,
-                                    &headers,
-                                    &extensions,
-                                    adapter.as_ref(),
+                                    RetryLabels {
+                                        succeeded: "[Media] Unsupported-image retry succeeded",
+                                        failed: "[Media] Unsupported-image retry still failed",
+                                        kind: "media 降级",
+                                    },
+                                    &mut last_error,
+                                    &mut last_provider,
                                 )
                                 .await
                             {
-                                Ok((response, claude_api_format, outbound_model)) => {
-                                    log::info!(
-                                        "[{app_type_str}] [Media] Unsupported-image retry succeeded"
-                                    );
-                                    return Ok(self
-                                        .commit_success(
-                                            provider,
-                                            app_type_str,
-                                            used_half_open_permit,
-                                            response,
-                                            claude_api_format,
-                                            outbound_model,
-                                        )
-                                        .await);
-                                }
-                                Err(retry_err) => {
-                                    log::warn!(
-                                        "[{app_type_str}] [Media] Unsupported-image retry still failed: {retry_err}"
-                                    );
-                                    if let Some(err) = self
-                                        .handle_rectifier_retry_failure(
-                                            retry_err,
-                                            provider,
-                                            app_type_str,
-                                            used_half_open_permit,
-                                            "media 降级",
-                                            &mut last_error,
-                                            &mut last_provider,
-                                        )
-                                        .await
-                                    {
-                                        return Err(err);
-                                    }
-                                    continue;
-                                }
+                                RetryOutcome::Finished(result) => return *result,
+                                RetryOutcome::FailOver => continue,
                             }
                         }
                     }
@@ -705,25 +797,14 @@ impl RequestForwarder {
                             if rectifier_retried {
                                 log::warn!("[{app_type_str}] [RECT-005] 整流器已触发过，不再重试");
                                 // 释放 HalfOpen permit（不记录熔断器，这是客户端兼容性问题）
-                                self.router
-                                    .release_permit_neutral(
-                                        &provider.id,
+                                return Err(self
+                                    .reject_client_error(
+                                        provider,
                                         app_type_str,
                                         used_half_open_permit,
+                                        e,
                                     )
-                                    .await;
-                                let mut status = self.status.write().await;
-                                status.failed_requests += 1;
-                                status.last_error = Some(e.to_string());
-                                if status.total_requests > 0 {
-                                    status.success_rate = (status.success_requests as f32
-                                        / status.total_requests as f32)
-                                        * 100.0;
-                                }
-                                return Err(ForwardError {
-                                    error: e,
-                                    provider: Some(provider.clone()),
-                                });
+                                    .await);
                             }
 
                             // 首次触发：整流请求体
@@ -749,51 +830,21 @@ impl RequestForwarder {
 
                                 // 使用同一供应商重试（不计入熔断器）
                                 match self
-                                    .forward(
-                                        app_type,
-                                        &method,
-                                        provider,
-                                        endpoint,
+                                    .retry_same_provider(
+                                        &attempt,
                                         &provider_body,
-                                        &headers,
-                                        &extensions,
-                                        adapter.as_ref(),
+                                        RetryLabels {
+                                            succeeded: "[RECT-002] 整流重试成功",
+                                            failed: "[RECT-003] 整流重试仍失败",
+                                            kind: "整流",
+                                        },
+                                        &mut last_error,
+                                        &mut last_provider,
                                     )
                                     .await
                                 {
-                                    Ok((response, claude_api_format, outbound_model)) => {
-                                        log::info!("[{app_type_str}] [RECT-002] 整流重试成功");
-                                        return Ok(self
-                                            .commit_success(
-                                                provider,
-                                                app_type_str,
-                                                used_half_open_permit,
-                                                response,
-                                                claude_api_format,
-                                                outbound_model,
-                                            )
-                                            .await);
-                                    }
-                                    Err(retry_err) => {
-                                        log::warn!(
-                                            "[{app_type_str}] [RECT-003] 整流重试仍失败: {retry_err}"
-                                        );
-                                        if let Some(err) = self
-                                            .handle_rectifier_retry_failure(
-                                                retry_err,
-                                                provider,
-                                                app_type_str,
-                                                used_half_open_permit,
-                                                "整流",
-                                                &mut last_error,
-                                                &mut last_provider,
-                                            )
-                                            .await
-                                        {
-                                            return Err(err);
-                                        }
-                                        continue;
-                                    }
+                                    RetryOutcome::Finished(result) => return *result,
+                                    RetryOutcome::FailOver => continue,
                                 }
                             }
                         }
@@ -811,25 +862,14 @@ impl RequestForwarder {
                                 log::warn!(
                                     "[{app_type_str}] [RECT-013] budget 整流器已触发过，不再重试"
                                 );
-                                self.router
-                                    .release_permit_neutral(
-                                        &provider.id,
+                                return Err(self
+                                    .reject_client_error(
+                                        provider,
                                         app_type_str,
                                         used_half_open_permit,
+                                        e,
                                     )
-                                    .await;
-                                let mut status = self.status.write().await;
-                                status.failed_requests += 1;
-                                status.last_error = Some(e.to_string());
-                                if status.total_requests > 0 {
-                                    status.success_rate = (status.success_requests as f32
-                                        / status.total_requests as f32)
-                                        * 100.0;
-                                }
-                                return Err(ForwardError {
-                                    error: e,
-                                    provider: Some(provider.clone()),
-                                });
+                                    .await);
                             }
 
                             let budget_rectified = rectify_thinking_budget(&mut provider_body);
@@ -837,25 +877,14 @@ impl RequestForwarder {
                                 log::warn!(
                                     "[{app_type_str}] [RECT-014] budget 整流器触发但无可整流内容，不做无意义重试"
                                 );
-                                self.router
-                                    .release_permit_neutral(
-                                        &provider.id,
+                                return Err(self
+                                    .reject_client_error(
+                                        provider,
                                         app_type_str,
                                         used_half_open_permit,
+                                        e,
                                     )
-                                    .await;
-                                let mut status = self.status.write().await;
-                                status.failed_requests += 1;
-                                status.last_error = Some(e.to_string());
-                                if status.total_requests > 0 {
-                                    status.success_rate = (status.success_requests as f32
-                                        / status.total_requests as f32)
-                                        * 100.0;
-                                }
-                                return Err(ForwardError {
-                                    error: e,
-                                    provider: Some(provider.clone()),
-                                });
+                                    .await);
                             }
 
                             log::info!(
@@ -869,75 +898,29 @@ impl RequestForwarder {
 
                             // 使用同一供应商重试（不计入熔断器）
                             match self
-                                .forward(
-                                    app_type,
-                                    &method,
-                                    provider,
-                                    endpoint,
+                                .retry_same_provider(
+                                    &attempt,
                                     &provider_body,
-                                    &headers,
-                                    &extensions,
-                                    adapter.as_ref(),
+                                    RetryLabels {
+                                        succeeded: "[RECT-011] budget 整流重试成功",
+                                        failed: "[RECT-012] budget 整流重试仍失败",
+                                        kind: "budget 整流",
+                                    },
+                                    &mut last_error,
+                                    &mut last_provider,
                                 )
                                 .await
                             {
-                                Ok((response, claude_api_format, outbound_model)) => {
-                                    log::info!("[{app_type_str}] [RECT-011] budget 整流重试成功");
-                                    return Ok(self
-                                        .commit_success(
-                                            provider,
-                                            app_type_str,
-                                            used_half_open_permit,
-                                            response,
-                                            claude_api_format,
-                                            outbound_model,
-                                        )
-                                        .await);
-                                }
-                                Err(retry_err) => {
-                                    log::warn!(
-                                        "[{app_type_str}] [RECT-012] budget 整流重试仍失败: {retry_err}"
-                                    );
-                                    if let Some(err) = self
-                                        .handle_rectifier_retry_failure(
-                                            retry_err,
-                                            provider,
-                                            app_type_str,
-                                            used_half_open_permit,
-                                            "budget 整流",
-                                            &mut last_error,
-                                            &mut last_provider,
-                                        )
-                                        .await
-                                    {
-                                        return Err(err);
-                                    }
-                                    continue;
-                                }
+                                RetryOutcome::Finished(result) => return *result,
+                                RetryOutcome::FailOver => continue,
                             }
                         }
                     }
 
                     if signature_rectifier_non_retryable_client_error {
-                        self.router
-                            .release_permit_neutral(
-                                &provider.id,
-                                app_type_str,
-                                used_half_open_permit,
-                            )
-                            .await;
-                        let mut status = self.status.write().await;
-                        status.failed_requests += 1;
-                        status.last_error = Some(e.to_string());
-                        if status.total_requests > 0 {
-                            status.success_rate = (status.success_requests as f32
-                                / status.total_requests as f32)
-                                * 100.0;
-                        }
-                        return Err(ForwardError {
-                            error: e,
-                            provider: Some(provider.clone()),
-                        });
+                        return Err(self
+                            .reject_client_error(provider, app_type_str, used_half_open_permit, e)
+                            .await);
                     }
 
                     // 先分类错误，决定是否计入 provider 健康度
