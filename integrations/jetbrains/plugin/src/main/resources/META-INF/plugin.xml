@@ -1,0 +1,44 @@
+<idea-plugin>
+    <id>dev.ccswitch.jetbrains</id>
+    <name>CC Switch</name>
+    <vendor url="https://github.com/farion1231/cc-switch">CC Switch</vendor>
+    <description><![CDATA[
+    Shows the current <a href="https://github.com/farion1231/cc-switch">CC Switch</a> provider of Claude Code,
+    Codex, Gemini CLI (or any app you choose) and today's spend in the status bar, switches providers from a
+    popup and pins a provider per project in <code>.cc-switch.toml</code>.
+    Talks to the running CC Switch app over its local API, or runs <code>cc-switch-cli --json</code>.
+    API keys never reach the IDE.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <resource-bundle>messages.CcSwitchBundle</resource-bundle>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <statusBarWidgetFactory id="CcSwitch.Status"
+                                implementation="dev.ccswitch.jetbrains.plugin.CcSwitchWidgetFactory"
+                                order="first"/>
+        <applicationConfigurable id="dev.ccswitch.jetbrains.settings"
+                                 parentId="tools"
+                                 instance="dev.ccswitch.jetbrains.plugin.CcSwitchConfigurable"
+                                 displayName="CC Switch"/>
+        <notificationGroup id="CC Switch" displayType="BALLOON"/>
+    </extensions>
+
+    <applicationListeners>
+        <listener class="dev.ccswitch.jetbrains.plugin.SmokeTest" topic="com.intellij.ide.AppLifecycleListener"/>
+    </applicationListeners>
+
+    <actions>
+        <group id="CcSwitch.Menu" text="CC Switch" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <action id="CcSwitch.SwitchProvider" class="dev.ccswitch.jetbrains.plugin.SwitchProviderAction"
+                    text="Switch Provider…" description="Switch the CC Switch provider of an app"/>
+            <action id="CcSwitch.PinProvider" class="dev.ccswitch.jetbrains.plugin.PinProviderAction"
+                    text="Pin Provider for This Project…"
+                    description="Pin a provider for this project in .cc-switch.toml"/>
+            <action id="CcSwitch.Refresh" class="dev.ccswitch.jetbrains.plugin.RefreshAction"
+                    text="Refresh Status" description="Refresh the CC Switch status bar"/>
+        </group>
+    </actions>
+</idea-plugin>

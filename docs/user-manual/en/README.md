@@ -61,7 +61,8 @@ CC Switch User Manual
 └── 7. Automation
     ├── 7.1 Command Line (cc-switch-cli)
     ├── 7.2 Raycast, Alfred & PowerToys
-    └── 7.3 VS Code Extension
+    ├── 7.3 VS Code Extension
+    └── 7.4 JetBrains Plugin
 ```
 
 ## File List
@@ -142,6 +143,7 @@ CC Switch User Manual
 | [7.1-cli.md](./7-automation/7.1-cli.md) | `cc-switch-cli`, shell completions, dialog-free project hook, local API |
 | [7.2-launchers.md](./7-automation/7.2-launchers.md) | Raycast, Alfred and PowerToys commands: install steps |
 | [7.3-vscode.md](./7-automation/7.3-vscode.md) | VS Code extension: status bar and quick provider switch |
+| [7.4-jetbrains.md](./7-automation/7.4-jetbrains.md) | JetBrains plugin: status bar, provider switch and project pin |
 
 ## Quick Links
 
