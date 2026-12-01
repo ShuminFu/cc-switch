@@ -10,7 +10,9 @@ import { deepClone } from "@/utils/deepClone";
 
 type ProvidersByApp = Record<AppId, Record<string, Provider>>;
 type CurrentProviderState = Record<AppId, string>;
-type McpConfigState = Record<AppId, Record<string, McpServer>>;
+/** 旧的分应用 MCP 模型（v3.6.x）仍带 `enabled` 标记 */
+type LegacyMcpEntry = McpServer & { enabled?: boolean };
+type McpConfigState = Record<AppId, Record<string, LegacyMcpEntry>>;
 type LiveProviderIdsByApp = Record<
   "opencode" | "openclaw" | "hermes",
   string[]

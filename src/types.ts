@@ -488,21 +488,9 @@ export type McpServerSpec = import("./lib/api/bindings/mcp").McpServerSpec & {
  * 只包含支持 MCP 的应用：没有 `claude-desktop` / `openclaw`。 */
 export type McpApps = import("./lib/api/bindings/mcp").McpApps;
 
-// MCP 服务器条目（v3.7.0 统一结构）
-export interface McpServer {
-  id: string;
-  name: string;
-  server: McpServerSpec;
-  apps: McpApps; // v3.7.0: 标记应用到哪些客户端
-  description?: string;
-  tags?: string[];
-  homepage?: string;
-  docs?: string;
-  // 兼容旧字段（v3.6.x 及以前）
-  enabled?: boolean; // 已废弃，v3.7.0 使用 apps 字段
-  source?: string;
-  [key: string]: any;
-}
+/** MCP 服务器条目（v3.7.0 统一结构），由 Rust 生成（REF-02）。
+ * 旧版的 `enabled` / `source` 字段后端从不返回，已不在类型中。 */
+export type McpServer = import("./lib/api/bindings/mcp").McpServer;
 
 // MCP 服务器映射（id -> McpServer）
 export type McpServersMap = Record<string, McpServer>;

@@ -4,7 +4,7 @@ import {
   type McpRegistryPage,
   type McpSharedSecretInfo,
 } from "./bindings/mcp";
-import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
+import { unwrap, denseRecord } from "@/lib/api/invoke";
 import type {
   McpConfigResponse,
   McpServer,
@@ -107,14 +107,14 @@ export const mcpApi = {
    * 获取所有 MCP 服务器（统一结构）
    */
   async getAllServers(): Promise<McpServersMap> {
-    return await unwrapAs(mcpCommands.getMcpServers());
+    return denseRecord(await unwrap(mcpCommands.getMcpServers()));
   },
 
   /**
    * 添加或更新 MCP 服务器（统一结构）
    */
   async upsertUnifiedServer(server: McpServer): Promise<void> {
-    return await unwrap(mcpCommands.upsertMcpServer(trustArg(server)));
+    return await unwrap(mcpCommands.upsertMcpServer(server));
   },
 
   /**

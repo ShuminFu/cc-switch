@@ -285,7 +285,8 @@ pub struct McpServer {
     pub homepage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docs: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    // `default` 放在最后：specta 按顺序解析，才会导出为可选字段（REF-02）
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub tags: Vec<String>,
 }
 
@@ -1032,6 +1033,18 @@ impl MultiAppConfig {
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    /// `tags` 的 serde 属性调整顺序后线上格式不变：空时省略、缺省为空（REF-02）
+    #[test]
+    fn mcp_server_tags_stay_optional_on_the_wire() {
+        let raw = serde_json::json!({
+            "id": "a", "name": "A", "server": {"command": "x"},
+            "apps": McpApps::default()
+        });
+        let server: McpServer = serde_json::from_value(raw.clone()).unwrap();
+        assert!(server.tags.is_empty());
+        assert_eq!(serde_json::to_value(&server).unwrap(), raw);
+    }
     use std::env;
     use std::fs;
     use tempfile::TempDir;

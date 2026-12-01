@@ -310,7 +310,7 @@ export type McpServer = { id: string; name: string;
 /**
  * 存储层保持任意 JSON（兼容未知字段）；生成的 TS 类型使用 `McpServerSpecShape`（REF-24）
  */
-server: McpServerSpec; apps: McpApps; description?: string | null; homepage?: string | null; docs?: string | null; tags: string[] }
+server: McpServerSpec; apps: McpApps; description?: string | null; homepage?: string | null; docs?: string | null; tags?: string[] }
 /**
  * MCP 服务器定义（v3.7.0 统一结构）
  * MCP 服务器定义在前端的类型形状（REF-24）：只用于生成 TS 类型，

@@ -372,7 +372,8 @@ type = "stdio"
       description: "Old desc",
       server: { type: "stdio", command: "old" },
       apps: { claude: true, codex: false, gemini: false },
-    } as McpServer;
+      // 旧数据可能带有生成类型中没有的字段（如 `enabled`），保存时须原样保留
+    } as unknown as McpServer;
 
     const { onSave } = renderForm({
       editingId: "existing",
