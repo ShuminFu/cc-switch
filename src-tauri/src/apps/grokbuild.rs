@@ -33,6 +33,7 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         sync_server: crate::mcp::sync_single_server_to_grokbuild,
         remove_server: crate::mcp::remove_server_from_grokbuild,
         import: crate::mcp::import_from_grokbuild,
+        apply_batch: None,
     }),
     skills: true,
     syncs_skill_files: true,

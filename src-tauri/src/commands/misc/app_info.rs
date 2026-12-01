@@ -113,6 +113,27 @@ pub async fn get_health_report_text(
     Ok(crate::services::health_check::run(&state).await.to_text())
 }
 
+/// FEAT-12：导出诊断包（脱敏的健康报告 + 日志尾部 + 崩溃摘要 + 版本信息，zip）
+#[tauri::command]
+pub async fn export_diagnostics(
+    state: tauri::State<'_, crate::store::AppState>,
+    #[allow(non_snake_case)] filePath: String,
+) -> Result<String, String> {
+    let report = crate::services::health_check::run(&state).await.to_text();
+    let dest = std::path::PathBuf::from(filePath);
+    tokio::task::spawn_blocking(move || {
+        crate::services::diagnostics::write_bundle(
+            &dest,
+            &report,
+            &crate::services::diagnostics::DiagnosticsSources::current(),
+        )
+        .map(|()| dest.display().to_string())
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// FEAT-08：把含密钥的配置文件权限收紧为 0600
 #[tauri::command]
 pub async fn fix_secret_file_permissions() -> Result<usize, String> {

@@ -1859,3 +1859,58 @@ fn build_windows_cwd_command_str_escapes_batch_metacharacters() {
         "pushd \"\\\\server\\share\\100%%^&^(test^)\" || exit /b 1\r\n"
     );
 }
+
+/// SEC-11 guard: every installer script URL the lifecycle commands can run
+/// points at an allow-listed vendor host, and GitHub raw content only at a
+/// pinned commit (never a branch such as `main`).
+#[test]
+fn installer_urls_are_allow_listed_and_pinned() {
+    let sources = [
+        include_str!("tool_lifecycle.rs"),
+        include_str!("tool_installations.rs"),
+        include_str!("install_commands.rs"),
+    ];
+    let mut seen = 0;
+    for source in sources {
+        for line in source.lines() {
+            let code = line.trim_start();
+            if code.starts_with("//") {
+                continue;
+            }
+            for url in installer_urls(line) {
+                let url = url.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/');
+                if !url.contains("install") {
+                    continue;
+                }
+                seen += 1;
+                assert!(
+                    is_pinned_installer_url(url),
+                    "installer URL is not allow-listed / pinned: {url}"
+                );
+            }
+        }
+    }
+    assert!(seen >= 3, "expected to find the installer URLs, saw {seen}");
+
+    // The rule itself.
+    assert!(!is_pinned_installer_url(
+        "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh"
+    ));
+    assert!(!is_pinned_installer_url("https://evil.example/install.sh"));
+    assert!(!is_pinned_installer_url("http://claude.ai/install.sh"));
+    assert!(is_pinned_installer_url("https://claude.ai/install.sh"));
+}
+
+/// SEC-11: the preview names the hosts the command downloads from.
+#[test]
+fn installer_source_hosts_lists_download_hosts() {
+    assert_eq!(
+        installer_source_hosts(HERMES_INSTALL_UNIX),
+        vec!["raw.githubusercontent.com".to_string()]
+    );
+    assert_eq!(
+        installer_source_hosts(CLAUDE_INSTALL_UNIX),
+        vec!["claude.ai".to_string()]
+    );
+    assert!(installer_source_hosts("npm i -g opencode-ai@latest").is_empty());
+}

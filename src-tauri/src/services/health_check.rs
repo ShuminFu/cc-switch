@@ -574,6 +574,9 @@ fn cli_version_check(id: &str, probe: CliProbe) -> HealthCheck {
     }
 }
 
+/// Bytes of `--version` output kept; the rest is drained and dropped.
+const MAX_PROBE_OUTPUT_BYTES: u64 = 64 * 1024;
+
 /// Run `<program> --version` with a timeout (blocking; call off the async runtime).
 fn probe_cli(program: &str, timeout: std::time::Duration) -> CliProbe {
     use std::process::{Command, Stdio};
@@ -598,16 +601,38 @@ fn probe_cli(program: &str, timeout: std::time::Duration) -> CliProbe {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CliProbe::NotInstalled,
         Err(e) => return CliProbe::Failed(crate::tr!("healthCheck.cliCannotRun", e)),
     };
+    // PERF-09: drain stdout on its own thread while waiting. Reading only
+    // after exit deadlocks once the output fills the pipe buffer: the child
+    // blocks on write and never exits.
+    let reader = child.stdout.take().map(|out| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut limited = std::io::Read::take(out, MAX_PROBE_OUTPUT_BYTES);
+            std::io::Read::read_to_end(&mut limited, &mut bytes).map(|_| {
+                // Keep draining past the cap so the child is never blocked.
+                let mut rest = limited.into_inner();
+                let _ = std::io::copy(&mut rest, &mut std::io::sink());
+                String::from_utf8_lossy(&bytes).into_owned()
+            })
+        })
+    });
     let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let mut stdout = String::new();
-                if let Some(mut out) = child.stdout.take() {
-                    if let Err(e) = std::io::Read::read_to_string(&mut out, &mut stdout) {
+                let stdout = match reader.map(|r| r.join()) {
+                    None => String::new(),
+                    Some(Ok(Ok(text))) => text,
+                    Some(Ok(Err(e))) => {
                         return CliProbe::Failed(crate::tr!("healthCheck.cliCannotReadOutput", e));
                     }
-                }
+                    Some(Err(_)) => {
+                        return CliProbe::Failed(crate::tr!(
+                            "healthCheck.cliCannotReadOutput",
+                            e = "panic"
+                        ));
+                    }
+                };
                 // `cmd /C missing` exits 1 with "is not recognized" on stderr.
                 if cfg!(windows) && !status.success() && stdout.trim().is_empty() {
                     return CliProbe::NotInstalled;
@@ -689,15 +714,25 @@ pub async fn run(state: &AppState) -> HealthReport {
         ));
     }
 
-    // 5. Database integrity (full integrity_check)
+    // 5. Database integrity (full integrity_check). PERF-09: on a pooled
+    //    read-only connection, so a multi-second check never holds the writer.
     let db = state.db.clone();
     let integrity = tokio::task::spawn_blocking(move || {
-        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        let conn = db.read_conn().map_err(|e| e.to_string())?;
         database_integrity(&conn)
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     checks.push(integrity_check_result(integrity));
+
+    // 5b. SEC-14: traffic capture writes request bodies to disk.
+    if let Some(dir) = crate::proxy::bridge_capture::capture_dir() {
+        checks.push(HealthCheck::new(
+            "proxy.capture",
+            CheckStatus::Warn,
+            crate::tr!("healthCheck.captureActive", dir = dir.display()),
+        ));
+    }
 
     // 6. Secret file permissions
     for (id, path) in secret_files() {
@@ -971,6 +1006,31 @@ mod tests {
             probe_cli("sh", std::time::Duration::from_secs(5)),
             CliProbe::NotInstalled
         ));
+    }
+
+    /// PERF-09: a `--version` that prints far more than a pipe buffer must
+    /// not deadlock the probe (it used to read stdout only after exit).
+    #[cfg(unix)]
+    #[test]
+    fn probe_cli_survives_huge_version_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("chatty-tool");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nhead -c 2000000 /dev/zero | tr '\\0' 'v'\necho\necho 1.2.3\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        match probe_cli(script.to_str().unwrap(), std::time::Duration::from_secs(10)) {
+            CliProbe::Output { success, stdout } => {
+                assert!(success);
+                assert_eq!(stdout.len() as u64, MAX_PROBE_OUTPUT_BYTES);
+            }
+            other => panic!("expected output, got {other:?}"),
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     /// Run `f` with `CC_SWITCH_TEST_HOME` pointing at a fresh directory.

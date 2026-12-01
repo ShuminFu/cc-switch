@@ -320,10 +320,12 @@ pub fn validate_command_in_path(cmd: &str) -> Result<bool, AppError> {
 }
 
 /// 读取 ~/.claude.json 中的 mcpServers 映射
-pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>, AppError> {
+///
+/// FIX-34: an `IndexMap`, so the file's server order survives a rewrite.
+pub fn read_mcp_servers_map() -> Result<indexmap::IndexMap<String, Value>, AppError> {
     let path = user_config_path();
     if !path.exists() {
-        return Ok(std::collections::HashMap::new());
+        return Ok(indexmap::IndexMap::new());
     }
 
     let root = read_json_value(&path)?;
@@ -338,9 +340,7 @@ pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>
 
 /// 将给定的启用 MCP 服务器映射写入到用户级 ~/.claude.json 的 mcpServers 字段
 /// 仅覆盖 mcpServers，其他字段保持不变
-pub fn set_mcp_servers_map(
-    servers: &std::collections::HashMap<String, Value>,
-) -> Result<(), AppError> {
+pub fn set_mcp_servers_map(servers: &indexmap::IndexMap<String, Value>) -> Result<(), AppError> {
     let path = user_config_path();
     let mut root = if path.exists() {
         read_json_value(&path)?
@@ -397,7 +397,15 @@ pub fn set_mcp_servers_map(
     }
 
     write_json_value(&path, &root)?;
+    #[cfg(test)]
+    MCP_MAP_WRITES.with(|w| w.set(w.get() + 1));
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// FIX-34: `set_mcp_servers_map` calls on this thread (tests count writes).
+    pub(crate) static MCP_MAP_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

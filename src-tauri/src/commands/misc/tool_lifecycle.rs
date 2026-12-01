@@ -26,10 +26,97 @@ pub async fn run_tool_lifecycle_action(
     tokio::task::spawn_blocking(move || {
         let command_line =
             build_tool_lifecycle_command(&requested, action, wsl_shell_by_tool.as_ref())?;
+        // SEC-11: never download an installer from outside the allow-list.
+        if let Some(url) = installer_urls(&command_line)
+            .into_iter()
+            .find(|u| !is_pinned_installer_url(u))
+        {
+            return Err(crate::tr!("tools.installerSourceNotAllowed", url));
+        }
         run_tool_lifecycle_silently(&command_line, label)
     })
     .await
     .map_err(|e| format!("tool lifecycle task join error: {e}"))?
+}
+
+/// SEC-11: what `run_tool_lifecycle_action` would execute, shown to the user
+/// for confirmation before anything runs.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolLifecyclePreview {
+    /// The exact command line (script) that will be executed.
+    pub command: String,
+    /// Hosts the command downloads code from, in order of appearance.
+    pub sources: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn preview_tool_lifecycle_command(
+    tools: Vec<String>,
+    action: String,
+    wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
+) -> Result<ToolLifecyclePreview, String> {
+    let action = ToolLifecycleAction::from_str(&action)?;
+    let requested = normalize_requested_tools(&tools);
+    if requested.is_empty() {
+        return Err("No supported tools selected".to_string());
+    }
+    tokio::task::spawn_blocking(move || {
+        let command = build_tool_lifecycle_command(&requested, action, wsl_shell_by_tool.as_ref())?;
+        let sources = installer_source_hosts(&command);
+        Ok(ToolLifecyclePreview { command, sources })
+    })
+    .await
+    .map_err(|e| format!("tool lifecycle task join error: {e}"))?
+}
+
+/// SEC-11: the only hosts installer scripts may be downloaded from. Each is
+/// the vendor's own installer host, except GitHub raw content, which is only
+/// accepted at a pinned commit (see [`is_pinned_installer_url`]).
+pub(super) const INSTALLER_HOST_ALLOW_LIST: &[&str] =
+    &["claude.ai", "opencode.ai", "raw.githubusercontent.com"];
+
+/// Hosts of every `http(s)://` URL in a command line, deduplicated.
+pub(super) fn installer_source_hosts(command: &str) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for url in installer_urls(command) {
+        if let Some(host) = url::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+        {
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+    }
+    hosts
+}
+
+/// Every `http(s)://` URL in a command line.
+pub(super) fn installer_urls(command: &str) -> Vec<String> {
+    command
+        .split(|c: char| c.is_whitespace() || c == '\'' || c == '"' || c == ';' || c == '|')
+        .filter(|w| w.starts_with("https://") || w.starts_with("http://"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// GitHub raw URLs must name a full 40-hex commit, never a branch.
+pub(super) fn is_pinned_installer_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if url.scheme() != "https" {
+        return false;
+    }
+    match url.host_str() {
+        Some("raw.githubusercontent.com") => url
+            .path_segments()
+            .and_then(|mut segs| segs.nth(2))
+            .is_some_and(|rev| rev.len() == 40 && rev.chars().all(|c| c.is_ascii_hexdigit())),
+        Some(host) => INSTALLER_HOST_ALLOW_LIST.contains(&host),
+        None => false,
+    }
 }
 
 /// 静默执行工具安装/更新脚本：直接捕获子进程输出并阻塞到命令真正结束，
@@ -199,19 +286,24 @@ pub(super) const CLAUDE_INSTALL_UNIX: &str =
 pub(super) const OPENCODE_INSTALL_UNIX: &str =
     "bash -c 'tmp=$(mktemp) && curl -fsSL https://opencode.ai/install -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 
+/// SEC-11: the Hermes installer comes from a third party's repository, so it
+/// is pinned to the commit of release tag `v2026.9.24` instead of `main`
+/// (anything pushed to `main` would otherwise run on the next install). Bump
+/// the commit deliberately, after reading the new script.
+///
 /// Hermes 官方安装器会自带/选择合适的 Python 运行时。不要再用
 /// `python3 -m pip ... || python -m pip ...`:Hermes PyPI 包要求 Python >=3.11,
 /// 但 macOS 系统 `python3` 常是 3.9,而 pyenv 下 `python` shim 还可能不存在,会把
 /// 真正的 Python 版本问题盖成 "python command exists in these Python versions"。
 pub(super) const HERMES_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+    "bash -c 'tmp=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/f97608f178d1ffeca59860195ab7da295f7c8e5f/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 
 pub(super) const HERMES_UPDATE_UNIX: &str =
-    "hermes update || bash -c 'tmp=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+    "hermes update || bash -c 'tmp=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/f97608f178d1ffeca59860195ab7da295f7c8e5f/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 
 #[cfg(target_os = "windows")]
 pub(super) const HERMES_INSTALL_WINDOWS_SCRIPT: &str =
-    "irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex";
+    "irm https://raw.githubusercontent.com/NousResearch/hermes-agent/f97608f178d1ffeca59860195ab7da295f7c8e5f/scripts/install.ps1 | iex";
 
 #[cfg(target_os = "windows")]
 pub(super) fn powershell_encoded_command(script: &str) -> String {

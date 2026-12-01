@@ -409,13 +409,48 @@ fn fix11_cold_start() {
              one-shot {one_shot_outcome:?}, batched {batched_outcome:?}"
         );
         assert_eq!(batched_outcome, one_shot_outcome);
-        db.conn
-            .lock()
-            .unwrap()
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-            .unwrap();
+        // PERF-08: what `periodic_maintenance` now ends with.
+        let wal_path = home.db_path().with_extension("db-wal");
+        let wal_mb = |p: &std::path::Path| {
+            std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) as f64 / (1024.0 * 1024.0)
+        };
+        let wal_before = wal_mb(&wal_path);
+        let truncated = db.checkpoint_wal_when_idle();
+        let wal_after = wal_mb(&wal_path);
+        println!(
+            "  PERF-08 WAL: {wal_before:.0} MB after maintenance, {wal_after:.1} MB after the \
+             idle checkpoint (truncated: {truncated})"
+        );
+        assert!(wal_after <= 64.0, "WAL is {wal_after:.0} MB");
         drop(db);
         std::fs::copy(home.db_path(), &maintained).unwrap();
+    }
+
+    // ── PERF-09: writer wait during a backup and an integrity check ──
+    {
+        let home = Home::with_copy_of(&template);
+        let db = std::sync::Arc::new(Database::init().expect("init"));
+        let probes = Probes::start(db.clone(), home.db_path());
+        let t0 = Instant::now();
+        db.backup_database_file().expect("backup");
+        let backup = t0.elapsed();
+        let t1 = Instant::now();
+        let integrity: String = db
+            .read_conn()
+            .unwrap()
+            .query_row("PRAGMA integrity_check(20)", [], |r| r.get(0))
+            .unwrap();
+        let integrity_time = t1.elapsed();
+        let (mutex_writer, own_writer) = probes.finish();
+        println!(
+            "PERF-09: backup {:.0} ms, integrity_check {:.0} ms ({integrity}) on a reader",
+            ms(backup),
+            ms(integrity_time)
+        );
+        println!("  concurrent set_setting (writer mutex): {mutex_writer}");
+        println!("  concurrent usage insert (own connection, 5 s busy timeout): {own_writer}");
+        assert!(mutex_writer.longest < Duration::from_secs(1));
+        assert!(own_writer.longest < Duration::from_secs(1));
     }
 
     // ── steady state: already maintained, backup not due ──

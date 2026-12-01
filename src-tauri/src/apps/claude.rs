@@ -37,6 +37,7 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         sync_server: crate::mcp::sync_single_server_to_claude,
         remove_server: crate::mcp::remove_server_from_claude,
         import: crate::mcp::import_from_claude,
+        apply_batch: Some(crate::mcp::apply_servers_to_claude),
     }),
     skills: true,
     syncs_skill_files: true,

@@ -23,6 +23,7 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         sync_server: crate::mcp::sync_single_server_to_opencode,
         remove_server: crate::mcp::remove_server_from_opencode,
         import: crate::mcp::import_from_opencode,
+        apply_batch: None,
     }),
     skills: true,
     syncs_skill_files: true,

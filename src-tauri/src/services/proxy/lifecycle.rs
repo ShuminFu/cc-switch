@@ -299,6 +299,7 @@ impl ProxyService {
             // 服务器未运行时返回默认状态
             Ok(ProxyStatus {
                 running: false,
+                capture_active: crate::proxy::bridge_capture::enabled(),
                 ..Default::default()
             })
         }

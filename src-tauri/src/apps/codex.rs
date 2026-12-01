@@ -33,6 +33,7 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         sync_server: crate::mcp::sync_single_server_to_codex,
         remove_server: crate::mcp::remove_server_from_codex,
         import: crate::mcp::import_from_codex,
+        apply_batch: None,
     }),
     skills: true,
     syncs_skill_files: true,

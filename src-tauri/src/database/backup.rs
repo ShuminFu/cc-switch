@@ -354,6 +354,39 @@ impl Database {
             report.stats.batches,
             report.stats.longest_hold,
         );
+        self.checkpoint_wal_when_idle();
+    }
+
+    /// PERF-08: after maintenance, fold the WAL back into the database and
+    /// truncate it (`journal_size_limit` alone only trims on later
+    /// checkpoints). "When idle": the checkpoint does not wait for readers —
+    /// with busy readers it is skipped until the next maintenance run rather
+    /// than holding the writer. Returns whether the WAL was truncated.
+    pub(crate) fn checkpoint_wal_when_idle(&self) -> bool {
+        if self.readers.is_none() {
+            return false; // not a WAL database
+        }
+        self.flush_usage_logs();
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        let normal_timeout = std::time::Duration::from_secs(5);
+        let _ = conn.busy_timeout(std::time::Duration::ZERO);
+        let result = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            r.get::<_, i64>(0)
+        });
+        let _ = conn.busy_timeout(normal_timeout);
+        match result {
+            Ok(0) => true,
+            Ok(_) => {
+                log::debug!("WAL checkpoint skipped: readers are active");
+                false
+            }
+            Err(e) => {
+                log::debug!("WAL checkpoint skipped: {e}");
+                false
+            }
+        }
     }
 
     /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）
@@ -391,7 +424,10 @@ impl Database {
         }
 
         {
-            let conn = lock_conn!(self.conn);
+            // PERF-09: copy from a pooled read-only connection (WAL), so the
+            // writer stays free for the whole copy; only databases without a
+            // reader pool fall back to the writer connection.
+            let conn = self.read_conn()?;
             let mut dest_conn =
                 Connection::open(&backup_path).map_err(|e| AppError::Database(e.to_string()))?;
             let backup = Backup::new(&conn, &mut dest_conn)
