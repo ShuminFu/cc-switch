@@ -48,6 +48,8 @@ export type SkillChangelog = import("./bindings/skill").SkillChangelog;
 
 export type SkillFileChange = import("./bindings/skill").SkillFileChange;
 
+export type SkillTokenStatus = import("./bindings/skill").SkillTokenStatus;
+
 // ========== API ==========
 
 export const skillsApi = {
@@ -140,6 +142,16 @@ export const skillsApi = {
 
   async setAutoCheckUpdates(enabled: boolean): Promise<void> {
     await unwrap(skillCommands.setSkillAutoCheckUpdates(enabled));
+  },
+
+  /** GitHub 令牌状态（不含令牌本身，SKILL-F2） */
+  async getGithubTokenStatus(): Promise<SkillTokenStatus> {
+    return await unwrap(skillCommands.getSkillGithubTokenStatus());
+  },
+
+  /** 保存 / 清除（null）私有仓库用的 GitHub 令牌（SKILL-F2） */
+  async setGithubToken(token: string | null): Promise<void> {
+    await unwrap(skillCommands.setSkillGithubToken(token));
   },
 
   /** 迁移 Skill 存储位置 */

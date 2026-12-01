@@ -678,6 +678,8 @@ mod tests {
                 crate::commands::skill::get_skill_changelog,
                 crate::commands::skill::get_skill_auto_check_updates,
                 crate::commands::skill::set_skill_auto_check_updates,
+                crate::commands::skill::get_skill_github_token_status,
+                crate::commands::skill::set_skill_github_token,
                 crate::commands::skill::migrate_skill_storage,
                 crate::commands::skill::search_skills_sh,
                 crate::commands::skill::get_skills,

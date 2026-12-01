@@ -178,6 +178,28 @@ async setSkillAutoCheckUpdates(enabled: boolean) : Promise<Result<null, CommandE
 }
 },
 /**
+ * 私有技能仓库的 GitHub 令牌状态（不返回令牌本身，SKILL-F2）
+ */
+async getSkillGithubTokenStatus() : Promise<Result<SkillTokenStatus, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_skill_github_token_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 保存（开启钥匙串存储时存入系统钥匙串）或清除 GitHub 令牌（SKILL-F2）
+ */
+async setSkillGithubToken(token: string | null) : Promise<Result<null, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_skill_github_token", { token }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * 迁移 Skill 存储位置
  */
 async migrateSkillStorage(target: SkillStorageLocation) : Promise<Result<MigrationResult, CommandErrorPayload>> {
@@ -538,6 +560,14 @@ export type SkillStorageLocation =
  * Agent Skills 统一标准目录 (~/.agents/skills/)
  */
 "unified"
+/**
+ * Where the GitHub token is kept (never the token itself).
+ */
+export type SkillTokenStatus = { configured: boolean; 
+/**
+ * Stored in the OS keychain (otherwise in the local database).
+ */
+inKeychain: boolean }
 /**
  * Skill 卸载结果
  */

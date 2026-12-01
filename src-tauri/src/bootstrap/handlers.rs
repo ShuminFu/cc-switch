@@ -197,6 +197,8 @@ pub(crate) fn invoke_handler(
         crate::commands::get_skill_changelog,
         crate::commands::get_skill_auto_check_updates,
         crate::commands::set_skill_auto_check_updates,
+        crate::commands::get_skill_github_token_status,
+        crate::commands::set_skill_github_token,
         crate::commands::migrate_skill_storage,
         crate::commands::search_skills_sh,
         // Skill management (legacy API compatibility)

@@ -2667,6 +2667,21 @@
       "noNewCommits": "該技能沒有新的提交",
       "changelogTruncated": "已安裝的提交不在此清單中，清單可能不完整。",
       "rateLimit": "本小時剩餘 GitHub API 請求次數：{{count}}"
+    },
+    "token": {
+      "title": "私有儲存庫",
+      "description": "新增 GitHub 權杖（需儲存庫內容讀取權限）即可從私有儲存庫安裝技能，並提高 GitHub 速率限制。權杖只傳送給 api.github.com，開啟鑰匙圈儲存時保存在系統鑰匙圈中，且不會同步。",
+      "label": "GitHub 權杖",
+      "replace": "更換權杖",
+      "notConfigured": "未設定權杖",
+      "configuredKeychain": "權杖已保存在系統鑰匙圈中",
+      "configuredDatabase": "權杖保存在本機資料庫中（在 設定 → 雲端同步 中開啟鑰匙圈儲存可將其移入鑰匙圈）",
+      "show": "顯示權杖",
+      "hide": "隱藏權杖",
+      "remove": "移除",
+      "saved": "GitHub 權杖已儲存",
+      "removed": "GitHub 權杖已移除",
+      "saveFailed": "儲存 GitHub 權杖失敗"
     }
   },
   "deeplink": {

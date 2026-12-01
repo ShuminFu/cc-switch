@@ -226,6 +226,25 @@ pub fn set_skill_auto_check_updates(
     )
 }
 
+/// 私有技能仓库的 GitHub 令牌状态（不返回令牌本身，SKILL-F2）
+#[tauri::command]
+#[specta::specta]
+pub fn get_skill_github_token_status(
+    app_state: State<'_, AppState>,
+) -> Result<crate::database::SkillTokenStatus, AppError> {
+    app_state.db.skill_github_token_status()
+}
+
+/// 保存（开启钥匙串存储时存入系统钥匙串）或清除 GitHub 令牌（SKILL-F2）
+#[tauri::command]
+#[specta::specta]
+pub fn set_skill_github_token(
+    token: Option<String>,
+    app_state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    crate::services::skill::versions::set_github_token(&app_state.db, token.as_deref())
+}
+
 /// 迁移 Skill 存储位置
 #[tauri::command]
 #[specta::specta]

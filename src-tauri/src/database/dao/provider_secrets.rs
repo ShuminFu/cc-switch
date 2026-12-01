@@ -14,7 +14,7 @@ use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::secret_store::{
     count_secrets, dropped_references, provider_ref_base, ref_base, KIND_LIVE_BACKUP, KIND_MCP,
-    KIND_UNIVERSAL, REF_PREFIX, SECRETS_IN_KEYCHAIN_KEY,
+    KIND_SKILL_AUTH, KIND_UNIVERSAL, REF_PREFIX, SECRETS_IN_KEYCHAIN_KEY,
 };
 use rusqlite::{params_from_iter, Connection};
 use serde_json::Value;
@@ -44,6 +44,8 @@ pub enum SecretKind {
     UniversalProviders,
     /// `proxy_live_backup.original_config` (original live config during takeover)
     LiveBackup,
+    /// The `skill_github_auth` row of `settings` (GitHub token, SKILL-F2)
+    SkillAuth,
 }
 
 /// Where one kind of row lives.
@@ -57,11 +59,12 @@ struct KindTable {
 }
 
 impl SecretKind {
-    const ALL: [SecretKind; 4] = [
+    const ALL: [SecretKind; 5] = [
         SecretKind::Provider,
         SecretKind::McpServer,
         SecretKind::UniversalProviders,
         SecretKind::LiveBackup,
+        SecretKind::SkillAuth,
     ];
 
     fn table(self) -> KindTable {
@@ -94,6 +97,13 @@ impl SecretKind {
                 json_col: "original_config",
                 filter: "1",
             },
+            SecretKind::SkillAuth => KindTable {
+                table: "settings",
+                key_cols: &["key"],
+                name_expr: "'Skill repository token'",
+                json_col: "value",
+                filter: "key = 'skill_github_auth'",
+            },
         }
     }
 }
@@ -116,6 +126,7 @@ impl SecretRow {
             SecretKind::McpServer => ref_base(KIND_MCP, &[&self.keys[0]]),
             SecretKind::UniversalProviders => ref_base(KIND_UNIVERSAL, &[]),
             SecretKind::LiveBackup => ref_base(KIND_LIVE_BACKUP, &[&self.keys[0]]),
+            SecretKind::SkillAuth => ref_base(KIND_SKILL_AUTH, &[]),
         }
     }
 
@@ -123,7 +134,7 @@ impl SecretRow {
         let (app_type, id) = match self.kind {
             SecretKind::Provider => (self.keys[1].clone(), self.keys[0].clone()),
             SecretKind::LiveBackup => (self.keys[0].clone(), String::new()),
-            SecretKind::McpServer | SecretKind::UniversalProviders => {
+            SecretKind::McpServer | SecretKind::UniversalProviders | SecretKind::SkillAuth => {
                 (String::new(), self.keys[0].clone())
             }
         };
@@ -162,6 +173,9 @@ pub struct SecretMigrationReport {
     pub universal_providers: usize,
     /// Live-config backups (proxy takeover) that were rewritten.
     pub live_backups: usize,
+    /// 1 when the skill repository token row was rewritten.
+    #[serde(default)]
+    pub skill_auth: usize,
     /// Secret fields moved, across all kinds.
     pub secrets: usize,
     /// Rows left untouched because of an error.
@@ -176,11 +190,16 @@ impl SecretMigrationReport {
             SecretKind::McpServer => self.mcp_servers += 1,
             SecretKind::UniversalProviders => self.universal_providers += 1,
             SecretKind::LiveBackup => self.live_backups += 1,
+            SecretKind::SkillAuth => self.skill_auth += 1,
         }
     }
 
     fn rows(&self) -> usize {
-        self.providers + self.mcp_servers + self.universal_providers + self.live_backups
+        self.providers
+            + self.mcp_servers
+            + self.universal_providers
+            + self.live_backups
+            + self.skill_auth
     }
 }
 
@@ -380,7 +399,10 @@ impl Database {
             let _ = conn.pragma_update(None, "secure_delete", prev);
             result
         };
-        if row.kind == SecretKind::UniversalProviders {
+        if matches!(
+            row.kind,
+            SecretKind::UniversalProviders | SecretKind::SkillAuth
+        ) {
             self.invalidate_settings_cache();
         }
         Ok(result.map_err(|e| AppError::Database(e.to_string()))? == 1)

@@ -223,7 +223,11 @@ export type SecretKind =
 /**
  * `proxy_live_backup.original_config` (original live config during takeover)
  */
-"liveBackup"
+"liveBackup" | 
+/**
+ * The `skill_github_auth` row of `settings` (GitHub token, SKILL-F2)
+ */
+"skillAuth"
 export type SecretMigrationFailure = { kind: SecretKind; 
 /**
  * App of a provider or live backup; empty otherwise.
@@ -257,6 +261,10 @@ universalProviders: number;
  * Live-config backups (proxy takeover) that were rewritten.
  */
 liveBackups: number; 
+/**
+ * 1 when the skill repository token row was rewritten.
+ */
+skillAuth?: number; 
 /**
  * Secret fields moved, across all kinds.
  */

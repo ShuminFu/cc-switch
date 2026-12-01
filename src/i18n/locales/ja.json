@@ -2667,6 +2667,21 @@
       "noNewCommits": "このスキルに新しいコミットはありません",
       "changelogTruncated": "インストール済みのコミットがこの一覧にないため、不完全な可能性があります。",
       "rateLimit": "この 1 時間の GitHub API 残りリクエスト数: {{count}}"
+    },
+    "token": {
+      "title": "プライベートリポジトリ",
+      "description": "GitHub トークン（リポジトリ内容の読み取り権限）を追加すると、プライベートリポジトリからスキルをインストールでき、GitHub のレート制限も緩和されます。トークンは api.github.com にのみ送信され、キーチェーン保存が有効ならシステムのキーチェーンに保存され、同期されません。",
+      "label": "GitHub トークン",
+      "replace": "トークンを置き換える",
+      "notConfigured": "トークンは未設定です",
+      "configuredKeychain": "トークンはシステムのキーチェーンに保存されています",
+      "configuredDatabase": "トークンはローカルデータベースに保存されています（設定 → クラウド同期でキーチェーン保存を有効にすると移動します）",
+      "show": "トークンを表示",
+      "hide": "トークンを隠す",
+      "remove": "削除",
+      "saved": "GitHub トークンを保存しました",
+      "removed": "GitHub トークンを削除しました",
+      "saveFailed": "GitHub トークンの保存に失敗しました"
     }
   },
   "deeplink": {

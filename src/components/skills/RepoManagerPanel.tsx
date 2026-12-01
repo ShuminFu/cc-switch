@@ -9,6 +9,7 @@ import { Trash2, ExternalLink, Plus } from "lucide-react";
 import { settingsApi } from "@/lib/api";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { DiscoverableSkill, SkillRepo } from "@/lib/api/skills";
+import { GithubTokenSection } from "./GithubTokenSection";
 
 interface RepoManagerPanelProps {
   repos: SkillRepo[];
@@ -140,6 +141,9 @@ export function RepoManagerPanel({
           </Button>
         </div>
       </div>
+
+      {/* 私有仓库令牌（SKILL-F2） */}
+      <GithubTokenSection />
 
       {/* 仓库列表 */}
       <div className="space-y-4">

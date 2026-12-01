@@ -246,7 +246,9 @@ This is the same root cause as LIVE-21; the two tickets should be fixed together
 
 **P2 · M · depends on SKILL-02/03.** Pin a skill to a tag or SHA and store the commit. Add an optional scheduled `check_updates` with a changelog diff, and "Update all".
 
-### SKILL-F2 · Private GitHub skill repos
+### SKILL-F2 · Private GitHub skill repos · ✅ Done
+> One GitHub token for all skill repos, set in the repository manager (write-only: the UI only reads whether one is configured and where). It is stored in `settings['skill_github_auth']` as `{"githubToken": …}` through the FEAT-12 vault: a `secret://skill-auth/githubToken` keychain reference when keychain storage is on (new `SecretKind::SkillAuth`, so the Settings → Cloud sync switch moves it both ways), plaintext in the local DB otherwise. The row is device-local on sync import and stripped from unencrypted uploads; removing the token deletes the keychain entry; tokens are validated to `[A-Za-z0-9_.-]` and never logged. With a token, archive downloads use `api.github.com/repos/{o}/{r}/zipball/{ref}` with `Authorization: Bearer` (only ever attached to api.github.com; reqwest drops it on the redirect to codeload, and download errors are reported without URLs because the redirect carries a temporary token); the changelog API uses it too. Failed downloads and API calls now report `x-ratelimit-remaining` / reset time on 403 / 429 (`rateLimited` suggestion) and a `checkToken` hint on 401.
+
 **P3 · M.** Use a token kept in the vault (MCP-F2) to call codeload with an Authorization header. Show the remaining rate limit on 403/429 (`skill.rs:~2246`).
 
 ### PROMPT-F1 · Prompt templates per profile or project

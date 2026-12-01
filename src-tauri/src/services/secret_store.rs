@@ -11,6 +11,7 @@
 //! secret://mcp/<server id>/<json path>                     mcp_servers.server_config
 //! secret://universal/<json path>                           settings['universal_providers']
 //! secret://live-backup/<app_type>/<json path>              proxy_live_backup.original_config
+//! secret://skill-auth/<json path>                          settings['skill_github_auth'] (SKILL-F2)
 //! ```
 //!
 //! Each segment is percent-encoded and the JSON path is the list of object
@@ -36,7 +37,15 @@ pub(crate) const KIND_PROVIDER: &str = "provider";
 pub(crate) const KIND_MCP: &str = "mcp";
 pub(crate) const KIND_UNIVERSAL: &str = "universal";
 pub(crate) const KIND_LIVE_BACKUP: &str = "live-backup";
-const REF_KINDS: &[&str] = &[KIND_PROVIDER, KIND_MCP, KIND_UNIVERSAL, KIND_LIVE_BACKUP];
+/// GitHub token for private skill repositories (SKILL-F2).
+pub(crate) const KIND_SKILL_AUTH: &str = "skill-auth";
+const REF_KINDS: &[&str] = &[
+    KIND_PROVIDER,
+    KIND_MCP,
+    KIND_UNIVERSAL,
+    KIND_LIVE_BACKUP,
+    KIND_SKILL_AUTH,
+];
 
 /// Device-local DB setting that turns externalisation on (never synced).
 pub(crate) const SECRETS_IN_KEYCHAIN_KEY: &str = "secrets_in_keychain";

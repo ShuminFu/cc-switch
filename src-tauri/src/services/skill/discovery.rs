@@ -414,31 +414,36 @@ impl SkillService {
         let temp_dir = tempfile::tempdir()?;
         let temp_path = temp_dir.path().to_path_buf();
 
-        let candidates: Vec<(String, String)> = match pinned {
-            Some(git_ref) => vec![(
-                git_ref.to_string(),
-                format!(
-                    "https://github.com/{}/{}/archive/{}.zip",
-                    repo.owner, repo.name, git_ref
-                ),
-            )],
+        // 配置了 GitHub 令牌时走 API zipball（私有仓库，SKILL-F2）：令牌只发给
+        // api.github.com，重定向到 codeload 时 reqwest 会去掉 Authorization 头
+        let token = super::versions::cached_github_token();
+        let refs: Vec<(String, bool)> = match pinned {
+            Some(git_ref) => vec![(git_ref.to_string(), false)],
             None => candidate_branches(&repo.branch)
                 .into_iter()
-                .map(|branch| {
-                    (
-                        branch.to_string(),
-                        format!(
-                            "https://github.com/{}/{}/archive/refs/heads/{}.zip",
-                            repo.owner, repo.name, branch
-                        ),
-                    )
-                })
+                .map(|b| (b.to_string(), true))
                 .collect(),
         };
+        let candidates: Vec<(String, String)> = refs
+            .into_iter()
+            .map(|(git_ref, is_branch)| {
+                let url = archive_url(
+                    &repo.owner,
+                    &repo.name,
+                    &git_ref,
+                    is_branch,
+                    token.is_some(),
+                );
+                (git_ref, url)
+            })
+            .collect();
 
         let mut last_error = None;
         for (git_ref, url) in candidates {
-            match self.download_and_extract(&url, &temp_path).await {
+            match self
+                .download_and_extract_with(&url, &temp_path, token.as_deref())
+                .await
+            {
                 Ok(commit) => {
                     let _ = temp_dir.keep();
                     return Ok(RepoDownload {
@@ -457,25 +462,33 @@ impl SkillService {
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("所有分支下载失败")))
     }
 
-    /// 下载并解压 ZIP；返回归档注释里的提交 SHA（GitHub 归档由 `git archive` 生成）
-    pub(super) async fn download_and_extract(
+    /// 下载并解压 ZIP；返回归档注释里的提交 SHA（GitHub 归档由 `git archive` 生成）。
+    /// `token` 仅附加到 api.github.com 请求（SKILL-F2）
+    pub(super) async fn download_and_extract_with(
         &self,
         url: &str,
         dest: &Path,
+        token: Option<&str>,
     ) -> Result<Option<String>> {
         let client = crate::proxy::http_client::get();
-        let response = client.get(url).send().await?;
+        let mut request = client
+            .get(url)
+            .header(reqwest::header::USER_AGENT, "cc-switch");
+        if let Some(token) = token.filter(|_| url.starts_with("https://api.github.com/")) {
+            request = request
+                .bearer_auth(token)
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+        }
+        // 错误信息不带 URL：重定向后的 codeload 地址含临时访问令牌
+        let response = request
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!(e.without_url()))?;
         if !response.status().is_success() {
-            let status = response.status().as_u16().to_string();
-            return Err(anyhow::anyhow!(format_skill_error(
-                "DOWNLOAD_FAILED",
-                &[("status", &status)],
-                match status.as_str() {
-                    "403" => Some("http403"),
-                    "404" => Some("http404"),
-                    "429" => Some("http429"),
-                    _ => Some("checkNetwork"),
-                },
+            // 403 / 429 时带上 GitHub 返回的剩余配额与重置时间
+            return Err(anyhow::anyhow!(super::versions::github_status_error(
+                response.status(),
+                response.headers(),
             )));
         }
 
@@ -491,7 +504,11 @@ impl SkillService {
         let mut archive_file = tempfile::tempfile()?;
         let mut written: u64 = 0;
         let mut response = response;
-        while let Some(chunk) = response.chunk().await? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| anyhow::anyhow!(e.without_url()))?
+        {
             written += chunk.len() as u64;
             if written > MAX_SKILL_ARCHIVE_BYTES {
                 return Err(anyhow::anyhow!(

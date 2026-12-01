@@ -2667,6 +2667,21 @@
       "noNewCommits": "该技能没有新的提交",
       "changelogTruncated": "已安装的提交不在此列表中，列表可能不完整。",
       "rateLimit": "本小时剩余 GitHub API 请求次数：{{count}}"
+    },
+    "token": {
+      "title": "私有仓库",
+      "description": "添加 GitHub 令牌（需仓库内容读取权限）即可从私有仓库安装技能，并提高 GitHub 速率限制。令牌只发送给 api.github.com，开启钥匙串存储时保存在系统钥匙串中，且不会同步。",
+      "label": "GitHub 令牌",
+      "replace": "更换令牌",
+      "notConfigured": "未配置令牌",
+      "configuredKeychain": "令牌已保存在系统钥匙串中",
+      "configuredDatabase": "令牌保存在本地数据库中（在 设置 → 云同步 中开启钥匙串存储可将其移入钥匙串）",
+      "show": "显示令牌",
+      "hide": "隐藏令牌",
+      "remove": "移除",
+      "saved": "GitHub 令牌已保存",
+      "removed": "GitHub 令牌已移除",
+      "saveFailed": "保存 GitHub 令牌失败"
     }
   },
   "deeplink": {

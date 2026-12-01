@@ -77,6 +77,8 @@ const SYNC_DEVICE_LOCAL_SETTING_PREFIXES: &[&str] = &[
     "proxy_lan_access_token",
     // 本机是否把供应商密钥存入系统钥匙串：钥匙串是设备本地的（FEAT-12）
     "secrets_in_keychain",
+    // 私有技能仓库的 GitHub 令牌：每台设备各自配置（SKILL-F2）
+    "skill_github_auth",
 ];
 
 /// 同步导入时保留本机值的 proxy_config 运行时列

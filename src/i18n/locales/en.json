@@ -2667,6 +2667,21 @@
       "noNewCommits": "No new commits for this skill",
       "changelogTruncated": "The installed commit is not in this list, so it may be incomplete.",
       "rateLimit": "GitHub API requests left this hour: {{count}}"
+    },
+    "token": {
+      "title": "Private repositories",
+      "description": "Add a GitHub token (read access to repository contents) to install skills from private repositories and to raise GitHub's rate limit. It is sent only to api.github.com, stored in the system keychain when keychain storage is on, and never synced.",
+      "label": "GitHub token",
+      "replace": "Replace token",
+      "notConfigured": "No token configured",
+      "configuredKeychain": "Token saved in the system keychain",
+      "configuredDatabase": "Token saved in the local database (turn on keychain storage in Settings → Cloud sync to move it)",
+      "show": "Show token",
+      "hide": "Hide token",
+      "remove": "Remove",
+      "saved": "GitHub token saved",
+      "removed": "GitHub token removed",
+      "saveFailed": "Failed to save the GitHub token"
     }
   },
   "deeplink": {

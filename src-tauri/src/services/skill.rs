@@ -320,6 +320,23 @@ pub(crate) struct RepoDownload {
     pub commit: Option<String>,
 }
 
+/// 仓库归档下载地址：有令牌时用 API zipball（可访问私有仓库），否则用公开归档链接
+pub(crate) fn archive_url(
+    owner: &str,
+    name: &str,
+    git_ref: &str,
+    is_branch: bool,
+    authenticated: bool,
+) -> String {
+    match (authenticated, is_branch) {
+        (true, _) => format!("https://api.github.com/repos/{owner}/{name}/zipball/{git_ref}"),
+        (false, true) => {
+            format!("https://github.com/{owner}/{name}/archive/refs/heads/{git_ref}.zip")
+        }
+        (false, false) => format!("https://github.com/{owner}/{name}/archive/{git_ref}.zip"),
+    }
+}
+
 /// GitHub / `git archive` 生成的 ZIP 以 40 位提交 SHA 作为归档注释
 pub(crate) fn archive_commit(comment: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(comment).ok()?.trim();

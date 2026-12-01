@@ -13,7 +13,93 @@ use crate::services::skill::SkillRepo;
 use indexmap::IndexMap;
 use rusqlite::params;
 
+/// `settings` row holding the GitHub token for private skill repos (SKILL-F2):
+/// `{"githubToken": "..."}`, stored as a keychain reference when keychain
+/// storage is on. Device-local: never applied from a sync download and
+/// stripped from unencrypted uploads.
+pub(crate) const SKILL_GITHUB_AUTH_KEY: &str = "skill_github_auth";
+
+/// Where the GitHub token is kept (never the token itself).
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillTokenStatus {
+    pub configured: bool,
+    /// Stored in the OS keychain (otherwise in the local database).
+    pub in_keychain: bool,
+}
+
 impl Database {
+    // ========== GitHub token (SKILL-F2) ==========
+
+    fn skill_auth_raw(&self) -> Result<Option<String>, AppError> {
+        let conn = lock_conn!(self.conn);
+        conn.query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [SKILL_GITHUB_AUTH_KEY],
+            |r| r.get::<_, String>(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(AppError::Database(e.to_string())),
+        })
+    }
+
+    /// The GitHub token for private skill repositories, resolved from the
+    /// keychain when needed. `None` when not configured or unreadable.
+    pub fn get_skill_github_token(&self) -> Result<Option<String>, AppError> {
+        let Some(raw) = self.skill_auth_raw()? else {
+            return Ok(None);
+        };
+        let resolved = self.resolve_secret_json(raw);
+        let token = serde_json::from_str::<serde_json::Value>(&resolved)
+            .ok()
+            .and_then(|v| {
+                v.get("githubToken")
+                    .and_then(|t| t.as_str())
+                    .map(str::to_string)
+            })
+            .filter(|t| !t.is_empty() && !crate::services::secret_store::is_reference(t));
+        Ok(token)
+    }
+
+    pub fn skill_github_token_status(&self) -> Result<SkillTokenStatus, AppError> {
+        let raw = self.skill_auth_raw()?;
+        Ok(SkillTokenStatus {
+            configured: self.get_skill_github_token()?.is_some(),
+            in_keychain: raw.is_some_and(|r| r.contains(crate::services::secret_store::REF_PREFIX)),
+        })
+    }
+
+    /// Save (`Some`) or remove (`None`) the token. Goes to the keychain when
+    /// keychain storage is on; the old keychain entry is deleted when dropped.
+    pub fn set_skill_github_token(&self, token: Option<&str>) -> Result<(), AppError> {
+        use crate::services::secret_store::{ref_base, KIND_SKILL_AUTH};
+        let base = ref_base(KIND_SKILL_AUTH, &[]);
+        let old = self.skill_auth_raw()?;
+        let new = match token {
+            Some(t) => {
+                let value = serde_json::json!({ "githubToken": t });
+                let json = self.encode_secret_json(&base, &value)?;
+                self.set_setting(SKILL_GITHUB_AUTH_KEY, &json)?;
+                Some(json)
+            }
+            None => {
+                let conn = lock_conn!(self.conn);
+                conn.execute(
+                    "DELETE FROM settings WHERE key = ?1",
+                    [SKILL_GITHUB_AUTH_KEY],
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+                drop(conn);
+                self.invalidate_settings_cache();
+                None
+            }
+        };
+        self.forget_dropped_secrets(&base, old.as_deref(), new.as_deref());
+        Ok(())
+    }
+
     // ========== InstalledSkill CRUD ==========
 
     /// 获取所有已安装的 Skills
@@ -321,6 +407,54 @@ mod tests {
         assert!(!db.update_skill_apps("missing", &apps)?);
         assert!(db.delete_skill("acme/skills:a")?);
         assert!(!db.delete_skill("acme/skills:a")?);
+        Ok(())
+    }
+
+    #[test]
+    fn github_token_plain_keychain_and_removal() -> Result<(), AppError> {
+        let store = std::sync::Arc::new(crate::services::secret_store::MemoryStore::default());
+        let db = Database::memory_with_secret_store(store.clone())?;
+        assert!(!db.skill_github_token_status()?.configured);
+
+        // Without keychain storage the token sits in the DB.
+        db.set_skill_github_token(Some("ghp_plain_1234"))?;
+        assert_eq!(
+            db.get_skill_github_token()?.as_deref(),
+            Some("ghp_plain_1234")
+        );
+        let status = db.skill_github_token_status()?;
+        assert!(status.configured && !status.in_keychain);
+
+        // Moving secrets to the keychain covers the token row too.
+        let report = db.migrate_secrets_to_keychain()?;
+        assert_eq!(report.skill_auth, 1);
+        assert!(!db.export_sql_string()?.contains("ghp_plain_1234"));
+        db.secrets.clear_cache();
+        assert_eq!(
+            db.get_skill_github_token()?.as_deref(),
+            Some("ghp_plain_1234")
+        );
+        assert!(db.skill_github_token_status()?.in_keychain);
+
+        // Replacing writes a new reference; removing drops the keychain entry.
+        db.set_skill_github_token(Some("ghp_new_5678"))?;
+        assert_eq!(
+            db.get_skill_github_token()?.as_deref(),
+            Some("ghp_new_5678")
+        );
+        assert!(store.len() >= 1);
+        db.set_skill_github_token(None)?;
+        assert_eq!(db.get_skill_github_token()?, None);
+        assert_eq!(store.len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn github_token_is_stripped_from_unencrypted_sync() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.set_skill_github_token(Some("ghp_sync_9999"))?;
+        let stripped = db.export_sql_string_for_sync_stripped()?;
+        assert!(!stripped.contains("ghp_sync_9999"));
         Ok(())
     }
 

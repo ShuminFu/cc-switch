@@ -45,6 +45,7 @@ pub use dao::FailoverQueueItem;
 pub use dao::Profile;
 pub use dao::SessionAnnotation;
 pub use dao::{SecretMigrationReport, SecretStorageStatus};
+pub use dao::skills::SkillTokenStatus;
 
 use crate::config::get_app_config_dir;
 use crate::error::AppError;

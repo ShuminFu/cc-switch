@@ -136,9 +136,59 @@ impl SkillService {
     }
 }
 
-/// The GitHub token for private skill repos, if configured.
-pub(crate) fn github_token(_db: &Database) -> Option<String> {
-    None
+/// In-memory copy of the GitHub token for archive downloads, which run
+/// without a database handle (discovery). Loaded at startup and whenever the
+/// token is changed through [`set_github_token`].
+static GITHUB_TOKEN: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// The GitHub token for private skill repos (SKILL-F2), if configured.
+pub(crate) fn github_token(db: &Database) -> Option<String> {
+    db.get_skill_github_token().ok().flatten()
+}
+
+/// Token used for archive downloads.
+pub(crate) fn cached_github_token() -> Option<String> {
+    GITHUB_TOKEN.read().ok().and_then(|t| t.clone())
+}
+
+/// Reload the cached token from the database.
+pub fn refresh_github_token(db: &Database) {
+    if let Ok(mut slot) = GITHUB_TOKEN.write() {
+        *slot = github_token(db);
+    }
+}
+
+/// Characters allowed in a GitHub token (classic `ghp_…`, fine-grained
+/// `github_pat_…`, OAuth / app tokens).
+pub fn validate_github_token(token: &str) -> std::result::Result<(), String> {
+    if token.is_empty() || token.len() > 255 {
+        return Err("Token must be 1-255 characters".into());
+    }
+    if !token
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+    {
+        return Err("Token contains unsupported characters".into());
+    }
+    Ok(())
+}
+
+/// Save or remove the token (keychain when enabled) and refresh the cache.
+pub fn set_github_token(
+    db: &Database,
+    token: Option<&str>,
+) -> std::result::Result<(), crate::error::AppError> {
+    let token = token.map(str::trim).filter(|t| !t.is_empty());
+    if let Some(t) = token {
+        validate_github_token(t).map_err(crate::error::AppError::InvalidInput)?;
+    }
+    db.set_skill_github_token(token)?;
+    refresh_github_token(db);
+    log::info!(
+        "[SKILL-F2] GitHub token for skill repositories {}",
+        if token.is_some() { "saved" } else { "removed" }
+    );
+    Ok(())
 }
 
 pub(crate) fn rate_limit_remaining(headers: &reqwest::header::HeaderMap) -> Option<u32> {
@@ -186,6 +236,11 @@ pub(crate) fn github_status_error(
 pub fn start_auto_check(db: Arc<Database>, app: tauri::AppHandle) {
     use tauri::Emitter;
     tauri::async_runtime::spawn(async move {
+        // Off the setup path: reading the keychain can block or prompt.
+        {
+            let db = db.clone();
+            let _ = tokio::task::spawn_blocking(move || refresh_github_token(&db)).await;
+        }
         tokio::time::sleep(FIRST_CHECK_DELAY).await;
         let service = SkillService::new();
         loop {
@@ -306,6 +361,31 @@ mod tests {
                 ("lib/new.py", "added")
             ]
         );
+    }
+
+    #[test]
+    fn archive_urls_use_the_api_only_with_a_token() {
+        assert_eq!(
+            archive_url("o", "r", "main", true, false),
+            "https://github.com/o/r/archive/refs/heads/main.zip"
+        );
+        assert_eq!(
+            archive_url("o", "r", "v1", false, false),
+            "https://github.com/o/r/archive/v1.zip"
+        );
+        assert_eq!(
+            archive_url("o", "r", "main", true, true),
+            "https://api.github.com/repos/o/r/zipball/main"
+        );
+    }
+
+    #[test]
+    fn github_tokens_are_validated() {
+        assert!(validate_github_token("ghp_abcDEF123").is_ok());
+        assert!(validate_github_token("github_pat_11AA_bb").is_ok());
+        assert!(validate_github_token("").is_err());
+        assert!(validate_github_token("abc def").is_err());
+        assert!(validate_github_token("abc\nX-Evil: 1").is_err());
     }
 
     #[test]

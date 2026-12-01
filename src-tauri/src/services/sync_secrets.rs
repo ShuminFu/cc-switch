@@ -39,7 +39,8 @@ const TARGETS: &[Target] = &[
         table: "settings",
         key_cols: &["key"],
         json_col: "value",
-        filter: Some("key = 'universal_providers'"),
+        // the GitHub token for private skill repos is stripped too (SKILL-F2)
+        filter: Some("key IN ('universal_providers', 'skill_github_auth')"),
     },
 ];
 
