@@ -14,6 +14,7 @@
 //! included, are atomic. Codex / Grok `config` TOML text is merged on the
 //! TOML document of `L`, so comments and layout survive.
 
+use crate::services::proxy::error::ProxyServiceError;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 
@@ -27,9 +28,13 @@ pub(super) fn snapshot_path(app: &AppType) -> PathBuf {
 }
 
 /// Record the live config takeover just wrote. Owner-only: it holds the proxy token.
-pub(super) fn save_snapshot(app: &AppType, written: &Value) -> Result<(), String> {
-    let text = serde_json::to_vec(written).map_err(|e| e.to_string())?;
-    crate::config::atomic_write_private(&snapshot_path(app), &text).map_err(|e| e.to_string())
+pub(super) fn save_snapshot(app: &AppType, written: &Value) -> Result<(), ProxyServiceError> {
+    let text = serde_json::to_vec(written)
+        .map_err(|source| crate::error::AppError::JsonSerialize { source })?;
+    Ok(crate::config::atomic_write_private(
+        &snapshot_path(app),
+        &text,
+    )?)
 }
 
 pub(super) fn load_snapshot(app: &AppType) -> Option<Value> {

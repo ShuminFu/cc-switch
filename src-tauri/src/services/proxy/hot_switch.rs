@@ -3,6 +3,7 @@
 //! Split out of `services/proxy.rs` (REF-02).
 
 use super::*;
+use crate::services::proxy::error::{proxy_err, ProxyServiceError};
 
 impl ProxyService {
     /// 从供应商配置更新 Live 备份（用于代理模式下的热切换）
@@ -13,7 +14,7 @@ impl ProxyService {
         &self,
         app_type: &str,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let _guard = self.switch_locks.lock_for_app(app_type).await;
         self.update_live_backup_from_provider_inner(app_type, provider)
             .await
@@ -24,23 +25,23 @@ impl ProxyService {
         &self,
         app_type: &str,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let app_type_enum = AppType::from_str(app_type)
-            .map_err(|_| crate::tr!("common.unknownAppType", app_type))?;
+            .map_err(|_| proxy_err!("common.unknownAppType", app_type))?;
         let mut effective_settings =
             build_effective_settings_with_common_config(self.db.as_ref(), &app_type_enum, provider)
-                .map_err(|e| crate::tr!("takeover.buildConfigFailed", app_type, e))?;
+                .map_err(|e| proxy_err!("takeover.buildConfigFailed", app_type, e))?;
 
         let live = crate::services::app_registry::get(&app_type_enum)
             .takeover()
-            .ok_or_else(|| crate::tr!("common.unknownAppType", app_type))?;
+            .ok_or_else(|| proxy_err!("common.unknownAppType", app_type))?;
         if live.backup_merges_existing() {
             let existing_backup_value =
                 crate::commands::run_blocking(|| self.db.get_live_backup_sync(app_type))
-                    .map_err(|e| crate::tr!("takeover.readExistingBackupFailed", app_type, e))?
+                    .map_err(|e| proxy_err!("takeover.readExistingBackupFailed", app_type, e))?
                     .map(|backup| {
                         serde_json::from_str::<Value>(&backup.original_config).map_err(|e| {
-                            crate::tr!("takeover.parseExistingBackupFailed", app_type, e)
+                            proxy_err!("takeover.parseExistingBackupFailed", app_type, e)
                         })
                     })
                     .transpose()?;
@@ -57,10 +58,10 @@ impl ProxyService {
         }
 
         let backup_json = serde_json::to_string(&live.backup_payload(&effective_settings))
-            .map_err(|e| crate::tr!("takeover.serializeConfigFailed", app = live.label(), e))?;
+            .map_err(|e| proxy_err!("takeover.serializeConfigFailed", app = live.label(), e))?;
 
         crate::commands::run_blocking(|| self.db.save_live_backup(app_type, &backup_json))
-            .map_err(|e| crate::tr!("takeover.updateBackupFailed", app_type, e))?;
+            .map_err(|e| proxy_err!("takeover.updateBackupFailed", app_type, e))?;
 
         log::info!("已更新 {app_type} Live 备份（热切换）");
         Ok(())
@@ -70,7 +71,7 @@ impl ProxyService {
         &self,
         app_type: &str,
         provider_id: &str,
-    ) -> Result<HotSwitchOutcome, String> {
+    ) -> Result<HotSwitchOutcome, ProxyServiceError> {
         let _guard = self.switch_locks.lock_for_app(app_type).await;
         self.hot_switch_provider_inner(app_type, provider_id).await
     }
@@ -79,14 +80,14 @@ impl ProxyService {
         &self,
         app_type: &str,
         provider_id: &str,
-    ) -> Result<HotSwitchOutcome, String> {
+    ) -> Result<HotSwitchOutcome, ProxyServiceError> {
         let app_type_enum = AppType::from_str(app_type)
-            .map_err(|_| crate::tr!("common.invalidAppTypeNamed", app_type))?;
+            .map_err(|_| proxy_err!("common.invalidAppTypeNamed", app_type))?;
         let provider = self
             .db
             .get_provider_by_id(provider_id, app_type)
-            .map_err(|e| crate::tr!("provider.readFailed", e))?
-            .ok_or_else(|| crate::tr!("provider.notFoundColon", provider_id))?;
+            .map_err(|e| proxy_err!("provider.readFailed", e))?
+            .ok_or_else(|| proxy_err!("provider.notFoundColon", provider_id))?;
 
         // Defense-in-depth: only the built-in Codex official provider supports
         // native OpenAI auth passthrough during takeover.
@@ -96,18 +97,18 @@ impl ProxyService {
                 &provider,
             )
         {
-            return Err(crate::tr!("proxy.cannotSwitchToOfficial"));
+            return Err(proxy_err!("proxy.cannotSwitchToOfficial"));
         }
 
         let previous_provider_id =
             crate::settings::get_effective_current_provider(&self.db, &app_type_enum)
-                .map_err(|e| crate::tr!("provider.readCurrentFailed", e))?;
+                .map_err(|e| proxy_err!("provider.readCurrentFailed", e))?;
         let previous_local_provider_id = crate::settings::get_current_provider(&app_type_enum);
         let logical_target_changed = previous_provider_id.as_deref() != Some(provider_id);
 
         let has_backup =
             crate::commands::run_blocking(|| self.db.get_live_backup_sync(app_type_enum.as_str()))
-                .map_err(|e| crate::tr!("takeover.readBackupFailed", app_type, e))?
+                .map_err(|e| proxy_err!("takeover.readBackupFailed", app_type, e))?
                 .is_some();
         let live_taken_over = self.detect_takeover_in_live_config_for_app(&app_type_enum);
         let should_sync_backup = has_backup || live_taken_over;
@@ -118,7 +119,7 @@ impl ProxyService {
         // query may fall back to the first provider).
         let previous_backup = if should_sync_backup {
             crate::commands::run_blocking(|| self.db.get_live_backup_sync(app_type_enum.as_str()))
-                .map_err(|e| crate::tr!("takeover.readOriginalBackupFailed", app_type, e))?
+                .map_err(|e| proxy_err!("takeover.readOriginalBackupFailed", app_type, e))?
         } else {
             None
         };
@@ -135,7 +136,7 @@ impl ProxyService {
             };
         let direct_write = direct_write.filter(|_| previous_live_before_direct_write.is_some());
 
-        let prepare_result: Result<(), String> = async {
+        let prepare_result: Result<(), ProxyServiceError> = async {
             if should_sync_backup {
                 self.update_live_backup_from_provider_inner(app_type, &provider)
                     .await?;
@@ -182,7 +183,7 @@ impl ProxyService {
                 previous_live_before_direct_write.as_ref(),
             )
             .await;
-            return Err(crate::tr!("provider.updateLocalCurrentFailed", error));
+            return Err(proxy_err!("provider.updateLocalCurrentFailed", error));
         }
         if let Err(error) = self
             .db
@@ -203,7 +204,7 @@ impl ProxyService {
                 previous_live_before_direct_write.as_ref(),
             )
             .await;
-            return Err(crate::tr!("provider.updateCurrentFailed", error));
+            return Err(proxy_err!("provider.updateCurrentFailed", error));
         }
 
         // The proxy does not own this app's live file yet (no backup, not taken
@@ -257,10 +258,10 @@ impl ProxyService {
     pub(super) fn preserve_toml_mcp_servers_from_existing_config(
         target_settings: &mut Value,
         existing_config: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let target_obj = target_settings
             .as_object_mut()
-            .ok_or_else(|| crate::tr!("takeover.tomlBackupNotObject"))?;
+            .ok_or_else(|| proxy_err!("takeover.tomlBackupNotObject"))?;
 
         let target_config = target_obj
             .get("config")
@@ -271,7 +272,7 @@ impl ProxyService {
         } else {
             target_config
                 .parse::<toml_edit::DocumentMut>()
-                .map_err(|e| crate::tr!("takeover.parseNewConfigTomlFailed", e))?
+                .map_err(|e| proxy_err!("takeover.parseNewConfigTomlFailed", e))?
         };
 
         let existing_config = existing_config
@@ -285,7 +286,7 @@ impl ProxyService {
 
         let existing_doc = existing_config
             .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| crate::tr!("takeover.parseConfigTomlBackupFailed", e))?;
+            .map_err(|e| proxy_err!("takeover.parseConfigTomlBackupFailed", e))?;
 
         if let Some(existing_mcp_servers) = existing_doc.get("mcp_servers") {
             match target_doc.get_mut("mcp_servers") {
@@ -319,7 +320,7 @@ impl ProxyService {
         target_settings: &mut Value,
         existing_backup: &Value,
         preserve_api_key: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let Some(existing_auth) = existing_backup
             .get("auth")
             .filter(|auth| {
@@ -343,7 +344,7 @@ impl ProxyService {
                 &provider_auth,
                 config_text,
             )
-            .map_err(|e| crate::tr!("takeover.codexUpdateBackupFailed", e))?;
+            .map_err(|e| proxy_err!("takeover.codexUpdateBackupFailed", e))?;
             target_obj.insert("config".to_string(), json!(live_config));
         }
         target_obj.insert("auth".to_string(), existing_auth);
@@ -356,7 +357,7 @@ impl ProxyService {
         &self,
         app_type: &str,
         provider_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let outcome = self.hot_switch_provider(app_type, provider_id).await?;
 
         if outcome.logical_target_changed {
@@ -433,7 +434,7 @@ impl ProxyService {
         app_type: &AppType,
         provider: &Provider,
         live_taken_over: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let Some(live) = crate::services::app_registry::get(app_type).takeover() else {
             return Ok(());
         };

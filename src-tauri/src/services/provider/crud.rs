@@ -381,10 +381,10 @@ impl ProviderService {
                         let urls = svc
                             .takeover_urls()
                             .await
-                            .map_err(|e| AppError::Message(takeover.live_sync_failed(e)))?;
+                            .map_err(|e| AppError::from(takeover.live_sync_failed(e)))?;
                         takeover
                             .sync_live_from_provider(svc, &urls, &provider)
-                            .map_err(|e| AppError::Message(takeover.live_sync_failed(e)))?;
+                            .map_err(|e| AppError::from(takeover.live_sync_failed(e)))?;
                     }
                 }
             } else {

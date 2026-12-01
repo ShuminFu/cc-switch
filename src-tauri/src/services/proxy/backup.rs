@@ -5,10 +5,11 @@
 
 use super::app_live::TakeoverLive;
 use super::*;
+use crate::services::proxy::error::{proxy_err, ProxyServiceError};
 
 impl ProxyService {
     /// 备份各应用的 Live 配置（尽力而为：Live 配置不存在/读取失败的应用跳过）
-    pub(super) async fn backup_live_configs(&self) -> Result<(), String> {
+    pub(super) async fn backup_live_configs(&self) -> Result<(), ProxyServiceError> {
         for live in crate::services::app_registry::all().filter_map(|a| a.takeover()) {
             if let Ok(config) = live.read(self) {
                 self.save_live_backup_unless_taken_over(live, &config, live.label())
@@ -21,7 +22,10 @@ impl ProxyService {
     }
 
     /// 备份指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
-    pub(super) async fn backup_live_config_strict(&self, app_type: &AppType) -> Result<(), String> {
+    pub(super) async fn backup_live_config_strict(
+        &self,
+        app_type: &AppType,
+    ) -> Result<(), ProxyServiceError> {
         let live = crate::services::app_registry::get(app_type)
             .takeover()
             .ok_or_else(app_live::unsupported)?;
@@ -37,7 +41,7 @@ impl ProxyService {
         live: &dyn TakeoverLive,
         config: &Value,
         name: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let app = live.app();
         let app_type_str = app.as_str();
 
@@ -53,12 +57,12 @@ impl ProxyService {
         }
 
         let json_str = serde_json::to_string(config)
-            .map_err(|e| crate::tr!("takeover.serializeNamedConfigFailed", name, e))?;
+            .map_err(|e| proxy_err!("takeover.serializeNamedConfigFailed", name, e))?;
         // FIX-19: a new backup starts a new takeover; a snapshot from an
         // earlier one must not be merged against it.
         super::release_merge::clear_snapshot(&app);
         crate::commands::run_blocking(|| self.db.save_live_backup(app_type_str, &json_str))
-            .map_err(|e| crate::tr!("takeover.backupNamedConfigFailed", name, e))
+            .map_err(|e| proxy_err!("takeover.backupNamedConfigFailed", name, e))
     }
 
     /// FIX-19: remember what takeover just wrote to `app`'s live config, so the

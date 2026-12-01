@@ -143,7 +143,7 @@ pub async fn set_auto_failover_enabled(
             if let Some(provider_id) = auto_added_provider_id {
                 let _ = state.db.remove_from_failover_queue(&app_type, &provider_id);
             }
-            return Err(e);
+            return Err(e.into());
         }
     }
 

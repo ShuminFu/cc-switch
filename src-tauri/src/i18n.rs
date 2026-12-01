@@ -320,7 +320,8 @@ mod tests {
         }
     }
 
-    /// Every `tr!("key"…)` in the crate source must exist in the catalogs.
+    /// Every `tr!("key"…)` / `proxy_err!("key"…)` in the crate source must
+    /// exist in the catalogs.
     #[test]
     fn every_used_key_exists() {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -343,13 +344,17 @@ mod tests {
         let mut used = 0;
         for f in files {
             let src = std::fs::read_to_string(&f).unwrap();
-            for (idx, _) in src.match_indices("tr!(") {
+            // `proxy_err!` (REF-22) wraps `tr!` with the same key argument.
+            let calls = src
+                .match_indices("tr!(")
+                .chain(src.match_indices("proxy_err!("));
+            for (idx, needle) in calls {
                 // skip `include_str!(` and friends
                 let prev = src[..idx].chars().next_back();
                 if prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
                     continue;
                 }
-                let rest = src[idx + 4..].trim_start();
+                let rest = src[idx + needle.len()..].trim_start();
                 let Some(rest) = rest.strip_prefix('"') else {
                     continue; // the macro definition itself
                 };

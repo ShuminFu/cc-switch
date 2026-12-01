@@ -219,7 +219,8 @@ async fn bulk_takeover_requires_a_current_provider_when_live_exists() {
         .takeover_live_configs()
         .await
         .expect_err("Claude live without a current provider must fail");
-    assert!(err.contains("当前供应商不存在"), "{err}");
+    // REF-22: the error kind, not its (localized) text.
+    assert_eq!(err.key(), Some("takeover.currentProviderMissing"), "{err}");
     // Nothing was rewritten.
     let claude = service.read_claude_live().expect("claude live");
     assert_eq!(claude["env"]["ANTHROPIC_AUTH_TOKEN"], json!("claude-real"));
@@ -332,4 +333,28 @@ async fn takeover_off_clears_in_memory_provider_health() {
         0
     );
     let _ = service.stop().await;
+}
+
+/// REF-22: service errors are typed; callers match the catalog key.
+#[tokio::test]
+#[serial]
+async fn takeover_errors_carry_their_kind() {
+    let _home = TempHome::new();
+    let db = Arc::new(Database::memory().expect("init db"));
+    let service = ProxyService::new(db);
+
+    let err = service
+        .set_takeover_for_app("not-an-app", true)
+        .await
+        .expect_err("unknown app id");
+    assert_eq!(err.key(), Some("common.invalidAppType"), "{err}");
+
+    let err = service
+        .write_live_config_for_app(&AppType::OpenCode, &json!({}))
+        .expect_err("OpenCode has no takeover");
+    assert_eq!(err.key(), Some("proxy.appNotSupported"), "{err}");
+
+    // The command boundary keeps the rendered text.
+    let text: String = err.into();
+    assert_eq!(text, crate::tr!("proxy.appNotSupported"));
 }

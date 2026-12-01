@@ -6,6 +6,7 @@
 //! [`CodexLive`].
 
 use crate::services::proxy::app_live::{TakeoverLive, TakeoverMode, TakeoverUrls};
+use crate::services::proxy::error::{proxy_err, ProxyServiceError};
 use crate::services::proxy::*;
 
 pub(crate) struct CodexLive;
@@ -17,32 +18,32 @@ impl ProxyService {
         toml_str: &str,
         proxy_url: &str,
         provider: Option<&Provider>,
-    ) -> Result<String, String> {
+    ) -> Result<String, ProxyServiceError> {
         if provider.is_some_and(crate::proxy::providers::is_codex_official_provider) {
             let routed = crate::codex_config::apply_codex_official_proxy_route(toml_str, proxy_url)
-                .map_err(|e| crate::tr!("takeover.codexOfficialConfigFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.codexOfficialConfigFailed", e))?;
             // FEAT-03: Authorization carries the ChatGPT login here, so the
             // proxy access token travels in its own header.
             return crate::codex_config::set_codex_proxy_token_header(&routed, &proxy_token())
-                .map_err(|e| crate::tr!("takeover.codexWriteTokenFailed", e));
+                .map_err(|e| proxy_err!("takeover.codexWriteTokenFailed", e));
         }
 
         let updated = crate::codex_config::update_codex_toml_field(toml_str, "base_url", proxy_url)
-            .map_err(|e| crate::tr!("takeover.codexUpdateAddressFailed", e))?;
+            .map_err(|e| proxy_err!("takeover.codexUpdateAddressFailed", e))?;
         let mut updated =
             crate::codex_config::update_codex_toml_field(&updated, "wire_api", "responses")
-                .map_err(|e| crate::tr!("takeover.codexUpdateWireApiFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.codexUpdateWireApiFailed", e))?;
 
         if let Some(upstream_model) =
             provider.and_then(crate::proxy::providers::codex_provider_upstream_model)
         {
             updated =
                 crate::codex_config::update_codex_toml_field(&updated, "model", &upstream_model)
-                    .map_err(|e| crate::tr!("takeover.codexUpdateModelFailed", e))?;
+                    .map_err(|e| proxy_err!("takeover.codexUpdateModelFailed", e))?;
         }
 
         crate::codex_config::set_codex_proxy_token_header(&updated, &proxy_token())
-            .map_err(|e| crate::tr!("takeover.codexWriteTokenFailed", e))
+            .map_err(|e| proxy_err!("takeover.codexWriteTokenFailed", e))
     }
 
     pub(in crate::services::proxy) fn apply_codex_takeover_auth_placeholder(
@@ -67,7 +68,7 @@ impl ProxyService {
         settings: &mut Value,
         proxy_base_url: &str,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         Self::apply_codex_takeover_auth_placeholder(settings, Some(provider));
         let config_text = settings
             .get("config")
@@ -103,15 +104,15 @@ impl ProxyService {
         }
     }
 
-    pub(in crate::services::proxy) fn read_codex_live(&self) -> Result<Value, String> {
+    pub(in crate::services::proxy) fn read_codex_live(&self) -> Result<Value, ProxyServiceError> {
         crate::codex_config::read_codex_live_settings()
-            .map_err(|e| crate::tr!("takeover.codexReadLiveFailed", e))
+            .map_err(|e| proxy_err!("takeover.codexReadLiveFailed", e))
     }
 
     pub(in crate::services::proxy) fn write_codex_live(
         &self,
         config: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         self.write_codex_live_verbatim(config)
     }
 
@@ -119,7 +120,7 @@ impl ProxyService {
         &self,
         config: &Value,
         provider: Option<&Provider>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let Some(provider) = provider else {
             if crate::settings::preserve_codex_official_auth_on_switch() {
                 if let (Some(auth), Some(config_str)) = (
@@ -134,9 +135,9 @@ impl ProxyService {
                         let live_config = crate::codex_config::prepare_codex_provider_live_config(
                             auth, config_str,
                         )
-                        .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))?;
+                        .map_err(|e| proxy_err!("takeover.codexWriteConfigFailed", e))?;
                         crate::codex_config::write_codex_live_config_atomic(Some(&live_config))
-                            .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))?;
+                            .map_err(|e| proxy_err!("takeover.codexWriteConfigFailed", e))?;
                         return Ok(());
                     }
                 }
@@ -147,7 +148,7 @@ impl ProxyService {
 
         let auth = config
             .get("auth")
-            .ok_or_else(|| crate::tr!("takeover.codexConfigMissingAuth"))?;
+            .ok_or_else(|| proxy_err!("takeover.codexConfigMissingAuth"))?;
         let config_str = config.get("config").and_then(|v| v.as_str());
         let profile = crate::proxy::providers::resolve_codex_catalog_tool_profile(provider);
 
@@ -158,7 +159,7 @@ impl ProxyService {
             config_str,
             profile,
         )
-        .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))
+        .map_err(|e| proxy_err!("takeover.codexWriteConfigFailed", e))
     }
 
     pub(in crate::services::proxy) fn codex_auth_has_proxy_placeholder(auth: &Value) -> bool {
@@ -171,7 +172,7 @@ impl ProxyService {
         &self,
         config: &Value,
         provider: Option<&Provider>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let official_passthrough =
             provider.is_some_and(crate::proxy::providers::is_codex_official_provider);
         let placeholder_auth = config
@@ -191,7 +192,7 @@ impl ProxyService {
                 crate::codex_config::prepare_codex_live_config_text_with_optional_catalog(
                     config, config_str, profile,
                 )
-                .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.codexWriteConfigFailed", e))?;
             let live_config = if official_passthrough {
                 prepared_config
             } else {
@@ -199,10 +200,10 @@ impl ProxyService {
                     config.get("auth").unwrap_or(&Value::Null),
                     &prepared_config,
                 )
-                .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))?
+                .map_err(|e| proxy_err!("takeover.codexWriteConfigFailed", e))?
             };
             crate::codex_config::write_codex_live_config_atomic(Some(&live_config))
-                .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.codexWriteConfigFailed", e))?;
             return Ok(());
         }
 
@@ -212,7 +213,7 @@ impl ProxyService {
     pub(in crate::services::proxy) fn write_codex_live_verbatim(
         &self,
         config: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         use crate::codex_config::{get_codex_auth_path, get_codex_config_path};
 
         let auth = config.get("auth");
@@ -246,7 +247,7 @@ impl ProxyService {
                 )
             })
             .transpose()
-            .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))?;
+            .map_err(|e| proxy_err!("takeover.codexWriteConfigFailed", e))?;
 
         match (auth, prepared_cfg.as_deref()) {
             (Some(auth), Some(cfg)) => {
@@ -257,21 +258,21 @@ impl ProxyService {
                     // built-in empty `codex-official` seed.
                     let config_path = get_codex_config_path();
                     crate::config::write_text_file(&config_path, cfg)
-                        .map_err(|e| crate::tr!("takeover.codexWriteConfigTomlFailed", e))?;
+                        .map_err(|e| proxy_err!("takeover.codexWriteConfigTomlFailed", e))?;
                 } else {
                     crate::codex_config::write_codex_live_atomic(auth, Some(cfg))
-                        .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))?;
+                        .map_err(|e| proxy_err!("takeover.codexWriteConfigFailed", e))?;
                 }
             }
             (Some(auth), None) => {
                 let auth_path = get_codex_auth_path();
                 write_json_file(&auth_path, auth)
-                    .map_err(|e| crate::tr!("takeover.codexWriteAuthFailed", e))?;
+                    .map_err(|e| proxy_err!("takeover.codexWriteAuthFailed", e))?;
             }
             (None, Some(cfg)) => {
                 let config_path = get_codex_config_path();
                 crate::config::write_text_file(&config_path, cfg)
-                    .map_err(|e| crate::tr!("takeover.codexWriteConfigTomlFailed", e))?;
+                    .map_err(|e| proxy_err!("takeover.codexWriteConfigTomlFailed", e))?;
             }
             (None, None) => {}
         }
@@ -312,7 +313,7 @@ impl ProxyService {
 
     pub(in crate::services::proxy) fn cleanup_codex_takeover_placeholders_in_live(
         &self,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let mut config = self.read_codex_live()?;
 
         if let Some(auth) = config.get_mut("auth").and_then(|v| v.as_object_mut()) {
@@ -331,11 +332,11 @@ impl ProxyService {
                 crate::codex_config::remove_codex_experimental_bearer_token_if(&updated, |token| {
                     is_proxy_token(token)
                 })
-                .map_err(|e| crate::tr!("takeover.codexCleanPlaceholderFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.codexCleanPlaceholderFailed", e))?;
             let updated = crate::codex_config::remove_codex_official_proxy_route(&updated)
-                .map_err(|e| crate::tr!("takeover.codexCleanOfficialRouteFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.codexCleanOfficialRouteFailed", e))?;
             let updated = crate::codex_config::strip_codex_proxy_token_headers(&updated)
-                .map_err(|e| crate::tr!("takeover.codexCleanTokenHeaderFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.codexCleanTokenHeaderFailed", e))?;
             config["config"] = json!(updated);
         }
 
@@ -378,7 +379,7 @@ impl ProxyService {
     pub async fn sync_codex_live_from_provider_while_proxy_active(
         &self,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let urls = self.takeover_urls().await?;
         self.sync_codex_live_from_provider_with_urls(&urls, provider)
     }
@@ -387,14 +388,14 @@ impl ProxyService {
         &self,
         urls: &TakeoverUrls,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let existing_live = self.read_codex_live().ok();
         let mut effective_settings = build_effective_settings_with_common_config(
             self.db.as_ref(),
             &AppType::Codex,
             provider,
         )
-        .map_err(|e| crate::tr!("takeover.buildCodexConfigFailed", e))?;
+        .map_err(|e| proxy_err!("takeover.buildCodexConfigFailed", e))?;
         if let Some(existing_live) = existing_live.as_ref() {
             Self::preserve_toml_mcp_servers_from_existing_config(
                 &mut effective_settings,
@@ -419,16 +420,16 @@ impl TakeoverLive for CodexLive {
     fn app(&self) -> AppType {
         AppType::Codex
     }
-    fn read(&self, svc: &ProxyService) -> Result<Value, String> {
+    fn read(&self, svc: &ProxyService) -> Result<Value, ProxyServiceError> {
         svc.read_codex_live()
     }
-    fn write(&self, svc: &ProxyService, config: &Value) -> Result<(), String> {
+    fn write(&self, svc: &ProxyService, config: &Value) -> Result<(), ProxyServiceError> {
         svc.write_codex_live(config)
     }
     fn has_proxy_placeholder(&self, config: &Value) -> bool {
         ProxyService::is_codex_live_taken_over(config)
     }
-    fn cleanup_placeholders(&self, svc: &ProxyService) -> Result<(), String> {
+    fn cleanup_placeholders(&self, svc: &ProxyService) -> Result<(), ProxyServiceError> {
         svc.cleanup_codex_takeover_placeholders_in_live()
     }
     fn apply_takeover(
@@ -436,7 +437,7 @@ impl TakeoverLive for CodexLive {
         svc: &ProxyService,
         urls: &TakeoverUrls,
         mode: TakeoverMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let proxy_codex_base_url = urls.proxy_codex_base_url.as_str();
         match mode {
             TakeoverMode::Strict | TakeoverMode::IfPresent => {
@@ -471,7 +472,11 @@ impl TakeoverLive for CodexLive {
         }
         Ok(())
     }
-    fn live_matches_proxy(&self, svc: &ProxyService, urls: &TakeoverUrls) -> Result<bool, String> {
+    fn live_matches_proxy(
+        &self,
+        svc: &ProxyService,
+        urls: &TakeoverUrls,
+    ) -> Result<bool, ProxyServiceError> {
         let proxy_codex_base_url = urls.proxy_codex_base_url.as_str();
         let config = svc.read_codex_live()?;
         let base_url_matches = config
@@ -492,7 +497,7 @@ impl TakeoverLive for CodexLive {
         settings: &mut Value,
         existing: Option<&Value>,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         if let Some(existing_value) = existing {
             ProxyService::preserve_toml_mcp_servers_from_existing_config(settings, existing_value)?;
             ProxyService::preserve_codex_auth_in_backup(
@@ -508,7 +513,7 @@ impl TakeoverLive for CodexLive {
             provider.category.as_deref(),
             settings,
         )
-        .map_err(|e| crate::tr!("takeover.injectUnifiedRouteFailed", e))
+        .map_err(|e| proxy_err!("takeover.injectUnifiedRouteFailed", e))
     }
     fn resyncs_live_on_hot_switch(&self, live_taken_over: bool) -> bool {
         live_taken_over
@@ -518,7 +523,7 @@ impl TakeoverLive for CodexLive {
         svc: &ProxyService,
         urls: &TakeoverUrls,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         svc.sync_codex_live_from_provider_with_urls(urls, provider)
     }
     /// Model mappings are projected into a generated model_catalog_json file:
@@ -527,22 +532,29 @@ impl TakeoverLive for CodexLive {
     fn resyncs_live_on_save(&self, live_taken_over: bool) -> bool {
         live_taken_over
     }
-    fn live_sync_failed(&self, error: String) -> String {
-        crate::tr!("provider.syncCodexLiveFailed", e = error)
+    fn live_sync_failed(&self, error: ProxyServiceError) -> ProxyServiceError {
+        proxy_err!("provider.syncCodexLiveFailed", e = error)
     }
-    fn read_live_before_direct_write(&self, svc: &ProxyService) -> Option<Result<Value, String>> {
+    fn read_live_before_direct_write(
+        &self,
+        svc: &ProxyService,
+    ) -> Option<Result<Value, ProxyServiceError>> {
         Some(
             svc.read_codex_live()
-                .map_err(|error| crate::tr!("takeover.codexReadOriginalLiveFailed", error)),
+                .map_err(|error| proxy_err!("takeover.codexReadOriginalLiveFailed", error)),
         )
     }
-    fn write_live_directly(&self, svc: &ProxyService, provider: &Provider) -> Result<(), String> {
+    fn write_live_directly(
+        &self,
+        svc: &ProxyService,
+        provider: &Provider,
+    ) -> Result<(), ProxyServiceError> {
         let effective_settings =
             build_effective_settings_with_common_config(svc.db.as_ref(), &AppType::Codex, provider)
-                .map_err(|e| crate::tr!("takeover.buildCodexEffectiveFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.buildCodexEffectiveFailed", e))?;
         let auth = effective_settings
             .get("auth")
-            .ok_or_else(|| crate::tr!("takeover.codexProviderMissingAuth"))?;
+            .ok_or_else(|| proxy_err!("takeover.codexProviderMissingAuth"))?;
         let config_str = effective_settings.get("config").and_then(|v| v.as_str());
         let profile = crate::proxy::providers::resolve_codex_catalog_tool_profile(provider);
 
@@ -553,14 +565,22 @@ impl TakeoverLive for CodexLive {
             config_str,
             profile,
         )
-        .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))
+        .map_err(|e| proxy_err!("takeover.codexWriteConfigFailed", e))
     }
-    fn restore_live_verbatim(&self, svc: &ProxyService, previous: &Value) -> Result<(), String> {
+    fn restore_live_verbatim(
+        &self,
+        svc: &ProxyService,
+        previous: &Value,
+    ) -> Result<(), ProxyServiceError> {
         svc.write_codex_live_verbatim(previous)
     }
-    fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
+    fn sync_live_to_provider(
+        &self,
+        svc: &ProxyService,
+        live_config: &Value,
+    ) -> Result<(), ProxyServiceError> {
         let provider_id = crate::settings::get_effective_current_provider(&svc.db, &AppType::Codex)
-            .map_err(|e| crate::tr!("takeover.codexCurrentFailed", e))?;
+            .map_err(|e| proxy_err!("takeover.codexCurrentFailed", e))?;
 
         if let Some(provider_id) = provider_id {
             if let Ok(Some(mut provider)) = svc.db.get_provider_by_id(&provider_id, "codex") {

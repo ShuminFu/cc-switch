@@ -3,6 +3,7 @@
 //! Split out of `services/proxy.rs` (REF-02).
 
 use super::*;
+use crate::services::proxy::error::{proxy_err, ProxyServiceError};
 
 impl ProxyService {
     /// FIX-19: one restore path. Kept as a name for the takeover call sites; it is
@@ -10,7 +11,7 @@ impl ProxyService {
     pub(super) async fn restore_live_config_for_app_inner(
         &self,
         app_type: &AppType,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         // Non-takeover apps have no live backup to restore.
         if crate::services::app_registry::get(app_type)
             .takeover()
@@ -46,7 +47,7 @@ impl ProxyService {
     }
 
     /// 恢复原始 Live 配置
-    pub(super) async fn restore_live_configs(&self) -> Result<(), String> {
+    pub(super) async fn restore_live_configs(&self) -> Result<(), ProxyServiceError> {
         let mut errors = Vec::new();
 
         for app_type in app_live::takeover_apps().map(|live| live.app()) {
@@ -61,14 +62,20 @@ impl ProxyService {
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(errors.join("；"))
+            Err(ProxyServiceError::other(
+                errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("；"),
+            ))
         }
     }
 
     pub(super) async fn restore_live_config_for_app_with_fallback(
         &self,
         app_type: &AppType,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let _guard = self.switch_locks.lock_for_app(app_type.as_str()).await;
         self.restore_live_config_for_app_with_fallback_inner(app_type)
             .await
@@ -77,15 +84,15 @@ impl ProxyService {
     pub(crate) async fn restore_live_config_for_app_with_fallback_inner(
         &self,
         app_type: &AppType,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let app_type_str = app_type.as_str();
 
         // 1) 优先从 Live 备份恢复（这是"原始 Live"的唯一可靠来源）
         let backup = crate::commands::run_blocking(|| self.db.get_live_backup_sync(app_type_str))
-            .map_err(|e| crate::tr!("takeover.getLiveBackupFailed", app_type_str, e))?;
+            .map_err(|e| proxy_err!("takeover.getLiveBackupFailed", app_type_str, e))?;
         if let Some(backup) = backup {
             let config: Value = serde_json::from_str(&backup.original_config)
-                .map_err(|e| crate::tr!("takeover.parseAppBackupFailed", app_type_str, e))?;
+                .map_err(|e| proxy_err!("takeover.parseAppBackupFailed", app_type_str, e))?;
 
             // 备份若是代理占位符（异常历史：上次 stop 失败导致 Live 留在了代理状态，
             // 下次接管时又被错误地备份成"原始 Live"），不能直接用 — 否则 stop 后
@@ -136,7 +143,7 @@ impl ProxyService {
         &self,
         app_type: &AppType,
         config: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         match crate::services::app_registry::get(app_type).takeover() {
             Some(live) => live.write(self, config),
             None => Err(super::app_live::unsupported()),
@@ -155,10 +162,10 @@ impl ProxyService {
     pub(super) fn restore_live_from_ssot_for_app(
         &self,
         app_type: &AppType,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, ProxyServiceError> {
         let current_id = crate::settings::get_effective_current_provider(&self.db, app_type)
             .map_err(|e| {
-                crate::tr!(
+                proxy_err!(
                     "takeover.getCurrentProviderFailed",
                     app_type = format!("{:?}", app_type),
                     e
@@ -170,7 +177,7 @@ impl ProxyService {
         };
 
         let providers = self.db.get_all_providers(app_type.as_str()).map_err(|e| {
-            crate::tr!(
+            proxy_err!(
                 "takeover.readProvidersFailed",
                 app_type = format!("{:?}", app_type),
                 e
@@ -192,7 +199,7 @@ impl ProxyService {
         }
 
         write_live_with_common_config(self.db.as_ref(), app_type, provider).map_err(|e| {
-            crate::tr!(
+            proxy_err!(
                 "takeover.writeLiveFailed",
                 app_type = format!("{:?}", app_type),
                 e
@@ -205,7 +212,7 @@ impl ProxyService {
     pub(super) fn cleanup_takeover_placeholders_in_live_for_app(
         &self,
         app_type: &AppType,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         crate::services::app_registry::get(app_type).strip_placeholders(self)
     }
 
@@ -231,7 +238,7 @@ impl ProxyService {
     pub(super) async fn live_takeover_matches_current_proxy(
         &self,
         app_type: &AppType,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, ProxyServiceError> {
         let urls = self.takeover_urls().await?;
         match crate::services::app_registry::get(app_type).takeover() {
             Some(live) => live.live_matches_proxy(self, &urls),
@@ -240,7 +247,7 @@ impl ProxyService {
     }
 
     /// 检查是否处于 Live 接管模式
-    pub async fn is_takeover_active(&self) -> Result<bool, String> {
+    pub async fn is_takeover_active(&self) -> Result<bool, ProxyServiceError> {
         let status = self.get_takeover_status().await?;
         Ok(status.claude || status.codex || status.gemini || status.grokbuild)
     }
@@ -249,17 +256,17 @@ impl ProxyService {
     ///
     /// 检测到 Live 备份残留时调用此方法。
     /// 会恢复 Live 配置、清除接管标志、删除备份。
-    pub async fn recover_from_crash(&self) -> Result<(), String> {
+    pub async fn recover_from_crash(&self) -> Result<(), ProxyServiceError> {
         // 1. 恢复 Live 配置
         self.restore_live_configs().await?;
 
         // 2. 清除接管标志
         crate::commands::run_blocking(|| self.db.set_live_takeover_active_sync(false))
-            .map_err(|e| crate::tr!("proxy.clearTakeoverStateFailed", e))?;
+            .map_err(|e| proxy_err!("proxy.clearTakeoverStateFailed", e))?;
 
         // 3. 删除备份
         crate::commands::run_blocking(|| self.db.delete_all_live_backups_sync())
-            .map_err(|e| crate::tr!("proxy.deleteBackupFailed", e))?;
+            .map_err(|e| proxy_err!("proxy.deleteBackupFailed", e))?;
 
         log::info!("已从异常退出中恢复 Live 配置");
         Ok(())

@@ -6,40 +6,41 @@
 //! [`GeminiLive`].
 
 use crate::services::proxy::app_live::{TakeoverLive, TakeoverMode, TakeoverUrls};
+use crate::services::proxy::error::{proxy_err, ProxyServiceError};
 use crate::services::proxy::*;
 
 pub(crate) struct GeminiLive;
 
 impl ProxyService {
-    pub(in crate::services::proxy) fn read_gemini_live(&self) -> Result<Value, String> {
+    pub(in crate::services::proxy) fn read_gemini_live(&self) -> Result<Value, ProxyServiceError> {
         use crate::gemini_config::{env_to_json, get_gemini_env_path, read_gemini_env};
 
         let env_path = get_gemini_env_path();
         if !env_path.exists() {
-            return Err(crate::tr!("takeover.geminiEnvMissing"));
+            return Err(proxy_err!("takeover.geminiEnvMissing"));
         }
 
         let env_map =
-            read_gemini_env().map_err(|e| crate::tr!("takeover.geminiReadEnvFailed", e))?;
+            read_gemini_env().map_err(|e| proxy_err!("takeover.geminiReadEnvFailed", e))?;
         Ok(env_to_json(&env_map))
     }
 
     pub(in crate::services::proxy) fn write_gemini_live(
         &self,
         config: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         use crate::gemini_config::{json_to_env, write_gemini_env_atomic};
 
         let env_map =
-            json_to_env(config).map_err(|e| crate::tr!("takeover.geminiConvertFailed", e))?;
+            json_to_env(config).map_err(|e| proxy_err!("takeover.geminiConvertFailed", e))?;
         write_gemini_env_atomic(&env_map)
-            .map_err(|e| crate::tr!("takeover.geminiWriteEnvFailed", e))?;
+            .map_err(|e| proxy_err!("takeover.geminiWriteEnvFailed", e))?;
         Ok(())
     }
 
     pub(in crate::services::proxy) fn cleanup_gemini_takeover_placeholders_in_live(
         &self,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let mut config = self.read_gemini_live()?;
 
         let Some(env) = config.get_mut("env").and_then(|v| v.as_object_mut()) else {
@@ -109,16 +110,16 @@ impl TakeoverLive for GeminiLive {
     fn app(&self) -> AppType {
         AppType::Gemini
     }
-    fn read(&self, svc: &ProxyService) -> Result<Value, String> {
+    fn read(&self, svc: &ProxyService) -> Result<Value, ProxyServiceError> {
         svc.read_gemini_live()
     }
-    fn write(&self, svc: &ProxyService, config: &Value) -> Result<(), String> {
+    fn write(&self, svc: &ProxyService, config: &Value) -> Result<(), ProxyServiceError> {
         svc.write_gemini_live(config)
     }
     fn has_proxy_placeholder(&self, config: &Value) -> bool {
         ProxyService::is_gemini_live_taken_over(config)
     }
-    fn cleanup_placeholders(&self, svc: &ProxyService) -> Result<(), String> {
+    fn cleanup_placeholders(&self, svc: &ProxyService) -> Result<(), ProxyServiceError> {
         svc.cleanup_gemini_takeover_placeholders_in_live()
     }
     fn apply_takeover(
@@ -126,7 +127,7 @@ impl TakeoverLive for GeminiLive {
         svc: &ProxyService,
         urls: &TakeoverUrls,
         mode: TakeoverMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let proxy_url = urls.proxy_url.as_str();
         match mode {
             TakeoverMode::Strict | TakeoverMode::IfPresent => {
@@ -149,7 +150,11 @@ impl TakeoverLive for GeminiLive {
         }
         Ok(())
     }
-    fn live_matches_proxy(&self, svc: &ProxyService, urls: &TakeoverUrls) -> Result<bool, String> {
+    fn live_matches_proxy(
+        &self,
+        svc: &ProxyService,
+        urls: &TakeoverUrls,
+    ) -> Result<bool, ProxyServiceError> {
         let proxy_url = urls.proxy_url.as_str();
         let config = svc.read_gemini_live()?;
         let base_url_matches = config
@@ -159,10 +164,14 @@ impl TakeoverLive for GeminiLive {
             .is_some_and(|url| ProxyService::proxy_urls_match(url, proxy_url));
         Ok(ProxyService::is_gemini_live_taken_over(&config) && base_url_matches)
     }
-    fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
+    fn sync_live_to_provider(
+        &self,
+        svc: &ProxyService,
+        live_config: &Value,
+    ) -> Result<(), ProxyServiceError> {
         let provider_id =
             crate::settings::get_effective_current_provider(&svc.db, &AppType::Gemini)
-                .map_err(|e| crate::tr!("takeover.geminiCurrentFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.geminiCurrentFailed", e))?;
 
         if let Some(provider_id) = provider_id {
             if let Ok(Some(mut provider)) = svc.db.get_provider_by_id(&provider_id, "gemini") {

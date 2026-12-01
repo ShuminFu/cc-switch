@@ -280,7 +280,7 @@ async fn switch_storm_during_takeover_keeps_backup_in_sync() {
         tasks.push(tokio::spawn(async move {
             let resp = post_messages(&client, port, &token)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| crate::services::proxy::ProxyServiceError::other(e.to_string()))?;
             Ok(Some(response_text(resp).await))
         }));
     }

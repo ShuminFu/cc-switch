@@ -108,7 +108,7 @@ pub(crate) trait AppLiveConfig: Sync {
         svc: &ProxyService,
         urls: &TakeoverUrls,
         mode: TakeoverMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::services::proxy::ProxyServiceError> {
         match self.takeover() {
             Some(t) => t.apply_takeover(svc, urls, mode),
             None => Err(crate::services::proxy::app_live::unsupported()),
@@ -116,7 +116,10 @@ pub(crate) trait AppLiveConfig: Sync {
     }
 
     /// Remove takeover placeholders from the live config (no-op without takeover).
-    fn strip_placeholders(&self, svc: &ProxyService) -> Result<(), String> {
+    fn strip_placeholders(
+        &self,
+        svc: &ProxyService,
+    ) -> Result<(), crate::services::proxy::ProxyServiceError> {
         match self.takeover() {
             Some(t) => t.cleanup_placeholders(svc),
             None => Ok(()),

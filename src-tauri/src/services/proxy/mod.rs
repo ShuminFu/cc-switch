@@ -64,6 +64,8 @@ enum ClaudeTakeoverAuthPolicy {
 }
 
 pub(crate) mod app_live;
+pub mod error;
+pub use error::ProxyServiceError;
 pub(crate) mod apps;
 mod backup;
 mod hot_switch;

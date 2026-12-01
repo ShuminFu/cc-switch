@@ -6,6 +6,7 @@
 //! [`ClaudeLive`].
 
 use crate::services::proxy::app_live::{TakeoverLive, TakeoverMode, TakeoverUrls};
+use crate::services::proxy::error::{proxy_err, ProxyServiceError};
 use crate::services::proxy::*;
 
 pub(crate) struct ClaudeLive;
@@ -247,14 +248,14 @@ impl ProxyService {
     pub(in crate::services::proxy) fn claude_provider_with_effective_settings(
         &self,
         provider: &Provider,
-    ) -> Result<Provider, String> {
+    ) -> Result<Provider, ProxyServiceError> {
         let mut effective_provider = provider.clone();
         effective_provider.settings_config = build_effective_settings_with_common_config(
             self.db.as_ref(),
             &AppType::Claude,
             provider,
         )
-        .map_err(|e| crate::tr!("takeover.buildClaudeConfigFailed", e))?;
+        .map_err(|e| proxy_err!("takeover.buildClaudeConfigFailed", e))?;
         Ok(effective_provider)
     }
 
@@ -270,14 +271,14 @@ impl ProxyService {
         );
     }
 
-    pub(in crate::services::proxy) fn read_claude_live(&self) -> Result<Value, String> {
+    pub(in crate::services::proxy) fn read_claude_live(&self) -> Result<Value, ProxyServiceError> {
         let path = get_claude_settings_path();
         if !path.exists() {
-            return Err(crate::tr!("takeover.claudeConfigMissing"));
+            return Err(proxy_err!("takeover.claudeConfigMissing"));
         }
 
         let mut value: Value =
-            read_json_file(&path).map_err(|e| crate::tr!("takeover.readClaudeConfigFailed", e))?;
+            read_json_file(&path).map_err(|e| proxy_err!("takeover.readClaudeConfigFailed", e))?;
 
         if value.is_null() {
             value = json!({});
@@ -292,7 +293,7 @@ impl ProxyService {
                 Value::Array(_) => "array",
                 Value::Object(_) => "object",
             };
-            return Err(crate::tr!(
+            return Err(proxy_err!(
                 "takeover.claudeConfigRootInvalid",
                 kind,
                 path = path.display()
@@ -305,16 +306,16 @@ impl ProxyService {
     pub(in crate::services::proxy) fn write_claude_live(
         &self,
         config: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let path = get_claude_settings_path();
         let settings = crate::services::provider::sanitize_claude_settings_for_live(config);
         write_json_file(&path, &settings)
-            .map_err(|e| crate::tr!("takeover.writeClaudeConfigFailed", e))
+            .map_err(|e| proxy_err!("takeover.writeClaudeConfigFailed", e))
     }
 
     pub(in crate::services::proxy) fn cleanup_claude_takeover_placeholders_in_live(
         &self,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let mut config = self.read_claude_live()?;
 
         let Some(env) = config.get_mut("env").and_then(|v| v.as_object_mut()) else {
@@ -376,7 +377,7 @@ impl ProxyService {
     pub async fn sync_claude_live_from_provider_while_proxy_active(
         &self,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let urls = self.takeover_urls().await?;
         self.sync_claude_live_from_provider_with_urls(&urls, provider)
     }
@@ -385,7 +386,7 @@ impl ProxyService {
         &self,
         urls: &TakeoverUrls,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let effective_provider = self.claude_provider_with_effective_settings(provider)?;
         let mut effective_settings = effective_provider.settings_config.clone();
         Self::apply_claude_takeover_fields_for_provider(
@@ -405,16 +406,16 @@ impl TakeoverLive for ClaudeLive {
     fn app(&self) -> AppType {
         AppType::Claude
     }
-    fn read(&self, svc: &ProxyService) -> Result<Value, String> {
+    fn read(&self, svc: &ProxyService) -> Result<Value, ProxyServiceError> {
         svc.read_claude_live()
     }
-    fn write(&self, svc: &ProxyService, config: &Value) -> Result<(), String> {
+    fn write(&self, svc: &ProxyService, config: &Value) -> Result<(), ProxyServiceError> {
         svc.write_claude_live(config)
     }
     fn has_proxy_placeholder(&self, config: &Value) -> bool {
         ProxyService::is_claude_live_taken_over(config)
     }
-    fn cleanup_placeholders(&self, svc: &ProxyService) -> Result<(), String> {
+    fn cleanup_placeholders(&self, svc: &ProxyService) -> Result<(), ProxyServiceError> {
         svc.cleanup_claude_takeover_placeholders_in_live()
     }
     fn apply_takeover(
@@ -422,7 +423,7 @@ impl TakeoverLive for ClaudeLive {
         svc: &ProxyService,
         urls: &TakeoverUrls,
         mode: TakeoverMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let proxy_url = urls.proxy_url.as_str();
         match mode {
             TakeoverMode::Strict | TakeoverMode::IfPresent => {
@@ -466,7 +467,11 @@ impl TakeoverLive for ClaudeLive {
         }
         Ok(())
     }
-    fn live_matches_proxy(&self, svc: &ProxyService, urls: &TakeoverUrls) -> Result<bool, String> {
+    fn live_matches_proxy(
+        &self,
+        svc: &ProxyService,
+        urls: &TakeoverUrls,
+    ) -> Result<bool, ProxyServiceError> {
         let proxy_url = urls.proxy_url.as_str();
         let config = svc.read_claude_live()?;
         let base_url_matches = config
@@ -485,20 +490,24 @@ impl TakeoverLive for ClaudeLive {
         svc: &ProxyService,
         urls: &TakeoverUrls,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         svc.sync_claude_live_from_provider_with_urls(urls, provider)
     }
     /// Saving the current provider refreshes the proxy-safe live labels.
     fn resyncs_live_on_save(&self, _live_taken_over: bool) -> bool {
         true
     }
-    fn live_sync_failed(&self, error: String) -> String {
-        crate::tr!("provider.syncClaudeLiveFailed", e = error)
+    fn live_sync_failed(&self, error: ProxyServiceError) -> ProxyServiceError {
+        proxy_err!("provider.syncClaudeLiveFailed", e = error)
     }
-    fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
+    fn sync_live_to_provider(
+        &self,
+        svc: &ProxyService,
+        live_config: &Value,
+    ) -> Result<(), ProxyServiceError> {
         let provider_id =
             crate::settings::get_effective_current_provider(&svc.db, &AppType::Claude)
-                .map_err(|e| crate::tr!("takeover.claudeCurrentFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.claudeCurrentFailed", e))?;
 
         if let Some(provider_id) = provider_id {
             if let Ok(Some(mut provider)) = svc.db.get_provider_by_id(&provider_id, "claude") {

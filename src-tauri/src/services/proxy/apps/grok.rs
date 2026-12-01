@@ -6,24 +6,28 @@
 //! [`GrokLive`].
 
 use crate::services::proxy::app_live::{TakeoverLive, TakeoverMode, TakeoverUrls};
+use crate::services::proxy::error::{proxy_err, ProxyServiceError};
 use crate::services::proxy::*;
 
 pub(crate) struct GrokLive;
 
 impl ProxyService {
-    pub(in crate::services::proxy) fn read_grok_live(&self) -> Result<Value, String> {
+    pub(in crate::services::proxy) fn read_grok_live(&self) -> Result<Value, ProxyServiceError> {
         crate::grok_config::read_grok_live_settings()
-            .map_err(|e| crate::tr!("takeover.grokReadFailed", e))
+            .map_err(|e| proxy_err!("takeover.grokReadFailed", e))
     }
 
-    pub(in crate::services::proxy) fn write_grok_live(&self, config: &Value) -> Result<(), String> {
+    pub(in crate::services::proxy) fn write_grok_live(
+        &self,
+        config: &Value,
+    ) -> Result<(), ProxyServiceError> {
         crate::grok_config::write_grok_live_settings(config)
-            .map_err(|e| crate::tr!("takeover.grokWriteFailed", e))
+            .map_err(|e| proxy_err!("takeover.grokWriteFailed", e))
     }
 
     pub(in crate::services::proxy) fn cleanup_grok_takeover_placeholders_in_live(
         &self,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let config = self.read_grok_live()?;
         let Some(config_toml) = config.get("config").and_then(Value::as_str) else {
             return Ok(());
@@ -35,9 +39,9 @@ impl ProxyService {
         // A valid provider snapshot should normally restore before this fallback.
         // Clearing the token prevents a stale local route from looking usable.
         let updated = crate::grok_config::update_api_key(config_toml, "")
-            .map_err(|e| crate::tr!("takeover.grokCleanPlaceholderFailed", e))?;
+            .map_err(|e| proxy_err!("takeover.grokCleanPlaceholderFailed", e))?;
         crate::config::write_text_file(&crate::grok_config::get_grok_config_path(), &updated)
-            .map_err(|e| crate::tr!("takeover.grokWriteFailed", e))
+            .map_err(|e| proxy_err!("takeover.grokWriteFailed", e))
     }
 
     pub(in crate::services::proxy) fn is_grok_live_taken_over(config: &Value) -> bool {
@@ -50,14 +54,14 @@ impl ProxyService {
     pub(in crate::services::proxy) fn apply_grok_takeover_fields(
         config: &mut Value,
         proxy_base_url: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let config_toml = config
             .get("config")
             .and_then(Value::as_str)
-            .ok_or_else(|| crate::tr!("takeover.grokMissingConfig"))?;
+            .ok_or_else(|| proxy_err!("takeover.grokMissingConfig"))?;
         let updated =
             crate::grok_config::apply_proxy_takeover(config_toml, proxy_base_url, &proxy_token())
-                .map_err(|e| crate::tr!("takeover.grokUpdateFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.grokUpdateFailed", e))?;
         config["config"] = json!(updated);
         Ok(())
     }
@@ -65,7 +69,7 @@ impl ProxyService {
     pub async fn sync_grok_live_from_provider_while_proxy_active(
         &self,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let urls = self.takeover_urls().await?;
         self.sync_grok_live_from_provider_with_urls(&urls, provider)
     }
@@ -74,14 +78,14 @@ impl ProxyService {
         &self,
         urls: &TakeoverUrls,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let existing_live = self.read_grok_live().ok();
         let mut effective_settings = build_effective_settings_with_common_config(
             self.db.as_ref(),
             &AppType::GrokBuild,
             provider,
         )
-        .map_err(|e| crate::tr!("takeover.grokBuildConfigFailed", e))?;
+        .map_err(|e| proxy_err!("takeover.grokBuildConfigFailed", e))?;
         if let Some(existing_live) = existing_live.as_ref() {
             Self::preserve_toml_mcp_servers_from_existing_config(
                 &mut effective_settings,
@@ -100,16 +104,16 @@ impl TakeoverLive for GrokLive {
     fn app(&self) -> AppType {
         AppType::GrokBuild
     }
-    fn read(&self, svc: &ProxyService) -> Result<Value, String> {
+    fn read(&self, svc: &ProxyService) -> Result<Value, ProxyServiceError> {
         svc.read_grok_live()
     }
-    fn write(&self, svc: &ProxyService, config: &Value) -> Result<(), String> {
+    fn write(&self, svc: &ProxyService, config: &Value) -> Result<(), ProxyServiceError> {
         svc.write_grok_live(config)
     }
     fn has_proxy_placeholder(&self, config: &Value) -> bool {
         ProxyService::is_grok_live_taken_over(config)
     }
-    fn cleanup_placeholders(&self, svc: &ProxyService) -> Result<(), String> {
+    fn cleanup_placeholders(&self, svc: &ProxyService) -> Result<(), ProxyServiceError> {
         svc.cleanup_grok_takeover_placeholders_in_live()
     }
     fn apply_takeover(
@@ -117,7 +121,7 @@ impl TakeoverLive for GrokLive {
         svc: &ProxyService,
         urls: &TakeoverUrls,
         mode: TakeoverMode,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let proxy_grok_base_url = urls.proxy_grok_base_url.as_str();
         match mode {
             TakeoverMode::Strict | TakeoverMode::IfPresent => {
@@ -140,7 +144,11 @@ impl TakeoverLive for GrokLive {
         }
         Ok(())
     }
-    fn live_matches_proxy(&self, svc: &ProxyService, urls: &TakeoverUrls) -> Result<bool, String> {
+    fn live_matches_proxy(
+        &self,
+        svc: &ProxyService,
+        urls: &TakeoverUrls,
+    ) -> Result<bool, ProxyServiceError> {
         let proxy_grok_base_url = urls.proxy_grok_base_url.as_str();
         let config = svc.read_grok_live()?;
         let base_url_matches =
@@ -162,7 +170,7 @@ impl TakeoverLive for GrokLive {
         settings: &mut Value,
         existing: Option<&Value>,
         _provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         if let Some(existing_value) = existing {
             ProxyService::preserve_toml_mcp_servers_from_existing_config(settings, existing_value)?;
         }
@@ -176,13 +184,17 @@ impl TakeoverLive for GrokLive {
         svc: &ProxyService,
         urls: &TakeoverUrls,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         svc.sync_grok_live_from_provider_with_urls(urls, provider)
     }
-    fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
+    fn sync_live_to_provider(
+        &self,
+        svc: &ProxyService,
+        live_config: &Value,
+    ) -> Result<(), ProxyServiceError> {
         let provider_id =
             crate::settings::get_effective_current_provider(&svc.db, &AppType::GrokBuild)
-                .map_err(|e| crate::tr!("takeover.grokCurrentFailed", e))?;
+                .map_err(|e| proxy_err!("takeover.grokCurrentFailed", e))?;
 
         if let Some(provider_id) = provider_id {
             if let Ok(Some(mut provider)) = svc.db.get_provider_by_id(&provider_id, "grokbuild") {
@@ -199,7 +211,7 @@ impl TakeoverLive for GrokLive {
                         {
                             let updated =
                                 crate::grok_config::update_api_key(provider_config, &token)
-                                    .map_err(|e| crate::tr!("takeover.grokUpdateKeyFailed", e))?;
+                                    .map_err(|e| proxy_err!("takeover.grokUpdateKeyFailed", e))?;
                             provider.settings_config["config"] = json!(updated);
                             svc.db
                                 .update_provider_settings_config(
@@ -207,7 +219,7 @@ impl TakeoverLive for GrokLive {
                                     &provider_id,
                                     &provider.settings_config,
                                 )
-                                .map_err(|e| crate::tr!("takeover.grokSyncTokenFailed", e))?;
+                                .map_err(|e| proxy_err!("takeover.grokSyncTokenFailed", e))?;
                         }
                     }
                 }
