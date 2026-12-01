@@ -6,11 +6,17 @@
  * - 模型信息以"Desktop 可见模型 ID → 上游模型"表达，
  *   对应后端 ClaudeDesktopModelRoute 的 routeId / model
  *
- * 翻译来源：src/config/claudeProviderPresets.ts（排除 OAuth 与不兼容预设）
+ * 由 Claude Code 预设投影而来（REF-18，`toClaudeDesktopPreset`）：元数据、
+ * baseUrl、apiFormat、OAuth 类型都取自 src/config/claudeProviderPresets.ts，
+ * 模型路由由其 ANTHROPIC_DEFAULT_{SONNET,OPUS,HAIKU}_MODEL 推导。这里只保留
+ * Desktop 的排序和少量真实差异（CLAUDE_DESKTOP_OVERRIDES）。
  */
 import { ProviderCategory } from "../types";
-import type { PresetTheme } from "./claudeProviderPresets";
-import { vendorMeta } from "./vendors/registry";
+import {
+  providerPresets as claudeProviderPresets,
+  type PresetTheme,
+  type ProviderPreset,
+} from "./claudeProviderPresets";
 
 export type ClaudeDesktopApiFormat =
   | "anthropic"
@@ -138,6 +144,159 @@ const brandedRoutes = (
     });
 };
 
+/** Desktop 与 Claude Code 预设的真实差异（其余字段全部投影得到）。 */
+interface ClaudeDesktopOverride {
+  /** 强制路由形态；默认由三个角色模型推导 */
+  routes?: "passthrough" | "mapped" | "branded";
+  mode?: ClaudeDesktopProviderPreset["mode"];
+  supports1m?: boolean;
+  /** 显式覆盖（含 `undefined`：Desktop 不沿用 Claude Code 的字段） */
+  apiKeyField?: ClaudeDesktopProviderPreset["apiKeyField"];
+}
+
+const PROXY: ClaudeDesktopOverride = { mode: "proxy" };
+const ONE_M: ClaudeDesktopOverride = { supports1m: true };
+
+/**
+ * Desktop 预设列表（顺序即界面顺序）。名称必须存在于 Claude Code 预设中；
+ * 未列出的 Claude Code 预设（官方登录、KAT-Coder、AWS Bedrock）在 Desktop
+ * 中不可用。
+ */
+const CLAUDE_DESKTOP_PRESETS: [string, ClaudeDesktopOverride?][] = [
+  ["Shengsuanyun"],
+  ["PatewayAI", { apiKeyField: undefined }],
+  ["Qiniu"],
+  ["FennoAI"],
+  ["ZetaAPI"],
+  ["TeamoRouter"],
+  ["Amux"],
+  ["火山Agentplan"],
+  ["BytePlus"],
+  ["DouBaoSeed"],
+  ["CCSub", ONE_M],
+  ["SubRouter", ONE_M],
+  ["Unity2.ai", ONE_M],
+  ["Gemini Native"],
+  ["GitHub Copilot"],
+  ["Codex"],
+  ["DeepSeek"],
+  ["OpenCode Go"],
+  ["Zhipu GLM"],
+  ["Zhipu GLM en"],
+  ["Baidu Qianfan Coding Plan"],
+  ["Bailian", PROXY],
+  ["Bailian For Coding", PROXY],
+  ["Kimi"],
+  ["Kimi For Coding", { routes: "passthrough", mode: "proxy" }],
+  ["StepFun"],
+  ["StepFun en"],
+  ["ModelScope"],
+  ["Longcat"],
+  ["MiniMax"],
+  ["MiniMax en"],
+  ["BaiLing"],
+  ["AiHubMix"],
+  ["CherryIN"],
+  ["SiliconFlow"],
+  ["SiliconFlow en"],
+  ["DMXAPI"],
+  ["PackyCode"],
+  ["APIKEY.FUN"],
+  ["APINebula"],
+  ["AtlasCloud", { routes: "passthrough" }],
+  ["SudoCode"],
+  ["ClaudeAPI"],
+  ["Code0"],
+  ["NekoCode"],
+  ["ClaudeCN"],
+  ["RunAPI"],
+  ["RelaxyCode"],
+  ["Cubence"],
+  ["AIGoCode"],
+  ["RightCode"],
+  ["AICodeMirror"],
+  ["CrazyRouter"],
+  ["SSSAiCode"],
+  ["Compshare"],
+  ["Compshare Coding Plan"],
+  ["Micu"],
+  ["ETok.ai"],
+  ["E-FlowCode"],
+  ["OpenRouter", { mode: "proxy", supports1m: true }],
+  ["TheRouter", { mode: "proxy", supports1m: true }],
+  ["Novita AI"],
+  ["Nvidia"],
+  ["PIPELLM", { routes: "passthrough" }],
+  ["Xiaomi MiMo"],
+  ["Xiaomi MiMo Token Plan (China)"],
+];
+
+/**
+ * Claude Code 预设 → Claude Desktop 预设（REF-18）。
+ *
+ * - 三个角色模型都为空：透传 Claude 路由（direct）
+ * - 都是 `anthropic/claude-*`：映射到 Desktop 路由（direct）
+ * - 其他（非 Claude 模型）：品牌路由，走本地代理（proxy）
+ */
+export function toClaudeDesktopPreset(
+  preset: ProviderPreset,
+  override: ClaudeDesktopOverride = {},
+): ClaudeDesktopProviderPreset {
+  const env =
+    (preset.settingsConfig as { env?: Record<string, string | undefined> })
+      .env ?? {};
+  const sonnet = env.ANTHROPIC_DEFAULT_SONNET_MODEL ?? "";
+  const opus = env.ANTHROPIC_DEFAULT_OPUS_MODEL ?? "";
+  const haiku = env.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? "";
+  const models = [sonnet, opus, haiku];
+  const routes =
+    override.routes ??
+    (models.every((m) => !m)
+      ? "passthrough"
+      : models.every((m) => m.startsWith("anthropic/claude-"))
+        ? "mapped"
+        : "branded");
+  const supports1m = override.supports1m ?? false;
+  const modelRoutes =
+    routes === "passthrough"
+      ? passthroughRoutes(supports1m)
+      : routes === "mapped"
+        ? mappedRoutes(sonnet, opus, haiku, supports1m)
+        : brandedRoutes(sonnet, opus, haiku, supports1m);
+
+  const projected: ClaudeDesktopProviderPreset = {
+    name: preset.name,
+    nameKey: preset.nameKey,
+    websiteUrl: preset.websiteUrl,
+    apiKeyUrl: preset.apiKeyUrl,
+    category: preset.category,
+    isPartner: preset.isPartner,
+    primePartner: preset.primePartner,
+    partnerPromotionKey: preset.partnerPromotionKey,
+    baseUrl: env.ANTHROPIC_BASE_URL ?? "",
+    apiKeyField:
+      "apiKeyField" in override ? override.apiKeyField : preset.apiKeyField,
+    mode: override.mode ?? (routes === "branded" ? "proxy" : "direct"),
+    apiFormat: preset.apiFormat ?? "anthropic",
+    modelRoutes,
+    providerType: preset.providerType,
+    requiresOAuth: preset.requiresOAuth,
+    endpointCandidates: preset.endpointCandidates,
+    theme: preset.theme,
+    icon: preset.icon,
+    iconColor: preset.iconColor,
+  };
+  // 与手写数组保持同样的形状：不出现值为 undefined 的键
+  for (const key of Object.keys(projected) as (keyof typeof projected)[]) {
+    if (projected[key] === undefined) delete projected[key];
+  }
+  return projected;
+}
+
+const claudePresetByName = new Map(
+  claudeProviderPresets.map((preset) => [preset.name, preset]),
+);
+
 export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
   {
     name: "Claude Desktop Official",
@@ -154,692 +313,13 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     icon: "anthropic",
     iconColor: "#D4915D",
   },
-  {
-    name: "Shengsuanyun",
-    ...vendorMeta("Shengsuanyun"),
-    baseUrl: "https://router.shengsuanyun.com/api",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: mappedRoutes(
-      "anthropic/claude-sonnet-5",
-      "anthropic/claude-opus-4.8",
-      "anthropic/claude-haiku-4.5",
-    ),
-  },
-  {
-    name: "PatewayAI",
-    ...vendorMeta("PatewayAI"),
-    baseUrl: "https://api.pateway.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "Qiniu",
-    ...vendorMeta("Qiniu"),
-    baseUrl: "https://api.qnaigc.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://api.qnaigc.com", "https://api.modelink.ai"],
-  },
-  {
-    name: "FennoAI",
-    ...vendorMeta("FennoAI"),
-    baseUrl: "https://api.fenno.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "ZetaAPI",
-    ...vendorMeta("ZetaAPI"),
-    baseUrl: "https://api.zetaapi.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "TeamoRouter",
-    ...vendorMeta("TeamoRouter"),
-    baseUrl: "https://api.teamorouter.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "Amux",
-    ...vendorMeta("Amux"),
-    baseUrl: "https://api.amux.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "火山Agentplan",
-    ...vendorMeta("火山Agentplan"),
-    baseUrl: "https://ark.cn-beijing.volces.com/api/coding",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "ark-code-latest",
-      "ark-code-latest",
-      "ark-code-latest",
-    ),
-  },
-  {
-    name: "BytePlus",
-    ...vendorMeta("BytePlus"),
-    baseUrl: "https://ark.ap-southeast.bytepluses.com/api/coding",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "ark-code-latest",
-      "ark-code-latest",
-      "ark-code-latest",
-    ),
-  },
-  {
-    name: "DouBaoSeed",
-    ...vendorMeta("DouBaoSeed"),
-    baseUrl: "https://ark.cn-beijing.volces.com/api/compatible",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "doubao-seed-2-1-pro-260628",
-      "doubao-seed-2-1-pro-260628",
-      "doubao-seed-2-1-pro-260628",
-    ),
-  },
-  {
-    name: "CCSub",
-    ...vendorMeta("CCSub"),
-    baseUrl: "https://www.ccsub.net",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(true),
-  },
-  {
-    name: "SubRouter",
-    ...vendorMeta("SubRouter"),
-    baseUrl: "https://subrouter.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(true),
-  },
-  {
-    name: "Unity2.ai",
-    ...vendorMeta("Unity2.ai"),
-    baseUrl: "https://api.unity2.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(true),
-  },
-  {
-    name: "Gemini Native",
-    ...vendorMeta("Gemini Native"),
-    baseUrl: "https://generativelanguage.googleapis.com",
-    apiKeyField: "ANTHROPIC_API_KEY",
-    mode: "proxy",
-    apiFormat: "gemini_native",
-    modelRoutes: brandedRoutes(
-      "gemini-3.5-flash",
-      "gemini-3.5-flash",
-      "gemini-3.5-flash",
-    ),
-    endpointCandidates: ["https://generativelanguage.googleapis.com"],
-  },
-  {
-    name: "GitHub Copilot",
-    ...vendorMeta("GitHub Copilot"),
-    baseUrl: "https://api.githubcopilot.com",
-    mode: "proxy",
-    apiFormat: "openai_chat",
-    providerType: "github_copilot",
-    requiresOAuth: true,
-    modelRoutes: brandedRoutes(
-      "claude-sonnet-5",
-      "claude-sonnet-5",
-      "claude-haiku-4.5",
-    ),
-  },
-  {
-    name: "Codex",
-    ...vendorMeta("Codex"),
-    baseUrl: "https://chatgpt.com/backend-api/codex",
-    mode: "proxy",
-    apiFormat: "openai_responses",
-    providerType: "codex_oauth",
-    requiresOAuth: true,
-    modelRoutes: brandedRoutes("gpt-5.6", "gpt-5.6", "gpt-5.6-luna"),
-  },
-  {
-    name: "DeepSeek",
-    apiKeyUrl: "https://platform.deepseek.com/api_keys",
-    websiteUrl: "https://platform.deepseek.com",
-    category: "cn_official",
-    baseUrl: "https://api.deepseek.com/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "deepseek-v4-pro",
-      "deepseek-v4-pro",
-      "deepseek-v4-flash",
-    ),
-    icon: "deepseek",
-    iconColor: "#1E88E5",
-  },
-  {
-    name: "OpenCode Go",
-    ...vendorMeta("OpenCode Go"),
-    baseUrl: "https://opencode.ai/zen/go",
-    mode: "proxy",
-    apiFormat: "openai_chat",
-    modelRoutes: brandedRoutes(
-      "deepseek-v4-flash",
-      "deepseek-v4-flash",
-      "deepseek-v4-flash",
-    ),
-    endpointCandidates: ["https://opencode.ai/zen/go"],
-  },
-  {
-    name: "Zhipu GLM",
-    ...vendorMeta("Zhipu GLM"),
-    baseUrl: "https://open.bigmodel.cn/api/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("glm-5.1", "glm-5.1", "glm-5.1"),
-  },
-  {
-    name: "Zhipu GLM en",
-    ...vendorMeta("Zhipu GLM en"),
-    baseUrl: "https://api.z.ai/api/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("glm-5.1", "glm-5.1", "glm-5.1"),
-  },
-  {
-    name: "Baidu Qianfan Coding Plan",
-    ...vendorMeta("Baidu Qianfan Coding Plan"),
-    baseUrl: "https://qianfan.baidubce.com/anthropic/coding",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "qianfan-code-latest",
-      "qianfan-code-latest",
-      "qianfan-code-latest",
-    ),
-    endpointCandidates: ["https://qianfan.baidubce.com/anthropic/coding"],
-  },
-  {
-    name: "Bailian",
-    ...vendorMeta("Bailian"),
-    baseUrl: "https://dashscope.aliyuncs.com/apps/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "Bailian For Coding",
-    ...vendorMeta("Bailian For Coding"),
-    baseUrl: "https://coding.dashscope.aliyuncs.com/apps/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "Kimi",
-    ...vendorMeta("Kimi"),
-    baseUrl: "https://api.moonshot.cn/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "kimi-k2.7-code",
-      "kimi-k2.7-code",
-      "kimi-k2.7-code",
-    ),
-  },
-  {
-    name: "Kimi For Coding",
-    primePartner: true,
-    websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
-    category: "cn_official",
-    baseUrl: "https://api.kimi.com/coding/",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    icon: "kimi",
-    iconColor: "#6366F1",
-  },
-  {
-    name: "StepFun",
-    websiteUrl: "https://platform.stepfun.com/step-plan",
-    apiKeyUrl: "https://platform.stepfun.com/interface-key",
-    category: "cn_official",
-    baseUrl: "https://api.stepfun.com/step_plan",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "step-3.5-flash-2603",
-      "step-3.5-flash-2603",
-      "step-3.5-flash-2603",
-    ),
-    endpointCandidates: ["https://api.stepfun.com/step_plan"],
-    icon: "stepfun",
-    iconColor: "#16D6D2",
-  },
-  {
-    name: "StepFun en",
-    ...vendorMeta("StepFun en"),
-    baseUrl: "https://api.stepfun.ai/step_plan",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "step-3.5-flash-2603",
-      "step-3.5-flash-2603",
-      "step-3.5-flash-2603",
-    ),
-    endpointCandidates: ["https://api.stepfun.ai/step_plan"],
-  },
-  {
-    name: "ModelScope",
-    ...vendorMeta("ModelScope"),
-    baseUrl: "https://api-inference.modelscope.cn",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "ZhipuAI/GLM-5.1",
-      "ZhipuAI/GLM-5.1",
-      "ZhipuAI/GLM-5.1",
-    ),
-  },
-  {
-    name: "Longcat",
-    ...vendorMeta("Longcat"),
-    baseUrl: "https://api.longcat.chat/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("LongCat-2.0", "LongCat-2.0", "LongCat-2.0"),
-  },
-  {
-    name: "MiniMax",
-    ...vendorMeta("MiniMax"),
-    baseUrl: "https://api.minimaxi.com/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("MiniMax-M2.7", "MiniMax-M2.7", "MiniMax-M2.7"),
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-  },
-  {
-    name: "MiniMax en",
-    ...vendorMeta("MiniMax en"),
-    baseUrl: "https://api.minimax.io/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("MiniMax-M2.7", "MiniMax-M2.7", "MiniMax-M2.7"),
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-  },
-  {
-    name: "BaiLing",
-    ...vendorMeta("BaiLing"),
-    baseUrl: "https://api.tbox.cn/api/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("Ling-2.5-1T", "Ling-2.5-1T", "Ling-2.5-1T"),
-  },
-  {
-    name: "AiHubMix",
-    ...vendorMeta("AiHubMix"),
-    baseUrl: "https://aihubmix.com",
-    apiKeyField: "ANTHROPIC_API_KEY",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://aihubmix.com", "https://api.aihubmix.com"],
-  },
-  {
-    name: "CherryIN",
-    ...vendorMeta("CherryIN"),
-    baseUrl: "https://open.cherryin.net",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: mappedRoutes(
-      "anthropic/claude-sonnet-5",
-      "anthropic/claude-opus-4.8",
-      "anthropic/claude-haiku-4.5",
-    ),
-    endpointCandidates: ["https://open.cherryin.net"],
-  },
-  {
-    name: "SiliconFlow",
-    ...vendorMeta("SiliconFlow"),
-    baseUrl: "https://api.siliconflow.cn",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "Pro/MiniMaxAI/MiniMax-M2.7",
-      "Pro/MiniMaxAI/MiniMax-M2.7",
-      "Pro/MiniMaxAI/MiniMax-M2.7",
-    ),
-  },
-  {
-    name: "SiliconFlow en",
-    ...vendorMeta("SiliconFlow en"),
-    baseUrl: "https://api.siliconflow.com",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "MiniMaxAI/MiniMax-M2.7",
-      "MiniMaxAI/MiniMax-M2.7",
-      "MiniMaxAI/MiniMax-M2.7",
-    ),
-  },
-  {
-    name: "DMXAPI",
-    ...vendorMeta("DMXAPI"),
-    baseUrl: "https://www.dmxapi.cn",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://www.dmxapi.cn", "https://api.dmxapi.cn"],
-  },
-  {
-    name: "PackyCode",
-    ...vendorMeta("PackyCode"),
-    baseUrl: "https://www.packyapi.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: [
-      "https://www.packyapi.com",
-      "https://api-slb.packyapi.com",
-    ],
-  },
-  {
-    name: "APIKEY.FUN",
-    ...vendorMeta("APIKEY.FUN"),
-    baseUrl: "https://api.apikey.fun",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://api.apikey.fun", "https://slb.apikey.fun"],
-  },
-  {
-    name: "APINebula",
-    ...vendorMeta("APINebula"),
-    baseUrl: "https://apinebula.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://apinebula.com"],
-  },
-  {
-    name: "AtlasCloud",
-    ...vendorMeta("AtlasCloud"),
-    baseUrl: "https://api.atlascloud.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://api.atlascloud.ai"],
-  },
-  {
-    name: "SudoCode",
-    ...vendorMeta("SudoCode"),
-    baseUrl: "https://api.sudocode.chat",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://api.sudocode.chat"],
-  },
-  {
-    name: "ClaudeAPI",
-    ...vendorMeta("ClaudeAPI"),
-    baseUrl: "https://gw.claudeapi.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "Code0",
-    ...vendorMeta("Code0"),
-    baseUrl: "https://code0.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "NekoCode",
-    ...vendorMeta("NekoCode"),
-    baseUrl: "https://nekocode.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "ClaudeCN",
-    ...vendorMeta("ClaudeCN"),
-    baseUrl: "https://claudecn.top",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "RunAPI",
-    ...vendorMeta("RunAPI"),
-    baseUrl: "https://runapi.co",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "RelaxyCode",
-    ...vendorMeta("RelaxyCode"),
-    baseUrl: "https://www.relaxycode.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "Cubence",
-    ...vendorMeta("Cubence"),
-    baseUrl: "https://api.cubence.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: [
-      "https://api.cubence.com",
-      "https://api-cf.cubence.com",
-      "https://api-dmit.cubence.com",
-      "https://api-bwg.cubence.com",
-    ],
-  },
-  {
-    name: "AIGoCode",
-    ...vendorMeta("AIGoCode"),
-    baseUrl: "https://api.aigocode.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://api.aigocode.com"],
-  },
-  {
-    name: "RightCode",
-    ...vendorMeta("RightCode"),
-    baseUrl: "https://www.right.codes/claude",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "AICodeMirror",
-    ...vendorMeta("AICodeMirror"),
-    baseUrl: "https://api.aicodemirror.com/api/claudecode",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: [
-      "https://api.aicodemirror.com/api/claudecode",
-      "https://api.claudecode.net.cn/api/claudecode",
-    ],
-  },
-  {
-    name: "CrazyRouter",
-    ...vendorMeta("CrazyRouter"),
-    baseUrl: "https://cn.crazyrouter.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://cn.crazyrouter.com"],
-  },
-  {
-    name: "SSSAiCode",
-    ...vendorMeta("SSSAiCode"),
-    baseUrl: "https://node-hk.sssaicodeapi.com/api",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: [
-      "https://node-hk.sssaicodeapi.com/api",
-      "https://node-hk.sssaiapi.com/api",
-      "https://node-cf.sssaicodeapi.com/api",
-    ],
-  },
-  {
-    name: "Compshare",
-    ...vendorMeta("Compshare"),
-    baseUrl: "https://api.modelverse.cn",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://api.modelverse.cn"],
-  },
-  {
-    name: "Compshare Coding Plan",
-    ...vendorMeta("Compshare Coding Plan"),
-    baseUrl: "https://cp.compshare.cn",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://cp.compshare.cn"],
-  },
-  {
-    name: "Micu",
-    ...vendorMeta("Micu"),
-    baseUrl: "https://www.micuapi.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://www.micuapi.ai"],
-  },
-  {
-    name: "ETok.ai",
-    ...vendorMeta("ETok.ai"),
-    baseUrl: "https://api.etok.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "E-FlowCode",
-    ...vendorMeta("E-FlowCode"),
-    baseUrl: "https://e-flowcode.cc",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-    endpointCandidates: ["https://e-flowcode.cc"],
-  },
-  {
-    name: "OpenRouter",
-    websiteUrl: "https://openrouter.ai",
-    apiKeyUrl: "https://openrouter.ai/keys",
-    category: "aggregator",
-    baseUrl: "https://openrouter.ai/api",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: mappedRoutes(
-      "anthropic/claude-sonnet-5",
-      "anthropic/claude-opus-4.8",
-      "anthropic/claude-haiku-4.5",
-      true,
-    ),
-    icon: "openrouter",
-    iconColor: "#6566F1",
-  },
-  {
-    name: "TheRouter",
-    ...vendorMeta("TheRouter"),
-    baseUrl: "https://api.therouter.ai",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: mappedRoutes(
-      "anthropic/claude-sonnet-5",
-      "anthropic/claude-opus-4.8",
-      "anthropic/claude-haiku-4.5",
-      true,
-    ),
-    endpointCandidates: ["https://api.therouter.ai"],
-  },
-  {
-    name: "Novita AI",
-    ...vendorMeta("Novita AI"),
-    baseUrl: "https://api.novita.ai/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "zai-org/glm-5.1",
-      "zai-org/glm-5.1",
-      "zai-org/glm-5.1",
-    ),
-    endpointCandidates: ["https://api.novita.ai/anthropic"],
-  },
-  {
-    name: "Nvidia",
-    ...vendorMeta("Nvidia"),
-    baseUrl: "https://integrate.api.nvidia.com",
-    mode: "proxy",
-    apiFormat: "openai_chat",
-    modelRoutes: brandedRoutes(
-      "moonshotai/kimi-k2.5",
-      "moonshotai/kimi-k2.5",
-      "moonshotai/kimi-k2.5",
-    ),
-  },
-  {
-    name: "PIPELLM",
-    ...vendorMeta("PIPELLM"),
-    baseUrl: "https://cc-api.pipellm.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  },
-  {
-    name: "Xiaomi MiMo",
-    ...vendorMeta("Xiaomi MiMo"),
-    baseUrl: "https://api.xiaomimimo.com/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "mimo-v2.5-pro",
-      "mimo-v2.5-pro",
-      "mimo-v2.5-pro",
-    ),
-  },
-  {
-    name: "Xiaomi MiMo Token Plan (China)",
-    ...vendorMeta("Xiaomi MiMo Token Plan (China)"),
-    baseUrl: "https://token-plan-cn.xiaomimimo.com/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "mimo-v2.5-pro",
-      "mimo-v2.5-pro",
-      "mimo-v2.5-pro",
-    ),
-  },
+  ...CLAUDE_DESKTOP_PRESETS.map(([name, override]) => {
+    const preset = claudePresetByName.get(name);
+    if (!preset) {
+      throw new Error(
+        `Claude Desktop preset "${name}" has no Claude Code preset`,
+      );
+    }
+    return toClaudeDesktopPreset(preset, override);
+  }),
 ];
