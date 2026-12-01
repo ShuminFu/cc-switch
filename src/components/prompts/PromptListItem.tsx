@@ -57,7 +57,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
               <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-normal text-primary">
                 {t("prompts.shared.to", {
                   apps: (prompt.targetApps ?? [])
-                    .map((a) => t(`apps.${a}`))
+                    .map((a) => t(`apps.${a}`, { defaultValue: a }))
                     .join(", "),
                 })}
               </span>

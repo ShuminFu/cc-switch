@@ -3,7 +3,8 @@
 use tauri::State;
 
 use crate::error::AppError;
-use crate::services::declarative_apps::plugins::{self, PluginInfo};
+use crate::services::declarative_apps::catalog_plugins::{self, CatalogPluginInfo};
+use crate::services::declarative_apps::plugins::{self, PluginInfo, PluginUsageTemplate};
 use crate::services::declarative_apps::{
     self as decl, DeclarativeAppInfo, DeclarativeAppState, DeclarativeProvider,
 };
@@ -121,4 +122,66 @@ pub async fn set_plugin_enabled(
 #[tauri::command]
 pub async fn get_plugins_dir() -> Result<String, AppError> {
     Ok(plugins::plugins_dir().display().to_string())
+}
+
+/// CA-21: sync exactly these installed skills into the app's skills folder.
+#[tauri::command]
+pub async fn set_declarative_skills(
+    app_id: String,
+    directories: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<DeclarativeAppState, AppError> {
+    let db = state.db.clone();
+    blocking(move || decl::skills::set_skills(&db, &app_id, directories)).await
+}
+
+/// CA-19: plugins offered by the signed catalog.
+#[tauri::command]
+pub async fn list_catalog_plugins() -> Result<Vec<CatalogPluginInfo>, AppError> {
+    blocking(|| {
+        let entries = crate::services::catalog::current().plugins;
+        Ok(catalog_plugins::list(&entries, &decl::scan_plugins()))
+    })
+    .await
+}
+
+/// CA-19: download, verify and install a catalog plugin (not enabled).
+#[tauri::command]
+pub async fn install_catalog_plugin(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<PluginInfo>, AppError> {
+    catalog_plugins::install(&id, decl::reserved_ids()).await?;
+    let db = state.db.clone();
+    blocking(move || Ok(plugin_list(&db))).await
+}
+
+/// CA-19: remove a plugin installed from the catalog.
+#[tauri::command]
+pub async fn remove_catalog_plugin(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<PluginInfo>, AppError> {
+    let db = state.db.clone();
+    blocking(move || {
+        catalog_plugins::remove(&plugins::plugins_dir(), &id)?;
+        plugins::set_enabled(&db, &id, false)?;
+        Ok(plugin_list(&db))
+    })
+    .await
+}
+
+/// CA-20: usage-script templates of enabled plugins.
+#[tauri::command]
+pub async fn list_plugin_usage_templates(
+    state: State<'_, AppState>,
+) -> Result<Vec<PluginUsageTemplate>, AppError> {
+    let db = state.db.clone();
+    blocking(move || {
+        Ok(plugins::usage_templates(
+            &decl::scan_plugins(),
+            &plugins::enabled_ids(&db),
+        ))
+    })
+    .await
 }

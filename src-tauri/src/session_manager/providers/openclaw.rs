@@ -303,6 +303,7 @@ fn parse_session(
     let summary = summary.map(|text| truncate_summary(&text, 160));
 
     Some(SessionMeta {
+        skipped_lines: None,
         provider_id: PROVIDER_ID.to_string(),
         session_id: session_id.clone(),
         title,

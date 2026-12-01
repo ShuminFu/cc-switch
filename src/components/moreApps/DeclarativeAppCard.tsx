@@ -23,6 +23,7 @@ import {
 } from "@/lib/api/declarativeApps";
 import { DeclarativeProviderForm } from "./DeclarativeProviderForm";
 import { DeclarativeProxyToggle } from "./DeclarativeProxyToggle";
+import { DeclarativeExtras } from "./DeclarativeExtras";
 
 /** One declarative app: its files, providers and MCP selection (PL-06). */
 export function DeclarativeAppCard({ app }: { app: DeclarativeAppInfo }) {
@@ -214,6 +215,8 @@ export function DeclarativeAppCard({ app }: { app: DeclarativeAppInfo }) {
       </div>
 
       {spec.proxy && <DeclarativeProxyToggle appId={spec.id} />}
+
+      <DeclarativeExtras app={app} run={run} />
 
       {spec.mcp && (
         <div>

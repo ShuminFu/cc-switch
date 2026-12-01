@@ -166,6 +166,12 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("copilot_remove_account", vec![("accountId", s())], void()),
         cmd("copilot_set_default_account", vec![("accountId", s())], void()),
         cmd_untyped("copilot_start_device_flow", vec![("githubDomain?", opt(s()))]),
+        // commands/declarative_apps.rs (CA-19, CA-20, CA-21)
+        cmd("install_catalog_plugin", vec![("id", s())], array(ty::<crate::services::declarative_apps::plugins::PluginInfo>())),
+        cmd("list_catalog_plugins", vec![], array(ty::<crate::services::declarative_apps::catalog_plugins::CatalogPluginInfo>())),
+        cmd("list_plugin_usage_templates", vec![], array(ty::<crate::services::declarative_apps::plugins::PluginUsageTemplate>())),
+        cmd("remove_catalog_plugin", vec![("id", s())], array(ty::<crate::services::declarative_apps::plugins::PluginInfo>())),
+        cmd("set_declarative_skills", vec![("appId", s()), ("directories", array(s()))], ty::<crate::services::declarative_apps::DeclarativeAppState>()),
         // commands/deeplink.rs
         cmd_untyped("import_from_deeplink_unified", vec![("request", unknown())]),
         cmd_untyped("merge_deeplink_config", vec![("request", unknown())]),

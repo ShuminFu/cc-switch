@@ -55,7 +55,7 @@ impl PromptService {
     ) -> Result<(), AppError> {
         let mut prompt = prompt;
         prompt.owner_app = None;
-        prompt.target_apps = normalize_targets(&app, prompt.target_apps.take())?;
+        prompt.target_apps = normalize_targets(state, &app, prompt.target_apps.take())?;
         let previous = state.db.get_prompts(app.as_str())?.shift_remove(&prompt.id);
         // CA-13: an enabled template must render for every app it is written to.
         if prompt.enabled && prompt.templated {
@@ -323,8 +323,7 @@ impl PromptService {
         variables: BTreeMap<String, String>,
     ) -> Result<(), AppError> {
         prompt_vars::set_global_variables(&state.db, &variables)?;
-        let apps: Vec<String> = PROMPT_APPS.iter().map(|a| a.to_string()).collect();
-        write_templated_apps(state, &apps)
+        write_templated_apps(state, &all_prompt_apps(state))
     }
 
     /// CA-13: remember the active project (profile activation) and re-render
@@ -337,8 +336,7 @@ impl PromptService {
             return Ok(());
         }
         prompt_vars::set_project_context(&state.db, context)?;
-        let apps: Vec<String> = PROMPT_APPS.iter().map(|a| a.to_string()).collect();
-        write_templated_apps(state, &apps)
+        write_templated_apps(state, &all_prompt_apps(state))
     }
 
     /// PL-14: saved versions of a prompt, newest first.
@@ -493,6 +491,13 @@ impl PromptService {
     }
 }
 
+/// Built-in apps plus declarative apps with a prompt file (CA-21).
+fn all_prompt_apps(state: &AppState) -> Vec<String> {
+    let mut apps: Vec<String> = PROMPT_APPS.iter().map(|a| a.to_string()).collect();
+    apps.extend(declarative::target_ids(state));
+    apps
+}
+
 /// Apps with a prompt file (Claude Desktop has none).
 const PROMPT_APPS: &[&str] = &[
     "claude",
@@ -539,11 +544,19 @@ fn read_file(path: &std::path::Path) -> Option<String> {
 }
 
 fn normalize_targets(
+    state: &AppState,
     own: &AppType,
     targets: Option<Vec<String>>,
 ) -> Result<Option<Vec<String>>, AppError> {
     let mut out: Vec<String> = Vec::new();
     for t in targets.into_iter().flatten() {
+        // CA-21: declarative apps with a prompt file.
+        if AppType::from_str(&t).is_err() && declarative::prompt_path(state, &t)?.is_some() {
+            if !out.contains(&t) {
+                out.push(t);
+            }
+            continue;
+        }
         let app = AppType::from_str(&t)?;
         prompt_file_path(&app)?;
         let id = app.as_str().to_string();
@@ -679,7 +692,19 @@ fn desired_file(state: &AppState, app: &AppType) -> Result<Option<String>, AppEr
 fn write_apps(state: &AppState, apps: &[String]) -> Result<(), AppError> {
     let mut targets = Vec::new();
     for a in apps {
-        let app = AppType::from_str(a)?;
+        let Ok(app) = AppType::from_str(a) else {
+            // CA-21: a declarative app's prompt file.
+            match declarative::prompt_path(state, a) {
+                Ok(Some(path)) => {
+                    if let Some(content) = declarative::desired(state, a, &path)? {
+                        targets.push((path, content));
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => log::warn!("prompt file of {a} skipped: {e}"),
+            }
+            continue;
+        };
         if prompt_file_path(&app).is_err() {
             continue;
         }
@@ -704,13 +729,21 @@ fn write_apps(state: &AppState, apps: &[String]) -> Result<(), AppError> {
 fn write_templated_apps(state: &AppState, apps: &[String]) -> Result<(), AppError> {
     let mut affected = Vec::new();
     for a in apps {
-        let app = AppType::from_str(a)?;
+        let Ok(app) = AppType::from_str(a) else {
+            if declarative::has_templated(state, a)? {
+                affected.push(a.clone());
+            }
+            continue;
+        };
         if enabled_for(state, &app)?.iter().any(|(_, p)| p.templated) {
             affected.push(a.clone());
         }
     }
     write_apps(state, &affected)
 }
+
+#[path = "prompt_declarative.rs"]
+mod declarative;
 
 #[cfg(test)]
 #[path = "prompt_tests.rs"]

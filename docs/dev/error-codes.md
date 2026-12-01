@@ -49,6 +49,9 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `skill.invalid_skill_md` | the SKILL.md front matter breaks the editor rules (name / description); the message lists the problems (EX-09) |
 | `skill.already_exists` / `skill.rename_not_supported` | a skill with that name exists / an edit changed the name (EX-09) |
 | `skill.project_exists` | the project already has a skill folder with that name and **Replace** was not ticked (EX-09) |
+| `plugin.signature_invalid` | a catalog plugin download (or the stored copy) does not verify with the release key; nothing was installed (CA-19) |
+| `plugin.catalog_mismatch` | the signed download is not the plugin the catalog lists (other id or version) (CA-19) |
+| `plugin.local_conflict` | a local plugin with the catalog plugin's id exists; remove it first (CA-19) |
 
 ### Updates (N4)
 

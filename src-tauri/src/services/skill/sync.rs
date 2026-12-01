@@ -20,7 +20,7 @@ impl SkillService {
     }
 
     /// 检查路径是否为符号链接
-    pub(super) fn is_symlink(path: &Path) -> bool {
+    pub(crate) fn is_symlink(path: &Path) -> bool {
         path.symlink_metadata()
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false)
@@ -42,13 +42,20 @@ impl SkillService {
             return Ok(());
         }
 
+        let app_dir = Self::get_app_skills_dir(app)?;
+        Self::sync_into_dir(directory, &app_dir)
+    }
+
+    /// Sync one skill from the SSOT into `app_dir` (an app's skills folder,
+    /// or a declarative app's `skillsDir`, CA-21).
+    pub fn sync_into_dir(directory: &str, app_dir: &Path) -> Result<()> {
+        let app = app_dir.display();
         let ssot_dir = Self::get_ssot_dir()?;
         let source = ssot_dir.join(directory);
 
         Self::validate_sync_source_dir(&source, directory)?;
 
-        let app_dir = Self::get_app_skills_dir(app)?;
-        fs::create_dir_all(&app_dir)?;
+        fs::create_dir_all(app_dir)?;
 
         let dest = app_dir.join(directory);
 
@@ -107,7 +114,7 @@ impl SkillService {
     }
 
     /// 删除路径（支持 symlink 和真实目录）
-    pub(super) fn remove_path(path: &Path) -> Result<()> {
+    pub(crate) fn remove_path(path: &Path) -> Result<()> {
         if Self::is_symlink(path) {
             // 符号链接：仅删除链接本身，不影响源文件
             #[cfg(unix)]
@@ -186,7 +193,7 @@ impl SkillService {
     }
 
     /// 判断路径是否为指向 SSOT 目录内的符号链接。
-    pub(super) fn is_symlink_to_ssot(path: &Path, ssot_dir: &Path) -> bool {
+    pub(crate) fn is_symlink_to_ssot(path: &Path, ssot_dir: &Path) -> bool {
         if !Self::is_symlink(path) {
             return false;
         }

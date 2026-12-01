@@ -14,6 +14,7 @@ import type { BundlePreview } from "./BundlePreview";
 import type { CacheSavingsReport } from "./CacheSavingsReport";
 import type { CaptureSettings } from "./CaptureSettings";
 import type { CapturedBodies } from "./CapturedBodies";
+import type { CatalogPluginInfo } from "./CatalogPluginInfo";
 import type { CircuitBreakerStats } from "./CircuitBreakerStats";
 import type { ClaudeStatusLineInfo } from "./ClaudeStatusLineInfo";
 import type { CleanupFilter } from "./CleanupFilter";
@@ -68,6 +69,7 @@ import type { PassthroughEntry } from "./PassthroughEntry";
 import type { PassthroughSettings } from "./PassthroughSettings";
 import type { PinOutcome } from "./PinOutcome";
 import type { PluginInfo } from "./PluginInfo";
+import type { PluginUsageTemplate } from "./PluginUsageTemplate";
 import type { PresetStatus } from "./PresetStatus";
 import type { ProjectMcpApp } from "./ProjectMcpApp";
 import type { ProjectMcpState } from "./ProjectMcpState";
@@ -296,6 +298,11 @@ export const commands = {
   copilotRemoveAccount: (args: { accountId: string }) => invoke<void>("copilot_remove_account", args),
   copilotSetDefaultAccount: (args: { accountId: string }) => invoke<void>("copilot_set_default_account", args),
   copilotStartDeviceFlow: <R = unknown>(args?: { githubDomain?: string | null }) => invoke<R>("copilot_start_device_flow", args),
+  installCatalogPlugin: (args: { id: string }) => invoke<PluginInfo[]>("install_catalog_plugin", args),
+  listCatalogPlugins: () => invoke<CatalogPluginInfo[]>("list_catalog_plugins"),
+  listPluginUsageTemplates: () => invoke<PluginUsageTemplate[]>("list_plugin_usage_templates"),
+  removeCatalogPlugin: (args: { id: string }) => invoke<PluginInfo[]>("remove_catalog_plugin", args),
+  setDeclarativeSkills: (args: { appId: string; directories: string[] }) => invoke<DeclarativeAppState>("set_declarative_skills", args),
   importFromDeeplinkUnified: <R = unknown>(args: { request: unknown }) => invoke<R>("import_from_deeplink_unified", args),
   mergeDeeplinkConfig: <R = unknown>(args: { request: unknown }) => invoke<R>("merge_deeplink_config", args),
   parseDeeplink: <R = unknown>(args: { url: string }) => invoke<R>("parse_deeplink", args),

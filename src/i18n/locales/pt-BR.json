@@ -973,7 +973,23 @@
         "enable": "Ativar {{name}}",
         "invalid": "Não carregado:",
         "declaredPaths": "Pode gravar:",
-        "presetsFor": "Adiciona predefinições para {{apps}}"
+        "presetsFor": "Adiciona predefinições para {{apps}}",
+        "signed": "Assinado",
+        "unsigned": "Não assinado",
+        "signedHint": "Instalado pelo catálogo; a assinatura foi verificada com a chave de release do CC Switch.",
+        "unsignedHint": "Um plugin local da pasta de plugins, sem assinatura. Revise os arquivos que ele pode gravar antes de ativá-lo.",
+        "usageScripts": "Adiciona modelos de script de uso: {{names}}",
+        "catalog": {
+          "title": "Plugins do catálogo",
+          "description": "Plugins listados no catálogo assinado do CC Switch. Cada download é verificado com a assinatura de release antes de ser salvo; plugins instalados ficam desativados até você ativá-los.",
+          "empty": "O catálogo ainda não lista plugins.",
+          "install": "Instalar",
+          "update": "Atualizar",
+          "remove": "Remover {{name}}",
+          "installed": "{{name}} instalado. Ative-o para usar.",
+          "removed": "{{name}} removido.",
+          "signatureInvalid": "O download não corresponde à assinatura e não foi instalado."
+        }
       },
       "rollback": {
         "title": "Reverter a última atualização",
@@ -1145,7 +1161,8 @@
       "moveToTrash": "Mover para a lixeira",
       "done": "{{count}} sessões ({{size}}) movidas para a lixeira",
       "failed": "{{count}} sessões não puderam ser movidas"
-    }
+    },
+    "skippedLines": "{{count}} linhas ilegíveis ignoradas"
   },
   "console": {
     "providerSwitchReceived": "Evento de troca de provedor recebido:",
@@ -2117,7 +2134,8 @@
     "fieldExtra": "• extra: string, texto personalizado exibido",
     "tip1": "• As variáveis {{apiKey}} e {{baseUrl}} são substituídas automaticamente",
     "tip2": "• A função extratora roda em ambiente isolado e suporta sintaxe ES2020+",
-    "tip3": "• A configuração inteira deve estar entre () para formar uma expressão literal de objeto"
+    "tip3": "• A configuração inteira deve estar entre () para formar uma expressão literal de objeto",
+    "pluginTemplate": "Modelo do plugin {{plugin}}"
   },
   "dbUpgrade": {
     "title": "A versão do banco de dados é nova demais",
@@ -4223,6 +4241,19 @@
       "import": "Importar do app",
       "imported": "{{count}} servidores importados",
       "synced": "Servidores MCP atualizados"
+    },
+    "prompts": {
+      "title": "Prompts",
+      "description": "Os prompts que você compartilha com este app na página Prompts são gravados em {{file}}, entre marcadores do CC Switch; seu próprio texto no arquivo é mantido."
+    },
+    "skills": {
+      "title": "Skills",
+      "description": "As skills instaladas que você selecionar são sincronizadas em {{dir}}. Pastas que você mesmo criou lá nunca são substituídas.",
+      "none": "Nenhuma skill instalada ainda.",
+      "synced": "Skills sincronizadas"
+    },
+    "sessions": {
+      "description": "As sessões em {{glob}} aparecem no gerenciador de sessões (somente leitura)."
     }
   },
   "agentConfig": {

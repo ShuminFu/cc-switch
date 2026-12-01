@@ -31,6 +31,7 @@ import {
   getProviderCredentials,
   isOfficialSubscriptionProvider,
 } from "./usageScript/templates";
+import { PluginTemplateButtons } from "./usageScript/PluginTemplateButtons";
 import { CustomMode } from "./usageScript/modes/CustomMode";
 import {
   BalanceMode,
@@ -642,6 +643,24 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                     </Button>
                   );
                 })}
+              {!isOfficialSubscription &&
+                provider.meta?.providerType !== "github_copilot" && (
+                  <PluginTemplateButtons
+                    currentCode={script.code}
+                    onSelect={(tpl) => {
+                      setScript({
+                        ...script,
+                        code: tpl.code,
+                        timeout: tpl.timeout ?? script.timeout,
+                        apiKey: undefined,
+                        baseUrl: undefined,
+                        accessToken: undefined,
+                        userId: undefined,
+                      });
+                      setSelectedTemplate(TEMPLATE_TYPES.CUSTOM);
+                    }}
+                  />
+                )}
             </div>
 
             {/* 自定义模式：变量提示和具体值 */}

@@ -973,7 +973,23 @@
         "enable": "{{name}} aktivieren",
         "invalid": "Nicht geladen:",
         "declaredPaths": "Darf schreiben:",
-        "presetsFor": "Fügt Vorlagen für {{apps}} hinzu"
+        "presetsFor": "Fügt Vorlagen für {{apps}} hinzu",
+        "signed": "Signiert",
+        "unsigned": "Nicht signiert",
+        "signedHint": "Aus dem Katalog installiert; die Signatur wurde mit dem Release-Schlüssel von CC Switch geprüft.",
+        "unsignedHint": "Ein lokales Plugin aus dem Plugin-Ordner ohne Signatur. Prüfen Sie vor dem Aktivieren, welche Dateien es schreiben darf.",
+        "usageScripts": "Fügt Vorlagen für Nutzungsskripte hinzu: {{names}}",
+        "catalog": {
+          "title": "Plugins aus dem Katalog",
+          "description": "Plugins aus dem signierten CC-Switch-Katalog. Jeder Download wird vor dem Speichern gegen die Release-Signatur geprüft; installierte Plugins bleiben aus, bis Sie sie aktivieren.",
+          "empty": "Der Katalog enthält noch keine Plugins.",
+          "install": "Installieren",
+          "update": "Aktualisieren",
+          "remove": "{{name}} entfernen",
+          "installed": "{{name}} installiert. Aktivieren Sie es, um es zu verwenden.",
+          "removed": "{{name}} entfernt.",
+          "signatureInvalid": "Der Download passt nicht zu seiner Signatur und wurde nicht installiert."
+        }
       },
       "rollback": {
         "title": "Letztes Update zurücknehmen",
@@ -1145,7 +1161,8 @@
       "moveToTrash": "In den Papierkorb",
       "done": "{{count}} Sitzungen ({{size}}) in den Papierkorb verschoben",
       "failed": "{{count}} Sitzungen konnten nicht verschoben werden"
-    }
+    },
+    "skippedLines": "{{count}} nicht lesbare Zeilen übersprungen"
   },
   "console": {
     "providerSwitchReceived": "Anbieterwechsel-Ereignis empfangen:",
@@ -2117,7 +2134,8 @@
     "fieldExtra": "• extra: String, benutzerdefinierter Anzeigetext",
     "tip1": "• Die Variablen {{apiKey}} und {{baseUrl}} werden automatisch ersetzt",
     "tip2": "• Die Extraktorfunktion läuft in einer Sandbox-Umgebung und unterstützt ES2020+-Syntax",
-    "tip3": "• Die gesamte Konfiguration muss in () eingeschlossen sein, damit sie einen Objektliteral-Ausdruck bildet"
+    "tip3": "• Die gesamte Konfiguration muss in () eingeschlossen sein, damit sie einen Objektliteral-Ausdruck bildet",
+    "pluginTemplate": "Vorlage aus dem Plugin {{plugin}}"
   },
   "dbUpgrade": {
     "title": "Datenbankversion ist zu neu",
@@ -4223,6 +4241,19 @@
       "import": "Aus der App importieren",
       "imported": "{{count}} Server importiert",
       "synced": "MCP-Server aktualisiert"
+    },
+    "prompts": {
+      "title": "Prompts",
+      "description": "Prompts, die Sie auf der Seite „Prompts“ mit dieser App teilen, werden zwischen CC-Switch-Markierungen in {{file}} geschrieben; Ihr eigener Text in der Datei bleibt erhalten."
+    },
+    "skills": {
+      "title": "Skills",
+      "description": "Ausgewählte installierte Skills werden nach {{dir}} synchronisiert. Ordner, die Sie dort selbst angelegt haben, werden nie ersetzt.",
+      "none": "Noch keine Skills installiert.",
+      "synced": "Skills synchronisiert"
+    },
+    "sessions": {
+      "description": "Sitzungen in {{glob}} erscheinen in der Sitzungsverwaltung (nur lesen)."
     }
   },
   "agentConfig": {

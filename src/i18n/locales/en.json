@@ -973,7 +973,23 @@
         "enable": "Enable {{name}}",
         "invalid": "Not loaded:",
         "declaredPaths": "May write:",
-        "presetsFor": "Adds presets for {{apps}}"
+        "presetsFor": "Adds presets for {{apps}}",
+        "signed": "Signed",
+        "unsigned": "Unsigned",
+        "signedHint": "Installed from the catalog; its signature was verified with the CC Switch release key.",
+        "unsignedHint": "A local plugin from the plugin folder. Nobody vouches for it: review the files it may write before enabling it.",
+        "usageScripts": "Adds usage-script templates: {{names}}",
+        "catalog": {
+          "title": "Plugins from the catalog",
+          "description": "Plugins listed in the signed CC Switch catalog. Each download is checked against the release signature before it is saved; installed plugins stay off until you enable them.",
+          "empty": "The catalog lists no plugins yet.",
+          "install": "Install",
+          "update": "Update",
+          "remove": "Remove {{name}}",
+          "installed": "{{name}} installed. Enable it to use it.",
+          "removed": "{{name}} removed.",
+          "signatureInvalid": "The download does not match its signature and was not installed."
+        }
       },
       "rollback": {
         "title": "Roll back the last update",
@@ -1145,7 +1161,8 @@
       "moveToTrash": "Move to trash",
       "done": "Moved {{count}} sessions ({{size}}) to the trash",
       "failed": "{{count}} sessions could not be moved"
-    }
+    },
+    "skippedLines": "{{count}} unreadable lines skipped"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",
@@ -2117,7 +2134,8 @@
     "fieldExtra": "• extra: String, custom display text",
     "tip1": "• Variables {{apiKey}} and {{baseUrl}} are automatically replaced",
     "tip2": "• Extractor function runs in sandbox environment, supports ES2020+ syntax",
-    "tip3": "• Entire config must be wrapped in () to form object literal expression"
+    "tip3": "• Entire config must be wrapped in () to form object literal expression",
+    "pluginTemplate": "Template from the plugin {{plugin}}"
   },
   "dbUpgrade": {
     "title": "Database version is too new",
@@ -4223,6 +4241,19 @@
       "import": "Import from app",
       "imported": "Imported {{count}} servers",
       "synced": "MCP servers updated"
+    },
+    "prompts": {
+      "title": "Prompts",
+      "description": "Prompts you share with this app on the Prompts page are written to {{file}}, between CC Switch markers; your own text in the file is kept."
+    },
+    "skills": {
+      "title": "Skills",
+      "description": "Installed skills you select are synced into {{dir}}. Folders you created there yourself are never replaced.",
+      "none": "No skills installed yet.",
+      "synced": "Skills synced"
+    },
+    "sessions": {
+      "description": "Sessions in {{glob}} appear in the session manager (read-only)."
     }
   },
   "agentConfig": {

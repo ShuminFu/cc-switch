@@ -973,7 +973,23 @@
         "enable": "启用 {{name}}",
         "invalid": "未加载：",
         "declaredPaths": "可写入：",
-        "presetsFor": "为 {{apps}} 添加预设"
+        "presetsFor": "为 {{apps}} 添加预设",
+        "signed": "已签名",
+        "unsigned": "未签名",
+        "signedHint": "从目录安装，签名已通过 CC Switch 发布密钥校验。",
+        "unsignedHint": "来自插件文件夹的本地插件，没有经过签名。启用前请检查它可写入的文件。",
+        "usageScripts": "添加用量脚本模板：{{names}}",
+        "catalog": {
+          "title": "目录中的插件",
+          "description": "签名的 CC Switch 目录中列出的插件。每次下载在保存前都会校验发布签名；安装后的插件在你启用前保持关闭。",
+          "empty": "目录中暂时没有插件。",
+          "install": "安装",
+          "update": "更新",
+          "remove": "移除 {{name}}",
+          "installed": "已安装 {{name}}，启用后即可使用。",
+          "removed": "已移除 {{name}}。",
+          "signatureInvalid": "下载内容与签名不符，未安装。"
+        }
       },
       "rollback": {
         "title": "回滚上次更新",
@@ -1145,7 +1161,8 @@
       "moveToTrash": "移到回收站",
       "done": "已将 {{count}} 个会话（{{size}}）移到回收站",
       "failed": "{{count}} 个会话无法移动"
-    }
+    },
+    "skippedLines": "已跳过 {{count}} 行无法读取的内容"
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
@@ -2117,7 +2134,8 @@
     "fieldExtra": "• extra: 字符串，扩展字段，可自由补充需要展示的文本",
     "tip1": "• 变量 {{apiKey}} 和 {{baseUrl}} 会自动替换",
     "tip2": "• extractor 函数在沙箱环境中执行，支持 ES2020+ 语法",
-    "tip3": "• 整个配置必须用 () 包裹，形成对象字面量表达式"
+    "tip3": "• 整个配置必须用 () 包裹，形成对象字面量表达式",
+    "pluginTemplate": "来自插件 {{plugin}} 的模板"
   },
   "dbUpgrade": {
     "title": "数据库版本过新",
@@ -4223,6 +4241,19 @@
       "import": "从应用导入",
       "imported": "已导入 {{count}} 个服务器",
       "synced": "MCP 服务器已更新"
+    },
+    "prompts": {
+      "title": "提示词",
+      "description": "在“提示词”页面共享给此应用的提示词会写入 {{file}} 的 CC Switch 标记之间；文件中你自己的文字会保留。"
+    },
+    "skills": {
+      "title": "技能",
+      "description": "选中的已安装技能会同步到 {{dir}}。你在那里自己创建的文件夹不会被替换。",
+      "none": "还没有安装技能。",
+      "synced": "技能已同步"
+    },
+    "sessions": {
+      "description": "{{glob}} 中的会话会显示在会话管理器中（只读）。"
     }
   },
   "agentConfig": {

@@ -973,7 +973,23 @@
         "enable": "啟用 {{name}}",
         "invalid": "未載入：",
         "declaredPaths": "可寫入：",
-        "presetsFor": "為 {{apps}} 新增預設"
+        "presetsFor": "為 {{apps}} 新增預設",
+        "signed": "已簽署",
+        "unsigned": "未簽署",
+        "signedHint": "從目錄安裝，簽章已通過 CC Switch 發布金鑰驗證。",
+        "unsignedHint": "來自外掛資料夾的本機外掛，未經簽署。啟用前請檢查它可寫入的檔案。",
+        "usageScripts": "新增用量腳本範本：{{names}}",
+        "catalog": {
+          "title": "目錄中的外掛",
+          "description": "已簽署的 CC Switch 目錄中列出的外掛。每次下載在儲存前都會驗證發布簽章；安裝後的外掛在你啟用前保持關閉。",
+          "empty": "目錄中暫時沒有外掛。",
+          "install": "安裝",
+          "update": "更新",
+          "remove": "移除 {{name}}",
+          "installed": "已安裝 {{name}}，啟用後即可使用。",
+          "removed": "已移除 {{name}}。",
+          "signatureInvalid": "下載內容與簽章不符，未安裝。"
+        }
       },
       "rollback": {
         "title": "回復上次更新",
@@ -1145,7 +1161,8 @@
       "moveToTrash": "移到垃圾桶",
       "done": "已將 {{count}} 個工作階段（{{size}}）移到垃圾桶",
       "failed": "{{count}} 個工作階段無法移動"
-    }
+    },
+    "skippedLines": "已略過 {{count}} 行無法讀取的內容"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
@@ -2117,7 +2134,8 @@
     "fieldExtra": "• extra: 字串，擴充欄位，可自由補充需要展示的文字",
     "tip1": "• 變數 {{apiKey}} 和 {{baseUrl}} 會自動替換",
     "tip2": "• extractor 函式在沙盒環境中執行，支援 ES2020+ 語法",
-    "tip3": "• 整個設定必須用 () 包覆，形成物件實字運算式"
+    "tip3": "• 整個設定必須用 () 包覆，形成物件實字運算式",
+    "pluginTemplate": "來自外掛 {{plugin}} 的範本"
   },
   "dbUpgrade": {
     "title": "資料庫版本過新",
@@ -4223,6 +4241,19 @@
       "import": "從應用程式匯入",
       "imported": "已匯入 {{count}} 個伺服器",
       "synced": "MCP 伺服器已更新"
+    },
+    "prompts": {
+      "title": "提示詞",
+      "description": "在「提示詞」頁面分享給此應用的提示詞會寫入 {{file}} 的 CC Switch 標記之間；檔案中你自己的文字會保留。"
+    },
+    "skills": {
+      "title": "技能",
+      "description": "選取的已安裝技能會同步到 {{dir}}。你在那裡自己建立的資料夾不會被取代。",
+      "none": "尚未安裝技能。",
+      "synced": "技能已同步"
+    },
+    "sessions": {
+      "description": "{{glob}} 中的工作階段會顯示在工作階段管理員中（唯讀）。"
     }
   },
   "agentConfig": {

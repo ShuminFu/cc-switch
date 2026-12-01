@@ -47,6 +47,7 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
                 crate::session_manager::index::cached("gemini", &path, || parse_session(&path))
             {
                 sessions.push(SessionMeta {
+                    skipped_lines: None,
                     project_dir: project_dir.clone(),
                     ..meta
                 });
@@ -165,6 +166,7 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
     let source_path = path.to_string_lossy().to_string();
 
     Some(SessionMeta {
+        skipped_lines: None,
         provider_id: PROVIDER_ID.to_string(),
         session_id: session_id.clone(),
         title: title.clone(),
