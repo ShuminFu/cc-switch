@@ -19,8 +19,9 @@
 //   E2E_TIMEOUT_MS     per-step timeout (default 30000)
 //   E2E_NATIVE_DRIVER  Windows: path to msedgedriver.exe
 //   E2E_ARTIFACTS_DIR  screenshots + metrics.json (default: e2e-artifacts)
-//   E2E_MAX_FIRST_PAINT_MS  optional cold-start budget (launch -> first
-//                      contentful paint); only reported when unset
+//   E2E_MAX_FIRST_PAINT_MS  cold-start budget (launch -> first contentful
+//                      paint); CI sets 30000 / 45000 on Windows (CCS-529,
+//                      see e2e.yml); only reported when unset
 //
 // The app runs against a throw-away HOME, so it never touches real configs.
 //

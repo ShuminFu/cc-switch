@@ -104,7 +104,14 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml \
             --features tauri/custom-protocol --bin cc-switch
 
+      # Cold-start budget (CCS-529): launch -> first contentful paint of the
+      # debug build. A local xvfb run measured ~9 s; the budget is ~3x that
+      # so runner noise never trips it, while a start-up regression that
+      # blocks the first paint (sync work before the window renders, an
+      # eager heavy chunk) fails here instead of only in metrics.json.
       - name: Run E2E smoke suite
+        env:
+          E2E_MAX_FIRST_PAINT_MS: "30000"
         run: xvfb-run -a pnpm test:e2e
 
       - name: Upload e2e artifacts (screenshots, contrast, metrics)
@@ -207,7 +214,12 @@ jobs:
           pnpm build:renderer
           cargo build --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin cc-switch
 
+      # Cold-start budget as in the Linux job (CCS-529), with more headroom:
+      # there is no local Windows baseline and WebView2 starts slower on the
+      # hosted runners.
       - name: Run E2E smoke suite
+        env:
+          E2E_MAX_FIRST_PAINT_MS: "45000"
         run: pnpm test:e2e
 
       - name: Upload e2e artifacts (screenshots, contrast, metrics)
