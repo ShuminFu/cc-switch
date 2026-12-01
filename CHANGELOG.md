@@ -133,10 +133,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Huge sessions open instantly**: messages load 500 at a time as you scroll; a 200 MB Claude session shows its first page in ~10 ms instead of ~2 s (SESS-04).
 - **Claude session usage sync seeks to where it left off** instead of re-reading every processed line of a growing session file (USE-06).
 - **Usage cost backfill no longer re-checks free or unpriced requests on every pass** (USE-09); they are re-evaluated only when model pricing changes. Database schema moves to v17.
+- **Switching back to the window re-reads at most 4 things** (REF-03): data the app already keeps current (settings, proxy and failover state, profile list, the usage dashboard) is no longer re-read on every window focus. Returning after a break used to fire 10 commands on the provider view and 16 on the usage dashboard; now 4 and 3, checked by tests.
 - **The proxy reuses upstream connections on the header-preserving path** (PRX-13): sequential requests to the same provider no longer pay a new TCP + TLS handshake each time.
 
 ### Fixed
 
+- **Tray "Auto" / provider clicks update the proxy and failover toggles in the open window right away** (REF-03): the tray's change event had no listener, so the main window only caught up on the next focus.
+- Keyboard access (DEP-04): endpoint speed-test rows are buttons (Enter/Space selects; the remove button has a label and appears on focus), and the profile and model pickers announce the list they control.
 - **Claude Code MCP sync no longer rewrites `~/.claude.json` when nothing changed on Windows** (LIVE-22): `npx`-style servers are written wrapped in `cmd /c`, so an unchanged server list always looked different and every sync rewrote the file (new backup snapshot, changed timestamp).
 - **The cloud auto-sync traffic warning is remembered** (REF-02): confirming it when turning on WebDAV / S3 auto-sync is now saved, so the warning no longer comes back every time auto-sync is switched on.
 - **Keyboard access** (DEP-04): rows in the models.dev pricing picker can be focused and selected with Enter or Space, and the OpenClaw workspace folder link is a real button.
