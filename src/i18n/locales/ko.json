@@ -3733,7 +3733,9 @@
         "provider": "공급자",
         "mcp": "MCP 서버",
         "skill": "Skill",
-        "prompt": "프롬프트"
+        "prompt": "프롬프트",
+        "agent": "서브에이전트",
+        "command": "슬래시 명령"
       }
     },
     "onboarding": {
@@ -3939,7 +3941,9 @@
       "prompt": "프롬프트",
       "profile": "프로필",
       "skill_repo": "Skill 저장소",
-      "setting": "설정"
+      "setting": "설정",
+      "agent": "서브에이전트",
+      "command": "슬래시 명령"
     },
     "conflicts": {
       "title": "동기화 충돌 해결",
@@ -4186,6 +4190,31 @@
       "empty": "Codex 공급자가 아직 없습니다.",
       "expose": "{{name}}을(를) Codex 프로필로 노출",
       "envKey": "API 키: ${{name}}"
+    },
+    "library": {
+      "saved": "{{name}} 저장됨",
+      "imported": "{{count}}개 가져옴, 이미 있는 {{skipped}}개 건너뜀",
+      "addedToProject": "{{dir}}에 추가됨",
+      "importFrom": "{{app}}에서 가져오기",
+      "new": "새로 만들기",
+      "empty": "아직 없습니다. 새로 만들거나 기존 파일을 가져오세요.",
+      "addToProject": "프로젝트에 추가…",
+      "enableFor": "{{app}}에서 {{name}} 사용",
+      "edit": "편집",
+      "name": "파일 이름 (확장자 제외)",
+      "content": "Markdown (프런트 매터 + 프롬프트)",
+      "history": "기록",
+      "useVersion": "이 버전 사용",
+      "agent": {
+        "title": "서브에이전트",
+        "description": "서브에이전트 라이브러리입니다. 활성화한 앱에 따라 ~/.claude/agents 와 OpenCode의 agents 폴더에 기록합니다. 직접 작성한 파일은 덮어쓰거나 삭제하지 않습니다.",
+        "newTitle": "새 서브에이전트"
+      },
+      "command": {
+        "title": "슬래시 명령",
+        "description": "명령 라이브러리입니다. 활성화한 앱에 따라 Claude Code 명령, Codex 프롬프트, Gemini CLI 명령(TOML)으로 기록합니다. Gemini CLI에서는 $ARGUMENTS가 {{args}}가 됩니다.",
+        "newTitle": "새 슬래시 명령"
+      }
     }
   }
 }

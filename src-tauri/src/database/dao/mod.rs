@@ -5,6 +5,7 @@
 pub mod activity;
 pub(crate) mod enablement;
 pub mod failover;
+pub mod library;
 pub mod mcp;
 pub mod profiles;
 pub mod prompt_versions;

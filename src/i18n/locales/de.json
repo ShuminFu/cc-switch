@@ -3733,7 +3733,9 @@
         "provider": "Anbieter",
         "mcp": "MCP-Server",
         "skill": "Skills",
-        "prompt": "Prompts"
+        "prompt": "Prompts",
+        "agent": "Subagenten",
+        "command": "Slash-Befehle"
       }
     },
     "onboarding": {
@@ -3939,7 +3941,9 @@
       "prompt": "Prompt",
       "profile": "Profil",
       "skill_repo": "Skill-Repository",
-      "setting": "Einstellung"
+      "setting": "Einstellung",
+      "agent": "Subagent",
+      "command": "Slash-Befehl"
     },
     "conflicts": {
       "title": "Synchronisierungskonflikte auflösen",
@@ -4186,6 +4190,31 @@
       "empty": "Noch keine Codex-Anbieter.",
       "expose": "{{name}} als Codex-Profil bereitstellen",
       "envKey": "API-Schlüssel aus ${{name}}"
+    },
+    "library": {
+      "saved": "{{name}} gespeichert",
+      "imported": "{{count}} importiert, {{skipped}} bereits vorhandene übersprungen",
+      "addedToProject": "Zu {{dir}} hinzugefügt",
+      "importFrom": "Aus {{app}} importieren",
+      "new": "Neu",
+      "empty": "Noch leer. Lege einen Eintrag an oder importiere vorhandene Dateien.",
+      "addToProject": "Zu einem Projekt hinzufügen…",
+      "enableFor": "{{name}} in {{app}} verwenden",
+      "edit": "Bearbeiten",
+      "name": "Dateiname (ohne Endung)",
+      "content": "Markdown (Front Matter + Prompt)",
+      "history": "Verlauf",
+      "useVersion": "Diese Version verwenden",
+      "agent": {
+        "title": "Subagenten",
+        "description": "Eine Bibliothek von Subagenten, die für die aktivierten Apps nach ~/.claude/agents und in den agents-Ordner von OpenCode geschrieben werden. Eigene Dateien werden nie überschrieben oder entfernt.",
+        "newTitle": "Neuer Subagent"
+      },
+      "command": {
+        "title": "Slash-Befehle",
+        "description": "Eine Befehlsbibliothek, für die aktivierten Apps als Claude-Code-Befehle, Codex-Prompts und Gemini-CLI-Befehle (TOML) geschrieben. $ARGUMENTS wird in Gemini CLI zu {{args}}.",
+        "newTitle": "Neuer Slash-Befehl"
+      }
     }
   }
 }

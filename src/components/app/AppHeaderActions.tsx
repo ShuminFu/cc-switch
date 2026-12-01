@@ -328,7 +328,9 @@ function ProviderToolbar({
                   title={t("prompts.manage")}
                   onClick={() => navigate("prompts")}
                 />
-                {(activeApp === "claude" || activeApp === "codex") && (
+                {["claude", "codex", "gemini", "opencode"].includes(
+                  activeApp,
+                ) && (
                   <NavButton
                     icon={<ShieldCheck className="w-4 h-4" />}
                     title={t("agentConfig.title")}

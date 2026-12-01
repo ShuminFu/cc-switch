@@ -3733,7 +3733,9 @@
         "provider": "プロバイダー",
         "mcp": "MCP サーバー",
         "skill": "スキル",
-        "prompt": "プロンプト"
+        "prompt": "プロンプト",
+        "agent": "サブエージェント",
+        "command": "スラッシュコマンド"
       }
     },
     "onboarding": {
@@ -3939,7 +3941,9 @@
       "prompt": "プロンプト",
       "profile": "プロファイル",
       "skill_repo": "スキルリポジトリ",
-      "setting": "設定"
+      "setting": "設定",
+      "agent": "サブエージェント",
+      "command": "スラッシュコマンド"
     },
     "conflicts": {
       "title": "同期の競合を解決",
@@ -4186,6 +4190,31 @@
       "empty": "Codex のプロバイダーはまだありません。",
       "expose": "{{name}} を Codex プロファイルとして公開",
       "envKey": "API キーは ${{name}} から"
+    },
+    "library": {
+      "saved": "{{name}} を保存しました",
+      "imported": "{{count}} 件をインポート、ライブラリにある {{skipped}} 件をスキップ",
+      "addedToProject": "{{dir}} に追加しました",
+      "importFrom": "{{app}} からインポート",
+      "new": "新規",
+      "empty": "まだありません。新規作成するか既存のファイルをインポートしてください。",
+      "addToProject": "プロジェクトに追加…",
+      "enableFor": "{{app}} で {{name}} を使う",
+      "edit": "編集",
+      "name": "ファイル名（拡張子なし）",
+      "content": "Markdown（フロントマター + プロンプト）",
+      "history": "履歴",
+      "useVersion": "この版を使う",
+      "agent": {
+        "title": "サブエージェント",
+        "description": "サブエージェントのライブラリ。有効にしたアプリの ~/.claude/agents や OpenCode の agents フォルダーに書き込みます。自分で書いたファイルは上書き・削除しません。",
+        "newTitle": "新しいサブエージェント"
+      },
+      "command": {
+        "title": "スラッシュコマンド",
+        "description": "コマンドのライブラリ。有効にしたアプリに Claude Code コマンド、Codex プロンプト、Gemini CLI コマンド（TOML）として書き込みます。Gemini CLI では $ARGUMENTS が {{args}} になります。",
+        "newTitle": "新しいスラッシュコマンド"
+      }
     }
   }
 }

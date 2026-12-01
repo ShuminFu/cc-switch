@@ -15,6 +15,7 @@ pub mod git_export;
 pub mod importers;
 pub mod key_rotation;
 pub mod launch;
+pub mod library;
 pub mod live_overlay;
 pub mod live_watch;
 pub mod local_models;

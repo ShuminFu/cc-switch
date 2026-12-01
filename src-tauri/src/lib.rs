@@ -711,6 +711,15 @@ pub fn run() {
             commands::set_session_search_enabled,
             commands::launch_session_terminal,
             commands::launch_session_with_provider,
+            // AG-06 / AG-07: subagent and slash-command libraries
+            commands::list_library_items,
+            commands::save_library_item,
+            commands::delete_library_item,
+            commands::set_library_item_enabled,
+            commands::import_library_items,
+            commands::list_library_versions,
+            commands::restore_library_version,
+            commands::set_library_item_in_project,
             // AG-11 / AG-12: session annotations and cleanup
             commands::list_session_annotations,
             commands::set_session_annotation,

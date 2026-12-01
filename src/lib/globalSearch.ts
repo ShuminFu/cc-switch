@@ -7,7 +7,13 @@
  * benchmarked (1,000 items must answer in well under 50 ms).
  */
 
-export type SearchKind = "provider" | "mcp" | "skill" | "prompt";
+export type SearchKind =
+  | "provider"
+  | "mcp"
+  | "skill"
+  | "prompt"
+  | "agent"
+  | "command";
 
 export interface SearchItem {
   kind: SearchKind;

@@ -3,11 +3,13 @@ import type { AppId } from "@/lib/api";
 import { HooksSection } from "./HooksSection";
 import { PermissionPresetsSection } from "./PermissionPresetsSection";
 import { CodexProfilesSection } from "./CodexProfilesSection";
+import { LibrarySection } from "./LibrarySection";
 
 /**
  * Agent settings that live next to the provider in the CLI's own config:
- * Claude Code hooks (AG-05), permission / sandbox presets (AG-08) and Codex
- * profiles (AG-04). CC Switch keeps them across provider switches.
+ * Claude Code hooks (AG-05), permission / sandbox presets (AG-08), Codex
+ * profiles (AG-04), and the subagent / slash-command libraries (AG-06,
+ * AG-07). CC Switch keeps them across provider switches.
  */
 export default function AgentConfigPage({ appId }: { appId: AppId }) {
   const { t } = useTranslation();
@@ -24,7 +26,11 @@ export default function AgentConfigPage({ appId }: { appId: AppId }) {
           <PermissionPresetsSection app={isClaude ? "claude" : "codex"} />
         )}
         {isCodex && <CodexProfilesSection />}
-        {!isClaude && !isCodex && (
+        {(isClaude || appId === "opencode") && <LibrarySection kind="agent" />}
+        {(isClaude || isCodex || appId === "gemini") && (
+          <LibrarySection kind="command" />
+        )}
+        {!["claude", "codex", "gemini", "opencode"].includes(appId) && (
           <p className="text-sm text-muted-foreground">
             {t("agentConfig.unsupported")}
           </p>

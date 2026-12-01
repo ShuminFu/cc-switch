@@ -3733,7 +3733,9 @@
         "provider": "Fournisseurs",
         "mcp": "Serveurs MCP",
         "skill": "Skills",
-        "prompt": "Prompts"
+        "prompt": "Prompts",
+        "agent": "Sous-agents",
+        "command": "Commandes slash"
       }
     },
     "onboarding": {
@@ -3939,7 +3941,9 @@
       "prompt": "Prompt",
       "profile": "Profil",
       "skill_repo": "Dépôt de skills",
-      "setting": "Paramètre"
+      "setting": "Paramètre",
+      "agent": "Sous-agent",
+      "command": "Commande slash"
     },
     "conflicts": {
       "title": "Résoudre les conflits de synchronisation",
@@ -4186,6 +4190,31 @@
       "empty": "Aucun fournisseur Codex pour l'instant.",
       "expose": "Exposer {{name}} comme profil Codex",
       "envKey": "Clé API depuis ${{name}}"
+    },
+    "library": {
+      "saved": "{{name}} enregistré",
+      "imported": "{{count}} importés, {{skipped}} déjà présents ignorés",
+      "addedToProject": "Ajouté à {{dir}}",
+      "importFrom": "Importer depuis {{app}}",
+      "new": "Nouveau",
+      "empty": "Rien pour l'instant. Créez-en un ou importez vos fichiers existants.",
+      "addToProject": "Ajouter à un projet…",
+      "enableFor": "Utiliser {{name}} dans {{app}}",
+      "edit": "Modifier",
+      "name": "Nom de fichier (sans extension)",
+      "content": "Markdown (front matter + prompt)",
+      "history": "Historique",
+      "useVersion": "Utiliser cette version",
+      "agent": {
+        "title": "Sous-agents",
+        "description": "Une bibliothèque de sous-agents, écrits dans ~/.claude/agents et le dossier agents d'OpenCode pour les applications activées. Vos propres fichiers ne sont jamais écrasés ni supprimés.",
+        "newTitle": "Nouveau sous-agent"
+      },
+      "command": {
+        "title": "Commandes slash",
+        "description": "Une bibliothèque de commandes, écrites comme commandes Claude Code, prompts Codex et commandes Gemini CLI (TOML) pour les applications activées. $ARGUMENTS devient {{args}} pour Gemini CLI.",
+        "newTitle": "Nouvelle commande slash"
+      }
     }
   }
 }

@@ -360,6 +360,15 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("set_permission_preset", vec![("app", s()), ("presetId?", opt(s())), ("projectDir?", opt(s()))], void()),
         cmd("list_codex_profiles", vec![], array(ty::<crate::services::codex_profiles::CodexProfileEntry>())),
         cmd("set_codex_profile_exposed", vec![("providerId", s()), ("exposed", boolean())], void()),
+        // commands/library.rs
+        cmd("list_library_items", vec![("kind", ty::<crate::database::dao::library::LibraryKind>())], array(ty::<crate::services::library::LibraryEntry>())),
+        cmd("save_library_item", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("item", ty::<crate::database::dao::library::LibraryItem>())], ty::<crate::database::dao::library::LibraryItem>()),
+        cmd("delete_library_item", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("id", s())], void()),
+        cmd("set_library_item_enabled", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("id", s()), ("app", s()), ("enabled", boolean())], ty::<crate::database::dao::library::LibraryItem>()),
+        cmd("import_library_items", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("app", s())], ty::<crate::services::library::LibraryImportResult>()),
+        cmd("list_library_versions", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("id", s())], array(ty::<crate::database::dao::library::LibraryVersion>())),
+        cmd("restore_library_version", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("id", s()), ("versionId", num())], ty::<crate::database::dao::library::LibraryItem>()),
+        cmd("set_library_item_in_project", vec![("kind", ty::<crate::database::dao::library::LibraryKind>()), ("id", s()), ("app", s()), ("projectDir", s()), ("enabled", boolean())], void()),
         // commands/session_manager.rs
         cmd("delete_session", vec![("providerId", s()), ("sessionId", s()), ("sourcePath", s())], boolean()),
         cmd_untyped("delete_sessions", vec![("items", array(unknown()))]),

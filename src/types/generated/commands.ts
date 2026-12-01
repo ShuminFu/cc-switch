@@ -44,6 +44,11 @@ import type { ImportCandidate } from "./ImportCandidate";
 import type { IntegrityReport } from "./IntegrityReport";
 import type { KeyRotationResult } from "./KeyRotationResult";
 import type { KeyUsage } from "./KeyUsage";
+import type { LibraryEntry } from "./LibraryEntry";
+import type { LibraryImportResult } from "./LibraryImportResult";
+import type { LibraryItem } from "./LibraryItem";
+import type { LibraryKind } from "./LibraryKind";
+import type { LibraryVersion } from "./LibraryVersion";
 import type { LiveChangePreview } from "./LiveChangePreview";
 import type { LiveDrift } from "./LiveDrift";
 import type { LiveHook } from "./LiveHook";
@@ -444,6 +449,14 @@ export const commands = {
   setPermissionPreset: (args: { app: string; presetId?: string | null; projectDir?: string | null }) => invoke<void>("set_permission_preset", args),
   listCodexProfiles: () => invoke<CodexProfileEntry[]>("list_codex_profiles"),
   setCodexProfileExposed: (args: { providerId: string; exposed: boolean }) => invoke<void>("set_codex_profile_exposed", args),
+  listLibraryItems: (args: { kind: LibraryKind }) => invoke<LibraryEntry[]>("list_library_items", args),
+  saveLibraryItem: (args: { kind: LibraryKind; item: LibraryItem }) => invoke<LibraryItem>("save_library_item", args),
+  deleteLibraryItem: (args: { kind: LibraryKind; id: string }) => invoke<void>("delete_library_item", args),
+  setLibraryItemEnabled: (args: { kind: LibraryKind; id: string; app: string; enabled: boolean }) => invoke<LibraryItem>("set_library_item_enabled", args),
+  importLibraryItems: (args: { kind: LibraryKind; app: string }) => invoke<LibraryImportResult>("import_library_items", args),
+  listLibraryVersions: (args: { kind: LibraryKind; id: string }) => invoke<LibraryVersion[]>("list_library_versions", args),
+  restoreLibraryVersion: (args: { kind: LibraryKind; id: string; versionId: number }) => invoke<LibraryItem>("restore_library_version", args),
+  setLibraryItemInProject: (args: { kind: LibraryKind; id: string; app: string; projectDir: string; enabled: boolean }) => invoke<void>("set_library_item_in_project", args),
   deleteSession: (args: { providerId: string; sessionId: string; sourcePath: string }) => invoke<boolean>("delete_session", args),
   deleteSessions: <R = unknown>(args: { items: unknown[] }) => invoke<R>("delete_sessions", args),
   exportSession: (args: { providerId: string; sessionId: string; sourcePath: string; title?: string | null; projectDir?: string | null; format: "markdown" | "html"; mask: boolean }) => invoke<string | null>("export_session", args),

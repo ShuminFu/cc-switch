@@ -3733,7 +3733,9 @@
         "provider": "Proveedores",
         "mcp": "Servidores MCP",
         "skill": "Skills",
-        "prompt": "Prompts"
+        "prompt": "Prompts",
+        "agent": "Subagentes",
+        "command": "Comandos de barra"
       }
     },
     "onboarding": {
@@ -3939,7 +3941,9 @@
       "prompt": "Prompt",
       "profile": "Perfil",
       "skill_repo": "Repositorio de skills",
-      "setting": "Ajuste"
+      "setting": "Ajuste",
+      "agent": "Subagente",
+      "command": "Comando de barra"
     },
     "conflicts": {
       "title": "Resolver conflictos de sincronización",
@@ -4186,6 +4190,31 @@
       "empty": "Todavía no hay proveedores de Codex.",
       "expose": "Exponer {{name}} como perfil de Codex",
       "envKey": "Clave API desde ${{name}}"
+    },
+    "library": {
+      "saved": "{{name}} guardado",
+      "imported": "{{count}} importados, {{skipped}} ya existentes omitidos",
+      "addedToProject": "Añadido a {{dir}}",
+      "importFrom": "Importar de {{app}}",
+      "new": "Nuevo",
+      "empty": "Aún no hay nada. Crea uno o importa los archivos que ya tienes.",
+      "addToProject": "Añadir a un proyecto…",
+      "enableFor": "Usar {{name}} en {{app}}",
+      "edit": "Editar",
+      "name": "Nombre de archivo (sin extensión)",
+      "content": "Markdown (front matter + prompt)",
+      "history": "Historial",
+      "useVersion": "Usar esta versión",
+      "agent": {
+        "title": "Subagentes",
+        "description": "Una biblioteca de subagentes que se escriben en ~/.claude/agents y en la carpeta agents de OpenCode para las apps que actives. Tus propios archivos nunca se sobrescriben ni se eliminan.",
+        "newTitle": "Nuevo subagente"
+      },
+      "command": {
+        "title": "Comandos de barra",
+        "description": "Una biblioteca de comandos que se escriben como comandos de Claude Code, prompts de Codex y comandos de Gemini CLI (TOML) para las apps que actives. $ARGUMENTS se convierte en {{args}} en Gemini CLI.",
+        "newTitle": "Nuevo comando de barra"
+      }
     }
   }
 }

@@ -798,6 +798,8 @@ pub(crate) fn post_apply_sync(db: &Arc<Database>) {
     if let Err(e) = crate::services::provider::ProviderService::sync_current_to_live(&state) {
         log::warn!("[sync] post-merge live sync failed: {e}");
     }
+    // AG-06 / AG-07: write library items whose rows arrived or changed.
+    crate::services::library::resync_all(db);
     if let Err(e) = crate::settings::reload_settings() {
         log::warn!("[sync] settings reload failed: {e}");
     }

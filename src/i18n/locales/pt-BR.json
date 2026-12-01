@@ -3733,7 +3733,9 @@
         "provider": "Provedores",
         "mcp": "Servidores MCP",
         "skill": "Skills",
-        "prompt": "Prompts"
+        "prompt": "Prompts",
+        "agent": "Subagentes",
+        "command": "Comandos de barra"
       }
     },
     "onboarding": {
@@ -3939,7 +3941,9 @@
       "prompt": "Prompt",
       "profile": "Perfil",
       "skill_repo": "Repositório de skills",
-      "setting": "Configuração"
+      "setting": "Configuração",
+      "agent": "Subagente",
+      "command": "Comando de barra"
     },
     "conflicts": {
       "title": "Resolver conflitos de sincronização",
@@ -4186,6 +4190,31 @@
       "empty": "Ainda não há provedores do Codex.",
       "expose": "Expor {{name}} como perfil do Codex",
       "envKey": "Chave de API de ${{name}}"
+    },
+    "library": {
+      "saved": "{{name}} salvo",
+      "imported": "{{count}} importados, {{skipped}} já existentes ignorados",
+      "addedToProject": "Adicionado a {{dir}}",
+      "importFrom": "Importar do {{app}}",
+      "new": "Novo",
+      "empty": "Nada aqui ainda. Crie um ou importe os arquivos que você já tem.",
+      "addToProject": "Adicionar a um projeto…",
+      "enableFor": "Usar {{name}} no {{app}}",
+      "edit": "Editar",
+      "name": "Nome do arquivo (sem extensão)",
+      "content": "Markdown (front matter + prompt)",
+      "history": "Histórico",
+      "useVersion": "Usar esta versão",
+      "agent": {
+        "title": "Subagentes",
+        "description": "Uma biblioteca de subagentes, gravados em ~/.claude/agents e na pasta agents do OpenCode para os apps que você ativar. Arquivos criados por você nunca são sobrescritos nem removidos.",
+        "newTitle": "Novo subagente"
+      },
+      "command": {
+        "title": "Comandos de barra",
+        "description": "Uma biblioteca de comandos, gravados como comandos do Claude Code, prompts do Codex e comandos do Gemini CLI (TOML) para os apps que você ativar. $ARGUMENTS vira {{args}} no Gemini CLI.",
+        "newTitle": "Novo comando de barra"
+      }
     }
   }
 }

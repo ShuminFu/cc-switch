@@ -23,7 +23,14 @@ import { search, type SearchItem, type SearchKind } from "@/lib/globalSearch";
 import { useGlobalSearchIndex } from "@/hooks/useGlobalSearchIndex";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
-const KIND_ORDER: SearchKind[] = ["provider", "mcp", "skill", "prompt"];
+const KIND_ORDER: SearchKind[] = [
+  "provider",
+  "mcp",
+  "skill",
+  "prompt",
+  "agent",
+  "command",
+];
 
 const itemKey = (item: SearchItem) =>
   `${item.kind}:${item.app ?? ""}:${item.id}`;
@@ -50,6 +57,10 @@ async function saveTags(item: SearchItem, tags: string[]) {
       return;
     case "prompt":
       await uxApi.setResourceTags("prompt", `${item.app}/${item.id}`, tags);
+      return;
+    case "agent":
+    case "command":
+      // AG-06 / AG-07: library items carry no tags yet.
       return;
   }
 }

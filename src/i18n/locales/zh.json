@@ -3733,7 +3733,9 @@
         "provider": "供应商",
         "mcp": "MCP 服务器",
         "skill": "技能",
-        "prompt": "提示词"
+        "prompt": "提示词",
+        "agent": "子代理",
+        "command": "斜杠命令"
       }
     },
     "onboarding": {
@@ -3939,7 +3941,9 @@
       "prompt": "提示词",
       "profile": "项目",
       "skill_repo": "Skill 仓库",
-      "setting": "设置"
+      "setting": "设置",
+      "agent": "子代理",
+      "command": "斜杠命令"
     },
     "conflicts": {
       "title": "处理同步冲突",
@@ -4186,6 +4190,31 @@
       "empty": "还没有 Codex 供应商。",
       "expose": "将 {{name}} 暴露为 Codex profile",
       "envKey": "API Key 来自 ${{name}}"
+    },
+    "library": {
+      "saved": "已保存 {{name}}",
+      "imported": "已导入 {{count}} 个，跳过 {{skipped}} 个已存在的条目",
+      "addedToProject": "已添加到 {{dir}}",
+      "importFrom": "从 {{app}} 导入",
+      "new": "新建",
+      "empty": "暂无条目。新建一个或导入已有文件。",
+      "addToProject": "添加到项目…",
+      "enableFor": "在 {{app}} 中使用 {{name}}",
+      "edit": "编辑",
+      "name": "文件名（不含扩展名）",
+      "content": "Markdown（front matter + 提示词）",
+      "history": "历史版本",
+      "useVersion": "使用此版本",
+      "agent": {
+        "title": "子代理",
+        "description": "统一的子代理库，按启用的应用写入 ~/.claude/agents 和 OpenCode 的 agents 目录。你自己写的文件不会被覆盖或删除。",
+        "newTitle": "新建子代理"
+      },
+      "command": {
+        "title": "斜杠命令",
+        "description": "统一的命令库，按启用的应用写成 Claude Code 命令、Codex prompts 和 Gemini CLI 命令（TOML）。$ARGUMENTS 在 Gemini CLI 中会变为 {{args}}。",
+        "newTitle": "新建斜杠命令"
+      }
     }
   }
 }

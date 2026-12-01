@@ -3733,7 +3733,9 @@
         "provider": "供應商",
         "mcp": "MCP 伺服器",
         "skill": "技能",
-        "prompt": "提示詞"
+        "prompt": "提示詞",
+        "agent": "子代理",
+        "command": "斜線指令"
       }
     },
     "onboarding": {
@@ -3939,7 +3941,9 @@
       "prompt": "提示詞",
       "profile": "專案",
       "skill_repo": "Skill 儲存庫",
-      "setting": "設定"
+      "setting": "設定",
+      "agent": "子代理",
+      "command": "斜線指令"
     },
     "conflicts": {
       "title": "處理同步衝突",
@@ -4186,6 +4190,31 @@
       "empty": "還沒有 Codex 供應商。",
       "expose": "將 {{name}} 公開為 Codex profile",
       "envKey": "API Key 來自 ${{name}}"
+    },
+    "library": {
+      "saved": "已儲存 {{name}}",
+      "imported": "已匯入 {{count}} 個，略過 {{skipped}} 個已存在的項目",
+      "addedToProject": "已新增到 {{dir}}",
+      "importFrom": "從 {{app}} 匯入",
+      "new": "新增",
+      "empty": "尚無項目。新增一個或匯入已有的檔案。",
+      "addToProject": "新增到專案…",
+      "enableFor": "在 {{app}} 中使用 {{name}}",
+      "edit": "編輯",
+      "name": "檔名（不含副檔名）",
+      "content": "Markdown（front matter + 提示詞）",
+      "history": "歷史版本",
+      "useVersion": "使用此版本",
+      "agent": {
+        "title": "子代理",
+        "description": "統一的子代理庫，依啟用的應用寫入 ~/.claude/agents 與 OpenCode 的 agents 資料夾。你自己寫的檔案不會被覆寫或刪除。",
+        "newTitle": "新增子代理"
+      },
+      "command": {
+        "title": "斜線指令",
+        "description": "統一的指令庫，依啟用的應用寫成 Claude Code 指令、Codex prompts 與 Gemini CLI 指令（TOML）。$ARGUMENTS 在 Gemini CLI 中會變為 {{args}}。",
+        "newTitle": "新增斜線指令"
+      }
     }
   }
 }

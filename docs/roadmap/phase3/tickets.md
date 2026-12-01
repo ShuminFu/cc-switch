@@ -599,8 +599,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Import → edit → disable → enable round-trips the file byte-for-byte when unchanged.
-- [ ] Agents appear in sync records, global search and team bundles.
+- [x] Import → edit → disable → enable round-trips the file byte-for-byte when unchanged.
+- [x] Agents appear in sync records, global search and team bundles.
 
 **Depends on:** —
 
@@ -621,7 +621,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A command enabled for three apps produces three valid files (golden tests); disabling removes only CC Switch-owned files.
+- [x] A command enabled for three apps produces three valid files (golden tests); disabling removes only CC Switch-owned files.
 
 **Depends on:** —
 

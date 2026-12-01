@@ -315,6 +315,11 @@ function App() {
       const app = item.app as AppId | undefined;
       if (app && APP_IDS.includes(app)) setActiveApp(app);
       navigate(item.kind === "provider" ? "providers" : "prompts");
+    } else if (item.kind === "agent" || item.kind === "command") {
+      // AG-06 / AG-07: the libraries live on the agent settings page.
+      const app = item.app as AppId | undefined;
+      if (app && APP_IDS.includes(app)) setActiveApp(app);
+      navigate("agentConfig");
     } else {
       navigate(item.kind === "mcp" ? "mcp" : "skills");
     }
