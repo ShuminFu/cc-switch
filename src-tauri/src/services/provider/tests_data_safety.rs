@@ -335,3 +335,165 @@ fn fix27_unresolved_references_are_kept_and_marked() {
         .expect("live");
     assert!(live.contains("sk-b"), "live untouched: {live}");
 }
+
+fn opencode(id: &str) -> Provider {
+    Provider::with_id(
+        id.into(),
+        format!("Provider {id}"),
+        json!({
+            "npm": "@ai-sdk/openai-compatible",
+            "name": format!("Provider {id}"),
+            "options": {"baseURL": "https://api.example.com/v1", "apiKey": "test-key"},
+            "models": {"gpt-4o": {"name": "GPT-4o"}}
+        }),
+        None,
+    )
+}
+
+/// FIX-25: concurrent switches for an app without proxy takeover (OpenCode)
+/// are serialized by the per-app lock.
+#[test]
+#[serial]
+fn fix25_concurrent_switches_for_non_takeover_app_serialize() {
+    use super::switch::test_hooks::{DELAY_MS, MAX_IN_FLIGHT};
+    use std::sync::atomic::Ordering;
+    let _home = Home::new();
+    let state = Arc::new(state());
+    for id in ["fix25-o1", "fix25-o2", "fix25-o3", "fix25-o4"] {
+        state
+            .db
+            .save_provider("opencode", &opencode(id))
+            .expect("save");
+    }
+    assert!(crate::services::app_registry::get(&AppType::OpenCode)
+        .takeover()
+        .is_none());
+    DELAY_MS.store(50, Ordering::SeqCst);
+    MAX_IN_FLIGHT.store(0, Ordering::SeqCst);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let results = rt.block_on(async {
+        let mut handles = Vec::new();
+        for id in ["fix25-o1", "fix25-o2", "fix25-o3", "fix25-o4"] {
+            let state = state.clone();
+            handles.push(tokio::spawn(async move {
+                ProviderService::switch(&state, AppType::OpenCode, id).await
+            }));
+        }
+        let mut out = Vec::new();
+        for h in handles {
+            out.push(h.await.expect("join"));
+        }
+        out
+    });
+    DELAY_MS.store(0, Ordering::SeqCst);
+    for r in results {
+        r.expect("switch");
+    }
+    assert_eq!(
+        MAX_IN_FLIGHT.load(Ordering::SeqCst),
+        1,
+        "switches overlapped"
+    );
+}
+
+/// FIX-25: when the live write fails, the backfill, the device setting, the DB
+/// current flag and the live file are all rolled back.
+#[test]
+#[serial]
+fn fix25_failing_live_write_leaves_db_settings_and_live_unchanged() {
+    use super::switch::test_hooks::FAIL_AFTER_LIVE_WRITE;
+    let home = Home::new();
+    let state = state();
+    state
+        .db
+        .save_provider("claude", &claude("a", "sk-a"))
+        .expect("a");
+    state
+        .db
+        .save_provider("claude", &claude("b", "sk-b"))
+        .expect("b");
+    block_on(ProviderService::switch(&state, AppType::Claude, "a")).expect("switch a");
+
+    // The user edits live, so the backfill would change provider a's row.
+    let live_path = home.dir.path().join(".claude").join("settings.json");
+    let mut live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&live_path).expect("live")).expect("json");
+    live["env"]["ANTHROPIC_MODEL"] = json!("edited-in-live");
+    crate::config::write_json_file(&live_path, &live).expect("edit live");
+
+    let live_before = std::fs::read(&live_path).expect("live bytes");
+    let row_before: serde_json::Value =
+        serde_json::from_str(&raw_row(&state.db, "a").0).expect("row json");
+    let local_before = crate::settings::get_current_provider(&AppType::Claude);
+    let db_before = state.db.get_current_provider("claude").expect("db current");
+    assert_eq!(db_before.as_deref(), Some("a"));
+
+    FAIL_AFTER_LIVE_WRITE.with(|f| f.set(true));
+    let err = block_on(ProviderService::switch(&state, AppType::Claude, "b"));
+    FAIL_AFTER_LIVE_WRITE.with(|f| f.set(false));
+    assert!(err.is_err());
+
+    assert_eq!(std::fs::read(&live_path).expect("live"), live_before);
+    let row_after: serde_json::Value =
+        serde_json::from_str(&raw_row(&state.db, "a").0).expect("row json");
+    assert_eq!(row_after, row_before, "backfill rolled back");
+    assert_eq!(
+        crate::settings::get_current_provider(&AppType::Claude),
+        local_before
+    );
+    assert_eq!(
+        state.db.get_current_provider("claude").expect("db"),
+        db_before
+    );
+
+    // and without the fault the same switch goes through
+    block_on(ProviderService::switch(&state, AppType::Claude, "b")).expect("switch b");
+    assert_eq!(
+        state
+            .db
+            .get_current_provider("claude")
+            .expect("db")
+            .as_deref(),
+        Some("b")
+    );
+}
+
+/// FIX-25: a DB error while checking for takeover aborts the switch instead of
+/// being read as "not taken over".
+#[test]
+#[serial]
+fn fix25_db_error_aborts_the_switch() {
+    let home = Home::new();
+    let state = state();
+    state
+        .db
+        .save_provider("claude", &claude("a", "sk-a"))
+        .expect("a");
+    state
+        .db
+        .save_provider("claude", &claude("b", "sk-b"))
+        .expect("b");
+    block_on(ProviderService::switch(&state, AppType::Claude, "a")).expect("switch a");
+    let live_path = home.dir.path().join(".claude").join("settings.json");
+    let live_before = std::fs::read(&live_path).expect("live");
+    {
+        let conn = state.db.conn.lock().expect("conn");
+        conn.execute("DROP TABLE proxy_live_backup", [])
+            .expect("break the backup table");
+    }
+    let err = block_on(ProviderService::switch(&state, AppType::Claude, "b"));
+    assert!(err.is_err(), "{err:?}");
+    assert_eq!(std::fs::read(&live_path).expect("live"), live_before);
+    assert_eq!(
+        state
+            .db
+            .get_current_provider("claude")
+            .expect("db")
+            .as_deref(),
+        Some("a")
+    );
+}
