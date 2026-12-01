@@ -87,11 +87,71 @@ export function findFallbacks(source, fileName = "x.tsx") {
   return found;
 }
 
+// I18N-04: user-facing text in plain .ts modules (zod messages, thrown
+// errors, error classification) must come from the catalogs too. Data tables
+// (presets, vendor lists, icon metadata), tests and log calls are exempt; a
+// deliberate literal is marked with a `// i18n-allow-cjk: <reason>` comment
+// on the same or the previous line.
+const CJK_EXEMPT_DIRS = ["src/config/", "src/icons/", "src/i18n/"];
+const ALLOW_MARKER = /\/\/\s*i18n-allow-cjk\b/;
+
+function isLogCall(node) {
+  for (let p = node.parent; p && !ts.isSourceFile(p); p = p.parent) {
+    if (ts.isCallExpression(p)) {
+      return /^(logger|console)\.\w+$/.test(p.expression.getText());
+    }
+  }
+  return false;
+}
+
+export function findCjkLiterals(source, fileName = "x.ts") {
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const lines = source.split("\n");
+  const found = [];
+  (function visit(node) {
+    if (
+      (ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateExpression(node)) &&
+      CJK.test(node.getText()) &&
+      !isLogCall(node)
+    ) {
+      const line = sf.getLineAndCharacterOfPosition(node.getStart()).line;
+      const allowed =
+        ALLOW_MARKER.test(lines[line] ?? "") ||
+        ALLOW_MARKER.test(lines[line - 1] ?? "");
+      if (!allowed) found.push({ line: line + 1, reason: "CJK literal in .ts" });
+      return;
+    }
+    ts.forEachChild(node, visit);
+  })(sf);
+  return found;
+}
+
+export function cjkLiteralTargets(files) {
+  return files.filter((file) => {
+    const rel = path.relative(root, file).split(path.sep).join("/");
+    return (
+      rel.endsWith(".ts") &&
+      !rel.endsWith(".d.ts") &&
+      !/\.test\.ts$/.test(rel) &&
+      !CJK_EXEMPT_DIRS.some((dir) => rel.startsWith(dir))
+    );
+  });
+}
+
 export function check() {
   const problems = [];
-  for (const file of walk(path.join(root, "src"))) {
+  const files = walk(path.join(root, "src"));
+  for (const file of files) {
     const rel = path.relative(root, file);
     for (const f of findFallbacks(fs.readFileSync(file, "utf8"), file)) {
+      problems.push(`${rel}:${f.line} ${f.reason}`);
+    }
+  }
+  for (const file of cjkLiteralTargets(files)) {
+    const rel = path.relative(root, file);
+    for (const f of findCjkLiterals(fs.readFileSync(file, "utf8"), file)) {
       problems.push(`${rel}:${f.line} ${f.reason}`);
     }
   }

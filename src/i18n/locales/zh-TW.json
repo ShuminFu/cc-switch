@@ -3211,5 +3211,33 @@
     "showSecret": "顯示",
     "hideSecret": "隱藏",
     "fullScreenPanelDescription": "按 Esc 或返回按鈕即可返回。"
+  },
+  "validation": {
+    "commandRequired": "stdio 類型需填寫 command",
+    "commonConfigApplyFailed": "設定 JSON 解析失敗，無法套用通用設定",
+    "configMustBeObject": "需為單一物件設定",
+    "configRequired": "請填寫設定內容",
+    "fieldCommonSnippet": "通用設定片段",
+    "fieldConfig": "設定",
+    "fieldExtractedConfig": "擷取的設定",
+    "fieldJsonInvalid": "{{field}}：JSON 格式錯誤，請檢查語法",
+    "fieldMustBeObject": "{{field}}必須是 JSON 物件",
+    "jsonInvalid": "JSON 格式錯誤",
+    "jsonInvalidAtLine": "JSON 格式錯誤：第 {{line}} 行，第 {{column}} 欄",
+    "jsonInvalidAtPosition": "JSON 格式錯誤：{{detail}}（位置：{{position}}）",
+    "jsonInvalidDetail": "JSON 格式錯誤：{{detail}}",
+    "pathRequired": "路徑不能為空",
+    "serverIdRequired": "請輸入伺服器 ID",
+    "serverMustBeObject": "伺服器設定必須是物件",
+    "stdioNeedsCommand": "stdio 類型的 MCP 伺服器必須包含 command 欄位",
+    "tomlEmpty": "TOML 內容不能為空",
+    "tomlFormatError": "TOML 格式錯誤",
+    "tomlInvalid": "TOML 無效：{{detail}}",
+    "tomlParseFailed": "TOML 解析失敗",
+    "tomlUnrecognized": "無法辨識的 TOML 格式。請提供單一 MCP 伺服器設定，或使用 [mcp_servers.<id>] 格式",
+    "typeNeedsUrl": "{{type}} 類型的 MCP 伺服器必須包含 url 欄位",
+    "unsupportedServerType": "不支援的 MCP 伺服器類型：{{type}}",
+    "urlInvalid": "請輸入有效的網址",
+    "urlRequiredForType": "{{type}} 類型需填寫 url"
   }
 }

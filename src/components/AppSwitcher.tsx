@@ -3,6 +3,7 @@ import type { VisibleApps } from "@/types";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { cn } from "@/lib/utils";
 import { Monitor, Terminal } from "lucide-react";
+import { APP_ORDER, APP_PRODUCT_NAMES } from "@/config/appLabels";
 
 const APP_BADGE_ICON: Partial<
   Record<AppId, { icon: typeof Terminal; offsetY?: number }>
@@ -18,16 +19,7 @@ interface AppSwitcherProps {
   compact?: boolean;
 }
 
-const ALL_APPS: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
+const ALL_APPS = APP_ORDER;
 const STORAGE_KEY = "cc-switch-last-app";
 
 export function AppSwitcher({
@@ -52,16 +44,7 @@ export function AppSwitcher({
     openclaw: "openclaw",
     hermes: "hermes",
   };
-  const appDisplayName: Record<AppId, string> = {
-    claude: "Claude Code",
-    "claude-desktop": "Claude Desktop",
-    codex: "Codex",
-    gemini: "Gemini",
-    grokbuild: "Grok Build",
-    opencode: "OpenCode",
-    openclaw: "OpenClaw",
-    hermes: "Hermes",
-  };
+  const appDisplayName = APP_PRODUCT_NAMES;
 
   // Filter apps based on visibility settings (default all visible)
   const appsToShow = ALL_APPS.filter((app) => {

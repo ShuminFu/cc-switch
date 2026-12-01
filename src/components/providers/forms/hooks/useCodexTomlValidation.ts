@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import TOML from "smol-toml";
+import i18n from "i18next";
 
 /**
  * Codex config.toml 格式校验 Hook
@@ -27,7 +28,9 @@ export function useCodexTomlValidation() {
       return true;
     } catch (error) {
       const errorMessage =
-        error instanceof Error ? error.message : "TOML 格式错误";
+        error instanceof Error
+          ? error.message
+          : i18n.t("validation.tomlFormatError");
       setConfigError(errorMessage);
       return false;
     }

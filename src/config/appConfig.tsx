@@ -7,6 +7,7 @@ import {
   OpenClawIcon,
 } from "@/components/BrandIcons";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { APP_LABELS, APP_ORDER } from "./appLabels";
 
 export interface AppConfig {
   label: string;
@@ -15,16 +16,8 @@ export interface AppConfig {
   badgeClass: string;
 }
 
-export const APP_IDS: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
+/** REF-27: the order lives in appLabels.ts (shared with non-React code). */
+export const APP_IDS: AppId[] = [...APP_ORDER];
 
 /** App IDs shown in Skills panels (excludes OpenClaw — it doesn't support Skills) */
 export const SKILLS_APP_IDS: AppId[] = [
@@ -41,7 +34,7 @@ export const MCP_APP_IDS: AppId[] = [...SKILLS_APP_IDS];
 
 export const APP_ICON_MAP: Record<AppId, AppConfig> = {
   claude: {
-    label: "Claude",
+    label: APP_LABELS["claude"],
     icon: <ClaudeIcon size={14} />,
     activeClass:
       "bg-orange-500/10 ring-1 ring-orange-500/20 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400",
@@ -49,7 +42,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-orange-500/10 text-orange-700 dark:text-orange-300 hover:bg-orange-500/20 border-0 gap-1.5",
   },
   "claude-desktop": {
-    label: "Claude Desktop",
+    label: APP_LABELS["claude-desktop"],
     icon: <ClaudeIcon size={14} />,
     activeClass:
       "bg-amber-500/10 ring-1 ring-amber-500/20 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300",
@@ -57,7 +50,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 border-0 gap-1.5",
   },
   codex: {
-    label: "Codex",
+    label: APP_LABELS["codex"],
     icon: <CodexIcon size={14} />,
     activeClass:
       "bg-green-500/10 ring-1 ring-green-500/20 hover:bg-green-500/20 text-green-600 dark:text-green-400",
@@ -65,7 +58,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-green-500/10 text-green-700 dark:text-green-300 hover:bg-green-500/20 border-0 gap-1.5",
   },
   gemini: {
-    label: "Gemini",
+    label: APP_LABELS["gemini"],
     icon: <GeminiIcon size={14} />,
     activeClass:
       "bg-blue-500/10 ring-1 ring-blue-500/20 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400",
@@ -73,7 +66,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20 border-0 gap-1.5",
   },
   grokbuild: {
-    label: "Grok Build",
+    label: APP_LABELS["grokbuild"],
     icon: (
       <ProviderIcon
         icon="grok"
@@ -88,7 +81,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 border-0 gap-1.5",
   },
   opencode: {
-    label: "OpenCode",
+    label: APP_LABELS["opencode"],
     icon: (
       <ProviderIcon
         icon="opencode"
@@ -103,7 +96,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 border-0 gap-1.5",
   },
   openclaw: {
-    label: "OpenClaw",
+    label: APP_LABELS["openclaw"],
     icon: <OpenClawIcon size={14} />,
     activeClass:
       "bg-rose-500/10 ring-1 ring-rose-500/20 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400",
@@ -111,7 +104,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 border-0 gap-1.5",
   },
   hermes: {
-    label: "Hermes",
+    label: APP_LABELS["hermes"],
     icon: (
       <ProviderIcon
         icon="hermes"

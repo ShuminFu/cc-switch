@@ -3211,5 +3211,33 @@
     "showSecret": "表示",
     "hideSecret": "非表示",
     "fullScreenPanelDescription": "Esc キーまたは戻るボタンで戻ります。"
+  },
+  "validation": {
+    "commandRequired": "stdio タイプには command が必要です",
+    "commonConfigApplyFailed": "設定 JSON を解析できないため、共通設定を適用できません",
+    "configMustBeObject": "設定は単一の JSON オブジェクトである必要があります",
+    "configRequired": "設定内容を入力してください",
+    "fieldCommonSnippet": "共通設定スニペット",
+    "fieldConfig": "設定",
+    "fieldExtractedConfig": "抽出した設定",
+    "fieldJsonInvalid": "{{field}}：JSON の形式が正しくありません。構文を確認してください",
+    "fieldMustBeObject": "{{field}}は JSON オブジェクトである必要があります",
+    "jsonInvalid": "JSON の形式が正しくありません",
+    "jsonInvalidAtLine": "JSON の形式が正しくありません：{{line}} 行目 {{column}} 列",
+    "jsonInvalidAtPosition": "JSON の形式が正しくありません：{{detail}}（位置：{{position}}）",
+    "jsonInvalidDetail": "JSON の形式が正しくありません：{{detail}}",
+    "pathRequired": "パスを入力してください",
+    "serverIdRequired": "サーバー ID を入力してください",
+    "serverMustBeObject": "サーバー設定はオブジェクトである必要があります",
+    "stdioNeedsCommand": "stdio タイプの MCP サーバーには command フィールドが必要です",
+    "tomlEmpty": "TOML の内容が空です",
+    "tomlFormatError": "TOML の形式が正しくありません",
+    "tomlInvalid": "TOML が無効です：{{detail}}",
+    "tomlParseFailed": "TOML を解析できませんでした",
+    "tomlUnrecognized": "認識できない TOML 形式です。単一の MCP サーバー設定を指定するか、[mcp_servers.<id>] 形式を使用してください",
+    "typeNeedsUrl": "{{type}} タイプの MCP サーバーには url フィールドが必要です",
+    "unsupportedServerType": "サポートされていない MCP サーバータイプ：{{type}}",
+    "urlInvalid": "有効な URL を入力してください",
+    "urlRequiredForType": "{{type}} タイプには URL が必要です"
   }
 }

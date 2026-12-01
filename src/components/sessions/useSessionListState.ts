@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSessionSearch } from "@/hooks/useSessionSearch";
 import type { SessionMeta } from "@/types";
+import type { AppId } from "@/lib/api/types";
 import {
   getSessionDirectoryGroupKey,
   getSessionKey,
@@ -13,15 +14,8 @@ const SESSION_LIST_VIEW_MODE_STORAGE_KEY =
 const SESSION_GROUP_EXPANSION_STORAGE_KEY =
   "cc-switch.sessionManager.groupExpansionState";
 
-export type ProviderFilter =
-  | "all"
-  | "codex"
-  | "grokbuild"
-  | "claude"
-  | "opencode"
-  | "openclaw"
-  | "gemini"
-  | "hermes";
+/** REF-27: every app with sessions (all but Claude Desktop), from AppId. */
+export type ProviderFilter = "all" | Exclude<AppId, "claude-desktop">;
 
 export type SessionListViewMode = "flat" | "grouped";
 

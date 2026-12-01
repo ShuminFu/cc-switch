@@ -37,6 +37,11 @@ export const queryKeys = {
     lanClientsEnabled: ["proxy", "lanClientsEnabled"] as const,
     clientTokens: ["proxy", "clientTokens"] as const,
   },
+  /** REF-27: prompts are react-query data like everything else. */
+  prompts: {
+    all: ["prompts"] as const,
+    byApp: (appId: string) => ["prompts", appId] as const,
+  },
   claudeDesktopStatus: ["claudeDesktopStatus"] as const,
   claudeDesktopDefaultRoutes: ["claudeDesktopDefaultRoutes"] as const,
   modelsDevPricing: ["models-dev-pricing"] as const,

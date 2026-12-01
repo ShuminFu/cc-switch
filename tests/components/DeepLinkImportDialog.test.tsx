@@ -50,11 +50,13 @@ const providerRequest = (
 });
 
 function renderDialog() {
+  const client = createTestQueryClient();
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={client}>
       <DeepLinkImportDialog />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 async function receive(request: DeepLinkImportRequest) {
@@ -273,14 +275,15 @@ describe("DeepLinkImportDialog", () => {
     expect(deeplinkMock.importFromDeeplink).toHaveBeenCalledTimes(1);
   });
 
-  it("broadcasts prompt imports for the prompt panel", async () => {
+  it("refreshes the imported app's prompts through react-query (REF-27)", async () => {
     deeplinkMock.importFromDeeplink.mockResolvedValue({
       type: "prompt",
       id: "x",
     });
     const listener = vi.fn();
     window.addEventListener("prompt-imported", listener);
-    renderDialog();
+    const client = renderDialog();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
     await receive({
       version: "v1",
       resource: "prompt",
@@ -292,10 +295,13 @@ describe("DeepLinkImportDialog", () => {
     expect(screen.getByText("deeplink.importPrompt")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "deeplink.import" }));
 
-    await waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
-    expect((listener.mock.calls[0][0] as CustomEvent).detail).toEqual({
-      app: "codex",
-    });
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: ["prompts", "codex"],
+      }),
+    );
+    // no window CustomEvent any more
+    expect(listener).not.toHaveBeenCalled();
     window.removeEventListener("prompt-imported", listener);
   });
 

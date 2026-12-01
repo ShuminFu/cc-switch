@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
 import type { ProviderHealth } from "@/types/proxy";
+import { appLabel } from "@/config/appLabels";
 
 // ========== 熔断器 Hooks ==========
 
@@ -124,12 +125,16 @@ export function useCircuitBreakerStats(providerId: string, appType: string) {
 /**
  * 获取故障转移队列
  */
-export function useFailoverQueue(appType: string) {
-  return useQuery({
+export function failoverQueueQueryOptions(appType: string) {
+  return {
     queryKey: queryKeys.failover.queue(appType),
     queryFn: () => failoverApi.getFailoverQueue(appType),
     enabled: !!appType,
-  });
+  };
+}
+
+export function useFailoverQueue(appType: string) {
+  return useQuery(failoverQueueQueryOptions(appType));
 }
 
 /**
@@ -256,22 +261,15 @@ export function useSetAutoFailoverEnabled() {
     },
 
     onSuccess: (_data, variables) => {
-      const appLabel =
-        variables.appType === "claude"
-          ? "Claude"
-          : variables.appType === "codex"
-            ? "Codex"
-            : variables.appType === "grokbuild"
-              ? "Grok Build"
-              : "Gemini";
+      const label = appLabel(variables.appType);
 
       toast.success(
         variables.enabled
           ? t("failover.enabled", {
-              app: appLabel,
+              app: label,
             })
           : t("failover.disabled", {
-              app: appLabel,
+              app: label,
             }),
         { closeButton: true },
       );

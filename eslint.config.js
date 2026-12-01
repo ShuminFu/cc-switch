@@ -47,7 +47,8 @@ const appIdComparisonSelectors = ["appId", "appType"].flatMap((name) =>
       `[${side}.property.name='${name}']`,
     ];
     return operand.map((match) => ({
-      selector: `BinaryExpression[operator=/^[!=]==?$/]${match}[${other}.type='Literal']`,
+      // "all" is a filter sentinel, not an app name
+      selector: `BinaryExpression[operator=/^[!=]==?$/]${match}[${other}.type='Literal'][${other}.value!='all']`,
       message: `Read a per-app trait (src/config/appCapabilities.ts, src/config/appTraits.ts or forms/adapters/appTraits.ts) instead of comparing ${name} with an app name.`,
     }));
   }),
@@ -120,7 +121,13 @@ export default tseslint.config(
   },
   {
     // REF-10: no per-app branching in the provider UI
-    files: ["src/components/providers/**/*.{ts,tsx}"],
+    // REF-27: nor in the proxy UI, the query layer and the hooks
+    files: [
+      "src/components/providers/**/*.{ts,tsx}",
+      "src/components/proxy/**/*.{ts,tsx}",
+      "src/lib/query/**/*.{ts,tsx}",
+      "src/hooks/**/*.{ts,tsx}",
+    ],
     rules: {
       "no-restricted-syntax": [
         "error",
