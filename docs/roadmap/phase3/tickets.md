@@ -354,8 +354,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A test upgrades a snapshot-mode config and the next sync runs the merge path.
-- [ ] 0 matches for `SyncMode::Snapshot` outside the migration.
+- [x] A test upgrades a snapshot-mode config and the next sync runs the merge path.
+- [x] 0 matches for `SyncMode::Snapshot` outside the migration.
 
 **Depends on:** one release after TS-01 shipped
 
@@ -397,7 +397,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] 1,000 cases per property run in `cargo test` in < 30 s; shrunk failures are saved as regression fixtures.
+- [x] 1,000 cases per property run in `cargo test` in < 30 s; shrunk failures are saved as regression fixtures.
 
 **Depends on:** —
 
@@ -1648,7 +1648,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Two-device merge test: a routing rule created on A and a hook edited on B both arrive; conflicts surface in `SyncConflictDialog`.
+- [x] Two-device merge test: a routing rule created on A and a hook edited on B both arrive; conflicts surface in `SyncConflictDialog`.
 
 **Depends on:** —
 
@@ -1669,7 +1669,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A policy-locked budget cannot be edited or deleted in the UI or local API; unsubscribing unlocks it.
+- [x] A policy-locked budget cannot be edited or deleted in the UI or local API; unsubscribing unlocks it.
 
 **Depends on:** CL-01
 
@@ -1690,7 +1690,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Network errors keep the last result silently; an invalid signature records a warning event.
+- [x] Network errors keep the last result silently; an invalid signature records a warning event.
 
 **Depends on:** —
 
@@ -1711,7 +1711,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Parser tests reject non-HTTPS URLs (except `file:` in dev builds) and malformed keys.
+- [x] Parser tests reject non-HTTPS URLs (except `file:` in dev builds) and malformed keys.
 
 **Depends on:** —
 
@@ -1733,6 +1733,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 **Acceptance criteria**
 
 - [ ] A bundle signed in the app verifies with `catalog::verify` and with the `minisign` CLI.
+  _(`catalog::verify`: tested. The `minisign -V` check in `team_bundle/phase3_tests.rs` runs when the CLI is installed; it was not available in the build environment, so it still needs one run on a machine or CI image with `minisign`.)_
 
 **Depends on:** —
 
@@ -1753,7 +1754,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A new contract test suite runs against the memory and folder transports; two devices syncing through one folder converge (QA-02 fixtures).
+- [x] A new contract test suite runs against the memory and folder transports; two devices syncing through one folder converge (QA-02 fixtures).
 
 **Depends on:** —
 

@@ -24,3 +24,4 @@ We record significant technical decisions here (DX-06). Copy [0000-template.md](
 | [0018](0018-request-scoped-budgets-and-status-line.md) | Request-scoped budgets, rolling windows and the Claude Code status line |
 | [0019](0019-otlp-trace-export.md) | Hand-written OTLP/HTTP JSON trace export, recorded per attempt |
 | [0020](0020-passthrough-routes.md) | Passthrough routes (per provider) for additive and declarative apps |
+| [0021](0021-sync-scope-team-policies-and-folder-sync.md) | Sync of routing rules, proxy hooks and prompt history; team policies, in-app signing and folder sync |
