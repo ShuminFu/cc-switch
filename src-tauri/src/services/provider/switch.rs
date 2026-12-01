@@ -38,6 +38,9 @@ struct SwitchUndo {
     live_files: Vec<(std::path::PathBuf, Option<Vec<u8>>)>,
     /// The current provider's row before the backfill overwrote it.
     backfilled: Option<Provider>,
+    /// The `common_config_<app>` snippet before the switch: the backfill may
+    /// sync it from live before the live write.
+    common_config: Option<String>,
 }
 
 impl SwitchUndo {
@@ -58,6 +61,7 @@ impl SwitchUndo {
             db_current: state.db.get_current_provider(app_type.as_str())?,
             live_files,
             backfilled: None,
+            common_config: state.db.get_config_snippet(app_type.as_str())?,
         })
     }
 
@@ -91,6 +95,17 @@ impl SwitchUndo {
         if let Some(original) = &self.backfilled {
             if let Err(e) = state.db.save_provider(app_type.as_str(), original) {
                 log::error!("rollback: could not restore the backfilled provider: {e}");
+            }
+        }
+        match state.db.get_config_snippet(app_type.as_str()) {
+            Ok(now) if now == self.common_config => {}
+            _ => {
+                if let Err(e) = state
+                    .db
+                    .set_config_snippet(app_type.as_str(), self.common_config.clone())
+                {
+                    log::error!("rollback: could not restore the common config snippet: {e}");
+                }
             }
         }
     }

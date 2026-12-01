@@ -462,6 +462,65 @@ fn fix25_failing_live_write_leaves_db_settings_and_live_unchanged() {
     );
 }
 
+/// FIX-25: with common config enabled, the backfill first syncs the
+/// `common_config_<app>` snippet from live; a failed live write restores it.
+#[test]
+#[serial]
+fn fix25_failing_live_write_restores_the_common_config_snippet() {
+    use super::switch::test_hooks::FAIL_AFTER_LIVE_WRITE;
+    let home = Home::new();
+    let state = state();
+    let with_common = |id: &str, key: &str| {
+        let mut p = claude(id, key);
+        p.meta = Some(crate::provider::ProviderMeta {
+            common_config_enabled: Some(true),
+            ..Default::default()
+        });
+        p
+    };
+    state
+        .db
+        .save_provider("claude", &with_common("a", "sk-a"))
+        .expect("a");
+    state
+        .db
+        .save_provider("claude", &with_common("b", "sk-b"))
+        .expect("b");
+    let snippet = r#"{"includeCoAuthoredBy":false}"#.to_string();
+    state
+        .db
+        .set_config_snippet("claude", Some(snippet.clone()))
+        .expect("snippet");
+    block_on(ProviderService::switch(&state, AppType::Claude, "a")).expect("switch a");
+    let before = state.db.get_config_snippet("claude").expect("snippet");
+
+    // A shareable live edit makes the backfill rewrite the snippet.
+    let live_path = home.dir.path().join(".claude").join("settings.json");
+    let mut live: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&live_path).expect("live")).expect("json");
+    live["alwaysThinkingEnabled"] = json!(true);
+    crate::config::write_json_file(&live_path, &live).expect("edit live");
+
+    FAIL_AFTER_LIVE_WRITE.with(|f| f.set(true));
+    let err = block_on(ProviderService::switch(&state, AppType::Claude, "b"));
+    FAIL_AFTER_LIVE_WRITE.with(|f| f.set(false));
+    assert!(err.is_err());
+    assert_eq!(
+        state.db.get_config_snippet("claude").expect("snippet"),
+        before,
+        "common config snippet rolled back"
+    );
+
+    // Without the fault the same switch syncs the edit into the snippet.
+    block_on(ProviderService::switch(&state, AppType::Claude, "b")).expect("switch b");
+    let after = state
+        .db
+        .get_config_snippet("claude")
+        .expect("snippet")
+        .unwrap_or_default();
+    assert!(after.contains("alwaysThinkingEnabled"), "{after}");
+}
+
 /// FIX-25: a DB error while checking for takeover aborts the switch instead of
 /// being read as "not taken over".
 #[test]
