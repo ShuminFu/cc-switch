@@ -6,8 +6,7 @@ use cc_switch_lib::{
     Provider, ProviderMeta,
 };
 
-#[path = "support.rs"]
-mod support;
+use crate::support;
 use support::{
     create_test_state, create_test_state_with_config, enable_codex_official_auth_preservation,
     ensure_test_home, reset_test_fs, test_mutex,

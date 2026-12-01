@@ -17,8 +17,7 @@ use cc_switch_lib::cli::ops::{AsyncRunner, Notifier, Request, StateHandler};
 use cc_switch_lib::cli::{ipc, parse, run};
 use cc_switch_lib::{AppType, ProfileScope, Provider, ProviderService};
 
-#[path = "support.rs"]
-mod support;
+use crate::support;
 use support::{create_test_state, ensure_test_home, reset_test_fs, test_mutex};
 
 /// Records what the app would emit to the webview.

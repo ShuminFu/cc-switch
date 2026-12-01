@@ -15,8 +15,7 @@ use cc_switch_lib::{
     AppType, McpApps, McpServer, Provider, ProviderMeta, ProviderService,
 };
 
-#[path = "support.rs"]
-mod support;
+use crate::support;
 use support::{create_test_state, ensure_test_home, reset_test_fs, test_mutex};
 
 /// Small deterministic generator (xorshift64*).

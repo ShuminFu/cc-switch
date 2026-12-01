@@ -7,8 +7,7 @@ use cc_switch_lib::{
     MultiAppConfig, Provider, ProviderService,
 };
 
-#[path = "support.rs"]
-mod support;
+use crate::support;
 use std::collections::HashMap;
 use support::{
     create_test_state, create_test_state_with_config, enable_codex_official_auth_preservation,

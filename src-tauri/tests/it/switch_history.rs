@@ -9,8 +9,7 @@ use cc_switch_lib::{
     update_settings, AppSettings, AppType, Provider, ProviderService, RevertTarget, SwitchHistory,
 };
 
-#[path = "support.rs"]
-mod support;
+use crate::support;
 use support::{create_test_state, ensure_test_home, reset_test_fs, test_mutex};
 
 fn history() -> SwitchHistory {

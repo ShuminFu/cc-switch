@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use cc_switch_lib::{AppError, MultiAppConfig};
 
-mod support;
+use crate::support;
 use support::{ensure_test_home, reset_test_fs, test_mutex};
 
 fn cfg_path() -> PathBuf {

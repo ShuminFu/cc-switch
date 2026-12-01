@@ -12,7 +12,11 @@ rust-version = "1.95"
 
 [lib]
 name = "cc_switch_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# CCS-1421: desktop only. The staticlib/cdylib types are what Tauri's
+# mobile targets link; nothing here builds for mobile (there is no gen/
+# android or apple project), so they only slowed every build and test link.
+# Add them back with `tauri android init` / `tauri ios init`.
+crate-type = ["rlib"]
 doctest = false
 
 [features]

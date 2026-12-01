@@ -11,8 +11,7 @@ use cc_switch_lib::{
     Prompt, PromptService, Provider, ProviderService, SkillApps, SkillService,
 };
 
-#[path = "support.rs"]
-mod support;
+use crate::support;
 use support::{create_test_state, ensure_test_home, reset_test_fs, test_mutex};
 
 fn claude_provider(id: &str, token: &str) -> Provider {

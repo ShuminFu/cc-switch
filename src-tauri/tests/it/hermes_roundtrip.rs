@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use cc_switch_lib::{hermes_config, update_settings, AppSettings};
 
