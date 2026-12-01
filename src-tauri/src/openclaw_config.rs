@@ -320,8 +320,32 @@ pub(crate) fn rewrite_json5_root_sections(
         original_source: None,
         text,
     };
+    let existing_keys: Vec<String> = match &doc.text.value {
+        RtJSONValue::JSONObject {
+            key_value_pairs, ..
+        } => key_value_pairs
+            .iter()
+            .filter_map(|pair| json5_key_name(&pair.key).map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    };
     for (key, value) in updates {
         doc.set_root_section(key, value)?;
+    }
+    // JSONC 调用方（OpenCode）不接受 JSON5 的裸键：新增的根键一律加引号，已有的
+    // 键保持原样（FEAT-09 真实客户端冒烟测试发现：新增的 `provider` 被写成
+    // `provider: {`，OpenCode 因此拒绝加载整个配置）。
+    if let RtJSONValue::JSONObject {
+        key_value_pairs, ..
+    } = &mut doc.text.value
+    {
+        for pair in key_value_pairs.iter_mut() {
+            if let RtJSONValue::Identifier(name) = &pair.key {
+                if !existing_keys.contains(name) {
+                    pair.key = RtJSONValue::DoubleQuotedString(name.clone());
+                }
+            }
+        }
     }
     Ok(repair_block_comments(source, &doc.text.to_string()))
 }
@@ -1031,6 +1055,23 @@ mod tests {
         assert!(out.contains("\"/* not a comment */\""), "{out}");
         let parsed: serde_json::Value = json5::from_str(&out).unwrap();
         assert_eq!(parsed["a"], 2);
+    }
+
+    /// New root keys are quoted (OpenCode reads JSONC, not JSON5); existing
+    /// bare keys keep their spelling.
+    #[test]
+    fn new_root_keys_are_quoted_for_jsonc_callers() {
+        let src = "{\n  // c\n  \"$schema\": \"x\",\n  bare: 1\n}\n";
+        let out = rewrite_json5_root_sections(
+            src,
+            &[
+                ("provider", &serde_json::json!({"p1": {"a": 1}})),
+                ("bare", &serde_json::json!(2)),
+            ],
+        )
+        .unwrap();
+        assert!(out.contains("\"provider\":"), "{out}");
+        assert!(out.contains("bare: 2"), "{out}");
     }
 
     use super::*;
