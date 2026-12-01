@@ -316,7 +316,7 @@ describe("SettingsPage Component", () => {
     expect(importExportMock.resetStatus).toHaveBeenCalledTimes(1);
   });
 
-  it("should render general and advanced tabs and trigger child callbacks", () => {
+  it("should render general and advanced tabs and trigger child callbacks", async () => {
     const onOpenChange = vi.fn();
     // 设置 selectedFile 后，按钮显示 settings.import（可执行导入）
     importExportMock = createImportExportMock({
@@ -339,9 +339,11 @@ describe("SettingsPage Component", () => {
     });
 
     fireEvent.click(screen.getByText("settings.tabAdvanced"));
-    fireEvent.click(screen.getByText("settings.advanced.cloudSync.title"));
+    fireEvent.click(
+      await screen.findByText("settings.advanced.cloudSync.title"),
+    );
     expect(screen.getByText("webdav-sync-section:none")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("settings.advanced.data.title"));
+    fireEvent.click(await screen.findByText("settings.advanced.data.title"));
 
     // 有文件时，点击导入按钮执行 importConfig
     fireEvent.click(screen.getByRole("button", { name: /settings\.import/ }));
@@ -450,11 +452,13 @@ describe("SettingsPage Component", () => {
     expect(toastErrorMock).not.toHaveBeenCalled();
   });
 
-  it("should trigger directory management callbacks inside advanced tab", () => {
+  it("should trigger directory management callbacks inside advanced tab", async () => {
     renderSettingsPage();
 
     fireEvent.click(screen.getByText("settings.tabAdvanced"));
-    fireEvent.click(screen.getByText("settings.advanced.configDir.title"));
+    fireEvent.click(
+      await screen.findByText("settings.advanced.configDir.title"),
+    );
 
     fireEvent.click(screen.getByText("browse-directory"));
     expect(settingsMock.browseDirectory).toHaveBeenCalledWith("claude");

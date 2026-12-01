@@ -10,26 +10,15 @@ import {
   Download,
   Trash2,
 } from "lucide-react";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { useBackupManager } from "@/hooks/useBackupManager";
 import { BackupScheduleSection } from "./BackupScheduleSection";
+import { BackupPolicyFields } from "./BackupPolicyFields";
+import {
+  BackupDeleteDialog,
+  BackupRestoreDialog,
+} from "./BackupConfirmDialogs";
 import { extractErrorMessage, translateBackendError } from "@/utils/errorUtils";
 import { appLocale } from "@/lib/intlFormat";
 
@@ -155,94 +144,13 @@ export function BackupListSection({
     }
   };
 
-  const intervalValue = String(backupIntervalHours ?? 24);
-  const retainValue = String(backupRetainCount ?? 10);
-
   return (
     <div className="space-y-4">
-      {/* Backup policy settings */}
-      <div className="grid grid-cols-2 gap-4">
-        <div className="space-y-2">
-          <Label className="text-sm">
-            {t("settings.backupManager.intervalLabel")}
-          </Label>
-          <Select
-            value={intervalValue}
-            onValueChange={(v) =>
-              onSettingsChange({ backupIntervalHours: Number(v) })
-            }
-          >
-            <SelectTrigger
-              aria-label={t("settings.backupManager.intervalLabel")}
-              className="h-9"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="0">
-                {t("settings.backupManager.intervalDisabled")}
-              </SelectItem>
-              <SelectItem value="6">
-                {t("settings.backupManager.intervalHours", {
-                  hours: 6,
-                })}
-              </SelectItem>
-              <SelectItem value="12">
-                {t("settings.backupManager.intervalHours", {
-                  hours: 12,
-                })}
-              </SelectItem>
-              <SelectItem value="24">
-                {t("settings.backupManager.intervalHours", {
-                  hours: 24,
-                })}
-              </SelectItem>
-              <SelectItem value="48">
-                {t("settings.backupManager.intervalHours", {
-                  hours: 48,
-                })}
-              </SelectItem>
-              <SelectItem value="168">
-                {t("settings.backupManager.intervalDays", {
-                  days: 7,
-                })}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="space-y-2">
-          <Label className="text-sm">
-            {t("settings.backupManager.retainLabel")}
-          </Label>
-          <Select
-            value={retainValue}
-            onValueChange={(v) =>
-              onSettingsChange({ backupRetainCount: Number(v) })
-            }
-          >
-            <SelectTrigger
-              aria-label={t("settings.backupManager.retainLabel")}
-              className="h-9"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {[3, 5, 10, 15, 20, 30, 50].map((n) => (
-                <SelectItem key={n} value={String(n)}>
-                  {n}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <p
-            className="text-xs text-muted-foreground"
-            data-testid="backup-retain-hint"
-          >
-            {t("settings.backupManager.retainHint")}
-          </p>
-        </div>
-      </div>
+      <BackupPolicyFields
+        backupIntervalHours={backupIntervalHours}
+        backupRetainCount={backupRetainCount}
+        onChange={onSettingsChange}
+      />
 
       <BackupScheduleSection
         remoteUpload={backupRemoteUpload ?? false}
@@ -282,7 +190,9 @@ export function BackupListSection({
         </div>
 
         {isLoading ? (
-          <div className="text-sm text-muted-foreground py-2">Loading...</div>
+          <div className="text-sm text-muted-foreground py-2">
+            {t("common.loading")}
+          </div>
         ) : backups.length === 0 ? (
           <div className="text-sm text-muted-foreground py-2">
             {t("settings.backupManager.empty")}
@@ -401,71 +311,18 @@ export function BackupListSection({
         )}
       </div>
 
-      {/* Restore Confirmation Dialog */}
-      <Dialog
-        open={!!confirmFilename}
-        onOpenChange={(open) => !open && setConfirmFilename(null)}
-      >
-        <DialogContent className="max-w-md" zIndex="alert">
-          <DialogHeader>
-            <DialogTitle>
-              {t("settings.backupManager.confirmTitle")}
-            </DialogTitle>
-            <DialogDescription>
-              {t("settings.backupManager.confirmMessage")}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setConfirmFilename(null)}
-              disabled={isRestoring}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button onClick={handleRestore} disabled={isRestoring}>
-              {isRestoring
-                ? t("settings.backupManager.restoring")
-                : t("settings.backupManager.restore")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Delete Confirmation Dialog */}
-      <Dialog
-        open={!!deleteFilename}
-        onOpenChange={(open) => !open && setDeleteFilename(null)}
-      >
-        <DialogContent className="max-w-md" zIndex="alert">
-          <DialogHeader>
-            <DialogTitle>
-              {t("settings.backupManager.deleteConfirmTitle")}
-            </DialogTitle>
-            <DialogDescription>
-              {t("settings.backupManager.deleteConfirmMessage")}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setDeleteFilename(null)}
-              disabled={isDeleting}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleDelete}
-              disabled={isDeleting}
-            >
-              {isDeleting
-                ? t("settings.backupManager.deleting")
-                : t("settings.backupManager.delete")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <BackupRestoreDialog
+        filename={confirmFilename}
+        isRestoring={isRestoring}
+        onConfirm={handleRestore}
+        onCancel={() => setConfirmFilename(null)}
+      />
+      <BackupDeleteDialog
+        filename={deleteFilename}
+        isDeleting={isDeleting}
+        onConfirm={handleDelete}
+        onCancel={() => setDeleteFilename(null)}
+      />
     </div>
   );
 }
