@@ -140,8 +140,10 @@ pub(crate) fn store_app_policy(
 ) -> Result<(), AppError> {
     let _guard = POLICY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     // A stored document that does not parse is reported, not replaced by
-    // defaults plus this app.
-    let mut stored = match db.get_setting(POLICY_SETTING_KEY)? {
+    // defaults plus this app. The key is classified for sync where it is
+    // defined (proxy/routing/policy.rs).
+    let key = POLICY_SETTING_KEY;
+    let mut stored = match db.get_setting(key)? {
         Some(raw) => serde_json::from_str::<RoutingPolicy>(&raw)
             .map_err(|e| AppError::Message(format!("stored routing policy: {e}")))?,
         None => RoutingPolicy::default(),
@@ -151,7 +153,7 @@ pub(crate) fn store_app_policy(
 }
 
 #[cfg(test)]
-mod app_policy_tests {
+mod tests {
     use super::*;
     use crate::proxy::routing::strategy::Strategy;
 
