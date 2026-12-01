@@ -28,12 +28,8 @@ import type {
   PromptCacheRoutingMode,
   ClaudeApiKeyField,
 } from "@/types";
-import {
-  rebaseOpenClawSuggestedDefaults,
-  type OpenClawSuggestedDefaults,
-} from "@/config/openclawProviderPresets";
+import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import { OpenCodeFormFields } from "./OpenCodeFormFields";
-import { OpenClawFormFields } from "./OpenClawFormFields";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import { hasApiKeyField } from "@/utils/providerConfigUtils";
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
@@ -94,7 +90,6 @@ import {
   useOmoModelSource,
   useOpencodeFormState,
   useOmoDraftState,
-  useOpenclawFormState,
   useCopilotAuth,
   useCodexOauth,
 } from "./hooks";
@@ -114,7 +109,6 @@ import {
   type ProviderFormInitialData,
 } from "./adapters";
 import { resolveManagedAccountId } from "@/lib/authBinding";
-import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { queryKeys } from "@/lib/query/keys";
 import { settingsOf } from "@/types/providerSettings";
 import { useAdditiveProviderKey } from "./hooks/useAdditiveProviderKey";
@@ -749,18 +743,6 @@ function ProviderFormFull({
     category,
   });
 
-  const openclawForm = useOpenclawFormState({
-    initialData,
-    appId,
-    providerId,
-    onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
-  });
-  const {
-    data: openclawLiveProviderIds = [],
-    isLoading: isOpenclawLiveProviderIdsLoading,
-  } = useOpenClawLiveProviderIds(appId === "openclaw");
-
   const apiKeyLink = useApiKeyLink({
     appId,
     category,
@@ -823,7 +805,7 @@ function ProviderFormFull({
   };
   const migratedAppState = adapter.useAppState?.(appStateContext);
 
-  // LEGACY (REF-19 migration): OpenCode / OpenClaw provider keys
+  // LEGACY (REF-19 migration): OpenCode provider key
   const legacyKeyBindings: Partial<
     Record<
       FullFormAppId,
@@ -847,14 +829,6 @@ function ProviderFormFull({
           liveIds: opencodeLiveProviderIds,
           liveIdsLoading: isOpencodeLiveProviderIdsLoading,
         },
-    openclaw: {
-      app: "openclaw",
-      value: openclawForm.openclawProviderKey,
-      onChange: openclawForm.setOpenclawProviderKey,
-      takenKeys: openclawForm.existingOpenclawKeys,
-      liveIds: openclawLiveProviderIds,
-      liveIdsLoading: isOpenclawLiveProviderIdsLoading,
-    },
   };
   const additiveKeyBinding = legacyKeyBindings[appId];
   const legacyProviderKey = useAdditiveProviderKey({
@@ -918,10 +892,6 @@ function ProviderFormFull({
     opencode: {
       resetState: opencodeForm.resetOpencodeState,
       resetOmoDraft: omoDraft.resetOmoDraftState,
-    },
-    openclaw: {
-      resetState: openclawForm.resetOpenclawState,
-      setActivePreset,
     },
   });
 
@@ -1121,45 +1091,9 @@ function ProviderFormFull({
           onExtraOptionsChange={opencodeForm.handleOpencodeExtraOptionsChange}
         />
       ),
-    openclaw: () => (
-      <OpenClawFormFields
-        baseUrl={openclawForm.openclawBaseUrl}
-        onBaseUrlChange={openclawForm.handleOpenclawBaseUrlChange}
-        apiKey={openclawForm.openclawApiKey}
-        onApiKeyChange={openclawForm.handleOpenclawApiKeyChange}
-        category={category}
-        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
-        websiteUrl={apiKeyLink.websiteUrl}
-        isPartner={apiKeyLink.isPartner}
-        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
-        api={openclawForm.openclawApi}
-        onApiChange={openclawForm.handleOpenclawApiChange}
-        models={openclawForm.openclawModels}
-        onModelsChange={openclawForm.handleOpenclawModelsChange}
-        userAgent={openclawForm.openclawUserAgent}
-        onUserAgentChange={openclawForm.handleOpenclawUserAgentChange}
-      />
-    ),
   };
 
   // 配置编辑器：各应用使用不同的编辑器（REF-19：按应用查表）
-  const additiveJsonEditor = (placeholder: string) => (
-    <>
-      <div className="space-y-2">
-        <Label htmlFor="settingsConfig">{t("provider.configJson")}</Label>
-        <JsonEditor
-          value={form.getValues("settingsConfig")}
-          onChange={(config) => form.setValue("settingsConfig", config)}
-          placeholder={placeholder}
-          rows={14}
-          showValidation={true}
-          language="json"
-          darkMode={isDarkMode}
-        />
-      </div>
-      {settingsConfigErrorField}
-    </>
-  );
   const configEditors: Partial<Record<FullFormAppId, () => ReactNode>> = {
     codex: () => (
       <>
@@ -1243,13 +1177,6 @@ function ProviderFormFull({
           {settingsConfigErrorField}
         </>
       ),
-    openclaw: () =>
-      additiveJsonEditor(`{
-  "baseUrl": "https://api.example.com/v1",
-  "apiKey": "your-api-key-here",
-  "api": "openai-completions",
-  "models": []
-}`),
     claude: () => (
       <>
         <CommonConfigEditor
@@ -1382,17 +1309,6 @@ function ProviderFormFull({
         }),
       presetCategory: isAnyOmoCategory ? category : undefined,
       meta: { kind: "plain" },
-    }),
-    openclaw: () => ({
-      checks: { providerKey: additiveKeyChecks() },
-      managedAuth: {
-        presetProviderType: templatePreset?.providerType,
-        baseUrl,
-      },
-      settingsConfig: { kind: "editor" },
-      providerKey: () => openclawForm.openclawProviderKey,
-      meta: { kind: "plain" },
-      rebaseSuggestedDefaults: rebaseOpenClawSuggestedDefaults,
     }),
   };
 

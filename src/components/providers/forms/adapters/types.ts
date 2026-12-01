@@ -16,7 +16,6 @@ import type {
   ClaudeApiKeyField,
   CodexApiFormat,
   CodexChatReasoning,
-  OpenClawProviderConfig,
   OpenCodeProviderConfig,
   PromptCacheRoutingMode,
   ProviderCategory,
@@ -227,9 +226,5 @@ export interface PresetApplyContext {
   opencode: {
     resetState: (config?: OpenCodeProviderConfig) => void;
     resetOmoDraft: () => void;
-  };
-  openclaw: {
-    resetState: (config?: OpenClawProviderConfig) => void;
-    setActivePreset: (preset: ActivePreset) => void;
   };
 }
