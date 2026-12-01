@@ -81,6 +81,9 @@ impl McpTarget for GrokMcp {
     fn remove(&self, id: &str) -> Result<(), AppError> {
         mcp::remove_server_from_grokbuild(id)
     }
+    fn project(&self, upserts: &[(&str, &Value)], removes: &[&str]) -> Result<(), AppError> {
+        mcp::project_servers_to_grokbuild(upserts, removes)
+    }
 }
 
 impl McpTarget for OpenCodeMcp {
@@ -90,6 +93,9 @@ impl McpTarget for OpenCodeMcp {
     fn remove(&self, id: &str) -> Result<(), AppError> {
         mcp::remove_server_from_opencode(id)
     }
+    fn project(&self, upserts: &[(&str, &Value)], removes: &[&str]) -> Result<(), AppError> {
+        mcp::project_servers_to_opencode(upserts, removes)
+    }
 }
 
 impl McpTarget for HermesMcp {
@@ -98,6 +104,9 @@ impl McpTarget for HermesMcp {
     }
     fn remove(&self, id: &str) -> Result<(), AppError> {
         mcp::remove_server_from_hermes(id)
+    }
+    fn project(&self, upserts: &[(&str, &Value)], removes: &[&str]) -> Result<(), AppError> {
+        mcp::project_servers_to_hermes(upserts, removes)
     }
 }
 
@@ -119,6 +128,146 @@ pub(crate) fn mcp_target(app: &AppType) -> Option<&'static dyn McpTarget> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestHome {
+        _dir: tempfile::TempDir,
+        prev: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl TestHome {
+        fn new() -> (Self, std::path::PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().to_path_buf();
+            let mut prev = Vec::new();
+            for key in ["CC_SWITCH_TEST_HOME", "XDG_CONFIG_HOME", "HERMES_HOME"] {
+                prev.push((key, std::env::var_os(key)));
+            }
+            std::env::set_var("CC_SWITCH_TEST_HOME", &home);
+            std::env::remove_var("XDG_CONFIG_HOME");
+            std::env::remove_var("HERMES_HOME");
+            (Self { _dir: dir, prev }, home)
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            for (key, value) in self.prev.drain(..) {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    /// MCP-09: Grok / OpenCode / Hermes project the whole batch in one write,
+    /// keep unmanaged entries, and leave the file untouched on a no-op run.
+    #[test]
+    #[serial_test::serial]
+    fn batch_projection_writes_once_and_keeps_unmanaged_entries() {
+        let (_guard, home) = TestHome::new();
+
+        let grok = home.join(".grok").join("config.toml");
+        std::fs::create_dir_all(grok.parent().unwrap()).unwrap();
+        std::fs::write(
+            &grok,
+            "model = \"grok-4\"\n\n[mcp_servers.manual]\ncommand = \"manual\"\n\n[mcp_servers.stale]\ncommand = \"old\"\n",
+        )
+        .unwrap();
+
+        let opencode = home.join(".config").join("opencode").join("opencode.json");
+        std::fs::create_dir_all(opencode.parent().unwrap()).unwrap();
+        std::fs::write(
+            &opencode,
+            r#"{
+  // user comment
+  "mcp": {
+    "manual": {"type": "local", "command": ["manual"]},
+    "stale": {"type": "local", "command": ["old"]},
+    "managed": {"type": "local", "command": ["prev"], "timeout": 9000}
+  }
+}
+"#,
+        )
+        .unwrap();
+
+        let hermes = crate::hermes_config::get_hermes_config_path();
+        std::fs::create_dir_all(hermes.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hermes,
+            "model:\n  default: x\nmcp_servers:\n  manual:\n    command: manual\n  stale:\n    command: old\n",
+        )
+        .unwrap();
+
+        let spec = serde_json::json!({"type": "stdio", "command": "npx", "args": ["-y", "pkg"]});
+        let spec2 = serde_json::json!({"type": "http", "url": "https://example.com/mcp"});
+        let upserts: Vec<(&str, &Value)> = vec![("managed", &spec), ("remote", &spec2)];
+        let removes = ["stale"];
+
+        for app in [AppType::GrokBuild, AppType::OpenCode, AppType::Hermes] {
+            mcp_target(&app)
+                .unwrap()
+                .project(&upserts, &removes)
+                .unwrap_or_else(|e| panic!("{app:?}: {e}"));
+        }
+
+        let grok_text = std::fs::read_to_string(&grok).unwrap();
+        let doc: toml::Table = toml::from_str(&grok_text).unwrap();
+        let servers = doc["mcp_servers"].as_table().unwrap();
+        assert!(servers.contains_key("manual"));
+        assert!(servers.contains_key("managed"));
+        assert!(servers.contains_key("remote"));
+        assert!(!servers.contains_key("stale"));
+        assert_eq!(doc["model"].as_str(), Some("grok-4"));
+
+        let oc_text = std::fs::read_to_string(&opencode).unwrap();
+        assert!(oc_text.contains("// user comment"), "{oc_text}");
+        let oc: Value = json5::from_str(&oc_text).unwrap();
+        assert!(oc["mcp"].get("manual").is_some());
+        assert!(oc["mcp"].get("stale").is_none());
+        assert!(oc["mcp"].get("remote").is_some());
+        assert_eq!(oc["mcp"]["managed"]["command"][0], "npx");
+        assert_eq!(
+            oc["mcp"]["managed"]["timeout"], 9000,
+            "OpenCode-only field kept"
+        );
+
+        let hermes_text = std::fs::read_to_string(&hermes).unwrap();
+        let hy: serde_yaml::Value = serde_yaml::from_str(&hermes_text).unwrap();
+        let hs = hy["mcp_servers"].as_mapping().unwrap();
+        assert!(hs.contains_key("manual"));
+        assert!(hs.contains_key("managed"));
+        assert!(hs.contains_key("remote"));
+        assert!(!hs.contains_key("stale"));
+        assert_eq!(hy["model"]["default"].as_str(), Some("x"));
+
+        // A second, identical projection must not touch any of the files.
+        let files = [grok.clone(), opencode.clone(), hermes.clone()];
+        let before: Vec<_> = files
+            .iter()
+            .map(|p| {
+                (
+                    std::fs::read(p).unwrap(),
+                    std::fs::metadata(p).unwrap().modified().unwrap(),
+                )
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        for app in [AppType::GrokBuild, AppType::OpenCode, AppType::Hermes] {
+            mcp_target(&app)
+                .unwrap()
+                .project(&upserts, &removes)
+                .unwrap();
+        }
+        for (path, (bytes, mtime)) in files.iter().zip(before) {
+            assert_eq!(std::fs::read(path).unwrap(), bytes, "{path:?}");
+            assert_eq!(
+                std::fs::metadata(path).unwrap().modified().unwrap(),
+                mtime,
+                "{path:?} rewritten on a no-op projection"
+            );
+        }
+    }
 
     #[test]
     fn registry_matches_mcp_capability() {

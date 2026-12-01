@@ -155,6 +155,58 @@ pub fn sync_single_server_to_grokbuild(
     crate::config::write_text_file(&path, &doc.to_string())
 }
 
+/// 一次读写完成 Grok Build 的整批 MCP 投影（MCP-09）：`upserts` 写入/覆盖，
+/// `removes` 删除，其余 `[mcp_servers.*]` 与模型配置段落保持不变；内容无变化时不写文件。
+pub fn project_servers_to_grokbuild(
+    upserts: &[(&str, &Value)],
+    removes: &[&str],
+) -> Result<(), AppError> {
+    if !should_sync_grokbuild_mcp() {
+        return Ok(());
+    }
+    use toml_edit::Item;
+
+    let path = crate::grok_config::get_grok_config_path();
+    let mut tables = Vec::with_capacity(upserts.len());
+    for (id, spec) in upserts {
+        tables.push((*id, json_server_to_grokbuild_toml_table(spec)?));
+    }
+
+    crate::config::update_text_file_cas(&path, |content| {
+        let original = match content {
+            Some(c) => c,
+            None if tables.is_empty() => return Ok(None),
+            None => "",
+        };
+        let mut doc = if original.trim().is_empty() {
+            toml_edit::DocumentMut::new()
+        } else {
+            original.parse::<toml_edit::DocumentMut>().map_err(|e| {
+                AppError::McpValidation(format!("解析 Grok Build config.toml 失败: {e}"))
+            })?
+        };
+        if let Some(servers) = doc
+            .get_mut("mcp_servers")
+            .and_then(toml_edit::Item::as_table_mut)
+        {
+            for id in removes {
+                servers.remove(id);
+            }
+        }
+        if !tables.is_empty() {
+            if !doc.contains_key("mcp_servers") {
+                doc["mcp_servers"] = toml_edit::table();
+            }
+            for (id, table) in &tables {
+                doc["mcp_servers"][*id] = Item::Table(table.clone());
+            }
+        }
+        let new_text = doc.to_string();
+        Ok((new_text != original).then_some(new_text))
+    })?;
+    Ok(())
+}
+
 pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
     if !should_sync_grokbuild_mcp() {
         return Ok(());

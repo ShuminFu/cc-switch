@@ -199,6 +199,34 @@ pub fn sync_single_server_to_opencode(
     opencode_config::set_mcp_server(id, opencode_spec)
 }
 
+/// 一次读写完成 OpenCode 的整批 MCP 投影（MCP-09）：每个服务器按
+/// `set_mcp_server` 的规则合并（保留 OpenCode 专有字段），`removes` 删除，
+/// 未托管条目不动；`write_opencode_config` 在内容无变化时不写文件。
+pub fn project_servers_to_opencode(
+    upserts: &[(&str, &Value)],
+    removes: &[&str],
+) -> Result<(), AppError> {
+    if !should_sync_opencode_mcp() {
+        return Ok(());
+    }
+    let mut converted = Vec::with_capacity(upserts.len());
+    for (id, spec) in upserts {
+        converted.push((*id, convert_to_opencode_format(spec)?));
+    }
+    opencode_config::update_mcp_servers(|mcp| {
+        for id in removes {
+            mcp.remove(*id);
+        }
+        for (id, spec) in converted {
+            let merged = match mcp.get(id) {
+                Some(existing) => opencode_config::merge_opencode_mcp_entry(existing, spec),
+                None => spec,
+            };
+            mcp.insert(id.to_string(), merged);
+        }
+    })
+}
+
 /// Remove a single MCP server from OpenCode live config
 pub fn remove_server_from_opencode(id: &str) -> Result<(), AppError> {
     if !should_sync_opencode_mcp() {

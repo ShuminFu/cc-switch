@@ -1057,7 +1057,12 @@ where
         .and_then(|v| v.as_mapping())
         .cloned()
         .unwrap_or_default();
+    let before = servers.clone();
     updater(&mut servers)?;
+    // 段落内容未变时不写文件（MCP-09：批量投影的空操作不碰 mtime）
+    if servers == before {
+        return Ok(());
+    }
     let value = serde_yaml::Value::Mapping(servers);
     write_yaml_section_to_config_locked("mcp_servers", &value)?;
     Ok(())

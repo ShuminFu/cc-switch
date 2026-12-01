@@ -109,6 +109,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **MCP sync writes each app's config once** (MCP-09): Grok Build, OpenCode and Hermes now apply all MCP servers in one read and one write (like Claude, Codex and Gemini already did) and skip the write entirely when nothing changed, so comments and the file's timestamp are left alone.
 - **Proxy usage logging is batched**: requests no longer write to the database themselves; a background writer stores usage rows every 250 ms (or every 50 rows) in one transaction, reducing lock contention with the UI under load (REF-04).
 - **The proxy no longer queries the database for its configuration on every request** (REF-04): the per-app proxy settings, provider list, current provider and failover queue are served from an in-memory cache that any write to those tables (including rollbacks and backup restores) invalidates immediately; changes made by the `cc-switch` CLI are picked up within a second.
 - **WebDAV/S3 sync streams the skills archive** to and from disk instead of holding it in memory (SYNC-10).

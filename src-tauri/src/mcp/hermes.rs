@@ -203,6 +203,40 @@ pub fn sync_single_server_to_hermes(
     })
 }
 
+/// 一次读写完成 Hermes 的整批 MCP 投影（MCP-09）：与 `sync_single_server_to_hermes`
+/// 相同的合并规则（保留 Hermes 专有字段），`removes` 删除，未托管条目不动；
+/// `mcp_servers` 段内容不变时不写文件。
+pub fn project_servers_to_hermes(
+    upserts: &[(&str, &Value)],
+    removes: &[&str],
+) -> Result<(), AppError> {
+    if !should_sync_hermes_mcp() {
+        return Ok(());
+    }
+    let mut converted = Vec::with_capacity(upserts.len());
+    for (id, spec) in upserts {
+        converted.push((id.to_string(), convert_to_hermes_format(spec)?));
+    }
+    let removes: Vec<String> = removes.iter().map(|id| id.to_string()).collect();
+
+    hermes_config::update_mcp_servers_yaml(|servers| {
+        for id in &removes {
+            servers.remove(serde_yaml::Value::String(id.clone()));
+        }
+        for (id, hermes_spec) in &converted {
+            let id_yaml = serde_yaml::Value::String(id.clone());
+            let merged_json = match servers.get(&id_yaml) {
+                Some(existing_yaml) => {
+                    merge_hermes_spec(&hermes_config::yaml_to_json(existing_yaml)?, hermes_spec)
+                }
+                None => hermes_spec.clone(),
+            };
+            servers.insert(id_yaml, hermes_config::json_to_yaml(&merged_json)?);
+        }
+        Ok(())
+    })
+}
+
 /// Merge new spec into existing Hermes spec, preserving Hermes-specific fields.
 ///
 /// Core fields (command, args, env, url, headers) come from `new_spec`.

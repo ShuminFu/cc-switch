@@ -33,11 +33,16 @@ pub use gemini::{
     sync_enabled_to_gemini, sync_single_server_to_gemini,
 };
 pub use grokbuild::{
-    import_from_grokbuild, remove_server_from_grokbuild, sync_single_server_to_grokbuild,
+    import_from_grokbuild, project_servers_to_grokbuild, remove_server_from_grokbuild,
+    sync_single_server_to_grokbuild,
 };
-pub use hermes::{import_from_hermes, remove_server_from_hermes, sync_single_server_to_hermes};
+pub use hermes::{
+    import_from_hermes, project_servers_to_hermes, remove_server_from_hermes,
+    sync_single_server_to_hermes,
+};
 pub use opencode::{
-    import_from_opencode, remove_server_from_opencode, sync_single_server_to_opencode,
+    import_from_opencode, project_servers_to_opencode, remove_server_from_opencode,
+    sync_single_server_to_opencode,
 };
 pub use validation::{
     infer_remote_type, normalize_server_spec, validate_server_id, validate_server_spec,

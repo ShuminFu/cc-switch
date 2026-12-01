@@ -255,11 +255,28 @@ pub fn set_mcp_server(id: &str, config: Value) -> Result<(), AppError> {
     write_opencode_config(&full_config)
 }
 
+/// 对 `mcp` 段做一次读-改-写（MCP-09 批量投影）；段落无变化时不写文件。
+pub fn update_mcp_servers(mutate: impl FnOnce(&mut Map<String, Value>)) -> Result<(), AppError> {
+    let mut full_config = read_opencode_config()?;
+    let mut mcp = full_config
+        .get("mcp")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let before = mcp.clone();
+    mutate(&mut mcp);
+    if mcp == before && (full_config.get("mcp").is_some() || mcp.is_empty()) {
+        return Ok(());
+    }
+    full_config["mcp"] = Value::Object(mcp);
+    write_opencode_config(&full_config)
+}
+
 /// OpenCode 专有、CC Switch 统一结构不建模的字段：同步时保留用户在 OpenCode 中的设置（MCP-06）
 const OPENCODE_MCP_PRESERVED_FIELDS: &[&str] = &["timeout", "oauth", "enabled"];
 
 /// 合并：核心字段以 CC Switch 为准，OpenCode 专有字段（timeout、oauth、用户关闭的 enabled）保留现值
-fn merge_opencode_mcp_entry(existing: &Value, mut incoming: Value) -> Value {
+pub(crate) fn merge_opencode_mcp_entry(existing: &Value, mut incoming: Value) -> Value {
     if let (Some(existing_obj), Some(incoming_obj)) =
         (existing.as_object(), incoming.as_object_mut())
     {
