@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useFetchModels } from "./hooks/useFetchModels";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { FormLabel } from "@/components/ui/form";
@@ -16,7 +17,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { toast } from "sonner";
 import {
   ChevronDown,
   ChevronRight,
@@ -27,11 +27,7 @@ import {
 } from "lucide-react";
 import EndpointSpeedTest from "./EndpointSpeedTest";
 import { ApiKeySection, EndpointField, ModelDropdown } from "./shared";
-import {
-  fetchModelsForConfig,
-  showFetchModelsError,
-  type FetchedModel,
-} from "@/lib/api/model-fetch";
+import type { FetchedModel } from "@/lib/api/model-fetch";
 import { CustomUserAgentField } from "./CustomUserAgentField";
 import { LocalProxyRequestOverridesField } from "./LocalProxyRequestOverridesField";
 import { cn } from "@/lib/utils";
@@ -44,7 +40,6 @@ import type {
   ProviderCategory,
 } from "@/types";
 import type { AppId } from "@/lib/api";
-import { logger } from "@/lib/log";
 
 interface EndpointCandidate {
   url: string;
@@ -203,17 +198,24 @@ function CodexFormFieldsImpl({
 }: CodexFormFieldsProps) {
   const { t } = useTranslation();
 
-  const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
-  const [isFetchingModels, setIsFetchingModels] = useState(false);
-  // 拉取请求序号：请求身份（Base URL / 完整地址开关 / API Key / 自定义 UA）
-  // 一变即自增，清空旧列表并作废在途响应——/models 结果可能按 Key 的模型
-  // 授权返回，换号后残留旧列表会误导选择
-  const fetchModelsSeqRef = useRef(0);
+  // 请求身份（Base URL / 完整地址开关 / API Key / 自定义 UA）一变，
+  // useFetchModels 作废在途响应；这里再清空旧列表——/models 结果可能按 Key
+  // 的模型授权返回，换号后残留旧列表会误导选择
+  const {
+    fetchedModels,
+    setFetchedModels,
+    isFetching: isFetchingModels,
+    fetchModels,
+  } = useFetchModels({
+    baseUrl: codexBaseUrl,
+    apiKey: codexApiKey,
+    isFullUrl,
+    customUserAgent,
+  });
 
   useEffect(() => {
-    fetchModelsSeqRef.current += 1;
     setFetchedModels((prev) => (prev.length === 0 ? prev : []));
-  }, [codexBaseUrl, isFullUrl, codexApiKey, customUserAgent]);
+  }, [codexBaseUrl, isFullUrl, codexApiKey, customUserAgent, setFetchedModels]);
   // 思考能力随 Chat 格式显示（仅 Chat Completions 转换路径用得上）；模型映射常驻
   //（填了才生成 catalog）。两者都已与「路由接管」概念解耦。
   const isChatFormat = apiFormat === "openai_chat";
@@ -307,41 +309,7 @@ function CodexFormFieldsImpl({
     [codexChatReasoning, onCodexChatReasoningChange],
   );
 
-  const handleFetchModels = useCallback(() => {
-    if (!codexBaseUrl || !codexApiKey) {
-      showFetchModelsError(null, t, {
-        hasApiKey: !!codexApiKey,
-        hasBaseUrl: !!codexBaseUrl,
-      });
-      return;
-    }
-    const seq = ++fetchModelsSeqRef.current;
-    setIsFetchingModels(true);
-    fetchModelsForConfig(
-      codexBaseUrl,
-      codexApiKey,
-      isFullUrl,
-      undefined,
-      customUserAgent,
-    )
-      .then((models) => {
-        if (seq !== fetchModelsSeqRef.current) return;
-        setFetchedModels(models);
-        if (models.length === 0) {
-          toast.info(t("providerForm.fetchModelsEmpty"));
-        } else {
-          toast.success(
-            t("providerForm.fetchModelsSuccess", { count: models.length }),
-          );
-        }
-      })
-      .catch((err) => {
-        if (seq !== fetchModelsSeqRef.current) return;
-        logger.warn("[ModelFetch] Failed:", err);
-        showFetchModelsError(err, t);
-      })
-      .finally(() => setIsFetchingModels(false));
-  }, [codexBaseUrl, codexApiKey, isFullUrl, customUserAgent, t]);
+  const handleFetchModels = useCallback(() => fetchModels(), [fetchModels]);
 
   const handleAddCatalogRow = useCallback(() => {
     if (!onCatalogModelsChange) return;

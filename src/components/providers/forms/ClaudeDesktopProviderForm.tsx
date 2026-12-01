@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useFetchModels } from "./hooks/useFetchModels";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
@@ -58,11 +59,6 @@ import {
   type ClaudeDesktopProviderPreset,
   type ClaudeDesktopRoleId,
 } from "@/config/claudeDesktopProviderPresets";
-import {
-  fetchModelsForConfig,
-  showFetchModelsError,
-  type FetchedModel,
-} from "@/lib/api/model-fetch";
 import {
   providersApi,
   type ClaudeDesktopDefaultRoute,
@@ -310,8 +306,6 @@ export function ClaudeDesktopProviderForm({
   const didSeedDefaultRoutes = useRef(
     Object.keys(initialData?.meta?.claudeDesktopModelRoutes ?? {}).length > 0,
   );
-  const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
-  const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [directModelsExpanded, setDirectModelsExpanded] = useState(
     initialMode === "direct" &&
       Object.keys(initialData?.meta?.claudeDesktopModelRoutes ?? {}).length > 0,
@@ -344,6 +338,12 @@ export function ClaudeDesktopProviderForm({
     }),
     [initialData],
   );
+
+  const {
+    fetchedModels,
+    isFetching: isFetchingModels,
+    fetchModels,
+  } = useFetchModels({ baseUrl, apiKey }, { trim: true });
 
   const form = useForm<ProviderFormData>({
     resolver: zodResolver(providerSchema),
@@ -516,33 +516,7 @@ export function ClaudeDesktopProviderForm({
     setRoutes(normalizeProxyRows(defaultProxyRouteRows));
   }, [defaultProxyRouteRows, mode, routes.length]);
 
-  const handleFetchModels = async () => {
-    if (!baseUrl.trim() || !apiKey.trim()) {
-      showFetchModelsError(null, t, {
-        hasBaseUrl: Boolean(baseUrl.trim()),
-        hasApiKey: Boolean(apiKey.trim()),
-      });
-      return;
-    }
-
-    setIsFetchingModels(true);
-    try {
-      const models = await fetchModelsForConfig(baseUrl.trim(), apiKey.trim());
-      setFetchedModels(models);
-      toast.success(
-        t("providerForm.fetchModelsSuccess", {
-          count: models.length,
-        }),
-      );
-    } catch (error) {
-      showFetchModelsError(error, t, {
-        hasBaseUrl: Boolean(baseUrl.trim()),
-        hasApiKey: Boolean(apiKey.trim()),
-      });
-    } finally {
-      setIsFetchingModels(false);
-    }
-  };
+  const handleFetchModels = () => fetchModels();
 
   const handleSubmit = async (values: ProviderFormData) => {
     if (!values.name.trim()) {

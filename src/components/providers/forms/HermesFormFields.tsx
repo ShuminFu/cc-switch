@@ -1,12 +1,5 @@
 import { useTranslation } from "react-i18next";
-import {
-  useState,
-  useRef,
-  useCallback,
-  useMemo,
-  useEffect,
-  type ReactNode,
-} from "react";
+import { useState, useMemo, useEffect, type ReactNode } from "react";
 import { FormLabel } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -22,7 +15,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { toast } from "sonner";
 import {
   Download,
   Plus,
@@ -40,18 +32,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ApiKeySection } from "./shared";
-import {
-  fetchModelsForConfig,
-  showFetchModelsError,
-  type FetchedModel,
-} from "@/lib/api/model-fetch";
+import { useFetchModels, useModelListEditor } from "./hooks";
+import type { FetchedModel } from "@/lib/api/model-fetch";
 import {
   hermesApiModes,
   type HermesApiMode,
   type HermesModel,
 } from "@/config/hermesProviderPresets";
 import type { ProviderCategory } from "@/types";
-import { logger } from "@/lib/log";
 
 interface HermesFormFieldsProps {
   baseUrl: string;
@@ -158,11 +146,6 @@ export function HermesFormFields({
   onRateLimitDelayChange,
 }: HermesFormFieldsProps) {
   const { t } = useTranslation();
-  const [expandedModels, setExpandedModels] = useState<Record<number, boolean>>(
-    {},
-  );
-  const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
-  const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [baseUrlTouched, setBaseUrlTouched] = useState(false);
   const [providerAdvancedOpen, setProviderAdvancedOpen] = useState(
     rateLimitDelay !== undefined,
@@ -182,16 +165,17 @@ export function HermesFormFields({
     ? t(BASE_URL_ERROR_I18N_KEY[baseUrlErrorCode])
     : "";
 
-  // Stable list keys: a manual ref rather than UUID-in-state so adding/removing
-  // rows doesn't re-mount unrelated inputs (would drop focus mid-typing).
-  const modelKeysRef = useRef<string[]>([]);
-  while (modelKeysRef.current.length < models.length) {
-    modelKeysRef.current.push(crypto.randomUUID());
-  }
-  if (modelKeysRef.current.length > models.length) {
-    modelKeysRef.current.length = models.length;
-  }
-  const modelKeys = modelKeysRef.current;
+  const modelList = useModelListEditor(models, onModelsChange, () => ({
+    id: "",
+    name: "",
+    context_length: undefined,
+  }));
+  const modelKeys = modelList.keys;
+  const {
+    fetchedModels,
+    isFetching: isFetchingModels,
+    fetchModels,
+  } = useFetchModels({ baseUrl, apiKey });
 
   // Group fetched models by vendor once — Radix DropdownMenuContent doesn't
   // lazy-mount, so computing this in JSX would re-run per model row per render.
@@ -211,56 +195,9 @@ export function HermesFormFields({
     [fetchedModels],
   );
 
-  const toggleModelAdvanced = (index: number) => {
-    setExpandedModels((prev) => ({ ...prev, [index]: !prev[index] }));
-  };
-
-  const handleAddModel = () => {
-    modelKeysRef.current.push(crypto.randomUUID());
-    onModelsChange([
-      ...models,
-      { id: "", name: "", context_length: undefined },
-    ]);
-  };
-
-  const handleFetchModels = useCallback(() => {
-    if (!baseUrl || !apiKey) {
-      showFetchModelsError(null, t, {
-        hasApiKey: !!apiKey,
-        hasBaseUrl: !!baseUrl,
-      });
-      return;
-    }
-    setIsFetchingModels(true);
-    fetchModelsForConfig(baseUrl, apiKey)
-      .then((fetched) => {
-        setFetchedModels(fetched);
-        if (fetched.length === 0) {
-          toast.info(t("providerForm.fetchModelsEmpty"));
-        } else {
-          toast.success(
-            t("providerForm.fetchModelsSuccess", { count: fetched.length }),
-          );
-        }
-      })
-      .catch((err) => {
-        logger.warn("[ModelFetch] Failed:", err);
-        showFetchModelsError(err, t);
-      })
-      .finally(() => setIsFetchingModels(false));
-  }, [baseUrl, apiKey, t]);
-
-  const handleRemoveModel = (index: number) => {
-    modelKeysRef.current.splice(index, 1);
-    const next = [...models];
-    next.splice(index, 1);
-    onModelsChange(next);
-    setExpandedModels((prev) => {
-      const updated = { ...prev };
-      delete updated[index];
-      return updated;
-    });
-  };
+  const handleAddModel = modelList.add;
+  const handleRemoveModel = modelList.remove;
+  const handleFetchModels = () => fetchModels();
 
   const handleModelChange = (
     index: number,
@@ -474,8 +411,8 @@ export function HermesFormFields({
                 </div>
 
                 <AdvancedSection
-                  open={expandedModels[index] ?? false}
-                  onOpenChange={() => toggleModelAdvanced(index)}
+                  open={modelList.isExpanded(index)}
+                  onOpenChange={() => modelList.toggleExpanded(index)}
                   labelKey="hermes.form.advancedOptions"
                 >
                   <div className="space-y-1">
