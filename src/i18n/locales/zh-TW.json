@@ -3633,7 +3633,24 @@
         "backupRestore": "還原備份",
         "externalDiscard": "捨棄外部修改",
         "revert": "復原"
-      }
+      },
+  "usageInsights": {
+    "export": {
+      "button": "匯出",
+      "title": "匯出用量資料",
+      "description": "依目前的時間範圍與篩選條件匯出。不包含任何請求或回應內文。",
+      "dataset": "資料",
+      "datasetRequests": "請求明細",
+      "datasetDaily": "按日彙總",
+      "requestsHint": "每個請求一列，含計價模型、資料來源與去重標記。僅涵蓋明細日誌的保留期。",
+      "dailyHint": "每天 × 應用 × 供應商 × 模型一列，合併已彙總的歷史與近期明細。",
+      "format": "格式",
+      "includeSuperseded": "包含重複的工作階段列",
+      "includeSupersededHint": "已被代理請求計入的列會標記 dedup_superseded = 1，直接加總會重複計算。",
+      "save": "選擇檔案並匯出",
+      "done_one": "已匯出 {{count}} 列到 {{path}}",
+      "done_other": "已匯出 {{count}} 列到 {{path}}",
+      "failed": "匯出失敗"
     }
   }
 }

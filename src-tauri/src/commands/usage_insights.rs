@@ -1,0 +1,38 @@
+//! Usage insight commands (USE-F1..F7): export, per-project attribution,
+//! month-end forecast, what-if repricing, display currency, data quality and
+//! quota windows.
+
+use crate::error::AppError;
+use crate::services::usage_stats::insights::export::{UsageExportRequest, UsageExportResult};
+use crate::store::AppState;
+use tauri::State;
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::Message(format!("usage task failed: {e}")))?
+}
+
+/// Stream usage rows (requests or daily totals) to `filePath` as CSV or JSON
+/// (USE-F1). The path comes from the save dialog.
+#[tauri::command]
+#[specta::specta]
+#[allow(non_snake_case)]
+pub async fn export_usage_data(
+    state: State<'_, AppState>,
+    request: UsageExportRequest,
+    filePath: String,
+) -> Result<UsageExportResult, AppError> {
+    let db = state.db.clone();
+    blocking(move || {
+        let path = std::path::PathBuf::from(&filePath);
+        let rows = db.export_usage(&request, &path)?;
+        Ok(UsageExportResult {
+            rows,
+            file_path: path.to_string_lossy().to_string(),
+        })
+    })
+    .await
+}

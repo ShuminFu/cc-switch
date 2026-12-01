@@ -3633,7 +3633,24 @@
         "backupRestore": "Restore backup",
         "externalDiscard": "Discard external changes",
         "revert": "Revert"
-      }
+      },
+  "usageInsights": {
+    "export": {
+      "button": "Export",
+      "title": "Export usage data",
+      "description": "Exports the rows in the current range and filters. Request and response bodies are never included.",
+      "dataset": "Data",
+      "datasetRequests": "Requests",
+      "datasetDaily": "Daily totals",
+      "requestsHint": "One row per request, including pricing model, data source and dedup flag. Covers the detailed-log retention window only.",
+      "dailyHint": "One row per day, app, provider and model, merging rolled-up history with recent detail.",
+      "format": "Format",
+      "includeSuperseded": "Include duplicate session rows",
+      "includeSupersededHint": "Rows already counted by a proxy request are flagged with dedup_superseded = 1; summing them double counts.",
+      "save": "Choose file and export",
+      "done_one": "Exported {{count}} row to {{path}}",
+      "done_other": "Exported {{count}} rows to {{path}}",
+      "failed": "Export failed"
     }
   }
 }

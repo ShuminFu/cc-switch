@@ -1,0 +1,52 @@
+import {
+  commands,
+  type UsageExportDataset,
+  type UsageExportFormat,
+  type UsageExportResult,
+  type UsageScope,
+} from "./bindings/usage_insights";
+import { unwrap } from "@/lib/api/invoke";
+import type { UsageScopeFilters } from "@/types/usage";
+
+export type {
+  UsageExportDataset,
+  UsageExportFormat,
+  UsageExportResult,
+  UsageScope,
+};
+
+/** Dashboard filters + resolved range → backend scope (USE-F1..F7). */
+export function toUsageScope(
+  range: { startDate?: number; endDate?: number },
+  filters: UsageScopeFilters = {},
+): UsageScope {
+  return {
+    startDate: range.startDate ?? null,
+    endDate: range.endDate ?? null,
+    appType:
+      filters.appType && filters.appType !== "all" ? filters.appType : null,
+    providerName: filters.providerName ?? null,
+    model: filters.model ?? null,
+  };
+}
+
+export const usageInsightsApi = {
+  exportUsage: (args: {
+    format: UsageExportFormat;
+    dataset: UsageExportDataset;
+    scope: UsageScope;
+    includeSuperseded?: boolean;
+    filePath: string;
+  }): Promise<UsageExportResult> =>
+    unwrap(
+      commands.exportUsageData(
+        {
+          format: args.format,
+          dataset: args.dataset,
+          scope: args.scope,
+          includeSuperseded: args.includeSuperseded ?? false,
+        },
+        args.filePath,
+      ),
+    ),
+};

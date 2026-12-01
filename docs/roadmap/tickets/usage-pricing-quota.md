@@ -171,7 +171,8 @@ Prerequisite for FEAT-01.
 
 ## Feature tickets from this area
 
-### USE-F1 · CSV/JSON export
+### USE-F1 · ✅ Done · CSV/JSON export
+> status: `export_usage_data` streams rows from SQLite straight into a buffered file chosen with the save dialog ("Export" button in the usage dashboard header). Two datasets: **requests** (one row per detail row, with `pricing_model`, `data_source`, `session_id`, `cost_status` and `dedup_superseded`; superseded session rows are left out unless "Include duplicate session rows" is ticked) and **daily** (rolled-up history plus the detail window aggregated per local day × app × provider × model, with a `source` column). CSV (RFC 4180 quoting, formula-looking cells prefixed with `'`) or JSON (array). The current range and app/provider/model filters apply. Costs come from `total_cost_nanos` for daily totals; the requests dataset keeps the stored exact decimal text. `error_message` is deliberately not exported (it can quote upstream responses); bodies are never stored here. Tests: `insights::export::tests` (filters, dedup flag, JSON validity, rollup merge, CSV escaping) and `tests/components/UsageExportDialog.test.tsx`.
 **P2 · S.** Stream request logs and daily rollups to a file through the save dialog. Include `pricing_model`, `data_source` and the dedup flag, and apply the current filters.
 
 ### USE-F2 · Per-project cost attribution

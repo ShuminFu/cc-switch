@@ -1862,3 +1862,6 @@ mod budget_tests;
 
 #[cfg(test)]
 mod tests;
+
+/// 用量洞察（USE-F1..F7）：导出、按项目归因、月末预测、假设重算、汇率、数据质量、额度窗口
+pub mod insights;

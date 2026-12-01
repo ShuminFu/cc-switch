@@ -3633,7 +3633,24 @@
         "backupRestore": "バックアップ復元",
         "externalDiscard": "外部の変更を破棄",
         "revert": "元に戻す"
-      }
+      },
+  "usageInsights": {
+    "export": {
+      "button": "エクスポート",
+      "title": "使用量データをエクスポート",
+      "description": "現在の期間とフィルターに一致する行をエクスポートします。リクエスト/レスポンスの本文は含まれません。",
+      "dataset": "データ",
+      "datasetRequests": "リクエスト明細",
+      "datasetDaily": "日次集計",
+      "requestsHint": "1 リクエスト 1 行。課金モデル、データソース、重複フラグを含みます。明細ログの保持期間のみが対象です。",
+      "dailyHint": "日 × アプリ × プロバイダー × モデルごとに 1 行。集計済みの履歴と最近の明細を統合します。",
+      "format": "形式",
+      "includeSuperseded": "重複したセッション行を含める",
+      "includeSupersededHint": "プロキシリクエストで計上済みの行は dedup_superseded = 1 になります。合計すると二重計上になります。",
+      "save": "ファイルを選んでエクスポート",
+      "done_one": "{{count}} 行を {{path}} にエクスポートしました",
+      "done_other": "{{count}} 行を {{path}} にエクスポートしました",
+      "failed": "エクスポートに失敗しました"
     }
   }
 }

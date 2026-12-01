@@ -43,6 +43,8 @@ import { cn } from "@/lib/utils";
 import { getLocaleFromLanguage } from "./format";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
+import { UsageExportDialog } from "./UsageExportDialog";
+import { toUsageScope } from "@/lib/api/usageInsights";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const APP_FILTER_OPTIONS: AppTypeFilter[] = ["all", ...KNOWN_APP_TYPES];
@@ -142,6 +144,9 @@ export function UsageDashboard({
   const language = i18n.resolvedLanguage || i18n.language || "en";
   const locale = getLocaleFromLanguage(language);
   const resolvedRange = useMemo(() => resolveUsageRange(range), [range]);
+  // 导出时再解析时间范围，"今天"等预设的结束时间取点击时刻（USE-F1）
+  const getExportScope = () =>
+    toUsageScope(resolveUsageRange(range), { appType, providerName, model });
   const rangeLabel = useMemo(() => {
     if (range.preset !== "custom") {
       return getUsageRangePresetLabel(range.preset, t);
@@ -328,6 +333,8 @@ export function UsageDashboard({
               triggerLabel={rangeLabel}
               onApply={(nextRange) => setRange(nextRange)}
             />
+
+            <UsageExportDialog getScope={getExportScope} />
           </div>
         </div>
       </div>

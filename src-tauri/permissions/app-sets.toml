@@ -81,6 +81,7 @@ permissions = [
   "allow-export-profile-bundle",
   "allow-export-session",
   "allow-export-sessions",
+  "allow-export-usage-data",
   "allow-extract-common-config-snippet",
   "allow-fetch-models-for-config",
   "allow-get-app-capabilities",

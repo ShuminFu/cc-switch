@@ -3633,7 +3633,24 @@
         "backupRestore": "恢复备份",
         "externalDiscard": "丢弃外部修改",
         "revert": "撤销"
-      }
+      },
+  "usageInsights": {
+    "export": {
+      "button": "导出",
+      "title": "导出用量数据",
+      "description": "按当前时间范围与筛选条件导出。不包含任何请求或响应正文。",
+      "dataset": "数据",
+      "datasetRequests": "请求明细",
+      "datasetDaily": "按日汇总",
+      "requestsHint": "每个请求一行，含计价模型、数据来源与去重标记。仅覆盖明细日志的保留期。",
+      "dailyHint": "每天 × 应用 × 供应商 × 模型一行，合并已汇总的历史与近期明细。",
+      "format": "格式",
+      "includeSuperseded": "包含重复的会话行",
+      "includeSupersededHint": "已被代理请求计入的行会标记 dedup_superseded = 1，直接求和会重复计数。",
+      "save": "选择文件并导出",
+      "done_one": "已导出 {{count}} 行到 {{path}}",
+      "done_other": "已导出 {{count}} 行到 {{path}}",
+      "failed": "导出失败"
     }
   }
 }

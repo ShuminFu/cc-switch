@@ -724,6 +724,16 @@ mod tests {
     }
 
     #[test]
+    fn usage_insights_bindings_are_up_to_date() {
+        check(
+            Builder::<tauri::Wry>::new().commands(collect_commands![
+                crate::commands::usage_insights::export_usage_data,
+            ]),
+            "usage_insights.ts",
+        );
+    }
+
+    #[test]
     fn webdav_sync_bindings_are_up_to_date() {
         check(
             Builder::<tauri::Wry>::new().commands(collect_commands![
