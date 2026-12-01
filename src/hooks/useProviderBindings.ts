@@ -5,20 +5,16 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { providersApi, type AppId } from "@/lib/api";
+import type { AppId } from "@/lib/api";
 import type { ProjectBinding } from "@/lib/api/providers";
-import { queryKeys } from "@/lib/query/keys";
+import { projectBindingsOptions } from "@/lib/query/queries";
 
 /** Bindings of `providerId` for `app`; none (and no query) without an id. */
 export function useProviderBindings(
   app: AppId,
   providerId: string | undefined,
 ): ProjectBinding[] {
-  const { data } = useQuery({
-    queryKey: queryKeys.projectBindings,
-    queryFn: () => providersApi.listProjectBindings(),
-    enabled: Boolean(providerId),
-  });
+  const { data } = useQuery(projectBindingsOptions(Boolean(providerId)));
   if (!providerId) return [];
   return (data ?? []).filter(
     (binding) => binding.app === app && binding.providerId === providerId,

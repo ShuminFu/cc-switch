@@ -88,6 +88,14 @@ export const providersListOptions = (appId: AppId) =>
     },
   });
 
+/** Per-project provider bindings (CCS-717, CCS-1020). */
+export const projectBindingsOptions = (enabled = true) =>
+  queryOptions({
+    queryKey: queryKeys.projectBindings,
+    queryFn: () => providersApi.listProjectBindings(),
+    enabled,
+  });
+
 /** OpenCode providers present in the live config. */
 export const opencodeLiveProviderIdsOptions = () =>
   queryOptions({
