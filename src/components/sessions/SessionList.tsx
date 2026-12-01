@@ -55,11 +55,14 @@ import type {
   GroupSelectionState,
   SessionSelection,
 } from "./useSessionSelection";
+import { QueryError } from "@/components/common/QueryState";
 
 interface SessionListProps {
   list: SessionListState;
   selection: SessionSelection;
   isLoading: boolean;
+  /** UX-01: set when the session list failed to load (never shown as empty). */
+  loadError?: unknown;
   isDeleting: boolean;
   isBatchDeleting: boolean;
   onRefresh: () => void;
@@ -71,6 +74,7 @@ export function SessionList({
   list,
   selection,
   isLoading,
+  loadError,
   isDeleting,
   isBatchDeleting,
   onRefresh,
@@ -540,7 +544,9 @@ export function SessionList({
       <CardContent className="flex-1 min-h-0 p-0">
         <ScrollArea className="h-full">
           <div className="p-2">
-            {isLoading ? (
+            {loadError !== undefined ? (
+              <QueryError error={loadError} onRetry={onRefresh} />
+            ) : isLoading ? (
               <div className="flex items-center justify-center py-12">
                 <RefreshCw className="size-5 animate-spin text-muted-foreground" />
               </div>

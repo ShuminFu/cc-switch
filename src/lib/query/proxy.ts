@@ -8,37 +8,16 @@ import { queryKeys } from "@/lib/query/keys";
 // ========== 代理服务器状态 Hooks ==========
 
 /**
- * 获取代理服务器状态
+ * PERF-11: the single proxy-status query. `hooks/useProxyStatus` is the only
+ * consumer (2 s polling while running, none while stopped); the duplicate
+ * 5 s / 2 s pollers that used to live here on the same keys are gone.
  */
-export function useProxyStatus() {
-  return useQuery({
-    queryKey: queryKeys.proxy.status,
-    queryFn: () => proxyApi.getProxyStatus(),
-    refetchInterval: 5000, // 每 5 秒刷新一次
-  });
-}
-
-/**
- * 检查代理服务器是否运行
- */
-export function useIsProxyRunning() {
-  return useQuery({
-    queryKey: queryKeys.proxy.running,
-    queryFn: () => proxyApi.isProxyRunning(),
-    refetchInterval: 2000,
-  });
-}
-
-/**
- * 检查是否处于接管模式
- */
-export function useIsLiveTakeoverActive() {
-  return useQuery({
-    queryKey: queryKeys.proxy.liveTakeoverActive,
-    queryFn: () => proxyApi.isLiveTakeoverActive(),
-    refetchInterval: 2000,
-  });
-}
+export const proxyStatusQueryOptions = {
+  queryKey: queryKeys.proxy.status,
+  queryFn: () => proxyApi.getProxyStatus(),
+  refetchInterval: (query: { state: { data?: { running?: boolean } } }) =>
+    query.state.data?.running ? 2000 : false,
+} as const;
 
 /**
  * 获取各应用接管状态

@@ -42,6 +42,7 @@ import {
 import { ProfileManageDialog } from "./ProfileManageDialog";
 import { APP_PROFILE_SCOPE, hasScopeSnapshot } from "./scope";
 import type { CurrentProfileIds, ProfileScope } from "@/lib/api/profiles";
+import { QueryError, hasBlockingError } from "@/components/common/QueryState";
 
 const CURRENT_ID_KEY: Record<ProfileScope, keyof CurrentProfileIds> = {
   claude: "claude",
@@ -68,7 +69,8 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
   const [isManageOpen, setIsManageOpen] = useState(false);
   const [newName, setNewName] = useState("");
 
-  const { data } = useProfilesQuery();
+  const profilesQuery = useProfilesQuery();
+  const { data } = profilesQuery;
   const applyMutation = useApplyProfileMutation();
   const clearMutation = useClearProfileMutation();
   const createMutation = useCreateProfileMutation();
@@ -133,7 +135,19 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
           <Command>
             <CommandInput placeholder={t("profiles.searchPlaceholder")} />
             <CommandList>
-              <CommandEmpty>{t("profiles.empty")}</CommandEmpty>
+              {hasBlockingError(profilesQuery) ? (
+                <QueryError
+                  compact
+                  error={profilesQuery.error}
+                  onRetry={profilesQuery.refetch}
+                />
+              ) : (
+                <CommandEmpty>
+                  {profilesQuery.isLoading
+                    ? t("common.loading")
+                    : t("profiles.empty")}
+                </CommandEmpty>
+              )}
               {profiles.length > 0 && (
                 <CommandGroup>
                   {profiles.map((profile) => (

@@ -24,6 +24,7 @@ const { api } = vi.hoisted(() => ({
   api: {
     getProviderSecretsVaultStatus: vi.fn(),
     setProviderSecretsInKeychain: vi.fn(),
+    getSecretVaultStatus: vi.fn(),
   },
 }));
 vi.mock("@/lib/api/settings", () => ({ settingsApi: api }));
@@ -42,6 +43,11 @@ function renderIt() {
 describe("ProviderSecretsCard", () => {
   beforeEach(() => {
     Object.values(api).forEach((fn) => fn.mockReset());
+    api.getSecretVaultStatus.mockResolvedValue({
+      mode: "keychain",
+      references: 0,
+      unresolvedReferences: 0,
+    });
     toastSuccess.mockReset();
   });
 

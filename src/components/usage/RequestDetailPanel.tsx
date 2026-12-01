@@ -7,6 +7,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { useRequestDetail } from "@/lib/query/usage";
+import { QueryError, hasBlockingError } from "@/components/common/QueryState";
 import { getFreshInputTokens, isUnpricedUsage } from "@/types/usage";
 
 interface RequestDetailPanelProps {
@@ -19,7 +20,8 @@ export function RequestDetailPanel({
   onClose,
 }: RequestDetailPanelProps) {
   const { t, i18n } = useTranslation();
-  const { data: request, isLoading } = useRequestDetail(requestId);
+  const detailQuery = useRequestDetail(requestId);
+  const { data: request, isLoading } = detailQuery;
   const dateLocale =
     i18n.language === "zh"
       ? "zh-CN"
@@ -40,6 +42,22 @@ export function RequestDetailPanel({
             {t("usage.requestDetailLoading")}
           </DialogDescription>
           <div className="h-[400px] animate-pulse rounded-sm bg-gray-100" />
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  if (hasBlockingError(detailQuery)) {
+    return (
+      <Dialog open onOpenChange={onClose}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t("usage.requestDetail")}</DialogTitle>
+            <DialogDescription className="sr-only">
+              {t("common.loadFailed")}
+            </DialogDescription>
+          </DialogHeader>
+          <QueryError error={detailQuery.error} onRetry={detailQuery.refetch} />
         </DialogContent>
       </Dialog>
     );

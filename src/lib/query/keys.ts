@@ -43,6 +43,10 @@ export const queryKeys = {
   healthCheck: ["healthCheck"] as const,
   syncEncryptionEnabled: ["settings", "syncEncryptionEnabled"] as const,
   providerSecretsVault: ["settings", "providerSecretsVault"] as const,
+  /** UX-04 (under providerSecretsVault, so toggling refreshes it too). */
+  secretVaultStatus: ["settings", "providerSecretsVault", "status"] as const,
+  backupSecretReferences: (filename: string | null) =>
+    ["settings", "providerSecretsVault", "backup", filename] as const,
   lightweightMode: ["lightweightMode"] as const,
   dbBackups: ["db-backups"] as const,
   sessionMessages: (
@@ -80,6 +84,8 @@ export const queryKeys = {
   },
   failover: {
     providerHealthAll: ["providerHealth"] as const,
+    /** PERF-11: batched per-app health (under providerHealthAll). */
+    appHealth: (appType: string) => ["providerHealth", "app", appType] as const,
     providerHealth: (
       providerId: string | undefined,
       appType: string | undefined,

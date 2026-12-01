@@ -70,6 +70,7 @@
   "common.parseConfigFailed": "Failed to parse configuration: {e}",
   "common.pickDirFailed": "Failed to open the folder picker: {e}",
   "common.resolvePickedDirFailed": "Failed to resolve the selected folder: {e}",
+  "common.resolvePickedFileFailed": "Failed to resolve the selected file: {e}",
   "common.serializeConfigFailed": "Failed to serialize configuration: {e}",
   "common.unknownAppType": "Unknown app type: {app_type}",
   "common.unknownError": "Unknown error",

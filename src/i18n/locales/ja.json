@@ -44,7 +44,12 @@
     "discardChangesTitle": "保存していない変更を破棄しますか？",
     "discardChangesMessage": "保存されていない編集があります。今離れると失われます。",
     "discardChanges": "破棄",
-    "keepEditing": "編集を続ける"
+    "keepEditing": "編集を続ける",
+    "loadFailed": "データを読み込めませんでした",
+    "retry": "再試行",
+    "backgroundRefreshFailed": "データの更新に失敗しました。前回読み込んだ値を表示しています",
+    "deletedWithUndo": "「{{name}}」を削除しました",
+    "undo": "元に戻す"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -482,7 +487,8 @@
       "deleteSuccess": "バックアップを削除しました",
       "deleteFailed": "削除に失敗しました",
       "deleteConfirmTitle": "バックアップの削除を確認",
-      "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。"
+      "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。",
+      "restoreUnresolvedSecrets": "このバックアップには、このマシンのキーチェーン保管庫で解決できない API キー参照が {{count}} 件含まれています。復元後、これらのキーは入力し直すまで空になります。"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
@@ -985,7 +991,8 @@
           "opencode": "OpenCode CLI のバージョン",
           "openclaw": "OpenClaw CLI のバージョン",
           "hermes": "Hermes CLI のバージョン"
-        }
+        },
+        "secretVault": "API キーの保管"
       }
     },
     "syncEndpointChanges": {
@@ -1002,7 +1009,12 @@
       "statusUnavailable": "利用不可：システムの資格情報ストアが見つからないため、キーはデータベースに保存されたままです",
       "statusOff": "オフ",
       "enabledToast": "API キーをキーチェーンに移しました（{{count}} 件）",
-      "disabledToast": "API キーをデータベースに戻しました（{{count}} 件）"
+      "disabledToast": "API キーをデータベースに戻しました（{{count}} 件）",
+      "modeKeychain": "API キーはシステムのキーチェーンに保管された鍵で暗号化されています",
+      "modeDatabase": "API キーはデータベースに保存されています（キーチェーン保管はオフ）",
+      "modeKeyUnavailable": "鍵を利用できません：システムのキーチェーンが使えないため、API キーはデータベースに残ります",
+      "unresolved": "保存された API キーのうち {{count}} 件が、このマシンで開けない保管庫を参照しているため空として読み込まれます。",
+      "recovery": "復旧するには、元のマシンからキーチェーン項目を復元するか、プロバイダー設定でキーを入力し直してください。"
     }
   },
   "apps": {
@@ -1732,7 +1744,17 @@
     "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
     "unpriced": "価格未設定",
     "requestDetailDescription": "このリクエストの所要時間、トークン使用量、コスト",
-    "requestDetailLoading": "リクエストの詳細を読み込んでいます"
+    "requestDetailLoading": "リクエストの詳細を読み込んでいます",
+    "statusClassFilter": "ステータス種別で絞り込み",
+    "statusClass2xx": "2xx 成功",
+    "statusClass4xx": "4xx クライアントエラー",
+    "statusClass5xx": "5xx サーバーエラー",
+    "statusClassError": "エラーのみ",
+    "statusCodePlaceholder": "コード",
+    "exportAs": "絞り込んだログを {{format}} でエクスポート",
+    "exportDone": "{{count}} 件のリクエストログをエクスポートしました",
+    "exportFailed": "エクスポートに失敗しました",
+    "openRequestDetail": "{{model}} リクエストの詳細を表示"
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -2591,7 +2613,13 @@
     "usageApiKey": "使用量 API キー",
     "usageBaseUrl": "使用量クエリ URL",
     "usageAutoInterval": "自動クエリ",
-    "usageAutoIntervalValue": "{{minutes}} 分ごと"
+    "usageAutoIntervalValue": "{{minutes}} 分ごと",
+    "queuePosition": "このあと {{count}} 件のリンクが待機中です",
+    "remoteFetchConsent": "このリンクは {{host}} から設定をダウンロードします。許可するまで取得は行われません。",
+    "fetchRemoteConfig": "設定を取得",
+    "fetchingConfig": "設定を取得しています…",
+    "configMergeBlocked": "設定を読み込めなかったため、このリンクはそのままではインポートできません。",
+    "importWithoutConfig": "リモート設定なしでインポート"
   },
   "iconPicker": {
     "search": "アイコンを検索",

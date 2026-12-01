@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { memo, useMemo, useState, useEffect } from "react";
 import { getAppCapabilities } from "@/config/appCapabilities";
 import { GripVertical, ChevronDown, ChevronUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -26,13 +26,13 @@ import {
 import { useCodexTomlFields } from "@/hooks/useCodexToml";
 import type { CodexTomlFields } from "@/lib/api/codexToml";
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
-import { useProviderHealth } from "@/lib/query/failover";
 import { useUsageQuery } from "@/lib/query/queries";
 import { usageScriptRunPolicy } from "@/lib/usageAutoQuery";
 import { resolveProviderIcon } from "@/utils/providerIcon";
 import { asRecord } from "@/utils/typeGuards";
 import { getAppTraits } from "@/config/appTraits";
 import { looksLikeOfficialProvider } from "@/utils/officialProvider";
+import type { ProviderHealth } from "@/types/proxy";
 
 interface DragHandleProps {
   attributes: DraggableAttributes;
@@ -67,6 +67,8 @@ interface ProviderCardProps {
   isInFailoverQueue?: boolean; // 是否在故障转移队列中
   onToggleFailover?: (enabled: boolean) => void; // 切换故障转移队列
   activeProviderId?: string; // 代理当前实际使用的供应商 ID（用于故障转移模式下标注绿色边框）
+  /** PERF-11: breaker health from the list's batched query (no per-card polling). */
+  health?: ProviderHealth;
   // OpenClaw: default model
   isDefaultModel?: boolean;
   onSetAsDefault?: () => void;
@@ -114,7 +116,7 @@ const extractApiUrl = (
   return fallbackText;
 };
 
-export function ProviderCard({
+function ProviderCardImpl({
   provider,
   isCurrent,
   appId,
@@ -141,6 +143,7 @@ export function ProviderCard({
   isInFailoverQueue = false,
   onToggleFailover,
   activeProviderId,
+  health,
   // OpenClaw: default model
   isDefaultModel,
   onSetAsDefault,
@@ -152,8 +155,6 @@ export function ProviderCard({
   const isAnyOmo = isOmo || isOmoSlim;
   const handleDisableAnyOmo = isOmoSlim ? onDisableOmoSlim : onDisableOmo;
   const isAdditiveMode = traits.activeProvider === "liveConfig" && !isAnyOmo;
-
-  const { data: health } = useProviderHealth(provider.id, appId);
 
   const fallbackUrlText = t("provider.notConfigured");
 
@@ -599,3 +600,6 @@ export function ProviderCard({
     </div>
   );
 }
+
+/** PERF-11: unchanged cards skip re-rendering on each poll. */
+export const ProviderCard = memo(ProviderCardImpl);

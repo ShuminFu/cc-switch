@@ -144,6 +144,40 @@ pub async fn get_request_logs(
     run_db_blocking(move || db.get_request_logs(&filters, page, page_size)).await
 }
 
+/// UX-06：请求日志导出。路径只来自用户在保存对话框中的选择，
+/// 前端只提供文件名与内容（CSV/JSON 由前端按当前筛选生成）。
+#[tauri::command]
+pub async fn save_request_log_export<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    default_name: String,
+    content: String,
+) -> Result<Option<String>, AppError> {
+    use tauri_plugin_dialog::DialogExt;
+    let ext = if default_name.to_ascii_lowercase().ends_with(".json") {
+        "json"
+    } else {
+        "csv"
+    };
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter(ext.to_ascii_uppercase(), &[ext])
+            .set_file_name(&default_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| AppError::Message(crate::tr!("db.taskPanicked", e)))?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked
+        .simplified()
+        .into_path()
+        .map_err(|e| AppError::Message(crate::tr!("common.resolvePickedFileFailed", e)))?;
+    crate::config::atomic_write(&path, content.as_bytes())?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
 /// 获取单个请求详情
 #[tauri::command]
 pub async fn get_request_detail(
@@ -384,6 +418,7 @@ pub(super) fn handlers() -> super::DomainHandlers {
         get_provider_stats,
         get_model_stats,
         get_request_logs,
+        save_request_log_export,
         get_request_detail,
         get_model_pricing,
         update_model_pricing,

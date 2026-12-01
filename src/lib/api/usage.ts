@@ -138,6 +138,14 @@ export const usageApi = {
     });
   },
 
+  /** UX-06: save an export through a native save dialog; null if cancelled. */
+  saveRequestLogExport: async (
+    defaultName: string,
+    content: string,
+  ): Promise<string | null> => {
+    return invoke("save_request_log_export", { defaultName, content });
+  },
+
   getRequestDetail: async (requestId: string): Promise<RequestLog | null> => {
     return invoke("get_request_detail", { requestId });
   },

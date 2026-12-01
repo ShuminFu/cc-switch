@@ -57,6 +57,13 @@ export interface CopilotOptimizerConfig {
   stripThinking: boolean;
 }
 
+/** UX-04: where provider secrets are kept (see `commands/secret_status.rs`). */
+export interface SecretVaultStatus {
+  mode: "keychain" | "database" | "keyUnavailable";
+  references: number;
+  unresolvedReferences: number;
+}
+
 export const settingsApi = {
   /** Whether this launch migrated the legacy config.json into SQLite */
   async getMigrationResult(): Promise<boolean> {
@@ -111,6 +118,16 @@ export const settingsApi = {
     active: boolean;
   }> {
     return await invoke("get_provider_secrets_vault_status");
+  },
+
+  /** UX-04: vault mode and how many stored references cannot be resolved. */
+  async getSecretVaultStatus(): Promise<SecretVaultStatus> {
+    return await invoke("get_secret_vault_status");
+  },
+
+  /** UX-04: unresolvable vault references in a backup (warn before restore). */
+  async checkBackupSecretReferences(filename: string): Promise<number> {
+    return await invoke("check_backup_secret_references", { filename });
   },
 
   /** FEAT-01: turn the vault on/off; returns how many values were moved. */

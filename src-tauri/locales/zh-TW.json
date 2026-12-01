@@ -70,6 +70,7 @@
   "common.parseConfigFailed": "解析設定失敗：{e}",
   "common.pickDirFailed": "開啟資料夾選擇器失敗：{e}",
   "common.resolvePickedDirFailed": "解析所選資料夾失敗：{e}",
+  "common.resolvePickedFileFailed": "解析所選檔案失敗：{e}",
   "common.serializeConfigFailed": "序列化設定失敗：{e}",
   "common.unknownAppType": "未知的應用程式類型：{app_type}",
   "common.unknownError": "未知錯誤",

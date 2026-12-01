@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { UsageHero } from "./UsageHero";
 import { UsageTrendChart } from "./UsageTrendChart";
 import { RequestLogTable } from "./RequestLogTable";
+import { useSessionStoredState } from "@/hooks/useSessionStoredState";
 import { ProviderStatsTable } from "./ProviderStatsTable";
 import { ModelStatsTable } from "./ModelStatsTable";
 import {
@@ -80,18 +81,58 @@ interface UsageDashboardProps {
   onRefreshIntervalChange?: (next: number) => Promise<boolean> | boolean | void;
 }
 
+const RANGE_PRESETS = ["today", "1d", "7d", "14d", "30d", "custom"];
+
+function isUsageRangeSelection(v: unknown): v is UsageRangeSelection {
+  if (!v || typeof v !== "object") return false;
+  const r = v as Record<string, unknown>;
+  return (
+    typeof r.preset === "string" &&
+    RANGE_PRESETS.includes(r.preset) &&
+    (r.customStartDate === undefined ||
+      typeof r.customStartDate === "number") &&
+    (r.customEndDate === undefined || typeof r.customEndDate === "number")
+  );
+}
+
+function isAppTypeFilter(v: unknown): v is AppTypeFilter {
+  return v === "all" || KNOWN_APP_TYPES.includes(v as AppType);
+}
+
+function isOptionalString(v: unknown): v is string | undefined {
+  return v === undefined || typeof v === "string";
+}
+
 export function UsageDashboard({
   refreshIntervalMs: savedRefreshIntervalMs,
   onRefreshIntervalChange,
 }: UsageDashboardProps = {}) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const [range, setRange] = useState<UsageRangeSelection>({ preset: "today" });
-  const [appType, setAppType] = useState<AppTypeFilter>("all");
-  const [providerName, setProviderName] = useState<string | undefined>(
-    undefined,
+  // UX-06: filters survive navigating away from the dashboard and back.
+  const [range, setRange] = useSessionStoredState<UsageRangeSelection>(
+    "usage.filters.range",
+    { preset: "today" },
+    isUsageRangeSelection,
   );
-  const [model, setModel] = useState<string | undefined>(undefined);
+  const [appType, setAppType] = useSessionStoredState<AppTypeFilter>(
+    "usage.filters.appType",
+    "all",
+    isAppTypeFilter,
+  );
+  const [providerName, setProviderName] = useSessionStoredState<
+    string | undefined
+  >("usage.filters.providerName", undefined, isOptionalString);
+  const [model, setModel] = useSessionStoredState<string | undefined>(
+    "usage.filters.model",
+    undefined,
+    isOptionalString,
+  );
+  const [activeTab, setActiveTab] = useSessionStoredState<string>(
+    "usage.filters.tab",
+    "logs",
+    isOptionalString as (v: unknown) => v is string,
+  );
   const [refreshIntervalMs, setRefreshIntervalMs] = useState(() =>
     normalizeRefreshInterval(savedRefreshIntervalMs),
   );
@@ -350,7 +391,7 @@ export function UsageDashboard({
       />
 
       <div className="space-y-4">
-        <Tabs defaultValue="logs" className="w-full">
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <div className="flex items-center justify-between mb-4">
             <TabsList className="bg-muted/50">
               <TabsTrigger value="logs" className="gap-2">

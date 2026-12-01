@@ -10,6 +10,7 @@ import {
 import { useProviderStats } from "@/lib/query/usage";
 import { fmtUsd } from "./format";
 import type { UsageRangeSelection } from "@/types/usage";
+import { QueryError, hasBlockingError } from "@/components/common/QueryState";
 
 interface ProviderStatsTableProps {
   range: UsageRangeSelection;
@@ -27,13 +28,22 @@ export function ProviderStatsTable({
   refreshIntervalMs,
 }: ProviderStatsTableProps) {
   const { t } = useTranslation();
-  const { data: stats, isLoading } = useProviderStats(
+  const statsQuery = useProviderStats(
     range,
     { appType, providerName, model },
     {
       refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     },
   );
+  const { data: stats, isLoading } = statsQuery;
+
+  if (hasBlockingError(statsQuery)) {
+    return (
+      <div className="rounded-lg border border-border/50 bg-card/40">
+        <QueryError error={statsQuery.error} onRetry={statsQuery.refetch} />
+      </div>
+    );
+  }
 
   if (isLoading) {
     return <div className="h-[400px] animate-pulse rounded-sm bg-gray-100" />;

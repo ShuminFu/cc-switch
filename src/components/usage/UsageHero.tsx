@@ -29,6 +29,7 @@ import {
   type UsageSummary,
   type UsageSummaryByApp,
 } from "@/types/usage";
+import { QueryError, hasBlockingError } from "@/components/common/QueryState";
 
 interface UsageHeroProps {
   range: UsageRangeSelection;
@@ -172,13 +173,14 @@ export function UsageHero({
   const { t, i18n } = useTranslation();
   const lang = getResolvedLang(i18n);
 
-  const { data, isLoading } = useUsageSummaryByApp(
+  const summaryQuery = useUsageSummaryByApp(
     range,
     { providerName, model },
     {
       refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     },
   );
+  const { data, isLoading } = summaryQuery;
 
   // No client-side filtering: Hero's totals must match the Trend/Logs/Stats
   // below, which all go through the backend's full set of app_types. The
@@ -217,6 +219,19 @@ export function UsageHero({
           ? t("usage.cacheWritePartial")
           : undefined,
   };
+
+  if (hasBlockingError(summaryQuery)) {
+    return (
+      <Card className="border border-border/50 bg-card/40 backdrop-blur-xs">
+        <CardContent className="flex items-center justify-center min-h-[200px]">
+          <QueryError
+            error={summaryQuery.error}
+            onRetry={summaryQuery.refetch}
+          />
+        </CardContent>
+      </Card>
+    );
+  }
 
   if (isLoading) {
     return (

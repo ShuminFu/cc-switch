@@ -21,6 +21,13 @@ import { MCP_APP_IDS } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
 import { AppToggleGroup } from "@/components/common/AppToggleGroup";
 import { ListItemRow } from "@/components/common/ListItemRow";
+import { QueryError, hasBlockingError } from "@/components/common/QueryState";
+import {
+  MCP_DELETE_SCOPE,
+  scheduleUndoableDelete,
+  usePendingDeletes,
+} from "@/lib/undoableDelete";
+import { extractErrorMessage } from "@/utils/errorUtils";
 
 interface UnifiedMcpPanelProps {
   onOpenChange: (open: boolean) => void;
@@ -45,15 +52,18 @@ const UnifiedMcpPanel = React.forwardRef<
     onConfirm: () => void;
   } | null>(null);
 
-  const { data: serversMap, isLoading } = useAllMcpServers();
+  const serversQuery = useAllMcpServers();
+  const { data: serversMap, isLoading } = serversQuery;
   const toggleAppMutation = useToggleMcpApp();
   const deleteServerMutation = useDeleteMcpServer();
   const importMutation = useImportMcpFromApps();
 
+  // UX-05: servers in their undo window are hidden
+  const pendingDeletes = usePendingDeletes(MCP_DELETE_SCOPE);
   const serverEntries = useMemo((): Array<[string, McpServer]> => {
     if (!serversMap) return [];
-    return Object.entries(serversMap);
-  }, [serversMap]);
+    return Object.entries(serversMap).filter(([id]) => !pendingDeletes.has(id));
+  }, [serversMap, pendingDeletes]);
 
   const enabledCounts = useMemo(() => {
     const counts = {
@@ -123,14 +133,24 @@ const UnifiedMcpPanel = React.forwardRef<
       isOpen: true,
       title: t("mcp.unifiedPanel.deleteServer"),
       message: t("mcp.unifiedPanel.deleteConfirm", { id }),
-      onConfirm: async () => {
-        try {
-          await deleteServerMutation.mutateAsync(id);
-          setConfirmDialog(null);
-          toast.success(t("common.success"), { closeButton: true });
-        } catch (error) {
-          toast.error(t("common.error"), { description: String(error) });
-        }
+      onConfirm: () => {
+        setConfirmDialog(null);
+        // UX-05: soft delete — hidden now, committed after the undo window
+        scheduleUndoableDelete({
+          scope: MCP_DELETE_SCOPE,
+          id,
+          name: serversMap?.[id]?.name || id,
+          commit: async () => {
+            try {
+              await deleteServerMutation.mutateAsync(id);
+            } catch (error) {
+              toast.error(t("common.error"), {
+                description: extractErrorMessage(error) || String(error),
+              });
+              throw error;
+            }
+          },
+        });
       },
     });
   };
@@ -149,7 +169,12 @@ const UnifiedMcpPanel = React.forwardRef<
       />
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-24">
-        {isLoading ? (
+        {hasBlockingError(serversQuery) ? (
+          <QueryError
+            error={serversQuery.error}
+            onRetry={serversQuery.refetch}
+          />
+        ) : isLoading ? (
           <div className="text-center py-12 text-muted-foreground">
             {t("mcp.loading")}
           </div>

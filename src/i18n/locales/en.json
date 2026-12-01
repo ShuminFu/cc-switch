@@ -44,7 +44,12 @@
     "discardChangesTitle": "Discard unsaved changes?",
     "discardChangesMessage": "You have edits that have not been saved. If you leave now they will be lost.",
     "discardChanges": "Discard",
-    "keepEditing": "Keep editing"
+    "keepEditing": "Keep editing",
+    "loadFailed": "Could not load this data",
+    "retry": "Retry",
+    "backgroundRefreshFailed": "Refreshing data failed; showing the last loaded values",
+    "deletedWithUndo": "Deleted \"{{name}}\"",
+    "undo": "Undo"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -482,7 +487,8 @@
       "deleteSuccess": "Backup deleted",
       "deleteFailed": "Delete failed",
       "deleteConfirmTitle": "Confirm Delete",
-      "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone."
+      "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone.",
+      "restoreUnresolvedSecrets": "This backup contains {{count}} API key reference(s) that this machine's keychain vault cannot resolve. After restoring, those keys will be empty until you re-enter them."
     },
     "webdavSync": {
       "title": "WebDAV Cloud Sync",
@@ -985,7 +991,8 @@
           "opencode": "OpenCode CLI version",
           "openclaw": "OpenClaw CLI version",
           "hermes": "Hermes CLI version"
-        }
+        },
+        "secretVault": "API key storage"
       }
     },
     "syncEndpointChanges": {
@@ -1002,7 +1009,12 @@
       "statusUnavailable": "Unavailable: no system credential store was found, keys stay in the database",
       "statusOff": "Off",
       "enabledToast": "API keys moved to the keychain ({{count}})",
-      "disabledToast": "API keys written back to the database ({{count}})"
+      "disabledToast": "API keys written back to the database ({{count}})",
+      "modeKeychain": "API keys are encrypted with a key kept in the system keychain",
+      "modeDatabase": "API keys are stored in the database (keychain storage is off)",
+      "modeKeyUnavailable": "Key unavailable: the system keychain cannot be used, so API keys stay in the database",
+      "unresolved": "{{count}} stored API key(s) point to a vault this machine cannot open and will be read as empty.",
+      "recovery": "To recover, restore the keychain entry from the original machine, or re-enter those keys in the provider settings."
     }
   },
   "apps": {
@@ -1732,7 +1744,17 @@
     "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
     "unpriced": "Unpriced",
     "requestDetailDescription": "Timing, token usage and cost of this request",
-    "requestDetailLoading": "Loading request details"
+    "requestDetailLoading": "Loading request details",
+    "statusClassFilter": "Filter by status class",
+    "statusClass2xx": "2xx success",
+    "statusClass4xx": "4xx client error",
+    "statusClass5xx": "5xx server error",
+    "statusClassError": "Errors only",
+    "statusCodePlaceholder": "Code",
+    "exportAs": "Export filtered logs as {{format}}",
+    "exportDone": "Exported {{count}} request logs",
+    "exportFailed": "Export failed",
+    "openRequestDetail": "Show details of the {{model}} request"
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -2591,7 +2613,13 @@
     "usageApiKey": "Usage API Key",
     "usageBaseUrl": "Usage Query URL",
     "usageAutoInterval": "Auto Query",
-    "usageAutoIntervalValue": "Every {{minutes}} minutes"
+    "usageAutoIntervalValue": "Every {{minutes}} minutes",
+    "queuePosition": "{{count}} more link(s) waiting after this one",
+    "remoteFetchConsent": "This link will download its configuration from {{host}}. Nothing is fetched until you allow it.",
+    "fetchRemoteConfig": "Fetch configuration",
+    "fetchingConfig": "Fetching configuration…",
+    "configMergeBlocked": "The configuration could not be loaded, so this link cannot be imported as is.",
+    "importWithoutConfig": "Import without remote config"
   },
   "iconPicker": {
     "search": "Search Icons",

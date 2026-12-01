@@ -22,6 +22,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useBackupManager } from "@/hooks/useBackupManager";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { useQuery } from "@tanstack/react-query";
+import { settingsApi } from "@/lib/api/settings";
+import { queryKeys } from "@/lib/query/keys";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
@@ -80,6 +83,15 @@ export function BackupListSection({
     isDeleting,
   } = useBackupManager();
   const [confirmFilename, setConfirmFilename] = useState<string | null>(null);
+  // UX-04: warn before a restore would leave vault references unresolved
+  const { data: unresolvedInBackup } = useQuery({
+    queryKey: queryKeys.backupSecretReferences(confirmFilename),
+    queryFn: () =>
+      settingsApi.checkBackupSecretReferences(confirmFilename as string),
+    enabled: !!confirmFilename,
+    staleTime: 0,
+    meta: { silentBackgroundError: true },
+  });
   const [deleteFilename, setDeleteFilename] = useState<string | null>(null);
   const [editingFilename, setEditingFilename] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -367,6 +379,17 @@ export function BackupListSection({
               {t("settings.backupManager.confirmMessage")}
             </DialogDescription>
           </DialogHeader>
+          {(unresolvedInBackup ?? 0) > 0 && (
+            <div
+              role="alert"
+              data-testid="restore-unresolved-secrets"
+              className="mx-6 rounded-md bg-yellow-50 p-3 text-sm text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-200"
+            >
+              {t("settings.backupManager.restoreUnresolvedSecrets", {
+                count: unresolvedInBackup,
+              })}
+            </div>
+          )}
           <DialogFooter>
             <Button
               variant="outline"

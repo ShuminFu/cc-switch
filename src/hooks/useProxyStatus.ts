@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
+import { proxyStatusQueryOptions } from "@/lib/query/proxy";
 
 /**
  * 代理服务状态管理
@@ -18,10 +19,8 @@ export function useProxyStatus() {
 
   // 查询状态（自动轮询）
   const { data: status, isLoading } = useQuery({
-    queryKey: queryKeys.proxy.status,
-    queryFn: () => proxyApi.getProxyStatus(),
-    // 仅在服务运行时轮询
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    // PERF-11: one shared definition (仅在服务运行时轮询)
+    ...proxyStatusQueryOptions,
     // 保持之前的数据，避免闪烁
     placeholderData: (previousData) => previousData,
   });

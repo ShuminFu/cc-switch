@@ -11,6 +11,7 @@ import UnifiedMcpPanel, {
   type UnifiedMcpPanelHandle,
 } from "@/components/mcp/UnifiedMcpPanel";
 import type { McpServer } from "@/types";
+import { flushPendingDeletes } from "@/lib/undoableDelete";
 
 const mcp = vi.hoisted(() => ({
   servers: undefined as Record<string, McpServer> | undefined,
@@ -50,7 +51,13 @@ vi.mock("@/components/mcp/McpFormModal", () => ({
   ),
 }));
 
-const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const toastMock = vi.hoisted(() =>
+  Object.assign(vi.fn(), {
+    success: vi.fn(),
+    error: vi.fn(),
+    dismiss: vi.fn(),
+  }),
+);
 vi.mock("sonner", () => ({ toast: toastMock }));
 
 const server = (
@@ -165,10 +172,32 @@ describe("UnifiedMcpPanel", () => {
     fireEvent.click(screen.getByTitle("common.delete"));
     fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
 
-    await waitFor(() => expect(mcp.remove).toHaveBeenCalledWith("fetch"));
-    expect(toastMock.success).toHaveBeenCalledWith("common.success", {
-      closeButton: true,
+    // UX-05: hidden at once, committed after the undo window
+    await waitFor(() => expect(screen.queryByText("fetch")).toBeNull());
+    expect(mcp.remove).not.toHaveBeenCalled();
+    await act(async () => {
+      await flushPendingDeletes();
     });
+    expect(mcp.remove).toHaveBeenCalledWith("fetch");
+  });
+
+  it("Undo in the delete toast restores the server and never deletes it (UX-05)", async () => {
+    mcp.servers = { fetch: server("fetch", {}) };
+    renderPanel();
+
+    fireEvent.click(screen.getByTitle("common.delete"));
+    fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
+    await waitFor(() => expect(screen.queryByText("fetch")).toBeNull());
+
+    const options = toastMock.mock.calls.at(-1)?.[1] as {
+      action: { onClick: () => void };
+    };
+    act(() => options.action.onClick());
+    expect(await screen.findByText("fetch")).toBeInTheDocument();
+    await act(async () => {
+      await flushPendingDeletes();
+    });
+    expect(mcp.remove).not.toHaveBeenCalled();
   });
 
   it("imports servers from the apps through the handle", async () => {

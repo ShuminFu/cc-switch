@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { IconButton } from "@/components/ui/icon-button";
 import { useTranslation } from "react-i18next";
 import {
@@ -23,9 +24,21 @@ import {
   getFreshInputTokens,
   isUnpricedUsage,
   type LogFilters,
+  type StatusClassFilter,
   type UsageRangeSelection,
 } from "@/types/usage";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Loader2 } from "lucide-react";
+import { QueryError, hasBlockingError } from "@/components/common/QueryState";
+import { useSessionStoredState } from "@/hooks/useSessionStoredState";
+import { resolveUsageRange } from "@/lib/usageRange";
+import { usageApi } from "@/lib/api/usage";
+import { extractErrorMessage } from "@/utils/errorUtils";
+import { RequestDetailPanel } from "./RequestDetailPanel";
+import {
+  buildRequestLogExport,
+  fetchAllRequestLogs,
+  type RequestLogExportFormat,
+} from "./requestLogExport";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import {
   fmtInt,
@@ -33,6 +46,24 @@ import {
   getLocaleFromLanguage,
   parseFiniteNumber,
 } from "./format";
+
+/** UX-06: status filter of the log table (class and/or exact code). */
+export interface LogStatusFilter {
+  statusClass?: StatusClassFilter;
+  statusCode?: number;
+}
+
+const STATUS_CLASSES: StatusClassFilter[] = ["2xx", "4xx", "5xx", "error"];
+
+function isLogStatusFilter(v: unknown): v is LogStatusFilter {
+  if (!v || typeof v !== "object") return false;
+  const f = v as Record<string, unknown>;
+  return (
+    (f.statusClass === undefined ||
+      STATUS_CLASSES.includes(f.statusClass as StatusClassFilter)) &&
+    (f.statusCode === undefined || typeof f.statusCode === "number")
+  );
+}
 
 interface RequestLogTableProps {
   range: UsageRangeSelection;
@@ -57,8 +88,20 @@ export function RequestLogTable({
 
   // 应用/Provider/模型筛选已上移到 Dashboard 顶栏（全局生效）；
   // 这里只保留日志特有的状态码筛选。
-  const [statusCode, setStatusCode] = useState<number | undefined>(undefined);
+  const [statusFilter, setStatusFilter] =
+    useSessionStoredState<LogStatusFilter>(
+      "usage.filters.logStatus",
+      {},
+      isLogStatusFilter,
+    );
+  const [codeInput, setCodeInput] = useState(
+    statusFilter.statusCode?.toString() ?? "",
+  );
   const [page, setPage] = useState(0);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<RequestLogExportFormat | null>(
+    null,
+  );
   const [pageInput, setPageInput] = useState("");
   const pageSize = 20;
 
@@ -69,10 +112,11 @@ export function RequestLogTable({
         : undefined,
     providerName,
     model,
-    statusCode,
+    statusCode: statusFilter.statusCode,
+    statusClass: statusFilter.statusClass,
   };
 
-  const { data: result, isLoading } = useRequestLogs({
+  const logsQuery = useRequestLogs({
     filters: effectiveFilters,
     range,
     page,
@@ -81,6 +125,7 @@ export function RequestLogTable({
       refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     },
   });
+  const { data: result, isLoading, isPlaceholderData } = logsQuery;
 
   const logs = result?.data ?? [];
   const total = result?.total ?? 0;
@@ -96,6 +141,46 @@ export function RequestLogTable({
     range.customStartDate,
     range.preset,
   ]);
+
+  const applyCodeInput = (raw: string) => {
+    setCodeInput(raw);
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+      setStatusFilter((f) => ({ ...f, statusCode: undefined }));
+      setPage(0);
+    } else if (/^[1-5]\d\d$/.test(trimmed)) {
+      setStatusFilter((f) => ({ ...f, statusCode: Number(trimmed) }));
+      setPage(0);
+    }
+  };
+
+  const handleExport = async (format: RequestLogExportFormat) => {
+    setExporting(format);
+    try {
+      // the whole filtered range, not just this page; endDate pinned to now
+      const resolved = resolveUsageRange(range);
+      const rows = await fetchAllRequestLogs({
+        ...effectiveFilters,
+        ...resolved,
+      });
+      const content = buildRequestLogExport(rows, format);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const saved = await usageApi.saveRequestLogExport(
+        `request-logs-${stamp}.${format}`,
+        content,
+      );
+      // cancelling the save dialog is not an error (UX-05)
+      if (saved) {
+        toast.success(t("usage.exportDone", { count: rows.length }));
+      }
+    } catch (error) {
+      toast.error(t("usage.exportFailed"), {
+        description: extractErrorMessage(error) || undefined,
+      });
+    } finally {
+      setExporting(null);
+    }
+  };
 
   const handleGoToPage = () => {
     const trimmed = pageInput.trim();
@@ -113,29 +198,43 @@ export function RequestLogTable({
     <div className="space-y-4">
       <div className="rounded-lg border bg-card/50 p-2 backdrop-blur-xs">
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Status code */}
+          {/* Status class + exact code (UX-06) */}
           <Select
-            value={statusCode?.toString() || "all"}
+            value={statusFilter.statusClass ?? "all"}
             onValueChange={(v) => {
-              const parsed = Number.parseInt(v, 10);
-              setStatusCode(
-                v === "all" || !Number.isFinite(parsed) ? undefined : parsed,
-              );
+              setStatusFilter((f) => ({
+                ...f,
+                statusClass: v === "all" ? undefined : (v as StatusClassFilter),
+              }));
               setPage(0);
             }}
           >
-            <SelectTrigger className="h-8 w-[100px] bg-background text-xs">
+            <SelectTrigger
+              className="h-8 w-[130px] bg-background text-xs"
+              aria-label={t("usage.statusClassFilter")}
+            >
               <SelectValue placeholder={t("usage.statusCode")} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t("common.all")}</SelectItem>
-              <SelectItem value="200">200 OK</SelectItem>
-              <SelectItem value="400">400</SelectItem>
-              <SelectItem value="401">401</SelectItem>
-              <SelectItem value="429">429</SelectItem>
-              <SelectItem value="500">500</SelectItem>
+              <SelectItem value="2xx">{t("usage.statusClass2xx")}</SelectItem>
+              <SelectItem value="4xx">{t("usage.statusClass4xx")}</SelectItem>
+              <SelectItem value="5xx">{t("usage.statusClass5xx")}</SelectItem>
+              <SelectItem value="error">
+                {t("usage.statusClassError")}
+              </SelectItem>
             </SelectContent>
           </Select>
+          <Input
+            type="text"
+            inputMode="numeric"
+            maxLength={3}
+            value={codeInput}
+            onChange={(e) => applyCodeInput(e.target.value)}
+            placeholder={t("usage.statusCodePlaceholder")}
+            aria-label={t("usage.statusCode")}
+            className="h-8 w-20 text-center text-xs"
+          />
 
           {onRangeChange && (
             <UsageDateRangePicker
@@ -144,14 +243,45 @@ export function RequestLogTable({
               onApply={onRangeChange}
             />
           )}
+
+          <div className="ml-auto flex items-center gap-1">
+            {(["csv", "json"] as const).map((format) => (
+              <Button
+                key={format}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 text-xs"
+                disabled={exporting !== null}
+                onClick={() => void handleExport(format)}
+                aria-label={t("usage.exportAs", {
+                  format: format.toUpperCase(),
+                })}
+              >
+                {exporting === format ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                {format.toUpperCase()}
+              </Button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {isLoading ? (
+      {hasBlockingError(logsQuery) ? (
+        <div className="rounded-lg border border-border/50 bg-card/40">
+          <QueryError error={logsQuery.error} onRetry={logsQuery.refetch} />
+        </div>
+      ) : isLoading ? (
         <div className="h-[400px] animate-pulse rounded-sm bg-gray-100" />
       ) : (
         <>
-          <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-xs overflow-x-auto">
+          <div
+            className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-xs overflow-x-auto"
+            aria-busy={isPlaceholderData}
+          >
             <Table>
               <TableHeader>
                 <TableRow>
@@ -198,7 +328,22 @@ export function RequestLogTable({
                   logs.map((log) => {
                     const unpriced = isUnpricedUsage(log);
                     return (
-                      <TableRow key={log.requestId}>
+                      <TableRow
+                        key={log.requestId}
+                        data-testid="request-log-row"
+                        tabIndex={0}
+                        aria-label={t("usage.openRequestDetail", {
+                          model: log.model,
+                        })}
+                        className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        onClick={() => setDetailId(log.requestId)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setDetailId(log.requestId);
+                          }
+                        }}
+                      >
                         <TableCell className="text-center whitespace-nowrap text-xs px-1.5">
                           {new Date(log.createdAt * 1000).toLocaleString(
                             locale,
@@ -401,6 +546,13 @@ export function RequestLogTable({
             </div>
           </div>
         </>
+      )}
+
+      {detailId && (
+        <RequestDetailPanel
+          requestId={detailId}
+          onClose={() => setDetailId(null)}
+        />
       )}
     </div>
   );

@@ -70,6 +70,7 @@
   "common.parseConfigFailed": "設定の解析に失敗しました: {e}",
   "common.pickDirFailed": "フォルダー選択ダイアログを開けませんでした: {e}",
   "common.resolvePickedDirFailed": "選択したフォルダーを解決できませんでした: {e}",
+  "common.resolvePickedFileFailed": "選択したファイルを解決できませんでした: {e}",
   "common.serializeConfigFailed": "設定のシリアライズに失敗しました: {e}",
   "common.unknownAppType": "不明なアプリタイプ: {app_type}",
   "common.unknownError": "不明なエラー",

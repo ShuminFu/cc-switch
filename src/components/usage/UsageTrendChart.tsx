@@ -19,6 +19,7 @@ import {
 } from "./format";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type { UsageRangeSelection } from "@/types/usage";
+import { QueryError, hasBlockingError } from "@/components/common/QueryState";
 
 // Subset of the props recharts injects into a custom `<Tooltip content>`.
 interface TrendTooltipEntry {
@@ -53,13 +54,22 @@ export function UsageTrendChart({
 }: UsageTrendChartProps) {
   const { t, i18n } = useTranslation();
   const { startDate, endDate } = resolveUsageRange(range);
-  const { data: trends, isLoading } = useUsageTrends(
+  const trendsQuery = useUsageTrends(
     range,
     { appType, providerName, model },
     {
       refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     },
   );
+  const { data: trends, isLoading } = trendsQuery;
+
+  if (hasBlockingError(trendsQuery)) {
+    return (
+      <div className="flex h-[350px] items-center justify-center rounded-xl bg-card/40 border border-border/50">
+        <QueryError error={trendsQuery.error} onRetry={trendsQuery.refetch} />
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (

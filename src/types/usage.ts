@@ -118,9 +118,13 @@ export interface LogFilters {
   providerName?: string;
   model?: string;
   statusCode?: number;
+  /** UX-06: status class filter, combined with `statusCode` if both are set. */
+  statusClass?: StatusClassFilter;
   startDate?: number;
   endDate?: number;
 }
+
+export type StatusClassFilter = "2xx" | "3xx" | "4xx" | "5xx" | "error";
 
 /**
  * Dashboard 顶栏的全局筛选维度，作用于 Hero / 趋势图 / 三个统计 Tab。

@@ -124,10 +124,8 @@ export function useImportExport(
       const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}_${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
       const defaultName = `cc-switch-export-${stamp}.sql`;
       const destination = await settingsApi.saveFileDialog(defaultName);
-      if (!destination) {
-        toast.error(t("settings.selectFileFailed"));
-        return;
-      }
+      // UX-05: cancelling the save dialog is a choice, not an error
+      if (!destination) return;
 
       const result = await settingsApi.exportConfigToFile(destination);
       if (result.success) {
