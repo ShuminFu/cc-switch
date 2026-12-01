@@ -2,9 +2,7 @@
 
 use crate::app_config::AppType;
 use crate::init_status::{InitErrorPayload, SkillsMigrationPayload};
-use crate::services::terminal::provider_launch::{
-    extract_env_vars_from_config, launch_terminal_with_env, resolve_launch_cwd,
-};
+use crate::services::terminal::provider_launch::{launch_provider_terminal, resolve_launch_cwd};
 use crate::services::tool_lifecycle::{
     build_tool_lifecycle_command, enumerate_tool_installations, get_single_tool_version_impl,
     is_conflicting, normalize_requested_tools, plan_command_for, run_tool_lifecycle_silently,
@@ -218,13 +216,13 @@ pub async fn open_provider_terminal(
         .get(&providerId)
         .ok_or_else(|| format!("提供商 {providerId} 不存在"))?;
 
-    // 从提供商配置中提取环境变量
-    let config = &provider.settings_config;
-    let env_vars = extract_env_vars_from_config(config, &app_type);
-
-    // 根据平台启动终端，传入提供商ID用于生成唯一的配置文件名
-    launch_terminal_with_env(env_vars, &providerId, launch_cwd.as_deref())
-        .map_err(|e| format!("启动终端失败: {e}"))?;
+    launch_provider_terminal(
+        &app_type,
+        &provider.settings_config,
+        &providerId,
+        launch_cwd.as_deref(),
+    )
+    .map_err(|e| format!("启动终端失败: {e}"))?;
 
     Ok(true)
 }

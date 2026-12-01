@@ -94,9 +94,8 @@ pub trait AppAdapter: Send + Sync {
     fn usage_credentials(&self, settings: &Value) -> (String, String);
     /// Settings of a provider imported via deep link.
     fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value;
-    /// Env variable of the provider `env` map that carries the base URL when
-    /// launching a terminal with the provider's environment.
-    fn launch_base_url_env(&self) -> Option<&'static str> {
+    /// How "open terminal with provider" runs the app's CLI (CCS-1024).
+    fn terminal_launch(&self) -> Option<TerminalLaunch> {
         None
     }
     /// Whether the app's config exists and where it lives, for the settings
@@ -131,6 +130,17 @@ pub enum CommonConfigFormat {
     JsonEnv,
     /// A TOML document merged into the settings `config` string (Codex).
     CodexToml,
+}
+
+/// How a terminal runs an app's CLI with a provider (CCS-1024).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalLaunch {
+    /// `claude --settings <file>` with the provider's `env`.
+    ClaudeSettingsFile,
+    /// `codex` with a generated `CODEX_HOME` (config.toml + auth.json).
+    CodexHome,
+    /// `gemini` with the provider's `env` block exported.
+    GeminiEnv,
 }
 
 /// Project-local provider settings of an app (CCS-717).
@@ -228,8 +238,8 @@ impl AppAdapter for ClaudeAdapter {
     fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
         crate::deeplink::build_claude_settings(request)
     }
-    fn launch_base_url_env(&self) -> Option<&'static str> {
-        Some("ANTHROPIC_BASE_URL")
+    fn terminal_launch(&self) -> Option<TerminalLaunch> {
+        Some(TerminalLaunch::ClaudeSettingsFile)
     }
     fn config_status(&self) -> Option<crate::config::ConfigStatus> {
         Some(crate::config::get_claude_config_status())
@@ -316,9 +326,6 @@ impl AppAdapter for ClaudeDesktopAdapter {
     fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
         crate::deeplink::build_claude_settings(request)
     }
-    fn launch_base_url_env(&self) -> Option<&'static str> {
-        Some("ANTHROPIC_BASE_URL")
-    }
     fn config_dir(&self) -> Result<PathBuf, AppError> {
         crate::claude_desktop_config::get_config_library_path()
     }
@@ -360,6 +367,9 @@ pub struct CodexAdapter;
 impl AppAdapter for CodexAdapter {
     fn project_local(&self) -> Option<ProjectLocalFormat> {
         Some(ProjectLocalFormat::CodexProjectToml)
+    }
+    fn terminal_launch(&self) -> Option<TerminalLaunch> {
+        Some(TerminalLaunch::CodexHome)
     }
     fn common_config_format(&self) -> Option<CommonConfigFormat> {
         Some(CommonConfigFormat::CodexToml)
@@ -513,8 +523,8 @@ impl AppAdapter for GeminiAdapter {
     fn deeplink_settings(&self, request: &crate::deeplink::DeepLinkImportRequest) -> Value {
         crate::deeplink::build_gemini_settings(request)
     }
-    fn launch_base_url_env(&self) -> Option<&'static str> {
-        Some("GOOGLE_GEMINI_BASE_URL")
+    fn terminal_launch(&self) -> Option<TerminalLaunch> {
+        Some(TerminalLaunch::GeminiEnv)
     }
     fn config_status(&self) -> Option<crate::config::ConfigStatus> {
         status_of(
