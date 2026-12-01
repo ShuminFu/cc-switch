@@ -194,3 +194,82 @@ async fn lan_tls_listener_serves_https_with_the_pinned_certificate() {
     service.stop().await.expect("stop");
     assert!(!crate::proxy::lan_tls::info(&db, 0).unwrap().running);
 }
+
+/// SEC-09: at most `MAX_TLS_HANDSHAKES` TLS handshakes run at once on the
+/// LAN listener. Connections that never finish their handshake hold their
+/// slot only until they go away; one over the cap is closed at once instead
+/// of tying up a task for the whole handshake timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn lan_tls_listener_caps_concurrent_handshakes() {
+    use crate::proxy::request_guard::MAX_TLS_HANDSHAKES;
+    use tokio::io::AsyncReadExt;
+
+    let _home = TestHome::new();
+    let upstream = MockUpstream::spawn("a").await;
+    let db = db_with_claude_providers(&[upstream.claude_provider("a")]).await;
+    crate::proxy::access_token::set_lan_clients_enabled(&db, true).unwrap();
+    crate::proxy::lan_tls::set_enabled(&db, true).unwrap();
+    let service = ProxyService::new(db.clone());
+    service.start().await.expect("start");
+    let info = crate::proxy::lan_tls::info(&db, 0).unwrap();
+    assert!(info.running && info.port != 0, "{info:?}");
+
+    // Connections that never send a ClientHello: each holds a slot.
+    let mut stalled = Vec::new();
+    for _ in 0..MAX_TLS_HANDSHAKES {
+        stalled.push(
+            tokio::net::TcpStream::connect(("127.0.0.1", info.port))
+                .await
+                .unwrap(),
+        );
+    }
+    // One more is accepted after them (in order) and closed at once.
+    let mut extra = tokio::net::TcpStream::connect(("127.0.0.1", info.port))
+        .await
+        .unwrap();
+    let mut buf = [0u8; 1];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), extra.read(&mut buf))
+        .await
+        .expect("an over-the-cap connection is closed, not left waiting");
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+
+    // A stalled client going away frees its slot for a real handshake.
+    drop(stalled.pop());
+    let cert_pem = std::fs::read(info.cert_path.as_deref().unwrap()).unwrap();
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(
+        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates({
+            use rustls::pki_types::pem::PemObject;
+            let mut roots = rustls::RootCertStore::empty();
+            roots
+                .add(rustls::pki_types::CertificateDer::from_pem_slice(&cert_pem).unwrap())
+                .unwrap();
+            roots
+        })
+        .with_no_client_auth(),
+    ));
+    let mut handshake = None;
+    for _ in 0..250 {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", info.port))
+            .await
+            .unwrap();
+        let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
+        match connector.connect(name, tcp).await {
+            Ok(tls) => {
+                handshake = Some(tls);
+                break;
+            }
+            // The freed slot is not back yet: the server closed this one.
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    }
+    assert!(handshake.is_some(), "a freed slot serves a real handshake");
+
+    drop(stalled);
+    service.stop().await.expect("stop");
+}

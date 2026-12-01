@@ -23,7 +23,7 @@ pub(crate) mod window;
 
 /// The `tauri::Builder::setup` hook.
 pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::proxy::ensure_crypto_provider();
 
     // 预先刷新 Store 覆盖配置，确保后续路径读取正确（日志/数据库等）
     crate::app_store::refresh_app_config_dir_override(app.handle());

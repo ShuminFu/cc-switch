@@ -186,7 +186,7 @@ data: {"type":"response.completed","response":{"id":"resp_1","status":"completed
 
 #[test]
 fn responses_sse_handles_crlf_delimiters() {
-    // 真实 HTTP SSE 按规范使用 \r\n\r\n 分隔事件；take_sse_block 必须同时处理两种分隔符，
+    // 真实 HTTP SSE 按规范使用 \r\n\r\n 分隔事件；sse::Codec 必须同时处理两种分隔符，
     // 否则此路径在任何标准上游（含 Codex OAuth HTTPS 后端）下都会 TransformError。
     let sse = "event: response.output_text.delta\r\n\
 data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}\r\n\

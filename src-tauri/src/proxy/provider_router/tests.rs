@@ -301,6 +301,93 @@ async fn failover_db(apps: &[&str]) -> Arc<Database> {
     db
 }
 
+/// Wait (bounded) until `provider`'s stored health shows `failures`.
+async fn stored_failures(db: &Database, provider: &str, failures: u32) -> u32 {
+    let mut stored = 0;
+    for _ in 0..250 {
+        stored = db
+            .get_provider_health(provider, "claude")
+            .unwrap()
+            .consecutive_failures;
+        if stored == failures {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    stored
+}
+
+/// FIX-38: deleting a provider while the router runs drops its in-memory
+/// health too, so the next batched flush writes the other providers'
+/// health instead of failing on the deleted one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+#[allow(clippy::await_holding_lock)] // holds the flush back on purpose
+async fn fix38_deleted_provider_does_not_fail_the_health_flush() {
+    let _home = TempHome::new();
+    let db = failover_db(&["claude"]).await;
+    let router = ProviderRouter::new(db.clone());
+    {
+        // Hold the flush until the provider is gone (as when a delete lands
+        // between a result and its flush).
+        let _flush = router.health.lock_flush();
+        for id in ["a", "b"] {
+            router
+                .record_result(id, "claude", None, false, Some("boom".into()))
+                .await
+                .unwrap();
+        }
+        db.delete_provider("claude", "a").unwrap();
+        router.remove_provider_breaker("a", "claude").await;
+        assert!(router.health_of("a", "claude").is_none());
+        assert!(router.health_of("b", "claude").is_some());
+    }
+    assert_eq!(
+        stored_failures(&db, "b", 1).await,
+        1,
+        "b's health persisted"
+    );
+    assert_eq!(
+        db.get_provider_health("a", "claude")
+            .unwrap()
+            .consecutive_failures,
+        0
+    );
+}
+
+/// FIX-38: even when the flush already holds a row of a provider deleted
+/// meanwhile (the router heard of the delete too late), the batch skips that
+/// row and still writes the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+#[allow(clippy::await_holding_lock)] // holds the flush back on purpose
+async fn fix38_health_batch_skips_rows_of_deleted_providers() {
+    let _home = TempHome::new();
+    let db = failover_db(&["claude"]).await;
+    let router = ProviderRouter::new(db.clone());
+    {
+        let _flush = router.health.lock_flush();
+        for id in ["a", "b"] {
+            router
+                .record_result(id, "claude", None, false, Some("boom".into()))
+                .await
+                .unwrap();
+        }
+        db.delete_provider("claude", "a").unwrap();
+    }
+    assert_eq!(
+        stored_failures(&db, "b", 1).await,
+        1,
+        "b's health persisted"
+    );
+    assert_eq!(
+        db.get_provider_health("a", "claude")
+            .unwrap()
+            .consecutive_failures,
+        0
+    );
+}
+
 // FIX-30: creating app A's breaker reads A's config without holding the
 // breaker map's write lock, so routing for app B is not blocked by it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

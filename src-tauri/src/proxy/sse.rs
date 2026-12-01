@@ -27,7 +27,11 @@ fn find_block_end(bytes: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
-#[inline]
+/// The pre-PERF-06 whole-buffer framing (quadratic on large bodies).
+/// Production code uses [`Codec`]; this is kept only for the frozen
+/// pre-IR bridge implementations the corpus tests compare against
+/// (`tests/fixtures/bridge/legacy_streams`).
+#[cfg(test)]
 pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
     let (pos, len) = find_block_end(buffer.as_bytes())?;
     let block = buffer[..pos].to_string();
@@ -248,7 +252,7 @@ impl Codec {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_utf8_safe, strip_sse_field, take_sse_block};
+    use super::{append_utf8_safe, strip_sse_field, Codec};
 
     #[test]
     fn strip_sse_field_accepts_optional_space() {
@@ -272,25 +276,19 @@ mod tests {
     }
 
     #[test]
-    fn take_sse_block_supports_lf_delimiters() {
-        let mut buffer = "data: {\"ok\":true}\n\nrest".to_string();
+    fn codec_supports_lf_delimiters() {
+        let mut codec = Codec::from_text("data: {\"ok\":true}\n\nrest");
 
-        assert_eq!(
-            take_sse_block(&mut buffer),
-            Some("data: {\"ok\":true}".to_string())
-        );
-        assert_eq!(buffer, "rest");
+        assert_eq!(codec.next_block(), Some("data: {\"ok\":true}".to_string()));
+        assert_eq!(codec.pending(), "rest");
     }
 
     #[test]
-    fn take_sse_block_supports_crlf_delimiters() {
-        let mut buffer = "data: {\"ok\":true}\r\n\r\nrest".to_string();
+    fn codec_supports_crlf_delimiters() {
+        let mut codec = Codec::from_text("data: {\"ok\":true}\r\n\r\nrest");
 
-        assert_eq!(
-            take_sse_block(&mut buffer),
-            Some("data: {\"ok\":true}".to_string())
-        );
-        assert_eq!(buffer, "rest");
+        assert_eq!(codec.next_block(), Some("data: {\"ok\":true}".to_string()));
+        assert_eq!(codec.pending(), "rest");
     }
 
     // ------------------------------------------------------------------
@@ -578,14 +576,14 @@ mod tests {
             }
             assert_eq!(got, expected, "chunk size {chunk}");
             assert_eq!(codec.pending(), reference, "chunk size {chunk}");
-            // take_sse_block (single pass) agrees too.
-            let mut buffer = input.to_string();
-            let mut single = Vec::new();
-            while let Some(block) = take_sse_block(&mut buffer) {
-                single.push(block);
-            }
-            assert_eq!(single, expected);
         }
+        // A whole buffered body frames the same way.
+        let mut whole = Codec::from_text(input);
+        let mut single = Vec::new();
+        while let Some(block) = whole.next_block() {
+            single.push(block);
+        }
+        assert_eq!(single, expected);
     }
 
     fn decode_all(body: &[u8], chunk: usize) -> (usize, std::time::Duration) {
@@ -650,3 +648,6 @@ mod tests {
         assert_eq!(codec.next_block().as_deref(), Some("data: ok"));
     }
 }
+
+#[cfg(test)]
+mod bridge_perf_tests;
