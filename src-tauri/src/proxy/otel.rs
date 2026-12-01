@@ -367,6 +367,7 @@ static FLUSH_INTERVAL_MS: AtomicU64 = AtomicU64::new(2_000);
 static EXPORTED_SPANS: AtomicU64 = AtomicU64::new(0);
 
 /// Whether an exporter task is alive (OB-08: none while export is off).
+#[cfg(test)]
 pub fn exporter_running() -> bool {
     RUNNING_TASKS.load(Ordering::SeqCst) > 0
 }
