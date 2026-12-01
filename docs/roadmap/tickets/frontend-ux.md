@@ -207,7 +207,8 @@ Paired with USE-17.
 ### UX-F4 · Bulk operations
 **P3 · M · depends on UX-12.** Multi-select on the provider, MCP and skills lists for delete, add to failover queue, enable/disable per app, and export.
 
-### UX-F5 · Persistent filter bar
+### UX-F5 · Persistent filter bar · ✅ Done
+> status: `ProviderFilterBar` above the provider list filters by category (only categories present), in-config state (OpenCode / OpenClaw / Hermes) and failover-queue membership (failover apps with a non-empty queue). Chips are toggle buttons (`aria-pressed`) in labelled groups; "Clear filters" and an "N of M" count appear while a filter is active. The choice is kept per app in localStorage (`cc-switch.filters.providers.<app>`, via `usePersistentState`, try/catch-wrapped); groups that are not shown are ignored so a stale value can't hide everything. Composes with the Ctrl/Cmd+F search. Tests: `tests/components/providerFilters.test.ts`, `tests/hooks/usePersistentState.test.tsx`, `tests/components/ProviderListFilters.test.tsx`.
 **P3 · S.** Filter inline by category, in-config state and failover membership.
 
 ### UX-F6 · Doctor panel · ✅ Done

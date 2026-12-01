@@ -49,6 +49,20 @@ import { isTextEditableTarget } from "@/utils/domUtils";
 import { notifyError } from "@/lib/errors/notify";
 import { isModKey } from "@/lib/platform";
 import { queryKeys } from "@/lib/query/keys";
+import {
+  isPerProviderRoutingApp,
+  isProxyTakeoverApp,
+} from "@/config/appConfig";
+import { usePersistentState } from "@/hooks/usePersistentState";
+import { ProviderFilterBar } from "@/components/providers/ProviderFilterBar";
+import {
+  applyProviderFilters,
+  availableCategories,
+  effectiveProviderFilters,
+  isFilterActive,
+  parseProviderFilters,
+  providerFiltersStorageKey,
+} from "@/components/providers/providerFilters";
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -191,6 +205,33 @@ export function ProviderList({
     [appId, addToQueue, removeFromQueue],
   );
 
+  // 常驻筛选栏（UX-F5）：分类 / 是否在配置中 / 是否在故障转移队列中，按应用持久化
+  const supportsConfigFilter =
+    appId === "opencode" || appId === "openclaw" || appId === "hermes";
+  const supportsFailoverFilter =
+    isProxyTakeoverApp(appId) &&
+    !isPerProviderRoutingApp(appId) &&
+    (failoverQueue?.length ?? 0) > 0;
+  const isQueuedForFailover = useCallback(
+    (providerId: string): boolean =>
+      failoverQueue?.some((item) => item.providerId === providerId) ?? false,
+    [failoverQueue],
+  );
+  const categories = useMemo(
+    () => availableCategories(sortedProviders),
+    [sortedProviders],
+  );
+  const [storedFilters, setFilters] = usePersistentState(
+    providerFiltersStorageKey(appId),
+    parseProviderFilters,
+  );
+  const activeFilters = effectiveProviderFilters(storedFilters, {
+    categories,
+    supportsConfigFilter,
+    supportsFailoverFilter,
+  });
+  const filtersActive = isFilterActive(activeFilters);
+
   const [searchTerm, setSearchTerm] = useState("");
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -288,15 +329,31 @@ export function ProviderList({
   }, [isSearchOpen]);
 
   const filteredProviders = useMemo(() => {
+    const byFilters = applyProviderFilters(sortedProviders, storedFilters, {
+      categories,
+      supportsConfigFilter,
+      supportsFailoverFilter,
+      isInConfig: isProviderInConfig,
+      isInFailoverQueue: isQueuedForFailover,
+    });
     const keyword = searchTerm.trim().toLowerCase();
-    if (!keyword) return sortedProviders;
-    return sortedProviders.filter((provider) => {
+    if (!keyword) return byFilters;
+    return byFilters.filter((provider) => {
       const fields = [provider.name, provider.notes, provider.websiteUrl];
       return fields.some((field) =>
         field?.toString().toLowerCase().includes(keyword),
       );
     });
-  }, [searchTerm, sortedProviders]);
+  }, [
+    searchTerm,
+    sortedProviders,
+    storedFilters,
+    categories,
+    supportsConfigFilter,
+    supportsFailoverFilter,
+    isProviderInConfig,
+    isQueuedForFailover,
+  ]);
 
   const claudeDesktopStatusMessages = useMemo(() => {
     if (appId !== "claude-desktop" || !claudeDesktopStatus) return [];
@@ -470,6 +527,17 @@ export function ProviderList({
           </ul>
         </div>
       )}
+      {(sortedProviders.length > 1 || filtersActive) && (
+        <ProviderFilterBar
+          filters={activeFilters}
+          onChange={setFilters}
+          categories={categories}
+          showConfigFilter={supportsConfigFilter}
+          showFailoverFilter={supportsFailoverFilter}
+          visibleCount={filteredProviders.length}
+          totalCount={sortedProviders.length}
+        />
+      )}
       <AnimatePresence>
         {isSearchOpen && (
           <motion.div
@@ -539,9 +607,11 @@ export function ProviderList({
 
       {filteredProviders.length === 0 ? (
         <div className="px-6 py-8 text-sm text-center border border-dashed rounded-lg border-border text-muted-foreground">
-          {t("provider.noSearchResults", {
-            defaultValue: "No providers match your search.",
-          })}
+          {searchTerm.trim()
+            ? t("provider.noSearchResults", {
+                defaultValue: "No providers match your search.",
+              })
+            : t("providerFilter.noResults")}
         </div>
       ) : (
         renderProviderList()

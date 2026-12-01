@@ -3465,5 +3465,29 @@
       "copied": "已複製 {{count}} 行",
       "copyFailed": "複製失敗"
     }
+  },
+  "providerFilter": {
+    "all": "全部",
+    "categoryLabel": "分類",
+    "configLabel": "設定",
+    "inConfig": "已在設定中",
+    "notInConfig": "未在設定中",
+    "failoverLabel": "故障轉移",
+    "inQueue": "在佇列中",
+    "notInQueue": "不在佇列中",
+    "clear": "清除篩選",
+    "showing": "{{visible}} / {{total}}",
+    "noResults": "沒有符合目前篩選條件的供應商。",
+    "category": {
+      "official": "官方",
+      "cn_official": "開源官方",
+      "cloud_provider": "雲端服務商",
+      "aggregator": "聚合",
+      "third_party": "第三方",
+      "custom": "自訂",
+      "omo": "OMO",
+      "omo-slim": "OMO Slim",
+      "none": "未分類"
+    }
   }
 }

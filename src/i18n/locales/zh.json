@@ -3465,5 +3465,29 @@
       "copied": "已复制 {{count}} 行",
       "copyFailed": "复制失败"
     }
+  },
+  "providerFilter": {
+    "all": "全部",
+    "categoryLabel": "分类",
+    "configLabel": "配置",
+    "inConfig": "已在配置中",
+    "notInConfig": "未在配置中",
+    "failoverLabel": "故障转移",
+    "inQueue": "在队列中",
+    "notInQueue": "不在队列中",
+    "clear": "清除筛选",
+    "showing": "{{visible}} / {{total}}",
+    "noResults": "没有符合当前筛选条件的供应商。",
+    "category": {
+      "official": "官方",
+      "cn_official": "开源官方",
+      "cloud_provider": "云服务商",
+      "aggregator": "聚合",
+      "third_party": "第三方",
+      "custom": "自定义",
+      "omo": "OMO",
+      "omo-slim": "OMO Slim",
+      "none": "未分类"
+    }
   }
 }

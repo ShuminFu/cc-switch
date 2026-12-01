@@ -3465,5 +3465,29 @@
       "copied": "Copied {{count}} lines",
       "copyFailed": "Could not copy"
     }
+  },
+  "providerFilter": {
+    "all": "All",
+    "categoryLabel": "Category",
+    "configLabel": "Config",
+    "inConfig": "In config",
+    "notInConfig": "Not in config",
+    "failoverLabel": "Failover",
+    "inQueue": "In queue",
+    "notInQueue": "Not in queue",
+    "clear": "Clear filters",
+    "showing": "{{visible}} of {{total}}",
+    "noResults": "No providers match the current filters.",
+    "category": {
+      "official": "Official",
+      "cn_official": "Open-source official",
+      "cloud_provider": "Cloud",
+      "aggregator": "Aggregator",
+      "third_party": "Third-party",
+      "custom": "Custom",
+      "omo": "OMO",
+      "omo-slim": "OMO Slim",
+      "none": "Uncategorized"
+    }
   }
 }

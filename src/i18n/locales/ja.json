@@ -3465,5 +3465,29 @@
       "copied": "{{count}} 行をコピーしました",
       "copyFailed": "コピーできません"
     }
+  },
+  "providerFilter": {
+    "all": "すべて",
+    "categoryLabel": "カテゴリ",
+    "configLabel": "設定",
+    "inConfig": "設定に含まれる",
+    "notInConfig": "設定に含まれない",
+    "failoverLabel": "フェイルオーバー",
+    "inQueue": "キュー内",
+    "notInQueue": "キュー外",
+    "clear": "フィルターをクリア",
+    "showing": "{{visible}} / {{total}}",
+    "noResults": "現在のフィルターに一致するプロバイダーはありません。",
+    "category": {
+      "official": "公式",
+      "cn_official": "オープンソース公式",
+      "cloud_provider": "クラウド",
+      "aggregator": "アグリゲーター",
+      "third_party": "サードパーティ",
+      "custom": "カスタム",
+      "omo": "OMO",
+      "omo-slim": "OMO Slim",
+      "none": "未分類"
+    }
   }
 }
