@@ -1,4 +1,3 @@
-import type { AppId } from "@/lib/api";
 import type { ProviderCategory } from "@/types";
 import {
   buildCodexSettingsConfig,
@@ -14,66 +13,64 @@ type GeminiInput = Omit<
   Parameters<typeof buildGeminiSettingsConfig>[0],
   "fallback"
 >;
-type OmoInput = Omit<Parameters<typeof buildOmoSettingsConfig>[0], "category">;
+type OmoInput = Parameters<typeof buildOmoSettingsConfig>[0];
 
 /**
- * 各应用表单状态里与 settings_config 相关的部分。只有当前应用对应的那一项会被读取，
- * 因此调用方可以把所有应用的当前值一起传入（与原先 performSubmit 的行为一致）。
+ * Where the current app's settings_config comes from (REF-19: provided by the
+ * app's adapter instead of an `appId` dispatch).
+ * - `editor`: the JSON editor text (Claude / OpenCode / OpenClaw / Hermes);
+ * - `codex` / `gemini`: assembled from the per-field editors;
+ * - `omo`: OpenCode OMO / OMO Slim drafts.
  */
-export interface SettingsConfigSources {
-  /** 通用 JSON 编辑器里的原文（Claude / OpenCode / OpenClaw / Hermes 等直接使用） */
-  fallback: string;
-  codex: CodexInput;
-  gemini: GeminiInput;
-  omo: OmoInput;
-}
+export type SettingsConfigSource =
+  | { kind: "editor" }
+  | ({ kind: "codex" } & CodexInput)
+  | ({ kind: "gemini" } & GeminiInput)
+  | ({ kind: "omo" } & OmoInput);
 
 /**
- * 按应用选出要保存的 settings_config（REF-19：自 ProviderForm.performSubmit 抽出）。
- * Codex / Gemini 由各自的分字段编辑器拼装；OpenCode 的 OMO / OMO Slim 由草稿拼装；
- * 其余应用直接使用 JSON 编辑器的内容。
+ * 选出要保存的 settings_config（REF-19：自 ProviderForm.performSubmit 抽出）。
+ * `editorValue` 是 JSON 编辑器里的原文，Codex / Gemini 在 auth / env 无法解析时回退到它。
  */
 export function selectSettingsConfig(
-  appId: AppId,
+  editorValue: string,
   category: ProviderCategory | undefined,
-  sources: SettingsConfigSources,
+  source: SettingsConfigSource,
 ): string {
-  const fallback = sources.fallback.trim();
-  if (appId === "codex") {
-    return buildCodexSettingsConfig({ ...sources.codex, category, fallback });
+  const fallback = editorValue.trim();
+  switch (source.kind) {
+    case "codex": {
+      const { kind: _kind, ...codex } = source;
+      return buildCodexSettingsConfig({ ...codex, category, fallback });
+    }
+    case "gemini": {
+      const { kind: _kind, ...gemini } = source;
+      return buildGeminiSettingsConfig({ ...gemini, fallback });
+    }
+    case "omo": {
+      const { kind: _kind, ...omo } = source;
+      return buildOmoSettingsConfig(omo);
+    }
+    case "editor":
+      return fallback;
   }
-  if (appId === "gemini") {
-    return buildGeminiSettingsConfig({ ...sources.gemini, fallback });
-  }
-  if (appId === "opencode" && (category === "omo" || category === "omo-slim")) {
-    return buildOmoSettingsConfig({ ...sources.omo, category });
-  }
-  return fallback;
 }
 
 /**
- * 累加模式应用提交时使用的 providerKey；其它应用返回 undefined（不设置）。
- * 新建 OMO / OMO Slim 供应商自动生成 `omo-xxxxxxxx` / `omo-slim-xxxxxxxx`，
- * 编辑时保留原值（返回 undefined，沿用表单值）。
+ * OpenCode 提交时使用的 providerKey：普通供应商用表单里的值；新建 OMO / OMO Slim
+ * 自动生成 `omo-xxxxxxxx` / `omo-slim-xxxxxxxx`，编辑时保留原值（返回 undefined，沿用表单值）。
  */
-export function resolveSubmitProviderKey(
-  appId: AppId,
-  input: {
-    category: ProviderCategory | undefined;
-    isEditMode: boolean;
-    keys: { opencode: string; openclaw: string; hermes: string };
-    randomId?: () => string;
-  },
-): string | undefined {
-  const isOmo = input.category === "omo" || input.category === "omo-slim";
-  if (appId === "opencode") {
-    if (!isOmo) return input.keys.opencode;
-    if (input.isEditMode) return undefined;
-    const prefix = input.category === "omo" ? "omo" : "omo-slim";
-    const id = (input.randomId ?? (() => crypto.randomUUID()))();
-    return `${prefix}-${id.slice(0, 8)}`;
+export function resolveOpencodeProviderKey(input: {
+  key: string;
+  category: ProviderCategory | undefined;
+  isEditMode: boolean;
+  randomId?: () => string;
+}): string | undefined {
+  if (input.category !== "omo" && input.category !== "omo-slim") {
+    return input.key;
   }
-  if (appId === "openclaw") return input.keys.openclaw;
-  if (appId === "hermes") return input.keys.hermes;
-  return undefined;
+  if (input.isEditMode) return undefined;
+  const prefix = input.category === "omo" ? "omo" : "omo-slim";
+  const id = (input.randomId ?? (() => crypto.randomUUID()))();
+  return `${prefix}-${id.slice(0, 8)}`;
 }

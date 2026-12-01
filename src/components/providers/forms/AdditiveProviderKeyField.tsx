@@ -41,6 +41,11 @@ const KEY_FIELD_TEXT: Record<
   },
 };
 
+/** i18n prefix of the app's provider-key messages (also used by submit validation). */
+export function additiveKeyMessagePrefix(app: AdditiveKeyApp): string {
+  return KEY_FIELD_TEXT[app].prefix;
+}
+
 export interface AdditiveProviderKeyFieldProps {
   app: AdditiveKeyApp;
   value: string;

@@ -1,104 +1,112 @@
 import { describe, expect, it } from "vitest";
-import type { AppId } from "@/lib/api";
 import {
-  resolveSubmitProviderKey,
+  resolveOpencodeProviderKey,
   selectSettingsConfig,
 } from "@/components/providers/forms/adapters/submitPayload";
 
-const sources = {
-  fallback: '  {"env":{"A":"1"}}  ',
-  codex: {
-    auth: '{"OPENAI_API_KEY":"k"}',
-    config: 'model = "gpt"\n',
-    catalogModels: [],
-  },
-  gemini: {
-    env: "GEMINI_API_KEY=x",
-    config: "",
-    parseEnv: (env: string) =>
-      Object.fromEntries(env.split("\n").map((l) => l.split("="))),
-  },
-  omo: {
-    agents: { a: { model: "m" } },
-    categories: {},
-    otherFieldsStr: "",
-  },
+const editor = '  {"env":{"A":"1"}}  ';
+const codex = {
+  kind: "codex" as const,
+  auth: '{"OPENAI_API_KEY":"k"}',
+  config: 'model = "gpt"\n',
+  catalogModels: [],
+};
+const gemini = {
+  kind: "gemini" as const,
+  env: "GEMINI_API_KEY=x",
+  config: "",
+  parseEnv: (env: string) =>
+    Object.fromEntries(env.split("\n").map((l) => l.split("="))),
+};
+const omo = {
+  kind: "omo" as const,
+  agents: { a: { model: "m" } },
+  categories: { c: { model: "n" } },
+  otherFieldsStr: "",
 };
 
 describe("selectSettingsConfig (REF-19)", () => {
-  it("uses the trimmed JSON editor text for apps without field editors", () => {
-    for (const app of [
-      "claude",
-      "claude-desktop",
-      "grokbuild",
-      "openclaw",
-      "hermes",
-    ] as AppId[]) {
-      expect(selectSettingsConfig(app, undefined, sources)).toBe(
-        '{"env":{"A":"1"}}',
-      );
-    }
-    expect(selectSettingsConfig("opencode", "custom", sources)).toBe(
+  it("uses the trimmed JSON editor text for editor-sourced apps", () => {
+    expect(selectSettingsConfig(editor, undefined, { kind: "editor" })).toBe(
+      '{"env":{"A":"1"}}',
+    );
+    expect(selectSettingsConfig(editor, "custom", { kind: "editor" })).toBe(
       '{"env":{"A":"1"}}',
     );
   });
 
   it("assembles Codex auth + config", () => {
-    const out = JSON.parse(selectSettingsConfig("codex", "custom", sources));
+    const out = JSON.parse(selectSettingsConfig(editor, "custom", codex));
     expect(out.auth).toEqual({ OPENAI_API_KEY: "k" });
     expect(typeof out.config).toBe("string");
   });
 
+  it("falls back to the editor text when Codex auth is not JSON", () => {
+    expect(
+      selectSettingsConfig(editor, "custom", { ...codex, auth: "{bad" }),
+    ).toBe('{"env":{"A":"1"}}');
+  });
+
   it("assembles Gemini env", () => {
-    const out = JSON.parse(selectSettingsConfig("gemini", undefined, sources));
+    const out = JSON.parse(selectSettingsConfig(editor, undefined, gemini));
     expect(out.env).toEqual({ GEMINI_API_KEY: "x" });
   });
 
-  it("assembles OMO drafts only for the OMO categories", () => {
-    const omo = JSON.parse(selectSettingsConfig("opencode", "omo", sources));
-    expect(omo.agents).toEqual({ a: { model: "m" } });
+  it("assembles OMO drafts (categories only for full OMO)", () => {
+    const full = JSON.parse(
+      selectSettingsConfig(editor, "omo", { ...omo, category: "omo" }),
+    );
+    expect(full.agents).toEqual({ a: { model: "m" } });
+    expect(full.categories).toEqual({ c: { model: "n" } });
     const slim = JSON.parse(
-      selectSettingsConfig("opencode", "omo-slim", sources),
+      selectSettingsConfig(editor, "omo-slim", {
+        ...omo,
+        category: "omo-slim",
+      }),
     );
     expect(slim.agents).toEqual({ a: { model: "m" } });
+    expect(slim.categories).toBeUndefined();
   });
 });
 
-describe("resolveSubmitProviderKey (REF-19)", () => {
-  const keys = { opencode: "oc-key", openclaw: "claw-key", hermes: "h-key" };
+describe("resolveOpencodeProviderKey (REF-19)", () => {
   const randomId = () => "abcdef1234567890";
 
-  it("picks each additive app's own key and leaves other apps unset", () => {
-    const base = { category: undefined, isEditMode: false, keys, randomId };
-    expect(resolveSubmitProviderKey("opencode", base)).toBe("oc-key");
-    expect(resolveSubmitProviderKey("openclaw", base)).toBe("claw-key");
-    expect(resolveSubmitProviderKey("hermes", base)).toBe("h-key");
-    expect(resolveSubmitProviderKey("claude", base)).toBeUndefined();
-    expect(resolveSubmitProviderKey("codex", base)).toBeUndefined();
+  it("uses the form key for regular OpenCode providers", () => {
+    for (const category of [undefined, "custom", "aggregator"] as const) {
+      expect(
+        resolveOpencodeProviderKey({
+          key: "oc-key",
+          category,
+          isEditMode: false,
+          randomId,
+        }),
+      ).toBe("oc-key");
+    }
   });
 
   it("generates OMO keys on create and keeps the existing key on edit", () => {
     expect(
-      resolveSubmitProviderKey("opencode", {
+      resolveOpencodeProviderKey({
+        key: "",
         category: "omo",
         isEditMode: false,
-        keys,
         randomId,
       }),
     ).toBe("omo-abcdef12");
     expect(
-      resolveSubmitProviderKey("opencode", {
+      resolveOpencodeProviderKey({
+        key: "",
         category: "omo-slim",
         isEditMode: false,
-        keys,
         randomId,
       }),
     ).toBe("omo-slim-abcdef12");
     expect(
-      resolveSubmitProviderKey("opencode", {
+      resolveOpencodeProviderKey({
+        key: "x",
         category: "omo",
         isEditMode: true,
-        keys,
         randomId,
       }),
     ).toBeUndefined();

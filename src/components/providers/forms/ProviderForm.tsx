@@ -50,7 +50,7 @@ import {
   type SubmitMessage,
 } from "./helpers/validateProviderSubmit";
 import {
-  resolveSubmitProviderKey,
+  resolveOpencodeProviderKey,
   selectSettingsConfig,
 } from "./adapters/submitPayload";
 import {
@@ -68,6 +68,7 @@ import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { BasicFormFields } from "./BasicFormFields";
 import {
   AdditiveProviderKeyField,
+  additiveKeyMessagePrefix,
   type AdditiveKeyApp,
 } from "./AdditiveProviderKeyField";
 import { ClaudeFormFields } from "./ClaudeFormFields";
@@ -106,13 +107,17 @@ import {
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useSettingsQuery } from "@/lib/query";
 import { normalizePricingSource } from "./helpers/opencodeFormUtils";
-import { defaultSettingsConfigFor, forApp } from "./adapters/perApp";
+import { defaultSettingsConfigFor } from "./adapters/perApp";
 import {
   isFullFormApp,
   providerFormAdapters,
   type ActivePreset,
+  type AppFormState,
+  type AppStateContext,
+  type AppSubmit,
   type FullFormAppId,
   type PresetApplyContext,
+  type ProviderFormInitialData,
 } from "./adapters";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
@@ -136,16 +141,7 @@ export interface ProviderFormProps {
   onUniversalPresetSelect?: (preset: UniversalProviderPreset) => void;
   onManageUniversalProviders?: () => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
-  initialData?: {
-    name?: string;
-    websiteUrl?: string;
-    notes?: string;
-    settingsConfig?: Record<string, unknown>;
-    category?: ProviderCategory;
-    meta?: ProviderMeta;
-    icon?: string;
-    iconColor?: string;
-  };
+  initialData?: ProviderFormInitialData;
   showButtons?: boolean;
   isProxyTakeover?: boolean;
 }
@@ -158,7 +154,8 @@ export function ProviderForm(props: ProviderFormProps) {
     return <GrokBuildProviderForm {...props} />;
   }
 
-  return <ProviderFormFull {...props} />;
+  // Keyed by app: each app's adapter owns its own hooks (REF-19)
+  return <ProviderFormFull key={props.appId} {...props} />;
 }
 
 function ProviderFormFull({
@@ -253,9 +250,6 @@ function ProviderFormFull({
   const isOmoCategory = appId === "opencode" && category === "omo";
   const isOmoSlimCategory = appId === "opencode" && category === "omo-slim";
   const isAnyOmoCategory = isOmoCategory || isOmoSlimCategory;
-  // 规则路由（PRX-F1）适用于经本地代理改写请求体的应用
-  const supportsModelRouting =
-    !isAnyOmoCategory && adapter.capabilities.modelRouting === true;
 
   useEffect(() => {
     setSelectedPresetId(initialData ? null : "custom");
@@ -786,6 +780,68 @@ function ProviderFormFull({
     isLoading: isHermesLiveProviderIdsLoading,
   } = useHermesLiveProviderIds(appId === "hermes");
 
+  const apiKeyLink = useApiKeyLink({
+    appId,
+    category,
+    selectedPresetId,
+    presetEntries,
+    formWebsiteUrl: form.watch("websiteUrl") || "",
+  });
+
+  const settingsConfigErrorField = (
+    <FormField
+      control={form.control}
+      name="settingsConfig"
+      render={() => (
+        <FormItem className="space-y-0">
+          <FormMessage />
+        </FormItem>
+      )}
+    />
+  );
+
+  // 当前应用自己的状态、字段与提交内容（REF-19：由 adapter 的 useAppState 提供）
+  const appStateContext: AppStateContext = {
+    t,
+    form,
+    setSettingsConfig: handleSettingsConfigChange,
+    providerId,
+    initialData,
+    isEditMode,
+    isProxyTakeover,
+    isDarkMode,
+    category,
+    selectedPresetId,
+    presetEntries,
+    apiKeyLink,
+    settingsConfigErrorField,
+    setActivePreset,
+    shared: {
+      endpointAutoSelect,
+      setEndpointAutoSelect,
+      setDraftCustomEndpoints,
+      isFullUrl: localIsFullUrl,
+      setIsFullUrl: setLocalIsFullUrl,
+      customUserAgent,
+      setCustomUserAgent,
+      localProxyHeadersOverride,
+      setLocalProxyHeadersOverride,
+      localProxyBodyOverride,
+      setLocalProxyBodyOverride,
+      managedAuth: {
+        isCopilotAuthenticated,
+        isCodexOauthAuthenticated,
+        githubAccountId: selectedGitHubAccountId,
+        setGithubAccountId: setSelectedGitHubAccountId,
+        codexAccountId: selectedCodexAccountId,
+        setCodexAccountId: setSelectedCodexAccountId,
+        codexFastMode,
+        setCodexFastMode,
+      },
+    },
+  };
+  const migratedAppState = adapter.useAppState?.(appStateContext);
+
   const additiveExistingProviderKeys = useMemo(() => {
     // 各追加式应用已占用的供应商标识（REF-19：按应用查表）
     const takenKeys: Partial<Record<FullFormAppId, string[]>> = {
@@ -888,346 +944,8 @@ function ProviderFormFull({
     return t(message.key, options);
   };
 
-  const handleSubmit = async (values: ProviderFormData) => {
-    const overridesResult = shouldApplyLocalProxyRequestOverrides
-      ? buildLocalProxyRequestOverrides(
-          localProxyHeadersOverride,
-          localProxyBodyOverride,
-        )
-      : {};
-    if (overridesResult.error) {
-      toast.error(
-        t("providerForm.localProxyRequestOverridesInvalid", {
-          defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
-          error: overridesResult.error,
-        }),
-      );
-      return;
-    }
-
-    const templateValidation =
-      appId === "claude" && templateValueEntries.length > 0
-        ? validateTemplateValues()
-        : undefined;
-    const validation = validateProviderSubmit({
-      appId,
-      category,
-      name: values.name,
-      missingTemplateLabel:
-        templateValidation &&
-        !templateValidation.isValid &&
-        templateValidation.missingField
-          ? templateValidation.missingField.label
-          : undefined,
-      pricing: pricingConfig,
-      isAnyOmoCategory,
-      providerKey: {
-        // 只有 OpenCode（非 OMO）/ OpenClaw / Hermes 会校验 providerKey
-        value: additiveKeyBinding?.value ?? "",
-        lockStateLoading: isProviderKeyLockStateLoading,
-        locked: isProviderKeyLocked,
-        existingKeys: additiveExistingProviderKeys,
-      },
-      opencodeModelCount: Object.keys(opencodeForm.opencodeModels).length,
-      managedAuth: detectManagedAuth({
-        presetProviderType: templatePreset?.providerType,
-        initialProviderType: initialData?.meta?.providerType,
-        baseUrl,
-      }),
-      copilotAuthenticated: isCopilotAuthenticated,
-      codexOauthAuthenticated: isCodexOauthAuthenticated,
-      omoOtherFieldsStr: omoDraft.omoOtherFieldsStr,
-      endpoint: forApp(
-        appId,
-        { codex: codexBaseUrl, gemini: geminiBaseUrl },
-        baseUrl,
-      ),
-      apiKey: forApp(
-        appId,
-        { codex: codexApiKey, gemini: geminiApiKey },
-        apiKey,
-      ),
-    });
-    if (validation.kind === "reject") {
-      toast.error(translateMessage(validation.message));
-      return;
-    }
-    // 软性问题（业务约束，用户可选择仍要保存）
-    const issues = validation.issues.map(translateMessage);
-
-    if (issues.length > 0) {
-      // 弹确认框让用户决定是否仍要保存
-      setSoftIssues(issues);
-      setPendingFormValues(values);
-      setPendingLocalProxyRequestOverridesResult(overridesResult);
-      return;
-    }
-
-    await performSubmit(values, overridesResult);
-  };
-
-  const performSubmit = async (
-    values: ProviderFormData,
-    overridesResult: LocalProxyRequestOverridesBuildResult,
-  ) => {
-    if (overridesResult.error) {
-      toast.error(
-        t("providerForm.localProxyRequestOverridesInvalid", {
-          defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
-          error: overridesResult.error,
-        }),
-      );
-      return;
-    }
-
-    // OAuth / 其它身份识别（与 handleSubmit 共用 detectManagedAuth）
-    const { isCopilot: isCopilotProvider, isCodexOauth: isCodexOauthProvider } =
-      detectManagedAuth({
-        presetProviderType: templatePreset?.providerType,
-        initialProviderType: initialData?.meta?.providerType,
-        baseUrl,
-      });
-
-    const settingsConfig = selectSettingsConfig(appId, category, {
-      fallback: values.settingsConfig,
-      codex: {
-        auth: codexAuth,
-        config: codexConfig,
-        catalogModels: codexCatalogModels,
-      },
-      gemini: {
-        env: geminiEnv,
-        config: geminiConfig,
-        parseEnv: envStringToObj,
-      },
-      omo: {
-        agents: omoDraft.omoAgents,
-        categories: omoDraft.omoCategories,
-        otherFieldsStr: omoDraft.omoOtherFieldsStr,
-      },
-    });
-
-    const payload: ProviderFormValues = {
-      ...values,
-      name: values.name.trim(),
-      websiteUrl: values.websiteUrl?.trim() ?? "",
-      settingsConfig,
-    };
-
-    const providerKey = resolveSubmitProviderKey(appId, {
-      category,
-      isEditMode,
-      keys: {
-        opencode: opencodeForm.opencodeProviderKey,
-        openclaw: openclawForm.openclawProviderKey,
-        hermes: hermesForm.hermesProviderKey,
-      },
-    });
-    if (providerKey !== undefined) payload.providerKey = providerKey;
-
-    if (isAnyOmoCategory && !payload.presetCategory) {
-      payload.presetCategory = category;
-    }
-
-    if (activePreset) {
-      payload.presetId = activePreset.id;
-      if (activePreset.category) {
-        payload.presetCategory = activePreset.category;
-      }
-      if (activePreset.isPartner) {
-        payload.isPartner = activePreset.isPartner;
-      }
-      // OpenClaw: align preset model refs with the actual submitted provider key.
-      if (activePreset.suggestedDefaults) {
-        payload.suggestedDefaults =
-          appId === "openclaw" && payload.providerKey
-            ? rebaseOpenClawSuggestedDefaults(
-                activePreset.suggestedDefaults,
-                payload.providerKey,
-              )
-            : activePreset.suggestedDefaults;
-      }
-    }
-
-    if (!isEditMode && draftCustomEndpoints.length > 0) {
-      const customEndpointsToSave: Record<
-        string,
-        import("@/types").CustomEndpoint
-      > = draftCustomEndpoints.reduce(
-        (acc, url) => {
-          const now = Date.now();
-          acc[url] = { url, addedAt: now, lastUsed: undefined };
-          return acc;
-        },
-        {} as Record<string, import("@/types").CustomEndpoint>,
-      );
-
-      const hadEndpoints =
-        initialData?.meta?.custom_endpoints &&
-        Object.keys(initialData.meta.custom_endpoints).length > 0;
-      const needsClearEndpoints =
-        hadEndpoints && draftCustomEndpoints.length === 0;
-
-      let mergedMeta = needsClearEndpoints
-        ? mergeProviderMeta(initialData?.meta, {})
-        : mergeProviderMeta(initialData?.meta, customEndpointsToSave);
-
-      if (activePreset?.isPartner) {
-        mergedMeta = {
-          ...(mergedMeta ?? {}),
-          isPartner: true,
-        };
-      }
-
-      if (activePreset?.partnerPromotionKey) {
-        mergedMeta = {
-          ...(mergedMeta ?? {}),
-          partnerPromotionKey: activePreset.partnerPromotionKey,
-        };
-      }
-
-      if (mergedMeta !== undefined) {
-        payload.meta = mergedMeta;
-      }
-    }
-
-    const baseMeta: ProviderMeta | undefined =
-      payload.meta ?? (initialData?.meta ? { ...initialData.meta } : undefined);
-
-    // 确定 providerType（新建时从预设获取，编辑时从现有数据获取）
-    const providerType =
-      templatePreset?.providerType || initialData?.meta?.providerType;
-
-    const nextMeta = buildProviderMeta({
-      appId,
-      category,
-      baseMeta,
-      providerType,
-      commonConfig: {
-        claude: useCommonConfig,
-        codex: useCodexCommonConfigFlag,
-        gemini: useGeminiCommonConfigFlag,
-      },
-      endpointAutoSelect,
-      copilot: {
-        enabled: isCopilotProvider,
-        accountId: selectedGitHubAccountId,
-      },
-      codexOauth: {
-        enabled: isCodexOauthProvider,
-        accountId: selectedCodexAccountId,
-        fastMode: codexFastMode,
-      },
-      claude: { apiFormat: localApiFormat, apiKeyField: localApiKeyField },
-      codex: {
-        apiFormat: localCodexApiFormat,
-        chatReasoning: codexChatReasoning,
-        promptCacheRouting,
-        anthropicAuthField: localCodexAnthropicAuthField,
-        impersonateClaudeCode: localCodexImpersonateClaudeCode,
-        maxOutputTokens: localCodexMaxOutputTokens,
-      },
-      customUserAgent,
-      localProxyRequestOverrides: shouldApplyLocalProxyRequestOverrides
-        ? overridesResult.overrides
-        : undefined,
-      pricing: pricingConfig,
-      budget: budgetConfig,
-      supportsFullUrl,
-      isFullUrl: localIsFullUrl,
-    });
-
-    // 模型路由规则（PRX-F1）：只对走本地代理改写的应用生效
-    nextMeta.modelRoutingRules = supportsModelRouting
-      ? normalizeRulesForSave(modelRoutingRules)
-      : nextMeta.modelRoutingRules;
-    payload.meta = nextMeta;
-
-    await onSubmit(payload);
-  };
-
   const shouldShowSpeedTest =
     category !== "official" && category !== "cloud_provider";
-
-  const {
-    shouldShowApiKeyLink: shouldShowClaudeApiKeyLink,
-    websiteUrl: claudeWebsiteUrl,
-    isPartner: isClaudePartner,
-    partnerPromotionKey: claudePartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "claude",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  const {
-    shouldShowApiKeyLink: shouldShowCodexApiKeyLink,
-    websiteUrl: codexWebsiteUrl,
-    isPartner: isCodexPartner,
-    partnerPromotionKey: codexPartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "codex",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  const {
-    shouldShowApiKeyLink: shouldShowGeminiApiKeyLink,
-    websiteUrl: geminiWebsiteUrl,
-    isPartner: isGeminiPartner,
-    partnerPromotionKey: geminiPartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "gemini",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  const {
-    shouldShowApiKeyLink: shouldShowOpencodeApiKeyLink,
-    websiteUrl: opencodeWebsiteUrl,
-    isPartner: isOpencodePartner,
-    partnerPromotionKey: opencodePartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "opencode",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  // 使用 API Key 链接 hook (OpenClaw)
-  const {
-    shouldShowApiKeyLink: shouldShowOpenclawApiKeyLink,
-    websiteUrl: openclawWebsiteUrl,
-    isPartner: isOpenclawPartner,
-    partnerPromotionKey: openclawPartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "openclaw",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  // 使用 API Key 链接 hook (Hermes)
-  const {
-    shouldShowApiKeyLink: shouldShowHermesApiKeyLink,
-    websiteUrl: hermesWebsiteUrl,
-    isPartner: isHermesPartner,
-    partnerPromotionKey: hermesPartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "hermes",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
 
   // 使用端点测速候选 hook
   const speedTestEndpoints = useSpeedTestEndpoints({
@@ -1265,44 +983,6 @@ function ProviderFormFull({
     hermes: { resetState: hermesForm.resetHermesState },
   });
 
-  const handlePresetChange = (value: string) => {
-    setSelectedPresetId(value);
-    if (value === "custom") {
-      setActivePreset(null);
-      form.reset(defaultValues);
-
-      // 「自定义」：各应用的分字段状态回到空白模板（REF-19：按应用的 adapter）
-      adapter.resetForCustom?.(presetApplyContext());
-      return;
-    }
-
-    const entry = presetEntries.find((item) => item.id === value);
-    if (!entry) {
-      return;
-    }
-
-    setActivePreset({
-      id: value,
-      category: entry.preset.category,
-      isPartner: entry.preset.isPartner,
-      partnerPromotionKey: entry.preset.partnerPromotionKey,
-    });
-
-    form.reset(adapter.applyPreset(entry, presetApplyContext()));
-  };
-
-  const settingsConfigErrorField = (
-    <FormField
-      control={form.control}
-      name="settingsConfig"
-      render={() => (
-        <FormItem className="space-y-0">
-          <FormMessage />
-        </FormItem>
-      )}
-    />
-  );
-
   // 各应用专属字段（REF-19：按应用查表，只渲染当前应用的那一项）
   const appFields: Record<FullFormAppId, () => ReactNode> = {
     claude: () => (
@@ -1316,10 +996,10 @@ function ProviderFormFull({
         apiKey={apiKey}
         onApiKeyChange={handleApiKeyChange}
         category={category}
-        shouldShowApiKeyLink={shouldShowClaudeApiKeyLink}
-        websiteUrl={claudeWebsiteUrl}
-        isPartner={isClaudePartner}
-        partnerPromotionKey={claudePartnerPromotionKey}
+        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+        websiteUrl={apiKeyLink.websiteUrl}
+        isPartner={apiKeyLink.isPartner}
+        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
         isCopilotPreset={
           templatePreset?.providerType === "github_copilot" ||
           initialData?.meta?.providerType === "github_copilot" ||
@@ -1393,10 +1073,10 @@ function ProviderFormFull({
         codexApiKey={codexApiKey}
         onApiKeyChange={handleCodexApiKeyChange}
         category={category}
-        shouldShowApiKeyLink={shouldShowCodexApiKeyLink}
-        websiteUrl={codexWebsiteUrl}
-        isPartner={isCodexPartner}
-        partnerPromotionKey={codexPartnerPromotionKey}
+        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+        websiteUrl={apiKeyLink.websiteUrl}
+        isPartner={apiKeyLink.isPartner}
+        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
         shouldShowSpeedTest={shouldShowSpeedTest}
         codexBaseUrl={codexBaseUrl}
         onBaseUrlChange={handleCodexBaseUrlChange}
@@ -1444,10 +1124,10 @@ function ProviderFormFull({
         apiKey={geminiApiKey}
         onApiKeyChange={handleGeminiApiKeyChange}
         category={category}
-        shouldShowApiKeyLink={shouldShowGeminiApiKeyLink}
-        websiteUrl={geminiWebsiteUrl}
-        isPartner={isGeminiPartner}
-        partnerPromotionKey={geminiPartnerPromotionKey}
+        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+        websiteUrl={apiKeyLink.websiteUrl}
+        isPartner={apiKeyLink.isPartner}
+        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
         shouldShowSpeedTest={shouldShowSpeedTest}
         baseUrl={geminiBaseUrl}
         onBaseUrlChange={handleGeminiBaseUrlChange}
@@ -1485,10 +1165,10 @@ function ProviderFormFull({
           apiKey={opencodeForm.opencodeApiKey}
           onApiKeyChange={opencodeForm.handleOpencodeApiKeyChange}
           category={category}
-          shouldShowApiKeyLink={shouldShowOpencodeApiKeyLink}
-          websiteUrl={opencodeWebsiteUrl}
-          isPartner={isOpencodePartner}
-          partnerPromotionKey={opencodePartnerPromotionKey}
+          shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+          websiteUrl={apiKeyLink.websiteUrl}
+          isPartner={apiKeyLink.isPartner}
+          partnerPromotionKey={apiKeyLink.partnerPromotionKey}
           baseUrl={opencodeForm.opencodeBaseUrl}
           onBaseUrlChange={opencodeForm.handleOpencodeBaseUrlChange}
           headers={opencodeForm.opencodeHeaders}
@@ -1506,10 +1186,10 @@ function ProviderFormFull({
         apiKey={openclawForm.openclawApiKey}
         onApiKeyChange={openclawForm.handleOpenclawApiKeyChange}
         category={category}
-        shouldShowApiKeyLink={shouldShowOpenclawApiKeyLink}
-        websiteUrl={openclawWebsiteUrl}
-        isPartner={isOpenclawPartner}
-        partnerPromotionKey={openclawPartnerPromotionKey}
+        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+        websiteUrl={apiKeyLink.websiteUrl}
+        isPartner={apiKeyLink.isPartner}
+        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
         api={openclawForm.openclawApi}
         onApiChange={openclawForm.handleOpenclawApiChange}
         models={openclawForm.openclawModels}
@@ -1525,10 +1205,10 @@ function ProviderFormFull({
         apiKey={hermesForm.hermesApiKey}
         onApiKeyChange={hermesForm.handleHermesApiKeyChange}
         category={category}
-        shouldShowApiKeyLink={shouldShowHermesApiKeyLink}
-        websiteUrl={hermesWebsiteUrl}
-        isPartner={isHermesPartner}
-        partnerPromotionKey={hermesPartnerPromotionKey}
+        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+        websiteUrl={apiKeyLink.websiteUrl}
+        isPartner={apiKeyLink.isPartner}
+        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
         apiMode={hermesForm.hermesApiMode}
         onApiModeChange={hermesForm.handleHermesApiModeChange}
         models={hermesForm.hermesModels}
@@ -1674,6 +1354,391 @@ function ProviderFormFull({
     ),
   };
 
+  const additiveKeyChecks = (
+    modelCount?: number,
+  ): AppSubmit["checks"]["providerKey"] =>
+    additiveKeyBinding
+      ? {
+          value: additiveKeyBinding.value,
+          messagePrefix: additiveKeyMessagePrefix(additiveKeyBinding.app),
+          lockStateLoading: isProviderKeyLockStateLoading,
+          locked: isProviderKeyLocked,
+          existingKeys: additiveExistingProviderKeys,
+          modelCount,
+        }
+      : undefined;
+  const legacySubmit: Record<FullFormAppId, () => AppSubmit> = {
+    claude: () => {
+      const templateValidation =
+        templateValueEntries.length > 0 ? validateTemplateValues() : undefined;
+      return {
+        checks: {
+          missingTemplateLabel:
+            templateValidation &&
+            !templateValidation.isValid &&
+            templateValidation.missingField
+              ? templateValidation.missingField.label
+              : undefined,
+          credentials: { endpoint: baseUrl, apiKey, managedAuthExempt: true },
+        },
+        managedAuth: {
+          presetProviderType: templatePreset?.providerType,
+          baseUrl,
+        },
+        settingsConfig: { kind: "editor" },
+        meta: {
+          kind: "claude",
+          commonConfigEnabled: useCommonConfig,
+          apiFormat: localApiFormat,
+          apiKeyField: localApiKeyField,
+          customUserAgent,
+        },
+      };
+    },
+    codex: () => ({
+      checks: {
+        credentials: {
+          endpoint: codexBaseUrl,
+          apiKey: codexApiKey,
+          managedAuthExempt: false,
+        },
+      },
+      managedAuth: {
+        presetProviderType: templatePreset?.providerType,
+        baseUrl,
+      },
+      settingsConfig: {
+        kind: "codex",
+        auth: codexAuth,
+        config: codexConfig,
+        catalogModels: codexCatalogModels,
+      },
+      meta: {
+        kind: "codex",
+        commonConfigEnabled: useCodexCommonConfigFlag,
+        apiFormat: localCodexApiFormat,
+        chatReasoning: codexChatReasoning,
+        promptCacheRouting,
+        anthropicAuthField: localCodexAnthropicAuthField,
+        impersonateClaudeCode: localCodexImpersonateClaudeCode,
+        maxOutputTokens: localCodexMaxOutputTokens,
+        customUserAgent,
+      },
+    }),
+    gemini: () => ({
+      checks: {
+        credentials: {
+          endpoint: geminiBaseUrl,
+          apiKey: geminiApiKey,
+          managedAuthExempt: false,
+        },
+      },
+      managedAuth: {
+        presetProviderType: templatePreset?.providerType,
+        baseUrl,
+      },
+      settingsConfig: {
+        kind: "gemini",
+        env: geminiEnv,
+        config: geminiConfig,
+        parseEnv: envStringToObj,
+      },
+      meta: { kind: "gemini", commonConfigEnabled: useGeminiCommonConfigFlag },
+    }),
+    opencode: () => ({
+      checks: isAnyOmoCategory
+        ? { omoOtherFieldsStr: omoDraft.omoOtherFieldsStr }
+        : {
+            providerKey: additiveKeyChecks(
+              Object.keys(opencodeForm.opencodeModels).length,
+            ),
+          },
+      managedAuth: {
+        presetProviderType: templatePreset?.providerType,
+        baseUrl,
+      },
+      settingsConfig: isAnyOmoCategory
+        ? {
+            kind: "omo",
+            category: category === "omo" ? "omo" : "omo-slim",
+            agents: omoDraft.omoAgents,
+            categories: omoDraft.omoCategories,
+            otherFieldsStr: omoDraft.omoOtherFieldsStr,
+          }
+        : { kind: "editor" },
+      providerKey: () =>
+        resolveOpencodeProviderKey({
+          key: opencodeForm.opencodeProviderKey,
+          category,
+          isEditMode,
+        }),
+      presetCategory: isAnyOmoCategory ? category : undefined,
+      meta: { kind: "plain" },
+    }),
+    openclaw: () => ({
+      checks: { providerKey: additiveKeyChecks() },
+      managedAuth: {
+        presetProviderType: templatePreset?.providerType,
+        baseUrl,
+      },
+      settingsConfig: { kind: "editor" },
+      providerKey: () => openclawForm.openclawProviderKey,
+      meta: { kind: "plain" },
+      rebaseSuggestedDefaults: rebaseOpenClawSuggestedDefaults,
+    }),
+    hermes: () => ({
+      checks: { providerKey: additiveKeyChecks() },
+      managedAuth: {
+        presetProviderType: templatePreset?.providerType,
+        baseUrl,
+      },
+      settingsConfig: { kind: "editor" },
+      providerKey: () => hermesForm.hermesProviderKey,
+      meta: { kind: "plain" },
+    }),
+  };
+
+  const legacyAppState = (): AppFormState => ({
+    fields: appFields[appId](),
+    configEditor: configEditors[appId](),
+    keyField: additiveKeyBinding ? (
+      <AdditiveProviderKeyField
+        app={additiveKeyBinding.app}
+        value={additiveKeyBinding.value}
+        onChange={additiveKeyBinding.onChange}
+        existingKeys={additiveExistingProviderKeys}
+        locked={isProviderKeyLocked}
+        lockStateLoading={isProviderKeyLockStateLoading}
+      />
+    ) : undefined,
+    hidesSharedSections: isAnyOmoCategory,
+    applyPreset: (entry) => adapter.applyPreset!(entry, presetApplyContext()),
+    resetForCustom: () => adapter.resetForCustom?.(presetApplyContext()),
+    submit: legacySubmit[appId],
+  });
+  const appState = migratedAppState ?? legacyAppState();
+  const hidesSharedSections = appState.hidesSharedSections === true;
+  // 规则路由（PRX-F1）适用于经本地代理改写请求体的应用
+  const supportsModelRouting =
+    !hidesSharedSections && adapter.capabilities.modelRouting === true;
+
+  const handleSubmit = async (values: ProviderFormData) => {
+    const overridesResult = shouldApplyLocalProxyRequestOverrides
+      ? buildLocalProxyRequestOverrides(
+          localProxyHeadersOverride,
+          localProxyBodyOverride,
+        )
+      : {};
+    if (overridesResult.error) {
+      toast.error(
+        t("providerForm.localProxyRequestOverridesInvalid", {
+          defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
+          error: overridesResult.error,
+        }),
+      );
+      return;
+    }
+
+    const submit = appState.submit();
+    const validation = validateProviderSubmit({
+      category,
+      name: values.name,
+      pricing: pricingConfig,
+      managedAuth: detectManagedAuth({
+        presetProviderType: submit.managedAuth.presetProviderType,
+        initialProviderType: initialData?.meta?.providerType,
+        baseUrl: submit.managedAuth.baseUrl,
+      }),
+      copilotAuthenticated: isCopilotAuthenticated,
+      codexOauthAuthenticated: isCodexOauthAuthenticated,
+      app: submit.checks,
+    });
+    if (validation.kind === "reject") {
+      toast.error(translateMessage(validation.message));
+      return;
+    }
+    // 软性问题（业务约束，用户可选择仍要保存）
+    const issues = validation.issues.map(translateMessage);
+
+    if (issues.length > 0) {
+      // 弹确认框让用户决定是否仍要保存
+      setSoftIssues(issues);
+      setPendingFormValues(values);
+      setPendingLocalProxyRequestOverridesResult(overridesResult);
+      return;
+    }
+
+    await performSubmit(values, overridesResult);
+  };
+
+  const performSubmit = async (
+    values: ProviderFormData,
+    overridesResult: LocalProxyRequestOverridesBuildResult,
+  ) => {
+    if (overridesResult.error) {
+      toast.error(
+        t("providerForm.localProxyRequestOverridesInvalid", {
+          defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
+          error: overridesResult.error,
+        }),
+      );
+      return;
+    }
+
+    const submit = appState.submit();
+    // OAuth / 其它身份识别（与 handleSubmit 共用 detectManagedAuth）
+    const { isCopilot: isCopilotProvider, isCodexOauth: isCodexOauthProvider } =
+      detectManagedAuth({
+        presetProviderType: submit.managedAuth.presetProviderType,
+        initialProviderType: initialData?.meta?.providerType,
+        baseUrl: submit.managedAuth.baseUrl,
+      });
+
+    const payload: ProviderFormValues = {
+      ...values,
+      name: values.name.trim(),
+      websiteUrl: values.websiteUrl?.trim() ?? "",
+      settingsConfig: selectSettingsConfig(
+        values.settingsConfig,
+        category,
+        submit.settingsConfig,
+      ),
+    };
+
+    const providerKey = submit.providerKey?.();
+    if (providerKey !== undefined) payload.providerKey = providerKey;
+
+    if (submit.presetCategory !== undefined && !payload.presetCategory) {
+      payload.presetCategory = submit.presetCategory;
+    }
+
+    if (activePreset) {
+      payload.presetId = activePreset.id;
+      if (activePreset.category) {
+        payload.presetCategory = activePreset.category;
+      }
+      if (activePreset.isPartner) {
+        payload.isPartner = activePreset.isPartner;
+      }
+      if (activePreset.suggestedDefaults) {
+        payload.suggestedDefaults =
+          submit.rebaseSuggestedDefaults && payload.providerKey
+            ? submit.rebaseSuggestedDefaults(
+                activePreset.suggestedDefaults,
+                payload.providerKey,
+              )
+            : activePreset.suggestedDefaults;
+      }
+    }
+
+    if (!isEditMode && draftCustomEndpoints.length > 0) {
+      const customEndpointsToSave: Record<
+        string,
+        import("@/types").CustomEndpoint
+      > = draftCustomEndpoints.reduce(
+        (acc, url) => {
+          const now = Date.now();
+          acc[url] = { url, addedAt: now, lastUsed: undefined };
+          return acc;
+        },
+        {} as Record<string, import("@/types").CustomEndpoint>,
+      );
+
+      const hadEndpoints =
+        initialData?.meta?.custom_endpoints &&
+        Object.keys(initialData.meta.custom_endpoints).length > 0;
+      const needsClearEndpoints =
+        hadEndpoints && draftCustomEndpoints.length === 0;
+
+      let mergedMeta = needsClearEndpoints
+        ? mergeProviderMeta(initialData?.meta, {})
+        : mergeProviderMeta(initialData?.meta, customEndpointsToSave);
+
+      if (activePreset?.isPartner) {
+        mergedMeta = {
+          ...(mergedMeta ?? {}),
+          isPartner: true,
+        };
+      }
+
+      if (activePreset?.partnerPromotionKey) {
+        mergedMeta = {
+          ...(mergedMeta ?? {}),
+          partnerPromotionKey: activePreset.partnerPromotionKey,
+        };
+      }
+
+      if (mergedMeta !== undefined) {
+        payload.meta = mergedMeta;
+      }
+    }
+
+    const baseMeta: ProviderMeta | undefined =
+      payload.meta ?? (initialData?.meta ? { ...initialData.meta } : undefined);
+
+    // 确定 providerType（新建时从预设获取，编辑时从现有数据获取）
+    const providerType =
+      submit.managedAuth.presetProviderType || initialData?.meta?.providerType;
+
+    const nextMeta = buildProviderMeta({
+      category,
+      baseMeta,
+      providerType,
+      endpointAutoSelect,
+      copilot: {
+        enabled: isCopilotProvider,
+        accountId: selectedGitHubAccountId,
+      },
+      codexOauth: {
+        enabled: isCodexOauthProvider,
+        accountId: selectedCodexAccountId,
+        fastMode: codexFastMode,
+      },
+      localProxyRequestOverrides: shouldApplyLocalProxyRequestOverrides
+        ? overridesResult.overrides
+        : undefined,
+      pricing: pricingConfig,
+      budget: budgetConfig,
+      supportsFullUrl,
+      isFullUrl: localIsFullUrl,
+      app: submit.meta,
+    });
+
+    // 模型路由规则（PRX-F1）：只对走本地代理改写的应用生效
+    nextMeta.modelRoutingRules = supportsModelRouting
+      ? normalizeRulesForSave(modelRoutingRules)
+      : nextMeta.modelRoutingRules;
+    payload.meta = nextMeta;
+
+    await onSubmit(payload);
+  };
+
+  const handlePresetChange = (value: string) => {
+    setSelectedPresetId(value);
+    if (value === "custom") {
+      setActivePreset(null);
+      form.reset(defaultValues);
+
+      // 「自定义」：各应用的分字段状态回到空白模板（REF-19：按应用的 adapter）
+      appState.resetForCustom?.();
+      return;
+    }
+
+    const entry = presetEntries.find((item) => item.id === value);
+    if (!entry) {
+      return;
+    }
+
+    setActivePreset({
+      id: value,
+      category: entry.preset.category,
+      isPartner: entry.preset.isPartner,
+      partnerPromotionKey: entry.preset.partnerPromotionKey,
+    });
+
+    form.reset(appState.applyPreset(entry));
+  };
+
   return (
     <>
       <Form {...form}>
@@ -1694,25 +1759,11 @@ function ProviderFormFull({
             />
           )}
 
-          <BasicFormFields
-            form={form}
-            beforeNameSlot={
-              additiveKeyBinding ? (
-                <AdditiveProviderKeyField
-                  app={additiveKeyBinding.app}
-                  value={additiveKeyBinding.value}
-                  onChange={additiveKeyBinding.onChange}
-                  existingKeys={additiveExistingProviderKeys}
-                  locked={isProviderKeyLocked}
-                  lockStateLoading={isProviderKeyLockStateLoading}
-                />
-              ) : undefined
-            }
-          />
+          <BasicFormFields form={form} beforeNameSlot={appState.keyField} />
 
-          {appFields[appId]()}
+          {appState.fields}
 
-          {configEditors[appId]()}
+          {appState.configEditor}
 
           {supportsModelRouting && (
             <ModelRoutingRulesEditor
@@ -1723,7 +1774,7 @@ function ProviderFormFull({
             />
           )}
 
-          {!isAnyOmoCategory && adapter.capabilities.advancedConfig && (
+          {!hidesSharedSections && adapter.capabilities.advancedConfig && (
             <ProviderAdvancedConfig
               pricingConfig={pricingConfig}
               onPricingConfigChange={setPricingConfig}

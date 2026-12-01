@@ -1,4 +1,3 @@
-import type { AppId } from "@/lib/api";
 import type {
   ClaudeApiFormat,
   ClaudeApiKeyField,
@@ -52,14 +51,39 @@ export const normalizeCodexChatReasoningForSave = (
   };
 };
 
+/**
+ * The current app's own part of the meta (REF-19): each app's adapter builds
+ * its variant, so `buildProviderMeta` never branches on the app id.
+ */
+export type AppMetaInput =
+  | {
+      kind: "claude";
+      commonConfigEnabled: boolean;
+      apiFormat: ClaudeApiFormat;
+      apiKeyField: ClaudeApiKeyField;
+      customUserAgent: string;
+    }
+  | {
+      kind: "codex";
+      commonConfigEnabled: boolean;
+      apiFormat: CodexApiFormat;
+      chatReasoning: CodexChatReasoning;
+      promptCacheRouting: PromptCacheRoutingMode;
+      anthropicAuthField: ClaudeApiKeyField;
+      impersonateClaudeCode: boolean;
+      maxOutputTokens: string;
+      customUserAgent: string;
+    }
+  | { kind: "gemini"; commonConfigEnabled: boolean }
+  /** OpenCode / OpenClaw / Hermes: no app-specific meta fields */
+  | { kind: "plain" };
+
 /** `buildProviderMeta` 的输入：表单在提交时的全部相关状态 */
 export interface ProviderMetaInput {
-  appId: AppId;
   category: ProviderCategory | undefined;
   /** 已有 meta（payload.meta 或编辑前的 initialData.meta） */
   baseMeta: ProviderMeta | undefined;
   providerType: string | undefined;
-  commonConfig: { claude: boolean; codex: boolean; gemini: boolean };
   endpointAutoSelect: boolean;
   copilot: { enabled: boolean; accountId: string | null };
   codexOauth: {
@@ -67,19 +91,6 @@ export interface ProviderMetaInput {
     accountId: string | null;
     fastMode: boolean;
   };
-  claude: {
-    apiFormat: ClaudeApiFormat;
-    apiKeyField: ClaudeApiKeyField;
-  };
-  codex: {
-    apiFormat: CodexApiFormat;
-    chatReasoning: CodexChatReasoning;
-    promptCacheRouting: PromptCacheRoutingMode;
-    anthropicAuthField: ClaudeApiKeyField;
-    impersonateClaudeCode: boolean;
-    maxOutputTokens: string;
-  };
-  customUserAgent: string;
   /** 已校验通过的本地代理请求覆盖；不适用时为 undefined */
   localProxyRequestOverrides: ProviderMeta["localProxyRequestOverrides"];
   pricing: {
@@ -90,6 +101,8 @@ export interface ProviderMetaInput {
   budget: ProviderBudgetConfig;
   supportsFullUrl: boolean;
   isFullUrl: boolean;
+  /** 当前应用自己的字段 */
+  app: AppMetaInput;
 }
 
 /**
@@ -97,27 +110,21 @@ export interface ProviderMetaInput {
  * 每个字段只在对应应用 / 模式下写入，其余为 `undefined`。
  */
 export function buildProviderMeta(input: ProviderMetaInput): ProviderMeta {
-  const { appId, category } = input;
+  const { category, app } = input;
   const custom = category !== "official";
-  const isClaude = appId === "claude";
-  const isCodex = appId === "codex";
-  const codexChat =
-    isCodex && custom && input.codex.apiFormat === "openai_chat";
-  const codexAnthropic =
-    isCodex && custom && input.codex.apiFormat === "anthropic";
+  const claude = app.kind === "claude" ? app : undefined;
+  const codex = app.kind === "codex" ? app : undefined;
+  const codexChat = codex && custom && codex.apiFormat === "openai_chat";
+  const codexAnthropic = codex && custom && codex.apiFormat === "anthropic";
   const dailyLimit = input.budget.limitDailyUsd?.trim();
   const monthlyLimit = input.budget.limitMonthlyUsd?.trim();
-  const maxOutputTokens = input.codex.maxOutputTokens.trim();
+  const maxOutputTokens = codex?.maxOutputTokens.trim() ?? "";
+  const customUserAgent = (claude ?? codex)?.customUserAgent;
 
   const meta: ProviderMeta = {
     ...(input.baseMeta ?? {}),
-    commonConfigEnabled: isClaude
-      ? input.commonConfig.claude
-      : isCodex
-        ? input.commonConfig.codex
-        : appId === "gemini"
-          ? input.commonConfig.gemini
-          : undefined,
+    commonConfigEnabled:
+      app.kind === "plain" ? undefined : app.commonConfigEnabled,
     endpointAutoSelect: input.endpointAutoSelect,
     claudeDesktopMode: undefined,
     // 保存 providerType（用于识别 Copilot / Codex OAuth 等特殊供应商）
@@ -144,15 +151,15 @@ export function buildProviderMeta(input: ProviderMetaInput): ProviderMeta {
       ? input.codexOauth.fastMode
       : undefined,
     codexChatReasoning: codexChat
-      ? normalizeCodexChatReasoningForSave(input.codex.chatReasoning)
+      ? normalizeCodexChatReasoningForSave(codex.chatReasoning)
       : undefined,
     promptCacheRouting:
-      codexChat && input.codex.promptCacheRouting !== "auto"
-        ? input.codex.promptCacheRouting
+      codexChat && codex.promptCacheRouting !== "auto"
+        ? codex.promptCacheRouting
         : undefined,
     customUserAgent:
-      (isClaude || isCodex) && custom
-        ? input.customUserAgent.trim() || undefined
+      customUserAgent !== undefined && custom
+        ? customUserAgent.trim() || undefined
         : undefined,
     localProxyRequestOverrides: input.localProxyRequestOverrides,
     costMultiplier: input.pricing.enabled
@@ -166,22 +173,16 @@ export function buildProviderMeta(input: ProviderMetaInput): ProviderMeta {
     limitMonthlyUsd: monthlyLimit || undefined,
     limitPolicy:
       dailyLimit || monthlyLimit ? input.budget.limitPolicy : undefined,
-    apiFormat:
-      isClaude && custom
-        ? input.claude.apiFormat
-        : isCodex && custom
-          ? input.codex.apiFormat
-          : undefined,
+    apiFormat: custom ? (claude ?? codex)?.apiFormat : undefined,
     apiKeyField:
-      isClaude && custom && input.claude.apiKeyField !== "ANTHROPIC_AUTH_TOKEN"
-        ? input.claude.apiKeyField
-        : codexAnthropic &&
-            input.codex.anthropicAuthField !== "ANTHROPIC_AUTH_TOKEN"
-          ? input.codex.anthropicAuthField
+      claude && custom && claude.apiKeyField !== "ANTHROPIC_AUTH_TOKEN"
+        ? claude.apiKeyField
+        : codexAnthropic && codex.anthropicAuthField !== "ANTHROPIC_AUTH_TOKEN"
+          ? codex.anthropicAuthField
           : undefined,
     // 默认关闭；仅 codex+anthropic 且用户显式开启时写入 true
     impersonateClaudeCode:
-      codexAnthropic && input.codex.impersonateClaudeCode ? true : undefined,
+      codexAnthropic && codex.impersonateClaudeCode ? true : undefined,
     // 仅 codex+anthropic 且填写了正数时写入
     maxOutputTokens:
       codexAnthropic && maxOutputTokens !== "" && Number(maxOutputTokens) > 0

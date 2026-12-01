@@ -1,4 +1,3 @@
-import type { AppId } from "@/lib/api";
 import type { ProviderCategory } from "@/types";
 import { isNonNegativeDecimalString } from "@/types/usage";
 import { parseOmoOtherFieldsObject } from "@/types/omo";
@@ -36,36 +35,44 @@ export function detectManagedAuth(input: {
   };
 }
 
-export interface ProviderSubmitInput {
-  appId: AppId;
-  category: ProviderCategory | undefined;
-  name: string;
-  /** Claude 模板变量缺失的字段标签（仅 Claude 且存在模板变量时由调用方计算） */
-  missingTemplateLabel: string | undefined;
-  pricing: { enabled: boolean; costMultiplier?: string };
-  isAnyOmoCategory: boolean;
-  providerKey: {
-    /** 当前应用表单里的 providerKey（OpenCode / OpenClaw / Hermes） */
+/**
+ * 当前应用自己的提交校验输入（REF-19：由应用的 adapter 提供，不再按 appId 分支）。
+ * 某项缺省即表示该应用不做这一项检查。
+ */
+export interface AppSubmitChecks {
+  /** Claude：模板变量缺失的字段标签（存在模板变量且有缺失时） */
+  missingTemplateLabel?: string;
+  /** OpenCode（非 OMO）/ OpenClaw / Hermes：供应商标识是主键 */
+  providerKey?: {
     value: string;
+    /** 错误消息的 i18n 前缀（`opencode` / `openclaw` / `hermes.form`） */
+    messagePrefix: string;
     lockStateLoading: boolean;
     locked: boolean;
     existingKeys: string[];
+    /** OpenCode：模型数量（为 0 时提示软性问题）；其它应用不检查 */
+    modelCount?: number;
   };
-  opencodeModelCount: number;
+  /** OpenCode OMO / OMO Slim：Other Fields 的 JSON 文本 */
+  omoOtherFieldsStr?: string;
+  /** Claude / Codex / Gemini：非官方供应商的端点与 API Key */
+  credentials?: {
+    endpoint: string;
+    apiKey: string;
+    /** Claude：托管认证（Copilot / Codex OAuth）的供应商可以不填 */
+    managedAuthExempt: boolean;
+  };
+}
+
+export interface ProviderSubmitInput {
+  category: ProviderCategory | undefined;
+  name: string;
+  pricing: { enabled: boolean; costMultiplier?: string };
   managedAuth: { isCopilot: boolean; isCodexOauth: boolean };
   copilotAuthenticated: boolean;
   codexOauthAuthenticated: boolean;
-  omoOtherFieldsStr: string;
-  /** 当前应用的端点与 API Key（Claude / Codex / Gemini） */
-  endpoint: string;
-  apiKey: string;
+  app: AppSubmitChecks;
 }
-
-const PROVIDER_KEY_PREFIX: Partial<Record<AppId, string>> = {
-  opencode: "opencode",
-  openclaw: "openclaw",
-  hermes: "hermes.form",
-};
 
 const msg = (key: string, options?: SubmitMessage["options"]): SubmitMessage =>
   options ? { key, options } : { key };
@@ -77,15 +84,15 @@ const msg = (key: string, options?: SubmitMessage["options"]): SubmitMessage =>
 export function validateProviderSubmit(
   input: ProviderSubmitInput,
 ): SubmitValidation {
-  const { appId, category } = input;
+  const { category, app } = input;
   const issues: SubmitMessage[] = [];
 
   // 模板变量未填：A 类（空值）
-  if (appId === "claude" && input.missingTemplateLabel !== undefined) {
+  if (app.missingTemplateLabel !== undefined) {
     issues.push(
       msg("providerForm.fillParameter", {
-        label: input.missingTemplateLabel,
-        defaultValue: `请填写 ${input.missingTemplateLabel}`,
+        label: app.missingTemplateLabel,
+        defaultValue: `请填写 ${app.missingTemplateLabel}`,
       }),
     );
   }
@@ -115,14 +122,13 @@ export function validateProviderSubmit(
 
   // opencode / openclaw / hermes：providerKey 是主键，空或格式不合法都属于
   // 完整性约束，保留硬拒绝（mutations 层也会 throw）
-  const keyPrefix = PROVIDER_KEY_PREFIX[appId];
-  if (keyPrefix && !(appId === "opencode" && input.isAnyOmoCategory)) {
+  if (app.providerKey) {
     const keyError = validateAdditiveProviderKey({
-      key: input.providerKey.value,
-      messagePrefix: keyPrefix,
-      lockStateLoading: input.providerKey.lockStateLoading,
-      locked: input.providerKey.locked,
-      existingKeys: input.providerKey.existingKeys,
+      key: app.providerKey.value,
+      messagePrefix: app.providerKey.messagePrefix,
+      lockStateLoading: app.providerKey.lockStateLoading,
+      locked: app.providerKey.locked,
+      existingKeys: app.providerKey.existingKeys,
     });
     if (keyError) {
       return {
@@ -135,7 +141,7 @@ export function validateProviderSubmit(
             : msg(keyError),
       };
     }
-    if (appId === "opencode" && input.opencodeModelCount === 0) {
+    if (app.providerKey.modelCount === 0) {
       issues.push(msg("opencode.modelsRequired"));
     }
   }
@@ -160,13 +166,9 @@ export function validateProviderSubmit(
   }
 
   // OMO Other Fields JSON：B 类（格式错了保存下去数据就坏了）
-  if (
-    appId === "opencode" &&
-    input.isAnyOmoCategory &&
-    input.omoOtherFieldsStr.trim()
-  ) {
+  if (app.omoOtherFieldsStr !== undefined && app.omoOtherFieldsStr.trim()) {
     try {
-      if (!parseOmoOtherFieldsObject(input.omoOtherFieldsStr)) {
+      if (!parseOmoOtherFieldsObject(app.omoOtherFieldsStr)) {
         return {
           kind: "reject",
           message: msg("omo.jsonMustBeObject", {
@@ -187,25 +189,24 @@ export function validateProviderSubmit(
 
   // 非官方供应商端点 / API Key 空：A 类
   // cloud_provider（如 Bedrock）通过模板变量处理认证，跳过通用校验
-  if (category !== "official" && category !== "cloud_provider") {
-    const isClaude = appId === "claude";
-    if (isClaude || appId === "codex" || appId === "gemini") {
-      const endpointRequired = isClaude ? !isCodexOauth : true;
-      const apiKeyRequired = isClaude ? !isCopilot && !isCodexOauth : true;
-      if (endpointRequired && !input.endpoint.trim()) {
-        issues.push(
-          msg("providerForm.endpointRequired", {
-            defaultValue: "非官方供应商请填写 API 端点",
-          }),
-        );
-      }
-      if (apiKeyRequired && !input.apiKey.trim()) {
-        issues.push(
-          msg("providerForm.apiKeyRequired", {
-            defaultValue: "非官方供应商请填写 API Key",
-          }),
-        );
-      }
+  const { credentials } = app;
+  if (credentials && category !== "official" && category !== "cloud_provider") {
+    const exempt = credentials.managedAuthExempt;
+    const endpointRequired = exempt ? !isCodexOauth : true;
+    const apiKeyRequired = exempt ? !isCopilot && !isCodexOauth : true;
+    if (endpointRequired && !credentials.endpoint.trim()) {
+      issues.push(
+        msg("providerForm.endpointRequired", {
+          defaultValue: "非官方供应商请填写 API 端点",
+        }),
+      );
+    }
+    if (apiKeyRequired && !credentials.apiKey.trim()) {
+      issues.push(
+        msg("providerForm.apiKeyRequired", {
+          defaultValue: "非官方供应商请填写 API Key",
+        }),
+      );
     }
   }
 

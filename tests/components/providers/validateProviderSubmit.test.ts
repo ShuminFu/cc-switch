@@ -2,29 +2,48 @@ import { describe, expect, it } from "vitest";
 import {
   detectManagedAuth,
   validateProviderSubmit,
+  type AppSubmitChecks,
   type ProviderSubmitInput,
 } from "@/components/providers/forms/helpers/validateProviderSubmit";
 
-const base: ProviderSubmitInput = {
-  appId: "claude",
-  category: "custom",
-  name: "My provider",
-  missingTemplateLabel: undefined,
-  pricing: { enabled: false },
-  isAnyOmoCategory: false,
+// What each app's adapter passes as `app` (REF-19: per-app inputs, no appId).
+const claudeChecks = (
+  overrides: Partial<NonNullable<AppSubmitChecks["credentials"]>> = {},
+  missingTemplateLabel?: string,
+): AppSubmitChecks => ({
+  missingTemplateLabel,
+  credentials: {
+    endpoint: "https://api.example.com",
+    apiKey: "sk-1",
+    managedAuthExempt: true,
+    ...overrides,
+  },
+});
+const fieldAppChecks = (endpoint: string, apiKey: string): AppSubmitChecks => ({
+  credentials: { endpoint, apiKey, managedAuthExempt: false },
+});
+const keyCheck = (
+  messagePrefix: string,
+  overrides: Partial<NonNullable<AppSubmitChecks["providerKey"]>> = {},
+): AppSubmitChecks => ({
   providerKey: {
     value: "my-key",
+    messagePrefix,
     lockStateLoading: false,
     locked: false,
     existingKeys: [],
+    ...overrides,
   },
-  opencodeModelCount: 1,
+});
+
+const base: ProviderSubmitInput = {
+  category: "custom",
+  name: "My provider",
+  pricing: { enabled: false },
   managedAuth: { isCopilot: false, isCodexOauth: false },
   copilotAuthenticated: false,
   codexOauthAuthenticated: false,
-  omoOtherFieldsStr: "",
-  endpoint: "https://api.example.com",
-  apiKey: "sk-1",
+  app: claudeChecks(),
 };
 
 const keys = (input: Partial<ProviderSubmitInput>) => {
@@ -43,9 +62,7 @@ describe("validateProviderSubmit (REF-19)", () => {
     expect(
       keys({
         name: " ",
-        missingTemplateLabel: "Region",
-        endpoint: "",
-        apiKey: "",
+        app: claudeChecks({ endpoint: "", apiKey: "" }, "Region"),
       }),
     ).toEqual([
       "providerForm.fillParameter",
@@ -65,94 +82,80 @@ describe("validateProviderSubmit (REF-19)", () => {
   });
 
   it("skips endpoint/key checks for official and cloud providers", () => {
-    expect(keys({ category: "official", endpoint: "", apiKey: "" })).toEqual(
-      [],
-    );
-    expect(
-      keys({ category: "cloud_provider", endpoint: "", apiKey: "" }),
-    ).toEqual([]);
+    const empty = claudeChecks({ endpoint: "", apiKey: "" });
+    expect(keys({ category: "official", app: empty })).toEqual([]);
+    expect(keys({ category: "cloud_provider", app: empty })).toEqual([]);
   });
 
   it("managed-auth Claude providers do not need a key (and Codex OAuth no endpoint)", () => {
+    const empty = claudeChecks({ endpoint: "", apiKey: "" });
     expect(
       keys({
-        endpoint: "",
-        apiKey: "",
+        app: empty,
         managedAuth: { isCopilot: true, isCodexOauth: false },
         copilotAuthenticated: true,
       }),
     ).toEqual(["providerForm.endpointRequired"]);
     expect(
       keys({
-        endpoint: "",
-        apiKey: "",
+        app: empty,
         managedAuth: { isCopilot: false, isCodexOauth: true },
         codexOauthAuthenticated: true,
       }),
     ).toEqual([]);
   });
 
-  it("checks endpoint and key for codex and gemini, not for additive apps", () => {
-    expect(keys({ appId: "codex", endpoint: "", apiKey: "" })).toEqual([
+  it("checks endpoint and key for field-editor apps, not for apps without credentials", () => {
+    expect(keys({ app: fieldAppChecks("", "") })).toEqual([
       "providerForm.endpointRequired",
       "providerForm.apiKeyRequired",
     ]);
-    expect(keys({ appId: "gemini", apiKey: "" })).toEqual([
+    expect(keys({ app: fieldAppChecks("https://x", "") })).toEqual([
       "providerForm.apiKeyRequired",
     ]);
-    expect(keys({ appId: "hermes", endpoint: "", apiKey: "" })).toEqual([]);
+    // Codex / Gemini are not exempt even when the provider uses managed auth
+    expect(
+      keys({
+        app: fieldAppChecks("", ""),
+        managedAuth: { isCopilot: false, isCodexOauth: true },
+        codexOauthAuthenticated: true,
+      }),
+    ).toEqual(["providerForm.endpointRequired", "providerForm.apiKeyRequired"]);
+    expect(keys({ app: keyCheck("hermes.form") })).toEqual([]);
   });
 
-  it("validates additive provider keys per app", () => {
+  it("validates additive provider keys with the app's message prefix", () => {
+    expect(keys({ app: keyCheck("opencode", { value: "" }) })).toBe(
+      "reject:opencode.providerKeyRequired",
+    );
+    expect(keys({ app: keyCheck("hermes.form", { value: "Bad Key" }) })).toBe(
+      "reject:hermes.form.providerKeyInvalid",
+    );
     expect(
-      keys({
-        appId: "opencode",
-        providerKey: { ...base.providerKey, value: "" },
-      }),
-    ).toBe("reject:opencode.providerKeyRequired");
-    expect(
-      keys({
-        appId: "hermes",
-        providerKey: { ...base.providerKey, value: "Bad Key" },
-      }),
-    ).toBe("reject:hermes.form.providerKeyInvalid");
-    expect(
-      keys({
-        appId: "openclaw",
-        providerKey: { ...base.providerKey, existingKeys: ["my-key"] },
-      }),
+      keys({ app: keyCheck("openclaw", { existingKeys: ["my-key"] }) }),
     ).toBe("reject:openclaw.providerKeyDuplicate");
     expect(
-      keys({
-        appId: "openclaw",
-        providerKey: { ...base.providerKey, lockStateLoading: true },
-      }),
+      keys({ app: keyCheck("openclaw", { lockStateLoading: true }) }),
     ).toBe("reject:providerForm.providerKeyStatusLoading");
-    expect(keys({ appId: "opencode", opencodeModelCount: 0 })).toEqual([
+    expect(keys({ app: keyCheck("opencode", { modelCount: 0 }) })).toEqual([
       "opencode.modelsRequired",
     ]);
+    // Apps that don't report a model count are not checked
+    expect(keys({ app: keyCheck("openclaw") })).toEqual([]);
   });
 
-  it("OMO categories skip the key check but validate other fields JSON", () => {
-    const omo = { appId: "opencode" as const, isAnyOmoCategory: true };
-    expect(
-      keys({ ...omo, providerKey: { ...base.providerKey, value: "" } }),
-    ).toEqual([]);
-    expect(keys({ ...omo, omoOtherFieldsStr: "{bad" })).toBe(
-      "reject:omo.invalidJson",
-    );
-    expect(keys({ ...omo, omoOtherFieldsStr: "[1]" })).toBe(
-      "reject:omo.jsonMustBeObject",
-    );
-    expect(keys({ ...omo, omoOtherFieldsStr: '{"a":1}' })).toEqual([]);
+  it("validates OMO other fields JSON", () => {
+    const omo = (omoOtherFieldsStr: string) => ({ app: { omoOtherFieldsStr } });
+    expect(keys(omo(""))).toEqual([]);
+    expect(keys(omo("{bad"))).toBe("reject:omo.invalidJson");
+    expect(keys(omo("[1]"))).toBe("reject:omo.jsonMustBeObject");
+    expect(keys(omo('{"a":1}'))).toEqual([]);
   });
 
   it("nests the field label message for the JSON-object error", () => {
     const result = validateProviderSubmit({
       ...base,
-      appId: "opencode",
-      isAnyOmoCategory: true,
-      omoOtherFieldsStr: "[1]",
+      app: { omoOtherFieldsStr: "[1]" },
     });
     expect(result).toEqual({
       kind: "reject",

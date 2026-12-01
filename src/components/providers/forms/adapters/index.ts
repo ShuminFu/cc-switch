@@ -9,10 +9,16 @@ import type { FullFormAppId, ProviderFormAdapter } from "./types";
 export type {
   ActivePreset,
   AnyProviderPreset,
+  ApiKeyLinkInfo,
+  AppFormState,
+  AppStateContext,
+  AppSubmit,
   FullFormAppId,
   PresetApplyContext,
   PresetEntry,
   ProviderFormAdapter,
+  ProviderFormInitialData,
+  SharedFieldState,
 } from "./types";
 
 /** Per-app adapter registry for the full ProviderForm (REF-19). */

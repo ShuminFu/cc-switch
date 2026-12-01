@@ -4,13 +4,90 @@ import {
   normalizeCodexChatReasoningForSave,
   type ProviderMetaInput,
 } from "@/components/providers/forms/helpers/buildProviderMeta";
-import type { ProviderMeta } from "@/types";
+import type { AppId } from "@/lib/api";
+import type {
+  ClaudeApiFormat,
+  ClaudeApiKeyField,
+  CodexApiFormat,
+  CodexChatReasoning,
+  ProviderCategory,
+  ProviderMeta,
+  PromptCacheRoutingMode,
+} from "@/types";
+import type {
+  PricingModelSourceOption,
+  ProviderBudgetConfig,
+} from "@/components/providers/forms/ProviderAdvancedConfig";
+
+/** The flat input of the pre-adapter implementation (all apps' state at once). */
+interface LegacyInput {
+  appId: AppId;
+  category: ProviderCategory | undefined;
+  /** 已有 meta（payload.meta 或编辑前的 initialData.meta） */
+  baseMeta: ProviderMeta | undefined;
+  providerType: string | undefined;
+  commonConfig: { claude: boolean; codex: boolean; gemini: boolean };
+  endpointAutoSelect: boolean;
+  copilot: { enabled: boolean; accountId: string | null };
+  codexOauth: {
+    enabled: boolean;
+    accountId: string | null;
+    fastMode: boolean;
+  };
+  claude: {
+    apiFormat: ClaudeApiFormat;
+    apiKeyField: ClaudeApiKeyField;
+  };
+  codex: {
+    apiFormat: CodexApiFormat;
+    chatReasoning: CodexChatReasoning;
+    promptCacheRouting: PromptCacheRoutingMode;
+    anthropicAuthField: ClaudeApiKeyField;
+    impersonateClaudeCode: boolean;
+    maxOutputTokens: string;
+  };
+  customUserAgent: string;
+  /** 已校验通过的本地代理请求覆盖；不适用时为 undefined */
+  localProxyRequestOverrides: ProviderMeta["localProxyRequestOverrides"];
+  pricing: {
+    enabled: boolean;
+    costMultiplier?: string;
+    pricingModelSource: PricingModelSourceOption;
+  };
+  budget: ProviderBudgetConfig;
+  supportsFullUrl: boolean;
+  isFullUrl: boolean;
+}
+
+/** What each app's adapter now passes: only its own part of the flat state. */
+function toInput(i: LegacyInput): ProviderMetaInput {
+  const { appId, commonConfig, claude, codex, customUserAgent, ...shared } = i;
+  const app: ProviderMetaInput["app"] =
+    appId === "claude"
+      ? {
+          kind: "claude",
+          commonConfigEnabled: commonConfig.claude,
+          ...claude,
+          customUserAgent,
+        }
+      : appId === "codex"
+        ? {
+            kind: "codex",
+            commonConfigEnabled: commonConfig.codex,
+            ...codex,
+            customUserAgent,
+          }
+        : appId === "gemini"
+          ? { kind: "gemini", commonConfigEnabled: commonConfig.gemini }
+          : { kind: "plain" };
+  return { ...shared, app };
+}
 
 /**
  * 旧实现的逐字副本（REF-19 抽取前 `ProviderForm.handleSubmit` 内联的 nextMeta 构造），
  * 用于差分测试：在输入网格上新旧结果必须完全一致。
  */
-function legacyBuild(i: ProviderMetaInput): ProviderMeta {
+function legacyBuild(i: LegacyInput): ProviderMeta {
   const appId = i.appId;
   const category = i.category;
   const localCodexApiFormat = i.codex.apiFormat;
@@ -117,7 +194,7 @@ function legacyBuild(i: ProviderMetaInput): ProviderMeta {
   return nextMeta;
 }
 
-const base: ProviderMetaInput = {
+const base: LegacyInput = {
   appId: "claude",
   category: "custom",
   baseMeta: { endpointAutoSelect: false, costMultiplier: "9" },
@@ -147,7 +224,7 @@ const base: ProviderMetaInput = {
   isFullUrl: true,
 };
 
-function* grid(): Generator<ProviderMetaInput> {
+function* grid(): Generator<LegacyInput> {
   const apps = [
     "claude",
     "codex",
@@ -215,7 +292,7 @@ function* grid(): Generator<ProviderMetaInput> {
                   : base.budget,
                 supportsFullUrl: appId === "claude" || appId === "codex",
                 isFullUrl: variant === 0,
-              } as ProviderMetaInput;
+              } as LegacyInput;
             }
 }
 
@@ -223,41 +300,49 @@ describe("buildProviderMeta (REF-19)", () => {
   it("matches the legacy inline implementation on the whole input grid", () => {
     let n = 0;
     for (const input of grid()) {
-      expect(buildProviderMeta(input)).toStrictEqual(legacyBuild(input));
+      expect(buildProviderMeta(toInput(input))).toStrictEqual(
+        legacyBuild(input),
+      );
       n++;
     }
     expect(n).toBe(8 * 3 * 3 * 2 * 2 * 2);
   });
 
   it("writes codex+anthropic overrides only for custom codex providers", () => {
-    const meta = buildProviderMeta({
-      ...base,
-      appId: "codex",
-      codex: { ...base.codex, apiFormat: "anthropic" },
-    });
+    const meta = buildProviderMeta(
+      toInput({
+        ...base,
+        appId: "codex",
+        codex: { ...base.codex, apiFormat: "anthropic" },
+      }),
+    );
     expect(meta.apiFormat).toBe("anthropic");
     expect(meta.apiKeyField).toBe("ANTHROPIC_API_KEY");
     expect(meta.impersonateClaudeCode).toBe(true);
     expect(meta.maxOutputTokens).toBe(4096);
     expect(meta.customUserAgent).toBe("my-agent/1.0");
 
-    const official = buildProviderMeta({
-      ...base,
-      appId: "codex",
-      category: "official",
-      codex: { ...base.codex, apiFormat: "anthropic" },
-    });
+    const official = buildProviderMeta(
+      toInput({
+        ...base,
+        appId: "codex",
+        category: "official",
+        codex: { ...base.codex, apiFormat: "anthropic" },
+      }),
+    );
     expect(official.apiFormat).toBeUndefined();
     expect(official.impersonateClaudeCode).toBeUndefined();
     expect(official.customUserAgent).toBeUndefined();
   });
 
   it("drops codexFastMode unless the provider uses Codex OAuth", () => {
-    expect("codexFastMode" in buildProviderMeta(base)).toBe(false);
-    const oauth = buildProviderMeta({
-      ...base,
-      codexOauth: { enabled: true, accountId: "a", fastMode: true },
-    });
+    expect("codexFastMode" in buildProviderMeta(toInput(base))).toBe(false);
+    const oauth = buildProviderMeta(
+      toInput({
+        ...base,
+        codexOauth: { enabled: true, accountId: "a", fastMode: true },
+      }),
+    );
     expect(oauth.codexFastMode).toBe(true);
     expect(oauth.authBinding).toEqual({
       source: "managed_account",
