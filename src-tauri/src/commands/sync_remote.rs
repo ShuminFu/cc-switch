@@ -108,3 +108,35 @@ pub async fn sync_restore_remote_snapshot(
     }
     Ok(backup_id)
 }
+
+/// Usage totals of this device and of the other devices that share theirs through cloud sync, for the last `days` days (SYNC-F4)
+#[tauri::command]
+#[specta::specta]
+pub async fn get_cross_device_usage(
+    state: State<'_, AppState>,
+    days: u32,
+) -> Result<crate::services::usage_sync::CrossDeviceUsage, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::services::usage_sync::get_cross_device_usage(&db, days)
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("Cross-device usage failed: {e}")))?
+}
+
+/// Download only the shared usage totals from the enabled sync backend (WebDAV first, then S3), without importing anything else. Returns false when the remote has none (SYNC-F4)
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_refresh_remote_usage() -> Result<bool, AppError> {
+    if let Some(settings) = crate::settings::get_webdav_sync_settings().filter(|s| s.enabled) {
+        return crate::services::webdav_sync::refresh_remote_usage(&settings).await;
+    }
+    if let Some(settings) = crate::settings::get_s3_sync_settings().filter(|s| s.enabled) {
+        return crate::services::s3_sync::refresh_remote_usage(&settings).await;
+    }
+    Err(AppError::localized(
+        "sync.not_configured",
+        "未启用云同步",
+        "Cloud sync is not enabled.",
+    ))
+}

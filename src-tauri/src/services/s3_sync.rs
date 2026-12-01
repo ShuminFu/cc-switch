@@ -103,6 +103,24 @@ pub async fn upload_with_conflict_check(
                 None
             }
         };
+    // 跨设备用量（SYNC-F4）：合并进远端 usage.json，或原样保留其他设备的数据
+    let prev_manifest = previous.as_ref().map(|(m, _)| m);
+    let prev_usage = match prev_manifest {
+        Some(prev) if crate::services::usage_sync::upload_needs_remote_usage(Some(prev)) => {
+            download_and_verify(
+                settings,
+                &creds,
+                crate::services::usage_sync::REMOTE_USAGE_JSON,
+                &prev.artifacts,
+            )
+            .await
+            .map_err(|e| log::warn!("[S3] remote usage.json unreadable: {e}"))
+            .ok()
+        }
+        _ => None,
+    };
+    crate::services::usage_sync::attach_to_snapshot(db, &mut snapshot, prev_manifest, prev_usage)?;
+
     // 保留历史快照（SYNC-F3）：上一份 manifest 归档后才写新 manifest
     let plan = snapshot.plan_upload_with_history(
         previous.as_ref().map(|(m, _)| m),
@@ -212,6 +230,8 @@ pub async fn download(
         apply_snapshot(db, &db_sql, &skills_zip, manifest.categories.as_deref())
     })?;
 
+    store_remote_usage(settings, &creds, &manifest).await;
+
     let manifest_hash = sha256_hex(&manifest_bytes);
     settings.status.last_snapshot_id = Some(
         crate::services::sync_protocol::local_snapshot_id_after_import(db)
@@ -220,6 +240,37 @@ pub async fn download(
     let _persisted =
         persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
     Ok(serde_json::json!({ "status": "downloaded", "backupId": backup_id }))
+}
+
+/// 下载远端 usage.json 存为本机侧车文件（SYNC-F4，尽力而为）
+async fn store_remote_usage(
+    settings: &S3SyncSettings,
+    creds: &S3Credentials,
+    manifest: &SyncManifest,
+) -> bool {
+    use crate::services::usage_sync::{store_downloaded, REMOTE_USAGE_JSON};
+    if !manifest.artifacts.contains_key(REMOTE_USAGE_JSON) {
+        return false;
+    }
+    match download_and_verify(settings, creds, REMOTE_USAGE_JSON, &manifest.artifacts).await {
+        Ok(bytes) => {
+            store_downloaded(manifest, bytes);
+            true
+        }
+        Err(e) => {
+            log::warn!("[S3] usage.json download failed: {e}");
+            false
+        }
+    }
+}
+
+/// 只刷新跨设备用量，不导入数据库（SYNC-F4）。远端没有用量数据时返回 false
+pub(crate) async fn refresh_remote_usage(settings: &S3SyncSettings) -> Result<bool, AppError> {
+    let Some(head) = fetch_remote_head(settings).await? else {
+        return Ok(false);
+    };
+    let creds = creds_for(settings);
+    Ok(store_remote_usage(settings, &creds, &head.manifest).await)
 }
 
 /// 远端快照列表：当前 + 历史（SYNC-F3）

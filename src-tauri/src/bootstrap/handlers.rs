@@ -161,6 +161,8 @@ pub(crate) fn invoke_handler(
         crate::commands::sync_check_conflict,
         crate::commands::sync_list_remote_snapshots,
         crate::commands::sync_restore_remote_snapshot,
+        crate::commands::get_cross_device_usage,
+        crate::commands::sync_refresh_remote_usage,
         crate::commands::save_file_dialog,
         crate::commands::open_file_dialog,
         crate::commands::open_zip_file_dialog,

@@ -44,6 +44,7 @@ pub(crate) mod sync_stream;
 pub(crate) mod sync_xml;
 pub mod usage_cache;
 pub mod usage_stats;
+pub mod usage_sync;
 pub mod webdav;
 pub mod webdav_auto_sync;
 pub mod webdav_sync;

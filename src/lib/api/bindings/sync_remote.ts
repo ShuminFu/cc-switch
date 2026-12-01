@@ -38,6 +38,28 @@ async syncRestoreRemoteSnapshot(transport: SyncTransport, manifestPath: string) 
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Usage totals of this device and of the other devices that share theirs through cloud sync, for the last `days` days (SYNC-F4)
+ */
+async getCrossDeviceUsage(days: number) : Promise<Result<CrossDeviceUsage, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_cross_device_usage", { days }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Download only the shared usage totals from the enabled sync backend (WebDAV first, then S3), without importing anything else. Returns false when the remote has none (SYNC-F4)
+ */
+async syncRefreshRemoteUsage() : Promise<Result<boolean, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_refresh_remote_usage") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -60,6 +82,25 @@ export type CommandErrorPayload = { code: string; message: string; key: string |
  * summary of an old backup or snapshot is still readable.
  */
 export type ContentSummary = { providers?: number; mcpServers?: number; prompts?: number; skills?: number; profiles?: number }
+export type CrossDeviceUsage = { 
+/**
+ * Whether this device shares its usage (`syncCategories.usage`)
+ */
+sharingEnabled: boolean; 
+/**
+ * Per-device totals over the period, this device first
+ */
+devices: DeviceUsageTotals[]; 
+/**
+ * Per-day, per-device totals (dates ascending)
+ */
+daily: DailyDeviceUsage[] }
+export type DailyDeviceUsage = { date: string; deviceId: string; requests: number; tokens: number; costUsd: number }
+export type DeviceUsageTotals = { deviceId: string; deviceName: string; isThisDevice: boolean; 
+/**
+ * RFC 3339; None for this device (always live)
+ */
+updatedAt: string | null; requests: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; costUsd: number }
 /**
  * 远端快照列表中的一项（SYNC-F3）
  */

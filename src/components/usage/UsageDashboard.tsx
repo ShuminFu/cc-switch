@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { UsageHero } from "./UsageHero";
 import { RollupTimezoneNotice } from "./RollupTimezoneNotice";
 import { UsageTrendChart } from "./UsageTrendChart";
+import { CrossDeviceUsageCard } from "./CrossDeviceUsageCard";
 import { RequestLogTable } from "./RequestLogTable";
 import { ProviderStatsTable } from "./ProviderStatsTable";
 import { ModelStatsTable } from "./ModelStatsTable";
@@ -364,6 +365,8 @@ export function UsageDashboard({
         model={model}
         refreshIntervalMs={refreshIntervalMs}
       />
+
+      <CrossDeviceUsageCard />
 
       <div className="space-y-4">
         <Tabs defaultValue="logs" className="w-full">

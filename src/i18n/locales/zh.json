@@ -972,7 +972,9 @@
       "profiles": "项目",
       "proxy": "代理设置",
       "hint": "关闭的类别不会从本设备上传，下载时也不会覆盖本设备的数据。",
-      "partialHint": "本设备上传的是部分快照，旧版本 CC Switch 的设备需要升级后才能下载。"
+      "partialHint": "本设备上传的是部分快照，旧版本 CC Switch 的设备需要升级后才能下载。",
+      "usage": "在设备间共享用量汇总",
+      "usageHint": "只上传本设备的每日汇总（各应用的请求数、Token、费用），不上传请求明细，用量面板即可合计所有设备。"
     }
   },
   "apps": {
@@ -4065,5 +4067,21 @@
     "confirmRestore": "还原此快照",
     "restored": "快照已还原",
     "restoreFailed": "还原失败：{{error}}"
+  },
+  "crossDeviceUsage": {
+    "title": "所有设备",
+    "period": "时间范围",
+    "lastDays_one": "最近 {{count}} 天",
+    "lastDays_other": "最近 {{count}} 天",
+    "refresh": "刷新",
+    "refreshFailed": "无法从远端获取用量：{{error}}",
+    "device": "设备",
+    "requests": "请求数",
+    "tokens": "Token",
+    "cost": "费用",
+    "total": "合计",
+    "thisDevice": "（本设备）",
+    "updated": "更新于 {{time}}",
+    "notSharing": "本设备尚未共享用量。请在“设置 → 云同步”中开启“在设备间共享用量汇总”。"
   }
 }

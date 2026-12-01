@@ -972,7 +972,9 @@
       "profiles": "Projects",
       "proxy": "Proxy settings",
       "hint": "Categories that are off are not uploaded from this device and are never overwritten here by a download.",
-      "partialHint": "Uploads from this device are partial snapshots. Devices running an older CC Switch can't download them until they update."
+      "partialHint": "Uploads from this device are partial snapshots. Devices running an older CC Switch can't download them until they update.",
+      "usage": "Share usage totals across devices",
+      "usageHint": "Uploads only this device's daily totals (requests, tokens, cost per app), never request logs, so the usage dashboard can add up every device."
     }
   },
   "apps": {
@@ -4065,5 +4067,21 @@
     "confirmRestore": "Restore this snapshot",
     "restored": "Snapshot restored",
     "restoreFailed": "Restore failed: {{error}}"
+  },
+  "crossDeviceUsage": {
+    "title": "All devices",
+    "period": "Period",
+    "lastDays_one": "Last {{count}} day",
+    "lastDays_other": "Last {{count}} days",
+    "refresh": "Refresh",
+    "refreshFailed": "Couldn't fetch usage from the remote: {{error}}",
+    "device": "Device",
+    "requests": "Requests",
+    "tokens": "Tokens",
+    "cost": "Cost",
+    "total": "Total",
+    "thisDevice": "(this device)",
+    "updated": "updated {{time}}",
+    "notSharing": "This device doesn't share its usage yet. Turn on \"Share usage totals across devices\" in Settings → Cloud sync."
   }
 }

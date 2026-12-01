@@ -26,9 +26,12 @@ vi.mock("@/components/ui/switch", () => ({
 describe("SyncCategoriesField (SYNC-F2)", () => {
   it("defaults to every config category on, with no partial warning", () => {
     render(<SyncCategoriesField onSave={vi.fn()} />);
-    expect(screen.getAllByRole("switch")).toHaveLength(6);
+    expect(screen.getAllByRole("switch")).toHaveLength(7);
     for (const sw of screen.getAllByRole("switch")) {
-      expect(sw).toHaveAttribute("aria-checked", "true");
+      expect(sw).toHaveAttribute(
+        "aria-checked",
+        sw.id === "sync-cat-usage" ? "false" : "true",
+      );
     }
     expect(
       screen.queryByText("settings.syncCategories.partialHint"),

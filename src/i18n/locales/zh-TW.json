@@ -972,7 +972,9 @@
       "profiles": "專案",
       "proxy": "代理設定",
       "hint": "關閉的類別不會從本裝置上傳，下載時也不會覆寫本裝置的資料。",
-      "partialHint": "本裝置上傳的是部分快照，舊版 CC Switch 的裝置需要升級後才能下載。"
+      "partialHint": "本裝置上傳的是部分快照，舊版 CC Switch 的裝置需要升級後才能下載。",
+      "usage": "在裝置間共用用量彙總",
+      "usageHint": "只上傳本裝置的每日彙總（各應用程式的請求數、Token、費用），不上傳請求明細，用量面板即可合計所有裝置。"
     }
   },
   "apps": {
@@ -4065,5 +4067,21 @@
     "confirmRestore": "還原此快照",
     "restored": "快照已還原",
     "restoreFailed": "還原失敗：{{error}}"
+  },
+  "crossDeviceUsage": {
+    "title": "所有裝置",
+    "period": "時間範圍",
+    "lastDays_one": "最近 {{count}} 天",
+    "lastDays_other": "最近 {{count}} 天",
+    "refresh": "重新整理",
+    "refreshFailed": "無法從遠端取得用量：{{error}}",
+    "device": "裝置",
+    "requests": "請求數",
+    "tokens": "Token",
+    "cost": "費用",
+    "total": "合計",
+    "thisDevice": "（本裝置）",
+    "updated": "更新於 {{time}}",
+    "notSharing": "本裝置尚未共用用量。請在「設定 → 雲端同步」中開啟「在裝置間共用用量彙總」。"
   }
 }

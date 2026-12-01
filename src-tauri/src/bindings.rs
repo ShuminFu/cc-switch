@@ -764,6 +764,8 @@ mod tests {
                 crate::commands::sync_remote::sync_check_conflict,
                 crate::commands::sync_remote::sync_list_remote_snapshots,
                 crate::commands::sync_remote::sync_restore_remote_snapshot,
+                crate::commands::sync_remote::get_cross_device_usage,
+                crate::commands::sync_remote::sync_refresh_remote_usage,
             ]),
             "sync_remote.ts",
         );

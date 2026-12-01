@@ -67,6 +67,19 @@ export function SyncCategoriesField({
       <p className="text-xs text-muted-foreground">
         {t("settings.syncCategories.hint")}
       </p>
+      <div className="flex items-center justify-between gap-3 pt-2">
+        <Label htmlFor="sync-cat-usage" className="text-xs font-normal">
+          {t("settings.syncCategories.usage")}
+        </Label>
+        <Switch
+          id="sync-cat-usage"
+          checked={current.usage}
+          onCheckedChange={(checked) => onSave({ ...current, usage: checked })}
+        />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {t("settings.syncCategories.usageHint")}
+      </p>
       {partial && (
         <p className="text-xs text-amber-600 dark:text-amber-400">
           {t("settings.syncCategories.partialHint")}

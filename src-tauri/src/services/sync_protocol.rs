@@ -182,6 +182,8 @@ pub(crate) struct LocalSnapshot {
     pub manifest_hash: String,
     /// 仅由 artifact 内容决定的快照 ID
     pub snapshot_id: String,
+    /// 跨设备用量汇总（SYNC-F4）；None = 本次不上传新的 usage.json
+    pub usage_json: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,7 +300,27 @@ pub(crate) fn build_local_snapshot_with(
         manifest_bytes,
         manifest_hash,
         snapshot_id: local_snapshot_id,
+        usage_json: None,
     })
+}
+
+/// 解密单个下载的 artifact（SYNC-F4 用量汇总）；未加密时原样返回
+pub(crate) fn decrypt_artifact(
+    manifest: &SyncManifest,
+    bytes: Vec<u8>,
+    passphrase: Option<&str>,
+) -> Result<Vec<u8>, AppError> {
+    if manifest.encryption.is_none() {
+        return Ok(bytes);
+    }
+    let Some(passphrase) = passphrase else {
+        return Err(localized(
+            "sync.passphrase_required",
+            "远端数据已加密，请先在同步设置中填写同步口令",
+            "The remote data is encrypted; set the sync passphrase in sync settings first",
+        ));
+    };
+    crate::services::sync_crypto::decrypt(&bytes, passphrase)
 }
 
 /// 下载导入后本机数据的快照 ID（SYNC-F1）。导入会保留设备本地状态，结果与远端
@@ -459,8 +481,52 @@ impl LocalSnapshot {
         match artifact_name {
             REMOTE_DB_SQL => Some(ArtifactSource::Bytes(&self.db_sql)),
             REMOTE_SKILLS_ZIP => Some(ArtifactSource::File(&self.skills_zip)),
+            crate::services::usage_sync::REMOTE_USAGE_JSON => {
+                self.usage_json.as_deref().map(ArtifactSource::Bytes)
+            }
             _ => None,
         }
+    }
+
+    /// 附加新的 usage.json（SYNC-F4）。快照已加密时用同一口令加密。
+    /// 不影响 `snapshot_id`：用量变化不算配置变化。
+    pub(crate) fn attach_usage(
+        &mut self,
+        plain: Vec<u8>,
+        passphrase: Option<&str>,
+    ) -> Result<(), AppError> {
+        let bytes = match (&self.manifest.encryption, passphrase) {
+            (Some(_), Some(p)) => crate::services::sync_crypto::encrypt(&plain, p)?,
+            (Some(_), None) => return Ok(()),
+            (None, _) => plain,
+        };
+        self.manifest.artifacts.insert(
+            crate::services::usage_sync::REMOTE_USAGE_JSON.to_string(),
+            ArtifactMeta {
+                sha256: sha256_hex(&bytes),
+                size: bytes.len() as u64,
+                path: None,
+            },
+        );
+        self.usage_json = Some(bytes);
+        self.refresh_manifest_bytes()
+    }
+
+    /// 沿用远端已有的 usage.json（本机不共享用量时保留其他设备的数据，SYNC-F4）
+    pub(crate) fn carry_usage(&mut self, meta: ArtifactMeta) -> Result<(), AppError> {
+        self.manifest.artifacts.insert(
+            crate::services::usage_sync::REMOTE_USAGE_JSON.to_string(),
+            meta,
+        );
+        self.usage_json = None;
+        self.refresh_manifest_bytes()
+    }
+
+    fn refresh_manifest_bytes(&mut self) -> Result<(), AppError> {
+        self.manifest_bytes = serde_json::to_vec_pretty(&self.manifest)
+            .map_err(|e| AppError::JsonSerialize { source: e })?;
+        self.manifest_hash = sha256_hex(&self.manifest_bytes);
+        Ok(())
     }
 
     /// 给 artifact 分配内容寻址文件名、记录上一份快照的文件以便保留一代，
@@ -489,7 +555,10 @@ impl LocalSnapshot {
                 plan.uploads.push((remote.clone(), name.clone()));
             }
             meta.path = Some(remote);
-            plan.legacy_copies.push(name.clone());
+            // 旧版客户端只读取 db.sql / skills.zip 的固定文件名
+            if name == REMOTE_DB_SQL || name == REMOTE_SKILLS_ZIP {
+                plan.legacy_copies.push(name.clone());
+            }
         }
 
         let current: Vec<String> = self
@@ -658,6 +727,8 @@ pub(crate) fn list_remote_snapshots(current: &SyncManifest) -> Vec<RemoteSnapsho
 pub(crate) fn compute_snapshot_id(artifacts: &BTreeMap<String, ArtifactMeta>) -> String {
     let parts: Vec<String> = artifacts
         .iter()
+        // 用量汇总不属于配置内容（SYNC-F4）
+        .filter(|(name, _)| name.as_str() != crate::services::usage_sync::REMOTE_USAGE_JSON)
         .map(|(name, meta)| format!("{}:{}", name, meta.sha256))
         .collect();
     sha256_hex(parts.join("|").as_bytes())
@@ -1427,6 +1498,7 @@ mod atomic_upload_tests {
             },
             manifest_hash: String::new(),
             snapshot_id,
+            usage_json: None,
         }
     }
 
@@ -1614,6 +1686,52 @@ mod atomic_upload_tests {
         let skills = content_addressed_name(REMOTE_SKILLS_ZIP, &sha256_hex(b"skills"));
         assert!(remote.files.contains_key(&skills));
         assert_eq!(remote.download().unwrap().0, b"db-4");
+    }
+
+    /// SYNC-F4: usage.json rides along as its own artifact, is not part of the
+    /// config snapshot id, has no legacy fixed-name copy, and can be carried
+    /// forward by a device that does not share usage.
+    #[test]
+    fn usage_artifact_is_separate_from_config_snapshot() {
+        use crate::services::usage_sync::REMOTE_USAGE_JSON;
+        let mut remote = Remote::default();
+        let mut s = snap(b"db-1", b"s");
+        let id_before = s.snapshot_id.clone();
+        s.attach_usage(b"{\"version\":1,\"devices\":{}}".to_vec(), None)
+            .unwrap();
+        assert_eq!(compute_snapshot_id(&s.manifest.artifacts), id_before);
+        let plan = s.plan_atomic_upload(None).unwrap();
+        assert!(!plan.legacy_copies.contains(&REMOTE_USAGE_JSON.to_string()));
+        assert!(plan.uploads.iter().any(|(_, n)| n == REMOTE_USAGE_JSON));
+
+        let mut s = snap(b"db-1", b"s");
+        s.attach_usage(b"{\"version\":1,\"devices\":{}}".to_vec(), None)
+            .unwrap();
+        assert!(remote.upload(s, None));
+        let head = remote.manifest().unwrap();
+        let usage_meta = head.artifacts[REMOTE_USAGE_JSON].clone();
+        let usage_file = usage_meta.path.clone().unwrap();
+        assert!(remote.files.contains_key(&usage_file));
+
+        // A device that does not share usage keeps the existing file referenced
+        let mut s2 = snap(b"db-2", b"s");
+        s2.carry_usage(usage_meta).unwrap();
+        let plan = s2.plan_atomic_upload(Some(&head)).unwrap();
+        assert!(!plan.uploads.iter().any(|(_, n)| n == REMOTE_USAGE_JSON));
+        assert!(!plan.garbage.contains(&usage_file));
+
+        // Encrypted snapshots encrypt usage too, and skip it without a passphrase
+        let mut enc = snap(b"db-3", b"s");
+        enc.encrypt_with("pw").unwrap();
+        enc.attach_usage(b"{}".to_vec(), None).unwrap();
+        assert!(!enc.manifest.artifacts.contains_key(REMOTE_USAGE_JSON));
+        enc.attach_usage(b"{}".to_vec(), Some("pw")).unwrap();
+        let sealed = enc.usage_json.clone().unwrap();
+        assert_ne!(sealed, b"{}");
+        assert_eq!(
+            decrypt_artifact(&enc.manifest, sealed, Some("pw")).unwrap(),
+            b"{}"
+        );
     }
 
     #[test]
