@@ -422,6 +422,33 @@ async fn live_split_routes_its_share_to_the_candidate() {
     harness.stop().await;
 }
 
+/// CCS-1006 AC (through the proxy): while snapshot rebuilds fail, requests
+/// are served from the last good snapshot and one warning is logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn requests_are_served_from_the_last_snapshot_while_rebuilds_fail() {
+    let a = slow_upstream(Duration::from_millis(1), "from a").await;
+    let harness = Harness::start(vec![provider("a", &a.url)], false, AppPolicy::default()).await;
+    let (status, body, _) = harness.post().await;
+    assert_eq!(status, 200, "{body}");
+
+    let router = harness.server.provider_router();
+    router.snapshot_store().fail_next_builds(u64::MAX);
+    // A settings write bumps the routing generation; the rebuild now fails.
+    harness
+        .db
+        .save_provider("claude", &provider("late", &a.url))
+        .unwrap();
+    for _ in 0..5 {
+        let (status, body, _) = harness.post().await;
+        assert_eq!(status, 200, "served from the stale snapshot: {body}");
+        assert_eq!(body_text(&body), "from a");
+    }
+    assert_eq!(router.snapshot_store().rebuild_warnings(), 1);
+    router.snapshot_store().fail_next_builds(0);
+    harness.stop().await;
+}
+
 /// Cost metric of `provider` (all models), as exported.
 fn exported_cost(provider: &str) -> f64 {
     crate::proxy::metrics::global()

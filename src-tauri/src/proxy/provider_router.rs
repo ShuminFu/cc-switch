@@ -275,6 +275,12 @@ impl ProviderRouter {
         self.snapshots.load().await
     }
 
+    /// The snapshot store, for fault injection in tests (CCS-1006).
+    #[cfg(test)]
+    pub(crate) fn snapshot_store(&self) -> &SnapshotStore {
+        &self.snapshots
+    }
+
     /// The batched database writer (CCS-512).
     pub(crate) fn writer(&self) -> &DbWriter {
         &self.writer
