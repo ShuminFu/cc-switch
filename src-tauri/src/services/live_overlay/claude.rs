@@ -169,6 +169,12 @@ pub fn apply_claude(settings: &mut Value, state: &OverlayState) {
     if let Some(preset) = &state.claude_preset {
         add_permissions(root, &preset.entries);
     }
+    if let Some(line) = &state.claude_status_line {
+        root.insert(
+            "statusLine".into(),
+            json!({ "type": "command", "command": line.command, "padding": 0 }),
+        );
+    }
 }
 
 /// Remove every managed hook (enabled or not) and the preset's rules.
@@ -181,6 +187,23 @@ pub fn strip_claude(settings: &mut Value, state: &OverlayState) {
     }
     if let Some(preset) = &state.claude_preset {
         remove_permissions(root, &preset.entries, &preset.preexisting);
+    }
+    if let Some(line) = &state.claude_status_line {
+        let ours = root
+            .get("statusLine")
+            .and_then(|v| v.get("command"))
+            .and_then(Value::as_str)
+            == Some(line.command.as_str());
+        if ours {
+            match &line.previous {
+                Some(previous) => {
+                    root.insert("statusLine".into(), previous.clone());
+                }
+                None => {
+                    root.remove("statusLine");
+                }
+            }
+        }
     }
 }
 

@@ -5,6 +5,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Save, Download, Loader2, Package } from "lucide-react";
 import JsonEditor from "@/components/JsonEditor";
+import { StatusLineToggle } from "@/components/agentConfig/StatusLineToggle";
 
 interface CommonConfigEditorProps {
   value: string;
@@ -246,6 +247,7 @@ export function CommonConfigEditor({
             />
             <span>{t("claudeConfig.disableAutoUpgrade")}</span>
           </label>
+          <StatusLineToggle />
         </div>
         <JsonEditor
           value={localValue}

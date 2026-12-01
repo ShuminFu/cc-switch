@@ -170,6 +170,7 @@ pub fn human(cmd: &Command, v: &Value, remote: bool) -> String {
         Command::Help
         | Command::Version
         | Command::Hook { .. }
+        | Command::Statusline { .. }
         | Command::Completions { .. }
         | Command::Run { .. }
         | Command::Complete { .. } => {}

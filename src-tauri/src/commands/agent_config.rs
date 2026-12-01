@@ -57,6 +57,29 @@ pub async fn test_claude_hook(
     blocking(move || claude_hooks::test_run(&event, matcher.as_deref(), &command, timeout)).await
 }
 
+/// OB-03: whether the CC Switch status line is installed in Claude Code.
+#[tauri::command]
+pub async fn get_claude_status_line(
+) -> Result<crate::services::statusline::ClaudeStatusLineInfo, AppError> {
+    blocking(|| Ok(crate::services::statusline::info())).await
+}
+
+/// OB-03: install / remove the status line (through the live overlay).
+#[tauri::command]
+pub async fn set_claude_status_line(
+    enabled: bool,
+) -> Result<crate::services::statusline::ClaudeStatusLineInfo, AppError> {
+    use crate::services::statusline;
+    blocking(move || {
+        if enabled {
+            statusline::install(&statusline::default_command())
+        } else {
+            statusline::uninstall()
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn get_permission_presets() -> Result<PresetStatus, AppError> {
     Ok(permission_presets::status())

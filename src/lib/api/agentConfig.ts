@@ -6,8 +6,10 @@ import type { LiveHook } from "@/types/generated/LiveHook";
 import type { ManagedHook } from "@/types/generated/ManagedHook";
 import type { PresetStatus } from "@/types/generated/PresetStatus";
 import type { LiveChangePreview } from "@/types/generated/LiveChangePreview";
+import type { ClaudeStatusLineInfo } from "@/types/generated/ClaudeStatusLineInfo";
 
 export type {
+  ClaudeStatusLineInfo,
   CodexProfileEntry,
   HookRunResult,
   HooksOverview,
@@ -54,4 +56,10 @@ export const agentConfigApi = {
     commands.listCodexProfiles(),
   setCodexProfileExposed: (providerId: string, exposed: boolean) =>
     commands.setCodexProfileExposed({ providerId, exposed }),
+
+  /** OB-03: the CC Switch status line in Claude Code. */
+  statusLine: (): Promise<ClaudeStatusLineInfo> =>
+    commands.getClaudeStatusLine(),
+  setStatusLine: (enabled: boolean): Promise<ClaudeStatusLineInfo> =>
+    commands.setClaudeStatusLine({ enabled }),
 };

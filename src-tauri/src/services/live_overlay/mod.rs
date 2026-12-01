@@ -1,6 +1,7 @@
 //! CC Switch-owned parts of the Claude Code and Codex live configs that are
 //! not provider settings (ADR-0015): Claude Code hooks (AG-05), permission
-//! presets (AG-08) and Codex `[profiles.cc-*]` (AG-04).
+//! presets (AG-08), Codex `[profiles.cc-*]` (AG-04) and the CC Switch
+//! status line (OB-03).
 //!
 //! Provider switches and proxy takeover rewrite `~/.claude/settings.json` and
 //! `~/.codex/config.toml` from provider data. To keep the managed parts across
@@ -145,6 +146,18 @@ pub struct ProjectPresetState {
     pub written_fingerprint: u64,
 }
 
+/// The Claude Code `statusLine` installed by CC Switch (OB-03).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusLineState {
+    /// The status-line command (`cc-switch-cli statusline`).
+    pub command: String,
+    /// The user's own `statusLine` when ours was installed; restored on
+    /// removal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Value>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayState {
@@ -158,6 +171,8 @@ pub struct OverlayState {
     pub codex_profiles: Vec<CodexProfileState>,
     #[serde(default)]
     pub project_presets: Vec<ProjectPresetState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_status_line: Option<StatusLineState>,
 }
 
 pub const STATE_FILE: &str = "live-overlay.json";
@@ -296,7 +311,9 @@ pub fn update(f: impl FnOnce(&mut OverlayState) -> Result<(), AppError>) -> Resu
 }
 
 fn claude_parts_differ(a: &OverlayState, b: &OverlayState) -> bool {
-    a.claude_hooks != b.claude_hooks || a.claude_preset != b.claude_preset
+    a.claude_hooks != b.claude_hooks
+        || a.claude_preset != b.claude_preset
+        || a.claude_status_line != b.claude_status_line
 }
 
 fn codex_parts_differ(a: &OverlayState, b: &OverlayState) -> bool {
