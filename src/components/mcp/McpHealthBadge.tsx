@@ -31,6 +31,14 @@ function describe(
   const when = new Date(r.checkedAt).toLocaleString();
   const parts = [t("mcp.health.checkedAt", { when })];
   if (r.tools.length) parts.push(r.tools.join(", "));
+  // OB-11: what the tool definitions cost in the context window.
+  if (r.contextTokens !== null && r.contextTokens !== undefined) {
+    parts.push(
+      t("mcp.contextCost.serverTokens", {
+        tokens: r.contextTokens.toLocaleString(),
+      }),
+    );
+  }
   if (r.message) parts.push(r.message);
   return parts.join("\n");
 }

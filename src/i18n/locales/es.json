@@ -2283,6 +2283,15 @@
       "handWritten": "Añadidos a mano (sin cambios): {{names}}",
       "requiredEnv": "Define estas variables de entorno antes de iniciar la CLI en este proyecto:",
       "saveFailed": "No se pudo actualizar el archivo del proyecto"
+    },
+    "contextCost": {
+      "title": "Coste de contexto",
+      "app": "Aplicación",
+      "total": "≈ {{tokens}} tokens de definiciones de herramientas en cada solicitud",
+      "none": "No hay servidores MCP habilitados para {{app}}",
+      "serverTokens": "≈ {{tokens}} tokens",
+      "hint": "Estimado a partir de los nombres, descripciones y esquemas de entrada de las herramientas en la última prueba de cada servidor.",
+      "unmeasured": "Aún sin medir (ejecuta Probar para incluirlos): {{names}}"
     }
   },
   "prompts": {

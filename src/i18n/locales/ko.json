@@ -2283,6 +2283,15 @@
       "handWritten": "직접 추가됨(변경하지 않음): {{names}}",
       "requiredEnv": "이 프로젝트에서 CLI를 시작하기 전에 다음 환경 변수를 설정하세요:",
       "saveFailed": "프로젝트 파일을 업데이트할 수 없습니다"
+    },
+    "contextCost": {
+      "title": "컨텍스트 비용",
+      "app": "앱",
+      "total": "요청마다 도구 정의에 약 {{tokens}} 토큰 사용",
+      "none": "{{app}}에 활성화된 MCP 서버가 없습니다",
+      "serverTokens": "약 {{tokens}} 토큰",
+      "hint": "각 서버의 마지막 테스트에서 얻은 도구 이름, 설명, 입력 스키마로 추정합니다.",
+      "unmeasured": "아직 측정되지 않음(테스트를 실행하면 포함됨): {{names}}"
     }
   },
   "prompts": {

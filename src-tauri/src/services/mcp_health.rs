@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use crate::database::Database;
 use crate::error::AppError;
 use crate::process_util::isolated::{IsolatedChild, IsolatedOptions};
+use crate::services::mcp_context::McpToolDef;
 
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const CACHE_SETTING: &str = "mcp_health_cache";
@@ -73,13 +74,42 @@ pub struct McpHealthResult {
     /// EX-04: CC Switch holds an OAuth token for this server.
     #[serde(default)]
     pub signed_in: bool,
+    /// OB-11: description and input schema of every listed tool.
+    #[serde(default)]
+    pub tool_defs: Vec<McpToolDef>,
+    /// OB-11: estimated tokens the tool definitions add to the context
+    /// (`None` when the tools could not be listed).
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub context_tokens: Option<u64>,
 }
 
 #[derive(Debug, Default)]
 struct Outcome {
     server_name: Option<String>,
     tools: Vec<String>,
+    tool_defs: Vec<McpToolDef>,
+    listed: bool,
     message: Option<String>,
+}
+
+impl Outcome {
+    /// Keep names and definitions (OB-11) of a `tools/list` result.
+    fn set_tools(&mut self, result: &Value) {
+        self.tools = tool_names(result);
+        self.tool_defs = result
+            .get("tools")
+            .and_then(Value::as_array)
+            .map(|tools| {
+                tools
+                    .iter()
+                    .filter_map(McpToolDef::from_listing)
+                    .take(MAX_TOOLS)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.listed = true;
+    }
 }
 
 fn rpc(id: u64, method: &str, params: Value) -> Value {
@@ -269,7 +299,7 @@ fn check_stdio(spec: &Value, timeout: Duration) -> Result<Outcome, StdioError> {
             let tools = wait_for(2)?;
             match rpc_error(&tools) {
                 Some(e) => out.message = Some(format!("tools/list failed: {e}")),
-                None => out.tools = tool_names(tools.get("result").unwrap_or(&Value::Null)),
+                None => out.set_tools(tools.get("result").unwrap_or(&Value::Null)),
             }
         }
         Ok(out)
@@ -444,7 +474,7 @@ async fn check_http(spec: &Value) -> Result<Outcome, String> {
         match find_response(&ct, &body, 2) {
             Some(r) => match rpc_error(&r) {
                 Some(e) => out.message = Some(format!("tools/list failed: {e}")),
-                None => out.tools = tool_names(r.get("result").unwrap_or(&Value::Null)),
+                None => out.set_tools(r.get("result").unwrap_or(&Value::Null)),
             },
             None => out.message = Some("no tools/list response".into()),
         }
@@ -509,11 +539,15 @@ pub async fn check(server_id: &str, spec: &Value, timeout: Duration) -> McpHealt
             },
         ),
     };
+    let context_tokens = (status == McpHealthStatus::Ok && outcome.listed)
+        .then(|| crate::services::mcp_context::total_tokens(&outcome.tool_defs));
     McpHealthResult {
         server_id: server_id.to_string(),
         status,
         server_name: outcome.server_name,
         tools: outcome.tools,
+        tool_defs: outcome.tool_defs,
+        context_tokens,
         message: outcome.message,
         duration_ms: started.elapsed().as_millis() as u64,
         checked_at: chrono::Utc::now().timestamp_millis(),

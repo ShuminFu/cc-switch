@@ -2283,6 +2283,15 @@
       "handWritten": "手动添加（不会修改）：{{names}}",
       "requiredEnv": "在此项目中启动命令行工具前，请设置以下环境变量：",
       "saveFailed": "无法更新项目文件"
+    },
+    "contextCost": {
+      "title": "上下文开销",
+      "app": "应用",
+      "total": "每次请求约有 {{tokens}} 个 token 用于工具定义",
+      "none": "{{app}} 未启用任何 MCP 服务器",
+      "serverTokens": "约 {{tokens}} 个 token",
+      "hint": "根据每个服务器最近一次测试得到的工具名称、描述和输入 schema 估算。",
+      "unmeasured": "尚未测量（点击“测试”后计入）：{{names}}"
     }
   },
   "prompts": {

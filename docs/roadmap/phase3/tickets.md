@@ -1329,7 +1329,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Estimates are within 10% of a reference tokenizer on fixture tool lists; the total updates when a server is toggled.
+- [x] Estimates are within 10% of a reference tokenizer on fixture tool lists; the total updates when a server is toggled.
 
 **Depends on:** —
 

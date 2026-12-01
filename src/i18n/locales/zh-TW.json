@@ -2283,6 +2283,15 @@
       "handWritten": "手動加入（不會修改）：{{names}}",
       "requiredEnv": "在此專案中啟動命令列工具前，請設定以下環境變數：",
       "saveFailed": "無法更新專案檔案"
+    },
+    "contextCost": {
+      "title": "上下文開銷",
+      "app": "應用程式",
+      "total": "每次請求約有 {{tokens}} 個 token 用於工具定義",
+      "none": "{{app}} 未啟用任何 MCP 伺服器",
+      "serverTokens": "約 {{tokens}} 個 token",
+      "hint": "根據每個伺服器最近一次測試取得的工具名稱、描述和輸入 schema 估算。",
+      "unmeasured": "尚未測量（點擊「測試」後計入）：{{names}}"
     }
   },
   "prompts": {

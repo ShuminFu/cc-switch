@@ -15,6 +15,7 @@ import McpFormModal from "./McpFormModal";
 import { McpRegistryDialog } from "./McpRegistryDialog";
 import { McpProjectDialog } from "./McpProjectDialog";
 import { McpHealthControl } from "./McpHealthBadge";
+import { McpContextCost } from "./McpContextCost";
 import { registryEntryToServer } from "@/lib/api/mcpRegistry";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Edit3, Trash2, ExternalLink } from "lucide-react";
@@ -186,6 +187,9 @@ const UnifiedMcpPanel = React.forwardRef<
         counts={enabledCounts}
         appIds={mcpAppIds}
       />
+      {serverEntries.length > 0 && (
+        <McpContextCost servers={serverEntries} appIds={mcpAppIds} />
+      )}
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-24">
         {isLoading ? (

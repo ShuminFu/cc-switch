@@ -1,0 +1,50 @@
+{
+  "tools": [
+    {
+      "name": "query",
+      "description": "Run a read-only SQL query against the connected PostgreSQL database. The statement is executed inside a READ ONLY transaction that is always rolled back, so INSERT, UPDATE, DELETE and DDL statements fail. Returns at most 500 rows as JSON objects keyed by column name.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sql": { "type": "string", "description": "A single SQL statement, e.g. SELECT id, email FROM users WHERE created_at > now() - interval '7 days' LIMIT 20" },
+          "params": { "type": "array", "items": { "type": ["string", "number", "boolean", "null"] }, "description": "Positional parameters for $1, $2, ... placeholders" },
+          "timeoutMs": { "type": "integer", "minimum": 100, "maximum": 60000, "default": 15000 }
+        },
+        "required": ["sql"]
+      }
+    },
+    {
+      "name": "list_tables",
+      "description": "List the tables of a schema with their estimated row counts (pg_class.reltuples) and total size on disk.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "schema": { "type": "string", "default": "public" } }
+      }
+    },
+    {
+      "name": "describe_table",
+      "description": "Describe the columns (name, data type, nullability, default value), primary key, foreign keys and indexes of a table.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "schema": { "type": "string", "default": "public" },
+          "table": { "type": "string" }
+        },
+        "required": ["table"]
+      }
+    },
+    {
+      "name": "explain",
+      "description": "Show the execution plan of a query (EXPLAIN (FORMAT JSON)). Set analyze to true to run the query and report actual timings; analyze is refused for statements that modify data.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sql": { "type": "string" },
+          "analyze": { "type": "boolean", "default": false },
+          "buffers": { "type": "boolean", "default": false }
+        },
+        "required": ["sql"]
+      }
+    }
+  ]
+}

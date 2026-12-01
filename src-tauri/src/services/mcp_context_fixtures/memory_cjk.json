@@ -1,0 +1,85 @@
+{
+  "tools": [
+    {
+      "name": "create_entities",
+      "description": "Create multiple new entities in the knowledge graph. 在知识图谱中创建多个新实体，每个实体包含名称、类型和观察记录。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "entities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string", "description": "The name of the entity / 实体名称" },
+                "entityType": { "type": "string", "description": "The type of the entity / 实体类型" },
+                "observations": { "type": "array", "items": { "type": "string" }, "description": "An array of observation contents associated with the entity" }
+              },
+              "required": ["name", "entityType", "observations"]
+            }
+          }
+        },
+        "required": ["entities"]
+      }
+    },
+    {
+      "name": "create_relations",
+      "description": "Create multiple new relations between entities in the knowledge graph. Relations should be in active voice. 关系应使用主动语态。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": { "type": "string", "description": "The name of the entity where the relation starts" },
+                "to": { "type": "string", "description": "The name of the entity where the relation ends" },
+                "relationType": { "type": "string", "description": "The type of the relation" }
+              },
+              "required": ["from", "to", "relationType"]
+            }
+          }
+        },
+        "required": ["relations"]
+      }
+    },
+    {
+      "name": "search_nodes",
+      "description": "ナレッジグラフ内のノードをクエリで検索します。名前、種類、観察内容に一致するエンティティを返します。Search for nodes in the knowledge graph based on a query.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "The search query to match against entity names, types, and observation content" }
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "read_graph",
+      "description": "Read the entire knowledge graph",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "delete_observations",
+      "description": "Delete specific observations from entities in the knowledge graph. 지식 그래프의 엔터티에서 특정 관찰 내용을 삭제합니다.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "deletions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "entityName": { "type": "string", "description": "The name of the entity containing the observations" },
+                "observations": { "type": "array", "items": { "type": "string" }, "description": "An array of observations to delete" }
+              },
+              "required": ["entityName", "observations"]
+            }
+          }
+        },
+        "required": ["deletions"]
+      }
+    }
+  ]
+}
