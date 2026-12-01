@@ -117,6 +117,7 @@ export function RepoManager({
                 />
                 <div className="flex flex-col gap-3 sm:flex-row">
                   <Input
+                    aria-label={t("skills.repo.branch")}
                     id="branch"
                     placeholder={t("skills.repo.branchPlaceholder")}
                     value={branch}

@@ -61,12 +61,14 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
       {/* 自定义颜色输入 */}
       <div className="flex items-center gap-2">
         <Input
+          aria-label={t("a11y.color")}
           type="color"
           value={value}
           onChange={(e) => onValueChange(e.target.value)}
           className="w-16 h-10 p-1 cursor-pointer"
         />
         <Input
+          aria-label={t("a11y.colorHex")}
           type="text"
           value={value}
           onChange={(e) => onValueChange(e.target.value)}

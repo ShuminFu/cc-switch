@@ -265,6 +265,7 @@ export function OpenClawFormFields({
                     </label>
                     <div className="flex gap-1">
                       <Input
+                        aria-label={t("openclaw.modelId")}
                         value={model.id}
                         onChange={(e) =>
                           handleModelChange(index, "id", e.target.value)
@@ -328,6 +329,7 @@ export function OpenClawFormFields({
                       {t("openclaw.modelName")}
                     </label>
                     <Input
+                      aria-label={t("openclaw.modelName")}
                       value={model.name}
                       onChange={(e) =>
                         handleModelChange(index, "name", e.target.value)
@@ -429,6 +431,7 @@ export function OpenClawFormFields({
                           {t("openclaw.contextWindow")}
                         </label>
                         <Input
+                          aria-label={t("openclaw.contextWindow")}
                           type="number"
                           value={model.contextWindow ?? ""}
                           onChange={(e) =>
@@ -448,6 +451,7 @@ export function OpenClawFormFields({
                           {t("openclaw.maxTokens")}
                         </label>
                         <Input
+                          aria-label={t("openclaw.maxTokens")}
                           type="number"
                           value={model.maxTokens ?? ""}
                           onChange={(e) =>
@@ -472,6 +476,7 @@ export function OpenClawFormFields({
                           {t("openclaw.inputCost")}
                         </label>
                         <Input
+                          aria-label={t("openclaw.inputCost")}
                           type="number"
                           step="0.001"
                           value={model.cost?.input ?? ""}
@@ -486,6 +491,7 @@ export function OpenClawFormFields({
                           {t("openclaw.outputCost")}
                         </label>
                         <Input
+                          aria-label={t("openclaw.outputCost")}
                           type="number"
                           step="0.001"
                           value={model.cost?.output ?? ""}
@@ -505,6 +511,7 @@ export function OpenClawFormFields({
                           {t("openclaw.cacheReadCost")}
                         </label>
                         <Input
+                          aria-label={t("openclaw.cacheReadCost")}
                           type="number"
                           step="0.001"
                           value={model.cost?.cacheRead ?? ""}
@@ -519,6 +526,7 @@ export function OpenClawFormFields({
                           {t("openclaw.cacheWriteCost")}
                         </label>
                         <Input
+                          aria-label={t("openclaw.cacheWriteCost")}
                           type="number"
                           step="0.001"
                           value={model.cost?.cacheWrite ?? ""}

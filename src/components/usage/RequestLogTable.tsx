@@ -531,6 +531,7 @@ export function RequestLogTable({
               </IconButton>
               <div className="flex items-center gap-1 ml-2">
                 <Input
+                  aria-label={t("a11y.pageNumber")}
                   type="text"
                   value={pageInput}
                   onChange={(e) => setPageInput(e.target.value)}

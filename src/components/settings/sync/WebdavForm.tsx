@@ -48,6 +48,7 @@ export function WebdavForm({ state }: { state: WebdavSyncState }) {
         {/* Server URL */}
         <SyncFormRow label={t("settings.webdavSync.baseUrl")}>
           <Input
+            aria-label={t("settings.webdavSync.baseUrl")}
             value={form.baseUrl}
             onChange={(e) => updateField("baseUrl", e.target.value)}
             onBlur={state.handleBaseUrlBlur}
@@ -60,6 +61,7 @@ export function WebdavForm({ state }: { state: WebdavSyncState }) {
         {/* Username */}
         <SyncFormRow label={t("settings.webdavSync.username")}>
           <Input
+            aria-label={t("settings.webdavSync.username")}
             value={form.username}
             onChange={(e) => updateField("username", e.target.value)}
             placeholder={t("settings.webdavSync.usernamePlaceholder")}
@@ -71,6 +73,7 @@ export function WebdavForm({ state }: { state: WebdavSyncState }) {
         {/* Password */}
         <SyncFormRow label={t("settings.webdavSync.password")}>
           <Input
+            aria-label={t("settings.webdavSync.password")}
             type="password"
             value={form.password}
             onChange={(e) => updateField("password", e.target.value)}
@@ -92,6 +95,7 @@ export function WebdavForm({ state }: { state: WebdavSyncState }) {
           hint={t("settings.webdavSync.remoteRootDefault")}
         >
           <Input
+            aria-label={t("settings.webdavSync.remoteRoot")}
             value={form.remoteRoot}
             onChange={(e) => updateField("remoteRoot", e.target.value)}
             placeholder="cc-switch-sync"
@@ -106,6 +110,7 @@ export function WebdavForm({ state }: { state: WebdavSyncState }) {
           hint={t("settings.webdavSync.profileDefault")}
         >
           <Input
+            aria-label={t("settings.webdavSync.profile")}
             value={form.profile}
             onChange={(e) => updateField("profile", e.target.value)}
             placeholder="default"

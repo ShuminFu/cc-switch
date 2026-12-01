@@ -338,6 +338,7 @@ export function HermesFormFields({
                     </label>
                     <div className="flex gap-1">
                       <Input
+                        aria-label={t("hermes.form.modelId")}
                         value={model.id}
                         onChange={(e) =>
                           handleModelChange(index, "id", e.target.value)
@@ -391,6 +392,7 @@ export function HermesFormFields({
                       {t("hermes.form.modelName")}
                     </label>
                     <Input
+                      aria-label={t("hermes.form.modelName")}
                       value={model.name ?? ""}
                       onChange={(e) =>
                         handleModelChange(index, "name", e.target.value)
@@ -420,6 +422,7 @@ export function HermesFormFields({
                       {t("hermes.form.contextLength")}
                     </label>
                     <Input
+                      aria-label={t("hermes.form.contextLength")}
                       type="number"
                       value={model.context_length ?? ""}
                       onChange={(e) =>
@@ -453,6 +456,7 @@ export function HermesFormFields({
             {t("hermes.form.rateLimitDelay")}
           </label>
           <Input
+            aria-label={t("hermes.form.rateLimitDelay")}
             type="number"
             step="0.1"
             min="0"

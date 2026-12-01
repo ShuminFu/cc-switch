@@ -410,6 +410,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   <div className="relative flex-1 min-w-0">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
+                      aria-label={t("skills.searchPlaceholder")}
                       type="text"
                       placeholder={t("skills.searchPlaceholder")}
                       value={searchQuery}
@@ -504,6 +505,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   <div className="relative flex-1 min-w-0">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
+                      aria-label={t("skills.skillssh.searchPlaceholder")}
                       type="text"
                       placeholder={t("skills.skillssh.searchPlaceholder")}
                       value={skillsShInput}

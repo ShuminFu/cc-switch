@@ -282,6 +282,7 @@ export function BackupListSection({
                   {editingFilename === backup.filename ? (
                     <div className="flex items-center gap-1.5">
                       <Input
+                        aria-label={t("settings.backupManager.rename")}
                         value={editValue}
                         onChange={(e) => setEditValue(e.target.value)}
                         onKeyDown={(e) => {

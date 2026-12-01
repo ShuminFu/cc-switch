@@ -831,6 +831,7 @@ const ImportSkillsDialog: React.FC<ImportSkillsDialogProps> = ({
                 className="flex items-start gap-3 p-3 rounded-lg border hover:bg-muted"
               >
                 <input
+                  aria-label={skill.name}
                   type="checkbox"
                   checked={selected.has(skill.directory)}
                   onChange={() => toggleSelect(skill.directory)}

@@ -1,15 +1,17 @@
 #!/usr/bin/env node
-// A11Y-04: every Switch / Checkbox / SelectTrigger needs an accessible name.
-// A control counts as labelled when its opening tag has aria-label,
-// aria-labelledby or a spread ({...props}), when it sits directly inside a
-// <FormControl> (which wires FormLabel's htmlFor), when it is nested in a
-// <label> element, or when it has an id that a htmlFor in the same file
-// points at.
+// A11Y-04: every form control (Switch, Checkbox, SelectTrigger, Input,
+// Textarea, <input>, <textarea>) needs an accessible name. A control counts
+// as labelled when its opening tag has aria-label, aria-labelledby or a
+// spread ({...props}), when it sits directly inside a <FormControl> (which
+// wires FormLabel's htmlFor), when it is nested in a <label> element, when it
+// has an id that a htmlFor in the same file points at, or when its id is a
+// plain identifier (an id handed in by the caller, whose label points at it).
+// type="hidden" inputs are skipped.
 import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
 
-const CONTROLS = ["Switch", "Checkbox", "SelectTrigger"];
+const CONTROLS = ["Switch", "Checkbox", "SelectTrigger", "Input", "Textarea", "input", "textarea"];
 const NAMED = /\b(aria-label|aria-labelledby)=|\{\.\.\./;
 
 function openingTag(src, start) {
@@ -49,6 +51,8 @@ export function findUnlabelled(src) {
   while ((m = re.exec(src))) {
     const open = openingTag(src, m.index);
     if (NAMED.test(open)) continue;
+    if (/\btype=["']hidden["']/.test(open)) continue;
+    if (/\bid=\{[A-Za-z_$][\w$]*\}/.test(open)) continue;
     const id = /\bid=(?:"([^"]+)"|\{`([^`]+)`\}|\{([^}]+)\})/.exec(open);
     if (id && htmlFor.has((id[1] ?? id[2] ?? id[3]).trim())) continue;
     const before = src.slice(0, m.index).trimEnd();
@@ -80,7 +84,7 @@ export function check(root = path.resolve("src")) {
 if (process.argv[1] && path.resolve(process.argv[1]) === url.fileURLToPath(import.meta.url)) {
   const { files, problems } = check();
   if (problems.length) {
-    console.error(`Switch / Checkbox / SelectTrigger without an accessible name (${problems.length}):`);
+    console.error(`Form controls without an accessible name (${problems.length}):`);
     for (const p of problems) console.error("  " + p);
     process.exit(1);
   }

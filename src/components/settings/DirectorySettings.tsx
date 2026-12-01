@@ -58,6 +58,7 @@ export function DirectorySettings({
 
         <div className="flex items-center gap-2">
           <Input
+            aria-label={t("settings.appConfigDir")}
             value={appConfigDir ?? resolvedDirs.appConfig ?? ""}
             placeholder={t("settings.browsePlaceholderApp")}
             className="text-xs"
@@ -213,6 +214,7 @@ function DirectoryInput({
       </div>
       <div className="flex items-center gap-2">
         <Input
+          aria-label={typeof label === "string" ? label : undefined}
           value={displayValue}
           placeholder={placeholder}
           className="text-xs"

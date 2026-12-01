@@ -52,6 +52,7 @@ export function S3Form({ state }: { state: S3SyncState }) {
         {/* Region */}
         <SyncFormRow label={t("settings.s3Sync.region")}>
           <Input
+            aria-label={t("settings.s3Sync.region")}
             value={form.region}
             onChange={(e) => updateField("region", e.target.value)}
             placeholder={state.activePreset?.regionPlaceholder ?? "us-east-1"}
@@ -63,6 +64,7 @@ export function S3Form({ state }: { state: S3SyncState }) {
         {/* Bucket */}
         <SyncFormRow label={t("settings.s3Sync.bucket")}>
           <Input
+            aria-label={t("settings.s3Sync.bucket")}
             value={form.bucket}
             onChange={(e) => updateField("bucket", e.target.value)}
             placeholder={t("settings.s3Sync.bucketPlaceholder")}
@@ -74,6 +76,7 @@ export function S3Form({ state }: { state: S3SyncState }) {
         {/* Access Key ID */}
         <SyncFormRow label={t("settings.s3Sync.accessKeyId")}>
           <Input
+            aria-label={t("settings.s3Sync.accessKeyId")}
             value={form.accessKeyId}
             onChange={(e) => updateField("accessKeyId", e.target.value)}
             placeholder={t("settings.s3Sync.accessKeyIdPlaceholder")}
@@ -85,6 +88,7 @@ export function S3Form({ state }: { state: S3SyncState }) {
         {/* Secret Access Key */}
         <SyncFormRow label={t("settings.s3Sync.secretAccessKey")}>
           <Input
+            aria-label={t("settings.s3Sync.secretAccessKey")}
             type="password"
             value={form.secretAccessKey}
             onChange={(e) => updateField("secretAccessKey", e.target.value)}
@@ -101,6 +105,7 @@ export function S3Form({ state }: { state: S3SyncState }) {
           hint={t("settings.s3Sync.endpointHint")}
         >
           <Input
+            aria-label={t("settings.s3Sync.endpoint")}
             value={form.endpoint}
             onChange={(e) => updateField("endpoint", e.target.value)}
             placeholder={t("settings.s3Sync.endpointPlaceholder")}
@@ -115,6 +120,7 @@ export function S3Form({ state }: { state: S3SyncState }) {
           hint={t("settings.s3Sync.remoteRootDefault")}
         >
           <Input
+            aria-label={t("settings.s3Sync.remoteRoot")}
             value={form.remoteRoot}
             onChange={(e) => updateField("remoteRoot", e.target.value)}
             placeholder="cc-switch-sync"
@@ -129,6 +135,7 @@ export function S3Form({ state }: { state: S3SyncState }) {
           hint={t("settings.s3Sync.profileDefault")}
         >
           <Input
+            aria-label={t("settings.s3Sync.profile")}
             value={form.profile}
             onChange={(e) => updateField("profile", e.target.value)}
             placeholder="default"

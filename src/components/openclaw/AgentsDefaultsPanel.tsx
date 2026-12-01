@@ -342,6 +342,7 @@ const AgentsDefaultsPanel: React.FC = () => {
               {t("openclaw.agents.workspace")}
             </Label>
             <Input
+              aria-label={t("openclaw.agents.workspace")}
               value={workspace}
               onChange={(e) => setWorkspace(e.target.value)}
               placeholder="~/projects"
@@ -354,6 +355,7 @@ const AgentsDefaultsPanel: React.FC = () => {
               {t("openclaw.agents.timeout")}
             </Label>
             <Input
+              aria-label={t("openclaw.agents.timeout")}
               type="number"
               value={timeout}
               onChange={(e) => setTimeout_(e.target.value)}
@@ -367,6 +369,7 @@ const AgentsDefaultsPanel: React.FC = () => {
               {t("openclaw.agents.contextTokens")}
             </Label>
             <Input
+              aria-label={t("openclaw.agents.contextTokens")}
               type="number"
               value={contextTokens}
               onChange={(e) => setContextTokens(e.target.value)}
@@ -380,6 +383,7 @@ const AgentsDefaultsPanel: React.FC = () => {
               {t("openclaw.agents.maxConcurrent")}
             </Label>
             <Input
+              aria-label={t("openclaw.agents.maxConcurrent")}
               type="number"
               value={maxConcurrent}
               onChange={(e) => setMaxConcurrent(e.target.value)}

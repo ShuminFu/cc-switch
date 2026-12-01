@@ -183,7 +183,7 @@ describe("SettingsPage integration", () => {
     expect(getSettings().language).toBe("en");
   });
 
-  it("saves settings and handles restart prompt", async () => {
+  it("auto-saves directory settings and handles restart prompt", async () => {
     renderDialog();
 
     await waitFor(() =>
@@ -196,10 +196,12 @@ describe("SettingsPage integration", () => {
       "settings.browsePlaceholderApp",
     );
     fireEvent.change(appInput, { target: { value: "/custom/app" } });
-    fireEvent.click(screen.getByText("common.save"));
+    // UX-08: no Save button; the directory change auto-saves (debounced).
+    expect(screen.queryByText("common.save")).not.toBeInTheDocument();
 
-    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
-    await screen.findByText("settings.restartRequired");
+    await screen.findByText("settings.restartRequired", undefined, {
+      timeout: 3000,
+    });
     fireEvent.click(screen.getByText("settings.restartLater"));
     await waitFor(() =>
       expect(

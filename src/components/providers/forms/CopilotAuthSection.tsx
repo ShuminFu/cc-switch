@@ -152,6 +152,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
         </Select>
         {deploymentType === "enterprise" && (
           <Input
+            aria-label={t("a11y.enterpriseDomain")}
             placeholder={t("copilot.enterpriseDomainPlaceholder")}
             value={enterpriseDomain}
             onChange={(e) => setEnterpriseDomain(e.target.value)}

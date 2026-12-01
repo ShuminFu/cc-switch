@@ -305,6 +305,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                 {t("mcp.form.title")} <span className="text-red-500">*</span>
               </label>
               <Input
+                aria-label={t("mcp.form.title")}
                 type="text"
                 value={wizardTitle}
                 onChange={(e) => setWizardTitle(e.target.value)}
@@ -324,6 +325,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                     <span className="text-red-500">*</span>
                   </label>
                   <Input
+                    aria-label={t("mcp.wizard.command")}
                     type="text"
                     value={wizardCommand}
                     onChange={(e) => setWizardCommand(e.target.value)}
@@ -339,6 +341,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                     {t("mcp.wizard.args")}
                   </label>
                   <textarea
+                    aria-label={t("mcp.wizard.args")}
                     value={wizardArgs}
                     onChange={(e) => setWizardArgs(e.target.value)}
                     placeholder={t("mcp.wizard.argsPlaceholder")}
@@ -353,6 +356,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                     {t("mcp.wizard.env")}
                   </label>
                   <textarea
+                    aria-label={t("mcp.wizard.env")}
                     value={wizardEnv}
                     onChange={(e) => setWizardEnv(e.target.value)}
                     placeholder={t("mcp.wizard.envPlaceholder")}
@@ -373,6 +377,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                     <span className="text-red-500">*</span>
                   </label>
                   <Input
+                    aria-label={t("mcp.wizard.url")}
                     type="text"
                     value={wizardUrl}
                     onChange={(e) => setWizardUrl(e.target.value)}
@@ -388,6 +393,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                     {t("mcp.wizard.headers")}
                   </label>
                   <textarea
+                    aria-label={t("mcp.wizard.headers")}
                     value={wizardHeaders}
                     onChange={(e) => setWizardHeaders(e.target.value)}
                     placeholder={t("mcp.wizard.headersPlaceholder")}

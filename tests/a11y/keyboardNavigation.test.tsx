@@ -28,6 +28,23 @@ describe("check:a11y form-control labels", () => {
     expect(findUnlabelled(src)).toEqual([1, 3, 9]);
   });
 
+  it("catches the QA-09 findings: proxy switches, multiplier, date/time and wizard inputs", () => {
+    // Shapes of the controls QA-09 found unlabelled, before they were fixed.
+    const src = [
+      "<Switch checked={isRunning} onCheckedChange={onToggleProxy} />", // 1 proxy service
+      "<Switch checked={isEnabled} onCheckedChange={(c) => take(app, c)} />", // 2 takeover
+      '<Input type="number" step="0.01" value={m} />', // 3 multiplier
+      '<Input type="date" value={fmtDate(ts)} />', // 4 date
+      '<Input type="time" step={60} value={fmtTime(ts)} />', // 5 time
+      '<label className="mb-1 block">{t("mcp.wizard.command")} <span>*</span></label>',
+      '<Input type="text" value={wizardCommand} />', // 7 wizard field
+      '<input type="hidden" value="x" />',
+      '<Input aria-label={t("a11y.pageNumber")} value={p} />',
+      "<Input id={id} value={v} />", // id handed in by the caller
+    ].join("\n");
+    expect(findUnlabelled(src)).toEqual([1, 2, 3, 4, 5, 7]);
+  });
+
   it("the source tree has no unlabelled controls", () => {
     expect(check().problems).toEqual([]);
   });
@@ -111,6 +128,34 @@ describe("UsageDateRangePicker grid keyboard", () => {
     fireEvent.click(screen.getByTitle("range"));
     return screen.getByRole("grid");
   }
+
+  it("an end day before the start becomes the start and keeps the start's time", () => {
+    render(
+      <UsageDateRangePicker
+        selection={{
+          preset: "custom",
+          customStartDate: ts(2026, 0, 15),
+          customEndDate: Math.floor(
+            new Date(2026, 0, 20, 18, 30).getTime() / 1000,
+          ),
+        }}
+        onApply={vi.fn()}
+        triggerLabel="range"
+      />,
+    );
+    fireEvent.click(screen.getByTitle("range"));
+    const [startDate, endDate] = screen.getAllByLabelText("a11y.dateOf");
+    const [startTime] = screen.getAllByLabelText("a11y.timeOf");
+    fireEvent.focus(endDate);
+    fireEvent.click(
+      screen.getByRole("gridcell", {
+        name: new Date(2026, 0, 10).toLocaleDateString("zh-CN"),
+      }),
+    );
+    expect(startDate).toHaveValue("2026-01-10");
+    expect(startTime).toHaveValue("10:00");
+    expect(endDate).toHaveValue("2026-01-20");
+  });
 
   const label = (y: number, m: number, d: number) =>
     new Date(y, m, d).toLocaleDateString("zh-CN");

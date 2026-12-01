@@ -884,6 +884,7 @@ export function ClaudeDesktopProviderForm({
                           {roleLabel}
                         </div>
                         <Input
+                          aria-label={t("claudeDesktop.labelOverrideLabel")}
                           value={route.labelOverride}
                           onChange={(event) =>
                             updateRoute(index, {
@@ -894,6 +895,7 @@ export function ClaudeDesktopProviderForm({
                         />
                         <div className="flex gap-1">
                           <Input
+                            aria-label={t("claudeDesktop.routeModelLabel")}
                             value={route.model}
                             onChange={(event) =>
                               updateRoute(index, { model: event.target.value })
@@ -986,6 +988,7 @@ export function ClaudeDesktopProviderForm({
                           >
                             <div className="flex gap-1">
                               <Input
+                                aria-label={t("a11y.routeModelId")}
                                 value={route.route}
                                 onChange={(event) =>
                                   updateRoute(index, {

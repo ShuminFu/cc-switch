@@ -873,6 +873,9 @@ export function ClaudeFormFields({
                     </div>
                     {row.displayNameField ? (
                       <Input
+                        aria-label={t("a11y.modelDisplayName", {
+                          role: row.label,
+                        })}
                         value={row.displayName ?? ""}
                         onChange={(event) =>
                           onModelChange(

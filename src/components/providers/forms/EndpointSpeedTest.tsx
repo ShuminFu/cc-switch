@@ -530,6 +530,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
         <div className="space-y-1.5">
           <div className="flex gap-2">
             <Input
+              aria-label={t("a11y.addEndpoint")}
               type="text"
               value={customUrl}
               placeholder={t("endpointTest.addEndpointPlaceholder")}

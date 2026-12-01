@@ -108,6 +108,7 @@ function DeferredKeyInput({
 
   return (
     <Input
+      aria-label={placeholder}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => {
@@ -686,6 +687,7 @@ export function OmoFormFields({
   }) => (
     <div className="pb-2 pl-2 pr-2">
       <Textarea
+        aria-label={t("a11y.advancedJson")}
         value={draftValue}
         onChange={(e) => setAdvancedDraft(scope, draftKey, e.target.value)}
         onBlur={(e) => {
@@ -1258,6 +1260,7 @@ export function OmoFormFields({
         children: (
           <>
             <Textarea
+              aria-label={t("omo.otherFields")}
               value={otherFieldsStr}
               onChange={(e) => onOtherFieldsStrChange(e.target.value)}
               placeholder='{ "custom_key": "value" }'

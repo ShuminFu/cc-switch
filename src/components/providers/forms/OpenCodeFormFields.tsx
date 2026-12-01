@@ -53,6 +53,7 @@ function ModelIdInput({
 
   return (
     <Input
+      aria-label={placeholder}
       value={localValue}
       onChange={(e) => setLocalValue(e.target.value)}
       onBlur={() => {
@@ -95,6 +96,7 @@ function ExtraOptionKeyInput({
 
   return (
     <Input
+      aria-label={placeholder}
       value={localValue}
       onChange={(e) => setLocalValue(e.target.value)}
       onBlur={() => {
@@ -134,6 +136,7 @@ function ModelOptionKeyInput({
 
   return (
     <Input
+      aria-label={placeholder}
       value={localValue}
       onChange={(e) => setLocalValue(e.target.value)}
       onBlur={() => {
@@ -609,6 +612,7 @@ export function OpenCodeFormFields({
                     placeholderPrefixes={[OPENCODE_HEADER_DRAFT_PREFIX]}
                   />
                   <Input
+                    aria-label={t("a11y.valueFor", { name: key })}
                     value={value}
                     onChange={(e) =>
                       handleHeaderValueChange(key, e.target.value)
@@ -698,6 +702,7 @@ export function OpenCodeFormFields({
                     placeholder={t("opencode.extraOptionKeyPlaceholder")}
                   />
                   <Input
+                    aria-label={t("a11y.valueFor", { name: key })}
                     value={value}
                     onChange={(e) =>
                       handleExtraOptionValueChange(key, e.target.value)
@@ -800,6 +805,7 @@ export function OpenCodeFormFields({
                     )}
                   </div>
                   <Input
+                    aria-label={t("opencode.modelName")}
                     value={model.name}
                     onChange={(e) => handleModelNameChange(key, e.target.value)}
                     placeholder={t("opencode.modelName")}
@@ -913,6 +919,7 @@ export function OpenCodeFormFields({
                                 )}
                               />
                               <Input
+                                aria-label={t("a11y.valueFor", { name: fKey })}
                                 value={fValue}
                                 onChange={(e) =>
                                   handleModelExtraFieldValueChange(
@@ -985,6 +992,9 @@ export function OpenCodeFormFields({
                                 )}
                               />
                               <Input
+                                aria-label={t("a11y.valueFor", {
+                                  name: optKey,
+                                })}
                                 value={
                                   typeof optValue === "string"
                                     ? optValue

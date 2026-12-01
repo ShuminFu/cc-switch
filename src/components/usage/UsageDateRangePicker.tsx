@@ -227,8 +227,9 @@ export function UsageDateRangePicker({
       setActiveField("end");
     } else {
       // If picked end < start, treat as new start and auto-advance
+      // (keeping the start's time of day, not the end's).
       if (nextTs < draftStart) {
-        setDraftStart(nextTs);
+        setDraftStart(setDateKeepTime(draftStart, day));
         setActiveField("end");
       } else {
         setDraftEnd(nextTs);
@@ -295,6 +296,7 @@ export function UsageDateRangePicker({
         </div>
         <div className="flex items-center gap-1.5">
           <Input
+            aria-label={t("a11y.dateOf", { field: label })}
             type="date"
             className={cn(
               "h-7 flex-1 border-0 bg-transparent p-0 text-sm shadow-none focus-visible:ring-0",
@@ -315,6 +317,7 @@ export function UsageDateRangePicker({
             readOnly={isEndLive}
           />
           <Input
+            aria-label={t("a11y.timeOf", { field: label })}
             type="time"
             step={60}
             className={cn(
