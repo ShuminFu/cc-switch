@@ -32,7 +32,9 @@ pub async fn import_provider_from_deeplink(
         )));
     }
 
-    // Step 1: Merge config file if provided (v3.8+)
+    // Step 1: Merge config file if provided (v3.8+); a remote config_url is
+    // fetched (SSRF-guarded) and inlined first (FEAT-05)
+    let request = resolve_remote_config(&request).await?;
     let mut merged_request = parse_and_merge_config(&request)?;
 
     // Extract required fields (now as Option)
@@ -344,9 +346,9 @@ fn build_claude_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
 fn extract_claude_config_env(
     request: &DeepLinkImportRequest,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    // Only the inline base64 config carries an env block. Remote config_url
-    // is not implemented yet (see parse_and_merge_config), so nothing else to
-    // try here.
+    // Only the inline base64 config carries an env block. A remote config_url
+    // has already been fetched and inlined into `config` by
+    // `resolve_remote_config`, so nothing else to try here.
     let config_b64 = request.config.as_ref()?;
 
     // Honor the declared format; default to JSON like parse_and_merge_config does.
@@ -574,6 +576,38 @@ fn build_hermes_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
 // Config Merge Logic
 // =============================================================================
 
+/// Fetch a remote `config_url` and inline it as the base64 `config` (FEAT-05).
+///
+/// The fetch is SSRF-guarded (https only, public addresses only after DNS
+/// resolution, 256 KB, 10 s, no redirects; see `services::safe_fetch`). The
+/// result keeps `config_url` for display and carries the fetched content in
+/// `config`, so the confirm dialog shows exactly what will be imported and the
+/// import does not fetch a second time. An inline `config` wins over the URL.
+pub async fn resolve_remote_config(
+    request: &DeepLinkImportRequest,
+) -> Result<DeepLinkImportRequest, AppError> {
+    let Some(url) = request
+        .config_url
+        .as_deref()
+        .filter(|_| request.config.is_none())
+    else {
+        return Ok(request.clone());
+    };
+    let body = crate::services::safe_fetch::fetch_public_https(
+        url,
+        crate::services::safe_fetch::CONFIG_URL_LIMITS,
+    )
+    .await?;
+    let text = String::from_utf8(body)
+        .map_err(|e| AppError::InvalidInput(format!("Invalid UTF-8 in remote config: {e}")))?;
+    let mut resolved = request.clone();
+    resolved.config = Some(base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        text,
+    ));
+    Ok(resolved)
+}
+
 /// Parse and merge configuration from Base64 encoded config or remote URL
 ///
 /// Priority: URL params > inline config > remote config
@@ -592,9 +626,9 @@ pub fn parse_and_merge_config(
         String::from_utf8(decoded)
             .map_err(|e| AppError::InvalidInput(format!("Invalid UTF-8 in config: {e}")))?
     } else if let Some(_config_url) = &request.config_url {
-        // Fetch remote config (TODO: implement remote fetching in next phase)
+        // Remote configs are fetched by `resolve_remote_config` (async) first
         return Err(AppError::InvalidInput(
-            "Remote config URL is not yet supported. Use inline config instead.".to_string(),
+            "Remote config URL has not been fetched yet".to_string(),
         ));
     } else {
         return Ok(request.clone());

@@ -262,10 +262,12 @@ export function DeepLinkImportDialog() {
 
   // Check if config file is present
   const hasConfigFile = !!(request?.config || request?.configUrl);
-  const configSource = request?.config
-    ? "base64"
-    : request?.configUrl
-      ? "url"
+  // A fetched config_url is inlined into `config` by the backend (FEAT-05);
+  // keep labelling it by its URL so the user sees where it came from.
+  const configSource = request?.configUrl
+    ? "url"
+    : request?.config
+      ? "base64"
       : null;
 
   // Parse config file content for display

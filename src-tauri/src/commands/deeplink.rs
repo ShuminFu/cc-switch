@@ -18,10 +18,13 @@ pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, AppError> {
 /// This is used by the frontend to show the complete configuration in the confirmation dialog
 #[tauri::command]
 #[specta::specta]
-pub fn merge_deeplink_config(
+pub async fn merge_deeplink_config(
     request: DeepLinkImportRequest,
 ) -> Result<DeepLinkImportRequest, AppError> {
     log::info!("Merging config for deep link request: {:?}", request.name);
+    // A remote config_url is fetched here (SSRF-guarded, FEAT-05) so the confirm
+    // dialog shows the fetched content before anything is imported.
+    let request = crate::deeplink::resolve_remote_config(&request).await?;
     (crate::deeplink::parse_and_merge_config(&request).map_err(|e| e.to_string()))
         .map_err(AppError::from)
 }

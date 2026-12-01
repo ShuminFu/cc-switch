@@ -906,3 +906,40 @@ fn test_infer_homepage_from_endpoint_without_homepage() {
         Some("https://cubence.com".to_string())
     );
 }
+
+#[tokio::test]
+async fn remote_config_url_is_ssrf_guarded() {
+    use super::provider::resolve_remote_config;
+    for url in [
+        "http://example.com/config.json",
+        "https://127.0.0.1/config.json",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/c.json",
+        "https://localhost/c.json",
+        "file:///etc/passwd",
+    ] {
+        let request = DeepLinkImportRequest {
+            resource: "provider".into(),
+            app: Some("claude".into()),
+            config_url: Some(url.into()),
+            ..Default::default()
+        };
+        assert!(resolve_remote_config(&request).await.is_err(), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn inline_config_wins_over_config_url_without_fetching() {
+    use super::provider::resolve_remote_config;
+    let config = BASE64_STANDARD.encode(r#"{"env":{}}"#);
+    let request = DeepLinkImportRequest {
+        resource: "provider".into(),
+        app: Some("claude".into()),
+        config: Some(config.clone()),
+        // would be refused if it were fetched
+        config_url: Some("https://127.0.0.1/c.json".into()),
+        ..Default::default()
+    };
+    let resolved = resolve_remote_config(&request).await.unwrap();
+    assert_eq!(resolved.config.as_deref(), Some(config.as_str()));
+}
