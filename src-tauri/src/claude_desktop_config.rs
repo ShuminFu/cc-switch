@@ -1221,50 +1221,67 @@ fn windows_roaming_app_data_dir() -> PathBuf {
 #[cfg(windows)]
 fn windows_paths_from_local_app_data(local_app_data: &Path) -> ClaudeDesktopPaths {
     let roaming = windows_roaming_app_data_dir();
-    let normal_dir = pick_claude_dir(local_app_data, &roaming, false)
-        .unwrap_or_else(|| local_app_data.join("Claude"));
-    let threep_dir = pick_claude_dir(local_app_data, &roaming, true)
-        .unwrap_or_else(|| local_app_data.join("Claude-3p"));
+    windows_paths_from_dirs(local_app_data, &roaming)
+}
+
+/// 没有任何候选目录时默认 `%APPDATA%\Claude[-3p]`（官方文档位置，LIVE-22）
+#[cfg(any(windows, test))]
+fn windows_paths_from_dirs(local_app_data: &Path, roaming: &Path) -> ClaudeDesktopPaths {
+    let normal_dir =
+        pick_claude_dir(local_app_data, roaming, false).unwrap_or_else(|| roaming.join("Claude"));
+    let threep_dir =
+        pick_claude_dir(local_app_data, roaming, true).unwrap_or_else(|| roaming.join("Claude-3p"));
     paths_from_dirs(normal_dir, threep_dir)
 }
 
-/// 按已知安装形态依次查找 Claude Desktop 数据目录，只匹配精确目录名（LIVE-22）：
-/// 1. `%LOCALAPPDATA%\Claude[-3p]`（常规安装）
-/// 2. `%APPDATA%\Claude[-3p]`（Roaming）
-/// 3. `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude[-3p]`（MSIX 虚拟化）
+/// 按已知安装形态查找 Claude Desktop 数据目录，只匹配精确目录名（LIVE-22）。
 ///
-/// 旧实现取第一个以 `Claude` 开头的目录，`ClaudeX` 之类的无关目录会被误选。
+/// 候选位置（按优先级）：
+/// 1. `%APPDATA%\Claude[-3p]`：官方文档给出的 `claude_desktop_config.json` 位置
+///    （Squirrel 安装，程序本体在 `%LOCALAPPDATA%\AnthropicClaude`）；
+/// 2. `%LOCALAPPDATA%\Claude[-3p]`：早期版本 / CC Switch 旧默认值；
+/// 3. `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude[-3p]`：MSIX 安装时
+///    对 Roaming 的写入被重定向到这里。
+///
+/// 先选已经含有配置（`claude_desktop_config.json` 或 `configLibrary`）的候选，
+/// 再退而选第一个存在的目录；都没有时返回 `None`。`ClaudeX`、`Claude Code`
+/// 之类的目录不会被误选（旧实现取第一个以 `Claude` 开头的目录）。
 #[cfg(any(windows, test))]
 fn pick_claude_dir(local_app_data: &Path, roaming: &Path, threep: bool) -> Option<PathBuf> {
     let exact_name = if threep { "Claude-3p" } else { "Claude" };
-    for base in [local_app_data, roaming] {
-        let candidate = base.join(exact_name);
-        if candidate.is_dir() {
-            return Some(candidate);
-        }
-    }
+    let mut candidates = vec![roaming.join(exact_name), local_app_data.join(exact_name)];
 
     let packages = local_app_data.join("Packages");
     let mut msix: Vec<PathBuf> = std::fs::read_dir(&packages)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with("Claude_"))
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.starts_with("Claude_"))
+                })
+                .map(|entry| {
+                    entry
+                        .path()
+                        .join("LocalCache")
+                        .join("Roaming")
+                        .join(exact_name)
+                })
+                .collect()
         })
-        .map(|entry| {
-            entry
-                .path()
-                .join("LocalCache")
-                .join("Roaming")
-                .join(exact_name)
-        })
-        .filter(|path| path.is_dir())
-        .collect();
+        .unwrap_or_default();
     msix.sort();
-    msix.into_iter().next()
+    candidates.extend(msix);
+
+    let has_config =
+        |dir: &PathBuf| dir.join(CONFIG_FILE).is_file() || dir.join(CONFIG_LIBRARY_DIR).is_dir();
+    candidates
+        .iter()
+        .find(|dir| has_config(dir))
+        .or_else(|| candidates.iter().find(|dir| dir.is_dir()))
+        .cloned()
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -1332,11 +1349,23 @@ mod tests {
         std::fs::create_dir_all(&msix).unwrap();
         assert_eq!(
             super::pick_claude_dir(local.path(), roaming.path(), false),
-            Some(msix)
+            Some(msix.clone())
         );
 
-        // Roaming wins over MSIX; LOCALAPPDATA wins over both.
+        // Roaming (documented location) wins over MSIX and LOCALAPPDATA.
+        std::fs::create_dir_all(local.path().join("Claude")).unwrap();
         std::fs::create_dir_all(roaming.path().join("Claude")).unwrap();
+        assert_eq!(
+            super::pick_claude_dir(local.path(), roaming.path(), false),
+            Some(roaming.path().join("Claude"))
+        );
+        // ...unless only another candidate actually holds a config file.
+        std::fs::write(msix.join(super::CONFIG_FILE), "{}").unwrap();
+        assert_eq!(
+            super::pick_claude_dir(local.path(), roaming.path(), false),
+            Some(msix.clone())
+        );
+        std::fs::write(roaming.path().join("Claude").join(super::CONFIG_FILE), "{}").unwrap();
         assert_eq!(
             super::pick_claude_dir(local.path(), roaming.path(), false),
             Some(roaming.path().join("Claude"))
@@ -1345,6 +1374,58 @@ mod tests {
         assert_eq!(
             super::pick_claude_dir(local.path(), roaming.path(), true),
             Some(local.path().join("Claude-3p"))
+        );
+    }
+
+    /// LIVE-22 AC: temp LOCALAPPDATA / APPDATA with decoy directories only →
+    /// the documented Roaming paths are used; real install dirs are found.
+    #[test]
+    fn windows_paths_default_to_roaming_and_skip_decoys() {
+        let local = tempfile::tempdir().unwrap();
+        let roaming = tempfile::tempdir().unwrap();
+        for decoy in ["ClaudeX", "Claude Code", "Claude-3pX"] {
+            std::fs::create_dir_all(local.path().join(decoy)).unwrap();
+            std::fs::create_dir_all(roaming.path().join(decoy)).unwrap();
+        }
+        let paths = super::windows_paths_from_dirs(local.path(), roaming.path());
+        assert_eq!(
+            paths.normal_config_path,
+            roaming.path().join("Claude").join(super::CONFIG_FILE)
+        );
+        assert_eq!(
+            paths.threep_config_path,
+            roaming.path().join("Claude-3p").join(super::CONFIG_FILE)
+        );
+
+        let threep = local.path().join("Claude-3p");
+        std::fs::create_dir_all(threep.join(super::CONFIG_LIBRARY_DIR)).unwrap();
+        let paths = super::windows_paths_from_dirs(local.path(), roaming.path());
+        assert_eq!(paths.threep_config_path, threep.join(super::CONFIG_FILE));
+    }
+
+    /// Same check through the real environment lookup (runs on Windows CI).
+    #[cfg(windows)]
+    #[test]
+    #[serial_test::serial]
+    fn windows_env_dirs_are_used() {
+        let local = tempfile::tempdir().unwrap();
+        let roaming = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(local.path().join("ClaudeX")).unwrap();
+        std::fs::create_dir_all(roaming.path().join("Claude")).unwrap();
+        let prev_local = std::env::var_os("LOCALAPPDATA");
+        let prev_roaming = std::env::var_os("APPDATA");
+        std::env::set_var("LOCALAPPDATA", local.path());
+        std::env::set_var("APPDATA", roaming.path());
+        let paths = super::current_platform_paths().unwrap();
+        for (key, value) in [("LOCALAPPDATA", prev_local), ("APPDATA", prev_roaming)] {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+        assert_eq!(
+            paths.normal_config_path,
+            roaming.path().join("Claude").join(super::CONFIG_FILE)
         );
     }
 
