@@ -1,0 +1,64 @@
+[
+  {
+    "id": "deepseek",
+    "hosts": ["api.deepseek.com"],
+    "url": "https://api.deepseek.com/user/balance",
+    "items": "balance_infos",
+    "remaining": { "path": "total_balance" },
+    "planName": { "path": "currency", "default": "CNY" },
+    "unit": { "path": "currency", "default": "CNY" },
+    "valid": { "path": "$.is_available", "default": true },
+    "invalidMessage": "Insufficient balance"
+  },
+  {
+    "id": "stepfun",
+    "hosts": ["api.stepfun.ai", "api.stepfun.com"],
+    "url": "https://api.stepfun.com/v1/accounts",
+    "remaining": { "path": "balance", "default": 0 },
+    "planName": { "value": "StepFun" },
+    "unit": { "value": "CNY" }
+  },
+  {
+    "id": "siliconflow",
+    "hosts": ["api.siliconflow.cn"],
+    "url": "https://api.siliconflow.cn/v1/user/info",
+    "base": "data",
+    "baseRequired": true,
+    "remaining": { "path": "totalBalance", "default": 0 },
+    "planName": { "value": "SiliconFlow" },
+    "unit": { "value": "CNY" }
+  },
+  {
+    "id": "siliconflow-en",
+    "hosts": ["api.siliconflow.com"],
+    "url": "https://api.siliconflow.com/v1/user/info",
+    "base": "data",
+    "baseRequired": true,
+    "remaining": { "path": "totalBalance", "default": 0 },
+    "planName": { "value": "SiliconFlow (EN)" },
+    "unit": { "value": "USD" }
+  },
+  {
+    "id": "openrouter",
+    "hosts": ["openrouter.ai"],
+    "url": "https://openrouter.ai/api/v1/credits",
+    "base": "data",
+    "total": { "path": "total_credits", "default": 0 },
+    "used": { "path": "total_usage", "default": 0 },
+    "planName": { "value": "OpenRouter" },
+    "unit": { "value": "USD" },
+    "valid": { "positiveRemaining": true },
+    "invalidMessage": "No credits remaining"
+  },
+  {
+    "id": "novita",
+    "hosts": ["api.novita.ai"],
+    "url": "https://api.novita.ai/v3/user/balance",
+    "remaining": { "path": "availableBalance", "default": 0 },
+    "divideBy": 10000,
+    "planName": { "value": "Novita AI" },
+    "unit": { "value": "USD" },
+    "valid": { "positiveRemaining": true },
+    "invalidMessage": "No balance remaining"
+  }
+]

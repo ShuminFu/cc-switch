@@ -275,7 +275,7 @@ pub struct UsageScript {
 }
 
 /// 用量数据
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct UsageData {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "planName")]

@@ -3,6 +3,10 @@
 //! 支持 DeepSeek、StepFun、SiliconFlow、OpenRouter、Novita AI 的账户余额查询。
 //! 返回 UsageResult 格式，与现有用量系统无缝对接。
 //!
+//! FEAT-15：每家供应商不再手写请求与解析，而是一份声明式适配器
+//! （`balance_adapters.json`：命中的域名、请求 URL、字段路径映射、单位与有效性规则），
+//! 由同一个请求函数与同一个解析器执行。适配器是纯数据，可以随远端预设源下发。
+//!
 //! 错误通道语义（与 coding_plan / subscription 两个服务保持一致）：
 //! - `Err(String)` = 瞬时传输失败（网络不可达/超时/读体中断）。前端 invoke reject，
 //!   react-query 触发 retry 并保留上一次成功的 data（天然 keep-last-good）。
@@ -10,36 +14,201 @@
 //!   立即透出错误文案。判定按 reqwest 错误种类在折叠点完成，不依赖错误文案匹配。
 
 use crate::provider::{UsageData, UsageResult};
+use serde::Deserialize;
+use serde_json::Value;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-// ── 供应商检测 ──────────────────────────────────────────────
+// ── 声明式适配器 ────────────────────────────────────────────
 
-enum BalanceProvider {
-    DeepSeek,
-    StepFun,
-    SiliconFlow,
-    SiliconFlowEn,
-    OpenRouter,
-    NovitaAI,
+/// 数值字段：`path` 相对当前条目（以 `$.` 开头则相对响应根），缺失时取 `default`
+#[derive(Debug, Clone, Deserialize)]
+struct NumberField {
+    path: String,
+    #[serde(default)]
+    default: Option<f64>,
 }
 
-fn detect_provider(base_url: &str) -> Option<BalanceProvider> {
+/// 文本字段：固定值，或按路径取值（缺失时取 `default`）
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum TextField {
+    Value {
+        value: String,
+    },
+    Path {
+        path: String,
+        default: Option<String>,
+    },
+}
+
+/// 有效性：按布尔路径（缺失时取 `default`），或“剩余额度 > 0”；未配置时总是有效
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum ValidRule {
+    Path {
+        path: String,
+        #[serde(default = "yes")]
+        default: bool,
+    },
+    PositiveRemaining {
+        #[serde(rename = "positiveRemaining")]
+        positive_remaining: bool,
+    },
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceAdapter {
+    id: String,
+    /// 供应商 base URL（小写）包含其一即命中，按文件顺序匹配
+    hosts: Vec<String>,
+    url: String,
+    /// 数组路径：每个元素生成一条额度记录；未设置时响应（或 `base`）本身是一条
+    #[serde(default)]
+    items: Option<String>,
+    /// 字段所在的对象路径（如 `data`）；缺失时回退到响应根，`baseRequired` 时报错
+    #[serde(default)]
+    base: Option<String>,
+    #[serde(default)]
+    base_required: bool,
+    #[serde(default)]
+    remaining: Option<NumberField>,
+    #[serde(default)]
+    total: Option<NumberField>,
+    #[serde(default)]
+    used: Option<NumberField>,
+    /// 数值字段统一除以该值（如 Novita 的 0.0001 USD 单位用 10000）
+    #[serde(default)]
+    divide_by: Option<f64>,
+    #[serde(default)]
+    plan_name: Option<TextField>,
+    #[serde(default)]
+    unit: Option<TextField>,
+    #[serde(default)]
+    valid: Option<ValidRule>,
+    #[serde(default)]
+    invalid_message: Option<String>,
+}
+
+fn adapters() -> &'static [BalanceAdapter] {
+    static ADAPTERS: OnceLock<Vec<BalanceAdapter>> = OnceLock::new();
+    ADAPTERS.get_or_init(|| {
+        serde_json::from_str(include_str!("balance_adapters.json"))
+            .expect("balance_adapters.json is valid (checked by tests)")
+    })
+}
+
+fn detect_adapter(base_url: &str) -> Option<&'static BalanceAdapter> {
     let url = base_url.to_lowercase();
-    if url.contains("api.deepseek.com") {
-        Some(BalanceProvider::DeepSeek)
-    } else if url.contains("api.stepfun.ai") || url.contains("api.stepfun.com") {
-        Some(BalanceProvider::StepFun)
-    } else if url.contains("api.siliconflow.cn") {
-        Some(BalanceProvider::SiliconFlow)
-    } else if url.contains("api.siliconflow.com") {
-        Some(BalanceProvider::SiliconFlowEn)
-    } else if url.contains("openrouter.ai") {
-        Some(BalanceProvider::OpenRouter)
-    } else if url.contains("api.novita.ai") {
-        Some(BalanceProvider::NovitaAI)
-    } else {
-        None
+    adapters()
+        .iter()
+        .find(|a| a.hosts.iter().any(|h| url.contains(h.as_str())))
+}
+
+/// `a.b[0].c` 形式的路径；`$.` 前缀表示从响应根开始
+fn lookup<'a>(root: &'a Value, item: &'a Value, path: &str) -> Option<&'a Value> {
+    let (mut cur, path) = match path.strip_prefix("$.") {
+        Some(rest) => (root, rest),
+        None => (item, path),
+    };
+    for token in path.split(['.', '[', ']']).filter(|t| !t.is_empty()) {
+        cur = match token.parse::<usize>() {
+            Ok(i) if cur.is_array() => cur.get(i)?,
+            _ => cur.get(token)?,
+        };
     }
+    Some(cur)
+}
+
+/// 数字或数字字符串
+fn as_f64(v: &Value) -> Option<f64> {
+    v.as_f64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+fn number(
+    field: &Option<NumberField>,
+    root: &Value,
+    item: &Value,
+    divide_by: Option<f64>,
+) -> Option<f64> {
+    let field = field.as_ref()?;
+    let n = lookup(root, item, &field.path)
+        .and_then(as_f64)
+        .or(field.default)?;
+    Some(match divide_by {
+        Some(d) if d != 0.0 => n / d,
+        _ => n,
+    })
+}
+
+fn text(field: &Option<TextField>, root: &Value, item: &Value) -> Option<String> {
+    match field.as_ref()? {
+        TextField::Value { value } => Some(value.clone()),
+        TextField::Path { path, default } => lookup(root, item, path)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| default.clone()),
+    }
+}
+
+/// 按适配器把响应体映射为额度记录（纯函数，FEAT-15）
+fn apply_adapter(adapter: &BalanceAdapter, body: &Value) -> Result<Vec<UsageData>, String> {
+    let base = match adapter.base.as_deref() {
+        Some(path) => match lookup(body, body, path) {
+            Some(v) => v,
+            None if adapter.base_required => {
+                return Err(format!("Missing '{path}' field in response"))
+            }
+            None => body,
+        },
+        None => body,
+    };
+    let entries: Vec<&Value> = match adapter.items.as_deref() {
+        Some(path) => lookup(body, base, path)
+            .and_then(Value::as_array)
+            .map(|a| a.iter().collect())
+            .unwrap_or_default(),
+        None => vec![base],
+    };
+
+    Ok(entries
+        .into_iter()
+        .map(|item| {
+            let total = number(&adapter.total, body, item, adapter.divide_by);
+            let used = number(&adapter.used, body, item, adapter.divide_by);
+            let remaining = number(&adapter.remaining, body, item, adapter.divide_by)
+                .or_else(|| Some(total? - used?));
+            let is_valid = match &adapter.valid {
+                None => true,
+                Some(ValidRule::Path { path, default }) => lookup(body, item, path)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(*default),
+                Some(ValidRule::PositiveRemaining { positive_remaining }) => {
+                    !*positive_remaining || remaining.is_some_and(|r| r > 0.0)
+                }
+            };
+            UsageData {
+                plan_name: text(&adapter.plan_name, body, item),
+                remaining,
+                total,
+                used,
+                unit: text(&adapter.unit, body, item),
+                is_valid: Some(is_valid),
+                invalid_message: if is_valid {
+                    None
+                } else {
+                    adapter.invalid_message.clone()
+                },
+                extra: None,
+            }
+        })
+        .collect())
 }
 
 fn make_error(msg: String) -> UsageResult {
@@ -67,15 +236,13 @@ fn make_auth_error(status: reqwest::StatusCode) -> UsageResult {
     }
 }
 
-// ── DeepSeek ────────────────────────────────────────────────
-// GET https://api.deepseek.com/user/balance
-// Response: { balance_infos: [{ currency, total_balance, granted_balance, topped_up_balance }], is_available }
-
-async fn query_deepseek(api_key: &str) -> Result<UsageResult, String> {
+/// 执行一个适配器：GET + Bearer，再按映射解析
+async fn query(adapter: &BalanceAdapter, api_key: &str) -> Result<UsageResult, String> {
+    log::debug!("[Balance] querying {} balance", adapter.id);
     let client = crate::proxy::http_client::get();
 
     let resp = client
-        .get("https://api.deepseek.com/user/balance")
+        .get(&adapter.url)
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Accept", "application/json")
         .timeout(Duration::from_secs(15))
@@ -102,320 +269,18 @@ async fn query_deepseek(api_key: &str) -> Result<UsageResult, String> {
         Ok(b) => b,
         Err(e) => return Err(format!("Failed to read response: {e}")),
     };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
+    let body: Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
         Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
     };
 
-    let is_available = body
-        .get("is_available")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let mut data = Vec::new();
-
-    if let Some(infos) = body.get("balance_infos").and_then(|v| v.as_array()) {
-        for info in infos {
-            let currency = info
-                .get("currency")
-                .and_then(|v| v.as_str())
-                .unwrap_or("CNY");
-            let total = parse_f64_field(info, "total_balance");
-
-            data.push(UsageData {
-                plan_name: Some(currency.to_string()),
-                remaining: total,
-                total: None,
-                used: None,
-                unit: Some(currency.to_string()),
-                is_valid: Some(is_available),
-                invalid_message: if !is_available {
-                    Some("Insufficient balance".to_string())
-                } else {
-                    None
-                },
-                extra: None,
-            });
-        }
-    }
-
-    Ok(UsageResult {
-        success: true,
-        data: if data.is_empty() { None } else { Some(data) },
-        error: None,
-    })
-}
-
-// ── StepFun ─────────────────────────────────────────────────
-// GET https://api.stepfun.com/v1/accounts
-// Response: { object, type, balance, total_cash_balance, total_voucher_balance }
-
-async fn query_stepfun(api_key: &str) -> Result<UsageResult, String> {
-    let client = crate::proxy::http_client::get();
-
-    let resp = client
-        .get("https://api.stepfun.com/v1/accounts")
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Accept", "application/json")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await;
-
-    let resp = match resp {
-        Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Ok(make_auth_error(status));
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
-    }
-
-    // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
-    // 后解析失败才是确定性。reqwest 的 json() 把读体错误也包成 decode，无法区分。
-    let raw = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read response: {e}")),
-    };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
-        Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
-    };
-
-    let balance = parse_f64_field(&body, "balance").unwrap_or(0.0);
-
-    Ok(UsageResult {
-        success: true,
-        data: Some(vec![UsageData {
-            plan_name: Some("StepFun".to_string()),
-            remaining: Some(balance),
-            total: None,
-            used: None,
-            unit: Some("CNY".to_string()),
-            is_valid: Some(true),
-            invalid_message: None,
-            extra: None,
-        }]),
-        error: None,
-    })
-}
-
-// ── SiliconFlow ─────────────────────────────────────────────
-// GET https://api.siliconflow.cn/v1/user/info (or .com for EN)
-// Response: { code, data: { balance, chargeBalance, totalBalance, status } }
-
-async fn query_siliconflow(api_key: &str, is_cn: bool) -> Result<UsageResult, String> {
-    let client = crate::proxy::http_client::get();
-
-    let domain = if is_cn {
-        "api.siliconflow.cn"
-    } else {
-        "api.siliconflow.com"
-    };
-    let url = format!("https://{domain}/v1/user/info");
-
-    let resp = client
-        .get(&url)
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Accept", "application/json")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await;
-
-    let resp = match resp {
-        Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Ok(make_auth_error(status));
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
-    }
-
-    // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
-    // 后解析失败才是确定性。reqwest 的 json() 把读体错误也包成 decode，无法区分。
-    let raw = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read response: {e}")),
-    };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
-        Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
-    };
-
-    let data = match body.get("data") {
-        Some(d) => d,
-        None => return Ok(make_error("Missing 'data' field in response".to_string())),
-    };
-
-    let total_balance = parse_f64_field(data, "totalBalance").unwrap_or(0.0);
-
-    let unit = if is_cn { "CNY" } else { "USD" };
-    let plan_name = if is_cn {
-        "SiliconFlow"
-    } else {
-        "SiliconFlow (EN)"
-    };
-
-    Ok(UsageResult {
-        success: true,
-        data: Some(vec![UsageData {
-            plan_name: Some(plan_name.to_string()),
-            remaining: Some(total_balance),
-            total: None,
-            used: None,
-            unit: Some(unit.to_string()),
-            is_valid: Some(true),
-            invalid_message: None,
-            extra: None,
-        }]),
-        error: None,
-    })
-}
-
-// ── OpenRouter ──────────────────────────────────────────────
-// GET https://openrouter.ai/api/v1/credits
-// Response: { data: { total_credits, total_usage } }
-
-async fn query_openrouter(api_key: &str) -> Result<UsageResult, String> {
-    let client = crate::proxy::http_client::get();
-
-    let resp = client
-        .get("https://openrouter.ai/api/v1/credits")
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Accept", "application/json")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await;
-
-    let resp = match resp {
-        Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Ok(make_auth_error(status));
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
-    }
-
-    // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
-    // 后解析失败才是确定性。reqwest 的 json() 把读体错误也包成 decode，无法区分。
-    let raw = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read response: {e}")),
-    };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
-        Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
-    };
-
-    let data = body.get("data").unwrap_or(&body);
-    let total_credits = parse_f64_field(data, "total_credits").unwrap_or(0.0);
-    let total_usage = parse_f64_field(data, "total_usage").unwrap_or(0.0);
-    let remaining = total_credits - total_usage;
-
-    Ok(UsageResult {
-        success: true,
-        data: Some(vec![UsageData {
-            plan_name: Some("OpenRouter".to_string()),
-            remaining: Some(remaining),
-            total: Some(total_credits),
-            used: Some(total_usage),
-            unit: Some("USD".to_string()),
-            is_valid: Some(remaining > 0.0),
-            invalid_message: if remaining <= 0.0 {
-                Some("No credits remaining".to_string())
-            } else {
-                None
-            },
-            extra: None,
-        }]),
-        error: None,
-    })
-}
-
-// ── Novita AI ───────────────────────────────────────────────
-// GET https://api.novita.ai/v3/user/balance
-// Response: { availableBalance, cashBalance, creditLimit, outstandingInvoices }
-// 金额单位：0.0001 USD
-
-async fn query_novita(api_key: &str) -> Result<UsageResult, String> {
-    let client = crate::proxy::http_client::get();
-
-    let resp = client
-        .get("https://api.novita.ai/v3/user/balance")
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Accept", "application/json")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await;
-
-    let resp = match resp {
-        Ok(r) => r,
-        Err(e) => return Err(format!("Network error: {e}")),
-    };
-
-    let status = resp.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Ok(make_auth_error(status));
-    }
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Ok(make_error(format!("API error (HTTP {status}): {body}")));
-    }
-
-    // 先 bytes() 再解析：读体失败（超时/连接中断）是瞬时 → Err；拿到完整响应体
-    // 后解析失败才是确定性。reqwest 的 json() 把读体错误也包成 decode，无法区分。
-    let raw = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => return Err(format!("Failed to read response: {e}")),
-    };
-    let body: serde_json::Value = match serde_json::from_slice(&raw) {
-        Ok(v) => v,
-        Err(e) => return Ok(make_error(format!("Failed to parse response: {e}"))),
-    };
-
-    // Novita 金额单位为 0.0001 USD，需除以 10000 转为 USD
-    let available = parse_f64_field(&body, "availableBalance").unwrap_or(0.0) / 10000.0;
-
-    Ok(UsageResult {
-        success: true,
-        data: Some(vec![UsageData {
-            plan_name: Some("Novita AI".to_string()),
-            remaining: Some(available),
-            total: None,
-            used: None,
-            unit: Some("USD".to_string()),
-            is_valid: Some(available > 0.0),
-            invalid_message: if available <= 0.0 {
-                Some("No balance remaining".to_string())
-            } else {
-                None
-            },
-            extra: None,
-        }]),
-        error: None,
-    })
-}
-
-// ── 工具函数 ────────────────────────────────────────────────
-
-/// 解析 JSON 字段为 f64，兼容数字和字符串格式
-fn parse_f64_field(obj: &serde_json::Value, field: &str) -> Option<f64> {
-    obj.get(field).and_then(|v| {
-        v.as_f64()
-            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    Ok(match apply_adapter(adapter, &body) {
+        Ok(data) => UsageResult {
+            success: true,
+            data: (!data.is_empty()).then_some(data),
+            error: None,
+        },
+        Err(msg) => make_error(msg),
     })
 }
 
@@ -432,60 +297,205 @@ pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, S
         });
     }
 
-    let provider = match detect_provider(base_url) {
-        Some(p) => p,
-        None => {
-            return Ok(UsageResult {
-                success: false,
-                data: None,
-                error: Some("Unknown balance provider".to_string()),
-            })
-        }
-    };
-
-    match provider {
-        BalanceProvider::DeepSeek => query_deepseek(api_key).await,
-        BalanceProvider::StepFun => query_stepfun(api_key).await,
-        BalanceProvider::SiliconFlow => query_siliconflow(api_key, true).await,
-        BalanceProvider::SiliconFlowEn => query_siliconflow(api_key, false).await,
-        BalanceProvider::OpenRouter => query_openrouter(api_key).await,
-        BalanceProvider::NovitaAI => query_novita(api_key).await,
+    match detect_adapter(base_url) {
+        Some(adapter) => query(adapter, api_key).await,
+        None => Ok(UsageResult {
+            success: false,
+            data: None,
+            error: Some("Unknown balance provider".to_string()),
+        }),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    #[test]
-    fn detects_balance_providers_case_insensitively() {
-        assert!(matches!(
-            detect_provider("https://API.DeepSeek.com/v1"),
-            Some(BalanceProvider::DeepSeek)
-        ));
-        assert!(matches!(
-            detect_provider("https://api.siliconflow.cn"),
-            Some(BalanceProvider::SiliconFlow)
-        ));
-        assert!(matches!(
-            detect_provider("https://api.siliconflow.com"),
-            Some(BalanceProvider::SiliconFlowEn)
-        ));
-        assert!(matches!(
-            detect_provider("https://openrouter.ai/api/v1"),
-            Some(BalanceProvider::OpenRouter)
-        ));
-        assert!(detect_provider("https://api.example.com").is_none());
+    fn adapter(id: &str) -> &'static BalanceAdapter {
+        adapters().iter().find(|a| a.id == id).expect(id)
+    }
+
+    fn entry(
+        plan: &str,
+        remaining: Option<f64>,
+        total: Option<f64>,
+        used: Option<f64>,
+        unit: &str,
+        valid: bool,
+        message: Option<&str>,
+    ) -> UsageData {
+        UsageData {
+            plan_name: Some(plan.into()),
+            remaining,
+            total,
+            used,
+            unit: Some(unit.into()),
+            is_valid: Some(valid),
+            invalid_message: message.map(str::to_string),
+            extra: None,
+        }
     }
 
     #[test]
-    fn parse_f64_field_accepts_numbers_and_numeric_strings() {
-        let v = serde_json::json!({"a": 1.5, "b": "2.25", "c": "x", "d": null});
-        assert_eq!(parse_f64_field(&v, "a"), Some(1.5));
-        assert_eq!(parse_f64_field(&v, "b"), Some(2.25));
-        assert_eq!(parse_f64_field(&v, "c"), None);
-        assert_eq!(parse_f64_field(&v, "d"), None);
-        assert_eq!(parse_f64_field(&v, "missing"), None);
+    fn adapters_file_parses_and_ids_are_unique() {
+        let ids: Vec<&str> = adapters().iter().map(|a| a.id.as_str()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len());
+        assert_eq!(ids.len(), 6);
+    }
+
+    #[test]
+    fn detects_balance_providers_case_insensitively() {
+        let id = |url: &str| detect_adapter(url).map(|a| a.id.as_str());
+        assert_eq!(id("https://API.DeepSeek.com/v1"), Some("deepseek"));
+        assert_eq!(id("https://api.siliconflow.cn"), Some("siliconflow"));
+        assert_eq!(id("https://api.siliconflow.com"), Some("siliconflow-en"));
+        assert_eq!(id("https://openrouter.ai/api/v1"), Some("openrouter"));
+        assert_eq!(id("https://api.stepfun.ai/v1"), Some("stepfun"));
+        assert_eq!(id("https://api.novita.ai/openai"), Some("novita"));
+        assert_eq!(id("https://api.example.com"), None);
+    }
+
+    /// The declarative adapters produce exactly what the retired hand-written
+    /// parsers did for each vendor's response shape.
+    #[test]
+    fn adapters_match_the_hand_written_parsers() {
+        let deepseek = json!({
+            "is_available": true,
+            "balance_infos": [
+                {"currency": "CNY", "total_balance": "110.00"},
+                {"currency": "USD", "total_balance": 2.5}
+            ]
+        });
+        assert_eq!(
+            apply_adapter(adapter("deepseek"), &deepseek).unwrap(),
+            vec![
+                entry("CNY", Some(110.0), None, None, "CNY", true, None),
+                entry("USD", Some(2.5), None, None, "USD", true, None),
+            ]
+        );
+        let broke = json!({"is_available": false, "balance_infos": [{"total_balance": "0"}]});
+        assert_eq!(
+            apply_adapter(adapter("deepseek"), &broke).unwrap(),
+            vec![entry(
+                "CNY",
+                Some(0.0),
+                None,
+                None,
+                "CNY",
+                false,
+                Some("Insufficient balance")
+            )]
+        );
+        assert!(apply_adapter(adapter("deepseek"), &json!({}))
+            .unwrap()
+            .is_empty());
+
+        assert_eq!(
+            apply_adapter(adapter("stepfun"), &json!({"balance": "12.5"})).unwrap(),
+            vec![entry("StepFun", Some(12.5), None, None, "CNY", true, None)]
+        );
+        assert_eq!(
+            apply_adapter(adapter("stepfun"), &json!({})).unwrap(),
+            vec![entry("StepFun", Some(0.0), None, None, "CNY", true, None)]
+        );
+
+        let sf = json!({"code": 20000, "data": {"totalBalance": "8.88"}});
+        assert_eq!(
+            apply_adapter(adapter("siliconflow"), &sf).unwrap(),
+            vec![entry(
+                "SiliconFlow",
+                Some(8.88),
+                None,
+                None,
+                "CNY",
+                true,
+                None
+            )]
+        );
+        assert_eq!(
+            apply_adapter(adapter("siliconflow-en"), &sf).unwrap(),
+            vec![entry(
+                "SiliconFlow (EN)",
+                Some(8.88),
+                None,
+                None,
+                "USD",
+                true,
+                None
+            )]
+        );
+        assert_eq!(
+            apply_adapter(adapter("siliconflow"), &json!({"code": 1})).unwrap_err(),
+            "Missing 'data' field in response"
+        );
+
+        let or = json!({"data": {"total_credits": 10, "total_usage": 4.5}});
+        assert_eq!(
+            apply_adapter(adapter("openrouter"), &or).unwrap(),
+            vec![entry(
+                "OpenRouter",
+                Some(5.5),
+                Some(10.0),
+                Some(4.5),
+                "USD",
+                true,
+                None
+            )]
+        );
+        // No `data` wrapper: fields are read from the root.
+        let spent = json!({"total_credits": 5, "total_usage": 5});
+        assert_eq!(
+            apply_adapter(adapter("openrouter"), &spent).unwrap(),
+            vec![entry(
+                "OpenRouter",
+                Some(0.0),
+                Some(5.0),
+                Some(5.0),
+                "USD",
+                false,
+                Some("No credits remaining")
+            )]
+        );
+
+        assert_eq!(
+            apply_adapter(adapter("novita"), &json!({"availableBalance": 12345})).unwrap(),
+            vec![entry(
+                "Novita AI",
+                Some(1.2345),
+                None,
+                None,
+                "USD",
+                true,
+                None
+            )]
+        );
+        assert_eq!(
+            apply_adapter(adapter("novita"), &json!({})).unwrap(),
+            vec![entry(
+                "Novita AI",
+                Some(0.0),
+                None,
+                None,
+                "USD",
+                false,
+                Some("No balance remaining")
+            )]
+        );
+    }
+
+    #[test]
+    fn paths_support_root_prefix_and_indices() {
+        let body = json!({"a": [{"b": 1}, {"b": "2"}], "flag": false});
+        assert_eq!(lookup(&body, &body, "a[1].b").and_then(as_f64), Some(2.0));
+        assert_eq!(
+            lookup(&body, &body["a"][0], "$.flag").and_then(Value::as_bool),
+            Some(false)
+        );
+        assert!(lookup(&body, &body, "a[9].b").is_none());
     }
 
     #[tokio::test]
