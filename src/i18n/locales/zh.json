@@ -4537,5 +4537,89 @@
     "updateTitle": "有可用更新",
     "openUpdate": "详情",
     "updateBody": "版本 {{version}} 可以安装。"
+  },
+  "backendErrors": {
+    "OPERATION_FAILED": "{{action}}失败：{{detail}}",
+    "NOT_FOUND": "{{kind}}不存在：{{id}}",
+    "actions": {
+      "open_folder": "打开文件夹",
+      "pick_folder": "选择文件夹",
+      "export_config": "导出配置",
+      "import_config": "导入配置",
+      "sync_live_config": "同步当前供应商配置",
+      "open_link": "打开链接",
+      "open_update_page": "打开下载页面",
+      "clipboard": "写入剪贴板",
+      "install_tool": "运行安装程序",
+      "launch_terminal": "打开终端",
+      "init_updater": "初始化更新器",
+      "check_update": "检查更新",
+      "download_update": "下载更新",
+      "install_update": "安装更新",
+      "enable_auto_launch": "启用开机自启",
+      "disable_auto_launch": "禁用开机自启"
+    },
+    "kinds": {
+      "provider": "供应商",
+      "skill": "已安装的 Skill"
+    },
+    "app": {
+      "invalid_type": "无效的应用类型：{{app}}"
+    },
+    "config": {
+      "invalid_json": "无效的 JSON 格式：{{detail}}",
+      "invalid_toml": "无效的 TOML 格式：{{detail}}"
+    },
+    "failover": {
+      "proxy_takeover_required": "需要先启用该应用的代理接管，再开启故障转移。",
+      "queue_empty_no_current": "故障转移队列为空，且未设置当前供应商，无法开启故障转移。",
+      "queue_empty": "故障转移队列为空，无法开启故障转移。"
+    },
+    "proxy": {
+      "takeover_active": "仍有应用处于代理接管状态，请先在设置中关闭对应应用接管后再停止本地路由。"
+    },
+    "switch": {
+      "official_blocked_by_proxy": "代理接管模式下不能切换到官方供应商。"
+    },
+    "remote": {
+      "pairing_needs_lan": "代理只监听本机地址，手机无法连接；请先把监听地址改为 0.0.0.0 或局域网地址。",
+      "no_lan_address": "找不到本机的局域网地址。"
+    },
+    "webdav": {
+      "sync": {
+        "not_configured": "未配置 WebDAV 同步。",
+        "disabled": "WebDAV 同步未启用。"
+      }
+    },
+    "s3": {
+      "sync": {
+        "not_configured": "未配置 S3 同步。",
+        "disabled": "S3 同步未启用。"
+      }
+    },
+    "sync": {
+      "not_configured": "未配置或未启用云同步。"
+    },
+    "team": {
+      "subscription_not_found": "找不到该团队订阅。",
+      "bundle_changed": "团队配置包在预览后已更新，请重新检查。"
+    },
+    "codex_unify": {
+      "live_rewrite_failed": "统一 Codex 会话历史开关未生效（live 配置重写失败）：{{detail}}"
+    },
+    "update": {
+      "windows_install_failed": "Windows 更新安装失败：{{detail}}。已执行退出前清理，代理或 Live 接管可能已暂停；请重启应用或重新开启代理后再试。"
+    },
+    "usage": {
+      "modelIdRequired": "模型 ID 不能为空。",
+      "displayNameRequired": "显示名称不能为空。",
+      "invalidPrice": "{{label}} 价格无效：{{value}}（{{detail}}）",
+      "negativePrice": "{{label}} 价格必须为非负数：{{value}}"
+    },
+    "launch": {
+      "dir_invalid": "目录路径包含非法换行符。",
+      "dir_not_found": "目录不存在：{{path}}",
+      "not_a_directory": "选择的路径不是文件夹：{{path}}"
+    }
   }
 }

@@ -4537,5 +4537,89 @@
     "updateTitle": "Mise à jour disponible",
     "openUpdate": "Détails",
     "updateBody": "La version {{version}} est prête à être installée."
+  },
+  "backendErrors": {
+    "OPERATION_FAILED": "Échec : {{action}} — {{detail}}",
+    "NOT_FOUND": "{{kind}} introuvable : {{id}}",
+    "actions": {
+      "open_folder": "ouverture du dossier",
+      "pick_folder": "choix d'un dossier",
+      "export_config": "export de la configuration",
+      "import_config": "import de la configuration",
+      "sync_live_config": "synchronisation de la configuration active",
+      "open_link": "ouverture du lien",
+      "open_update_page": "ouverture de la page de téléchargement",
+      "clipboard": "copie dans le presse-papiers",
+      "install_tool": "exécution du programme d'installation",
+      "launch_terminal": "ouverture du terminal",
+      "init_updater": "préparation de la mise à jour",
+      "check_update": "recherche de mises à jour",
+      "download_update": "téléchargement de la mise à jour",
+      "install_update": "installation de la mise à jour",
+      "enable_auto_launch": "activation du lancement à la connexion",
+      "disable_auto_launch": "désactivation du lancement à la connexion"
+    },
+    "kinds": {
+      "provider": "Fournisseur",
+      "skill": "Skill installé"
+    },
+    "app": {
+      "invalid_type": "Application inconnue : {{app}}"
+    },
+    "config": {
+      "invalid_json": "Format JSON invalide : {{detail}}",
+      "invalid_toml": "Format TOML invalide : {{detail}}"
+    },
+    "failover": {
+      "proxy_takeover_required": "Activez la prise en charge par le proxy pour cette application avant d'activer le basculement.",
+      "queue_empty_no_current": "La file de basculement est vide et aucun fournisseur actuel n'est défini : impossible d'activer le basculement.",
+      "queue_empty": "La file de basculement est vide : impossible d'activer le basculement."
+    },
+    "proxy": {
+      "takeover_active": "Certaines applications sont encore prises en charge par le proxy. Désactivez leur prise en charge dans les paramètres avant d'arrêter le routage local."
+    },
+    "switch": {
+      "official_blocked_by_proxy": "Impossible de passer à un fournisseur officiel tant que l'application est prise en charge par le proxy."
+    },
+    "remote": {
+      "pairing_needs_lan": "Le proxy n'écoute que sur cette machine, un téléphone ne peut donc pas l'atteindre. Changez d'abord l'adresse d'écoute en 0.0.0.0 ou en une adresse du réseau local.",
+      "no_lan_address": "Impossible de trouver l'adresse réseau local de cette machine."
+    },
+    "webdav": {
+      "sync": {
+        "not_configured": "La synchronisation WebDAV n'est pas configurée.",
+        "disabled": "La synchronisation WebDAV est désactivée."
+      }
+    },
+    "s3": {
+      "sync": {
+        "not_configured": "La synchronisation S3 n'est pas configurée.",
+        "disabled": "La synchronisation S3 est désactivée."
+      }
+    },
+    "sync": {
+      "not_configured": "La synchronisation cloud n'est pas configurée ou pas activée."
+    },
+    "team": {
+      "subscription_not_found": "Abonnement d'équipe introuvable.",
+      "bundle_changed": "Le paquet d'équipe a changé après l'aperçu ; vérifiez-le à nouveau."
+    },
+    "codex_unify": {
+      "live_rewrite_failed": "Le réglage d'historique de session Codex unifié n'a pas été appliqué (échec de la réécriture de la configuration active) : {{detail}}"
+    },
+    "update": {
+      "windows_install_failed": "L'installation de la mise à jour Windows a échoué : {{detail}}. Le nettoyage avant fermeture a déjà été effectué, le proxy ou la prise en charge active peuvent donc être en pause ; redémarrez l'application ou réactivez le proxy, puis réessayez."
+    },
+    "usage": {
+      "modelIdRequired": "L'ID du modèle est obligatoire.",
+      "displayNameRequired": "Le nom d'affichage est obligatoire.",
+      "invalidPrice": "Prix {{label}} invalide : {{value}} ({{detail}})",
+      "negativePrice": "Le prix {{label}} ne doit pas être négatif : {{value}}"
+    },
+    "launch": {
+      "dir_invalid": "Le chemin du dossier contient un saut de ligne.",
+      "dir_not_found": "Dossier introuvable : {{path}}",
+      "not_a_directory": "Ce n'est pas un dossier : {{path}}"
+    }
   }
 }

@@ -4537,5 +4537,89 @@
     "updateTitle": "有可用更新",
     "openUpdate": "詳情",
     "updateBody": "版本 {{version}} 可以安裝。"
+  },
+  "backendErrors": {
+    "OPERATION_FAILED": "{{action}}失敗：{{detail}}",
+    "NOT_FOUND": "{{kind}}不存在：{{id}}",
+    "actions": {
+      "open_folder": "開啟資料夾",
+      "pick_folder": "選擇資料夾",
+      "export_config": "匯出設定",
+      "import_config": "匯入設定",
+      "sync_live_config": "同步目前供應商設定",
+      "open_link": "開啟連結",
+      "open_update_page": "開啟下載頁面",
+      "clipboard": "寫入剪貼簿",
+      "install_tool": "執行安裝程式",
+      "launch_terminal": "開啟終端機",
+      "init_updater": "初始化更新程式",
+      "check_update": "檢查更新",
+      "download_update": "下載更新",
+      "install_update": "安裝更新",
+      "enable_auto_launch": "啟用開機自動啟動",
+      "disable_auto_launch": "停用開機自動啟動"
+    },
+    "kinds": {
+      "provider": "供應商",
+      "skill": "已安裝的 Skill"
+    },
+    "app": {
+      "invalid_type": "無效的應用程式類型：{{app}}"
+    },
+    "config": {
+      "invalid_json": "無效的 JSON 格式：{{detail}}",
+      "invalid_toml": "無效的 TOML 格式：{{detail}}"
+    },
+    "failover": {
+      "proxy_takeover_required": "需要先啟用此應用程式的代理接管，才能開啟故障轉移。",
+      "queue_empty_no_current": "故障轉移佇列為空，且未設定目前供應商，無法開啟故障轉移。",
+      "queue_empty": "故障轉移佇列為空，無法開啟故障轉移。"
+    },
+    "proxy": {
+      "takeover_active": "仍有應用程式處於代理接管狀態，請先在設定中關閉對應的接管，再停止本機路由。"
+    },
+    "switch": {
+      "official_blocked_by_proxy": "代理接管模式下無法切換到官方供應商。"
+    },
+    "remote": {
+      "pairing_needs_lan": "代理只監聽本機位址，手機無法連線；請先將監聽位址改為 0.0.0.0 或區域網路位址。",
+      "no_lan_address": "找不到本機的區域網路位址。"
+    },
+    "webdav": {
+      "sync": {
+        "not_configured": "尚未設定 WebDAV 同步。",
+        "disabled": "WebDAV 同步未啟用。"
+      }
+    },
+    "s3": {
+      "sync": {
+        "not_configured": "尚未設定 S3 同步。",
+        "disabled": "S3 同步未啟用。"
+      }
+    },
+    "sync": {
+      "not_configured": "尚未設定或未啟用雲端同步。"
+    },
+    "team": {
+      "subscription_not_found": "找不到此團隊訂閱。",
+      "bundle_changed": "團隊設定包在預覽後已更新，請重新檢查。"
+    },
+    "codex_unify": {
+      "live_rewrite_failed": "統一 Codex 工作階段歷史開關未生效（live 設定重寫失敗）：{{detail}}"
+    },
+    "update": {
+      "windows_install_failed": "Windows 更新安裝失敗：{{detail}}。已執行結束前清理，代理或 Live 接管可能已暫停；請重新啟動應用程式或重新開啟代理後再試。"
+    },
+    "usage": {
+      "modelIdRequired": "模型 ID 不能為空。",
+      "displayNameRequired": "顯示名稱不能為空。",
+      "invalidPrice": "{{label}} 價格無效：{{value}}（{{detail}}）",
+      "negativePrice": "{{label}} 價格必須為非負數：{{value}}"
+    },
+    "launch": {
+      "dir_invalid": "目錄路徑包含不合法的換行字元。",
+      "dir_not_found": "目錄不存在：{{path}}",
+      "not_a_directory": "選擇的路徑不是資料夾：{{path}}"
+    }
   }
 }

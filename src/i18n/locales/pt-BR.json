@@ -4537,5 +4537,89 @@
     "updateTitle": "Atualização disponível",
     "openUpdate": "Detalhes",
     "updateBody": "A versão {{version}} está pronta para instalar."
+  },
+  "backendErrors": {
+    "OPERATION_FAILED": "Falha ao {{action}}: {{detail}}",
+    "NOT_FOUND": "{{kind}} não encontrado: {{id}}",
+    "actions": {
+      "open_folder": "abrir a pasta",
+      "pick_folder": "escolher uma pasta",
+      "export_config": "exportar a configuração",
+      "import_config": "importar a configuração",
+      "sync_live_config": "sincronizar a configuração ativa",
+      "open_link": "abrir o link",
+      "open_update_page": "abrir a página de download",
+      "clipboard": "copiar para a área de transferência",
+      "install_tool": "executar o instalador",
+      "launch_terminal": "abrir o terminal",
+      "init_updater": "preparar o atualizador",
+      "check_update": "verificar atualizações",
+      "download_update": "baixar a atualização",
+      "install_update": "instalar a atualização",
+      "enable_auto_launch": "ativar a inicialização no login",
+      "disable_auto_launch": "desativar a inicialização no login"
+    },
+    "kinds": {
+      "provider": "Provedor",
+      "skill": "Skill instalada"
+    },
+    "app": {
+      "invalid_type": "Aplicativo desconhecido: {{app}}"
+    },
+    "config": {
+      "invalid_json": "Formato JSON inválido: {{detail}}",
+      "invalid_toml": "Formato TOML inválido: {{detail}}"
+    },
+    "failover": {
+      "proxy_takeover_required": "Ative o controle pelo proxy para este aplicativo antes de ativar o failover.",
+      "queue_empty_no_current": "A fila de failover está vazia e nenhum provedor atual está definido, então não é possível ativar o failover.",
+      "queue_empty": "A fila de failover está vazia, então não é possível ativar o failover."
+    },
+    "proxy": {
+      "takeover_active": "Alguns aplicativos ainda estão sob controle do proxy. Desative o controle deles nas Configurações antes de parar o roteamento local."
+    },
+    "switch": {
+      "official_blocked_by_proxy": "Não é possível mudar para um provedor oficial enquanto o proxy controla o aplicativo."
+    },
+    "remote": {
+      "pairing_needs_lan": "O proxy só escuta nesta máquina, então um celular não consegue se conectar. Altere primeiro o endereço de escuta para 0.0.0.0 ou um endereço da rede local.",
+      "no_lan_address": "Não foi possível encontrar o endereço de rede local desta máquina."
+    },
+    "webdav": {
+      "sync": {
+        "not_configured": "A sincronização WebDAV não está configurada.",
+        "disabled": "A sincronização WebDAV está desativada."
+      }
+    },
+    "s3": {
+      "sync": {
+        "not_configured": "A sincronização S3 não está configurada.",
+        "disabled": "A sincronização S3 está desativada."
+      }
+    },
+    "sync": {
+      "not_configured": "A sincronização na nuvem não está configurada ou não está ativada."
+    },
+    "team": {
+      "subscription_not_found": "Assinatura da equipe não encontrada.",
+      "bundle_changed": "O pacote da equipe mudou após a pré-visualização; verifique-o novamente."
+    },
+    "codex_unify": {
+      "live_rewrite_failed": "A configuração de histórico de sessões unificado do Codex não foi aplicada (falha ao reescrever a configuração ativa): {{detail}}"
+    },
+    "update": {
+      "windows_install_failed": "Falha ao instalar a atualização do Windows: {{detail}}. A limpeza antes de sair já foi executada, então o proxy ou o controle ativo podem estar pausados; reinicie o aplicativo ou ative o proxy novamente e tente outra vez."
+    },
+    "usage": {
+      "modelIdRequired": "O ID do modelo é obrigatório.",
+      "displayNameRequired": "O nome de exibição é obrigatório.",
+      "invalidPrice": "Preço de {{label}} inválido: {{value}} ({{detail}})",
+      "negativePrice": "O preço de {{label}} não pode ser negativo: {{value}}"
+    },
+    "launch": {
+      "dir_invalid": "O caminho da pasta contém uma quebra de linha.",
+      "dir_not_found": "Pasta não encontrada: {{path}}",
+      "not_a_directory": "Não é uma pasta: {{path}}"
+    }
   }
 }

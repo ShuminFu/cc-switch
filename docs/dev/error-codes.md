@@ -22,7 +22,31 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `ALL_PROVIDERS_CIRCUIT_OPEN` | every provider's breaker is open | – |
 | `NO_PROVIDERS_CONFIGURED` | no provider for the app | – |
 | `PROVIDER_LIMIT_EXCEEDED` | spend limit reached | `providers` |
+| `OPERATION_FAILED` | an action failed (`AppError::failed`); `action` is a `backendErrors.actions` key | `action`, `detail` |
+| `NOT_FOUND` | no provider / skill with that id (`AppError::not_found`); `kind` is a `backendErrors.kinds` key | `kind`, `id` |
 | *i18n key* (e.g. `usage_script.timeout`) | `AppError::Localized` | `zh`, `en` |
+| *coded key* (e.g. `failover.queue_empty`) | `AppError::Coded`, see below | per code |
+
+### Coded errors (QA-04)
+
+`AppError::coded(code, english_message, params)` (and the `failed` / `not_found` shorthands above) is the way to report a user-facing error from a command. `message` is English (logs, CLI, local API); the UI's `invoke()` replaces it with `backendErrors.<code>` from the locales, interpolating `params` (`src/lib/errors/codedErrors.ts`). Every code needs that key in **all** locales. `commands/` must not build Chinese error text: `commands::error_text_tests` fails on CJK string literals outside log macros. `AppError::Message` stays for internal errors (join failures, …), in English.
+
+| Code | Meaning | params |
+|---|---|---|
+| `app.invalid_type` | unknown app id | `app` |
+| `config.invalid_json` / `config.invalid_toml` | a config snippet does not parse | `detail` |
+| `failover.proxy_takeover_required` | failover needs the app's proxy takeover first | – |
+| `failover.queue_empty` / `failover.queue_empty_no_current` | nothing to fail over to (and no current provider to add) | – |
+| `proxy.takeover_active` | stopping local routing while an app is still taken over | – |
+| `switch.official_blocked_by_proxy` | switching to an official provider during proxy takeover | – |
+| `remote.pairing_needs_lan` / `remote.no_lan_address` | see *Remote companion* below | – |
+| `webdav.sync.not_configured` / `webdav.sync.disabled` / `s3.sync.not_configured` / `s3.sync.disabled` | WebDAV / S3 sync not set up or turned off | – |
+| `sync.not_configured`, `team.subscription_not_found`, `team.bundle_changed` | see *Sync, teams and backups* below | – |
+| `codex_unify.live_rewrite_failed` | the unified Codex history setting was rolled back | `detail` |
+| `update.windows_install_failed` | the Windows installer failed after the exit cleanup ran | `detail` |
+| `usage.modelIdRequired` / `usage.displayNameRequired` | model pricing without id / name | – |
+| `usage.invalidPrice` / `usage.negativePrice` | a model price does not parse / is negative | `label`, `value` (`detail`) |
+| `launch.dir_invalid` / `launch.dir_not_found` / `launch.not_a_directory` | the terminal working folder is not usable | `path` |
 
 ### Sync, teams and backups (N3)
 

@@ -4537,5 +4537,89 @@
     "updateTitle": "Update available",
     "openUpdate": "Details",
     "updateBody": "Version {{version}} is ready to install."
+  },
+  "backendErrors": {
+    "OPERATION_FAILED": "{{action}} failed: {{detail}}",
+    "NOT_FOUND": "{{kind}} not found: {{id}}",
+    "actions": {
+      "open_folder": "Opening the folder",
+      "pick_folder": "Choosing a folder",
+      "export_config": "Exporting the configuration",
+      "import_config": "Importing the configuration",
+      "sync_live_config": "Syncing the live configuration",
+      "open_link": "Opening the link",
+      "open_update_page": "Opening the download page",
+      "clipboard": "Copying to the clipboard",
+      "install_tool": "Running the installer",
+      "launch_terminal": "Opening the terminal",
+      "init_updater": "Preparing the updater",
+      "check_update": "Checking for updates",
+      "download_update": "Downloading the update",
+      "install_update": "Installing the update",
+      "enable_auto_launch": "Enabling launch at login",
+      "disable_auto_launch": "Disabling launch at login"
+    },
+    "kinds": {
+      "provider": "Provider",
+      "skill": "Installed skill"
+    },
+    "app": {
+      "invalid_type": "Unknown app: {{app}}"
+    },
+    "config": {
+      "invalid_json": "Invalid JSON format: {{detail}}",
+      "invalid_toml": "Invalid TOML format: {{detail}}"
+    },
+    "failover": {
+      "proxy_takeover_required": "Turn on proxy takeover for this app before enabling failover.",
+      "queue_empty_no_current": "The failover queue is empty and no current provider is set, so failover cannot be enabled.",
+      "queue_empty": "The failover queue is empty, so failover cannot be enabled."
+    },
+    "proxy": {
+      "takeover_active": "Some apps are still taken over by the proxy. Turn their takeover off in Settings before stopping local routing."
+    },
+    "switch": {
+      "official_blocked_by_proxy": "Cannot switch to an official provider while the app is taken over by the proxy."
+    },
+    "remote": {
+      "pairing_needs_lan": "The proxy only listens on this machine, so a phone cannot reach it. Set the listen address to 0.0.0.0 or a LAN address first.",
+      "no_lan_address": "Could not find this machine's LAN address."
+    },
+    "webdav": {
+      "sync": {
+        "not_configured": "WebDAV sync is not configured.",
+        "disabled": "WebDAV sync is disabled."
+      }
+    },
+    "s3": {
+      "sync": {
+        "not_configured": "S3 sync is not configured.",
+        "disabled": "S3 sync is disabled."
+      }
+    },
+    "sync": {
+      "not_configured": "Cloud sync is not configured or not enabled."
+    },
+    "team": {
+      "subscription_not_found": "Team subscription not found.",
+      "bundle_changed": "The team bundle changed after the preview; check it again."
+    },
+    "codex_unify": {
+      "live_rewrite_failed": "The unified Codex session history setting did not take effect (rewriting the live config failed): {{detail}}"
+    },
+    "update": {
+      "windows_install_failed": "Installing the Windows update failed: {{detail}}. Cleanup before exit has already run, so the proxy or live takeover may be paused; restart the app or turn the proxy back on, then try again."
+    },
+    "usage": {
+      "modelIdRequired": "Model ID is required.",
+      "displayNameRequired": "Display name is required.",
+      "invalidPrice": "Invalid {{label}} price: {{value}} ({{detail}})",
+      "negativePrice": "The {{label}} price must not be negative: {{value}}"
+    },
+    "launch": {
+      "dir_invalid": "The folder path contains a line break.",
+      "dir_not_found": "Folder not found: {{path}}",
+      "not_a_directory": "Not a folder: {{path}}"
+    }
   }
 }

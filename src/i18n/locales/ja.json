@@ -4537,5 +4537,89 @@
     "updateTitle": "アップデートがあります",
     "openUpdate": "詳細",
     "updateBody": "バージョン {{version}} をインストールできます。"
+  },
+  "backendErrors": {
+    "OPERATION_FAILED": "{{action}}に失敗しました: {{detail}}",
+    "NOT_FOUND": "{{kind}}が見つかりません: {{id}}",
+    "actions": {
+      "open_folder": "フォルダーを開く処理",
+      "pick_folder": "フォルダーの選択",
+      "export_config": "設定のエクスポート",
+      "import_config": "設定のインポート",
+      "sync_live_config": "現在の設定の同期",
+      "open_link": "リンクを開く処理",
+      "open_update_page": "ダウンロードページを開く処理",
+      "clipboard": "クリップボードへのコピー",
+      "install_tool": "インストーラーの実行",
+      "launch_terminal": "ターミナルの起動",
+      "init_updater": "アップデーターの準備",
+      "check_update": "アップデートの確認",
+      "download_update": "アップデートのダウンロード",
+      "install_update": "アップデートのインストール",
+      "enable_auto_launch": "ログイン時の自動起動の有効化",
+      "disable_auto_launch": "ログイン時の自動起動の無効化"
+    },
+    "kinds": {
+      "provider": "プロバイダー",
+      "skill": "インストール済みのスキル"
+    },
+    "app": {
+      "invalid_type": "不明なアプリです: {{app}}"
+    },
+    "config": {
+      "invalid_json": "JSON形式が無効です: {{detail}}",
+      "invalid_toml": "TOML形式が無効です: {{detail}}"
+    },
+    "failover": {
+      "proxy_takeover_required": "フェイルオーバーを有効にする前に、このアプリのプロキシ引き継ぎを有効にしてください。",
+      "queue_empty_no_current": "フェイルオーバーキューが空で、現在のプロバイダーも設定されていないため、フェイルオーバーを有効にできません。",
+      "queue_empty": "フェイルオーバーキューが空のため、フェイルオーバーを有効にできません。"
+    },
+    "proxy": {
+      "takeover_active": "まだプロキシに引き継がれているアプリがあります。ローカルルーティングを停止する前に、設定で該当アプリの引き継ぎをオフにしてください。"
+    },
+    "switch": {
+      "official_blocked_by_proxy": "アプリがプロキシに引き継がれている間は公式プロバイダーに切り替えられません。"
+    },
+    "remote": {
+      "pairing_needs_lan": "プロキシはこのマシンでのみ待ち受けているため、スマートフォンから接続できません。先に待ち受けアドレスを 0.0.0.0 または LAN アドレスに変更してください。",
+      "no_lan_address": "このマシンの LAN アドレスが見つかりません。"
+    },
+    "webdav": {
+      "sync": {
+        "not_configured": "WebDAV 同期が設定されていません。",
+        "disabled": "WebDAV 同期が無効になっています。"
+      }
+    },
+    "s3": {
+      "sync": {
+        "not_configured": "S3 同期が設定されていません。",
+        "disabled": "S3 同期が無効になっています。"
+      }
+    },
+    "sync": {
+      "not_configured": "クラウド同期が設定されていないか、有効になっていません。"
+    },
+    "team": {
+      "subscription_not_found": "チームのサブスクリプションが見つかりません。",
+      "bundle_changed": "プレビュー後にチームバンドルが更新されました。もう一度確認してください。"
+    },
+    "codex_unify": {
+      "live_rewrite_failed": "Codex セッション履歴の統合設定が反映されませんでした（ライブ設定の書き換えに失敗）: {{detail}}"
+    },
+    "update": {
+      "windows_install_failed": "Windows アップデートのインストールに失敗しました: {{detail}}。終了前のクリーンアップは実行済みのため、プロキシやライブ引き継ぎが停止している可能性があります。アプリを再起動するか、プロキシを再度有効にしてからやり直してください。"
+    },
+    "usage": {
+      "modelIdRequired": "モデル ID は必須です。",
+      "displayNameRequired": "表示名は必須です。",
+      "invalidPrice": "{{label}} の価格が無効です: {{value}}（{{detail}}）",
+      "negativePrice": "{{label}} の価格は 0 以上にしてください: {{value}}"
+    },
+    "launch": {
+      "dir_invalid": "フォルダーのパスに改行が含まれています。",
+      "dir_not_found": "フォルダーが見つかりません: {{path}}",
+      "not_a_directory": "フォルダーではありません: {{path}}"
+    }
   }
 }

@@ -22,6 +22,8 @@ export const DOCUMENTED_ERROR_CODES = [
   "ALL_PROVIDERS_CIRCUIT_OPEN",
   "NO_PROVIDERS_CONFIGURED",
   "PROVIDER_LIMIT_EXCEEDED",
+  "OPERATION_FAILED",
+  "NOT_FOUND",
 ] as const;
 
 /** Anchor for localized (`AppError::Localized`, i18n-key) codes. */

@@ -4537,5 +4537,89 @@
     "updateTitle": "Actualización disponible",
     "openUpdate": "Detalles",
     "updateBody": "La versión {{version}} está lista para instalarse."
+  },
+  "backendErrors": {
+    "OPERATION_FAILED": "Error al {{action}}: {{detail}}",
+    "NOT_FOUND": "{{kind}} no encontrado: {{id}}",
+    "actions": {
+      "open_folder": "abrir la carpeta",
+      "pick_folder": "elegir una carpeta",
+      "export_config": "exportar la configuración",
+      "import_config": "importar la configuración",
+      "sync_live_config": "sincronizar la configuración activa",
+      "open_link": "abrir el enlace",
+      "open_update_page": "abrir la página de descarga",
+      "clipboard": "copiar al portapapeles",
+      "install_tool": "ejecutar el instalador",
+      "launch_terminal": "abrir la terminal",
+      "init_updater": "preparar el actualizador",
+      "check_update": "buscar actualizaciones",
+      "download_update": "descargar la actualización",
+      "install_update": "instalar la actualización",
+      "enable_auto_launch": "activar el inicio al iniciar sesión",
+      "disable_auto_launch": "desactivar el inicio al iniciar sesión"
+    },
+    "kinds": {
+      "provider": "Proveedor",
+      "skill": "Skill instalado"
+    },
+    "app": {
+      "invalid_type": "Aplicación desconocida: {{app}}"
+    },
+    "config": {
+      "invalid_json": "Formato JSON no válido: {{detail}}",
+      "invalid_toml": "Formato TOML no válido: {{detail}}"
+    },
+    "failover": {
+      "proxy_takeover_required": "Activa la toma de control del proxy para esta aplicación antes de activar la conmutación por error.",
+      "queue_empty_no_current": "La cola de conmutación por error está vacía y no hay un proveedor actual, así que no se puede activar la conmutación por error.",
+      "queue_empty": "La cola de conmutación por error está vacía, así que no se puede activar la conmutación por error."
+    },
+    "proxy": {
+      "takeover_active": "Algunas aplicaciones siguen bajo el control del proxy. Desactiva su toma de control en Ajustes antes de detener el enrutamiento local."
+    },
+    "switch": {
+      "official_blocked_by_proxy": "No se puede cambiar a un proveedor oficial mientras el proxy controla la aplicación."
+    },
+    "remote": {
+      "pairing_needs_lan": "El proxy solo escucha en este equipo, así que un teléfono no puede conectarse. Cambia primero la dirección de escucha a 0.0.0.0 o a una dirección de la red local.",
+      "no_lan_address": "No se encontró la dirección de red local de este equipo."
+    },
+    "webdav": {
+      "sync": {
+        "not_configured": "La sincronización WebDAV no está configurada.",
+        "disabled": "La sincronización WebDAV está desactivada."
+      }
+    },
+    "s3": {
+      "sync": {
+        "not_configured": "La sincronización S3 no está configurada.",
+        "disabled": "La sincronización S3 está desactivada."
+      }
+    },
+    "sync": {
+      "not_configured": "La sincronización en la nube no está configurada o no está activada."
+    },
+    "team": {
+      "subscription_not_found": "No se encontró la suscripción del equipo.",
+      "bundle_changed": "El paquete del equipo cambió después de la vista previa; revísalo de nuevo."
+    },
+    "codex_unify": {
+      "live_rewrite_failed": "El ajuste de historial de sesiones unificado de Codex no se aplicó (falló la reescritura de la configuración activa): {{detail}}"
+    },
+    "update": {
+      "windows_install_failed": "Error al instalar la actualización de Windows: {{detail}}. La limpieza previa al cierre ya se ejecutó, por lo que el proxy o la toma de control activa pueden estar en pausa; reinicia la aplicación o vuelve a activar el proxy e inténtalo de nuevo."
+    },
+    "usage": {
+      "modelIdRequired": "El ID del modelo es obligatorio.",
+      "displayNameRequired": "El nombre visible es obligatorio.",
+      "invalidPrice": "Precio de {{label}} no válido: {{value}} ({{detail}})",
+      "negativePrice": "El precio de {{label}} no puede ser negativo: {{value}}"
+    },
+    "launch": {
+      "dir_invalid": "La ruta de la carpeta contiene un salto de línea.",
+      "dir_not_found": "Carpeta no encontrada: {{path}}",
+      "not_a_directory": "No es una carpeta: {{path}}"
+    }
   }
 }
