@@ -67,6 +67,13 @@ pub(crate) fn rectifier_retry_should_fail_over(err: &ProxyError) -> bool {
     }
 }
 
+/// Copilot 优化器的分类结果与确定性 request / interaction id
+type CopilotOptimization = (
+    super::copilot_optimizer::CopilotClassification,
+    Option<String>,
+    Option<String>,
+);
+
 /// 一次供应商尝试的固定上下文（REF-12）：整流器在同一供应商上重试时共用
 struct AttemptCtx<'a> {
     app_type: &'a AppType,
@@ -327,6 +334,212 @@ impl RequestForwarder {
                 );
             }
         });
+    }
+
+    /// Codex Responses → Chat Completions 请求体（REF-12：自 `forward` 拆出）：恢复缓存的
+    /// function call、应用上游模型与推理配置、注入 prompt cache key。
+    async fn build_codex_chat_body(
+        &self,
+        provider: &Provider,
+        mapped_body: Value,
+    ) -> Result<Value, ProxyError> {
+        let mut mapped_body = mapped_body;
+        let explicit_prompt_cache_key = mapped_body
+            .get("prompt_cache_key")
+            .and_then(|value| value.as_str())
+            .map(ToString::to_string);
+        let restored = self
+            .codex_chat_history
+            .enrich_request(&mut mapped_body)
+            .await;
+        if restored > 0 {
+            log::debug!(
+                "[Codex] Restored or enriched {restored} cached function call item(s) for Chat upstream"
+            );
+        }
+        super::providers::apply_codex_chat_upstream_model(provider, &mut mapped_body);
+        let reasoning_config =
+            super::providers::resolve_codex_chat_reasoning_config(provider, &mapped_body);
+        let mut chat_body =
+            super::providers::transform_codex_chat::responses_to_chat_completions_with_reasoning(
+                mapped_body,
+                reasoning_config.as_ref(),
+            )?;
+        super::providers::inject_codex_chat_prompt_cache_key(
+            provider,
+            &mut chat_body,
+            explicit_prompt_cache_key.as_deref(),
+            self.session_client_provided
+                .then_some(self.session_id.as_str()),
+        );
+        Ok(chat_body)
+    }
+
+    /// Codex Responses → Anthropic Messages 请求体（REF-12：自 `forward` 拆出）。
+    /// 返回 (请求体, 是否剥离了 [1m] 标记——需要加 context-1m beta 头)。
+    fn build_codex_anthropic_body(
+        &self,
+        provider: &Provider,
+        mapped_body: Value,
+        impersonate_claude_code: bool,
+    ) -> Result<(Value, bool), ProxyError> {
+        let mut one_m = false;
+        let mut mapped_body = mapped_body;
+        super::providers::apply_codex_upstream_model(provider, &mut mapped_body);
+        // Per-provider output ceiling override. Codex does not forward its
+        // `model_max_output_tokens` in the request body, so honor the value
+        // configured on the provider here — it takes precedence over any
+        // request-supplied `max_output_tokens` and over the default below.
+        // Injecting it into the body (rather than overriding after transform)
+        // lets the thinking-budget clamp size its headroom against the real
+        // ceiling too. Kept per-provider to avoid a global large default that
+        // would 400 on low-output-ceiling gateways.
+        if let Some(max_out) = provider
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.max_output_tokens)
+            .filter(|v| *v > 0)
+        {
+            mapped_body["max_output_tokens"] = Value::from(max_out);
+        }
+        // Anthropic requires max_tokens; fall back to this default only when the
+        // Codex request omits max_output_tokens (rare — Codex normally sends it).
+        // Kept conservative so a low-output-ceiling model or relay does not hard-400
+        // on the fallback (a too-high default 400s and is non-retryable); 8192 is
+        // accepted by every current Claude model and virtually all gateways. The
+        // transform clamps any thinking budget below this value.
+        const DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS: u64 = 8192;
+        let mut anthropic_body =
+            super::providers::transform_codex_anthropic::responses_request_to_anthropic(
+                mapped_body,
+                DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS,
+            )?;
+        // Handle the 1M-context marker [1m]: strip the model-name suffix (the
+        // gateway doesn't recognize it) and set the flag so the beta header is
+        // added. apply_codex_upstream_model may have just written back a model
+        // name carrying [1m] from the provider config, so strip it once more on
+        // the final body here.
+        if let Some(model) = anthropic_body.get("model").and_then(|v| v.as_str()) {
+            let stripped = super::model_mapper::strip_one_m_suffix_for_upstream(model);
+            if stripped != model {
+                one_m = true;
+                anthropic_body["model"] = Value::String(stripped.to_string());
+            }
+        }
+        if impersonate_claude_code {
+            prepend_claude_code_system_prompt(&mut anthropic_body);
+        }
+        // Enable Anthropic prompt caching (no beta header required). Reuse the
+        // configured TTL rather than silently forcing 5m on this conversion path.
+        // otherwise system/tools/history are re-sent at full price every round,
+        // inflating cost and first-token latency. The injector handles the
+        // string→array `system` conversion and the new-breakpoint budget.
+        super::cache_injector::inject(
+            &mut anthropic_body,
+            &codex_anthropic_cache_config(&self.optimizer_config),
+        );
+        Ok((anthropic_body, one_m))
+    }
+
+    /// Copilot 优化器（REF-12：自 `forward` 拆出）：先在原始请求体上分类，再清洗孤立
+    /// tool_result、合并 tool_result、剥离 thinking、warmup 降级，并预计算确定性
+    /// request / interaction id。顺序与 copilot-api 对齐，不可调换。
+    fn optimize_copilot_request(
+        &self,
+        mut mapped_body: Value,
+        body: &Value,
+        headers: &axum::http::HeaderMap,
+    ) -> (Value, CopilotOptimization) {
+        // 1. 在原始 body 上分类 — 必须在清洗/合并之前执行
+        //    孤立 tool_result 仍保持 tool_result 类型，分类能正确识别为 agent
+        let has_anthropic_beta = headers.contains_key("anthropic-beta");
+        let classification = super::copilot_optimizer::classify_request(
+            &mapped_body,
+            has_anthropic_beta,
+            self.copilot_optimizer_config.compact_detection,
+            self.copilot_optimizer_config.subagent_detection,
+        );
+
+        log::debug!(
+            "[Copilot] 优化器分类: initiator={}, is_warmup={}, is_compact={}, is_subagent={}",
+            classification.initiator,
+            classification.is_warmup,
+            classification.is_compact,
+            classification.is_subagent
+        );
+
+        // 2. 孤立 tool_result 清理 — 分类完成后再清洗
+        //    防止上游 API 因不匹配的 tool_result 报错导致重试/重复计费
+        mapped_body = super::copilot_optimizer::sanitize_orphan_tool_results(mapped_body);
+
+        // 3. Tool result 合并 — 将 [tool_result, text] 变为 [tool_result(含text)]
+        if self.copilot_optimizer_config.tool_result_merging {
+            mapped_body = super::copilot_optimizer::merge_tool_results(mapped_body);
+        }
+
+        // 3.5. 主动剥离 thinking block — Copilot 走 OpenAI 兼容端点不识别该块
+        //      避免上游拒绝后由 rectifier 反应式重试（首次请求已消耗 quota）
+        if self.copilot_optimizer_config.strip_thinking {
+            mapped_body = super::copilot_optimizer::strip_thinking_blocks(mapped_body);
+        }
+
+        // 4. Warmup 小模型降级
+        if self.copilot_optimizer_config.warmup_downgrade && classification.is_warmup {
+            log::info!(
+                "[Copilot] Warmup 请求降级到模型: {}",
+                self.copilot_optimizer_config.warmup_model
+            );
+            mapped_body["model"] = serde_json::json!(&self.copilot_optimizer_config.warmup_model);
+        }
+
+        // 预计算确定性 Request ID（在 body 被 move 之前）
+        // Session 提取优先级（与 session.rs extract_from_metadata 对齐）：
+        //   1. metadata.user_id 中的 _session_ 后缀
+        //   2. metadata.session_id（直接字段）
+        //   3. raw metadata.user_id（整串 fallback）
+        //   4. x-session-id header
+        let metadata = body.get("metadata");
+        let session_id = metadata
+            .and_then(|m| m.get("user_id"))
+            .and_then(|v| v.as_str())
+            .and_then(super::session::parse_session_from_user_id)
+            .or_else(|| {
+                metadata
+                    .and_then(|m| m.get("session_id"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            })
+            .or_else(|| {
+                metadata
+                    .and_then(|m| m.get("user_id"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            })
+            .or_else(|| {
+                headers
+                    .get("x-session-id")
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_default();
+        let det_request_id = if self.copilot_optimizer_config.deterministic_request_id {
+            Some(super::copilot_optimizer::deterministic_request_id(
+                &mapped_body,
+                &session_id,
+            ))
+        } else {
+            None
+        };
+
+        // 从 session ID 派生稳定的 interaction ID（同一主对话共享）
+        let interaction_id = super::copilot_optimizer::deterministic_interaction_id(&session_id);
+        (
+            mapped_body,
+            (classification, det_request_id, interaction_id),
+        )
     }
 
     /// 整流后在同一供应商上重试一次（REF-12：媒体降级、thinking 签名、budget 三条路径共用）。
@@ -1160,96 +1373,10 @@ impl RequestForwarder {
         //   2. 再清洗孤立 tool_result（防止上游 API 报错）
         //   3. 再合并 tool_result + text（减少 premium 计费）
         let copilot_optimization = if is_copilot && self.copilot_optimizer_config.enabled {
-            // 1. 在原始 body 上分类 — 必须在清洗/合并之前执行
-            //    孤立 tool_result 仍保持 tool_result 类型，分类能正确识别为 agent
-            let has_anthropic_beta = headers.contains_key("anthropic-beta");
-            let classification = super::copilot_optimizer::classify_request(
-                &mapped_body,
-                has_anthropic_beta,
-                self.copilot_optimizer_config.compact_detection,
-                self.copilot_optimizer_config.subagent_detection,
-            );
-
-            log::debug!(
-                "[Copilot] 优化器分类: initiator={}, is_warmup={}, is_compact={}, is_subagent={}",
-                classification.initiator,
-                classification.is_warmup,
-                classification.is_compact,
-                classification.is_subagent
-            );
-
-            // 2. 孤立 tool_result 清理 — 分类完成后再清洗
-            //    防止上游 API 因不匹配的 tool_result 报错导致重试/重复计费
-            mapped_body = super::copilot_optimizer::sanitize_orphan_tool_results(mapped_body);
-
-            // 3. Tool result 合并 — 将 [tool_result, text] 变为 [tool_result(含text)]
-            if self.copilot_optimizer_config.tool_result_merging {
-                mapped_body = super::copilot_optimizer::merge_tool_results(mapped_body);
-            }
-
-            // 3.5. 主动剥离 thinking block — Copilot 走 OpenAI 兼容端点不识别该块
-            //      避免上游拒绝后由 rectifier 反应式重试（首次请求已消耗 quota）
-            if self.copilot_optimizer_config.strip_thinking {
-                mapped_body = super::copilot_optimizer::strip_thinking_blocks(mapped_body);
-            }
-
-            // 4. Warmup 小模型降级
-            if self.copilot_optimizer_config.warmup_downgrade && classification.is_warmup {
-                log::info!(
-                    "[Copilot] Warmup 请求降级到模型: {}",
-                    self.copilot_optimizer_config.warmup_model
-                );
-                mapped_body["model"] =
-                    serde_json::json!(&self.copilot_optimizer_config.warmup_model);
-            }
-
-            // 预计算确定性 Request ID（在 body 被 move 之前）
-            // Session 提取优先级（与 session.rs extract_from_metadata 对齐）：
-            //   1. metadata.user_id 中的 _session_ 后缀
-            //   2. metadata.session_id（直接字段）
-            //   3. raw metadata.user_id（整串 fallback）
-            //   4. x-session-id header
-            let metadata = body.get("metadata");
-            let session_id = metadata
-                .and_then(|m| m.get("user_id"))
-                .and_then(|v| v.as_str())
-                .and_then(super::session::parse_session_from_user_id)
-                .or_else(|| {
-                    metadata
-                        .and_then(|m| m.get("session_id"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                })
-                .or_else(|| {
-                    metadata
-                        .and_then(|m| m.get("user_id"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                })
-                .or_else(|| {
-                    headers
-                        .get("x-session-id")
-                        .and_then(|v| v.to_str().ok())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                })
-                .unwrap_or_default();
-            let det_request_id = if self.copilot_optimizer_config.deterministic_request_id {
-                Some(super::copilot_optimizer::deterministic_request_id(
-                    &mapped_body,
-                    &session_id,
-                ))
-            } else {
-                None
-            };
-
-            // 从 session ID 派生稳定的 interaction ID（同一主对话共享）
-            let interaction_id =
-                super::copilot_optimizer::deterministic_interaction_id(&session_id);
-
-            Some((classification, det_request_id, interaction_id))
+            let (optimized, optimization) =
+                self.optimize_copilot_request(mapped_body, body, headers);
+            mapped_body = optimized;
+            Some(optimization)
         } else {
             None
         };
@@ -1376,90 +1503,14 @@ impl RequestForwarder {
 
         // 转换请求体（如果需要）
         let mut request_body = if codex_responses_to_chat {
-            let mut mapped_body = mapped_body;
-            let explicit_prompt_cache_key = mapped_body
-                .get("prompt_cache_key")
-                .and_then(|value| value.as_str())
-                .map(ToString::to_string);
-            let restored = self
-                .codex_chat_history
-                .enrich_request(&mut mapped_body)
-                .await;
-            if restored > 0 {
-                log::debug!(
-                    "[Codex] Restored or enriched {restored} cached function call item(s) for Chat upstream"
-                );
-            }
-            super::providers::apply_codex_chat_upstream_model(provider, &mut mapped_body);
-            let reasoning_config =
-                super::providers::resolve_codex_chat_reasoning_config(provider, &mapped_body);
-            let mut chat_body = super::providers::transform_codex_chat::responses_to_chat_completions_with_reasoning(
-                mapped_body,
-                reasoning_config.as_ref(),
-            )?;
-            super::providers::inject_codex_chat_prompt_cache_key(
-                provider,
-                &mut chat_body,
-                explicit_prompt_cache_key.as_deref(),
-                self.session_client_provided
-                    .then_some(self.session_id.as_str()),
-            );
-            chat_body
+            self.build_codex_chat_body(provider, mapped_body).await?
         } else if codex_responses_to_anthropic {
-            let mut mapped_body = mapped_body;
-            super::providers::apply_codex_upstream_model(provider, &mut mapped_body);
-            // Per-provider output ceiling override. Codex does not forward its
-            // `model_max_output_tokens` in the request body, so honor the value
-            // configured on the provider here — it takes precedence over any
-            // request-supplied `max_output_tokens` and over the default below.
-            // Injecting it into the body (rather than overriding after transform)
-            // lets the thinking-budget clamp size its headroom against the real
-            // ceiling too. Kept per-provider to avoid a global large default that
-            // would 400 on low-output-ceiling gateways.
-            if let Some(max_out) = provider
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.max_output_tokens)
-                .filter(|v| *v > 0)
-            {
-                mapped_body["max_output_tokens"] = Value::from(max_out);
-            }
-            // Anthropic requires max_tokens; fall back to this default only when the
-            // Codex request omits max_output_tokens (rare — Codex normally sends it).
-            // Kept conservative so a low-output-ceiling model or relay does not hard-400
-            // on the fallback (a too-high default 400s and is non-retryable); 8192 is
-            // accepted by every current Claude model and virtually all gateways. The
-            // transform clamps any thinking budget below this value.
-            const DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS: u64 = 8192;
-            let mut anthropic_body =
-                super::providers::transform_codex_anthropic::responses_request_to_anthropic(
-                    mapped_body,
-                    DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS,
-                )?;
-            // Handle the 1M-context marker [1m]: strip the model-name suffix (the
-            // gateway doesn't recognize it) and set the flag so the beta header is
-            // added. apply_codex_upstream_model may have just written back a model
-            // name carrying [1m] from the provider config, so strip it once more on
-            // the final body here.
-            if let Some(model) = anthropic_body.get("model").and_then(|v| v.as_str()) {
-                let stripped = super::model_mapper::strip_one_m_suffix_for_upstream(model);
-                if stripped != model {
-                    codex_anthropic_one_m = true;
-                    anthropic_body["model"] = Value::String(stripped.to_string());
-                }
-            }
-            if codex_impersonate_claude_code {
-                prepend_claude_code_system_prompt(&mut anthropic_body);
-            }
-            // Enable Anthropic prompt caching (no beta header required). Reuse the
-            // configured TTL rather than silently forcing 5m on this conversion path.
-            // otherwise system/tools/history are re-sent at full price every round,
-            // inflating cost and first-token latency. The injector handles the
-            // string→array `system` conversion and the new-breakpoint budget.
-            super::cache_injector::inject(
-                &mut anthropic_body,
-                &codex_anthropic_cache_config(&self.optimizer_config),
-            );
+            let (anthropic_body, one_m) = self.build_codex_anthropic_body(
+                provider,
+                mapped_body,
+                codex_impersonate_claude_code,
+            )?;
+            codex_anthropic_one_m = one_m;
             anthropic_body
         } else if needs_transform {
             if adapter.name() == "Claude" {
