@@ -5,6 +5,7 @@ import type { WebDavSyncSettings } from "@/types";
 import { detectWebdavPreset, WEBDAV_PRESETS } from "./syncPresets";
 import { formatDbCompatVersion } from "./syncShared";
 import { useSyncBackend, type SyncBackendApi } from "./useSyncBackend";
+import { formatDateTime } from "@/lib/locale";
 
 const WEBDAV_API: SyncBackendApi<WebDavSyncSettings> = {
   testConnection: (settings, preserveEmptyPassword) =>
@@ -230,9 +231,7 @@ export function useWebdavSyncState({
     hasSavedConfig: Boolean(
       config?.baseUrl?.trim() && config?.username?.trim(),
     ),
-    lastSyncDisplay: lastSyncAt
-      ? new Date(lastSyncAt * 1000).toLocaleString()
-      : null,
+    lastSyncDisplay: lastSyncAt ? formatDateTime(lastSyncAt * 1000) : null,
     lastError,
     showAutoSyncError:
       !!lastError && config?.status?.lastErrorSource === "auto",

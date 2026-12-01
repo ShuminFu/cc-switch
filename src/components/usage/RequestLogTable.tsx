@@ -46,6 +46,7 @@ import {
   getLocaleFromLanguage,
   parseFiniteNumber,
 } from "./format";
+import {} from "@/lib/locale";
 
 /** UX-06: status filter of the log table (class and/or exact code). */
 export interface LogStatusFilter {
@@ -391,7 +392,7 @@ export function RequestLogTable({
                                 className="tabular-nums"
                                 title={
                                   isCacheInclusive
-                                    ? `Raw: ${log.inputTokens.toLocaleString()}`
+                                    ? `Raw: ${fmtInt(log.inputTokens, locale)}`
                                     : undefined
                                 }
                               >

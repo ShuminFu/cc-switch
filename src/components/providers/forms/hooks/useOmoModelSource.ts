@@ -7,6 +7,7 @@ import type { OpenCodeProviderConfig } from "@/types";
 import { OPENCODE_PRESET_MODEL_VARIANTS } from "@/config/opencodeProviderPresets";
 import { parseOpencodeConfigStrict } from "../helpers/opencodeFormUtils";
 import { logger } from "@/lib/log";
+import { compareStrings } from "@/lib/locale";
 
 interface UseOmoModelSourceParams {
   isOmoCategory: boolean;
@@ -221,7 +222,7 @@ export function useOmoModelSource({
     return {
       options: Array.from(dedupedOptions.entries())
         .map(([value, label]) => ({ value, label }))
-        .sort((a, b) => a.label.localeCompare(b.label, "zh-CN")),
+        .sort((a, b) => compareStrings(a.label, b.label)),
       variantsMap,
       presetMetaMap,
       parseFailedProviders,

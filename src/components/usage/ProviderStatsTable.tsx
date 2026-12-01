@@ -11,6 +11,7 @@ import { useProviderStats } from "@/lib/query/usage";
 import { fmtUsd } from "./format";
 import type { UsageRangeSelection } from "@/types/usage";
 import { QueryError, hasBlockingError } from "@/components/common/QueryState";
+import { formatNumber } from "@/lib/locale";
 
 interface ProviderStatsTableProps {
   range: UsageRangeSelection;
@@ -83,10 +84,10 @@ export function ProviderStatsTable({
                   {stat.providerName}
                 </TableCell>
                 <TableCell className="text-right">
-                  {stat.requestCount.toLocaleString()}
+                  {formatNumber(stat.requestCount)}
                 </TableCell>
                 <TableCell className="text-right">
-                  {stat.totalTokens.toLocaleString()}
+                  {formatNumber(stat.totalTokens)}
                 </TableCell>
                 <TableCell className="text-right">
                   {fmtUsd(stat.totalCost, 4)}

@@ -54,6 +54,25 @@ const appIdComparisonSelectors = ["appId", "appType"].flatMap((name) =>
   }),
 );
 
+// I18N-05: format numbers/dates in the UI language (src/lib/locale.ts,
+// useAppLocale), never the OS locale, and don't hard-code a collation
+const localeSelectors = [
+  {
+    selector:
+      "CallExpression[callee.property.name=/^toLocale(Date|Time)?String$/][arguments.length=0]",
+    message:
+      "Bare toLocaleString() uses the OS locale; use useAppLocale() / formatNumber / formatDateTime from src/lib/locale.ts.",
+  },
+  {
+    selector:
+      "CallExpression[callee.property.name='localeCompare'][arguments.1.type='Literal']",
+    message:
+      "Don't hard-code a collation locale; use compareStrings() / useAppLocale().compare.",
+  },
+];
+
+const baseSyntaxSelectors = [...queryKeySelectors, ...localeSelectors];
+
 export default tseslint.config(
   {
     ignores: [
@@ -100,7 +119,7 @@ export default tseslint.config(
       ],
       "@typescript-eslint/no-empty-object-type": "off",
       "no-empty-pattern": "off",
-      "no-restricted-syntax": ["error", ...queryKeySelectors],
+      "no-restricted-syntax": ["error", ...baseSyntaxSelectors],
       // REF-19: log through src/lib/log.ts (levels + backend forwarding)
       "no-console": "error",
       // REF-18: all backend calls go through the typed wrappers in src/lib/api
@@ -131,7 +150,7 @@ export default tseslint.config(
     rules: {
       "no-restricted-syntax": [
         "error",
-        ...queryKeySelectors,
+        ...baseSyntaxSelectors,
         ...appIdComparisonSelectors,
       ],
     },
@@ -139,7 +158,7 @@ export default tseslint.config(
   {
     // The adapter registry and app-trait tables are where per-app facts live
     files: ["src/components/providers/forms/adapters/**/*.{ts,tsx}"],
-    rules: { "no-restricted-syntax": ["error", ...queryKeySelectors] },
+    rules: { "no-restricted-syntax": ["error", ...baseSyntaxSelectors] },
   },
   {
     // Only the API layer calls invoke directly

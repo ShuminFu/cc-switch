@@ -6,6 +6,7 @@ import { Database, FileText, RefreshCw, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import { toast } from "sonner";
+import { formatNumber } from "@/lib/locale";
 
 interface DataSourceBarProps {
   refreshIntervalMs: number;
@@ -80,7 +81,7 @@ export function DataSourceBar({ refreshIntervalMs }: DataSourceBarProps) {
               })}
             </span>
             <span className="font-mono font-medium text-foreground/80">
-              {source.requestCount.toLocaleString()}
+              {formatNumber(source.requestCount)}
             </span>
           </div>
         ))}

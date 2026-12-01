@@ -44,6 +44,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { formatDateTime } from "@/lib/locale";
 
 interface UnifiedSkillsPanelProps {
   onOpenDiscovery: () => void;
@@ -62,7 +63,7 @@ function formatSkillBackupDate(unixSeconds: number): string {
   const date = new Date(unixSeconds * 1000);
   return Number.isNaN(date.getTime())
     ? String(unixSeconds)
-    : date.toLocaleString();
+    : formatDateTime(date);
 }
 
 const UnifiedSkillsPanel = React.forwardRef<

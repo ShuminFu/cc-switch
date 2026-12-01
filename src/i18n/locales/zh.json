@@ -488,7 +488,7 @@
       "deleteFailed": "删除失败",
       "deleteConfirmTitle": "确认删除备份",
       "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。",
-      "restoreUnresolvedSecrets": "此备份包含 {{count}} 个本机钥匙串密钥库无法解析的 API 密钥引用。恢复后这些密钥将为空，需重新填写。"
+      "restoreUnresolvedSecrets_other": "此备份包含 {{count}} 个本机钥匙串密钥库无法解析的 API 密钥引用。恢复后这些密钥将为空，需重新填写。"
     },
     "webdavSync": {
       "title": "WebDAV 云同步",
@@ -720,9 +720,9 @@
       "ccSwitchHint": "技能存储在 ~/.cc-switch/skills/，由 CC Switch 统一管理并同步到各应用。",
       "unifiedHint": "技能存储在 ~/.agents/skills/，遵循 Agent Skills 开放标准。兼容的工具（Claude Code、Codex、Gemini CLI 等）可直接发现此目录中的技能。",
       "confirmTitle": "迁移技能存储",
-      "confirmMessage": "将移动 {{count}} 个技能到新位置，是否继续？",
-      "migrationSuccess": "已成功迁移 {{count}} 个技能",
-      "migrationPartial": "迁移了 {{migrated}} 个技能，{{errors}} 个失败，请查看日志"
+      "confirmMessage_other": "将移动 {{count}} 个技能到新位置，是否继续？",
+      "migrationSuccess_other": "已成功迁移 {{count}} 个技能",
+      "migrationPartial_other": "迁移了 {{count}} 个技能，{{errors}} 个失败，请查看日志"
     },
     "skillSync": {
       "title": "Skills 同步方式",
@@ -816,7 +816,7 @@
     "toolInstall": "安装",
     "toolUpdate": "升级",
     "toolReady": "已就绪",
-    "toolActionDone": "{{count}} 个工具{{action}}完成",
+    "toolActionDone_other": "{{count}} 个工具{{action}}完成",
     "toolActionPartial": "{{succeeded}} 个{{action}}成功，{{failed}} 个失败",
     "toolActionFailed": "安装/升级命令执行失败",
     "toolNotRunnable": "已安装但无法运行（未探测到版本）",
@@ -935,11 +935,11 @@
       "description": "检查实时配置、代理接管、环境变量、数据库与文件权限",
       "running": "正在检查…",
       "allGood": "一切正常",
-      "problems": "发现 {{count}} 个问题",
+      "problems_other": "发现 {{count}} 个问题",
       "rerun": "重新检查",
       "copyReport": "复制报告",
       "reportCopied": "诊断报告已复制（已隐藏密钥）",
-      "fixedPermissions": "已收紧 {{count}} 个文件的权限",
+      "fixedPermissions_other": "已收紧 {{count}} 个文件的权限",
       "proxyStarted": "代理已启动",
       "fix": {
         "fixPermissions": "修复权限",
@@ -999,9 +999,9 @@
       "diagnosticsSaved": "诊断包已保存（已移除密钥）：{{path}}"
     },
     "syncEndpointChanges": {
-      "title": "同步修改了 {{count}} 个供应商的端点，请确认这些地址符合预期：",
+      "title_other": "同步修改了 {{count}} 个供应商的端点，请确认这些地址符合预期：",
       "reviewTitle": "确认端点变更",
-      "reviewContent": "远端快照会把 {{count}} 个现有供应商指向不同的主机，目前尚未应用任何更改。",
+      "reviewContent_other": "远端快照会把 {{count}} 个现有供应商指向不同的主机，目前尚未应用任何更改。",
       "reviewHint": "如果你不认识这些主机，请取消：被入侵的同步远端可能借此窃取你的 API Key。",
       "reviewConfirm": "应用快照",
       "added": "新增供应商",
@@ -1019,7 +1019,7 @@
       "modeKeychain": "API 密钥已使用系统钥匙串中的密钥加密",
       "modeDatabase": "API 密钥保存在数据库中（未启用钥匙串存储）",
       "modeKeyUnavailable": "密钥不可用：无法使用系统钥匙串，API 密钥仍保存在数据库中",
-      "unresolved": "有 {{count}} 个已保存的 API 密钥指向本机无法打开的密钥库，读取时将为空。",
+      "unresolved_other": "有 {{count}} 个已保存的 API 密钥指向本机无法打开的密钥库，读取时将为空。",
       "recovery": "恢复方法：从原机器恢复钥匙串条目，或在供应商设置中重新填写这些密钥。"
     },
     "syncConflict": {
@@ -1034,7 +1034,7 @@
       "bannerTitle": "同步已暂停：远端已在另一台设备上被修改"
     },
     "syncMcpChanges": {
-      "content": "远端快照会新增或修改 {{count}} 个 MCP 服务器命令。它们会在下次启动 CLI 时在本机运行：",
+      "content_other": "远端快照会新增或修改 {{count}} 个 MCP 服务器命令。它们会在下次启动 CLI 时在本机运行：",
       "added": "新增",
       "changed": "已修改",
       "risky": "会运行 shell 或下载并运行脚本",
@@ -1134,9 +1134,6 @@
     "clickToCopyPath": "点击复制路径",
     "tocTitle": "对话目录",
     "justNow": "刚刚",
-    "minutesAgo": "{{count}} 分钟前",
-    "hoursAgo": "{{count}} 小时前",
-    "daysAgo": "{{count}} 天前",
     "roleUser": "用户",
     "roleSystem": "系统",
     "roleTool": "工具",
@@ -1358,7 +1355,7 @@
     "authFailed": "认证失败: {{error}}",
     "authTimeout": "认证超时，请重试",
     "tokenExpired": "令牌已过期，请重新认证",
-    "accountCount": "{{count}} 个账号",
+    "accountCount_other": "{{count}} 个账号",
     "selectAccount": "选择账号",
     "selectAccountPlaceholder": "选择一个 GitHub 账号",
     "useDefaultAccount": "使用默认账号",
@@ -1385,7 +1382,7 @@
     "loginRequired": "请先登录 ChatGPT 账号",
     "waitingForAuth": "等待授权中...",
     "enterCode": "请在浏览器中输入以下验证码：",
-    "accountCount": "{{count}} 个账号",
+    "accountCount_other": "{{count}} 个账号",
     "selectAccount": "选择账号",
     "selectAccountPlaceholder": "选择一个 ChatGPT 账号",
     "useDefaultAccount": "使用默认账号",
@@ -1697,9 +1694,6 @@
     "used": "已使用：",
     "remaining": "剩余：",
     "justNow": "刚刚",
-    "minutesAgo": "{{count}} 分钟前",
-    "hoursAgo": "{{count}} 小时前",
-    "daysAgo": "{{count}} 天前",
     "multiplePlans": "{{count}} 个套餐",
     "expand": "展开",
     "collapse": "收起",
@@ -1949,7 +1943,7 @@
     "addCodexServer": "新增 Codex MCP",
     "editCodexServer": "编辑 Codex MCP",
     "configPath": "配置路径",
-    "serverCount": "已配置 {{count}} 个 MCP 服务器",
+    "serverCount_other": "已配置 {{count}} 个 MCP 服务器",
     "enabledCount": "已启用 {{count}} 个",
     "template": {
       "fetch": "快速模板：mcp-fetch"
@@ -2139,7 +2133,7 @@
     "deleteFailed": "删除项目失败: {{detail}}",
     "applySuccess": "项目已应用",
     "applyFailed": "应用项目失败: {{detail}}",
-    "applyWarnings": "项目已应用，{{warningCount}} 条警告：\n{{details}}",
+    "applyWarnings_other": "项目已应用，{{count}} 条警告：\n{{details}}",
     "clearSuccess": "已切换为不使用项目",
     "directoryRules": {
       "title": "目录规则",
@@ -2395,7 +2389,7 @@
     },
     "confirm": {
       "title": "确认删除环境变量",
-      "message": "确定要删除 {{count}} 个环境变量吗？",
+      "message_other": "确定要删除 {{count}} 个环境变量吗？",
       "backupNotice": "删除前将自动备份,您可以稍后恢复。删除后需要重启应用或终端才能生效。",
       "confirm": "确认删除"
     },
@@ -2427,8 +2421,8 @@
     "installFailed": "安装失败",
     "uninstallSuccess": "技能 {{name}} 已卸载",
     "uninstallFailed": "卸载失败",
-    "uninstallWithWarnings": "技能 {{name}} 已卸载，但有 {{count}} 个应用目录未能清理",
-    "updateWithWarnings": "技能 {{name}} 已更新，但同步到 {{count}} 个应用失败",
+    "uninstallWithWarnings_other": "技能 {{name}} 已卸载，但有 {{count}} 个应用目录未能清理",
+    "updateWithWarnings_other": "技能 {{name}} 已更新，但同步到 {{count}} 个应用失败",
     "update": "更新",
     "updating": "更新中...",
     "updateAvailable": "可更新",
@@ -2437,10 +2431,10 @@
     "checkUpdates": "检查更新",
     "checkingUpdates": "检查中...",
     "noUpdates": "所有技能已是最新版本",
-    "updatesFound": "发现 {{count}} 个技能有可用更新",
+    "updatesFound_other": "发现 {{count}} 个技能有可用更新",
     "updateAll": "全部更新 ({{count}})",
     "updatingAll": "更新中...",
-    "updateAllSuccess": "已成功更新 {{count}} 个技能",
+    "updateAllSuccess_other": "已成功更新 {{count}} 个技能",
     "error": {
       "skillNotFound": "技能不存在：{{directory}}",
       "missingRepoInfo": "缺少仓库信息（owner 或 name）",
@@ -2578,7 +2572,7 @@
     "promptImportSuccess": "提示词导入成功",
     "promptImportSuccessDescription": "已导入提示词: {{name}}",
     "mcpImportSuccess": "MCP Servers 导入成功",
-    "mcpImportSuccessDescription": "成功导入 {{count}} 个服务器",
+    "mcpImportSuccessDescription_other": "成功导入 {{count}} 个服务器",
     "mcpPartialSuccess": "部分导入成功",
     "mcpPartialSuccessDescription": "成功: {{success}}, 失败: {{failed}}",
     "skillImportSuccess": "Skill 仓库添加成功",
@@ -2618,8 +2612,8 @@
       "command": "命令",
       "envKeys": "环境变量",
       "riskyCommand": "该服务器会运行 shell 解释器或下载并执行脚本。请仅在信任来源时导入。",
-      "mergeExisting": "同时为目标应用启用 {{count}} 个已存在的服务器（不会修改其配置）",
-      "skippedExisting": "{{count}} 个已存在的 MCP 服务器保持不变",
+      "mergeExisting_other": "同时为目标应用启用 {{count}} 个已存在的服务器（不会修改其配置）",
+      "skippedExisting_other": "{{count}} 个已存在的 MCP 服务器保持不变",
       "revealValue": "显示 {{key}} 的值",
       "hideValue": "隐藏 {{key}} 的值"
     },
@@ -2647,7 +2641,7 @@
     "usageBaseUrl": "用量查询地址",
     "usageAutoInterval": "自动查询",
     "usageAutoIntervalValue": "每 {{minutes}} 分钟",
-    "queuePosition": "此后还有 {{count}} 个链接等待处理",
+    "queuePosition_other": "此后还有 {{count}} 个链接等待处理",
     "remoteFetchConsent": "此链接将从 {{host}} 下载配置。在你允许之前不会发起任何请求。",
     "fetchRemoteConfig": "获取配置",
     "fetchingConfig": "正在获取配置…",
@@ -2677,7 +2671,7 @@
   },
   "migration": {
     "success": "配置迁移成功",
-    "skillsSuccess": "已自动导入 {{count}} 个技能到统一管理",
+    "skillsSuccess_other": "已自动导入 {{count}} 个技能到统一管理",
     "skillsFailed": "自动导入技能失败",
     "skillsFailedDescription": "请打开 Skills 页面点击“导入已有”手动导入（或重启后再试）。"
   },

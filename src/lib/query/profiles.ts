@@ -138,7 +138,7 @@ export const useApplyProfileMutation = () => {
       if (warnings.length > 0) {
         toast.warning(
           t("profiles.applyWarnings", {
-            warningCount: warnings.length,
+            count: warnings.length,
             details: warnings.join("\n"),
           }),
           { closeButton: true, duration: 10000 },

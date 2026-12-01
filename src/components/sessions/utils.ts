@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
 import { createElement } from "react";
 import { SessionMeta } from "@/types";
+import {
+  formatDate,
+  formatDateTime,
+  formatRelativeTime as formatRelativeTimeIntl,
+} from "@/lib/locale";
 
 const CODEX_IDE_CONTEXT_PREFIX = "# Context from my IDE setup:";
 const CODEX_REQUEST_MARKER = "my request for codex";
@@ -88,25 +93,20 @@ export const getBaseName = (value?: string | null) => {
 
 export const formatTimestamp = (value?: number) => {
   if (!value) return "";
-  return new Date(value).toLocaleString();
+  return formatDateTime(value);
 };
 
 export const formatRelativeTime = (
   value: number | undefined,
   t: (key: string, options?: Record<string, unknown>) => string,
+  now: number = Date.now(),
 ) => {
   if (!value) return "";
-  const now = Date.now();
   const diff = now - value;
-  const minutes = Math.floor(diff / 60000);
-  const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-
-  if (minutes < 1) return t("sessionManager.justNow");
-  if (minutes < 60) return t("sessionManager.minutesAgo", { count: minutes });
-  if (hours < 24) return t("sessionManager.hoursAgo", { count: hours });
-  if (days < 7) return t("sessionManager.daysAgo", { count: days });
-  return new Date(value).toLocaleDateString();
+  if (diff < 60000) return t("sessionManager.justNow");
+  if (diff < 7 * 86400000)
+    return formatRelativeTimeIntl(value, undefined, now, "day");
+  return formatDate(value);
 };
 
 export const getProviderLabel = (

@@ -25,6 +25,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { useQuery } from "@tanstack/react-query";
 import { settingsApi } from "@/lib/api/settings";
 import { queryKeys } from "@/lib/query/keys";
+import { formatDateTime } from "@/lib/locale";
 
 interface BackupListSectionProps {
   backupIntervalHours?: number;
@@ -43,8 +44,7 @@ function formatBytes(bytes: number): string {
 
 function formatBackupDate(isoString: string): string {
   try {
-    const date = new Date(isoString);
-    return date.toLocaleString();
+    return formatDateTime(isoString) || isoString;
   } catch {
     return isoString;
   }

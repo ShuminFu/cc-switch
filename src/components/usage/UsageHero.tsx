@@ -30,6 +30,7 @@ import {
   type UsageSummaryByApp,
 } from "@/types/usage";
 import { QueryError, hasBlockingError } from "@/components/common/QueryState";
+import { formatNumber } from "@/lib/locale";
 
 interface UsageHeroProps {
   range: UsageRangeSelection;
@@ -283,9 +284,9 @@ export function UsageHero({
                   <div className="flex items-baseline gap-2">
                     <span
                       className="text-2xl md:text-3xl font-bold tabular-nums tracking-tight leading-none"
-                      title={realTotal.toLocaleString()}
+                      title={formatNumber(realTotal)}
                     >
-                      {realTotal.toLocaleString()}
+                      {formatNumber(realTotal)}
                     </span>
                     <span className="text-xs text-muted-foreground font-medium bg-muted/40 px-1.5 py-0.5 rounded-md">
                       ≈ {formatTokensShort(realTotal, lang, 2)}
@@ -301,7 +302,7 @@ export function UsageHero({
                   </span>
                   <span className="font-semibold flex items-center gap-1.5 text-sm tabular-nums">
                     <Activity className="h-3.5 w-3.5 text-blue-500" />
-                    {requests.toLocaleString()}
+                    {formatNumber(requests)}
                   </span>
                 </div>
                 <div className="w-px h-8 bg-border/60" />

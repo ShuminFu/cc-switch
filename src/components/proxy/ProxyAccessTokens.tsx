@@ -10,6 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { proxyApi, type ProxyClientToken } from "@/lib/api/proxy";
 import { queryKeys } from "@/lib/query/keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { formatDateTime } from "@/lib/locale";
 
 const ACCESS_TOKEN_KEY = queryKeys.proxy.accessToken;
 const LAN_ENABLED_KEY = queryKeys.proxy.lanClientsEnabled;
@@ -235,9 +236,7 @@ export function ProxyAccessTokens() {
                 <p className="text-xs text-muted-foreground">
                   {client.lastUsedAt
                     ? t("proxy.accessToken.lastUsed", {
-                        time: new Date(
-                          client.lastUsedAt * 1000,
-                        ).toLocaleString(),
+                        time: formatDateTime(client.lastUsedAt * 1000),
                         peer: client.lastPeer ?? "?",
                       })
                     : t("proxy.accessToken.notUsedYet")}

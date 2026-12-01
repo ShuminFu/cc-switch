@@ -9,6 +9,8 @@ import {
 import { useRequestDetail } from "@/lib/query/usage";
 import { QueryError, hasBlockingError } from "@/components/common/QueryState";
 import { getFreshInputTokens, isUnpricedUsage } from "@/types/usage";
+import { formatNumber, localeForLanguage } from "@/lib/locale";
+import { fmtUsd } from "./format";
 
 interface RequestDetailPanelProps {
   requestId: string;
@@ -22,14 +24,7 @@ export function RequestDetailPanel({
   const { t, i18n } = useTranslation();
   const detailQuery = useRequestDetail(requestId);
   const { data: request, isLoading } = detailQuery;
-  const dateLocale =
-    i18n.language === "zh"
-      ? "zh-CN"
-      : i18n.language === "zh-TW"
-        ? "zh-TW"
-        : i18n.language === "ja"
-          ? "ja-JP"
-          : "en-US";
+  const dateLocale = localeForLanguage(i18n.resolvedLanguage || i18n.language);
 
   if (isLoading) {
     return (
@@ -178,11 +173,11 @@ export function RequestDetailPanel({
                   {t("usage.inputTokens")}
                 </dt>
                 <dd className="font-mono">
-                  {freshInput.toLocaleString()}
+                  {formatNumber(freshInput)}
                   {isCacheInclusive && (
                     <span className="ml-2 text-xs text-muted-foreground/70 font-normal">
                       ({t("usage.rawInputLabel")}:{" "}
-                      {request.inputTokens.toLocaleString()})
+                      {formatNumber(request.inputTokens)})
                     </span>
                   )}
                 </dd>
@@ -192,7 +187,7 @@ export function RequestDetailPanel({
                   {t("usage.outputTokens")}
                 </dt>
                 <dd className="font-mono">
-                  {request.outputTokens.toLocaleString()}
+                  {formatNumber(request.outputTokens)}
                 </dd>
               </div>
               <div>
@@ -200,7 +195,7 @@ export function RequestDetailPanel({
                   {t("usage.cacheReadTokens")}
                 </dt>
                 <dd className="font-mono">
-                  {request.cacheReadTokens.toLocaleString()}
+                  {formatNumber(request.cacheReadTokens)}
                 </dd>
               </div>
               <div>
@@ -208,7 +203,7 @@ export function RequestDetailPanel({
                   {t("usage.cacheCreationTokens")}
                 </dt>
                 <dd className="font-mono">
-                  {request.cacheCreationTokens.toLocaleString()}
+                  {formatNumber(request.cacheCreationTokens)}
                 </dd>
               </div>
               <div className="col-span-2">
@@ -216,7 +211,7 @@ export function RequestDetailPanel({
                   {t("usage.totalTokens")}
                 </dt>
                 <dd className="text-lg font-semibold">
-                  {(freshInput + request.outputTokens).toLocaleString()}
+                  {formatNumber(freshInput + request.outputTokens)}
                 </dd>
               </div>
             </dl>
@@ -291,7 +286,7 @@ export function RequestDetailPanel({
                 >
                   {unpriced
                     ? t("usage.unpriced")
-                    : `$${parseFloat(request.totalCostUsd).toFixed(6)}`}
+                    : fmtUsd(request.totalCostUsd, 6)}
                 </dd>
               </div>
             </dl>
