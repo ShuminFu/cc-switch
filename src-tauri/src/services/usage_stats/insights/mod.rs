@@ -13,6 +13,7 @@ use crate::error::AppError;
 use serde::Deserialize;
 
 pub mod export;
+pub mod forecast;
 pub mod projects;
 
 /// Dashboard scope shared by the insight queries: the same filters as the

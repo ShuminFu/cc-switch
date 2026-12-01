@@ -131,6 +131,7 @@ permissions = [
   "allow-get-migration-result",
   "allow-get-model-pricing",
   "allow-get-model-stats",
+  "allow-get-month-forecast",
   "allow-get-openclaw-agents-defaults",
   "allow-get-openclaw-default-model",
   "allow-get-openclaw-env",

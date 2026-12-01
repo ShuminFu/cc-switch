@@ -28,6 +28,18 @@ async getProjectStats(scope: UsageScope) : Promise<Result<ProjectStats[], Comman
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Month-to-date spend and month-end projection from the weekday-adjusted
+ * trailing 7-day run rate (USE-F3). Dates in `scope` are ignored.
+ */
+async getMonthForecast(scope: UsageScope) : Promise<Result<MonthForecast, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_month_forecast", { scope }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -45,6 +57,23 @@ async getProjectStats(scope: UsageScope) : Promise<Result<ProjectStats[], Comman
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
 export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+export type MonthForecast = { 
+/**
+ * `YYYY-MM` (local time)
+ */
+month: string; monthToDateUsd: string; 
+/**
+ * Month-to-date plus the projection for the rest of the month
+ */
+forecastUsd: string; 
+/**
+ * Weekday-neutral daily run rate the projection is based on
+ */
+dailyRunRateUsd: string; daysInMonth: number; 
+/**
+ * Full days of history behind the run rate (0 = extrapolated from today)
+ */
+basisDays: number; weekdayAdjusted: boolean }
 /**
  * One row of the "By project" table.
  */

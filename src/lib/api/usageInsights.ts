@@ -1,5 +1,6 @@
 import {
   commands,
+  type MonthForecast,
   type ProjectStats,
   type UsageExportDataset,
   type UsageExportFormat,
@@ -10,6 +11,7 @@ import { unwrap } from "@/lib/api/invoke";
 import type { UsageScopeFilters } from "@/types/usage";
 
 export type {
+  MonthForecast,
   ProjectStats,
   UsageExportDataset,
   UsageExportFormat,
@@ -54,4 +56,7 @@ export const usageInsightsApi = {
 
   getProjectStats: (scope: UsageScope): Promise<ProjectStats[]> =>
     unwrap(commands.getProjectStats(scope)),
+
+  getMonthForecast: (scope: UsageScope): Promise<MonthForecast> =>
+    unwrap(commands.getMonthForecast(scope)),
 };

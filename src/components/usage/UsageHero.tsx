@@ -2,6 +2,7 @@ import { cloneElement, isValidElement } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 import { Card, CardContent } from "@/components/ui/card";
+import { MonthForecastStat } from "./MonthForecast";
 import { useUsageSummaryByApp } from "@/lib/query/usage";
 import { cn } from "@/lib/utils";
 import { APP_ICON_MAP } from "@/config/appConfig";
@@ -332,6 +333,13 @@ export function UsageHero({
                     </span>
                   )}
                 </div>
+                <div className="w-px h-8 bg-border/60" />
+                <MonthForecastStat
+                  appType={appType}
+                  providerName={providerName}
+                  model={model}
+                  refreshIntervalMs={refreshIntervalMs}
+                />
               </div>
             </div>
 

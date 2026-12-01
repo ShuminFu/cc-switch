@@ -21,6 +21,14 @@ function scopeKey(range: UsageRangeSelection, filters: UsageScopeFilters) {
 // Keys live under ["usage", ...] so live usage events refresh them too.
 export const usageInsightKeys = {
   all: ["usage", "insights"] as const,
+  forecast: (filters: UsageScopeFilters) =>
+    [
+      ...usageInsightKeys.all,
+      "forecast",
+      filters.appType && filters.appType !== "all" ? filters.appType : null,
+      filters.providerName ?? null,
+      filters.model ?? null,
+    ] as const,
   projects: (range: UsageRangeSelection, filters: UsageScopeFilters) =>
     [...usageInsightKeys.all, "projects", ...scopeKey(range, filters)] as const,
 };
@@ -36,6 +44,18 @@ export function useProjectStats(
       usageInsightsApi.getProjectStats(
         toUsageScope(resolveUsageRange(range), filters),
       ),
+    refetchInterval: options?.refetchInterval ?? false,
+  });
+}
+
+/** Month-to-date spend and month-end forecast (USE-F3); ignores the range. */
+export function useMonthForecast(
+  filters: UsageScopeFilters,
+  options?: InsightQueryOptions,
+) {
+  return useQuery({
+    queryKey: usageInsightKeys.forecast(filters),
+    queryFn: () => usageInsightsApi.getMonthForecast(toUsageScope({}, filters)),
     refetchInterval: options?.refetchInterval ?? false,
   });
 }

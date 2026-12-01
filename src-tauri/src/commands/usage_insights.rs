@@ -47,3 +47,15 @@ pub async fn get_project_stats(
     let db = state.db.clone();
     blocking(move || db.get_project_stats(&scope)).await
 }
+
+/// Month-to-date spend and month-end projection from the weekday-adjusted
+/// trailing 7-day run rate (USE-F3). Dates in `scope` are ignored.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_month_forecast(
+    state: State<'_, AppState>,
+    scope: crate::services::usage_stats::insights::UsageScope,
+) -> Result<crate::services::usage_stats::insights::forecast::MonthForecast, AppError> {
+    let db = state.db.clone();
+    blocking(move || db.get_month_forecast(&scope)).await
+}

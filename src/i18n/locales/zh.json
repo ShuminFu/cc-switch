@@ -3659,6 +3659,13 @@
       "lastUsed": "最近使用",
       "unattributed": "未归属项目",
       "hint": "项目来自 Claude Code、Codex、Gemini CLI 与 OpenCode 会话日志中记录的工作目录；代理请求通过会话 ID 继承。仅覆盖明细日志的保留期（已汇总的历史不含项目信息）。"
+    },
+    "forecast": {
+      "monthToDate": "本月至今",
+      "projected": "月底约 {{amount}}",
+      "basis": "按最近 {{days}} 天的速度推算（{{rate}}/天）",
+      "basisToday": "按今天目前的花费推算",
+      "weekdayAdjusted": "已按工作日/周末规律调整"
     }
   }
 }

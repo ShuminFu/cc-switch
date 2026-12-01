@@ -3659,6 +3659,13 @@
       "lastUsed": "最近使用",
       "unattributed": "未歸屬專案",
       "hint": "專案來自 Claude Code、Codex、Gemini CLI 與 OpenCode 工作階段日誌中記錄的工作目錄；代理請求透過工作階段 ID 繼承。僅涵蓋明細日誌的保留期（已彙總的歷史不含專案資訊）。"
+    },
+    "forecast": {
+      "monthToDate": "本月至今",
+      "projected": "月底約 {{amount}}",
+      "basis": "依最近 {{days}} 天的速度推算（{{rate}}/天）",
+      "basisToday": "依今天目前的花費推算",
+      "weekdayAdjusted": "已依平日/週末規律調整"
     }
   }
 }

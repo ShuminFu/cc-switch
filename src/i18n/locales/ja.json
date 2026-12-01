@@ -3659,6 +3659,13 @@
       "lastUsed": "最終使用",
       "unattributed": "プロジェクトなし",
       "hint": "プロジェクトは Claude Code・Codex・Gemini CLI・OpenCode のセッションログに記録された作業ディレクトリから取得し、プロキシリクエストはセッション ID で引き継ぎます。明細ログの保持期間のみが対象です（集計済みの履歴にはプロジェクト情報がありません）。"
+    },
+    "forecast": {
+      "monthToDate": "今月",
+      "projected": "月末見込み {{amount}}",
+      "basis": "直近 {{days}} 日のペースから推計（{{rate}}/日）",
+      "basisToday": "本日これまでの支出から推計",
+      "weekdayAdjusted": "曜日ごとの傾向で補正済み"
     }
   }
 }
