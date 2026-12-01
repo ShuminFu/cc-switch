@@ -15,7 +15,7 @@
     "test:unit": "vitest run",
     "i18n:check": "node scripts/check-i18n.mjs",
     "lint": "eslint src tests",
-    "lint:ci": "eslint src tests --max-warnings 17",
+    "lint:ci": "eslint src tests --max-warnings 16",
     "test:unit:watch": "vitest watch",
     "test:coverage": "vitest run --coverage",
     "build:size": "node scripts/check-bundle-size.mjs"
