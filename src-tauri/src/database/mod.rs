@@ -37,6 +37,7 @@ mod startup_bench;
 mod tests;
 
 // DAO 类型导出供外部使用
+pub(crate) use dao::providers::corrupt_provider_error;
 pub(crate) use dao::providers_seed::{
     is_official_seed_id, CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, CODEX_OFFICIAL_PROVIDER_ID,
 };
@@ -147,7 +148,14 @@ impl Database {
         // 确保父目录存在
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+            // SEC-12: the config dir holds the database, the vault and backups.
+            if let Err(e) = crate::config::restrict_to_owner(parent) {
+                log::warn!("could not restrict {}: {e}", parent.display());
+            }
         }
+        // SEC-12: a new database (and the -wal / -shm files SQLite derives from
+        // its mode) is created owner-only, never with umask permissions.
+        crate::config::create_private_file_if_missing(&db_path)?;
 
         let mut conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -258,6 +266,12 @@ impl Database {
     fn run_startup_maintenance_now(&self) {
         if let Err(e) = self.backup_if_due() {
             log::warn!("Periodic backup failed on startup: {e}");
+        }
+        // FIX-27: forget vault entries no row references any more.
+        match self.gc_orphan_secrets() {
+            Ok(0) => {}
+            Ok(n) => log::info!("[SecretVault] removed {n} orphaned secret(s) on startup"),
+            Err(e) => log::warn!("[SecretVault] orphan sweep failed: {e}"),
         }
         let now = chrono::Utc::now().timestamp();
         if let Ok(Some(last)) = self.get_setting(STARTUP_MAINTENANCE_KEY) {

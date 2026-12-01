@@ -184,7 +184,13 @@
       }
     },
     "duplicateName": "{{name}} のコピー",
-    "duplicateLiveIdsLoadFailed": "設定ファイルからプロバイダーキーを読み取れませんでした。設定を修正してから再試行してください。"
+    "duplicateLiveIdsLoadFailed": "設定ファイルからプロバイダーキーを読み取れませんでした。設定を修正してから再試行してください。",
+    "dataState": {
+      "corrupt": "破損 · 読み取り専用",
+      "corruptHint": "このプロバイダーの保存済み {{what}} を読み込めないため、読み取り専用で切り替えできません。バックアップを復元するか、削除して追加し直してください。",
+      "keyUnavailable": "キー利用不可",
+      "keyUnavailableHint": "このプロバイダーの API キーは、このマシンで利用できないシークレット保管庫に保存されています。プロバイダーを編集してキーを再入力してください。"
+    }
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
@@ -982,7 +988,15 @@
           "ccSwitchSettings": "CC Switch 設定ファイルの権限",
           "claudeSettings": "Claude 設定ファイルの権限",
           "codexAuth": "Codex 認証ファイルの権限",
-          "geminiEnv": "Gemini .env ファイルの権限"
+          "geminiEnv": "Gemini .env ファイルの権限",
+          "appConfigDir": "CC Switch データフォルダーの権限",
+          "database": "データベースファイルの権限",
+          "databaseWal": "データベース WAL ファイルの権限",
+          "databaseShm": "データベース共有メモリファイルの権限",
+          "secretVault": "シークレット保管庫ファイルの権限",
+          "backups": "バックアップフォルダーの権限",
+          "logs": "ログフォルダーの権限",
+          "crashLog": "クラッシュログの権限"
         },
         "cli": {
           "claude": "Claude Code CLI のバージョン",

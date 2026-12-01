@@ -443,6 +443,15 @@ pub struct ProviderMeta {
     /// 用于多账号支持，关联到特定的 GitHub 账号
     #[serde(rename = "githubAccountId", skip_serializing_if = "Option::is_none")]
     pub github_account_id: Option<String>,
+    /// FIX-21: set on read when the stored row could not be parsed (`"settings_config"`
+    /// or `"meta"`). The provider is then read-only: `save_provider` refuses it so a
+    /// parse-fallback value is never written back. Never persisted.
+    #[serde(rename = "loadError", skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<String>,
+    /// FIX-27: set on read when a `ccs-secret://` reference could not be resolved on this
+    /// machine (vault key or entry missing). The reference is kept as-is. Never persisted.
+    #[serde(rename = "keyUnavailable", skip_serializing_if = "Option::is_none")]
+    pub key_unavailable: Option<bool>,
 }
 
 /// 解析 Provider 级自定义 User-Agent 字符串（单一真理来源）。
@@ -466,6 +475,21 @@ pub fn parse_custom_user_agent(
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(ua) => HeaderValue::from_str(ua).map(Some),
         None => Ok(None),
+    }
+}
+
+impl Provider {
+    /// FIX-21: why the stored row could not be read, if it could not.
+    pub fn load_error(&self) -> Option<&str> {
+        self.meta.as_ref().and_then(|m| m.load_error.as_deref())
+    }
+
+    /// FIX-27: whether a credential reference could not be resolved on this machine.
+    pub fn key_unavailable(&self) -> bool {
+        self.meta
+            .as_ref()
+            .and_then(|m| m.key_unavailable)
+            .unwrap_or(false)
     }
 }
 

@@ -19,6 +19,7 @@ import { PROVIDER_TYPES, TEMPLATE_TYPES } from "@/config/constants";
 import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
+import { ProviderDataStateBadge } from "@/components/providers/ProviderDataStateBadge";
 import {
   isCodexAnthropicWireApi,
   isCodexChatWireApi,
@@ -439,6 +440,8 @@ function ProviderCardImpl({
                     ⭐
                   </span>
                 )}
+
+              <ProviderDataStateBadge provider={provider} />
 
               {isHermesReadOnly && (
                 <span

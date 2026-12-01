@@ -8,6 +8,11 @@ pub(crate) fn spawn_startup_proxy_recovery(app_handle: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let state = app_handle.state::<AppState>();
 
+        // FIX-23: drop temp files left by writes interrupted more than an hour ago.
+        let _ =
+            tauri::async_runtime::spawn_blocking(crate::config::sweep_stale_temp_files_at_startup)
+                .await;
+
         // 检查是否有 Live 备份（表示上次异常退出时可能处于接管状态）
         let has_backups = match state.db.has_any_live_backup().await {
             Ok(v) => v,

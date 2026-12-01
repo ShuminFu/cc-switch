@@ -3,7 +3,7 @@ use crate::error::AppError;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 获取 Gemini 配置目录路径（支持设置覆盖）
 pub fn get_gemini_dir() -> PathBuf {
@@ -276,6 +276,61 @@ pub fn get_gemini_settings_path() -> PathBuf {
     get_gemini_dir().join("settings.json")
 }
 
+/// Read `~/.gemini/settings.json` (FIX-22). Gemini CLI accepts comments and trailing
+/// commas, so a file strict JSON rejects is parsed as JSON5 instead of being treated as
+/// empty. A missing file reads as `{}`. A file neither parser accepts is an error, and
+/// callers must not write anything back.
+pub fn read_gemini_settings_value(path: &Path) -> Result<Value, AppError> {
+    Ok(read_gemini_settings_inner(path)?.0)
+}
+
+/// Like [`read_gemini_settings_value`], for callers that will write the file back: when
+/// the file only parsed as JSON5 (comments / trailing commas, which the JSON writer cannot
+/// keep) the original text is first copied to `settings.json.bak` so nothing is lost.
+pub fn read_gemini_settings_for_update(path: &Path) -> Result<Value, AppError> {
+    let (value, original_if_lossy) = read_gemini_settings_inner(path)?;
+    if let Some(original) = original_if_lossy {
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".bak");
+        let backup = PathBuf::from(backup);
+        crate::config::atomic_write(&backup, original.as_bytes())?;
+        log::warn!(
+            "{} has comments or trailing commas; original kept at {} before rewriting",
+            path.display(),
+            backup.display()
+        );
+    }
+    Ok(value)
+}
+
+/// Returns the parsed value and, when the text was not strict JSON, the original text.
+fn read_gemini_settings_inner(path: &Path) -> Result<(Value, Option<String>), AppError> {
+    let content = match fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((serde_json::json!({}), None))
+        }
+        Err(e) => return Err(AppError::io(path, e)),
+    };
+    if content.trim().is_empty() {
+        return Ok((serde_json::json!({}), None));
+    }
+    match serde_json::from_str::<Value>(&content) {
+        Ok(v) => Ok((v, None)),
+        Err(strict_err) => match json5::from_str::<Value>(&content) {
+            Ok(v) => Ok((v, Some(content))),
+            Err(_) => Err(AppError::localized(
+                "gemini.settingsUnparseable",
+                crate::tr!(
+                    "gemini.settingsUnparseable",
+                    path = path.display(),
+                    e = strict_err
+                ),
+            )),
+        },
+    }
+}
+
 /// 更新 Gemini 目录 settings.json 中的 security.auth.selectedType 字段
 ///
 /// 此函数会：
@@ -294,13 +349,14 @@ fn update_selected_type(selected_type: &str) -> Result<(), AppError> {
     }
 
     // 读取现有的 settings.json（如果存在）
-    let mut settings_content = if settings_path.exists() {
-        let content =
-            fs::read_to_string(&settings_path).map_err(|e| AppError::io(&settings_path, e))?;
-        serde_json::from_str::<Value>(&content).unwrap_or_else(|_| serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
+    // FIX-22: never replace an unparseable file with `{}`
+    let mut settings_content = read_gemini_settings_for_update(&settings_path)?;
+    if !settings_content.is_object() {
+        return Err(AppError::localized(
+            "mcp.geminiSettingsRootNotObject",
+            crate::tr!("mcp.geminiSettingsRootNotObject"),
+        ));
+    }
 
     // 只更新 security.auth.selectedType 字段
     if let Some(obj) = settings_content.as_object_mut() {

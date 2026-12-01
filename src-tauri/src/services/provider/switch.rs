@@ -4,6 +4,98 @@
 
 use super::*;
 
+/// A provider whose row is corrupt (FIX-21) or whose key cannot be resolved on this
+/// machine (FIX-27) must not be written to live configs.
+pub(super) fn ensure_switchable(provider: &Provider) -> Result<(), AppError> {
+    if let Some(what) = provider.load_error() {
+        return Err(crate::database::corrupt_provider_error(&provider.id, what));
+    }
+    if provider.key_unavailable() {
+        return Err(AppError::localized(
+            "provider.keyUnavailable",
+            crate::tr!("provider.keyUnavailable", id = provider.id),
+        ));
+    }
+    Ok(())
+}
+
+/// Run blocking switch work without stalling an async runtime worker (FIX-25).
+/// On a multi-thread runtime the worker hands its other tasks off first; elsewhere
+/// (current-thread runtime, plain threads) the closure simply runs.
+fn run_blocking<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
+    }
+}
+
+/// What a normal switch changes, captured before it starts (FIX-25).
+struct SwitchUndo {
+    local_current: Option<String>,
+    db_current: Option<String>,
+    live_files: Vec<(std::path::PathBuf, Option<Vec<u8>>)>,
+    /// The current provider's row before the backfill overwrote it.
+    backfilled: Option<Provider>,
+}
+
+impl SwitchUndo {
+    fn capture(state: &AppState, app_type: &AppType) -> Result<Self, AppError> {
+        let live_files = crate::services::app_registry::get(app_type)
+            .paths()
+            .map(|p| p.files)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| !f.is_dir())
+            .map(|f| {
+                let bytes = std::fs::read(&f).ok();
+                (f, bytes)
+            })
+            .collect();
+        Ok(Self {
+            local_current: crate::settings::get_current_provider(app_type),
+            db_current: state.db.get_current_provider(app_type.as_str())?,
+            live_files,
+            backfilled: None,
+        })
+    }
+
+    /// Best effort: every step is attempted; failures are logged.
+    fn rollback(self, state: &AppState, app_type: &AppType) {
+        log::warn!("switch for {} failed; rolling back", app_type.as_str());
+        for (path, bytes) in &self.live_files {
+            let restored = match bytes {
+                Some(b) => crate::config::atomic_write(path, b),
+                None if path.exists() => {
+                    std::fs::remove_file(path).map_err(|e| AppError::io(path, e))
+                }
+                None => Ok(()),
+            };
+            if let Err(e) = restored {
+                log::error!("rollback: could not restore {}: {e}", path.display());
+            }
+        }
+        if !app_type.is_additive_mode() {
+            if let Err(e) =
+                crate::settings::set_current_provider(app_type, self.local_current.as_deref())
+            {
+                log::error!("rollback: could not restore the current provider setting: {e}");
+            }
+            if let Some(prev) = &self.db_current {
+                if let Err(e) = state.db.set_current_provider(app_type.as_str(), prev) {
+                    log::error!("rollback: could not restore is_current: {e}");
+                }
+            }
+        }
+        if let Some(original) = &self.backfilled {
+            if let Err(e) = state.db.save_provider(app_type.as_str(), original) {
+                log::error!("rollback: could not restore the backfilled provider: {e}");
+            }
+        }
+    }
+}
+
 impl ProviderService {
     /// Switch to a provider
     ///
@@ -22,44 +114,35 @@ impl ProviderService {
         app_type: AppType,
         id: &str,
     ) -> Result<SwitchResult, AppError> {
-        // Check if provider exists
+        // Provider switches and takeover toggles both mutate live config and the
+        // restore backup. Serialize every switch per app (FIX-25: not only the
+        // takeover-capable ones), then decide from the locked current state so a
+        // just-started takeover cannot be overwritten by a normal live write.
+        let app = crate::services::app_registry::get(&app_type);
+        let _switch_guard = state
+            .proxy_service
+            .lock_switch_for_app(app_type.as_str())
+            .await;
+
+        // Check if provider exists (read under the lock)
         let providers = state.db.get_all_providers(app_type.as_str())?;
         let _provider = providers
             .get(id)
             .ok_or_else(|| AppError::Message(crate::tr!("provider.notFoundId", id)))?;
+        ensure_switchable(_provider)?;
 
         // Claude Desktop profiles and OpenCode's OMO / OMO Slim providers are
         // switched through their own exclusive path (see `AppLive::switches_directly`).
-        let app = crate::services::app_registry::get(&app_type);
         if app.live().switches_directly(_provider) {
-            return Self::switch_normal(state, app_type, id, &providers);
+            return run_blocking(|| Self::switch_normal(state, app_type, id, &providers));
         }
-
-        // Provider switches and takeover toggles both mutate live config and the
-        // restore backup. Serialize them per app, then decide from the locked
-        // current state so a just-started takeover cannot be overwritten by a
-        // normal live write.
-        let _switch_guard = if app.takeover().is_some() {
-            Some(
-                state
-                    .proxy_service
-                    .lock_switch_for_app(app_type.as_str())
-                    .await,
-            )
-        } else {
-            None
-        };
 
         // Backup or live placeholders mean the live file is owned by proxy
         // takeover, even if the proxy server is temporarily stopped or is in the
-        // activation window before enabled=true is committed.
-        let is_app_taken_over = state
-            .db
-            .get_live_backup(app_type.as_str())
-            .await
-            .ok()
-            .flatten()
-            .is_some();
+        // activation window before enabled=true is committed. FIX-25: a DB error
+        // here aborts the switch; reading it as "not taken over" would write over
+        // a taken-over live file.
+        let is_app_taken_over = state.db.get_live_backup(app_type.as_str()).await?.is_some();
         let live_taken_over = state
             .proxy_service
             .detect_takeover_in_live_config_for_app(&app_type);
@@ -100,7 +183,7 @@ impl ProviderService {
         }
 
         // Normal mode: full switch with Live config write
-        Self::switch_normal(state, app_type, id, &providers)
+        run_blocking(|| Self::switch_normal(state, app_type, id, &providers))
     }
 
     /// Normal switch flow (non-proxy mode)
@@ -128,6 +211,12 @@ impl ProviderService {
         }
 
         let mut result = SwitchResult::default();
+        #[cfg(test)]
+        let _in_flight = test_hooks::enter_switch_normal(id);
+
+        // FIX-25: everything below is undone if a later step fails, so a failed
+        // switch leaves the DB, the device settings and the live files as they were.
+        let mut undo = SwitchUndo::capture(state, &app_type)?;
 
         // Backfill: Backfill current live config to current provider
         // Use effective current provider (validated existence) to ensure backfill targets valid provider
@@ -140,7 +229,12 @@ impl ProviderService {
                 if !app_type.is_additive_mode() {
                     // Only backfill when switching to a different provider
                     if let Ok(live_config) = read_live_settings(app_type.clone()) {
-                        if let Some(mut current_provider) = providers.get(&current_id).cloned() {
+                        // FIX-21: a corrupt row is read-only; never backfill into it.
+                        if let Some(mut current_provider) = providers
+                            .get(&current_id)
+                            .filter(|p| p.load_error().is_none())
+                            .cloned()
+                        {
                             // 切走前先把 live 里的可共享改动（含用户直接在应用内
                             // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。
                             // 详见 sync_common_config_snippet_from_live 的文档。
@@ -159,6 +253,7 @@ impl ProviderService {
                                     &current_provider,
                                     live_config,
                                 );
+                            let original = providers.get(&current_id).cloned();
                             if let Err(e) =
                                 state.db.save_provider(app_type.as_str(), &current_provider)
                             {
@@ -166,6 +261,8 @@ impl ProviderService {
                                 result
                                     .warnings
                                     .push(format!("backfill_failed:{current_id}"));
+                            } else {
+                                undo.backfilled = original;
                             }
                         }
                     }
@@ -173,17 +270,26 @@ impl ProviderService {
             }
         }
 
-        // Additive mode apps skip setting is_current (no such concept)
-        if !app_type.is_additive_mode() {
-            // Update local settings (device-level, takes priority)
-            crate::settings::set_current_provider(&app_type, Some(id))?;
+        let committed = (|| -> Result<(), AppError> {
+            // Additive mode apps skip setting is_current (no such concept)
+            if !app_type.is_additive_mode() {
+                // Update local settings (device-level, takes priority)
+                crate::settings::set_current_provider(&app_type, Some(id))?;
 
-            // Update database is_current (as default for new devices)
-            state.db.set_current_provider(app_type.as_str(), id)?;
+                // Update database is_current (as default for new devices)
+                state.db.set_current_provider(app_type.as_str(), id)?;
+            }
+
+            // Sync to live (write_gemini_live handles security flag internally for Gemini)
+            write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
+            #[cfg(test)]
+            test_hooks::after_live_write()?;
+            Ok(())
+        })();
+        if let Err(e) = committed {
+            undo.rollback(state, &app_type);
+            return Err(e);
         }
-
-        // Sync to live (write_gemini_live handles security flag internally for Gemini)
-        write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
         // Per-app follow-up of a switch (e.g. Hermes points its top-level
         // `model:` section at the provider's first declared model).
         live.after_switch(provider, &mut result.warnings);
@@ -257,13 +363,8 @@ impl ProviderService {
             return Ok(());
         };
 
-        let has_live_backup = state
-            .db
-            .get_live_backup(app_type.as_str())
-            .await
-            .ok()
-            .flatten()
-            .is_some();
+        // FIX-25: a DB error is not "no backup".
+        let has_live_backup = state.db.get_live_backup(app_type.as_str()).await?.is_some();
 
         let live_taken_over = state
             .proxy_service
@@ -289,5 +390,53 @@ impl ProviderService {
         }
 
         sync_current_provider_for_app_to_live(state, &app_type)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod test_hooks {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    thread_local! {
+        /// Fail a switch right after its live write (rollback tests).
+        pub static FAIL_AFTER_LIVE_WRITE: Cell<bool> = const { Cell::new(false) };
+    }
+    /// Delay inside `switch_normal` and concurrency high-water mark (lock tests).
+    pub static DELAY_MS: AtomicU64 = AtomicU64::new(0);
+    pub static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+    pub static MAX_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+    /// Only switches to ids starting with this prefix are tracked, so unrelated
+    /// tests running in parallel do not disturb the counters.
+    pub const TRACKED_PREFIX: &str = "fix25-";
+
+    pub fn enter_switch_normal(id: &str) -> Option<InFlight> {
+        if !id.starts_with(TRACKED_PREFIX) {
+            return None;
+        }
+        let now = IN_FLIGHT.fetch_add(1, Ordering::SeqCst) + 1;
+        MAX_IN_FLIGHT.fetch_max(now, Ordering::SeqCst);
+        let ms = DELAY_MS.load(Ordering::SeqCst);
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        Some(InFlight)
+    }
+
+    pub struct InFlight;
+    impl Drop for InFlight {
+        fn drop(&mut self) {
+            IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn after_live_write() -> Result<(), crate::error::AppError> {
+        if FAIL_AFTER_LIVE_WRITE.with(|f| f.get()) {
+            return Err(crate::error::AppError::Message(
+                "injected live write failure".into(),
+            ));
+        }
+        Ok(())
     }
 }
