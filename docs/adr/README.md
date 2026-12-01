@@ -27,4 +27,5 @@ We record significant technical decisions here (DX-06). Copy [0000-template.md](
 | [0021](0021-sync-scope-team-policies-and-folder-sync.md) | Sync of routing rules, proxy hooks and prompt history; team policies, in-app signing and folder sync |
 | [0022](0022-signed-catalog-plugins-and-declarative-extras.md) | Signed catalog plugins, usage-script templates, declarative prompts, skills and sessions |
 | [0023](0023-local-api-v2-events-and-reference.md) | Local API v2: event subscriptions on the API connection, one method description generating the reference |
+| [0024](0024-remote-companion.md) | Headless proxy, named client keys, web dashboard and remote CLI |
 | [0025](0025-latency-day-cache.md) | Exact latency percentiles from a per-day cache of the log (QA-07) |

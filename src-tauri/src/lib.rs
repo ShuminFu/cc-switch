@@ -651,6 +651,13 @@ pub fn run() {
             commands::set_failover_policy,
             commands::get_proxy_remote_access_token,
             commands::rotate_proxy_remote_access_token,
+            commands::get_proxy_running_elsewhere,
+            commands::list_client_keys,
+            commands::create_client_key,
+            commands::revoke_client_key,
+            commands::get_web_dashboard_enabled,
+            commands::set_web_dashboard_enabled,
+            commands::create_pairing_qr,
             // Failover queue management
             commands::get_failover_queue,
             commands::get_available_providers_for_failover,
@@ -1117,6 +1124,11 @@ async fn restore_proxy_state_on_startup(state: &store::AppState) {
 
     if apps_to_restore.is_empty() {
         log::debug!("启动时无需恢复代理状态");
+        return;
+    }
+    // MO-01: a headless proxy serves this database; keep the takeover state.
+    if let Some(info) = proxy::instance_lock::running_elsewhere() {
+        log::warn!("{}", proxy::instance_lock::describe(&info));
         return;
     }
 

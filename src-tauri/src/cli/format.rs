@@ -196,6 +196,7 @@ pub fn human(cmd: &Command, v: &Value, remote: bool) -> String {
         | Command::Completions { .. }
         | Command::Run { .. }
         | Command::Events { .. }
+        | Command::ProxyServe { .. }
         | Command::Complete { .. } => {}
     }
     out

@@ -123,3 +123,11 @@ Settings keys: `prompt_compose.<app>` (`"true"`: several prompts between `<!-- c
 * `ensure_prompt_version_uids` adds the column, fills it and creates the index; it runs from `create_tables` (before any migration inserts history rows) and as the v30 → v31 step. Idempotent.
 * History is read and pruned by `created_at DESC, id DESC` (synced rows are inserted later than they were written).
 * `routing_rules` and `provider_hooks` sync as records too (no schema change); `routing::save_rules` keeps the timestamps of unchanged rules.
+
+## Client keys (MO-05, v34)
+
+* `proxy_client_keys(id, name, key_hash, key_prefix, scopes, created_at, last_used_at, revoked_at, expires_at, device_label, pairing)`: named keys for remote (LAN) clients (`dao/client_keys.rs`). Only the SHA-256 of a key is stored (`key_hash`, unique); `key_prefix` (`ccsk_` + 4 characters) helps recognise it. `scopes` is a comma list of `proxy`, `read`, `control`. Revoking sets `revoked_at`; names are unique among active keys (case-insensitive). Pairing keys (MO-06) have `pairing = 1` and `expires_at` = creation + 10 min until their first use, which clears `expires_at` and records `device_label`; unused expired ones are deleted when the list is read. `last_used_at` is written at most once a minute per key.
+* `proxy_request_logs.client_key_name TEXT` (+ partial index): the key a remote request authenticated with (`legacy` for the SEC-05 token, `NULL` for local clients).
+* Local-only: `proxy_client_keys` is in `SYNC_SKIP_TABLES` (keys grant access to this machine).
+* Settings: `proxy_web_dashboard` (`"true"` = dashboard on, MO-03), `proxy_remote_access_token_revoked` (`"true"` = the legacy token is revoked). Both are read without the settings cache, so a headless proxy sees changes made by the desktop app.
+* 33 → 34 creates the table and column (`migrations/v34.rs`, idempotent); 31 → 32 → 33 are reserved no-op steps.

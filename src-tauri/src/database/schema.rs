@@ -443,6 +443,8 @@ impl Database {
         Self::create_provider_uptime_table(conn)?;
         // QA-07: per-day cache of the latency report's input.
         Self::create_latency_day_cache(conn)?;
+        // MO-05: named client keys + usage attribution.
+        Self::create_client_keys_table(conn)?;
 
         Ok(())
     }

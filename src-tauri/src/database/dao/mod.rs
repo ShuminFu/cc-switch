@@ -3,6 +3,7 @@
 //! Database access operations for each domain
 
 pub mod activity;
+pub mod client_keys;
 pub(crate) mod enablement;
 pub mod failover;
 pub mod library;

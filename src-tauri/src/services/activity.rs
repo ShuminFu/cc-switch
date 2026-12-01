@@ -42,11 +42,13 @@ pub enum ActivityKind {
     TeamBundleUpdate,
     /// CL-03: a team bundle failed its signature (or format) check.
     TeamBundleInvalid,
+    /// MO-04: an action was run from the web dashboard.
+    RemoteAction,
 }
 
 impl ActivityKind {
     #[cfg(test)]
-    pub const ALL: [ActivityKind; 19] = [
+    pub const ALL: [ActivityKind; 20] = [
         ActivityKind::FailoverSwitched,
         ActivityKind::BreakerOpened,
         ActivityKind::LimitReached,
@@ -66,6 +68,7 @@ impl ActivityKind {
         ActivityKind::SecretDetected,
         ActivityKind::TeamBundleUpdate,
         ActivityKind::TeamBundleInvalid,
+        ActivityKind::RemoteAction,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -89,6 +92,7 @@ impl ActivityKind {
             ActivityKind::SecretDetected => "secret_detected",
             ActivityKind::TeamBundleUpdate => "team_bundle_update",
             ActivityKind::TeamBundleInvalid => "team_bundle_invalid",
+            ActivityKind::RemoteAction => "remote_action",
         }
     }
 }

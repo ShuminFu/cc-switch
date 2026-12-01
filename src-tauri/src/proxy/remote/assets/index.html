@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>CC Switch</title>
+    <link rel="manifest" href="/ui/manifest.webmanifest" />
+    <link rel="icon" href="/ui/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/ui/icon.svg" />
+    <link rel="stylesheet" href="/ui/app.css" />
+    <script src="/ui/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <h1>CC Switch</h1>
+      <span id="client" class="muted"></span>
+      <button id="logout" type="button" class="link" data-i18n="logout"></button>
+    </header>
+    <main>
+      <p id="error" class="error" hidden></p>
+      <section aria-labelledby="h-today">
+        <h2 id="h-today" data-i18n="today"></h2>
+        <dl class="stats">
+          <div><dt data-i18n="cost"></dt><dd id="today-cost">–</dd></div>
+          <div><dt data-i18n="requests"></dt><dd id="today-requests">–</dd></div>
+          <div><dt data-i18n="tokens"></dt><dd id="today-tokens">–</dd></div>
+          <div><dt data-i18n="successRate"></dt><dd id="today-success">–</dd></div>
+        </dl>
+      </section>
+      <section aria-labelledby="h-proxy">
+        <h2 id="h-proxy" data-i18n="proxy"></h2>
+        <p id="proxy-state"></p>
+        <div class="control" hidden>
+          <button id="pause" type="button" data-i18n="pause"></button>
+          <button id="resume" type="button" data-i18n="resume"></button>
+        </div>
+      </section>
+      <section aria-labelledby="h-budgets">
+        <h2 id="h-budgets" data-i18n="budgets"></h2>
+        <ul id="budgets" class="list"></ul>
+      </section>
+      <section aria-labelledby="h-providers">
+        <h2 id="h-providers" data-i18n="providers"></h2>
+        <div id="providers"></div>
+      </section>
+      <section aria-labelledby="h-alerts">
+        <h2 id="h-alerts" data-i18n="alerts"></h2>
+        <ul id="alerts" class="list"></ul>
+        <div class="control" hidden>
+          <button id="ack" type="button" data-i18n="acknowledge"></button>
+        </div>
+      </section>
+      <section aria-labelledby="h-requests">
+        <h2 id="h-requests" data-i18n="recentRequests"></h2>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="time"></th>
+                <th data-i18n="provider"></th>
+                <th data-i18n="model"></th>
+                <th data-i18n="status"></th>
+                <th data-i18n="latency"></th>
+                <th data-i18n="cost"></th>
+                <th data-i18n="client"></th>
+              </tr>
+            </thead>
+            <tbody id="requests"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

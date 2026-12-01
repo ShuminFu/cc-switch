@@ -24,6 +24,7 @@ export const ACTIVITY_KINDS: ActivityKind[] = [
   "secret_detected",
   "team_bundle_update",
   "team_bundle_invalid",
+  "remote_action",
 ];
 
 /** FEAT-15: choose which activity kinds also raise an OS notification. */

@@ -33,6 +33,7 @@ Exit codes: `0` success, `1` error, `2` wrong usage or confirmation refused, `3`
 | `pin set <APP> <PROVIDER> [--dir DIR]` | Pin PROVIDER for APP in the project, without switching (AG-01) | `pins.set` |
 | `pin remove <APP> [--dir DIR]` | Remove the project's pin for APP | `pins.remove` |
 | `events [EVENT...] [--count N]` | Print events from the running app as they happen (all, or the named ones; stop after N) | `events.subscribe`, `events.unsubscribe` |
+| `proxy serve [--listen ADDR[:PORT]] [--data-dir DIR] [--require-key] [--log-level LEVEL]` | Run the proxy without the app: a headless service, stopped with SIGINT/SIGTERM (MO-01) | – |
 | `run [--app APP] [--provider <PROVIDER>] [--cwd DIR] [-- ARGS...]` | Start APP's CLI once with PROVIDER, without switching (claude, codex, gemini, grokbuild; default claude; without --provider: the project's pin, AG-01) | – |
 | `hook <SHELL>` | Print the project hook for bash\|zsh\|fish\|pwsh | – |
 | `statusline` | Claude Code status line: reads its JSON on stdin and prints provider, session cost, today and budget | – |
@@ -50,6 +51,8 @@ Exit codes: `0` success, `1` error, `2` wrong usage or confirmation refused, `3`
 | `--json` | Print machine-readable JSON |
 | `--direct` | Work on the database even if the app is running |
 | `--remote` | Fail instead of opening the database when the app is closed |
+| `--ssh <[USER@]HOST>` | Run the command on HOST over ssh (cc-switch-cli --json there, MO-07) |
+| `--ssh-cli <PATH>` | cc-switch-cli on the remote host (default: cc-switch-cli) |
 | `-h, --help` | Show this help |
 | `-V, --version` | Show the version |
 

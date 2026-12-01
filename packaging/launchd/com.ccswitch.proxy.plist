@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  MO-02: CC Switch headless proxy as a launchd user agent (macOS).
+
+    sed "s|@HOME@|$HOME|g" packaging/launchd/com.ccswitch.proxy.plist \
+      > ~/Library/LaunchAgents/com.ccswitch.proxy.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ccswitch.proxy.plist
+    launchctl bootout gui/$(id -u)/com.ccswitch.proxy   # stop and unload
+
+  Adjust the cc-switch-cli path and the listen address.
+  Logs go to ~/Library/Logs/cc-switch-proxy.log.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.ccswitch.proxy</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Applications/CC Switch.app/Contents/MacOS/cc-switch-cli</string>
+    <string>proxy</string>
+    <string>serve</string>
+    <string>--listen</string>
+    <string>127.0.0.1:15721</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>CC_SWITCH_LOG</key>
+    <string>info</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/cc-switch-proxy.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/cc-switch-proxy.log</string>
+</dict>
+</plist>

@@ -194,8 +194,13 @@ impl Database {
                         Self::migrate_v30_to_v31(conn)?;
                         Self::set_user_version(conn, 31)?;
                     }
-                    // 32..=34 are reserved (no schema change).
-                    31..=33 => Self::set_user_version(conn, version + 1)?,
+                    // 32 and 33 are reserved (no schema change).
+                    31 | 32 => Self::set_user_version(conn, version + 1)?,
+                    33 => {
+                        log::info!("Migrating database -> v34 (client keys, MO-05)");
+                        Self::migrate_v33_to_v34(conn)?;
+                        Self::set_user_version(conn, 34)?;
+                    }
                     34 => {
                         Self::migrate_v34_to_v35(conn)?;
                         Self::set_user_version(conn, 35)?;
@@ -1402,6 +1407,7 @@ mod v22;
 mod v27;
 mod v29;
 mod v31;
+mod v34;
 mod v35;
 
 /// Columns `proxy_request_logs` gains in v20: the matched routing rule

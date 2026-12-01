@@ -146,6 +146,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
+      docker: ${{ steps.filter.outputs.docker }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -160,6 +161,10 @@ jobs:
               - 'rust-toolchain.toml'
               - 'scripts/bootstrap.sh'
               - '.github/workflows/ci.yml'
+            docker:
+              - 'src-tauri/**'
+              - 'packaging/docker/**'
+              - 'rust-toolchain.toml'
 
   # DX-02: lint and tests run as parallel jobs sharing one rust-cache key.
   rust-lint:
@@ -435,6 +440,41 @@ jobs:
             echo -n ci | gnome-keyring-daemon --components=secrets --daemonize --unlock
             cargo test --manifest-path src-tauri/Cargo.toml --lib secrets::tests::os_keychain_round_trip -- --exact --nocapture
           '
+
+  # MO-02: the headless proxy image starts as non-root and answers /health
+  # with a mounted data dir.
+  proxy-image:
+    name: Proxy container image
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Build image
+        run: docker build -f packaging/docker/Dockerfile -t cc-switch-proxy:ci .
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          data="$(mktemp -d)"
+          mkdir -p "$data/.cc-switch"
+          sudo chown -R 10001:10001 "$data"
+          docker run -d --name ccs -p 15721:15721 -v "$data:/data" cc-switch-proxy:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:15721/health; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:15721/health | grep -q healthy
+          test "$(docker exec ccs id -u)" = "10001"
+          # Remote clients without a key are refused.
+          code="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:15721/v1/messages)"
+          test "$code" = "401"
+          test -f "$data/.cc-switch/cc-switch.db"
+          docker logs ccs
+          docker rm -f ccs
 
   # Single required check that summarises the Rust jobs (skipped legs pass).
   backend:

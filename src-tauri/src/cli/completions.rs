@@ -10,8 +10,8 @@ const SCOPES: &str = "claude codex claude-desktop";
 /// First words of [`super::spec::COMMANDS`] plus `help` (checked by a test).
 pub(super) const COMMANDS: &str = "status list switch profile proxy usage budgets session mcp prompts pin events run hook statusline completions help";
 const FLAGS: &str =
-    "--json --yes --quiet --direct --remote --scope --dir --restore --count --help --version";
-const PROXY: &str = "status start stop";
+    "--json --yes --quiet --direct --remote --scope --dir --restore --count --ssh --ssh-cli --help --version";
+const PROXY: &str = "status start stop serve";
 const TOGGLE: &str = "list enable disable";
 const PIN: &str = "list set remove";
 
@@ -106,6 +106,8 @@ complete -c cc-switch-cli -l scope -x -a '{SCOPES}' -d 'Project scope'
 complete -c cc-switch-cli -l dir -r -d 'Project folder (pin)'
 complete -c cc-switch-cli -l restore -d 'Restore live configs (proxy stop)'
 complete -c cc-switch-cli -l count -x -d 'Stop after N events'
+complete -c cc-switch-cli -l ssh -x -d 'Run the command on HOST over ssh'
+complete -c cc-switch-cli -l ssh-cli -r -d 'cc-switch-cli path on the remote host'
 complete -c cc-switch-cli -s h -l help -d 'Show help'
 complete -c cc-switch-cli -s V -l version -d 'Show the version'
 complete -c cc-switch-cli -n '__cc_switch_cli_at 0' -a '{COMMANDS}'

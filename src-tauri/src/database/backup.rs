@@ -31,6 +31,8 @@ const SYNC_SKIP_TABLES: &[&str] = &[
     "session_annotations",
     // TS-01: the change log describes *this* device's sync state.
     "sync_changelog",
+    // MO-05: keys grant access to this device's proxy.
+    "proxy_client_keys",
 ];
 
 /// Tables whose local data is preserved (restored from local snapshot) during WebDAV import.
@@ -49,6 +51,8 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "session_annotations",
     // TS-01: the change log describes *this* device's sync state.
     "sync_changelog",
+    // MO-05: keys grant access to this device's proxy.
+    "proxy_client_keys",
 ];
 
 /// A database backup entry for the UI

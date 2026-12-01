@@ -1777,8 +1777,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] On a machine without a display the proxy serves an e2e request, logs usage and honours the LAN access token.
-- [ ] Starting the desktop app while the service runs shows "proxy running elsewhere" instead of a port error.
+- [x] On a machine without a display the proxy serves an e2e request, logs usage and honours the LAN access token.
+- [x] Starting the desktop app while the service runs shows "proxy running elsewhere" instead of a port error.
 
 **Depends on:** —
 
@@ -1820,8 +1820,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] With the setting off, `/ui/` returns 404; with it on and a LAN address, requests without a valid key get 401 (e2e).
-- [ ] The JSON endpoints never return bodies, keys or headers (redaction test).
+- [x] With the setting off, `/ui/` returns 404; with it on and a LAN address, requests without a valid key get 401 (e2e).
+- [x] The JSON endpoints never return bodies, keys or headers (redaction test).
 
 **Depends on:** MO-05
 
@@ -1842,7 +1842,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A `read` key gets 403 on every action; actions emit the same events as the UI (test with `EventSink`).
+- [x] A `read` key gets 403 on every action; actions emit the same events as the UI (test with `EventSink`).
 
 **Depends on:** MO-03, MO-05
 
@@ -1863,8 +1863,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] A revoked key gets 401 on the next request (e2e); usage rows carry the key name.
-- [ ] Schema change follows `docs/dev/database.md`.
+- [x] A revoked key gets 401 on the next request (e2e); usage rows carry the key name.
+- [x] Schema change follows `docs/dev/database.md`.
 
 **Depends on:** —
 
@@ -1885,7 +1885,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] An unused pairing key expires after 10 minutes; a used one appears in the key list with its device label.
+- [x] An unused pairing key expires after 10 minutes; a used one appears in the key list with its device label.
 
 **Depends on:** MO-03, MO-05
 
@@ -1906,7 +1906,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Integration test with a fake `ssh` wrapper; errors from the remote side keep their codes.
+- [x] Integration test with a fake `ssh` wrapper; errors from the remote side keep their codes.
 
 **Depends on:** MO-01
 

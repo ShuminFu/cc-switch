@@ -154,6 +154,12 @@ pub const COMMANDS: &[CliCommand] = &[
         &["events", "provider-switched", "--count", "1"],
     ),
     cmd(
+        "proxy serve [--listen ADDR[:PORT]] [--data-dir DIR] [--require-key] [--log-level LEVEL]",
+        "Run the proxy without the app: a headless service, stopped with SIGINT/SIGTERM (MO-01)",
+        &[],
+        &["proxy", "serve", "--listen", "0.0.0.0:15721", "--require-key"],
+    ),
+    cmd(
         "run [--app APP] [--provider <PROVIDER>] [--cwd DIR] [-- ARGS...]",
         "Start APP's CLI once with PROVIDER, without switching (claude, codex, gemini, grokbuild; default claude; without --provider: the project's pin, AG-01)",
         &[],
@@ -221,6 +227,14 @@ pub const OPTIONS: &[CliOption] = &[
     CliOption {
         flag: "--remote",
         summary: "Fail instead of opening the database when the app is closed",
+    },
+    CliOption {
+        flag: "--ssh <[USER@]HOST>",
+        summary: "Run the command on HOST over ssh (cc-switch-cli --json there, MO-07)",
+    },
+    CliOption {
+        flag: "--ssh-cli <PATH>",
+        summary: "cc-switch-cli on the remote host (default: cc-switch-cli)",
     },
     CliOption {
         flag: "-h, --help",

@@ -3328,6 +3328,48 @@
       "nextProbe": "nächste Prüfung in {{seconds}} s",
       "reset": "Schutzschalter zurücksetzen",
       "rateLimitedUntil": "Ratenbegrenzt bis {{time}}"
+    },
+    "remote": {
+      "title": "Fernzugriff",
+      "subtitle": "Client-Schlüssel, Web-Dashboard und Handy-Kopplung für andere Geräte",
+      "noticeKeys": "Unter Einstellungen → Routing → Fernzugriff können Sie jedem Gerät einen eigenen, widerrufbaren Schlüssel geben.",
+      "elsewhere": "Der Proxy läuft bereits an anderer Stelle ({{kind}}, PID {{pid}}{{address}}). Starten oder stoppen Sie ihn dort.",
+      "dashboard": {
+        "title": "Web-Dashboard",
+        "description": "Stellt unter /ui/ an der Proxy-Adresse ein Dashboard bereit: heutige Kosten, Budgets, Anbieterzustand und letzte Anfragen. Andere Geräte brauchen einen Client-Schlüssel mit „read“, Aktionen brauchen „control“.",
+        "enabled": "Web-Dashboard aktivieren"
+      },
+      "keys": {
+        "title": "Client-Schlüssel",
+        "description": "Benannte Schlüssel für andere Geräte im Netzwerk. Gespeichert wird nur ein Hash; ein widerrufener Schlüssel wird ab der nächsten Anfrage abgelehnt. Die Nutzung wird pro Schlüssel erfasst.",
+        "name": "Schlüsselname",
+        "namePlaceholder": "z. B. Arbeitslaptop",
+        "create": "Schlüssel erstellen",
+        "created": "Schlüssel erstellt. Jetzt kopieren: Er wird nicht erneut angezeigt.",
+        "copy": "Kopieren",
+        "copied": "Schlüssel kopiert",
+        "revoke": "Widerrufen",
+        "revoked": "Schlüssel widerrufen",
+        "revokedBadge": "Widerrufen",
+        "pendingBadge": "Wartet auf Kopplung",
+        "empty": "Noch keine Client-Schlüssel.",
+        "lastUsed": "Zuletzt verwendet {{time}}",
+        "neverUsed": "Nie verwendet",
+        "legacy": "Installationstoken (alt)",
+        "confirmRevoke": "„{{name}}“ widerrufen? Geräte, die ihn nutzen, verlieren beim nächsten Zugriff den Zugang."
+      },
+      "scopes": {
+        "proxy": "Proxy (Modelle nutzen)",
+        "read": "Lesen (Dashboard)",
+        "control": "Steuern (Dashboard-Aktionen)"
+      },
+      "pair": {
+        "title": "Handy koppeln",
+        "description": "Zeigt einen QR-Code mit der Dashboard-Adresse und einem neuen Nur-Lese-Schlüssel. Unbenutzt läuft der Schlüssel nach 10 Minuten ab; das Dashboard wird dabei aktiviert.",
+        "button": "QR-Code anzeigen",
+        "qrAlt": "QR-Code mit der Dashboard-Adresse",
+        "hint": "Mit der Handykamera scannen und im Browser „Zum Home-Bildschirm“ wählen."
+      }
     }
   },
   "streamCheck": {
@@ -3735,7 +3777,8 @@
       "skill_updates_available": "Updates für {{count}} Skills verfügbar: {{skills}}",
       "secret_detected": "{{app}}: Ein Prompt enthielt ein mögliches Geheimnis ({{kinds}})",
       "team_bundle_update": "Team „{{service}}“ hat Bundle-Version {{to}} veröffentlicht",
-      "team_bundle_invalid": "Bundle von Team „{{service}}“ hat die Signaturprüfung nicht bestanden: {{error}}"
+      "team_bundle_invalid": "Bundle von Team „{{service}}“ hat die Signaturprüfung nicht bestanden: {{error}}",
+      "remote_action": "Remote-Dashboard: {{client}} hat {{action}} ausgeführt"
     },
     "notifyTitle": "Zusätzlich eine Systembenachrichtigung anzeigen bei",
     "kindLabels": {
@@ -3757,7 +3800,8 @@
       "skill_updates_available": "Skill-Updates",
       "secret_detected": "Geheimnisse in Prompts",
       "team_bundle_update": "Team-Bundle-Updates",
-      "team_bundle_invalid": "Ungültige Team-Bundles"
+      "team_bundle_invalid": "Ungültige Team-Bundles",
+      "remote_action": "Aktionen im Remote-Dashboard"
     },
     "openInspector": "Im Anfrageprotokoll öffnen",
     "digestUptime": "{{name}} ({{app}}): {{pct}} % Verfügbarkeit, {{requests}} Anfragen"
@@ -4064,7 +4108,8 @@
     },
     "merge": {
       "title": "Änderungen eintragsweise zusammenführen",
-      "descriptionOn": "Anbieter, MCP-Server, Skills, Prompts und Profile werden einzeln zusammengeführt, sodass Änderungen auf verschiedenen Geräten erhalten bleiben. Wurde derselbe Eintrag auf beiden Geräten geändert, wählst du die Version."
+      "descriptionOn": "Anbieter, MCP-Server, Skills, Prompts und Profile werden einzeln zusammengeführt, sodass Änderungen auf verschiedenen Geräten erhalten bleiben. Wurde derselbe Eintrag auf beiden Geräten geändert, wählst du die Version.",
+      "descriptionOff": "Alter Modus: Hoch- und Herunterladen ersetzen die gesamte Konfiguration. Gleichzeitige Änderungen auf zwei Geräten können verloren gehen. Diese Option wird in einer späteren Version entfernt."
     },
     "background": {
       "title": "Im Hintergrund nach Änderungen anderer Geräte suchen",

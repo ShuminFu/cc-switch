@@ -53,6 +53,8 @@ pub struct ProxyState {
     pub logging_enabled: Arc<std::sync::atomic::AtomicBool>,
     /// Response cache for identical non-streaming requests (PX-09).
     pub response_cache: Arc<super::response_cache::ResponseCache>,
+    /// Client-key auth failures, loopback policy and pause (MO-04/05).
+    pub remote: Arc<super::access::RemoteAccessState>,
 }
 
 /// Long-lived proxy state that must survive a server restart (e.g. a port
@@ -65,6 +67,7 @@ pub struct ProxySharedState {
     pub codex_chat_history: Arc<CodexChatHistoryStore>,
     pub failover_manager: Arc<FailoverSwitchManager>,
     pub response_cache: Arc<super::response_cache::ResponseCache>,
+    pub remote: Arc<super::access::RemoteAccessState>,
 }
 
 impl ProxySharedState {
@@ -75,6 +78,7 @@ impl ProxySharedState {
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             failover_manager: Arc::new(FailoverSwitchManager::new(db)),
             response_cache: Arc::new(super::response_cache::ResponseCache::default()),
+            remote: Arc::new(super::access::RemoteAccessState::default()),
         }
     }
 }
@@ -91,6 +95,8 @@ pub struct ProxyServer {
     server_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
     /// Active health prober for open breakers (FEAT-03).
     probe_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
+    /// One proxy per database (MO-01); released on stop.
+    instance: Arc<std::sync::Mutex<Option<super::instance_lock::InstanceGuard>>>,
 }
 
 impl ProxyServer {
@@ -107,6 +113,7 @@ impl ProxyServer {
             codex_chat_history,
             failover_manager,
             response_cache,
+            remote,
         } = shared;
 
         let state = ProxyState {
@@ -122,6 +129,7 @@ impl ProxyServer {
             app_handle,
             failover_manager,
             response_cache,
+            remote,
         };
 
         Self {
@@ -130,6 +138,7 @@ impl ProxyServer {
             shutdown_tx: Arc::new(RwLock::new(None)),
             server_handle: Arc::new(RwLock::new(None)),
             probe_handle: Arc::new(RwLock::new(None)),
+            instance: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -153,22 +162,23 @@ impl ProxyServer {
         // 构建路由
         let app = self.build_router();
 
-        // SEC-05: when reachable from the network, non-loopback clients must
-        // present the per-install access token.
-        let remote_access_db: Option<Arc<Database>> = if super::access::is_loopback_listen_address(
-            &self.config.listen_address,
-        ) {
-            None
-        } else {
-            // Make sure a token exists before accepting remote connections.
+        // SEC-05 / MO-05: when reachable from the network, non-loopback
+        // clients must present a client key with the route's scope.
+        if !super::access::is_loopback_listen_address(&self.config.listen_address) {
+            // Keep the legacy token available unless the user revoked it.
             super::access::get_or_create_remote_access_token(&self.state.db)
                 .map_err(|e| ProxyError::BindFailed(format!("无法生成远程访问令牌: {e}")))?;
             log::warn!(
-                    "[ProxyServer] Listening on non-loopback address {}; remote clients must present the access token",
-                    self.config.listen_address
-                );
-            Some(self.state.db.clone())
-        };
+                "[ProxyServer] Listening on non-loopback address {}; remote clients must present a client key",
+                self.config.listen_address
+            );
+        }
+        let access_db = self.state.db.clone();
+        let remote_state = self.state.remote.clone();
+
+        // MO-01: one proxy per database.
+        let guard = super::instance_lock::acquire()
+            .map_err(|other| ProxyError::BindFailed(super::instance_lock::describe(&other)))?;
 
         // 绑定监听器
         let listener = tokio::net::TcpListener::bind(&addr)
@@ -178,6 +188,8 @@ impl ProxyServer {
             .local_addr()
             .map_err(|e| ProxyError::BindFailed(e.to_string()))?;
         let actual_port = local_addr.port();
+        guard.publish(&self.config.listen_address, actual_port);
+        *self.instance.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
 
         log::info!("[{}] 代理服务器启动于 {local_addr}", log_srv::STARTED);
 
@@ -218,7 +230,8 @@ impl ProxyServer {
                         };
 
                         let app = app.clone();
-                        let remote_access_db = remote_access_db.clone();
+                        let access_db = access_db.clone();
+                        let remote_state = remote_state.clone();
                         let mut drain_rx = drain_rx.clone();
                         let active_connections = active_connections.clone();
                         active_connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -248,42 +261,55 @@ impl ProxyServer {
                                     .take_request_head(req.method().as_str(), &target)
                                     .map(|head| super::hyper_client::OriginalHeaderCases::from_raw_bytes(&head))
                                     .unwrap_or_default();
-                                let remote_access_db = remote_access_db.clone();
+                                let access_db = access_db.clone();
+                                let remote_state = remote_state.clone();
                                 async move {
-                                    if let Some(db) = remote_access_db.as_deref() {
-                                        // Read per request so a rotated token applies immediately.
-                                        let token = if remote_addr.ip().is_loopback() {
-                                            String::new()
-                                        } else {
-                                            super::access::get_or_create_remote_access_token(db)
-                                                .unwrap_or_default()
-                                        };
-                                        if !super::access::is_request_allowed(
-                                            remote_addr,
-                                            req.uri().path(),
-                                            req.headers(),
-                                            req.uri().query(),
-                                            &token,
-                                        ) {
-                                            log::warn!(
-                                                "[ProxyServer] Rejected unauthenticated request from {remote_addr} to {}",
-                                                req.uri().path()
-                                            );
-                                            let resp = axum::response::Response::builder()
-                                                .status(http::StatusCode::UNAUTHORIZED)
-                                                .header(http::header::CONTENT_TYPE, "application/json")
-                                                .body(axum::body::Body::from(
-                                                    r#"{"error":{"type":"authentication_error","message":"CC Switch proxy: a valid access token is required for remote clients"}}"#,
-                                                ))
-                                                .expect("static 401 response");
-                                            return Ok::<_, std::convert::Infallible>(resp);
-                                        }
+                                    // MO-03: a disabled dashboard does not exist, for anyone.
+                                    let path = req.uri().path();
+                                    if (path == "/ui" || path.starts_with("/ui/"))
+                                        && !super::remote::dashboard_enabled(&access_db)
+                                    {
+                                        let mut resp = axum::response::Response::new(axum::body::Body::empty());
+                                        *resp.status_mut() = http::StatusCode::NOT_FOUND;
+                                        return Ok::<_, std::convert::Infallible>(resp);
+                                    }
+                                    let decision = super::access::decide(
+                                        &remote_state,
+                                        Some(&access_db),
+                                        remote_addr,
+                                        req.method(),
+                                        req.uri().path(),
+                                        req.headers(),
+                                        req.uri().query(),
+                                    );
+                                    if let Some(resp) = super::access::rejection(&decision) {
+                                        log::warn!(
+                                            "[ProxyServer] Rejected request from {remote_addr} to {}: {decision:?}",
+                                            req.uri().path()
+                                        );
+                                        return Ok(resp);
+                                    }
+                                    if remote_state.is_paused()
+                                        && super::access::route_access(req.method(), req.uri().path())
+                                            == super::access::RouteAccess::Scoped(super::client_keys::Scope::Proxy)
+                                    {
+                                        return Ok(super::access::paused_response());
                                     }
                                     // 将 hyper::body::Incoming 转为 axum::body::Body，保留 extensions
                                     let (mut parts, body) = req.into_parts();
 
                                     // Insert our own header case map alongside hyper's internal one
                                     parts.extensions.insert(cases);
+                                    parts.extensions.insert(super::remote::PeerAddr(remote_addr));
+                                    if let super::access::AccessDecision::Allow(Some(identity)) = decision {
+                                        // MO-05: usage rows carry the key name.
+                                        if let Some(name) = identity.key_name() {
+                                            let meta = super::request_meta::RequestMeta::shared(None);
+                                            meta.set_client_key_name(name);
+                                            parts.extensions.insert(meta);
+                                        }
+                                        parts.extensions.insert(Arc::new(identity));
+                                    }
 
                                     let body = axum::body::Body::new(body);
                                     let axum_req = http::Request::from_parts(parts, body);
@@ -361,6 +387,11 @@ impl ProxyServer {
         }
 
         // 2. 等待服务器任务结束（带 5 秒超时保护）
+        let _instance = self
+            .instance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some(handle) = self.server_handle.write().await.take() {
             let wait = GRACEFUL_DRAIN_TIMEOUT + std::time::Duration::from_secs(5);
             match tokio::time::timeout(wait, handle).await {
@@ -435,6 +466,8 @@ pub(crate) fn build_router(state: ProxyState) -> Router {
         .route("/health", get(handlers::health_check))
         .route("/status", get(handlers::get_status))
         .route("/metrics", get(super::metrics::handle_metrics))
+        // MO-03 / MO-04: web dashboard (404 unless enabled).
+        .merge(super::remote::routes(state.clone()))
         // Claude API (支持带前缀和不带前缀两种格式)
         .route("/v1/messages", post(handlers::handle_messages))
         .route("/claude/v1/messages", post(handlers::handle_messages))

@@ -26,6 +26,7 @@ mod harness;
 mod observability_ob;
 mod otel;
 mod passthrough;
+mod remote;
 mod routing_rt;
 mod soak;
 pub(crate) mod tls_fixture;

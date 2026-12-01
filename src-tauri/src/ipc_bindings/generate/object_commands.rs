@@ -348,6 +348,7 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd_untyped("get_provider_health", vec![("providerId", s()), ("appType", s())]),
         cmd("get_proxy_config_for_app", vec![("appType", s())], ty::<crate::proxy::types::AppProxyConfig>()),
         cmd("get_proxy_remote_access_token", vec![], s()),
+        cmd("get_proxy_running_elsewhere", vec![], opt(ty::<crate::proxy::instance_lock::ProxyInstanceInfo>())),
         cmd("reset_circuit_breaker", vec![("providerId", s()), ("appType", s())], void()),
         cmd("rotate_proxy_remote_access_token", vec![], s()),
         cmd("set_default_cost_multiplier", vec![("appType", s()), ("value", s())], void()),
@@ -356,6 +357,13 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("switch_proxy_provider", vec![("appType", s()), ("providerId", s())], void()),
         cmd("update_circuit_breaker_config", vec![("config", unknown())], void()),
         cmd("update_proxy_config_for_app", vec![("config", ty::<crate::proxy::types::AppProxyConfig>())], void()),
+        // commands/remote_access.rs
+        cmd("create_client_key", vec![("name", s()), ("scopes", array(s()))], ty::<crate::proxy::client_keys::CreatedClientKey>()),
+        cmd("create_pairing_qr", vec![], ty::<crate::commands::PairingInfo>()),
+        cmd("get_web_dashboard_enabled", vec![], boolean()),
+        cmd("list_client_keys", vec![], array(ty::<crate::database::dao::client_keys::ClientKeyRecord>())),
+        cmd("revoke_client_key", vec![("id", s())], void()),
+        cmd("set_web_dashboard_enabled", vec![("enabled", boolean())], void()),
         // commands/s3_sync.rs
         cmd_untyped("s3_sync_download", vec![]),
         cmd_untyped("s3_sync_fetch_remote_info", vec![]),

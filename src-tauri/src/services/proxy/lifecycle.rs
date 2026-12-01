@@ -71,6 +71,59 @@ impl ProxyService {
         Ok(info)
     }
 
+    /// MO-01: start for `cc-switch-cli proxy serve`. Uses the stored proxy
+    /// config with an optional listen override (not saved), leaves the
+    /// desktop's proxy switch and live configs untouched, and does not apply
+    /// passthrough takeovers (they rewrite this machine's CLI configs).
+    pub async fn start_headless(
+        &self,
+        listen: Option<(String, u16)>,
+        require_key_on_loopback: bool,
+    ) -> Result<ProxyServerInfo, String> {
+        let _lifecycle = self.lifecycle.lock().await;
+        if self.server.read().await.is_some() {
+            return Err("the proxy is already running in this process".into());
+        }
+        let mut config = self
+            .db
+            .get_proxy_config()
+            .await
+            .map_err(|e| format!("failed to read the proxy config: {e}"))?;
+        if let Some((address, port)) = listen {
+            config.listen_address = address;
+            config.listen_port = port;
+        }
+        self.shared_state
+            .remote
+            .require_key_on_loopback
+            .store(require_key_on_loopback, std::sync::atomic::Ordering::SeqCst);
+        let server = ProxyServer::with_shared_state(
+            config,
+            self.db.clone(),
+            None,
+            self.shared_state.clone(),
+        );
+        let info = server.start().await.map_err(|e| e.to_string())?;
+        *self.server.write().await = Some(server);
+        log::info!("headless proxy listening on {}:{}", info.address, info.port);
+        Ok(info)
+    }
+
+    /// Stop a [`Self::start_headless`] proxy without touching any setting.
+    pub async fn stop_headless(&self) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let taken = self.server.write().await.take();
+        match taken {
+            Some(server) => server.stop().await.map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+    }
+
+    /// Remote-access state (client-key failures, loopback policy, pause).
+    pub fn remote_access(&self) -> &Arc<crate::proxy::access::RemoteAccessState> {
+        &self.shared_state.remote
+    }
+
     pub(crate) async fn persist_ephemeral_listen_port_if_needed(
         &self,
         config: &ProxyConfig,

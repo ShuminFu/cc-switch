@@ -19,7 +19,8 @@ export type ActivityKind =
   | "skill_updates_available"
   | "secret_detected"
   | "team_bundle_update"
-  | "team_bundle_invalid";
+  | "team_bundle_invalid"
+  | "remote_action";
 
 export interface ActivityEvent {
   id: number;

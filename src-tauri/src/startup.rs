@@ -719,6 +719,11 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     crate::services::scheduled_backup::start_worker(app_state.db.clone());
     // PL-02: local automation API (background; never blocks startup).
     crate::local_api::start(app_state.clone(), Arc::new(app.handle().clone()));
+    // MO-04: dashboard actions run against the app's state and emit to the UI.
+    crate::proxy::remote::set_action_context(crate::local_api::ApiContext {
+        state: app_state.clone(),
+        events: Arc::new(app.handle().clone()),
+    });
     // 将同一个实例注入到全局状态，避免重复创建导致的不一致
     app.manage(app_state);
 

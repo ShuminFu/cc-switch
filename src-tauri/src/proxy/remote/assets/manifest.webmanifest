@@ -1,0 +1,12 @@
+{
+  "name": "CC Switch",
+  "short_name": "CC Switch",
+  "start_url": "/ui/",
+  "scope": "/ui/",
+  "display": "standalone",
+  "background_color": "#0f0f11",
+  "theme_color": "#2563eb",
+  "icons": [
+    { "src": "/ui/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

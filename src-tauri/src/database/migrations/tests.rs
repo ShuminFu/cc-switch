@@ -657,3 +657,43 @@ fn migrate_v30_to_v35_creates_latency_day_cache_idempotently() -> Result<(), App
     assert_eq!(cached(&conn)?, 0);
     Ok(())
 }
+
+#[test]
+fn migrate_v30_to_v34_adds_client_keys_idempotently() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    Database::create_tables_on_conn(&conn)?;
+    // A v30 database: no key table, no attribution column.
+    conn.execute_batch(
+        "DROP TABLE proxy_client_keys;
+         DROP INDEX IF EXISTS idx_request_logs_client_key;
+         ALTER TABLE proxy_request_logs DROP COLUMN client_key_name;
+         INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+            latency_ms, status_code, created_at)
+         VALUES ('r1', 'p1', 'claude', 'm', 5, 200, 1800000000);",
+    )?;
+    assert!(!Database::has_column(
+        &conn,
+        "proxy_request_logs",
+        "client_key_name"
+    )?);
+    Database::set_user_version(&conn, 30)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert!(Database::table_exists(&conn, "proxy_client_keys")?);
+    assert!(Database::has_column(
+        &conn,
+        "proxy_request_logs",
+        "client_key_name"
+    )?);
+    // Existing rows keep their data and have no key name.
+    let name: Option<String> = conn.query_row(
+        "SELECT client_key_name FROM proxy_request_logs WHERE request_id = 'r1'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(name, None);
+    // Running the step again changes nothing.
+    Database::migrate_v33_to_v34(&conn)?;
+    Database::migrate_v33_to_v34(&conn)?;
+    Ok(())
+}
