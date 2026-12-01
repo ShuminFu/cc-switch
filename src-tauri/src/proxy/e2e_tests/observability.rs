@@ -97,6 +97,26 @@ async fn metrics_endpoint_is_opt_in_labelled_and_valid() {
         body.contains("ccswitch_provider_info{app=\"claude\",provider=\"e2e\",name=\"E2E\"} 1"),
         "{body}"
     );
+    // CCS-1313: the routing families are part of the scrape.
+    for (name, kind) in [
+        ("ccswitch_budget_spent_usd", "gauge"),
+        ("ccswitch_budget_limit_usd", "gauge"),
+        ("ccswitch_provider_inflight", "gauge"),
+        ("ccswitch_provider_queue_rejected_total", "counter"),
+        ("ccswitch_provider_quota_demoted", "gauge"),
+        ("ccswitch_shadow_similarity", "gauge"),
+        ("ccswitch_shadow_cost_usd_total", "counter"),
+        ("ccswitch_inbound_key_spend_usd", "gauge"),
+    ] {
+        assert!(
+            body.contains(&format!("# TYPE {name} {kind}\n")),
+            "{name}\n{body}"
+        );
+    }
+    assert!(
+        body.contains("ccswitch_budget_spent_usd{scope=\"global\",period=\"daily\"}"),
+        "{body}"
+    );
 
     update_settings(|s| s.proxy_metrics_enabled = false);
     harness.stop().await;

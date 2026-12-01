@@ -13,6 +13,7 @@ use crate::proxy::routing::budget::{
 use crate::proxy::routing::cooldown::{self, CooldownKind, CooldownRegistry, CooldownView};
 use crate::proxy::routing::decision::{NoteAction, RoutingDecision};
 use crate::proxy::routing::limits::LimitRegistry;
+use crate::proxy::routing::policy::BalanceAction;
 use crate::proxy::routing::strategy::{
     self, CacheHitTracker, LatencyTracker, RoundRobin, Strategy,
 };
@@ -112,6 +113,23 @@ pub fn provider_budget(
         }
     };
     (limits, action)
+}
+
+/// The balance reading of `provider` and its threshold, when the reading is
+/// under the threshold of `app`'s policy (CCS-1307).
+pub(crate) fn balance_low(
+    snapshot: &RoutingSnapshot,
+    app: &str,
+    provider: &Provider,
+    quotas: &crate::proxy::routing::quota::QuotaRegistry,
+) -> Option<(
+    crate::proxy::routing::quota::BalanceReading,
+    crate::proxy::routing::policy::BalanceThreshold,
+)> {
+    let policy = snapshot.policy.app(app);
+    let threshold = policy.balance_thresholds.get(&provider.id)?;
+    let reading = quotas.balance(app, &provider.id)?;
+    (reading.remaining < threshold.min_balance).then(|| (reading, threshold.clone()))
 }
 
 /// Whether any budget applies to a request of `app` over `candidates`.
@@ -236,6 +254,8 @@ pub struct Selection {
     pub model_override: Option<String>,
     /// Upstream API format a rule forces (Claude-app providers).
     pub api_format: Option<crate::proxy::kinds::ApiFormat>,
+    /// Limit-queue priority a rule sets (CCS-1314).
+    pub priority: crate::proxy::routing::limits::RequestPriority,
     /// Estimated cost of the request on the first provider (USD; 0 when
     /// its model has no price), for admission (CCS-1007).
     pub estimated_cost_usd: f64,
@@ -339,6 +359,8 @@ fn filter_by_capability(
 impl ProviderRouter {
     /// 创建新的供应商路由器
     pub fn new(db: Arc<Database>) -> Self {
+        // CCS-1316: capabilities learned in earlier sessions.
+        crate::model_capabilities::load_learned(&db);
         Self {
             snapshots: SnapshotStore::new(db.clone()),
             writer: DbWriter::spawn(db.clone()),
@@ -372,6 +394,27 @@ impl ProviderRouter {
     /// The batched database writer (CCS-512).
     pub(crate) fn writer(&self) -> &DbWriter {
         &self.writer
+    }
+
+    /// Exhausted quotas and prepaid balances (CCS-714, CCS-1307).
+    pub(crate) fn quota_registry(&self) -> &'static crate::proxy::routing::quota::QuotaRegistry {
+        self.quotas
+    }
+
+    /// The router with its own quota registry (tests).
+    #[cfg(test)]
+    pub(crate) fn with_quotas_for_test(
+        mut self,
+        quotas: &'static crate::proxy::routing::quota::QuotaRegistry,
+    ) -> Self {
+        self.quotas = quotas;
+        self
+    }
+
+    /// The router's database (tests).
+    #[cfg(test)]
+    pub(crate) fn database(&self) -> Arc<Database> {
+        self.db.clone()
     }
 
     /// Concurrency and RPM / TPM limit state (CCS-705).
@@ -578,6 +621,7 @@ impl ProviderRouter {
         );
         let mut model_override = None;
         let mut api_format = None;
+        let mut priority = crate::proxy::routing::limits::RequestPriority::Normal;
         let mut rule_providers: Option<Vec<Provider>> = None;
         let mut strategy_choice = (app_policy.strategy, "app".to_string());
         if let Some((index, rule)) = matched {
@@ -616,6 +660,15 @@ impl ProviderRouter {
             }
             if let Some(strategy) = rule.strategy {
                 strategy_choice = (strategy, format!("rule{index}"));
+            }
+            if let Some(p) = rule.priority {
+                if p != priority {
+                    effects.push(format!(
+                        "{} priority",
+                        serde_json::json!(p).as_str().unwrap_or("")
+                    ));
+                }
+                priority = p;
             }
             let label = crate::proxy::routing::rules::rule_label(index, rule);
             decision.rule = Some(if effects.is_empty() {
@@ -798,7 +851,32 @@ impl ProviderRouter {
                         );
                         demoted.push(provider);
                     }
-                    None => ready.push(provider),
+                    // CCS-1307: a prepaid balance under its threshold.
+                    None => match balance_low(&snapshot, app_type, &provider, self.quotas) {
+                        Some((reading, threshold)) => {
+                            let unit = reading.unit.as_deref().unwrap_or("");
+                            let reason = format!(
+                                "balance {:.2}{unit} below {:.2}{unit}",
+                                reading.remaining, threshold.min_balance
+                            );
+                            let label = provider_label(&provider);
+                            match threshold.action {
+                                BalanceAction::Block => {
+                                    decision.note(&provider.id, &label, NoteAction::Skipped, reason)
+                                }
+                                BalanceAction::Demote => {
+                                    decision.note(
+                                        &provider.id,
+                                        &label,
+                                        NoteAction::Demoted,
+                                        reason,
+                                    );
+                                    demoted.push(provider);
+                                }
+                            }
+                        }
+                        None => ready.push(provider),
+                    },
                 },
             }
         }
@@ -848,6 +926,7 @@ impl ProviderRouter {
             alias_model,
             model_override,
             api_format,
+            priority,
             estimated_cost_usd,
             reservation: reservation.map(Arc::new),
         })
@@ -1495,6 +1574,8 @@ impl ProviderRouter {
         self.limits.forget(&key);
         self.spend.forget(app_type, provider_id);
         crate::proxy::routing::shadow::store().forget(app_type, provider_id);
+        self.quotas.forget_balance(app_type, provider_id);
+        self.writer.forget_shadow(app_type, provider_id);
         crate::proxy::metrics::global().forget_provider(app_type, provider_id);
     }
 
@@ -2509,6 +2590,7 @@ mod tests {
             model: model.map(str::to_string),
             api_format: None,
             strategy: None,
+            priority: None,
         }
     }
 
@@ -2837,6 +2919,7 @@ mod tests {
                 primary_cost_usd: None,
                 shadow_cost_usd: None,
                 similarity: None,
+                streaming: false,
             },
         );
         let metrics = crate::proxy::metrics::global();

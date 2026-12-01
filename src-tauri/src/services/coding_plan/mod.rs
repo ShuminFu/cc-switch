@@ -120,6 +120,47 @@ fn coding_plan_not_found(error: &str) -> SubscriptionQuota {
     }
 }
 
+/// Base URL and API key a coding-plan query of `provider` uses: the
+/// provider's own credentials, except for ZenMux, whose usage script may
+/// carry its own (CCS-1307: shared by the usage command and the proxy's
+/// quota poller).
+pub(crate) fn resolve_credentials(
+    app_type: &crate::app_config::AppType,
+    provider: Option<&crate::provider::Provider>,
+    usage_script: Option<&crate::provider::UsageScript>,
+) -> (String, String) {
+    let is_zenmux = usage_script
+        .and_then(|s| s.coding_plan_provider.as_deref())
+        .map(|provider| provider.eq_ignore_ascii_case("zenmux"))
+        .unwrap_or(false);
+    let native = || {
+        provider
+            .map(|p| p.resolve_usage_credentials(app_type))
+            .unwrap_or_default()
+    };
+    if !is_zenmux {
+        return native();
+    }
+    let script_base_url = usage_script
+        .and_then(|s| s.base_url.as_deref())
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_string();
+    let script_api_key = usage_script
+        .and_then(|s| s.api_key.as_deref())
+        .unwrap_or("")
+        .to_string();
+    if !script_base_url.is_empty() && !script_api_key.is_empty() {
+        return (script_base_url, script_api_key);
+    }
+    let native = native();
+    if !native.0.is_empty() && !native.1.is_empty() {
+        native
+    } else {
+        (script_base_url, script_api_key)
+    }
+}
+
 /// 查询编程套餐额度。瞬时传输失败（网络/超时/读体中断）返回 `Err`（前端 reject →
 /// retry + 保留上次成功值）；确定性失败（凭据缺失/未知域名/鉴权/非 2xx/业务错误）
 /// 返回 `Ok(success:false)` 立即透出文案。判定按 reqwest 错误种类在折叠点完成。

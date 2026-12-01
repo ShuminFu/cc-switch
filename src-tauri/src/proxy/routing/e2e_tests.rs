@@ -752,3 +752,259 @@ async fn accounting_works_with_request_logging_off() {
     crate::proxy::inbound_keys::delete(&harness.db, &key.key.id).unwrap();
     harness.stop().await;
 }
+
+/// An Anthropic SSE upstream: waits `delay`, then streams `text` in two
+/// deltas with usage (10 input, 5 output tokens).
+async fn sse_upstream(delay: Duration, text: &'static str) -> SlowUpstream {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    let app = axum::Router::new().fallback(move || {
+        let hits = h.clone();
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(delay).await;
+            let (first, second) = text.split_at(text.len() / 2);
+            let event =
+                |name: &str, data: serde_json::Value| format!("event: {name}\ndata: {data}\n\n");
+            let body = [
+                event(
+                    "message_start",
+                    json!({"type": "message_start", "message": {
+                        "id": "msg_sse", "type": "message", "role": "assistant",
+                        "model": "model-a", "content": [],
+                        "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+                ),
+                event(
+                    "content_block_start",
+                    json!({"type": "content_block_start", "index": 0,
+                        "content_block": {"type": "text", "text": ""}}),
+                ),
+                event(
+                    "content_block_delta",
+                    json!({"type": "content_block_delta", "index": 0,
+                        "delta": {"type": "text_delta", "text": first}}),
+                ),
+                event(
+                    "content_block_delta",
+                    json!({"type": "content_block_delta", "index": 0,
+                        "delta": {"type": "text_delta", "text": second}}),
+                ),
+                event(
+                    "content_block_stop",
+                    json!({"type": "content_block_stop", "index": 0}),
+                ),
+                event(
+                    "message_delta",
+                    json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                        "usage": {"output_tokens": 5}}),
+                ),
+                event("message_stop", json!({"type": "message_stop"})),
+            ]
+            .concat();
+            axum::response::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from(body))
+                .unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    SlowUpstream {
+        url: format!("http://{addr}"),
+        hits,
+        peak,
+    }
+}
+
+/// CCS-1311 AC: a streaming request is mirrored too. The client's stream
+/// starts as fast as without the mirror (the candidate takes 1.5 s), and the
+/// sample compares the text and usage gathered from both streams; it is
+/// stored, so the report survives a restart (CCS-1310).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn streaming_requests_are_mirrored_without_delaying_the_client() {
+    let primary = sse_upstream(Duration::from_millis(20), "the answer is four").await;
+    let candidate = sse_upstream(Duration::from_millis(1_500), "the answer is 4").await;
+    let store = crate::proxy::routing::shadow::store();
+    store.clear("claude");
+    let harness = Harness::start(
+        vec![provider("a", &primary.url), provider("b", &candidate.url)],
+        false,
+        AppPolicy {
+            shadow: vec![share("b", 100.0)],
+            ..Default::default()
+        },
+    )
+    .await;
+    harness
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+             VALUES ('model-a', 'model-a', '1', '2')",
+            [],
+        )
+        .unwrap();
+
+    let completed_before = store.completed();
+    let started = Instant::now();
+    let mut resp = harness
+        .client
+        .post(format!("{}/v1/messages", harness.base))
+        .header("x-api-key", "client-key")
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": "model-a",
+            "max_tokens": 16,
+            "stream": true,
+            "messages": [{"role": "user", "content": "ping"}]
+        }))
+        .send()
+        .await
+        .expect("request to proxy");
+    assert_eq!(resp.status().as_u16(), 200);
+    let first = resp.chunk().await.unwrap().expect("a first chunk");
+    let ttft = started.elapsed();
+    assert!(!first.is_empty());
+    assert!(
+        ttft < Duration::from_millis(700),
+        "client TTFT unaffected by the 1.5 s mirror: {ttft:?}"
+    );
+    let mut body = String::from_utf8_lossy(&first).to_string();
+    while let Some(chunk) = resp.chunk().await.unwrap() {
+        body.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(body.contains("r is four"), "the primary's stream: {body}");
+    assert!(
+        started.elapsed() < Duration::from_millis(1_200),
+        "the client stream ends before the mirror: {:?}",
+        started.elapsed()
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while store.completed() < completed_before + 1 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(candidate.hits.load(Ordering::SeqCst), 1);
+    let report = store.report("claude");
+    let b = report.iter().find(|r| r.provider_id == "b").unwrap();
+    assert_eq!((b.samples, b.errors), (1, 0), "{b:?}");
+    assert!(b.recent[0].streaming);
+    assert!(b.avg_shadow_latency_ms.unwrap() >= 1_500.0, "{b:?}");
+    // "the answer is four" vs "the answer is 4": 3 shared of 5 words.
+    assert!((b.avg_similarity.unwrap() - 0.6).abs() < 1e-9, "{b:?}");
+    // Usage from both streams, priced alike: 10 in + 5 out at $1 / $2.
+    assert_eq!(b.costed_samples, 1, "{b:?}");
+    assert!((b.shadow_cost_usd - 20e-6).abs() < 1e-12, "{b:?}");
+    assert!((b.primary_cost_usd - 20e-6).abs() < 1e-12, "{b:?}");
+
+    // CCS-1310: the sample is stored; the report no longer needs memory.
+    let router = harness.server.provider_router();
+    router.writer().flush().await;
+    store.clear("claude");
+    let stored = harness.db.shadow_report("claude").unwrap();
+    let b = stored.iter().find(|r| r.provider_id == "b").unwrap();
+    assert_eq!(b.samples, 1);
+    assert!(b.recent[0].streaming);
+    harness.stop().await;
+}
+
+/// CCS-1306 AC: the routing explanation of a request is stored with it
+/// and shown by the request-log detail after a restart (a new process
+/// opening the same database file, with an empty routing journal).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn routing_explanation_survives_a_restart() {
+    let a = slow_upstream(Duration::from_millis(1), "from a").await;
+    let harness = Harness::start(vec![provider("a", &a.url)], false, AppPolicy::default()).await;
+    let (status, body, _) = harness.post().await;
+    assert_eq!(status, 200, "{body}");
+    let router = harness.server.provider_router();
+    router.writer().flush().await;
+
+    let path = crate::config::get_app_config_dir().join("cc-switch.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let request_id: String = {
+        let conn = harness.db.conn.lock().unwrap();
+        conn.execute("VACUUM INTO ?1", [path.to_string_lossy()])
+            .unwrap();
+        conn.query_row(
+            "SELECT request_id FROM proxy_request_logs WHERE data_source = 'proxy'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+
+    let reopened = Database::init().expect("reopen the database file");
+    let detail = reopened
+        .get_request_detail(&request_id)
+        .unwrap()
+        .expect("the request row");
+    let explanation = detail.routing_explanation.expect("stored explanation");
+    assert!(explanation.starts_with("routed to A"), "{explanation}");
+    assert!(explanation.len() <= crate::proxy::usage::writer::MAX_EXPLANATION_BYTES);
+    drop(reopened);
+    let _ = std::fs::remove_file(&path);
+    harness.stop().await;
+}
+
+/// CCS-1314: a rule's `priority` reaches the limit queue of its requests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn rule_priority_reaches_the_selection() {
+    use crate::proxy::routing::limits::RequestPriority;
+    use crate::proxy::routing::rules::{RoutingRule, RuleMatch};
+    let a = slow_upstream(Duration::from_millis(1), "from a").await;
+    let policy = AppPolicy {
+        rules: vec![RoutingRule {
+            name: "background".into(),
+            enabled: true,
+            when: RuleMatch {
+                model: Some("model-a".into()),
+                ..Default::default()
+            },
+            providers: vec![],
+            model: None,
+            api_format: None,
+            strategy: None,
+            priority: Some(RequestPriority::Low),
+        }],
+        ..Default::default()
+    };
+    let harness = Harness::start(vec![provider("a", &a.url)], false, policy).await;
+    let router = harness.server.provider_router();
+    let selection = router
+        .select(
+            "claude",
+            &crate::proxy::provider_router::RouteRequest {
+                model: "model-a".into(),
+                dry_run: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(selection.priority, RequestPriority::Low);
+    assert!(
+        selection
+            .decision
+            .rule
+            .as_deref()
+            .unwrap_or("")
+            .contains("low priority"),
+        "{:?}",
+        selection.decision.rule
+    );
+    let (status, body, _) = harness.post().await;
+    assert_eq!(status, 200, "{body}");
+    harness.stop().await;
+}

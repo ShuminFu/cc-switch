@@ -107,6 +107,47 @@ pub(crate) struct UsageWrite {
 /// pricing when the row is not persisted (spend counters, latency tracking).
 pub(crate) type OnWritten = Box<dyn FnOnce(&RequestLog) + Send>;
 
+/// The routing explanation of one request (CCS-1306), stored by trace id
+/// so the request-log detail can show it after a restart.
+pub(crate) struct RoutingWrite {
+    pub trace_id: String,
+    pub app_type: String,
+    pub provider_id: Option<String>,
+    pub explanation: String,
+    pub created_at: i64,
+}
+
+/// Longest stored explanation (bytes); longer ones are cut at a character
+/// boundary and end with an ellipsis.
+pub(crate) const MAX_EXPLANATION_BYTES: usize = 1024;
+
+/// `text` cut to at most [`MAX_EXPLANATION_BYTES`] bytes.
+pub(crate) fn clamp_explanation(text: &str) -> String {
+    if text.len() <= MAX_EXPLANATION_BYTES {
+        return text.to_string();
+    }
+    let ellipsis = "…";
+    let mut end = MAX_EXPLANATION_BYTES - ellipsis.len();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ellipsis}", &text[..end])
+}
+
+/// Shadow-sample writes (CCS-1310).
+pub(crate) enum ShadowOp {
+    Insert(crate::database::shadow_samples::ShadowRow),
+    /// Forget an app's samples of one candidate (a deleted provider).
+    Forget {
+        app: String,
+        candidate: String,
+    },
+}
+
+/// Shadow inserts between two retention passes.
+const SHADOW_PRUNE_EVERY: u64 = 500;
+static SHADOW_INSERTS: AtomicU64 = AtomicU64::new(0);
+
 /// Health update of one provider (see `upsert_provider_health`).
 pub(crate) struct HealthWrite {
     pub provider_id: String,
@@ -132,6 +173,9 @@ enum Op {
         row: HealthWrite,
         ack: Option<oneshot::Sender<()>>,
     },
+    Routing(Box<RoutingWrite>),
+    /// A shadow sample to store, or samples to forget (CCS-1310).
+    Shadow(Box<ShadowOp>),
     #[cfg_attr(not(test), allow(dead_code))]
     Flush(oneshot::Sender<()>),
 }
@@ -295,12 +339,83 @@ impl DbWriter {
         done
     }
 
+    /// Queues a routing explanation (CCS-1306). Like health updates it never
+    /// waits: dropped when the queue is three quarters full.
+    pub(crate) fn routing(&self, row: RoutingWrite) {
+        if self.depth() >= self.capacity - self.capacity / 4 {
+            log::debug!("[USG-004] 写入队列繁忙，跳过一次路由说明");
+            return;
+        }
+        if let Err(Enqueue::Closed) = self.try_enqueue(Op::Routing(Box::new(row))) {
+            log::warn!("[USG-004] 数据库写入线程已退出，丢弃一次写入");
+        }
+    }
+
+    /// Queues a shadow sample (CCS-1310); never waits, dropped when the
+    /// queue is three quarters full.
+    pub(crate) fn shadow_sample(&self, row: crate::database::shadow_samples::ShadowRow) {
+        self.shadow_op(ShadowOp::Insert(row));
+    }
+
+    /// Queues forgetting `app`'s samples of `candidate`.
+    pub(crate) fn forget_shadow(&self, app: &str, candidate: &str) {
+        self.shadow_op(ShadowOp::Forget {
+            app: app.to_string(),
+            candidate: candidate.to_string(),
+        });
+    }
+
+    fn shadow_op(&self, op: ShadowOp) {
+        if self.depth() >= self.capacity - self.capacity / 4 {
+            log::debug!("[USG-004] 写入队列繁忙，跳过一次影子样本");
+            return;
+        }
+        if let Err(Enqueue::Closed) = self.try_enqueue(Op::Shadow(Box::new(op))) {
+            log::warn!("[USG-004] 数据库写入线程已退出，丢弃一次写入");
+        }
+    }
+
     /// Resolves once everything queued before it is written.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn flush(&self) {
         let (ack, done) = oneshot::channel();
         if self.enqueue(Op::Flush(ack)).await {
             let _ = done.await;
+        }
+    }
+}
+
+/// Applies shadow-sample writes; every [`SHADOW_PRUNE_EVERY`] inserts the
+/// retention runs too (CCS-1310).
+fn write_shadow_ops(conn: &rusqlite::Connection, ops: &[ShadowOp]) {
+    use crate::database::shadow_samples as samples;
+    let mut inserted = 0u64;
+    for op in ops {
+        let result = match op {
+            ShadowOp::Insert(row) => {
+                inserted += 1;
+                samples::insert_shadow_row(conn, row).map(|_| ())
+            }
+            ShadowOp::Forget { app, candidate } => {
+                samples::delete_shadow_rows(conn, app, Some(candidate)).map(|_| ())
+            }
+        };
+        if let Err(e) = result {
+            log::warn!("[USG-004] 写入影子样本失败: {e}");
+        }
+    }
+    if inserted == 0 {
+        return;
+    }
+    let before = SHADOW_INSERTS.fetch_add(inserted, Ordering::Relaxed);
+    if before / SHADOW_PRUNE_EVERY != (before + inserted) / SHADOW_PRUNE_EVERY {
+        if let Err(e) = samples::prune_shadow_rows(
+            conn,
+            chrono::Utc::now().timestamp_millis(),
+            samples::MAX_SAMPLE_AGE_DAYS * 86_400_000,
+            samples::MAX_SAMPLES_PER_CANDIDATE,
+        ) {
+            log::warn!("[USG-004] 清理影子样本失败: {e}");
         }
     }
 }
@@ -343,6 +458,8 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
     let logger = UsageLogger::new(db);
     let mut rows: Vec<Pending> = Vec::new();
     let mut health: Vec<HealthWrite> = Vec::new();
+    let mut routing: Vec<RoutingWrite> = Vec::new();
+    let mut shadow: Vec<ShadowOp> = Vec::new();
     let mut acks: Vec<oneshot::Sender<()>> = Vec::new();
 
     // Phase 1: price the usage rows (model pricing lookups, outside the
@@ -407,6 +524,8 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                 health.push(row);
                 acks.extend(ack);
             }
+            Op::Routing(row) => routing.push(*row),
+            Op::Shadow(op) => shadow.push(*op),
             Op::Flush(ack) => acks.push(ack),
         }
     }
@@ -414,7 +533,11 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
     // Phase 2: one transaction for the whole batch.
     let mut stored = vec![false; rows.len()];
     let mut batch_seq = None;
-    if rows.iter().any(|p| p.persist) || !health.is_empty() {
+    if rows.iter().any(|p| p.persist)
+        || !health.is_empty()
+        || !routing.is_empty()
+        || !shadow.is_empty()
+    {
         match db.conn.lock() {
             Ok(mut conn) => match conn.transaction() {
                 Ok(tx) => {
@@ -443,6 +566,23 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                             log::warn!("[USG-004] 更新供应商健康状态失败: {e}");
                         }
                     }
+                    for r in &routing {
+                        if let Err(e) = tx.execute(
+                            "INSERT OR REPLACE INTO request_routing_explanations
+                                (trace_id, app_type, provider_id, explanation, created_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            rusqlite::params![
+                                r.trace_id,
+                                r.app_type,
+                                r.provider_id,
+                                r.explanation,
+                                r.created_at
+                            ],
+                        ) {
+                            log::warn!("[USG-004] 写入路由说明失败: {e}");
+                        }
+                    }
+                    write_shadow_ops(&tx, &shadow);
                     match tx.commit() {
                         // CCS-1007: numbered while the connection is held.
                         Ok(()) => {

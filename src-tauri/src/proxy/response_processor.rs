@@ -308,6 +308,7 @@ async fn log_usage_internal(
             inbound_key_id: None,
             metrics_model: outbound_model.to_string(),
             reservations: Vec::new(),
+            token_estimate: 0,
         },
     )
     .await;
@@ -734,7 +735,6 @@ mod tests {
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             app_handle: None,
             failover_manager: Arc::new(FailoverSwitchManager::new(db)),
-            max_request_body_bytes: crate::proxy::ingress::DEFAULT_MAX_REQUEST_BODY_BYTES,
         }
     }
 

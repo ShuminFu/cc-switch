@@ -61,8 +61,14 @@ pub struct ProxyState {
     pub app_handle: Option<tauri::AppHandle>,
     /// 故障转移切换管理器
     pub failover_manager: Arc<FailoverSwitchManager>,
-    /// 单个请求体的最大字节数（CCS-402）
-    pub max_request_body_bytes: usize,
+}
+
+impl ProxyState {
+    /// Largest accepted request body (CCS-402), read per request so a changed
+    /// setting applies without a restart (CCS-1315).
+    pub fn max_request_body_bytes(&self) -> usize {
+        super::ingress::current_max_request_body_bytes()
+    }
 }
 
 /// 代理HTTP服务器
@@ -82,8 +88,20 @@ impl ProxyServer {
         db: Arc<Database>,
         app_handle: Option<tauri::AppHandle>,
     ) -> Self {
+        Self::with_router(config, db, app_handle, None)
+    }
+
+    /// A server that keeps `router` — breakers, cooldowns, limits, latency,
+    /// round-robin state and the seeded spend counters — when it replaces
+    /// one whose listen address changed (CCS-1315); `None` builds a new one.
+    pub fn with_router(
+        config: ProxyConfig,
+        db: Arc<Database>,
+        app_handle: Option<tauri::AppHandle>,
+        router: Option<Arc<ProviderRouter>>,
+    ) -> Self {
         // 创建共享的 ProviderRouter（熔断器状态将跨所有请求保持）
-        let provider_router = Arc::new(ProviderRouter::new(db.clone()));
+        let provider_router = router.unwrap_or_else(|| Arc::new(ProviderRouter::new(db.clone())));
         // 创建故障转移切换管理器
         let failover_manager = Arc::new(FailoverSwitchManager::new(db.clone()));
 
@@ -100,9 +118,6 @@ impl ProxyServer {
             )),
             app_handle,
             failover_manager,
-            max_request_body_bytes: super::ingress::max_request_body_bytes(
-                &crate::settings::get_settings(),
-            ),
         };
 
         Self {
@@ -188,6 +203,8 @@ impl ProxyServer {
             let graceful = hyper_util::server::graceful::GracefulShutdown::new();
             // 主动健康探测（受设置开关控制），随服务器一起停止
             let prober = super::health_probe::spawn(state.clone());
+            // CCS-1307: quotas and balances are polled while the proxy runs.
+            let quota_poller = super::quota_poller::spawn(state.provider_router.clone());
             let mut history_flush = tokio::time::interval(CODEX_HISTORY_FLUSH_INTERVAL);
             history_flush.tick().await;
             loop {
@@ -274,6 +291,7 @@ impl ProxyServer {
             }
 
             prober.abort();
+            quota_poller.abort();
 
             // 停止接受新连接后，通知现有连接在当前请求完成后关闭，并限时等待
             drop(listener);
@@ -382,11 +400,8 @@ impl ProxyServer {
 
     fn build_router(&self, ip: std::net::IpAddr, port: u16) -> Router {
         let ingress = Arc::new(super::ingress::Ingress {
-            policy: super::ingress::AccessPolicy::for_bind(
-                ip,
-                port,
-                self.state.max_request_body_bytes,
-            ),
+            // CCS-1315: the body limit is read per request.
+            policy: super::ingress::AccessPolicy::for_listener(ip, port),
             // CCS-1308: inbound keys' own limits live in the shared registry.
             limits: self.state.provider_router.limits().clone(),
         });
@@ -481,7 +496,9 @@ impl ProxyServer {
             // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
             .route("/gemini/v1/*path", any(handlers::handle_gemini))
             // 提取器（Bytes/Json）的上限；handler 直接读 body 时由 read_limited_body 限制
-            .layer(DefaultBodyLimit::max(self.state.max_request_body_bytes))
+            // No handler uses a body extractor; this only bounds one added
+            // later. Handlers read bodies with the limit configured now.
+            .layer(DefaultBodyLimit::max(self.state.max_request_body_bytes()))
             .layer(axum::middleware::from_fn(super::trace::middleware))
             // CCS-401: runs before tracing/inspection so rejected requests are
             // never buffered or recorded.
@@ -688,6 +705,69 @@ mod tests {
         drop(second);
         server.stop().await.expect("stop");
         std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    /// CCS-1315 AC: a changed body limit applies to the running listener
+    /// without a restart.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn body_limit_changes_apply_without_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        crate::settings::reload_settings().expect("reload settings");
+        let set_limit = |mb: Option<u32>| {
+            let mut settings = crate::settings::get_settings();
+            settings.proxy_max_request_body_mb = mb;
+            crate::settings::update_settings(settings).expect("update settings");
+        };
+        set_limit(Some(4));
+        let server = server("127.0.0.1");
+        let info = server.start().await.expect("start");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let body = format!(
+            "{{\"model\":\"m\",\"messages\":[{{\"role\":\"user\",\"content\":\"{}\"}}]}}",
+            "x".repeat(2 * 1024 * 1024)
+        );
+        let post = || {
+            client
+                .post(format!("http://127.0.0.1:{}/v1/messages", info.port))
+                .header("content-type", "application/json")
+                .body(body.clone())
+                .send()
+        };
+        let status = post().await.unwrap().status().as_u16();
+        assert_ne!(status, 413, "2 MB fits the 4 MB limit");
+
+        set_limit(Some(1));
+        assert_eq!(server.state.max_request_body_bytes(), 1024 * 1024);
+        assert_eq!(post().await.unwrap().status().as_u16(), 413);
+
+        set_limit(None);
+        assert_ne!(post().await.unwrap().status().as_u16(), 413);
+        server.stop().await.expect("stop");
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    /// CCS-1315: a server built with an existing router keeps its state.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_replacement_server_keeps_the_router() {
+        let db = Arc::new(Database::memory().unwrap());
+        let first = ProxyServer::new(ProxyConfig::default(), db.clone(), None);
+        let router = first.provider_router();
+        router
+            .set_cooldown(
+                "p1",
+                "claude",
+                std::time::Duration::from_secs(60),
+                crate::proxy::routing::cooldown::CooldownKind::RateLimited,
+                "test".into(),
+            )
+            .await;
+        let second =
+            ProxyServer::with_router(ProxyConfig::default(), db, None, Some(router.clone()));
+        assert!(Arc::ptr_eq(&second.provider_router(), &router));
+        assert_eq!(second.provider_router().list_cooldowns("claude").len(), 1);
     }
 
     #[tokio::test]

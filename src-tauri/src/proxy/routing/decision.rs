@@ -164,6 +164,10 @@ impl RoutingJournal {
 /// tried last. Returns the explanation.
 pub fn publish(decision: &RoutingDecision, served_by: Option<(&str, &str)>) -> String {
     let explanation = decision.explain(served_by.map(|(_, name)| name));
+    // CCS-1307: providers in use are the ones whose quotas are polled.
+    if let Some((id, _)) = served_by {
+        crate::proxy::quota_poller::mark_used(&decision.app, id);
+    }
     log::info!("[{}] [Routing] {explanation}", decision.app);
     crate::proxy::inspector::record_routing(&explanation);
     journal().push(JournalEntry {
@@ -174,6 +178,30 @@ pub fn publish(decision: &RoutingDecision, served_by: Option<(&str, &str)>) -> S
         explanation: explanation.clone(),
         decision: decision.clone(),
     });
+    explanation
+}
+
+/// [`publish`], then stores the explanation with the request (CCS-1306)
+/// through the batched writer when request logging is on, so the request-log
+/// detail shows it after a restart.
+pub fn publish_and_store(
+    writer: &crate::proxy::usage::writer::DbWriter,
+    persist: bool,
+    decision: &RoutingDecision,
+    served_by: Option<(&str, &str)>,
+) -> String {
+    let explanation = publish(decision, served_by);
+    if persist {
+        if let Some(trace_id) = crate::proxy::trace::current() {
+            writer.routing(crate::proxy::usage::writer::RoutingWrite {
+                trace_id,
+                app_type: decision.app.clone(),
+                provider_id: served_by.map(|(id, _)| id.to_string()),
+                explanation: crate::proxy::usage::writer::clamp_explanation(&explanation),
+                created_at: chrono::Utc::now().timestamp(),
+            });
+        }
+    }
     explanation
 }
 

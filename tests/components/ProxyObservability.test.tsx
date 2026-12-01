@@ -204,5 +204,20 @@ describe("RequestDetailPanel trace ID (CCS-308)", () => {
     });
     wrap(<RequestDetailPanel requestId="r1" onClose={vi.fn()} />);
     expect(screen.queryByTestId("request-trace-id")).toBeNull();
+    expect(screen.queryByTestId("routing-explanation")).toBeNull();
+  });
+
+  it("shows the stored routing explanation (CCS-1306)", async () => {
+    usageMock.useRequestDetail.mockReturnValue({
+      data: {
+        ...request,
+        routingExplanation: "routed to B because rule 1 'large'",
+      },
+      isLoading: false,
+    });
+    wrap(<RequestDetailPanel requestId="r1" onClose={vi.fn()} />);
+    expect(await screen.findByTestId("routing-explanation")).toHaveTextContent(
+      "routed to B because rule 1 'large'",
+    );
   });
 });

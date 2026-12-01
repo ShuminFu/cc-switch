@@ -83,7 +83,13 @@
       "changedElsewhere": "Die gespeicherten Regeln wurden an anderer Stelle geändert. Neu laden? Ungespeicherte Änderungen hier gehen verloren.",
       "reload": "Neu laden",
       "inRule": "Regel {{n}}: {{label}}",
-      "inAlias": "Modell-Alias {{n}}: {{label}}"
+      "inAlias": "Modell-Alias {{n}}: {{label}}",
+      "priority": "Warteschlangen-Priorität",
+      "priorityDefault": "Normale Priorität",
+      "priorityOption": {
+        "high": "Hohe Priorität",
+        "low": "Niedrige Priorität (Hintergrund)"
+      }
     },
     "preview": {
       "title": "Anfrage testen",
@@ -133,10 +139,10 @@
     },
     "shadow": {
       "title": "Shadow- und A/B-Routing",
-      "description": "Einen Kandidaten mit echtem Verkehr testen: einen Anteil der Nicht-Streaming-Anfragen im Hintergrund an ihn spiegeln (nie an den Client zurückgegeben) oder einen Anteil des Live-Verkehrs zuerst an ihn senden und die Ergebnisse vergleichen.",
+      "description": "Einen Kandidaten mit echtem Verkehr testen: einen Anteil der Anfragen im Hintergrund an ihn spiegeln (das Ergebnis geht nie an den Client) oder einen Anteil des Live-Verkehrs zuerst an ihn leiten und die Ergebnisse vergleichen.",
       "shadow": {
         "title": "Shadow-Verkehr",
-        "help": "Gespiegelte Kopien laufen erst nach der Antwort an den Client und verzögern oder verändern sie nie. Streaming-Anfragen werden nicht gespiegelt.",
+        "help": "Gespiegelte Kopien laufen im Hintergrund und verzögern oder ändern die Antwort an den Client nie. Streaming-Anfragen werden als Streams gespiegelt; der Stream des Clients wird beim Eintreffen unverändert weitergereicht.",
         "add": "Shadow-Kandidat hinzufügen"
       },
       "split": {
@@ -149,7 +155,7 @@
       "percent": "Anteil der Anfragen (%)",
       "remove": "Entfernen",
       "overLimit": "Die Anteile einer Liste ergeben mehr als 100 %.",
-      "report": "Vergleich (seit App-Start)",
+      "report": "Vergleich (gespeicherte Stichproben)",
       "clear": "Leeren",
       "empty": "Noch keine Shadow-Ergebnisse.",
       "samples": "Stichproben",
@@ -157,7 +163,26 @@
       "latency": "Latenz, Kandidat gegenüber primär (ms)",
       "cost": "Kosten, Kandidat gegenüber primär",
       "similarity": "Ähnlichkeit der Antworten",
-      "versus": "{{candidate}} gegenüber {{primary}}"
+      "versus": "{{candidate}} gegenüber {{primary}}",
+      "export": "Als CSV exportieren",
+      "exported": "Shadow-Stichproben gespeichert unter {{path}}"
+    },
+    "balance": {
+      "title": "Schwellen für Prepaid-Guthaben",
+      "description": "Solange der Proxy läuft, fragt er das Guthaben von Anbietern ab, deren Nutzungsabfrage eine Guthaben-Vorlage ist. Ein Anbieter unter seiner Schwelle wird bis zum Aufladen zuletzt versucht (herabstufen) oder nicht verwendet (sperren), und es gibt eine Warnung.",
+      "provider": "Anbieter",
+      "minBalance": "Mindestguthaben",
+      "minBalanceFor": "Mindestguthaben von {{name}}",
+      "action": "Darunter",
+      "actionFor": "Was unter der Schwelle von {{name}} geschieht",
+      "demote": "Zuletzt versuchen",
+      "block": "Nicht verwenden",
+      "none": "Keine Schwelle",
+      "hint": "Der Betrag ist in der Währung, die die Guthabenabfrage des Anbieters meldet. Leer lassen für keine Schwelle."
+    },
+    "explanation": {
+      "title": "Routing-Entscheidung",
+      "hint": "Warum der Router diese Anfrage an diesen Anbieter geschickt hat, aufgezeichnet beim Routing."
     }
   }
 }

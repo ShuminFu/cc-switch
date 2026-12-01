@@ -469,6 +469,7 @@ export interface Commands {
       modelsUrl: string | undefined;
       customUserAgent: string | undefined;
       apiFormat: "openai" | "anthropic" | "gemini" | undefined;
+      providerId?: string;
     };
     result: FetchedModel[];
   };
@@ -886,6 +887,10 @@ export interface Commands {
   clear_shadow_report: {
     args: { appType: string };
     result: void;
+  };
+  export_shadow_samples: {
+    args: { appType: string };
+    result: string | null;
   };
   get_proxy_metrics: {
     args: void;
@@ -2008,6 +2013,7 @@ export const COMMAND_NAMES = [
   "get_provider_limit_usage",
   "get_shadow_report",
   "clear_shadow_report",
+  "export_shadow_samples",
   "preview_routing",
   "get_routing_policy",
   "set_routing_policy",

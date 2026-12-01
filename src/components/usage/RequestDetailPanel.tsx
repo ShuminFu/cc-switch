@@ -1,3 +1,4 @@
+import { Suspense, lazy } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Dialog,
@@ -14,6 +15,14 @@ import { copyText } from "@/lib/clipboard";
 import { Skeleton } from "@/components/ui/skeleton";
 import { intlLocale } from "@/i18n/languages";
 import { useFormatters } from "@/hooks/useFormatters";
+
+// CCS-1306: the stored routing explanation and its copy load only when a
+// request has one.
+const RoutingExplanation = lazy(() =>
+  import("@/i18n/featureLocales").then(({ withFeatureLocale }) =>
+    withFeatureLocale("routing", () => import("./RoutingExplanation"))(),
+  ),
+);
 
 interface RequestDetailPanelProps {
   requestId: string;
@@ -178,6 +187,12 @@ export function RequestDetailPanel({
               </div>
             </dl>
           </div>
+
+          {request.routingExplanation && (
+            <Suspense fallback={null}>
+              <RoutingExplanation text={request.routingExplanation} />
+            </Suspense>
+          )}
 
           {/* Token 使用量 */}
           <div className="rounded-lg border p-4">

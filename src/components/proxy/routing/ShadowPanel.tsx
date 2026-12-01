@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { routingApi } from "@/lib/api/routing";
@@ -180,10 +181,12 @@ function ReportTable({
 }
 
 /**
- * Shadow and A/B routing of an app (CCS-712): mirror a share of
- * non-streaming requests to a candidate in the background, or route a share
- * of live traffic to it first, and compare latency, cost, errors and answer
- * similarity per candidate. Lazy-loaded by the routing panel.
+ * Shadow and A/B routing of an app (CCS-712): mirror a share of requests
+ * (streaming ones too, CCS-1311) to a candidate in the background, or route
+ * a share of live traffic to it first, and compare latency, cost, errors and
+ * answer similarity per candidate. The report comes from the stored samples
+ * (CCS-1310), so it is shown with the proxy stopped too and can be exported
+ * as CSV. Lazy-loaded by the routing panel.
  */
 export default function ShadowPanel({
   appType,
@@ -202,8 +205,7 @@ export default function ShadowPanel({
   const { data: reports = [] } = useQuery({
     queryKey: queryKeys.routing.shadow(appType),
     queryFn: () => routingApi.getShadowReport(appType),
-    enabled: proxyRunning,
-    refetchInterval: 5_000,
+    refetchInterval: proxyRunning ? 5_000 : false,
     refetchIntervalInBackground: false,
   });
   const clear = useAppMutation({
@@ -212,6 +214,13 @@ export default function ShadowPanel({
       queryClient.invalidateQueries({
         queryKey: queryKeys.routing.shadow(appType),
       }),
+  });
+
+  const exportCsv = useAppMutation({
+    mutationFn: () => routingApi.exportShadowSamples(appType),
+    onSuccess: (path) => {
+      if (path) toast.success(t("routing.shadow.exported", { path }));
+    },
   });
 
   useEffect(() => {
@@ -255,14 +264,24 @@ export default function ShadowPanel({
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
           <span className="font-medium">{t("routing.shadow.report")}</span>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={reports.length === 0 || clear.isPending}
-            onClick={() => clear.mutate()}
-          >
-            {t("routing.shadow.clear")}
-          </Button>
+          <div className="flex gap-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={reports.length === 0 || exportCsv.isPending}
+              onClick={() => exportCsv.mutate()}
+            >
+              {t("routing.shadow.export")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={reports.length === 0 || clear.isPending}
+              onClick={() => clear.mutate()}
+            >
+              {t("routing.shadow.clear")}
+            </Button>
+          </div>
         </div>
         <ReportTable reports={reports} names={names} />
       </div>

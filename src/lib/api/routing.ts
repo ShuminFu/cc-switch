@@ -29,13 +29,20 @@ export const routingApi = {
     return typedInvoke("get_provider_limit_usage", { appType });
   },
 
-  /** Shadow-routing comparison per candidate (CCS-712). */
+  /** Shadow-routing comparison per candidate (CCS-712), from the stored
+   * samples (CCS-1310). */
   async getShadowReport(appType: string): Promise<ShadowCandidateReport[]> {
     return typedInvoke("get_shadow_report", { appType });
   },
 
   async clearShadowReport(appType: string): Promise<void> {
     await typedInvoke("clear_shadow_report", { appType });
+  },
+
+  /** Saves the stored shadow samples as CSV (CCS-1310); the path, or null
+   * when the save dialog was cancelled. */
+  async exportShadowSamples(appType: string): Promise<string | null> {
+    return typedInvoke("export_shadow_samples", { appType });
   },
 
   async clearCooldown(appType: string, providerId: string): Promise<void> {

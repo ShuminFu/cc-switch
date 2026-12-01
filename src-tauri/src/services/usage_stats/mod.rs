@@ -197,6 +197,11 @@ pub struct RequestLogDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub inbound_key_id: Option<String>,
+    /// Why the router sent the request where it went (CCS-1306); only
+    /// filled by the request detail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub routing_explanation: Option<String>,
 }
 
 /// 把 26 列（可选第 27 列 trace_id）的查询结果映射为 `RequestLogDetail`。
@@ -244,6 +249,8 @@ fn row_to_request_log_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reques
         trace_id: row.get::<_, Option<String>>(26).ok().flatten(),
         // Optional column 28 (CCS-1309).
         inbound_key_id: row.get::<_, Option<String>>(27).ok().flatten(),
+        // Optional column 29 (CCS-1306).
+        routing_explanation: row.get::<_, Option<String>>(28).ok().flatten(),
     })
 }
 
@@ -555,7 +562,7 @@ fn local_day_start_rfc3339(day: NaiveDate) -> String {
 
 mod backfill;
 mod export;
-mod limits;
+pub(crate) mod limits;
 mod pricing_resolve;
 mod queries;
 #[cfg(test)]

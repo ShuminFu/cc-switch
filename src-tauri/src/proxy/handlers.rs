@@ -114,7 +114,14 @@ pub async fn handle_metrics(
             .iter()
             .map(|c| (c.app.clone(), c.provider.clone())),
     );
+    // CCS-1313: budgets, limit queues, shadow, demotions.
+    let mut routing = super::metrics::routing::collect(&state.provider_router).await;
     let db = state.db.clone();
+    let key_db = state.db.clone();
+    routing.key_spend =
+        tokio::task::spawn_blocking(move || super::metrics::routing::key_spend(&key_db))
+            .await
+            .unwrap_or_default();
     let providers = tokio::task::spawn_blocking(move || {
         let mut by_app: std::collections::HashMap<String, Vec<(String, String)>> =
             Default::default();
@@ -147,6 +154,7 @@ pub async fn handle_metrics(
     body.push_str(&super::otel::render_prometheus());
     // CCS-1309: requests and cost per inbound key.
     body.push_str(&super::inbound_keys::render_prometheus());
+    body.push_str(&super::metrics::routing::render(&routing));
     (
         [(axum::http::header::CONTENT_TYPE, prometheus::CONTENT_TYPE)],
         body,
@@ -324,7 +332,7 @@ async fn run_pipeline<T>(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
+    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes()).await {
         Ok(bytes) => bytes,
         Err(e) => return Ok(Pipeline::Done(client_error_response(spec.client, e))),
     };
@@ -427,7 +435,9 @@ async fn run_pipeline<T>(
             // CCS-1009: the model the last attempt sent upstream labels the
             // error like a success would be labelled.
             ctx.outbound_model = forwarder.last_outbound_model();
-            super::routing::decision::publish(
+            super::routing::decision::publish_and_store(
+                state.provider_router.writer(),
+                super::usage::recorder::logging_enabled(state),
                 &ctx.routing,
                 Some((&ctx.provider.id, &ctx.provider.name)),
             );
@@ -448,7 +458,12 @@ async fn run_pipeline<T>(
     if let Some(plan) = &shadow {
         plan.note(&mut ctx.routing, &ctx.provider.id);
     }
-    super::routing::decision::publish(&ctx.routing, Some((&ctx.provider.id, &ctx.provider.name)));
+    super::routing::decision::publish_and_store(
+        state.provider_router.writer(),
+        super::usage::recorder::logging_enabled(state),
+        &ctx.routing,
+        Some((&ctx.provider.id, &ctx.provider.name)),
+    );
     let response = match shadow {
         Some(plan) => plan.launch(
             result.response,
@@ -622,7 +637,7 @@ async fn run_count_tokens(
     use axum::response::IntoResponse;
 
     let (parts, req_body) = request.into_parts();
-    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
+    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes()).await {
         Ok(bytes) => bytes,
         Err(e) => return Ok(client_error_response(spec.client, e)),
     };
@@ -732,12 +747,25 @@ async fn run_count_tokens(
     } else {
         Family::Anthropic
     };
-    let tokens = estimate_input_tokens(&body, family);
+    // CCS-1312: calibrated from the input this provider reported for the
+    // model family, once enough requests were answered.
+    let calibrated = super::token_estimate::calibration().calibrated(
+        spec.app_type_str,
+        &provider.id,
+        &ctx.request_model,
+        ctx.token_estimate(),
+    );
+    let (tokens, source) = match calibrated {
+        Some((tokens, ratio)) => (tokens, format!("estimated;ratio={ratio:.3}")),
+        None => (
+            estimate_input_tokens(&body, family),
+            "estimated".to_string(),
+        ),
+    };
+    let source = axum::http::HeaderValue::from_str(&source)
+        .unwrap_or_else(|_| axum::http::HeaderValue::from_static("estimated"));
     Ok((
-        [(
-            axum::http::HeaderName::from_static(SOURCE_HEADER),
-            "estimated",
-        )],
+        [(axum::http::HeaderName::from_static(SOURCE_HEADER), source)],
         Json(json!({ "input_tokens": tokens })),
     )
         .into_response())

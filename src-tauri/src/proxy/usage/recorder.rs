@@ -46,6 +46,9 @@ pub(crate) struct UsageRecord {
     /// Budget reservations of the request, released once its cost was
     /// added to the counters (CCS-1007).
     pub reservations: Vec<std::sync::Arc<crate::proxy::routing::budget::Reservation>>,
+    /// Raw prompt-size estimate of the request (CCS-1312 calibration; 0 =
+    /// unknown).
+    pub token_estimate: u64,
 }
 
 impl UsageRecord {
@@ -74,6 +77,7 @@ impl UsageRecord {
             inbound_key_id: ctx.inbound_key_id.clone(),
             metrics_model: outbound_model(ctx),
             reservations: ctx.reservations.clone(),
+            token_estimate: ctx.token_estimate(),
         }
     }
 }
@@ -115,6 +119,21 @@ pub(crate) fn logging_enabled(state: &ProxyState) -> bool {
 /// is enabled.
 fn observe(record: &UsageRecord) {
     crate::proxy::otel::record_usage(record);
+    // CCS-1312: the reported input calibrates the local token estimate.
+    if (200..300).contains(&record.status_code) && record.token_estimate > 0 {
+        let u = &record.usage;
+        let fresh = crate::proxy::usage::calculator::InputTokenSemantics::for_app(record.app_type)
+            .billable_input(u);
+        let actual =
+            u64::from(fresh) + u64::from(u.cache_read_tokens) + u64::from(u.cache_creation_tokens);
+        crate::proxy::token_estimate::calibration().observe(
+            record.app_type,
+            &record.provider_id,
+            &record.request_model,
+            record.token_estimate,
+            actual,
+        );
+    }
     let metrics = crate::proxy::metrics::global();
     if let Some(ms) = record.first_token_ms {
         metrics.first_token(ms);
@@ -204,6 +223,7 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         inbound_key_id,
         metrics_model,
         reservations,
+        token_estimate: _,
     } = record;
 
     // CCS-512: pricing config comes from the routing snapshot, the row is

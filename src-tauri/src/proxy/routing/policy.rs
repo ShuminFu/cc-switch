@@ -31,6 +31,29 @@ pub struct ProviderBudget {
     pub action: BudgetAction,
 }
 
+/// What a prepaid balance below its threshold does (CCS-1307).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum BalanceAction {
+    /// Tried last.
+    #[default]
+    Demote,
+    /// Not used until the balance is back above the threshold.
+    Block,
+}
+
+/// "Balance below X → demote or block" of one provider (CCS-1307). The
+/// amount is in the currency the provider's balance query reports.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct BalanceThreshold {
+    pub min_balance: f64,
+    #[serde(default)]
+    pub action: BalanceAction,
+}
+
 /// Routing policy of one app.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -78,6 +101,10 @@ pub struct AppPolicy {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(optional = nullable))]
     pub split: Vec<TrafficShare>,
+    /// Prepaid-balance thresholds, by provider id (CCS-1307).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub balance_thresholds: BTreeMap<String, BalanceThreshold>,
 }
 
 fn warn_action() -> BudgetAction {
@@ -136,6 +163,13 @@ impl RoutingPolicy {
             super::shadow::validate_shares(&policy.split, &format!("{app}: split"))?;
             for (id, limits) in &policy.provider_limits {
                 limits.validate().map_err(|e| format!("{app}/{id}: {e}"))?;
+            }
+            for (id, threshold) in &policy.balance_thresholds {
+                if !threshold.min_balance.is_finite() || threshold.min_balance < 0.0 {
+                    return Err(format!(
+                        "{app}/{id}: balance threshold must be a positive amount"
+                    ));
+                }
             }
         }
         Ok(())

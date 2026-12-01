@@ -1499,6 +1499,7 @@ async fn requests_with_different_models_hit_different_upstreams() {
         model: model.map(str::to_string),
         api_format: None,
         strategy: None,
+        priority: None,
     };
     let mut policy = RoutingPolicy::default();
     let app = policy.apps.entry("claude".into()).or_default();
@@ -1573,6 +1574,7 @@ async fn rule_api_format_bridges_to_the_chat_endpoint() {
         model: None,
         api_format: Some(super::kinds::ApiFormat::OpenaiChat),
         strategy: None,
+        priority: None,
     }];
     policy.save(&harness.db).unwrap();
 

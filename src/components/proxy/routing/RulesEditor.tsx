@@ -15,11 +15,15 @@ import type {
   ModelAlias,
   RoutingPolicy,
   RoutingPreview,
+  RequestPriority,
   RoutingRule,
   Strategy,
   UpstreamApiFormat,
 } from "@/types/routing";
 import { STRATEGIES } from "./StrategyPanel";
+
+/** Queue priorities a rule can set (CCS-1314); normal is the default. */
+const PRIORITIES: RequestPriority[] = ["high", "low"];
 import { appPolicy, useRoutingPolicy } from "./usePolicy";
 
 const API_FORMATS: UpstreamApiFormat[] = [
@@ -310,6 +314,26 @@ function RuleCard({
           {STRATEGIES.map((s) => (
             <option key={s} value={s}>
               {t(`routing.strategy.option.${s}`)}
+            </option>
+          ))}
+        </select>
+        <select
+          className={selectClass}
+          aria-label={t("routing.rules.priority")}
+          value={rule.priority ?? ""}
+          onChange={(e) =>
+            onChange({
+              ...rule,
+              priority: (e.target.value || undefined) as
+                | RequestPriority
+                | undefined,
+            })
+          }
+        >
+          <option value="">{t("routing.rules.priorityDefault")}</option>
+          {PRIORITIES.map((p) => (
+            <option key={p} value={p}>
+              {t(`routing.rules.priorityOption.${p}`)}
             </option>
           ))}
         </select>

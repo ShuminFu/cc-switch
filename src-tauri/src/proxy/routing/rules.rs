@@ -118,6 +118,11 @@ pub struct RoutingRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub strategy: Option<Strategy>,
+    /// Queue priority of matching requests at limited providers (CCS-1314;
+    /// default normal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub priority: Option<crate::proxy::routing::limits::RequestPriority>,
 }
 
 /// `alias` (client model name) → `model`.
@@ -445,6 +450,7 @@ mod tests {
             model: None,
             api_format: None,
             strategy: None,
+            priority: None,
         }
     }
 
