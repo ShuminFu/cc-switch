@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import i18next from "i18next";
 import { intlLocale } from "@/i18n/languages";
 
 type DateInput = Date | number | string;
@@ -12,8 +13,10 @@ const toDate = (value: DateInput) =>
  * formatters when the language changes.
  */
 export function useFormatters() {
+  // Subscribes to language changes; the global instance covers renders
+  // without an i18n context.
   const { i18n } = useTranslation();
-  const locale = intlLocale(i18n.language);
+  const locale = intlLocale(i18n?.language ?? i18next.language);
   return useMemo(
     () => ({
       locale,
