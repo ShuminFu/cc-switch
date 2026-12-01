@@ -70,13 +70,40 @@ const CLIPBOARD_RESTRICTION = [
   },
 ];
 
+// CCS-1402: tests are linted for flaky-assertion patterns only.
+const TEST_SYNTAX = [
+  {
+    // A toast fired after an awaited call is not there yet when another
+    // condition's waitFor resolves; assert it inside its own waitFor.
+    selector:
+      "ExpressionStatement[expression.type='AwaitExpression'][expression.argument.callee.name='waitFor'] ~ ExpressionStatement > CallExpression > MemberExpression.callee > CallExpression.object[callee.name='expect']:matches([arguments.0.name=/[Tt]oast/], [arguments.0.object.name=/[Tt]oast/])",
+    message:
+      "Assert toasts inside waitFor: a synchronous toast assertion right after waiting for another condition is flaky (CCS-1401).",
+  },
+];
+
+const SRC_FILES = ["src/**/*.{ts,tsx}"];
+const scopeToSrc = (config) => ({ ...config, files: SRC_FILES });
+
 export default tseslint.config(
   {
     ignores: ["dist/**", "src-tauri/**", "node_modules/**", "**/*.d.ts"],
   },
-  js.configs.recommended,
-  ...tseslint.configs.recommended,
-  jsxA11y.flatConfigs.recommended,
+  scopeToSrc(js.configs.recommended),
+  ...tseslint.configs.recommended.map(scopeToSrc),
+  scopeToSrc(jsxA11y.flatConfigs.recommended),
+  {
+    files: ["tests/**/*.{ts,tsx}"],
+    languageOptions: {
+      parser: tseslint.parser,
+      ecmaVersion: 2022,
+      sourceType: "module",
+    },
+    linterOptions: { reportUnusedDisableDirectives: "off" },
+    rules: {
+      "no-restricted-syntax": ["error", ...TEST_SYNTAX],
+    },
+  },
   {
     files: ["src/**/*.{ts,tsx}"],
     languageOptions: {

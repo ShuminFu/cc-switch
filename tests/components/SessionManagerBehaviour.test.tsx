@@ -207,8 +207,10 @@ describe("SessionManagerPage behaviour (CCS-613)", () => {
     await waitFor(() =>
       expect(copyTextMock).toHaveBeenCalledWith("codex resume codex-session-1"),
     );
-    expect(toastMock.success).toHaveBeenCalledWith(
-      "sessionManager.resumeCommandCopied",
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "sessionManager.resumeCommandCopied",
+      ),
     );
 
     fireEvent.click(screen.getByRole("button", { name: "codex" }));
@@ -323,8 +325,10 @@ describe("SessionManagerPage behaviour (CCS-613)", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
-    expect(toastMock.success).toHaveBeenCalledWith(
-      "sessionManager.settingsSaved",
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "sessionManager.settingsSaved",
+      ),
     );
     expect(invalidate).toHaveBeenCalled();
   });

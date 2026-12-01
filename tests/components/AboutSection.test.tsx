@@ -428,9 +428,11 @@ describe("AboutSection (CCS-613)", () => {
         expect.stringContaining("# Hermes"),
       ),
     );
-    expect(toastMock.success).toHaveBeenCalledWith(
-      "settings.installCommandsCopied",
-      { closeButton: true },
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "settings.installCommandsCopied",
+        { closeButton: true },
+      ),
     );
   });
 

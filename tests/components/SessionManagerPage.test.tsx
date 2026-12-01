@@ -275,7 +275,7 @@ describe("SessionManagerPage", () => {
 
     expect(screen.queryByText("Alpha Session")).not.toBeInTheDocument();
     expect(toastErrorMock).not.toHaveBeenCalled();
-    expect(toastSuccessMock).toHaveBeenCalled();
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
   });
 
   it("removes a deleted session from filtered search results", async () => {
@@ -315,7 +315,7 @@ describe("SessionManagerPage", () => {
       screen.queryByText("sessionManager.emptySession"),
     ).not.toBeInTheDocument();
     expect(toastErrorMock).not.toHaveBeenCalled();
-    expect(toastSuccessMock).toHaveBeenCalled();
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
   });
 
   it("restores batch delete controls when deleteMany rejects", async () => {
@@ -581,7 +581,7 @@ describe("SessionManagerPage", () => {
     });
 
     expect(toastErrorMock).not.toHaveBeenCalled();
-    expect(toastSuccessMock).toHaveBeenCalled();
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
   });
 
   it("selects visible deletable sessions by provider group in grouped batch mode", async () => {
@@ -707,6 +707,6 @@ describe("SessionManagerPage", () => {
       screen.getByRole("checkbox", { name: "选择会话" }),
     ).toBeInTheDocument();
     expect(toastErrorMock).not.toHaveBeenCalled();
-    expect(toastSuccessMock).toHaveBeenCalled();
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
   });
 });

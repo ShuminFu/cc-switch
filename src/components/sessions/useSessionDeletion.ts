@@ -64,8 +64,7 @@ export function useSessionDeletion(onDeleted: (keys: string[]) => void) {
 
       onDeleted(deletedKeys);
 
-      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
-
+      // Report before the refetch; it only refreshes the rest of the list.
       if (deletedKeys.length > 0) {
         toast.success(
           t("sessionManager.batchDeleteSuccess", {
@@ -84,6 +83,8 @@ export function useSessionDeletion(onDeleted: (keys: string[]) => void) {
           },
         );
       }
+
+      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
     } catch (error) {
       toast.error(
         extractErrorMessage(error) ||
@@ -108,11 +109,16 @@ export function useSessionDeletion(onDeleted: (keys: string[]) => void) {
 
     if (targets.length === 1) {
       const [target] = targets;
-      await deleteSessionMutation.mutateAsync({
-        providerId: target.providerId,
-        sessionId: target.sessionId,
-        sourcePath: target.sourcePath!,
-      });
+      try {
+        await deleteSessionMutation.mutateAsync({
+          providerId: target.providerId,
+          sessionId: target.sessionId,
+          sourcePath: target.sourcePath!,
+        });
+      } catch {
+        // Reported by the mutation's onError (CCS-1025).
+        return;
+      }
       onDeleted([getSessionKey(target)]);
       return;
     }

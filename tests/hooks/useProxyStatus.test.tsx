@@ -111,9 +111,11 @@ describe("useProxyStatus", () => {
       await result.current.startProxyServer();
     });
 
-    expect(toastSuccessMock).toHaveBeenCalledWith(
-      "代理服务已启动 - 127.0.0.1:15721",
-      { closeButton: true },
+    await waitFor(() =>
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "代理服务已启动 - 127.0.0.1:15721",
+        { closeButton: true },
+      ),
     );
   });
 });

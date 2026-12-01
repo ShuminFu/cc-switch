@@ -221,7 +221,7 @@ describe("App integration with MSW", { timeout: 20000 }, () => {
     });
 
     expect(toastErrorMock).not.toHaveBeenCalled();
-    expect(toastSuccessMock).toHaveBeenCalled();
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
   });
 
   it("shows toast when auto sync fails in background", async () => {

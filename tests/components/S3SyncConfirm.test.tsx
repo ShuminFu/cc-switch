@@ -109,8 +109,10 @@ describe("S3 sync confirmation paths (CCS-809)", () => {
     fireEvent.click(button("settings.s3Sync.confirmUpload.confirm"));
 
     await waitFor(() => expect(api.s3SyncUpload).toHaveBeenCalledWith(false));
-    expect(toastMock.success).toHaveBeenCalledWith(
-      "settings.s3Sync.uploadSuccess",
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "settings.s3Sync.uploadSuccess",
+      ),
     );
   });
 
@@ -134,8 +136,10 @@ describe("S3 sync confirmation paths (CCS-809)", () => {
     fireEvent.click(button("settings.s3Sync.confirmDownload.confirm"));
 
     await waitFor(() => expect(api.s3SyncDownload).toHaveBeenCalledTimes(1));
-    expect(toastMock.success).toHaveBeenCalledWith(
-      "settings.s3Sync.downloadSuccess",
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "settings.s3Sync.downloadSuccess",
+      ),
     );
   });
 

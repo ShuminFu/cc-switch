@@ -230,8 +230,10 @@ describe("WebdavSyncSection", () => {
         true,
       );
     });
-    expect(toastSuccessMock).toHaveBeenCalledWith(
-      "settings.webdavSync.saveAndTestSuccess",
+    await waitFor(() =>
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "settings.webdavSync.saveAndTestSuccess",
+      ),
     );
   });
 
@@ -430,8 +432,10 @@ describe("WebdavSyncSection", () => {
     await waitFor(() => {
       expect(settingsApiMock.webdavSyncUpload).toHaveBeenCalledTimes(1);
     });
-    expect(toastSuccessMock).toHaveBeenCalledWith(
-      "settings.webdavSync.uploadSuccess",
+    await waitFor(() =>
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "settings.webdavSync.uploadSuccess",
+      ),
     );
   });
 
@@ -486,8 +490,10 @@ describe("WebdavSyncSection", () => {
     await waitFor(() => {
       expect(settingsApiMock.webdavSyncDownload).toHaveBeenCalledTimes(1);
     });
-    expect(toastSuccessMock).toHaveBeenCalledWith(
-      "settings.webdavSync.downloadSuccess",
+    await waitFor(() =>
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "settings.webdavSync.downloadSuccess",
+      ),
     );
   });
 
@@ -634,8 +640,10 @@ describe("WebdavSyncSection", () => {
       await waitFor(() => {
         expect(settingsApiMock.webdavSyncUpload).toHaveBeenLastCalledWith(true);
       });
-      expect(toastSuccessMock).toHaveBeenCalledWith(
-        "settings.webdavSync.uploadSuccess",
+      await waitFor(() =>
+        expect(toastSuccessMock).toHaveBeenCalledWith(
+          "settings.webdavSync.uploadSuccess",
+        ),
       );
     });
 

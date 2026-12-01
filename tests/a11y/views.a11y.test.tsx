@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -35,13 +35,27 @@ const VIEWS: Array<[View, AppId]> = [
   ["hermesMemory", "hermes"],
 ];
 
+/**
+ * Waits until the view's queries have settled and no loading spinner is
+ * left (CCS-1401: instead of a fixed sleep before axe).
+ */
+const settled = async (client: QueryClient) => {
+  await waitFor(() => {
+    expect(client.isFetching()).toBe(0);
+    expect(document.querySelector(".animate-spin")).toBeNull();
+  });
+};
+
+let client: QueryClient;
+
 const renderView = async (view: View, app: AppId) => {
   localStorage.setItem("cc-switch-last-view", view);
   localStorage.setItem("cc-switch-last-app", app);
   setSettings({ firstRunNoticeConfirmed: true });
   const { default: App } = await import("@/App");
+  client = createTestQueryClient();
   render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={client}>
       <ThemeProvider>
         <Suspense fallback={null}>
           <App />
@@ -58,8 +72,7 @@ const renderView = async (view: View, app: AppId) => {
     },
     { timeout: 10000 },
   );
-  // Let the view's queries settle (loading spinners → content).
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await settled(client);
 };
 
 describe(
@@ -90,7 +103,7 @@ describe(
           about: "common.about",
         };
         await user.click(screen.getByRole("tab", { name: labels[tab] }));
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await settled(client);
         expect(await seriousAxeViolations()).toEqual([]);
       },
     );

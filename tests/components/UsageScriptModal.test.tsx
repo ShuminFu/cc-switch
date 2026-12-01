@@ -455,9 +455,11 @@ describe("UsageScriptModal (CCS-613)", () => {
       screen.getByRole("button", { name: "usageScript.testScript" }),
     );
     await waitFor(() => expect(copilotMock.copilotGetUsage).toHaveBeenCalled());
-    expect(toastMock.success).toHaveBeenCalledWith(
-      expect.stringContaining("[pro]"),
-      { duration: 3000, closeButton: true },
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        expect.stringContaining("[pro]"),
+        { duration: 3000, closeButton: true },
+      ),
     );
   });
 
@@ -473,9 +475,11 @@ describe("UsageScriptModal (CCS-613)", () => {
     await waitFor(() =>
       expect((code as HTMLTextAreaElement).value).toBe("({ a: 1, b: 2 });"),
     );
-    expect(toastMock.success).toHaveBeenCalledWith(
-      "usageScript.formatSuccess",
-      { duration: 1000, closeButton: true },
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "usageScript.formatSuccess",
+        { duration: 1000, closeButton: true },
+      ),
     );
   });
 

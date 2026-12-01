@@ -147,7 +147,7 @@ describe("useDirectorySettings", () => {
       await result.current.browseDirectory("codex");
     });
 
-    expect(toastErrorMock).toHaveBeenCalled();
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
   });
 
   it("warns when directory selection promise rejects", async () => {
@@ -162,7 +162,7 @@ describe("useDirectorySettings", () => {
       await result.current.browseDirectory("codex");
     });
 
-    expect(toastErrorMock).toHaveBeenCalled();
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
     expect(onUpdateSettings).not.toHaveBeenCalledWith({
       codexConfigDir: expect.anything(),
     });

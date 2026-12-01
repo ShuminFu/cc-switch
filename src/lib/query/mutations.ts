@@ -363,9 +363,10 @@ export const useDeleteSessionMutation = () => {
         queryKey: queryKeys.sessionMessages(input.providerId, input.sourcePath),
       });
 
-      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
-
+      // The session is gone once the call succeeds; the refetch only
+      // refreshes the rest of the list (CCS-1401).
       toast.success(t("sessionManager.sessionDeleted"));
+      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
     },
     onError: (error: Error) => {
       const detail = extractErrorMessage(error) || t("common.unknown");

@@ -20,7 +20,7 @@
     "test:unit": "vitest run",
     "test:unit:watch": "vitest watch",
     "test:coverage": "vitest run --coverage",
-    "lint": "eslint src",
+    "lint": "eslint src tests",
     "check:i18n": "node scripts/check-i18n.mjs",
     "i18n:report": "node scripts/check-i18n.mjs --report",
     "check:toolchain": "node scripts/check-toolchain.mjs",

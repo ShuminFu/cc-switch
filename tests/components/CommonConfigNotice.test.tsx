@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { toast } from "sonner";
@@ -47,14 +53,14 @@ describe("common-config notice (CCS-530)", () => {
     const patches = capturePatches();
     renderForm();
 
-    expect(
-      await screen.findByText(
-        "confirm.commonConfig.title",
-        {},
-        { timeout: 5000 },
-      ),
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    // CCS-1401: query inside the dialog; the form has its own Cancel
+    // button until Radix hides content outside the dialog.
+    const dialog = await screen.findByRole("dialog", {
+      name: "confirm.commonConfig.title",
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "common.cancel" }),
+    );
 
     await waitFor(() =>
       expect(screen.queryByText("confirm.commonConfig.title")).toBeNull(),
@@ -67,16 +73,13 @@ describe("common-config notice (CCS-530)", () => {
     renderForm();
 
     fireEvent.click(
-      await screen.findByRole(
-        "button",
-        { name: "confirm.commonConfig.confirm" },
-        { timeout: 5000 },
-      ),
+      await screen.findByRole("button", {
+        name: "confirm.commonConfig.confirm",
+      }),
     );
 
-    await waitFor(
-      () => expect(patches).toEqual([{ commonConfigConfirmed: true }]),
-      { timeout: 5000 },
+    await waitFor(() =>
+      expect(patches).toEqual([{ commonConfigConfirmed: true }]),
     );
   });
 
@@ -87,19 +90,15 @@ describe("common-config notice (CCS-530)", () => {
     renderForm();
 
     fireEvent.click(
-      await screen.findByRole(
-        "button",
-        { name: "confirm.commonConfig.confirm" },
-        { timeout: 5000 },
-      ),
+      await screen.findByRole("button", {
+        name: "confirm.commonConfig.confirm",
+      }),
     );
 
-    await waitFor(
-      () =>
-        expect(toastError).toHaveBeenCalledWith(
-          expect.stringContaining("confirm.commonConfig.saveFailed"),
-        ),
-      { timeout: 5000 },
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(
+        expect.stringContaining("confirm.commonConfig.saveFailed"),
+      ),
     );
   });
 });
