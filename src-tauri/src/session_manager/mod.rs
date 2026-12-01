@@ -7,6 +7,7 @@ mod perf_tests;
 pub mod provider;
 pub mod providers;
 pub mod resume;
+pub mod sqlite_rows;
 pub mod terminal;
 pub mod trash;
 

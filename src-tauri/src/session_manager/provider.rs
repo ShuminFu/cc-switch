@@ -58,6 +58,17 @@ pub trait SessionProvider: Send + Sync {
         None
     }
 
+    /// The validated SQLite store of a virtual session (`sqlite:` source),
+    /// so the trash (CCS-722) can move its rows out and back. `None` when
+    /// `source_path` is not such a source.
+    fn virtual_session_store(
+        &self,
+        _session_id: &str,
+        _source_path: &str,
+    ) -> Option<Result<super::sqlite_rows::SqliteSessionStore, String>> {
+        None
+    }
+
     /// Build the resume specification for a session, if the provider's CLI
     /// supports resuming. The session id is validated by the backend.
     fn resume_spec(&self, session_id: &str, cwd: Option<&str>) -> Option<ResumeSpec> {

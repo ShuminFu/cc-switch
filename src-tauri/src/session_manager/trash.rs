@@ -9,9 +9,11 @@
 //! exists.
 //!
 //! Sessions stored as rows in a CLI's SQLite database (`sqlite:` sources of
-//! OpenCode / Hermes) cannot be re-inserted safely, so for those the trash
-//! keeps a redaction-free JSON transcript for reference and marks the entry
-//! as not restorable.
+//! OpenCode / Hermes) are moved out as rows: every row the delete removes
+//! is copied to `rows.json` in the same transaction that deletes it, and
+//! restoring re-inserts exactly those rows ([`super::sqlite_rows`]). A
+//! JSON transcript is kept next to them for reference. Entries trashed
+//! before this existed have no rows and stay not restorable.
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +26,7 @@ pub const RETENTION_DAYS: i64 = 30;
 const ENTRY_FILE: &str = "entry.json";
 const FILES_DIR: &str = "files";
 const TRANSCRIPT_FILE: &str = "transcript.json";
+const ROWS_FILE: &str = "rows.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -188,35 +191,19 @@ pub fn trash_session(
     };
 
     if source_path.starts_with("sqlite:") {
-        // Keep the transcript for reference; rows cannot be restored.
+        let store = provider
+            .virtual_session_store(session_id, source_path)
+            .unwrap_or_else(|| Err(format!("Unsupported session source: {source_path}")))?;
         let transcript = provider.load_messages(source_path).unwrap_or_default();
-        let (id, dir) = new_entry_dir(&base)?;
-        let json = serde_json::to_vec_pretty(&transcript).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join(TRANSCRIPT_FILE), json).map_err(|e| e.to_string())?;
-        let deleted_at = now_ms();
-        let entry = TrashEntry {
-            id,
-            provider_id: provider.id().to_string(),
-            session_id: session_id.to_string(),
-            source_path: source_path.to_string(),
-            title: meta.title.clone(),
-            project_dir: meta.project_dir.clone(),
-            deleted_at,
-            expires_at: deleted_at + RETENTION_DAYS * 24 * 60 * 60 * 1000,
-            restorable: false,
-            items: Vec::new(),
-        };
-        write_entry(&dir, &entry)?;
-        let result = provider
-            .delete_virtual_session(session_id, source_path)
-            .unwrap_or_else(|| Err(format!("Unsupported session source: {source_path}")));
-        return match result {
-            Ok(true) => Ok(entry),
-            other => {
-                let _ = std::fs::remove_dir_all(&dir);
-                other.and(Err("Session was not deleted".to_string()))
-            }
-        };
+        return trash_rows_with(
+            &base,
+            provider.id(),
+            session_id,
+            source_path,
+            meta,
+            &transcript,
+            &store,
+        );
     }
 
     let (root, source) = super::validated_root_and_source(provider, Path::new(source_path))?;
@@ -230,6 +217,52 @@ pub fn trash_session(
         &paths,
         || provider.delete_session(&root, &source, session_id),
     )
+}
+
+/// Move a SQLite-backed session's rows into a trash entry under `base`.
+/// The rows are deleted in the transaction that copied them, and only
+/// after the entry (rows included) is written.
+pub(crate) fn trash_rows_with(
+    base: &Path,
+    provider_id: &str,
+    session_id: &str,
+    source_path: &str,
+    meta: &TrashMeta,
+    transcript: &[super::SessionMessage],
+    store: &super::sqlite_rows::SqliteSessionStore,
+) -> Result<TrashEntry, String> {
+    let (id, dir) = new_entry_dir(base)?;
+    let deleted_at = now_ms();
+    let entry = TrashEntry {
+        id,
+        provider_id: provider_id.to_string(),
+        session_id: session_id.to_string(),
+        source_path: source_path.to_string(),
+        title: meta.title.clone(),
+        project_dir: meta.project_dir.clone(),
+        deleted_at,
+        expires_at: deleted_at + RETENTION_DAYS * 24 * 60 * 60 * 1000,
+        restorable: true,
+        items: Vec::new(),
+    };
+    let taken = super::sqlite_rows::take_session(store, session_id, |rows| {
+        let json = serde_json::to_vec(rows).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(ROWS_FILE), json).map_err(|e| e.to_string())?;
+        let transcript = serde_json::to_vec_pretty(transcript).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(TRANSCRIPT_FILE), transcript).map_err(|e| e.to_string())?;
+        write_entry(&dir, &entry)
+    });
+    match taken {
+        Ok(Some(_)) => Ok(entry),
+        Ok(None) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err("Session was not deleted".to_string())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(e)
+        }
+    }
 }
 
 /// Display title for the trash list: the first user message, shortened.
@@ -294,6 +327,16 @@ pub(crate) fn restore_in(base: &Path, id: &str) -> Result<TrashEntry, String> {
     if !entry.restorable {
         return Err("This session was stored in a database and cannot be restored".to_string());
     }
+    if entry.source_path.starts_with("sqlite:") {
+        // The store is validated again: the rows only ever go back into the
+        // provider's own database.
+        let store = super::provider::provider(&entry.provider_id)?
+            .virtual_session_store(&entry.session_id, &entry.source_path)
+            .unwrap_or_else(|| Err("Unsupported session source".to_string()))?;
+        restore_rows_in(&dir, &entry, &store)?;
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(entry);
+    }
     // Restored files must go back below the provider's own roots.
     let roots: Vec<PathBuf> = super::provider::provider(&entry.provider_id)
         .map(|p| p.roots())
@@ -329,6 +372,21 @@ pub(crate) fn restore_in(base: &Path, id: &str) -> Result<TrashEntry, String> {
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(entry)
+}
+
+fn restore_rows_in(
+    dir: &Path,
+    entry: &TrashEntry,
+    store: &super::sqlite_rows::SqliteSessionStore,
+) -> Result<(), String> {
+    let bytes = std::fs::read(dir.join(ROWS_FILE))
+        .map_err(|_| "This session was stored in a database and cannot be restored".to_string())?;
+    let rows: super::sqlite_rows::SessionRows =
+        serde_json::from_slice(&bytes).map_err(|_| "Corrupted trash entry".to_string())?;
+    if rows.session_id != entry.session_id {
+        return Err("Corrupted trash entry".to_string());
+    }
+    super::sqlite_rows::restore_session(store, &rows)
 }
 
 pub fn restore(id: &str) -> Result<TrashEntry, String> {
@@ -424,6 +482,63 @@ mod tests {
         let messages = super::super::providers::claude::load_messages(&path).unwrap();
         assert_eq!(messages.len(), 1);
         assert!(list_in(trash.path(), now_ms()).is_empty());
+    }
+
+    /// SQLite-backed sessions (Hermes `state.db`) go to the trash as rows
+    /// and come back unchanged; the other session is never touched.
+    #[test]
+    #[serial_test::serial]
+    fn sqlite_session_is_trashed_as_rows_and_restored() {
+        let home = tempdir().unwrap();
+        let hermes = tempdir().unwrap();
+        let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        let old_hermes = std::env::var_os("HERMES_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        std::env::set_var("HERMES_HOME", hermes.path());
+        let db_path = hermes.path().join("state.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, started_at REAL);
+             CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT, content TEXT, timestamp REAL);
+             INSERT INTO sessions VALUES ('s1', 'One', 1.0), ('s2', 'Two', 2.0);
+             INSERT INTO messages (session_id, role, content, timestamp) VALUES
+               ('s1', 'user', 'hello', 1.0), ('s1', 'assistant', 'hi', 2.0), ('s2', 'user', 'other', 3.0);",
+        )
+        .unwrap();
+        let dump = || -> Vec<String> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id || '|' || s.title || '|' || m.id || '|' || m.role || '|' || m.content
+                     FROM messages m JOIN sessions s ON s.id = m.session_id ORDER BY m.id",
+                )
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let before = dump();
+        let source = format!("sqlite:{}#s1", db_path.canonicalize().unwrap().display());
+
+        assert!(super::super::delete_session_with("hermes", "s1", &source, false).unwrap());
+        assert_eq!(dump(), vec![before[2].clone()], "only s1 was removed");
+        let entries = list();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].restorable);
+
+        restore(&entries[0].id).unwrap();
+        assert_eq!(dump(), before);
+        assert!(list().is_empty());
+
+        for (key, old) in [
+            ("CC_SWITCH_TEST_HOME", old_home),
+            ("HERMES_HOME", old_hermes),
+        ] {
+            match old {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
     }
 
     /// End to end through the public delete path: the delete command moves

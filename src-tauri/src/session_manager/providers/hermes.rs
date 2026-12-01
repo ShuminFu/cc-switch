@@ -233,8 +233,12 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
     Ok(messages)
 }
 
-/// Delete a session from the Hermes SQLite database.
-pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, String> {
+/// Tables of a Hermes session, parent first (CCS-722 trash).
+pub(crate) const SQLITE_TABLES: &[(&str, &str)] = &[("sessions", "id"), ("messages", "session_id")];
+
+/// The Hermes database a `sqlite:` source names, checked against the
+/// expected database and session id.
+fn validated_sqlite_db(session_id: &str, source: &str) -> Result<PathBuf, String> {
     let (db_path, ref_session_id) = parse_sqlite_source(source)
         .ok_or_else(|| format!("Invalid SQLite source reference: {source}"))?;
     let db_path = db_path
@@ -252,6 +256,12 @@ pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, Str
     if db_path != expected_db_path {
         return Err("SQLite path does not match expected Hermes database".to_string());
     }
+    Ok(db_path)
+}
+
+/// Delete a session from the Hermes SQLite database.
+pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, String> {
+    let db_path = validated_sqlite_db(session_id, source)?;
 
     let conn =
         Connection::open(&db_path).map_err(|e| format!("Failed to open Hermes database: {e}"))?;
@@ -540,6 +550,21 @@ impl crate::session_manager::provider::SessionProvider for HermesSessions {
         source_path
             .starts_with("sqlite:")
             .then(|| delete_session_sqlite(session_id, source_path))
+    }
+
+    fn virtual_session_store(
+        &self,
+        session_id: &str,
+        source_path: &str,
+    ) -> Option<Result<crate::session_manager::sqlite_rows::SqliteSessionStore, String>> {
+        source_path.starts_with("sqlite:").then(|| {
+            validated_sqlite_db(session_id, source_path).map(|db_path| {
+                crate::session_manager::sqlite_rows::SqliteSessionStore {
+                    db_path,
+                    tables: SQLITE_TABLES,
+                }
+            })
+        })
     }
 }
 
