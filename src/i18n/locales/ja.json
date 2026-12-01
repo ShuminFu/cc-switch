@@ -523,6 +523,8 @@
       "profile": "同期プロファイル名",
       "autoSync": "自動同期",
       "autoSyncHint": "有効にすると、データベース変更のたびに WebDAV へ自動アップロードします。",
+      "allowInsecureHttp": "安全でない HTTP を許可",
+      "allowInsecureHttpHint": "リモートホストへの平文 http では WebDAV のパスワードが暗号化されずに送信され、同期パスフレーズがない場合はデータも暗号化されません。信頼できるネットワークでのみ使用してください。",
       "test": "接続テスト",
       "testing": "テスト中...",
       "testSuccess": "接続成功",

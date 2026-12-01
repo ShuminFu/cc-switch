@@ -523,6 +523,8 @@
       "profile": "同步設定名稱",
       "autoSync": "自動同步",
       "autoSyncHint": "開啟後每次資料庫變更都會自動上傳至 WebDAV。",
+      "allowInsecureHttp": "允許不安全的 HTTP",
+      "allowInsecureHttpHint": "對遠端主機使用明文 http 會以未加密方式傳送 WebDAV 密碼；若未設定同步口令，資料也不加密。僅限可信任的網路使用。",
       "test": "測試連線",
       "testing": "測試中...",
       "testSuccess": "連線成功",

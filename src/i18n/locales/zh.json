@@ -523,6 +523,8 @@
       "profile": "同步配置名",
       "autoSync": "自动同步",
       "autoSyncHint": "开启后每次数据库变更都会自动上传到 WebDAV。",
+      "allowInsecureHttp": "允许不安全的 HTTP",
+      "allowInsecureHttpHint": "对远程主机使用明文 http 会以未加密方式发送 WebDAV 密码；若未设置同步口令，数据也不加密。仅限可信网络使用。",
       "test": "测试连接",
       "testing": "测试中...",
       "testSuccess": "连接成功",

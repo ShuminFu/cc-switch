@@ -481,4 +481,26 @@ mod tests {
 
     backend_suite!(webdav, WebDavBackend);
     backend_suite!(s3, S3Backend);
+
+    /// CCS-914: a WebDAV config with `http` to a public host is refused
+    /// unless the user overrides it.
+    #[tokio::test]
+    #[serial]
+    async fn saving_insecure_http_to_a_public_host_needs_the_override() {
+        use_test_home("webdav-http");
+        let mut settings = WebDavBackend::configured(true, "SECRET");
+        settings.base_url = "http://dav.example.com/dav/".to_string();
+        let err = super::save_settings::<WebDavBackend>(settings.clone(), Some(true))
+            .await
+            .unwrap_err();
+        assert!(err.contains("http"), "{err}");
+        assert!(WebDavBackend::load_settings().is_none(), "nothing saved");
+
+        settings.allow_insecure_http = true;
+        super::save_settings::<WebDavBackend>(settings, Some(true))
+            .await
+            .expect("saved with the override");
+        let saved = WebDavBackend::load_settings().unwrap();
+        assert!(saved.allow_insecure_http);
+    }
 }

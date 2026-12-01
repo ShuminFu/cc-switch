@@ -1197,6 +1197,7 @@ export type SessionManagerSettings = {
   resumeTemplates?: { [key in string]: string },
   dataDirs?: { [key in string]: string },
   maskSecrets: boolean,
+  sessionTrashMaxMb?: number,
 };
 export type SessionMessage = {
   role: string,
@@ -1678,6 +1679,7 @@ export type WebDavSyncSettings = {
   remoteRoot?: string,
   profile?: string,
   status?: WebDavSyncStatus,
+  allowInsecureHttp?: boolean,
 };
 export type WebDavSyncStatus = {
   lastSyncAt?: number,

@@ -143,6 +143,10 @@ pub struct WebDavSyncSettings {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub status: WebDavSyncStatus,
+    /// Accept plain `http` to a non-loopback host (CCS-914).
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub allow_insecure_http: bool,
 }
 
 impl Default for WebDavSyncSettings {
@@ -156,6 +160,7 @@ impl Default for WebDavSyncSettings {
             remote_root: default_remote_root(),
             profile: default_profile(),
             status: WebDavSyncStatus::default(),
+            allow_insecure_http: false,
         }
     }
 }
@@ -176,7 +181,7 @@ impl WebDavSyncSettings {
                 "WebDAV username is required.",
             ));
         }
-        Ok(())
+        crate::services::webdav::check_transport_security(&self.base_url, self.allow_insecure_http)
     }
 
     pub fn normalize(&mut self) {
@@ -777,6 +782,11 @@ pub struct SessionManagerSettings {
     /// Mask API keys / bearer tokens in the transcript view.
     #[serde(default = "default_true_flag")]
     pub mask_secrets: bool,
+    /// Size cap of the session trash in MiB (CCS-915); the oldest entries
+    /// are purged beyond it. Default 1024.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub session_trash_max_mb: Option<u32>,
 }
 
 fn default_true_flag() -> bool {
@@ -789,6 +799,7 @@ impl Default for SessionManagerSettings {
             resume_templates: Default::default(),
             data_dirs: Default::default(),
             mask_secrets: true,
+            session_trash_max_mb: None,
         }
     }
 }
@@ -1106,6 +1117,7 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
         .map_err(|e| AppError::JsonSerialize { source: e })?;
     // 原子写入 + 0600：崩溃不会留下半写文件，且同步凭据不会被其他用户读取。
     crate::config::atomic_write_with_mode(&path, json.as_bytes(), 0o600)?;
+    remember_file_stamp();
 
     Ok(())
 }
@@ -1113,7 +1125,55 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
 static SETTINGS_STORE: OnceLock<RwLock<AppSettings>> = OnceLock::new();
 
 fn settings_store() -> &'static RwLock<AppSettings> {
-    SETTINGS_STORE.get_or_init(|| RwLock::new(AppSettings::load_from_file()))
+    SETTINGS_STORE.get_or_init(|| RwLock::new(load_and_remember()))
+}
+
+/// `settings.json` (path, mtime and length) as this process last read or
+/// wrote it (CCS-1022).
+type FileStamp = (PathBuf, Option<(std::time::SystemTime, u64)>);
+static FILE_STAMP: std::sync::Mutex<Option<FileStamp>> = std::sync::Mutex::new(None);
+
+fn file_state(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn remember_file_stamp() {
+    if let Some(path) = AppSettings::settings_path() {
+        let state = file_state(&path);
+        *FILE_STAMP.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, state));
+    }
+}
+
+fn load_and_remember() -> AppSettings {
+    let settings = AppSettings::load_from_file();
+    remember_file_stamp();
+    settings
+}
+
+/// Whether another process (`cc-switch --direct`, an older CLI) changed
+/// `settings.json` since this process read or wrote it.
+fn changed_on_disk() -> bool {
+    let Some(path) = AppSettings::settings_path() else {
+        return false;
+    };
+    let Some(now) = file_state(&path) else {
+        return false;
+    };
+    match &*FILE_STAMP.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some((stamped, before)) if *stamped == path => *before != Some(now),
+        _ => false,
+    }
+}
+
+/// Reloads the cached settings before a mutation when the file changed
+/// underneath, so a stale in-memory copy never overwrites another
+/// process's change (CCS-1022).
+fn refresh_if_changed_on_disk(current: &mut AppSettings) {
+    if changed_on_disk() {
+        log::info!("settings.json changed on disk; reloading before the update");
+        *current = load_and_remember();
+    }
 }
 
 pub(crate) fn resolve_override_path(raw: &str) -> PathBuf {
@@ -1185,6 +1245,7 @@ where
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
     });
+    refresh_if_changed_on_disk(&mut lock);
     let current = lock.clone();
     let mut value =
         serde_json::to_value(&current).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -1215,6 +1276,7 @@ where
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
     });
+    refresh_if_changed_on_disk(&mut guard);
     let mut next = guard.clone();
     mutator(&mut next);
     next.normalize_paths();
@@ -1318,7 +1380,7 @@ pub fn clear_codex_unify_migrate_existing() -> Result<(), AppError> {
 /// 从文件重新加载设置到内存缓存
 /// 用于导入配置等场景，确保内存缓存与文件同步
 pub fn reload_settings() -> Result<(), AppError> {
-    let fresh_settings = AppSettings::load_from_file();
+    let fresh_settings = load_and_remember();
     let mut guard = settings_store().write().unwrap_or_else(|e| {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
