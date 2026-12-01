@@ -11,12 +11,7 @@ import type {
 } from "@/config/openclawProviderPresets";
 import type { HermesProviderPreset } from "@/config/hermesProviderPresets";
 import type { ProviderFormData } from "@/lib/schemas/provider";
-import type {
-  ClaudeApiFormat,
-  ClaudeApiKeyField,
-  ProviderCategory,
-  ProviderMeta,
-} from "@/types";
+import type { ProviderCategory, ProviderMeta } from "@/types";
 import type { AppMetaInput } from "../helpers/buildProviderMeta";
 import type { AppSubmitChecks } from "../helpers/validateProviderSubmit";
 import type { SettingsConfigSource } from "./submitPayload";
@@ -63,6 +58,16 @@ export interface ProviderFormInitialData {
   icon?: string;
   iconColor?: string;
 }
+
+/** What ProviderForm hands to `onSubmit`. */
+export type ProviderFormValues = ProviderFormData & {
+  presetId?: string;
+  presetCategory?: ProviderCategory;
+  isPartner?: boolean;
+  meta?: ProviderMeta;
+  providerKey?: string; // OpenCode/OpenClaw/Hermes: user-defined provider key
+  suggestedDefaults?: OpenClawSuggestedDefaults; // OpenClaw: suggested default model configuration
+};
 
 /** API-key link shown next to the key input for the selected preset. */
 export interface ApiKeyLinkInfo {
@@ -182,25 +187,5 @@ export interface ProviderFormAdapter {
   /** Preset entries offered by the selector, in display order. */
   presetEntries: () => PresetEntry[];
   /** The app's own form state, fields and submit contribution. */
-  useAppState?: (ctx: AppStateContext) => AppFormState;
-  /** LEGACY (REF-19 migration) */
-  applyPreset?: (
-    entry: PresetEntry,
-    ctx: PresetApplyContext,
-  ) => ProviderFormData;
-  /** LEGACY (REF-19 migration) */
-  resetForCustom?: (ctx: PresetApplyContext) => void;
-}
-/**
- * LEGACY (REF-19 migration): the form-owned state setters a preset (or the "custom" choice) may reset.
- * ProviderForm builds this once per render; each adapter touches only its own
- * app's setters.
- */
-export interface PresetApplyContext {
-  t: TFunction;
-  claude: {
-    setApiFormat: (format: ClaudeApiFormat) => void;
-    setApiKeyField: (field: ClaudeApiKeyField) => void;
-    setIsFullUrl: (value: boolean) => void;
-  };
+  useAppState: (ctx: AppStateContext) => AppFormState;
 }

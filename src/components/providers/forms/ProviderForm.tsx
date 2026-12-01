@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useMemo,
-  useState,
-  useCallback,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
@@ -12,82 +6,52 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Form, FormField, FormItem, FormMessage } from "@/components/ui/form";
-import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
-import {
-  buildLocalProxyRequestOverrides,
-  formatRequestOverrideObject,
-} from "@/lib/requestOverrides";
-import { settingsApi, type AppId } from "@/lib/api";
-import { useDarkMode } from "@/hooks/useDarkMode";
-import type {
-  ProviderCategory,
-  ProviderMeta,
-  ClaudeApiFormat,
-  ClaudeApiKeyField,
-} from "@/types";
-import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
-import { hasApiKeyField } from "@/utils/providerConfigUtils";
-import { mergeProviderMeta } from "@/utils/providerMetaUtils";
-import { buildProviderMeta } from "./helpers/buildProviderMeta";
+import { useDarkMode } from "@/hooks/useDarkMode";
+import { settingsApi, type AppId } from "@/lib/api";
+import { useSettingsQuery } from "@/lib/query";
+import { queryKeys } from "@/lib/query/keys";
+import { buildLocalProxyRequestOverrides } from "@/lib/requestOverrides";
+import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
+import { BasicFormFields } from "./BasicFormFields";
+import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
+import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
+import { ModelRoutingRulesEditor } from "./ModelRoutingRulesEditor";
+import { ProviderAdvancedConfig } from "./ProviderAdvancedConfig";
+import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import {
-  ModelRoutingRulesEditor,
-  normalizeRulesForSave,
-} from "./ModelRoutingRulesEditor";
-import type { ModelRoutingRule } from "@/lib/api/proxyFeatures";
+  isFullFormApp,
+  providerFormAdapters,
+  type ActivePreset,
+  type AppStateContext,
+  type ProviderFormInitialData,
+  type ProviderFormValues,
+} from "./adapters";
+import { defaultSettingsConfigFor } from "./adapters/perApp";
+import { buildSubmitPayload } from "./helpers/buildSubmitPayload";
 import {
   detectManagedAuth,
   validateProviderSubmit,
   type SubmitMessage,
 } from "./helpers/validateProviderSubmit";
-import { selectSettingsConfig } from "./adapters/submitPayload";
-import { CommonConfigEditor } from "./CommonConfigEditor";
-import { ProviderPresetSelector } from "./ProviderPresetSelector";
-import { BasicFormFields } from "./BasicFormFields";
-import { ClaudeFormFields } from "./ClaudeFormFields";
-import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
-import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
-import {
-  ProviderAdvancedConfig,
-  type PricingModelSourceOption,
-  type ProviderBudgetConfig,
-} from "./ProviderAdvancedConfig";
-import {
-  useProviderCategory,
-  useApiKeyState,
-  useBaseUrlState,
-  useModelState,
-  useApiKeyLink,
-  useTemplateValues,
-  useCommonConfigSnippet,
-  useSpeedTestEndpoints,
-  useCopilotAuth,
-  useCodexOauth,
-} from "./hooks";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { useSettingsQuery } from "@/lib/query";
-import { normalizePricingSource } from "./helpers/opencodeFormUtils";
-import { defaultSettingsConfigFor } from "./adapters/perApp";
-import {
-  isFullFormApp,
-  providerFormAdapters,
-  type ActivePreset,
-  type AppFormState,
-  type AppStateContext,
-  type AppSubmit,
-  type FullFormAppId,
-  type PresetApplyContext,
-  type ProviderFormInitialData,
-} from "./adapters";
-import { resolveManagedAccountId } from "@/lib/authBinding";
-import { queryKeys } from "@/lib/query/keys";
-import { settingsOf } from "@/types/providerSettings";
+import { useApiKeyLink, useProviderCategory } from "./hooks";
+import { usePresetCategoryLabels } from "./hooks/usePresetCategoryLabels";
+import { useSharedFormState } from "./hooks/useSharedFormState";
 
 export { normalizeCodexCatalogModelsForSave } from "./helpers/buildSettingsConfig";
+export type { ProviderFormValues } from "./adapters";
 
 type LocalProxyRequestOverridesBuildResult = ReturnType<
   typeof buildLocalProxyRequestOverrides
 >;
+
+/** A submit waiting for the user to accept its soft validation issues. */
+interface PendingSubmit {
+  issues: string[];
+  values: ProviderFormData;
+  overrides: LocalProxyRequestOverridesBuildResult;
+}
 
 export interface ProviderFormProps {
   appId: AppId;
@@ -156,45 +120,18 @@ function ProviderFormFull({
     initialData ? null : "custom",
   );
   const [activePreset, setActivePreset] = useState<ActivePreset | null>(null);
-  const [isEndpointModalOpen, setIsEndpointModalOpen] = useState(false);
-
-  const [draftCustomEndpoints, setDraftCustomEndpoints] = useState<string[]>(
-    () => {
-      if (initialData) return [];
-      return [];
-    },
-  );
-  const [endpointAutoSelect, setEndpointAutoSelect] = useState<boolean>(
-    () => initialData?.meta?.endpointAutoSelect ?? true,
-  );
   const adapter = providerFormAdapters[appId];
   const supportsFullUrl = adapter.capabilities.fullUrl === true;
-  const [localIsFullUrl, setLocalIsFullUrl] = useState<boolean>(() => {
-    if (!supportsFullUrl) return false;
-    return initialData?.meta?.isFullUrl ?? false;
-  });
-
-  const [pricingConfig, setPricingConfig] = useState<{
-    enabled: boolean;
-    costMultiplier?: string;
-    pricingModelSource: PricingModelSourceOption;
-  }>(() => ({
-    enabled:
-      initialData?.meta?.costMultiplier !== undefined ||
-      initialData?.meta?.pricingModelSource !== undefined,
-    costMultiplier: initialData?.meta?.costMultiplier,
-    pricingModelSource: normalizePricingSource(
-      initialData?.meta?.pricingModelSource,
-    ),
-  }));
-
-  const initialBudgetConfig = (): ProviderBudgetConfig => ({
-    limitDailyUsd: initialData?.meta?.limitDailyUsd,
-    limitMonthlyUsd: initialData?.meta?.limitMonthlyUsd,
-    limitPolicy: initialData?.meta?.limitPolicy ?? "warn",
-  });
-  const [budgetConfig, setBudgetConfig] =
-    useState<ProviderBudgetConfig>(initialBudgetConfig);
+  const {
+    shared,
+    draftCustomEndpoints,
+    pricing,
+    setPricing,
+    budget,
+    setBudget,
+    modelRoutingRules,
+    setModelRoutingRules,
+  } = useSharedFormState({ initialData, supportsFullUrl });
 
   const { category } = useProviderCategory({
     appId,
@@ -206,41 +143,7 @@ function ProviderFormFull({
   useEffect(() => {
     setSelectedPresetId(initialData ? null : "custom");
     setActivePreset(null);
-
-    if (!initialData) {
-      setDraftCustomEndpoints([]);
-    }
-    setEndpointAutoSelect(initialData?.meta?.endpointAutoSelect ?? true);
-    setLocalIsFullUrl(
-      supportsFullUrl ? (initialData?.meta?.isFullUrl ?? false) : false,
-    );
-    setPricingConfig({
-      enabled:
-        initialData?.meta?.costMultiplier !== undefined ||
-        initialData?.meta?.pricingModelSource !== undefined,
-      costMultiplier: initialData?.meta?.costMultiplier,
-      pricingModelSource: normalizePricingSource(
-        initialData?.meta?.pricingModelSource,
-      ),
-    });
-    setBudgetConfig({
-      limitDailyUsd: initialData?.meta?.limitDailyUsd,
-      limitMonthlyUsd: initialData?.meta?.limitMonthlyUsd,
-      limitPolicy: initialData?.meta?.limitPolicy ?? "warn",
-    });
-    setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
-    setModelRoutingRules(initialData?.meta?.modelRoutingRules ?? []);
-    setLocalProxyHeadersOverride(
-      formatRequestOverrideObject(
-        initialData?.meta?.localProxyRequestOverrides?.headers,
-      ),
-    );
-    setLocalProxyBodyOverride(
-      formatRequestOverrideObject(
-        initialData?.meta?.localProxyRequestOverrides?.body,
-      ),
-    );
-  }, [appId, initialData, supportsFullUrl]);
+  }, [initialData]);
 
   const defaultValues: ProviderFormData = useMemo(
     () => ({
@@ -270,25 +173,10 @@ function ProviderFormFull({
     [form],
   );
 
-  const [localApiKeyField, setLocalApiKeyField] = useState<ClaudeApiKeyField>(
-    () => {
-      if (appId !== "claude") return "ANTHROPIC_AUTH_TOKEN";
-      if (initialData?.meta?.apiKeyField) return initialData.meta.apiKeyField;
-      // Infer from existing config env
-      const env = settingsOf(initialData?.settingsConfig, "claude").env;
-      if (env?.ANTHROPIC_API_KEY !== undefined) return "ANTHROPIC_API_KEY";
-      return "ANTHROPIC_AUTH_TOKEN";
-    },
-  );
-
   // 软校验：收集"业务约束"类问题（空值/缺项），由用户决定是否仍要保存
-  const [softIssues, setSoftIssues] = useState<string[] | null>(null);
-  const [pendingFormValues, setPendingFormValues] =
-    useState<ProviderFormData | null>(null);
-  const [
-    pendingLocalProxyRequestOverridesResult,
-    setPendingLocalProxyRequestOverridesResult,
-  ] = useState<LocalProxyRequestOverridesBuildResult | null>(null);
+  const [pendingSubmit, setPendingSubmit] = useState<PendingSubmit | null>(
+    null,
+  );
   // 确认框走的提交路径绕过了 react-hook-form 的 isSubmitting，单独追踪
   const [isConfirmSubmitting, setIsConfirmSubmitting] = useState(false);
 
@@ -296,171 +184,12 @@ function ProviderFormFull({
     onSubmittingChange?.(isSubmitting || isConfirmSubmitting);
   }, [isSubmitting, isConfirmSubmitting, onSubmittingChange]);
 
-  const {
-    apiKey,
-    handleApiKeyChange,
-    showApiKey: shouldShowApiKey,
-  } = useApiKeyState({
-    initialConfig: form.getValues("settingsConfig"),
-    onConfigChange: handleSettingsConfigChange,
-    selectedPresetId,
-    category,
-    appType: appId,
-    apiKeyField: appId === "claude" ? localApiKeyField : undefined,
-  });
-
-  const { baseUrl, handleClaudeBaseUrlChange } = useBaseUrlState({
-    appType: appId,
-    category,
-    settingsConfig: form.getValues("settingsConfig"),
-    codexConfig: "",
-    onSettingsConfigChange: handleSettingsConfigChange,
-    onCodexConfigChange: () => {},
-  });
-
-  const {
-    claudeModel,
-    defaultHaikuModel,
-    defaultHaikuModelName,
-    defaultSonnetModel,
-    defaultSonnetModelName,
-    defaultOpusModel,
-    defaultOpusModelName,
-    defaultFableModel,
-    defaultFableModelName,
-    subagentModel,
-    handleModelChange,
-  } = useModelState({
-    settingsConfig: form.getValues("settingsConfig"),
-    onConfigChange: handleSettingsConfigChange,
-  });
-
-  const [localApiFormat, setLocalApiFormat] = useState<ClaudeApiFormat>(() => {
-    if (appId !== "claude") return "anthropic";
-    return initialData?.meta?.apiFormat ?? "anthropic";
-  });
-
-  const handleApiFormatChange = useCallback((format: ClaudeApiFormat) => {
-    setLocalApiFormat(format);
-  }, []);
-
-  const handleApiKeyFieldChange = useCallback(
-    (field: ClaudeApiKeyField) => {
-      const prev = localApiKeyField;
-      setLocalApiKeyField(field);
-
-      // Swap the env key name in settingsConfig
-      try {
-        const raw = form.getValues("settingsConfig");
-        const config = JSON.parse(raw || "{}");
-        if (config?.env && prev in config.env) {
-          const value = config.env[prev];
-          delete config.env[prev];
-          config.env[field] = value;
-          const updated = JSON.stringify(config, null, 2);
-          form.setValue("settingsConfig", updated);
-          handleSettingsConfigChange(updated);
-        }
-      } catch {
-        // ignore parse errors during editing
-      }
-    },
-    [localApiKeyField, form, handleSettingsConfigChange],
-  );
-
-  // Copilot OAuth 认证状态（仅 Claude 应用需要）
-  const { isAuthenticated: isCopilotAuthenticated } = useCopilotAuth();
-
-  // Codex OAuth 认证状态（ChatGPT Plus/Pro 反代）
-  const { isAuthenticated: isCodexOauthAuthenticated } = useCodexOauth();
-
-  // 选中的 GitHub 账号 ID（多账号支持）
-  const [selectedGitHubAccountId, setSelectedGitHubAccountId] = useState<
-    string | null
-  >(() => resolveManagedAccountId(initialData?.meta, "github_copilot"));
-
-  // 选中的 ChatGPT 账号 ID（Codex OAuth 多账号支持）
-  const [selectedCodexAccountId, setSelectedCodexAccountId] = useState<
-    string | null
-  >(() => resolveManagedAccountId(initialData?.meta, "codex_oauth"));
-  const [codexFastMode, setCodexFastMode] = useState<boolean>(
-    () => initialData?.meta?.codexFastMode ?? false,
-  );
-  const [customUserAgent, setCustomUserAgent] = useState<string>(
-    () => initialData?.meta?.customUserAgent ?? "",
-  );
-  // 模型路由规则（PRX-F1）
-  const [modelRoutingRules, setModelRoutingRules] = useState<
-    ModelRoutingRule[]
-  >(() => initialData?.meta?.modelRoutingRules ?? []);
-  const [localProxyHeadersOverride, setLocalProxyHeadersOverride] =
-    useState<string>(() =>
-      formatRequestOverrideObject(
-        initialData?.meta?.localProxyRequestOverrides?.headers,
-      ),
-    );
-  const [localProxyBodyOverride, setLocalProxyBodyOverride] = useState<string>(
-    () =>
-      formatRequestOverrideObject(
-        initialData?.meta?.localProxyRequestOverrides?.body,
-      ),
-  );
-
   useEffect(() => {
     form.reset(defaultValues);
   }, [defaultValues, form]);
 
-  const presetCategoryLabels: Record<string, string> = useMemo(
-    () => ({
-      official: t("providerForm.categoryOfficial", {
-        defaultValue: "官方",
-      }),
-      cn_official: t("providerForm.categoryCnOfficial", {
-        defaultValue: "国内官方",
-      }),
-      aggregator: t("providerForm.categoryAggregation", {
-        defaultValue: "聚合服务",
-      }),
-      third_party: t("providerForm.categoryThirdParty", {
-        defaultValue: "第三方",
-      }),
-      omo: "OMO",
-    }),
-    [t],
-  );
-
   const presetEntries = useMemo(() => adapter.presetEntries(), [adapter]);
-
-  const {
-    templateValues,
-    templateValueEntries,
-    selectedPreset: templatePreset,
-    handleTemplateValueChange,
-    validateTemplateValues,
-  } = useTemplateValues({
-    selectedPresetId: appId === "claude" ? selectedPresetId : null,
-    presetEntries: appId === "claude" ? presetEntries : [],
-    settingsConfig: form.getValues("settingsConfig"),
-    onConfigChange: handleSettingsConfigChange,
-  });
-
-  const {
-    useCommonConfig,
-    commonConfigSnippet,
-    commonConfigError,
-    handleCommonConfigToggle,
-    handleCommonConfigSnippetChange,
-    isExtracting: isClaudeExtracting,
-    handleExtract: handleClaudeExtract,
-  } = useCommonConfigSnippet({
-    settingsConfig: form.getValues("settingsConfig"),
-    onConfigChange: handleSettingsConfigChange,
-    initialData: appId === "claude" ? initialData : undefined,
-    initialEnabled:
-      appId === "claude" ? initialData?.meta?.commonConfigEnabled : undefined,
-    selectedPresetId: selectedPresetId ?? undefined,
-    enabled: appId === "claude",
-  });
+  const categoryLabels = usePresetCategoryLabels();
 
   const apiKeyLink = useApiKeyLink({
     appId,
@@ -498,34 +227,14 @@ function ProviderFormFull({
     apiKeyLink,
     settingsConfigErrorField,
     setActivePreset,
-    shared: {
-      endpointAutoSelect,
-      setEndpointAutoSelect,
-      setDraftCustomEndpoints,
-      isFullUrl: localIsFullUrl,
-      setIsFullUrl: setLocalIsFullUrl,
-      customUserAgent,
-      setCustomUserAgent,
-      localProxyHeadersOverride,
-      setLocalProxyHeadersOverride,
-      localProxyBodyOverride,
-      setLocalProxyBodyOverride,
-      managedAuth: {
-        isCopilotAuthenticated,
-        isCodexOauthAuthenticated,
-        githubAccountId: selectedGitHubAccountId,
-        setGithubAccountId: setSelectedGitHubAccountId,
-        codexAccountId: selectedCodexAccountId,
-        setCodexAccountId: setSelectedCodexAccountId,
-        codexFastMode,
-        setCodexFastMode,
-      },
-    },
+    shared,
   };
-  const migratedAppState = adapter.useAppState?.(appStateContext);
-
-  const [isCommonConfigModalOpen, setIsCommonConfigModalOpen] = useState(false);
-
+  const useAppState = adapter.useAppState;
+  const appState = useAppState(appStateContext);
+  const showSharedSections = appState.hidesSharedSections !== true;
+  // 规则路由（PRX-F1）适用于经本地代理改写请求体的应用
+  const supportsModelRouting =
+    showSharedSections && adapter.capabilities.modelRouting === true;
   const shouldApplyLocalProxyRequestOverrides =
     adapter.capabilities.localProxyOverrides === true &&
     category !== "official";
@@ -541,370 +250,112 @@ function ProviderFormFull({
     return t(message.key, options);
   };
 
-  const shouldShowSpeedTest =
-    category !== "official" && category !== "cloud_provider";
-
-  // 使用端点测速候选 hook
-  const speedTestEndpoints = useSpeedTestEndpoints({
-    appId,
-    selectedPresetId,
-    presetEntries,
-    baseUrl,
-    codexBaseUrl: "",
-    initialData,
-  });
-
-  // 预设应用时各应用可重置的状态（REF-19：每个 adapter 只动自己应用的部分）
-  const presetApplyContext = (): PresetApplyContext => ({
-    t,
-    claude: {
-      setApiFormat: setLocalApiFormat,
-      setApiKeyField: setLocalApiKeyField,
-      setIsFullUrl: setLocalIsFullUrl,
-    },
-  });
-
-  // 各应用专属字段（REF-19：按应用查表，只渲染当前应用的那一项）
-  const appFields: Partial<Record<FullFormAppId, () => ReactNode>> = {
-    claude: () => (
-      <ClaudeFormFields
-        providerId={providerId}
-        shouldShowApiKey={
-          (category !== "cloud_provider" ||
-            hasApiKeyField(form.getValues("settingsConfig"), "claude")) &&
-          shouldShowApiKey(form.getValues("settingsConfig"), isEditMode)
-        }
-        apiKey={apiKey}
-        onApiKeyChange={handleApiKeyChange}
-        category={category}
-        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
-        websiteUrl={apiKeyLink.websiteUrl}
-        isPartner={apiKeyLink.isPartner}
-        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
-        isCopilotPreset={
-          templatePreset?.providerType === "github_copilot" ||
-          initialData?.meta?.providerType === "github_copilot" ||
-          baseUrl.includes("githubcopilot.com")
-        }
-        isCodexOauthPreset={
-          templatePreset?.providerType === "codex_oauth" ||
-          initialData?.meta?.providerType === "codex_oauth"
-        }
-        usesOAuth={
-          templatePreset?.requiresOAuth === true ||
-          templatePreset?.providerType === "github_copilot" ||
-          initialData?.meta?.providerType === "github_copilot" ||
-          baseUrl.includes("githubcopilot.com") ||
-          templatePreset?.providerType === "codex_oauth" ||
-          initialData?.meta?.providerType === "codex_oauth"
-        }
-        isCopilotAuthenticated={isCopilotAuthenticated}
-        selectedGitHubAccountId={selectedGitHubAccountId}
-        onGitHubAccountSelect={setSelectedGitHubAccountId}
-        isCodexOauthAuthenticated={isCodexOauthAuthenticated}
-        selectedCodexAccountId={selectedCodexAccountId}
-        onCodexAccountSelect={setSelectedCodexAccountId}
-        codexFastMode={codexFastMode}
-        onCodexFastModeChange={setCodexFastMode}
-        templateValueEntries={templateValueEntries}
-        templateValues={templateValues}
-        templatePresetName={templatePreset?.name || ""}
-        onTemplateValueChange={handleTemplateValueChange}
-        shouldShowSpeedTest={shouldShowSpeedTest}
-        baseUrl={baseUrl}
-        onBaseUrlChange={handleClaudeBaseUrlChange}
-        isEndpointModalOpen={isEndpointModalOpen}
-        onEndpointModalToggle={setIsEndpointModalOpen}
-        onCustomEndpointsChange={
-          isEditMode ? undefined : setDraftCustomEndpoints
-        }
-        autoSelect={endpointAutoSelect}
-        onAutoSelectChange={setEndpointAutoSelect}
-        showEndpointTools
-        shouldShowModelSelector={category !== "official"}
-        claudeModel={claudeModel}
-        defaultHaikuModel={defaultHaikuModel}
-        defaultHaikuModelName={defaultHaikuModelName}
-        defaultSonnetModel={defaultSonnetModel}
-        defaultSonnetModelName={defaultSonnetModelName}
-        defaultOpusModel={defaultOpusModel}
-        defaultOpusModelName={defaultOpusModelName}
-        defaultFableModel={defaultFableModel}
-        defaultFableModelName={defaultFableModelName}
-        subagentModel={subagentModel}
-        onModelChange={handleModelChange}
-        speedTestEndpoints={speedTestEndpoints}
-        apiFormat={localApiFormat}
-        onApiFormatChange={handleApiFormatChange}
-        apiKeyField={localApiKeyField}
-        onApiKeyFieldChange={handleApiKeyFieldChange}
-        isFullUrl={localIsFullUrl}
-        onFullUrlChange={setLocalIsFullUrl}
-        customUserAgent={customUserAgent}
-        onCustomUserAgentChange={setCustomUserAgent}
-        localProxyHeadersOverride={localProxyHeadersOverride}
-        onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
-        localProxyBodyOverride={localProxyBodyOverride}
-        onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
-      />
-    ),
+  const rejectInvalidOverrides = (
+    overrides: LocalProxyRequestOverridesBuildResult,
+  ): boolean => {
+    if (!overrides.error) return false;
+    toast.error(
+      t("providerForm.localProxyRequestOverridesInvalid", {
+        defaultValue: `本地代理请求覆盖格式错误：${overrides.error}`,
+        error: overrides.error,
+      }),
+    );
+    return true;
   };
 
-  // 配置编辑器：各应用使用不同的编辑器（REF-19：按应用查表）
-  const configEditors: Partial<Record<FullFormAppId, () => ReactNode>> = {
-    claude: () => (
-      <>
-        <CommonConfigEditor
-          value={form.getValues("settingsConfig")}
-          onChange={(value) => form.setValue("settingsConfig", value)}
-          useCommonConfig={useCommonConfig}
-          onCommonConfigToggle={handleCommonConfigToggle}
-          commonConfigSnippet={commonConfigSnippet}
-          onCommonConfigSnippetChange={handleCommonConfigSnippetChange}
-          commonConfigError={commonConfigError}
-          onEditClick={() => setIsCommonConfigModalOpen(true)}
-          isModalOpen={isCommonConfigModalOpen}
-          onModalClose={() => setIsCommonConfigModalOpen(false)}
-          onExtract={handleClaudeExtract}
-          isExtracting={isClaudeExtracting}
-        />
-        {settingsConfigErrorField}
-      </>
-    ),
-  };
-
-  const legacySubmit: Partial<Record<FullFormAppId, () => AppSubmit>> = {
-    claude: () => {
-      const templateValidation =
-        templateValueEntries.length > 0 ? validateTemplateValues() : undefined;
-      return {
-        checks: {
-          missingTemplateLabel:
-            templateValidation &&
-            !templateValidation.isValid &&
-            templateValidation.missingField
-              ? templateValidation.missingField.label
-              : undefined,
-          credentials: { endpoint: baseUrl, apiKey, managedAuthExempt: true },
-        },
-        managedAuth: {
-          presetProviderType: templatePreset?.providerType,
-          baseUrl,
-        },
-        settingsConfig: { kind: "editor" },
-        meta: {
-          kind: "claude",
-          commonConfigEnabled: useCommonConfig,
-          apiFormat: localApiFormat,
-          apiKeyField: localApiKeyField,
-          customUserAgent,
-        },
-      };
-    },
-  };
-
-  const legacyAppState = (): AppFormState => ({
-    fields: appFields[appId]!(),
-    configEditor: configEditors[appId]!(),
-    applyPreset: (entry) => adapter.applyPreset!(entry, presetApplyContext()),
-    resetForCustom: () => adapter.resetForCustom?.(presetApplyContext()),
-    submit: legacySubmit[appId]!,
-  });
-  const appState = migratedAppState ?? legacyAppState();
-  const hidesSharedSections = appState.hidesSharedSections === true;
-  // 规则路由（PRX-F1）适用于经本地代理改写请求体的应用
-  const supportsModelRouting =
-    !hidesSharedSections && adapter.capabilities.modelRouting === true;
+  const managedAuthOf = (source: {
+    presetProviderType?: string;
+    baseUrl: string;
+  }) =>
+    detectManagedAuth({
+      presetProviderType: source.presetProviderType,
+      initialProviderType: initialData?.meta?.providerType,
+      baseUrl: source.baseUrl,
+    });
 
   const handleSubmit = async (values: ProviderFormData) => {
-    const overridesResult = shouldApplyLocalProxyRequestOverrides
+    const overrides = shouldApplyLocalProxyRequestOverrides
       ? buildLocalProxyRequestOverrides(
-          localProxyHeadersOverride,
-          localProxyBodyOverride,
+          shared.localProxyHeadersOverride,
+          shared.localProxyBodyOverride,
         )
       : {};
-    if (overridesResult.error) {
-      toast.error(
-        t("providerForm.localProxyRequestOverridesInvalid", {
-          defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
-          error: overridesResult.error,
-        }),
-      );
-      return;
-    }
+    if (rejectInvalidOverrides(overrides)) return;
 
     const submit = appState.submit();
     const validation = validateProviderSubmit({
       category,
       name: values.name,
-      pricing: pricingConfig,
-      managedAuth: detectManagedAuth({
-        presetProviderType: submit.managedAuth.presetProviderType,
-        initialProviderType: initialData?.meta?.providerType,
-        baseUrl: submit.managedAuth.baseUrl,
-      }),
-      copilotAuthenticated: isCopilotAuthenticated,
-      codexOauthAuthenticated: isCodexOauthAuthenticated,
+      pricing,
+      managedAuth: managedAuthOf(submit.managedAuth),
+      copilotAuthenticated: shared.managedAuth.isCopilotAuthenticated,
+      codexOauthAuthenticated: shared.managedAuth.isCodexOauthAuthenticated,
       app: submit.checks,
     });
     if (validation.kind === "reject") {
       toast.error(translateMessage(validation.message));
       return;
     }
-    // 软性问题（业务约束，用户可选择仍要保存）
+    // 软性问题（业务约束）：弹确认框让用户决定是否仍要保存
     const issues = validation.issues.map(translateMessage);
-
     if (issues.length > 0) {
-      // 弹确认框让用户决定是否仍要保存
-      setSoftIssues(issues);
-      setPendingFormValues(values);
-      setPendingLocalProxyRequestOverridesResult(overridesResult);
+      setPendingSubmit({ issues, values, overrides });
       return;
     }
 
-    await performSubmit(values, overridesResult);
+    await performSubmit(values, overrides);
   };
 
   const performSubmit = async (
     values: ProviderFormData,
-    overridesResult: LocalProxyRequestOverridesBuildResult,
+    overrides: LocalProxyRequestOverridesBuildResult,
   ) => {
-    if (overridesResult.error) {
-      toast.error(
-        t("providerForm.localProxyRequestOverridesInvalid", {
-          defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
-          error: overridesResult.error,
-        }),
-      );
-      return;
-    }
+    if (rejectInvalidOverrides(overrides)) return;
 
     const submit = appState.submit();
-    // OAuth / 其它身份识别（与 handleSubmit 共用 detectManagedAuth）
-    const { isCopilot: isCopilotProvider, isCodexOauth: isCodexOauthProvider } =
-      detectManagedAuth({
-        presetProviderType: submit.managedAuth.presetProviderType,
-        initialProviderType: initialData?.meta?.providerType,
-        baseUrl: submit.managedAuth.baseUrl,
-      });
-
-    const payload: ProviderFormValues = {
-      ...values,
-      name: values.name.trim(),
-      websiteUrl: values.websiteUrl?.trim() ?? "",
-      settingsConfig: selectSettingsConfig(
-        values.settingsConfig,
+    const { managedAuth } = shared;
+    await onSubmit(
+      buildSubmitPayload({
+        values,
         category,
-        submit.settingsConfig,
-      ),
-    };
-
-    const providerKey = submit.providerKey?.();
-    if (providerKey !== undefined) payload.providerKey = providerKey;
-
-    if (submit.presetCategory !== undefined && !payload.presetCategory) {
-      payload.presetCategory = submit.presetCategory;
-    }
-
-    if (activePreset) {
-      payload.presetId = activePreset.id;
-      if (activePreset.category) {
-        payload.presetCategory = activePreset.category;
-      }
-      if (activePreset.isPartner) {
-        payload.isPartner = activePreset.isPartner;
-      }
-      if (activePreset.suggestedDefaults) {
-        payload.suggestedDefaults =
-          submit.rebaseSuggestedDefaults && payload.providerKey
-            ? submit.rebaseSuggestedDefaults(
-                activePreset.suggestedDefaults,
-                payload.providerKey,
-              )
-            : activePreset.suggestedDefaults;
-      }
-    }
-
-    if (!isEditMode && draftCustomEndpoints.length > 0) {
-      const customEndpointsToSave: Record<
-        string,
-        import("@/types").CustomEndpoint
-      > = draftCustomEndpoints.reduce(
-        (acc, url) => {
-          const now = Date.now();
-          acc[url] = { url, addedAt: now, lastUsed: undefined };
-          return acc;
+        app: submit,
+        activePreset,
+        isEditMode,
+        draftCustomEndpoints,
+        initialMeta: initialData?.meta,
+        // OAuth / 其它身份识别（与 handleSubmit 共用 detectManagedAuth）
+        managedAuth: managedAuthOf(submit.managedAuth),
+        managedAccounts: {
+          githubAccountId: managedAuth.githubAccountId,
+          codexAccountId: managedAuth.codexAccountId,
+          codexFastMode: managedAuth.codexFastMode,
         },
-        {} as Record<string, import("@/types").CustomEndpoint>,
-      );
+        endpointAutoSelect: shared.endpointAutoSelect,
+        localProxyRequestOverrides: shouldApplyLocalProxyRequestOverrides
+          ? overrides.overrides
+          : undefined,
+        pricing,
+        budget,
+        supportsFullUrl,
+        isFullUrl: shared.isFullUrl,
+        modelRoutingRules: supportsModelRouting ? modelRoutingRules : undefined,
+      }),
+    );
+  };
 
-      const hadEndpoints =
-        initialData?.meta?.custom_endpoints &&
-        Object.keys(initialData.meta.custom_endpoints).length > 0;
-      const needsClearEndpoints =
-        hadEndpoints && draftCustomEndpoints.length === 0;
-
-      let mergedMeta = needsClearEndpoints
-        ? mergeProviderMeta(initialData?.meta, {})
-        : mergeProviderMeta(initialData?.meta, customEndpointsToSave);
-
-      if (activePreset?.isPartner) {
-        mergedMeta = {
-          ...(mergedMeta ?? {}),
-          isPartner: true,
-        };
-      }
-
-      if (activePreset?.partnerPromotionKey) {
-        mergedMeta = {
-          ...(mergedMeta ?? {}),
-          partnerPromotionKey: activePreset.partnerPromotionKey,
-        };
-      }
-
-      if (mergedMeta !== undefined) {
-        payload.meta = mergedMeta;
-      }
+  const handleConfirmPendingSubmit = async () => {
+    if (isConfirmSubmitting) return;
+    if (!pendingSubmit) return;
+    setIsConfirmSubmitting(true);
+    try {
+      await performSubmit(pendingSubmit.values, pendingSubmit.overrides);
+      setPendingSubmit(null);
+    } catch (error) {
+      console.error("[ProviderForm] soft-confirm submit failed:", error);
+      // 保留确认框和 pending values，让用户可以重试或取消
+    } finally {
+      setIsConfirmSubmitting(false);
     }
-
-    const baseMeta: ProviderMeta | undefined =
-      payload.meta ?? (initialData?.meta ? { ...initialData.meta } : undefined);
-
-    // 确定 providerType（新建时从预设获取，编辑时从现有数据获取）
-    const providerType =
-      submit.managedAuth.presetProviderType || initialData?.meta?.providerType;
-
-    const nextMeta = buildProviderMeta({
-      category,
-      baseMeta,
-      providerType,
-      endpointAutoSelect,
-      copilot: {
-        enabled: isCopilotProvider,
-        accountId: selectedGitHubAccountId,
-      },
-      codexOauth: {
-        enabled: isCodexOauthProvider,
-        accountId: selectedCodexAccountId,
-        fastMode: codexFastMode,
-      },
-      localProxyRequestOverrides: shouldApplyLocalProxyRequestOverrides
-        ? overridesResult.overrides
-        : undefined,
-      pricing: pricingConfig,
-      budget: budgetConfig,
-      supportsFullUrl,
-      isFullUrl: localIsFullUrl,
-      app: submit.meta,
-    });
-
-    // 模型路由规则（PRX-F1）：只对走本地代理改写的应用生效
-    nextMeta.modelRoutingRules = supportsModelRouting
-      ? normalizeRulesForSave(modelRoutingRules)
-      : nextMeta.modelRoutingRules;
-    payload.meta = nextMeta;
-
-    await onSubmit(payload);
   };
 
   const handlePresetChange = (value: string) => {
@@ -912,8 +363,7 @@ function ProviderFormFull({
     if (value === "custom") {
       setActivePreset(null);
       form.reset(defaultValues);
-
-      // 「自定义」：各应用的分字段状态回到空白模板（REF-19：按应用的 adapter）
+      // 「自定义」：当前应用的分字段状态回到空白模板
       appState.resetForCustom?.();
       return;
     }
@@ -945,7 +395,7 @@ function ProviderFormFull({
             <ProviderPresetSelector
               selectedPresetId={selectedPresetId}
               presetEntries={presetEntries}
-              presetCategoryLabels={presetCategoryLabels}
+              presetCategoryLabels={categoryLabels}
               onPresetChange={handlePresetChange}
               onUniversalPresetSelect={onUniversalPresetSelect}
               onManageUniversalProviders={onManageUniversalProviders}
@@ -968,12 +418,12 @@ function ProviderFormFull({
             />
           )}
 
-          {!hidesSharedSections && adapter.capabilities.advancedConfig && (
+          {showSharedSections && adapter.capabilities.advancedConfig && (
             <ProviderAdvancedConfig
-              pricingConfig={pricingConfig}
-              onPricingConfigChange={setPricingConfig}
-              budgetConfig={budgetConfig}
-              onBudgetConfigChange={setBudgetConfig}
+              pricingConfig={pricing}
+              onPricingConfigChange={setPricing}
+              budgetConfig={budget}
+              onBudgetConfigChange={setBudget}
             />
           )}
 
@@ -1004,13 +454,15 @@ function ProviderFormFull({
       />
 
       <ConfirmDialog
-        isOpen={softIssues !== null && softIssues.length > 0}
+        isOpen={pendingSubmit !== null && pendingSubmit.issues.length > 0}
         variant="info"
         title={t("providerForm.softValidation.title", {
           defaultValue: "配置存在以下问题",
         })}
         message={
-          (softIssues ?? []).map((issue) => `• ${issue}`).join("\n") +
+          (pendingSubmit?.issues ?? [])
+            .map((issue) => `• ${issue}`)
+            .join("\n") +
           "\n\n" +
           t("providerForm.softValidation.hint", {
             defaultValue:
@@ -1021,45 +473,12 @@ function ProviderFormFull({
           defaultValue: "仍要保存",
         })}
         cancelText={t("common.cancel")}
-        onConfirm={async () => {
-          if (isConfirmSubmitting) return;
-          const values = pendingFormValues;
-          const overridesResult = pendingLocalProxyRequestOverridesResult;
-          if (!values || !overridesResult) {
-            setSoftIssues(null);
-            setPendingFormValues(null);
-            setPendingLocalProxyRequestOverridesResult(null);
-            return;
-          }
-          setIsConfirmSubmitting(true);
-          try {
-            await performSubmit(values, overridesResult);
-            setSoftIssues(null);
-            setPendingFormValues(null);
-            setPendingLocalProxyRequestOverridesResult(null);
-          } catch (error) {
-            console.error("[ProviderForm] soft-confirm submit failed:", error);
-            // 保留确认框和 pending values，让用户可以重试或取消
-          } finally {
-            setIsConfirmSubmitting(false);
-          }
-        }}
+        onConfirm={handleConfirmPendingSubmit}
         onCancel={() => {
           if (isConfirmSubmitting) return;
-          setSoftIssues(null);
-          setPendingFormValues(null);
-          setPendingLocalProxyRequestOverridesResult(null);
+          setPendingSubmit(null);
         }}
       />
     </>
   );
 }
-
-export type ProviderFormValues = ProviderFormData & {
-  presetId?: string;
-  presetCategory?: ProviderCategory;
-  isPartner?: boolean;
-  meta?: ProviderMeta;
-  providerKey?: string; // OpenCode/OpenClaw: user-defined provider key
-  suggestedDefaults?: OpenClawSuggestedDefaults; // OpenClaw: suggested default model configuration
-};
