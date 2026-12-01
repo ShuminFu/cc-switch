@@ -1388,7 +1388,18 @@
     "pricingModelSourceInherit": "グローバル設定を継承",
     "pricingModelSourceRequest": "リクエストモデル",
     "pricingModelSourceResponse": "レスポンスモデル",
-    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択"
+    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択",
+    "network": {
+      "title": "ネットワークとコンテキスト",
+      "description": "ローカルプロキシがこのプロバイダーにのみ使用します。",
+      "outboundProxy": "送信用プロキシ",
+      "outboundProxyHint": "http(s):// または socks5:// の URL。\"direct\" ですべてのプロキシを使いません。空欄はグローバルプロキシを使用します。",
+      "outboundProxyInvalid": "http・https・socks5・socks5h の URL か \"direct\" を入力してください。",
+      "caBundle": "CA バンドル（PEM ファイル）",
+      "caBundleHint": "追加で信頼する証明書（TLS を検査する社内ゲートウェイなど）。保存・エクスポートされるのはパスのみです。",
+      "contextWindow": "コンテキストウィンドウ（トークン）",
+      "contextWindowHint": "これより大きいと推定されるプロンプトはこのプロバイダーをスキップします。空欄ではモデルの既知の値を使います。"
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -1898,7 +1909,8 @@
       "replay": "再送",
       "replayHint": "非ストリーミング。上限にはカウントされず、\"replay\" タグが付きます。",
       "original": "元のリクエスト",
-      "replayed": "再送"
+      "replayed": "再送",
+      "routingReason": "ルーティング"
     },
     "shadow": {
       "tab": "シャドウ",
@@ -3480,7 +3492,8 @@
       "sync_remote_applied": "{{service}}: 他のデバイスからの変更 {{changes}} 件を適用しました",
       "key_rotated": "{{providers}} 件のプロバイダーで API キーをローテーションしました",
       "apply_rolled_back": "{{app}}: {{provider}} の設定を書き込み中に {{file}} で失敗したため、すべてのファイルを元に戻しました（{{error}}）",
-      "skill_updates_available": "{{count}} 個のスキルに更新があります: {{skills}}"
+      "skill_updates_available": "{{count}} 個のスキルに更新があります: {{skills}}",
+      "secret_detected": "{{app}}: プロンプトにシークレットらしき内容がありました（{{kinds}}）"
     },
     "notifyTitle": "システム通知も表示する項目",
     "kindLabels": {
@@ -3499,7 +3512,8 @@
       "sync_remote_applied": "他のデバイスからの変更",
       "key_rotated": "API キーのローテーション",
       "apply_rolled_back": "ロールバックされた設定書き込み",
-      "skill_updates_available": "スキルの更新"
+      "skill_updates_available": "スキルの更新",
+      "secret_detected": "プロンプト内のシークレット"
     },
     "openInspector": "リクエストログで表示"
   },
@@ -3681,7 +3695,10 @@
       "modelRewritePlaceholder": "空欄ならリクエストされたモデルのまま",
       "add": "ルールを追加",
       "saved": "ルーティングルールを保存しました",
-      "incomplete": "すべてのルールに名前とターゲットプロバイダーが必要です。"
+      "incomplete": "すべてのルールに名前とターゲットプロバイダーが必要です。",
+      "project": "プロジェクトまたはフォルダー",
+      "projectPlaceholder": "プロジェクト ID または /パス/glob/*",
+      "sessionId": "セッション ID"
     },
     "capture": {
       "title": "リクエストボディのキャプチャ",
@@ -3727,6 +3744,49 @@
       "ok": "フックは {{ms}} ms で正常に実行されました",
       "failed": "フックが失敗しました: {{error}}",
       "invalidSample": "サンプルリクエストが有効な JSON ではありません"
+    },
+    "simulator": {
+      "title": "ルーティングシミュレーター",
+      "description": "このリクエストはどのプロバイダーが処理するか。プロキシが試す順序と、他がスキップされる理由を表示します。何も送信しません。",
+      "model": "モデル",
+      "sizeKb": "リクエストサイズ（KB）",
+      "tokens": "プロンプトのトークン数（推定）",
+      "time": "ローカル時刻",
+      "project": "プロジェクト ID",
+      "cwd": "作業ディレクトリ",
+      "run": "シミュレート",
+      "matchedRule": "一致したルール: {{name}}",
+      "estimated": "推定プロンプト: {{tokens}} トークン",
+      "order": "試行される順のプロバイダー",
+      "none": "このリクエストを処理するプロバイダーはありません。",
+      "reasons": "理由",
+      "reason": {
+        "rule_target": "ルーティングルールで先頭に移動",
+        "rule_target_unavailable": "ルーティングルールの宛先が利用できません",
+        "context_window": "スキップ: プロンプトがコンテキストウィンドウに収まりません",
+        "context_overflow": "コンテキスト超過のため、より大きいウィンドウで再試行",
+        "spend_limit": "スキップ: 利用上限に到達",
+        "budget": "スキップ: 予算によりブロック",
+        "circuit_open": "スキップ: サーキットブレーカー作動中またはプロバイダー待機中",
+        "unavailable": "スキップ: 利用不可"
+      }
+    },
+    "secretScan": {
+      "title": "シークレットのスキャン",
+      "description": "プロンプトがこのコンピューターから送信される前に、API キー・トークン・パスワードをスキャンします。",
+      "mode": "シークレットを検出したとき",
+      "modes": {
+        "off": "オフ",
+        "warn": "警告",
+        "redact": "マスク",
+        "block": "ブロック"
+      },
+      "hints": {
+        "off": "リクエストはスキャンせずそのまま送信されます。",
+        "warn": "リクエストはそのまま送信され、検出したシークレットの種類がアクティビティに記録されます。",
+        "redact": "送信前にシークレットを [REDACTED] に置き換えます。",
+        "block": "シークレットを含むリクエストはエラーで拒否され、送信されません。"
+      }
     }
   },
   "teamSync": {

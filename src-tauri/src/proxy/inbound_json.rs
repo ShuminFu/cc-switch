@@ -19,6 +19,14 @@
 //! and every syntax error are handled by serde_json itself) and the
 //! placeholders are swapped for the decoded strings. The result is identical
 //! to `serde_json::from_slice` on the whole body.
+//!
+//! CA-15: a body made of many short strings (10,000 messages of a few KB)
+//! has no long string to cut out, so the skeleton would be the whole body.
+//! Pass 1 therefore also finds the arrays that are values of top-level
+//! members (`messages`, `input`, `contents`, …) and the extent of each of
+//! their elements; pass 2 parses those elements one at a time from a small
+//! buffer (and drops the frames behind them), and the skeleton only holds a
+//! placeholder for the whole array. Only one element is ever buffered twice.
 
 use bytes::Bytes;
 use http_body_util::BodyExt;
@@ -83,6 +91,7 @@ where
 }
 
 /// Parse a JSON document received as `frames` (`total` bytes in all).
+/// Parse a JSON document received as `frames` (`total` bytes in all).
 pub(crate) fn parse_frames(frames: Vec<Bytes>, total: usize) -> Result<Value, ProxyError> {
     if total < LARGE_BODY {
         return match frames.as_slice() {
@@ -90,19 +99,29 @@ pub(crate) fn parse_frames(frames: Vec<Bytes>, total: usize) -> Result<Value, Pr
             _ => serde_json::from_slice(&frames.concat()).map_err(parse_error),
         };
     }
-    let spans = find_long_strings(&frames);
-    if spans.is_empty() {
+    let layout = scan(&frames);
+    if layout.spans.is_empty() && layout.arrays.is_empty() {
         return serde_json::from_slice(&frames.concat()).map_err(parse_error);
     }
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let (skeleton, strings) = split_frames(frames, total, &spans, &nonce)?;
+    let split = split_frames(frames, total, &layout, &nonce)?;
+    assemble(split, &nonce)
+}
+
+/// Parse the skeleton and put the long strings and split arrays back.
+fn assemble(split: Split, nonce: &str) -> Result<Value, ProxyError> {
+    let Split {
+        skeleton,
+        mut strings,
+        mut arrays,
+    } = split;
     let mut value: Value = serde_json::from_slice(&skeleton).map_err(parse_error)?;
     drop(skeleton);
-    let mut strings: Vec<Option<String>> = strings.into_iter().map(Some).collect();
-    restore_long_strings(
+    restore_placeholders(
         &mut value,
         &format!("{PLACEHOLDER_PREFIX}{nonce}-"),
         &mut strings,
+        &mut arrays,
     );
     Ok(value)
 }
@@ -115,6 +134,22 @@ struct Span {
     escaped: bool,
 }
 
+/// An array that is the value of a top-level member (CA-15): `[` at
+/// `start`, `]` at `end - 1`, and each element's raw bytes.
+#[derive(Debug, Clone, PartialEq)]
+struct ArraySpan {
+    start: usize,
+    end: usize,
+    elements: Vec<(usize, usize)>,
+}
+
+/// What pass 1 found.
+#[derive(Debug, Default)]
+struct Layout {
+    spans: Vec<Span>,
+    arrays: Vec<ArraySpan>,
+}
+
 fn is_high_surrogate(unit: u32) -> bool {
     (0xD800..=0xDBFF).contains(&unit)
 }
@@ -123,8 +158,122 @@ fn is_low_surrogate(unit: u32) -> bool {
     (0xDC00..=0xDFFF).contains(&unit)
 }
 
-/// Pass 1: locate long string values whose escapes are all well formed.
-fn find_long_strings(frames: &[Bytes]) -> Vec<Span> {
+/// Structure tracking for pass 1 (CA-15): finds the arrays that are values
+/// of top-level object members and the extent of each of their elements.
+/// Anything irregular (mismatched brackets, empty elements) drops the array
+/// concerned, or all of them, so serde_json reports the error itself.
+#[derive(Default)]
+struct Structure {
+    /// Open brackets outside strings.
+    stack: Vec<u8>,
+    /// The document is an object (first byte `{`).
+    object_root: bool,
+    seen_root: bool,
+    broken: bool,
+    current: Option<ArrayScan>,
+    arrays: Vec<ArraySpan>,
+}
+
+struct ArrayScan {
+    start: usize,
+    elements: Vec<(usize, usize)>,
+    element_start: Option<usize>,
+    /// End of the last non-whitespace byte seen in the current element.
+    last_end: usize,
+    /// A `,` was seen and no element has started since.
+    after_comma: bool,
+    valid: bool,
+}
+
+impl Structure {
+    /// A byte outside any string (whitespace already skipped by the caller
+    /// only where noted).
+    fn outside(&mut self, b: u8, pos: usize) {
+        if self.broken || matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+            return;
+        }
+        if !self.seen_root {
+            self.seen_root = true;
+            self.object_root = b == b'{';
+        }
+        let depth = self.stack.len();
+        if let Some(scan) = self.current.as_mut() {
+            if depth == 2 {
+                match b {
+                    b',' => {
+                        match scan.element_start.take() {
+                            Some(start) => scan.elements.push((start, scan.last_end)),
+                            None => scan.valid = false,
+                        }
+                        scan.after_comma = true;
+                        return;
+                    }
+                    b']' => {
+                        match scan.element_start.take() {
+                            Some(start) => scan.elements.push((start, scan.last_end)),
+                            None if scan.after_comma => scan.valid = false,
+                            None => {}
+                        }
+                        self.stack.pop();
+                        let scan = self.current.take().expect("array scan");
+                        if scan.valid && pos + 1 - scan.start >= LONG_STRING {
+                            self.arrays.push(ArraySpan {
+                                start: scan.start,
+                                end: pos + 1,
+                                elements: scan.elements,
+                            });
+                        }
+                        return;
+                    }
+                    _ => {
+                        if scan.element_start.is_none() {
+                            scan.element_start = Some(pos);
+                            scan.after_comma = false;
+                        }
+                    }
+                }
+            }
+            scan.last_end = pos + 1;
+        } else if depth == 1 && self.object_root && b == b'[' {
+            self.current = Some(ArrayScan {
+                start: pos,
+                elements: Vec::new(),
+                element_start: None,
+                last_end: pos + 1,
+                after_comma: false,
+                valid: true,
+            });
+        }
+        match b {
+            b'{' | b'[' => self.stack.push(b),
+            b'}' | b']' => {
+                let open = if b == b'}' { b'{' } else { b'[' };
+                if self.stack.pop() != Some(open) {
+                    self.broken = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The closing quote of a string (its bytes belong to the element).
+    fn string_end(&mut self, pos: usize) {
+        if let Some(scan) = self.current.as_mut() {
+            scan.last_end = pos + 1;
+        }
+    }
+
+    fn finish(self) -> Vec<ArraySpan> {
+        if self.broken || !self.stack.is_empty() || !self.object_root {
+            return Vec::new();
+        }
+        self.arrays
+    }
+}
+
+/// Pass 1: locate long string values whose escapes are all well formed, and
+/// the top-level member arrays (CA-15).
+fn scan(frames: &[Bytes]) -> Layout {
     enum State {
         Outside,
         /// After a candidate string: whitespace until we know it is not a key.
@@ -135,6 +284,7 @@ fn find_long_strings(frames: &[Bytes]) -> Vec<Span> {
     }
 
     let mut spans = Vec::new();
+    let mut structure = Structure::default();
     let mut state = State::Outside;
     let mut start = 0;
     let mut escaped = false;
@@ -160,6 +310,7 @@ fn find_long_strings(frames: &[Bytes]) -> Vec<Span> {
                         }
                     },
                     State::Outside => {
+                        structure.outside(b, pos);
                         if b == b'"' {
                             state = State::InString;
                             start = pos + 1;
@@ -170,6 +321,7 @@ fn find_long_strings(frames: &[Bytes]) -> Vec<Span> {
                     }
                     State::InString => match b {
                         b'"' => {
+                            structure.string_end(pos);
                             if pending_high {
                                 plain = false;
                             }
@@ -242,7 +394,12 @@ fn find_long_strings(frames: &[Bytes]) -> Vec<Span> {
     if let State::AfterString(span) = state {
         spans.push(span);
     }
-    spans
+    let arrays = if matches!(state, State::Outside | State::AfterString(_)) {
+        structure.finish()
+    } else {
+        Vec::new()
+    };
+    Layout { spans, arrays }
 }
 
 /// Decodes the escapes of a (pass-1 validated) string incrementally.
@@ -321,92 +478,240 @@ impl Unescaper {
     }
 }
 
-/// Pass 2: consume the frames into a skeleton document plus decoded strings.
+/// Where copied bytes go in pass 2.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Target {
+    Skeleton,
+    Element,
+}
+
+/// One step of pass 2, in body order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Segment {
+    Copy {
+        end: usize,
+        target: Target,
+    },
+    Skip {
+        end: usize,
+    },
+    /// Decode long string `index` (its raw bytes end at `end`); a placeholder
+    /// goes into `target`.
+    Str {
+        index: usize,
+        end: usize,
+        target: Target,
+    },
+    /// Placeholder for split array `index` in the skeleton (no bytes).
+    ArrayStart {
+        index: usize,
+    },
+    /// The current element is complete: parse it into array `index`.
+    ElementEnd {
+        index: usize,
+    },
+}
+
+/// Plan pass 2 from the layout (segments cover `0..total` in order).
+fn plan_segments(layout: &Layout, total: usize) -> Vec<Segment> {
+    let mut segments = Vec::new();
+    let mut spans = layout.spans.iter().enumerate().peekable();
+    // Copy `from..to` into `target`, cutting out the long strings inside it.
+    let mut copy = |segments: &mut Vec<Segment>, from: usize, to: usize, target: Target| {
+        let mut at = from;
+        while let Some((index, span)) = spans.peek().copied() {
+            if span.start >= to {
+                break;
+            }
+            spans.next();
+            if span.start < at {
+                continue;
+            }
+            if span.start > at {
+                segments.push(Segment::Copy {
+                    end: span.start,
+                    target,
+                });
+            }
+            segments.push(Segment::Str {
+                index,
+                end: span.end,
+                target,
+            });
+            at = span.end;
+        }
+        if to > at {
+            segments.push(Segment::Copy { end: to, target });
+        }
+    };
+    let mut pos = 0;
+    for (index, array) in layout.arrays.iter().enumerate() {
+        copy(&mut segments, pos, array.start, Target::Skeleton);
+        segments.push(Segment::ArrayStart { index });
+        for &(start, end) in &array.elements {
+            segments.push(Segment::Skip { end: start });
+            copy(&mut segments, start, end, Target::Element);
+            segments.push(Segment::ElementEnd { index });
+        }
+        segments.push(Segment::Skip { end: array.end });
+        pos = array.end;
+    }
+    copy(&mut segments, pos, total, Target::Skeleton);
+    segments
+}
+
+/// Result of pass 2.
+struct Split {
+    skeleton: Vec<u8>,
+    strings: Vec<Option<String>>,
+    arrays: Vec<Option<Vec<Value>>>,
+}
+
+/// Received frames read front to back; each frame is dropped once consumed.
+struct FrameCursor {
+    frames: std::collections::VecDeque<Bytes>,
+    pos: usize,
+}
+
+impl FrameCursor {
+    /// Hand the bytes up to `end` to `f`, piece by piece.
+    fn advance(&mut self, end: usize, mut f: impl FnMut(&[u8])) {
+        while self.pos < end {
+            let Some(front) = self.frames.front_mut() else {
+                return;
+            };
+            let take = (end - self.pos).min(front.len());
+            f(&front[..take]);
+            self.pos += take;
+            if take == front.len() {
+                self.frames.pop_front();
+            } else {
+                *front = front.slice(take..);
+            }
+        }
+    }
+}
+
+fn placeholder(out: &mut Vec<u8>, nonce: &str, tag: &str, index: usize) {
+    out.extend_from_slice(b"\\u0000");
+    out.extend_from_slice(&PLACEHOLDER_PREFIX.as_bytes()[1..]);
+    out.extend_from_slice(nonce.as_bytes());
+    out.extend_from_slice(format!("-{tag}{index}").as_bytes());
+}
+
+/// Pass 2: consume the frames into a skeleton document, decoded long strings
+/// and the parsed elements of split arrays.
 fn split_frames(
     frames: Vec<Bytes>,
     total: usize,
-    spans: &[Span],
+    layout: &Layout,
     nonce: &str,
-) -> Result<(Vec<u8>, Vec<String>), ProxyError> {
-    let long_bytes: usize = spans.iter().map(|s| s.end - s.start).sum();
-    let placeholder_len = 6 + PLACEHOLDER_PREFIX.len() + nonce.len() + 12;
-    let mut skeleton = Vec::with_capacity(total - long_bytes + spans.len() * placeholder_len);
-    let mut strings: Vec<String> = Vec::with_capacity(spans.len());
-    let mut current: Option<(Vec<u8>, Unescaper)> = None;
-    let mut next_span = 0;
-    let mut pos = 0usize;
-
-    let finish = |buf: Vec<u8>, strings: &mut Vec<String>| -> Result<(), ProxyError> {
-        let s = String::from_utf8(buf)
-            .map_err(|_| parse_error("invalid unicode code point in a string value"))?;
-        strings.push(s);
-        Ok(())
+) -> Result<Split, ProxyError> {
+    let long_bytes: usize = layout.spans.iter().map(|s| s.end - s.start).sum();
+    let array_bytes: usize = layout.arrays.iter().map(|a| a.end - a.start).sum();
+    let placeholder_len = 8 + PLACEHOLDER_PREFIX.len() + nonce.len() + 12;
+    let skeleton_len = total.saturating_sub(long_bytes + array_bytes)
+        + (layout.spans.len() + layout.arrays.len()) * placeholder_len;
+    let mut skeleton = Vec::with_capacity(skeleton_len.min(total));
+    let mut element: Vec<u8> = Vec::new();
+    let mut strings: Vec<Option<String>> = Vec::with_capacity(layout.spans.len());
+    let mut arrays: Vec<Option<Vec<Value>>> = layout
+        .arrays
+        .iter()
+        .map(|a| Some(Vec::with_capacity(a.elements.len())))
+        .collect();
+    let prefix = format!("{PLACEHOLDER_PREFIX}{nonce}-");
+    let mut cursor = FrameCursor {
+        frames: frames.into(),
+        pos: 0,
     };
 
-    for frame in frames {
-        let frame_end = pos + frame.len();
-        let mut at = pos;
-        while at < frame_end {
-            let local = &frame[at - pos..];
-            if let Some((buf, unescaper)) = current.as_mut() {
-                let span = spans[next_span];
-                let take = (span.end - at).min(local.len());
-                let piece = &local[..take];
-                // Decoding never outgrows its input, except for an escape
-                // that started in the previous frame (at most 4 bytes).
+    for segment in plan_segments(layout, total) {
+        match segment {
+            Segment::Copy { end, target } => {
+                let out = match target {
+                    Target::Skeleton => &mut skeleton,
+                    Target::Element => &mut element,
+                };
+                cursor.advance(end, |piece| out.extend_from_slice(piece));
+            }
+            Segment::Skip { end } => cursor.advance(end, |_| {}),
+            Segment::Str { index, end, target } => {
+                let span = layout.spans[index];
+                let out = match target {
+                    Target::Skeleton => &mut skeleton,
+                    Target::Element => &mut element,
+                };
+                placeholder(out, nonce, "", index);
                 let span_len = span.end - span.start + 4;
-                let needed = buf.len() + piece.len() + 4;
-                if needed > buf.capacity() {
-                    let want = needed
-                        .max(buf.capacity() + GROW_STEP)
-                        .min(span_len.max(needed));
-                    buf.reserve_exact(want - buf.len());
+                let mut buf: Vec<u8> = Vec::new();
+                let mut unescaper = Unescaper::default();
+                cursor.advance(end, |piece| {
+                    // Decoding never outgrows its input, except for an escape
+                    // that started in the previous piece (at most 4 bytes).
+                    let needed = buf.len() + piece.len() + 4;
+                    if needed > buf.capacity() {
+                        let want = needed
+                            .max(buf.capacity() + GROW_STEP)
+                            .min(span_len.max(needed));
+                        buf.reserve_exact(want - buf.len());
+                    }
+                    if span.escaped {
+                        unescaper.push(piece, &mut buf);
+                    } else {
+                        buf.extend_from_slice(piece);
+                    }
+                });
+                if cursor.pos < end {
+                    return Err(parse_error("EOF while parsing a string"));
                 }
-                if span.escaped {
-                    unescaper.push(piece, buf);
+                let s = String::from_utf8(buf)
+                    .map_err(|_| parse_error("invalid unicode code point in a string value"))?;
+                strings.push(Some(s));
+            }
+            Segment::ArrayStart { index } => {
+                skeleton.push(b'"');
+                placeholder(&mut skeleton, nonce, "a", index);
+                skeleton.push(b'"');
+            }
+            Segment::ElementEnd { index } => {
+                let mut value: Value = serde_json::from_slice(&element).map_err(parse_error)?;
+                restore_placeholders(&mut value, &prefix, &mut strings, &mut []);
+                if let Some(items) = arrays[index].as_mut() {
+                    items.push(value);
+                }
+                if element.capacity() > LONG_STRING {
+                    element = Vec::new();
                 } else {
-                    buf.extend_from_slice(piece);
-                }
-                at += take;
-                if at == span.end {
-                    let (buf, _) = current.take().expect("current string");
-                    finish(buf, &mut strings)?;
-                    next_span += 1;
-                }
-            } else {
-                let until = spans
-                    .get(next_span)
-                    .map_or(frame_end, |span| span.start.min(frame_end));
-                skeleton.extend_from_slice(&local[..until - at]);
-                at = until;
-                if spans.get(next_span).is_some_and(|span| span.start == at) {
-                    let index = next_span;
-                    skeleton.extend_from_slice(b"\\u0000");
-                    skeleton.extend_from_slice(&PLACEHOLDER_PREFIX.as_bytes()[1..]);
-                    skeleton.extend_from_slice(nonce.as_bytes());
-                    skeleton.extend_from_slice(format!("-{index}").as_bytes());
-                    current = Some((Vec::new(), Unescaper::default()));
-                    // An empty span cannot happen (LONG_STRING > 0).
+                    element.clear();
                 }
             }
         }
-        pos = frame_end;
-        // `frame` is dropped here: the raw bytes are released as we go.
     }
-    if current.is_some() {
-        return Err(parse_error("EOF while parsing a string"));
-    }
-    Ok((skeleton, strings))
+    Ok(Split {
+        skeleton,
+        strings,
+        arrays,
+    })
 }
 
-/// Swap placeholders back for the decoded strings.
-fn restore_long_strings(value: &mut Value, prefix: &str, strings: &mut [Option<String>]) {
+/// Swap placeholders back for the decoded strings and split arrays.
+fn restore_placeholders(
+    value: &mut Value,
+    prefix: &str,
+    strings: &mut [Option<String>],
+    arrays: &mut [Option<Vec<Value>>],
+) {
     match value {
         Value::String(s) => {
-            if let Some(index) = s
-                .strip_prefix(prefix)
-                .and_then(|rest| rest.parse::<usize>().ok())
-            {
+            let Some(rest) = s.strip_prefix(prefix) else {
+                return;
+            };
+            if let Some(index) = rest.strip_prefix('a').and_then(|i| i.parse::<usize>().ok()) {
+                if let Some(items) = arrays.get_mut(index).and_then(Option::take) {
+                    *value = Value::Array(items);
+                }
+            } else if let Ok(index) = rest.parse::<usize>() {
                 if let Some(original) = strings.get_mut(index).and_then(Option::take) {
                     *s = original;
                 }
@@ -414,12 +719,12 @@ fn restore_long_strings(value: &mut Value, prefix: &str, strings: &mut [Option<S
         }
         Value::Array(items) => {
             for item in items {
-                restore_long_strings(item, prefix, strings);
+                restore_placeholders(item, prefix, strings, arrays);
             }
         }
         Value::Object(map) => {
             for item in map.values_mut() {
-                restore_long_strings(item, prefix, strings);
+                restore_placeholders(item, prefix, strings, arrays);
             }
         }
         _ => {}
@@ -434,18 +739,10 @@ mod tests {
     /// Split `raw` into frames of `size` bytes and parse them on the large path.
     fn parse_in_frames(raw: &[u8], size: usize) -> Result<Value, String> {
         let frames: Vec<Bytes> = raw.chunks(size).map(Bytes::copy_from_slice).collect();
-        let spans = find_long_strings(&frames);
+        let layout = scan(&frames);
         let nonce = "0123456789abcdef";
-        let (skeleton, strings) =
-            split_frames(frames, raw.len(), &spans, nonce).map_err(|e| e.to_string())?;
-        let mut value: Value = serde_json::from_slice(&skeleton).map_err(|e| e.to_string())?;
-        let mut strings: Vec<Option<String>> = strings.into_iter().map(Some).collect();
-        restore_long_strings(
-            &mut value,
-            &format!("{PLACEHOLDER_PREFIX}{nonce}-"),
-            &mut strings,
-        );
-        Ok(value)
+        let split = split_frames(frames, raw.len(), &layout, nonce).map_err(|e| e.to_string())?;
+        assemble(split, nonce).map_err(|e| e.to_string())
     }
 
     fn long(piece: &str) -> String {
@@ -489,8 +786,8 @@ mod tests {
             assert_eq!(parse_in_frames(raw.as_bytes(), size).unwrap(), expected);
         }
         // Keys are never extracted.
-        let spans = find_long_strings(&[Bytes::from(raw.clone())]);
-        assert_eq!(spans.len(), 3);
+        let layout = scan(&[Bytes::from(raw.clone())]);
+        assert_eq!(layout.spans.len(), 3);
     }
 
     #[test]
@@ -611,6 +908,170 @@ mod tests {
                 Err(_) => assert!(actual.is_err(), "round {round} must fail"),
             }
         }
+    }
+
+    /// A document whose bulk is a top-level array of many short messages.
+    fn many_messages(count: usize, text_len: usize) -> Value {
+        let messages: Vec<Value> = (0..count)
+            .map(|i| {
+                json!({
+                    "role": if i % 2 == 0 { "user" } else { "assistant" },
+                    "content": format!("{i}: {}", "é\"x\n".repeat(text_len / 4)),
+                })
+            })
+            .collect();
+        json!({"model": "m", "max_tokens": 16, "messages": messages, "stream": false})
+    }
+
+    #[test]
+    fn top_level_arrays_are_parsed_element_by_element() {
+        let doc = many_messages(400, 400);
+        let raw = serde_json::to_vec(&doc).unwrap();
+        let layout = scan(&[Bytes::from(raw.clone())]);
+        assert!(layout.spans.is_empty());
+        assert_eq!(layout.arrays.len(), 1);
+        assert_eq!(layout.arrays[0].elements.len(), 400);
+        for size in [7, 4096, raw.len()] {
+            assert_eq!(
+                parse_in_frames(&raw, size).unwrap(),
+                doc,
+                "frame size {size}"
+            );
+        }
+
+        // Long strings inside elements, nested arrays, odd whitespace and
+        // empty arrays; several split arrays in one document.
+        let body = long("q");
+        let raw = format!(
+            "{{ \"a\" : [ {{\"t\": \"{body}\", \"n\": [1, [2, {{}}], []]}} ,\n \"{body}\" , 3.5e1 , null , [] ] ,\
+             \"empty\": [], \"b\":[\"{body}\",{{\"k\":[\"{body}\"]}}], \"s\": \"{body}\" }}"
+        );
+        let expected: Value = serde_json::from_str(&raw).unwrap();
+        let layout = scan(&[Bytes::from(raw.clone())]);
+        assert_eq!(layout.arrays.len(), 2);
+        for size in [3, 1000, raw.len()] {
+            assert_eq!(parse_in_frames(raw.as_bytes(), size).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn malformed_arrays_are_left_to_serde_json() {
+        let pad = "x".repeat(LONG_STRING);
+        for bad in [
+            format!("{{\"a\": [\"{pad}\",, 1]}}"),
+            format!("{{\"a\": [\"{pad}\", 1,]}}"),
+            format!("{{\"a\": [, \"{pad}\"]}}"),
+            format!("{{\"a\": [\"{pad}\" 1]}}"),
+            format!("{{\"a\": [\"{pad}\", 1}}"),
+            format!("{{\"a\": [\"{pad}\", {{\"k\": 1]]}}"),
+            format!("{{\"a\": [\"{pad}\", tru]}}"),
+            format!("{{\"a\": [\"{pad}\", 1]}} trailing"),
+            format!("{{\"a\": [\"{pad}\", 1]"),
+        ] {
+            assert!(
+                serde_json::from_str::<Value>(&bad).is_err(),
+                "fixture must be invalid"
+            );
+            assert!(
+                parse_in_frames(bad.as_bytes(), 4096).is_err(),
+                "{}",
+                &bad[bad.len() - 12..]
+            );
+        }
+        // A root array is not split, but still parses.
+        let doc = json!([pad, [1, 2], {"a": [pad]}]);
+        let raw = serde_json::to_vec(&doc).unwrap();
+        assert!(scan(&[Bytes::from(raw.clone())]).arrays.is_empty());
+        assert_eq!(parse_in_frames(&raw, 4096).unwrap(), doc);
+    }
+
+    /// Differential check on generated documents with large top-level arrays.
+    #[test]
+    fn randomized_array_documents_agree_with_from_slice() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let values = [
+            "1",
+            "-2.5e3",
+            "true",
+            "null",
+            "\"s\"",
+            "\"\\u00e9\\n\"",
+            "{}",
+            "[]",
+            "{\"k\": [1, {\"x\": \"y\"}]}",
+            "[[[]]]",
+        ];
+        for round in 0..40 {
+            let mut doc = String::from("{\"head\": 1");
+            for m in 0..1 + next(3) {
+                doc.push_str(&format!(", \"arr{m}\" :["));
+                let count = 50 + next(400);
+                for i in 0..count {
+                    if i > 0 {
+                        doc.push_str(if next(2) == 0 { "," } else { " ,\n" });
+                    }
+                    if next(7) == 0 {
+                        doc.push_str(&format!("\"{}\"", "z".repeat(LONG_STRING + next(100))));
+                    } else {
+                        doc.push_str(&format!(
+                            "{{\"role\":\"user\",\"content\":\"{}\",\"v\":{}}}",
+                            "w".repeat(next(300)),
+                            values[next(values.len())]
+                        ));
+                    }
+                }
+                if round % 6 == 0 && next(2) == 0 {
+                    doc.push_str(["", ",", " 1 2"][next(3)]);
+                }
+                doc.push(']');
+            }
+            doc.push('}');
+            let expected = serde_json::from_slice::<Value>(doc.as_bytes());
+            let actual = parse_in_frames(doc.as_bytes(), 1 + next(30_000));
+            match expected {
+                Ok(expected) => assert_eq!(actual.unwrap(), expected, "round {round}"),
+                Err(_) => assert!(actual.is_err(), "round {round} must fail"),
+            }
+        }
+    }
+
+    /// CA-15 acceptance: a 50 MB body of 10,000 short messages peaks below
+    /// 1.5x the body while it is received and parsed (was ~2x).
+    #[test]
+    fn many_short_messages_parse_below_one_and_a_half_times_the_body() {
+        const BODY: usize = 50 * 1024 * 1024;
+        let text = "x".repeat(BODY / 10_000 - 40);
+        let messages: Vec<String> = (0..10_000)
+            .map(|i| format!("{{\"role\":\"user\",\"content\":\"{i} {text}\"}}"))
+            .collect();
+        let raw = format!("{{\"model\":\"m\",\"messages\":[{}]}}", messages.join(","));
+        drop(messages);
+        let total = raw.len();
+        crate::test_alloc::start();
+        let frames: Vec<Bytes> = raw
+            .as_bytes()
+            .chunks(64 * 1024)
+            .map(Bytes::copy_from_slice)
+            .collect();
+        let value = parse_frames(frames, total).unwrap();
+        let peak = crate::test_alloc::stop();
+        assert_eq!(value["messages"].as_array().unwrap().len(), 10_000);
+        assert_eq!(
+            value["messages"][9_999]["content"].as_str().unwrap().len(),
+            text.len() + 5
+        );
+        eprintln!(
+            "CA-15 parse peak: {:.1} MB for a {:.1} MB body",
+            peak as f64 / 1048576.0,
+            total as f64 / 1048576.0
+        );
+        assert!(peak < total + total / 2, "peak {peak} >= 1.5x {total}");
     }
 
     #[tokio::test]

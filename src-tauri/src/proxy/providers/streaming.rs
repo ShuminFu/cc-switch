@@ -156,7 +156,7 @@ fn build_message_delta_event(stop_reason: Option<String>, usage_json: Option<Val
 /// `json!` and `serde_json::to_string` (key order as `preserve_order`), but
 /// without allocating a `Value` tree, a JSON string and a formatted copy for
 /// every streamed token.
-fn write_content_block_delta(
+pub(crate) fn write_content_block_delta(
     out: &mut Vec<u8>,
     index: u32,
     delta_type: &str,
@@ -188,6 +188,30 @@ fn write_content_block_delta(
     // Writing a `&str` into a `Vec` cannot fail.
     let _ = serde_json::to_writer(&mut *out, value);
     out.extend_from_slice(b"}}\n\n");
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAST_PATHS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// CA-17: whether the converters may take their text-delta fast paths.
+/// Tests turn them off to compare against the general path byte for byte.
+#[inline]
+pub(crate) fn fast_paths_enabled() -> bool {
+    #[cfg(test)]
+    {
+        FAST_PATHS.with(|f| f.get())
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_fast_paths_for_tests(enabled: bool) {
+    FAST_PATHS.with(|f| f.set(enabled));
 }
 
 /// 创建 Anthropic SSE 流（无 usage 收集；tests and benches）

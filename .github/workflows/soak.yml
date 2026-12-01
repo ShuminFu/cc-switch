@@ -1,0 +1,61 @@
+name: Proxy soak
+
+# QA-06: 100 concurrent streaming clients for 10 minutes against fake
+# upstreams with failover and breaker churn. Fails when a request is lost or
+# duplicated, or when heap / open file descriptors do not return within 10%
+# of their start values. The same scenario runs for a few seconds in the
+# regular `cargo test` (`proxy_soak_short`).
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Soak duration in seconds"
+        default: "600"
+      clients:
+        description: "Concurrent streaming clients"
+        default: "100"
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    name: proxy soak
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Rust (rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Install Linux system deps
+        run: bash scripts/bootstrap.sh --deps-only
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: linux-soak
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      - name: Run soak
+        working-directory: src-tauri
+        shell: bash
+        env:
+          CC_SWITCH_SOAK_SECS: ${{ github.event.inputs.seconds || '600' }}
+          CC_SWITCH_SOAK_CLIENTS: ${{ github.event.inputs.clients || '100' }}
+        run: |
+          ulimit -n 65536
+          cargo test --lib proxy_soak_nightly -- --ignored --nocapture --test-threads=1

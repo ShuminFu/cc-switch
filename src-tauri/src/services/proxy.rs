@@ -403,6 +403,33 @@ impl ProxyService {
 
     /// Re-send a captured request to another provider (PX-04). Needs the
     /// proxy to be running; never touches live configs.
+    /// The running server's request state (tests build request contexts).
+    #[cfg(test)]
+    pub(crate) async fn state_for_tests(&self) -> Option<crate::proxy::server::ProxyState> {
+        self.server
+            .read()
+            .await
+            .as_ref()
+            .map(|server| server.state().clone())
+    }
+
+    /// RT-06: which providers would serve a described request, in order,
+    /// and why others are skipped. Uses the live breaker state (kept across
+    /// proxy restarts) and sends nothing.
+    pub async fn simulate_routing(
+        &self,
+        app_type: &str,
+        input: &crate::proxy::route_plan::RoutingSimulationInput,
+    ) -> crate::proxy::route_plan::RoutingSimulationResult {
+        crate::proxy::route_plan::simulate(
+            &self.shared_state.provider_router,
+            &self.db,
+            app_type,
+            input,
+        )
+        .await
+    }
+
     pub async fn replay_request(
         &self,
         capture_id: &str,

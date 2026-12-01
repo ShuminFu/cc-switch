@@ -265,6 +265,62 @@ fn proxy_points_to_loopback(value: &str) -> bool {
     false
 }
 
+/// RT-07: the pooled client for a provider's outbound route. The default
+/// route uses the global client; every other distinct route (proxy, CA
+/// bundle) gets one client of its own, built on first use and kept.
+pub fn client_for(
+    route: &crate::proxy::outbound_route::OutboundRoute,
+) -> Result<Client, crate::proxy::ProxyError> {
+    use crate::proxy::outbound_route::ProxyChoice;
+    use crate::proxy::ProxyError;
+    use std::collections::HashMap;
+    static CLIENTS: OnceCell<std::sync::Mutex<HashMap<String, Client>>> = OnceCell::new();
+    if route.is_default() {
+        return Ok(get());
+    }
+    let effective = route.proxy_url();
+    let key = format!(
+        "{}|{}",
+        effective.as_deref().unwrap_or("direct"),
+        route.ca_bundle.as_deref().unwrap_or("")
+    );
+    let clients = CLIENTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Some(client) = clients.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Ok(client.clone());
+    }
+    let mut builder = Client::builder()
+        .timeout(Duration::from_secs(600))
+        .connect_timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(10)
+        .tcp_keepalive(Duration::from_secs(60))
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd();
+    builder = match (&route.proxy, effective.as_deref()) {
+        (ProxyChoice::Global, None) if !system_proxy_points_to_loopback() => builder,
+        (_, None) => builder.no_proxy(),
+        (_, Some(url)) => builder.proxy(reqwest::Proxy::all(url).map_err(|e| {
+            ProxyError::ConfigError(format!("Invalid proxy URL '{}': {e}", mask_url(url)))
+        })?),
+    };
+    if let Some(path) = route.ca_bundle.as_deref() {
+        for der in crate::proxy::outbound_route::load_ca_certs(path)? {
+            let cert = reqwest::Certificate::from_der(der.as_ref())
+                .map_err(|e| ProxyError::ConfigError(format!("invalid CA certificate: {e}")))?;
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+    let client = builder
+        .build()
+        .map_err(|e| ProxyError::ConfigError(format!("Failed to build HTTP client: {e}")))?;
+    clients
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, client.clone());
+    Ok(client)
+}
+
 /// 隐藏 URL 中的敏感信息（用于日志）
 pub fn mask_url(url: &str) -> String {
     if let Ok(parsed) = url::Url::parse(url) {

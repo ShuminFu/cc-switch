@@ -143,6 +143,12 @@ function RequestDetail({
         </dd>
         <dt className="text-muted-foreground">{t("usage.live.tag")}</dt>
         <dd>{row.requestTag ?? "—"}</dd>
+        <dt className="text-muted-foreground">
+          {t("usage.live.routingReason")}
+        </dt>
+        <dd className="break-words" data-testid="routing-reason">
+          {row.routingReason ?? "—"}
+        </dd>
       </dl>
       {row.errorMessage && (
         <p className="text-xs text-red-600 break-all">{row.errorMessage}</p>

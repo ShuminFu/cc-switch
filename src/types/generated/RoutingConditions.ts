@@ -28,4 +28,13 @@ hasTools: boolean | null,
 /**
  * Match only inside this local time window.
  */
-timeWindow: RoutingTimeWindow | null, };
+timeWindow: RoutingTimeWindow | null, 
+/**
+ * RT-05: the active project's id (exact), or a glob on the client's
+ * working directory (`*` and `?`, case-insensitive).
+ */
+project: string | null, 
+/**
+ * RT-05: glob on the request's session id.
+ */
+sessionId: string | null, };

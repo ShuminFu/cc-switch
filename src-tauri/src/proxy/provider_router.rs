@@ -389,6 +389,55 @@ impl ProviderRouter {
         policy: &FailoverPolicy,
         sticky_key: Option<&str>,
     ) -> Result<Vec<Provider>, AppError> {
+        self.select_providers_inner(app_type, policy, sticky_key, true)
+            .await
+    }
+
+    /// RT-06: the same selection without side effects (no budget throttle
+    /// delay), for the routing simulator.
+    pub async fn select_providers_dry_run(
+        &self,
+        app_type: &str,
+        policy: &FailoverPolicy,
+        sticky_key: Option<&str>,
+    ) -> Result<Vec<Provider>, AppError> {
+        self.select_providers_inner(app_type, policy, sticky_key, false)
+            .await
+    }
+
+    /// RT-06: why a provider is not among the healthy candidates (`None` =
+    /// it is available). Reads state only.
+    pub async fn unavailable_reason(
+        &self,
+        provider: &Provider,
+        app_type: &str,
+    ) -> Option<&'static str> {
+        if self.provider_over_limit(provider, app_type) {
+            return Some("spend_limit");
+        }
+        if !self
+            .budget_enforcement(provider, app_type)
+            .blocked_by
+            .is_empty()
+        {
+            return Some("budget");
+        }
+        let breaker = self
+            .get_or_create_circuit_breaker(&format!("{app_type}:{}", provider.id))
+            .await;
+        if !breaker.is_available().await {
+            return Some("circuit_open");
+        }
+        None
+    }
+
+    async fn select_providers_inner(
+        &self,
+        app_type: &str,
+        policy: &FailoverPolicy,
+        sticky_key: Option<&str>,
+        throttle: bool,
+    ) -> Result<Vec<Provider>, AppError> {
         let mut result = Vec::new();
         let mut total_providers = 0usize;
         let mut circuit_open_count = 0usize;
@@ -511,7 +560,7 @@ impl ProviderRouter {
         }
 
         // CO-01: exceeded throttle budgets space requests out.
-        if self.budget_enforcement(&result[0], app_type).throttle {
+        if throttle && self.budget_enforcement(&result[0], app_type).throttle {
             let wait = crate::services::usage_controls::budget::reserve_throttle_slot(
                 &self.throttle_slots,
                 app_type,

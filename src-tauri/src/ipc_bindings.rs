@@ -16,7 +16,9 @@ mod generate {
     use crate::proxy::inspector::{CaptureSettings, CapturedBodies, LiveRequestLog};
     use crate::proxy::metrics::MetricsSettings;
     use crate::proxy::response_cache::ResponseCacheSettings;
+    use crate::proxy::route_plan::{RoutingSimulationInput, RoutingSimulationResult};
     use crate::proxy::routing::RoutingRule;
+    use crate::proxy::secret_scan::SecretScanSettings;
     use crate::proxy::side_request::{ReplayResult, ShadowComparisonRow, ShadowSettings};
     use crate::proxy::types::{
         GlobalProxyConfig, ProxyConfig, ProxyServerInfo, ProxyStatus, ProxyTakeoverStatus,
@@ -377,6 +379,19 @@ mod generate {
                 generic: false,
             },
             Cmd {
+                name: "simulate_routing",
+                args: vec![
+                    ("appType", ty::<String>()),
+                    ("input", ty::<RoutingSimulationInput>()),
+                ],
+                ret: ty::<RoutingSimulationResult>(),
+                imports: vec![
+                    ty::<RoutingSimulationInput>(),
+                    ty::<RoutingSimulationResult>(),
+                ],
+                generic: false,
+            },
+            Cmd {
                 name: "get_live_request_logs",
                 args: vec![
                     ("appType?", ty::<String>()),
@@ -415,6 +430,23 @@ mod generate {
                 ],
                 ret: ty::<ReplayResult>(),
                 imports: vec![ty::<ReplayResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_secret_scan_settings",
+                args: vec![("appType", ty::<String>())],
+                ret: ty::<SecretScanSettings>(),
+                imports: vec![ty::<SecretScanSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_secret_scan_settings",
+                args: vec![
+                    ("appType", ty::<String>()),
+                    ("settings", ty::<SecretScanSettings>()),
+                ],
+                ret: ty::<SecretScanSettings>(),
+                imports: vec![ty::<SecretScanSettings>()],
                 generic: false,
             },
             Cmd {

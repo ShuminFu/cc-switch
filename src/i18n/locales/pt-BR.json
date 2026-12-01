@@ -1388,7 +1388,18 @@
     "pricingModelSourceInherit": "Herdar o padrão global",
     "pricingModelSourceRequest": "Modelo da requisição",
     "pricingModelSourceResponse": "Modelo da resposta",
-    "pricingModelSourceHint": "Escolha se o preço segue o modelo da requisição ou o da resposta"
+    "pricingModelSourceHint": "Escolha se o preço segue o modelo da requisição ou o da resposta",
+    "network": {
+      "title": "Rede e contexto",
+      "description": "Usado pelo proxy local apenas para este provedor.",
+      "outboundProxy": "Proxy de saída",
+      "outboundProxyHint": "URL http(s):// ou socks5://, ou \"direct\" para não usar nenhum proxy. Vazio usa o proxy global.",
+      "outboundProxyInvalid": "Use uma URL http, https, socks5 ou socks5h, ou \"direct\".",
+      "caBundle": "Pacote de CA (arquivo PEM)",
+      "caBundleHint": "Certificados extras confiáveis, por exemplo, um gateway corporativo que inspeciona TLS. Apenas o caminho é salvo e exportado.",
+      "contextWindow": "Janela de contexto (tokens)",
+      "contextWindowHint": "Prompts estimados maiores que isso ignoram este provedor; vazio usa a janela conhecida do modelo."
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -1898,7 +1909,8 @@
       "replay": "Reenviar",
       "replayHint": "Sem streaming; não conta para os limites; marcado como \"replay\".",
       "original": "Original",
-      "replayed": "Reenvio"
+      "replayed": "Reenvio",
+      "routingReason": "Roteamento"
     },
     "shadow": {
       "tab": "Sombra",
@@ -3480,7 +3492,8 @@
       "sync_remote_applied": "{{service}}: {{changes}} alterações de outros dispositivos aplicadas",
       "key_rotated": "Chave de API renovada em {{providers}} provedores",
       "apply_rolled_back": "{{app}}: falha ao gravar a configuração de {{provider}} em {{file}}; todos os arquivos foram restaurados ({{error}})",
-      "skill_updates_available": "Atualizações disponíveis para {{count}} skills: {{skills}}"
+      "skill_updates_available": "Atualizações disponíveis para {{count}} skills: {{skills}}",
+      "secret_detected": "{{app}}: um prompt continha um possível segredo ({{kinds}})"
     },
     "notifyTitle": "Mostrar também uma notificação do sistema para",
     "kindLabels": {
@@ -3499,7 +3512,8 @@
       "sync_remote_applied": "Alterações de outros dispositivos",
       "key_rotated": "Renovações de chave de API",
       "apply_rolled_back": "Gravações de configuração revertidas",
-      "skill_updates_available": "Atualizações de skills"
+      "skill_updates_available": "Atualizações de skills",
+      "secret_detected": "Segredos em prompts"
     },
     "openInspector": "Abrir no inspetor"
   },
@@ -3681,7 +3695,10 @@
       "modelRewritePlaceholder": "Deixe vazio para manter o modelo solicitado",
       "add": "Adicionar regra",
       "saved": "Regras de roteamento salvas",
-      "incomplete": "Cada regra precisa de um nome e de um provedor de destino."
+      "incomplete": "Cada regra precisa de um nome e de um provedor de destino.",
+      "project": "Projeto ou pasta",
+      "projectPlaceholder": "ID do projeto ou /caminho/glob/*",
+      "sessionId": "ID da sessão"
     },
     "capture": {
       "title": "Captura do corpo das requisições",
@@ -3727,6 +3744,49 @@
       "ok": "Hook executado com sucesso em {{ms}} ms",
       "failed": "Falha no hook: {{error}}",
       "invalidSample": "A requisição de exemplo não é um JSON válido"
+    },
+    "simulator": {
+      "title": "Simulador de roteamento",
+      "description": "Qual provedor atenderia esta requisição? Mostra a ordem que o proxy tentaria e por que os outros são ignorados, sem enviar nada.",
+      "model": "Modelo",
+      "sizeKb": "Tamanho da requisição (KB)",
+      "tokens": "Tokens do prompt (estimativa)",
+      "time": "Hora local",
+      "project": "ID do projeto",
+      "cwd": "Diretório de trabalho",
+      "run": "Simular",
+      "matchedRule": "Regra correspondente: {{name}}",
+      "estimated": "Prompt estimado: {{tokens}} tokens",
+      "order": "Provedores na ordem em que seriam tentados",
+      "none": "Nenhum provedor atenderia esta requisição.",
+      "reasons": "Por quê",
+      "reason": {
+        "rule_target": "movido para o início por uma regra de roteamento",
+        "rule_target_unavailable": "o destino da regra de roteamento está indisponível",
+        "context_window": "ignorado: o prompt não cabe na janela de contexto",
+        "context_overflow": "estouro de contexto, repetido em uma janela maior",
+        "spend_limit": "ignorado: limite de gastos atingido",
+        "budget": "ignorado: bloqueado por um orçamento",
+        "circuit_open": "ignorado: disjuntor aberto ou provedor em pausa",
+        "unavailable": "ignorado: indisponível"
+      }
+    },
+    "secretScan": {
+      "title": "Verificação de segredos",
+      "description": "Verifica prompts enviados em busca de chaves de API, tokens e senhas antes que saiam deste computador.",
+      "mode": "Quando um segredo é encontrado",
+      "modes": {
+        "off": "Desativado",
+        "warn": "Avisar",
+        "redact": "Ocultar",
+        "block": "Bloquear"
+      },
+      "hints": {
+        "off": "As requisições são enviadas sem alteração e sem verificação.",
+        "warn": "As requisições são enviadas sem alteração; a central de atividades registra o tipo de segredo encontrado.",
+        "redact": "Os segredos são substituídos por [REDACTED] antes do envio.",
+        "block": "Requisições que contêm um segredo são rejeitadas com erro e nunca enviadas."
+      }
     }
   },
   "teamSync": {

@@ -1145,18 +1145,29 @@ mod tests {
         let (_home, state) = setup();
         state
             .db
-            .save_provider(
-                "claude",
-                &Provider::with_id(
+            .save_provider("claude", &{
+                let mut p = Provider::with_id(
                     "p".into(),
                     "P".into(),
                     serde_json::json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-admin", "ANTHROPIC_BASE_URL": "https://x"}}),
                     None,
-                ),
-            )
+                );
+                // RT-07: neither the CA bundle nor its path leave the machine.
+                let ca = _home.path().join("corp-ca.pem");
+                std::fs::write(&ca, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+                    .unwrap();
+                p.meta = Some(crate::provider::ProviderMeta {
+                    ca_bundle: Some(ca.to_string_lossy().to_string()),
+                    outbound_proxy: Some("http://corp-proxy:3128".into()),
+                    ..Default::default()
+                });
+                p
+            })
             .unwrap();
         let text = export_bundle(&state, "Acme", 7, None).unwrap();
         assert!(!text.contains("sk-admin"));
+        assert!(!text.contains("BEGIN CERTIFICATE"));
+        assert!(!text.contains("corp-ca.pem"));
         let parsed = parse_bundle(text.as_bytes()).unwrap();
         assert_eq!(parsed.bundle_version, 7);
         assert_eq!(

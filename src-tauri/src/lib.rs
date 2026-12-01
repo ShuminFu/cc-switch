@@ -654,6 +654,9 @@ pub fn run() {
             // Proxy traffic tools (PX-02..PX-12)
             commands::get_routing_rules,
             commands::save_routing_rules,
+            commands::simulate_routing,
+            commands::get_secret_scan_settings,
+            commands::save_secret_scan_settings,
             commands::get_live_request_logs,
             commands::get_captured_bodies,
             commands::get_capture_settings,

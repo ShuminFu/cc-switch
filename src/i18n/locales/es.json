@@ -1388,7 +1388,18 @@
     "pricingModelSourceInherit": "Heredar el valor global",
     "pricingModelSourceRequest": "Modelo de la solicitud",
     "pricingModelSourceResponse": "Modelo de la respuesta",
-    "pricingModelSourceHint": "Elige si el precio se calcula según el modelo de la solicitud o el de la respuesta"
+    "pricingModelSourceHint": "Elige si el precio se calcula según el modelo de la solicitud o el de la respuesta",
+    "network": {
+      "title": "Red y contexto",
+      "description": "Lo usa el proxy local solo para este proveedor.",
+      "outboundProxy": "Proxy de salida",
+      "outboundProxyHint": "URL http(s):// o socks5://, o \"direct\" para no usar ningún proxy. Vacío usa el proxy global.",
+      "outboundProxyInvalid": "Usa una URL http, https, socks5 o socks5h, o \"direct\".",
+      "caBundle": "Paquete de CA (archivo PEM)",
+      "caBundleHint": "Certificados adicionales de confianza, p. ej. una pasarela corporativa que inspecciona TLS. Solo se guarda y exporta la ruta.",
+      "contextWindow": "Ventana de contexto (tokens)",
+      "contextWindowHint": "Los prompts estimados más grandes omiten este proveedor; vacío usa la ventana conocida del modelo."
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -1898,7 +1909,8 @@
       "replay": "Reenviar",
       "replayHint": "Sin streaming; no cuenta para los límites; etiquetado como «replay».",
       "original": "Original",
-      "replayed": "Reenvío"
+      "replayed": "Reenvío",
+      "routingReason": "Enrutamiento"
     },
     "shadow": {
       "tab": "Sombra",
@@ -3480,7 +3492,8 @@
       "sync_remote_applied": "{{service}}: se aplicaron {{changes}} cambios de otros dispositivos",
       "key_rotated": "Clave API renovada en {{providers}} proveedores",
       "apply_rolled_back": "{{app}}: falló la escritura de la configuración para {{provider}} en {{file}}; se restauraron todos los archivos ({{error}})",
-      "skill_updates_available": "Hay actualizaciones para {{count}} skills: {{skills}}"
+      "skill_updates_available": "Hay actualizaciones para {{count}} skills: {{skills}}",
+      "secret_detected": "{{app}}: un prompt contenía un posible secreto ({{kinds}})"
     },
     "notifyTitle": "Mostrar también una notificación del sistema para",
     "kindLabels": {
@@ -3499,7 +3512,8 @@
       "sync_remote_applied": "Cambios de otros dispositivos",
       "key_rotated": "Renovaciones de clave API",
       "apply_rolled_back": "Escrituras de configuración revertidas",
-      "skill_updates_available": "Actualizaciones de skills"
+      "skill_updates_available": "Actualizaciones de skills",
+      "secret_detected": "Secretos en prompts"
     },
     "openInspector": "Abrir en el inspector"
   },
@@ -3681,7 +3695,10 @@
       "modelRewritePlaceholder": "Déjalo vacío para mantener el modelo solicitado",
       "add": "Añadir regla",
       "saved": "Reglas de enrutamiento guardadas",
-      "incomplete": "Cada regla necesita un nombre y un proveedor de destino."
+      "incomplete": "Cada regla necesita un nombre y un proveedor de destino.",
+      "project": "Proyecto o carpeta",
+      "projectPlaceholder": "ID de proyecto o /ruta/glob/*",
+      "sessionId": "ID de sesión"
     },
     "capture": {
       "title": "Captura del cuerpo de las solicitudes",
@@ -3727,6 +3744,49 @@
       "ok": "Hook ejecutado correctamente en {{ms}} ms",
       "failed": "Falló el hook: {{error}}",
       "invalidSample": "La solicitud de ejemplo no es un JSON válido"
+    },
+    "simulator": {
+      "title": "Simulador de enrutamiento",
+      "description": "¿Qué proveedor atendería esta solicitud? Muestra el orden que probaría el proxy y por qué se omiten los demás, sin enviar nada.",
+      "model": "Modelo",
+      "sizeKb": "Tamaño de la solicitud (KB)",
+      "tokens": "Tokens del prompt (estimación)",
+      "time": "Hora local",
+      "project": "ID de proyecto",
+      "cwd": "Directorio de trabajo",
+      "run": "Simular",
+      "matchedRule": "Regla coincidente: {{name}}",
+      "estimated": "Prompt estimado: {{tokens}} tokens",
+      "order": "Proveedores en el orden en que se probarían",
+      "none": "Ningún proveedor atendería esta solicitud.",
+      "reasons": "Por qué",
+      "reason": {
+        "rule_target": "movido al principio por una regla de enrutamiento",
+        "rule_target_unavailable": "el destino de la regla de enrutamiento no está disponible",
+        "context_window": "omitido: el prompt no cabe en su ventana de contexto",
+        "context_overflow": "desbordamiento de contexto, reintentado con una ventana mayor",
+        "spend_limit": "omitido: se alcanzó el límite de gasto",
+        "budget": "omitido: bloqueado por un presupuesto",
+        "circuit_open": "omitido: disyuntor abierto o proveedor en pausa",
+        "unavailable": "omitido: no disponible"
+      }
+    },
+    "secretScan": {
+      "title": "Detección de secretos",
+      "description": "Analiza los prompts salientes en busca de claves de API, tokens y contraseñas antes de que salgan de este equipo.",
+      "mode": "Cuando se encuentra un secreto",
+      "modes": {
+        "off": "Desactivado",
+        "warn": "Advertir",
+        "redact": "Ocultar",
+        "block": "Bloquear"
+      },
+      "hints": {
+        "off": "Las solicitudes se envían sin cambios y sin analizar.",
+        "warn": "Las solicitudes se envían sin cambios; el centro de actividad indica qué tipo de secreto se encontró.",
+        "redact": "Los secretos se sustituyen por [REDACTED] antes de enviar la solicitud.",
+        "block": "Las solicitudes que contienen un secreto se rechazan con un error y nunca se envían."
+      }
     }
   },
   "teamSync": {

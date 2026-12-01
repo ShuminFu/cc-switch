@@ -8,6 +8,21 @@ pub use crate::proxy::providers::streaming::{
 };
 // NX-01: passthrough vs converted streaming overhead (benches/sse_overhead.rs).
 pub use crate::proxy::response_processor::SseUsageCollector;
+// CA-17: the Responses and Gemini converters, fed usage like the chat one.
+pub use crate::proxy::providers::converter_usage::feed_converter_usage;
+pub use crate::proxy::providers::streaming_responses::create_anthropic_sse_stream_from_responses;
+
+/// The Gemini → Anthropic converter without shadow store or tool hints.
+pub fn gemini_to_anthropic_sse_stream(
+    stream: impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send + 'static,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send {
+    crate::proxy::providers::streaming_gemini::create_anthropic_sse_stream_from_gemini(
+        stream, None, None, None, None,
+    )
+}
+
+/// RT-08: secret scan of a request body's prompt (benches/secret_scan.rs).
+pub use crate::proxy::secret_scan::scan_body as secret_scan_body;
 
 /// The proxy's logged SSE passthrough without a connection guard.
 pub fn logged_passthrough_stream(

@@ -36,11 +36,13 @@ pub enum ActivityKind {
     ApplyRolledBack,
     /// PL-13: installed skills have newer versions in their repositories.
     SkillUpdatesAvailable,
+    /// RT-08: an outbound prompt contained what looks like a secret.
+    SecretDetected,
 }
 
 impl ActivityKind {
     #[cfg(test)]
-    pub const ALL: [ActivityKind; 16] = [
+    pub const ALL: [ActivityKind; 17] = [
         ActivityKind::FailoverSwitched,
         ActivityKind::BreakerOpened,
         ActivityKind::LimitReached,
@@ -57,6 +59,7 @@ impl ActivityKind {
         ActivityKind::KeyRotated,
         ActivityKind::ApplyRolledBack,
         ActivityKind::SkillUpdatesAvailable,
+        ActivityKind::SecretDetected,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -77,6 +80,7 @@ impl ActivityKind {
             ActivityKind::KeyRotated => "key_rotated",
             ActivityKind::ApplyRolledBack => "apply_rolled_back",
             ActivityKind::SkillUpdatesAvailable => "skill_updates_available",
+            ActivityKind::SecretDetected => "secret_detected",
         }
     }
 }

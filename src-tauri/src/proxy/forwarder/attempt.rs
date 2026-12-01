@@ -2,7 +2,6 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::proxy::outbound_body::OutboundBody;
 use std::borrow::Cow;
 
 impl RequestForwarder {
@@ -1026,11 +1025,7 @@ impl RequestForwarder {
         // 强行附带 JSON body 会让某些上游（如 Google Gemini 的 models.list）拒绝请求。
         // NX-01: nothing is serialized here; the body is written in chunks
         // straight into the upstream connection (Content-Length is counted).
-        let outbound_body = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
-            OutboundBody::Empty
-        } else {
-            OutboundBody::json(&filtered_body, sort_keys_on_wire)
-        };
+        let sends_body = !matches!(method, &http::Method::GET | &http::Method::HEAD);
 
         // 确保 content-type 存在
         if !ordered_headers.contains_key(http::header::CONTENT_TYPE) {
@@ -1074,14 +1069,8 @@ impl RequestForwarder {
             self.non_streaming_timeout
         };
 
-        // 获取全局代理 URL
-        let upstream_proxy_url: Option<String> = crate::proxy::http_client::get_current_proxy_url();
-
-        // SOCKS5 代理不支持 CONNECT 隧道，需要用 reqwest
-        let is_socks_proxy = upstream_proxy_url
-            .as_deref()
-            .map(|u| u.starts_with("socks5"))
-            .unwrap_or(false);
+        // RT-07: the provider's own upstream proxy / CA bundle, if any.
+        let route = crate::proxy::outbound_route::OutboundRoute::for_provider(provider);
 
         let preserve_exact_header_case = should_preserve_exact_header_case(
             adapter.name(),
@@ -1090,84 +1079,19 @@ impl RequestForwarder {
             is_copilot,
         );
 
-        // 发送请求
-        let response = if is_socks_proxy || !preserve_exact_header_case {
-            // OpenAI / Copilot / Codex 类后端不依赖原始 header 大小写；走 reqwest
-            // 连接池，避免 raw TCP/TLS path 每次请求都重新握手。SOCKS5 也只能走 reqwest。
-            log::debug!(
-                "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, socks_proxy={is_socks_proxy})"
-            );
-            let client = crate::proxy::http_client::get();
-            let mut request = client.request(method.clone(), &url);
-            if request_is_streaming {
-                // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
-                // 的首包/静默期超时控制，避免长流被总时长误杀。
-                request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
-            } else if !self.non_streaming_timeout.is_zero() {
-                request = request.timeout(self.non_streaming_timeout);
-            }
-            for (key, value) in &ordered_headers {
-                request = request.header(key, value);
-            }
-            // NX-01: large bodies stream through a bounded channel; small ones
-            // stay a buffered (replayable) body as before.
-            let (request, feed) = if outbound_body.is_small() {
-                (request.body(outbound_body.to_vec()), None)
-            } else {
-                let (streamed, feed) = outbound_body.channel();
-                (request.body(reqwest::Body::wrap(streamed)), Some(feed))
+        // 发送请求（CA-16: one same-origin / HTTPS 307/308 redirect is
+        // followed by re-running the body serializer).
+        let response = {
+            let plan = super::send::SendPlan {
+                method,
+                extensions,
+                body: sends_body.then_some((&*filtered_body, sort_keys_on_wire)),
+                request_is_streaming,
+                preserve_exact_header_case,
+                route: &route,
+                timeout,
             };
-            let send = request.send();
-            let send = async move {
-                match feed {
-                    Some(feed) => crate::proxy::outbound_body::drive(send, feed).await,
-                    None => send.await,
-                }
-            };
-            let send_result = if request_is_streaming {
-                let header_timeout = if self.streaming_first_byte_timeout.is_zero() {
-                    timeout
-                } else {
-                    self.streaming_first_byte_timeout
-                };
-                tokio::time::timeout(header_timeout, send)
-                    .await
-                    .map_err(|_| {
-                        ProxyError::Timeout(format!(
-                            "流式响应首包超时: {}s（上游未返回响应头）",
-                            header_timeout.as_secs()
-                        ))
-                    })?
-            } else {
-                send.await
-            };
-            let reqwest_resp = send_result.map_err(map_reqwest_send_error)?;
-            ProxyResponse::Reqwest(reqwest_resp)
-        } else {
-            // HTTP 代理或直连：走 hyper raw write（保持 header 大小写）
-            // 如果有 HTTP 代理，hyper_client 会用 CONNECT 隧道穿过代理
-            let uri: http::Uri = url
-                .parse()
-                .map_err(|e| ProxyError::ForwardFailed(format!("Invalid URL '{url}': {e}")))?;
-            // PRX-03: for streaming requests the hyper call returns once the
-            // response headers arrive, so apply the first-byte timeout here
-            // exactly like the reqwest path does.
-            let header_timeout =
-                if request_is_streaming && !self.streaming_first_byte_timeout.is_zero() {
-                    self.streaming_first_byte_timeout
-                } else {
-                    timeout
-                };
-            crate::proxy::hyper_client::send_request(
-                uri,
-                method.clone(),
-                ordered_headers,
-                extensions.clone(),
-                outbound_body,
-                header_timeout,
-                upstream_proxy_url.as_deref(),
-            )
-            .await?
+            self.send_upstream(&url, ordered_headers, &plan).await?
         };
         // The request is out; free an outbound copy (if one was made) before
         // the response is validated or streamed.

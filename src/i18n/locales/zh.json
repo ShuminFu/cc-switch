@@ -1388,7 +1388,18 @@
     "pricingModelSourceInherit": "继承全局默认",
     "pricingModelSourceRequest": "请求模型",
     "pricingModelSourceResponse": "返回模型",
-    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配"
+    "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配",
+    "network": {
+      "title": "网络与上下文",
+      "description": "仅本地代理在请求此供应商时使用。",
+      "outboundProxy": "出站代理",
+      "outboundProxyHint": "http(s):// 或 socks5:// 地址，填 \"direct\" 则不使用任何代理。留空使用全局代理。",
+      "outboundProxyInvalid": "请填写 http、https、socks5 或 socks5h 地址，或 \"direct\"。",
+      "caBundle": "CA 证书（PEM 文件）",
+      "caBundleHint": "额外信任的证书，例如进行 TLS 检查的企业网关。只保存和导出文件路径。",
+      "contextWindow": "上下文窗口（Token）",
+      "contextWindowHint": "估算超过此值的提示词会跳过此供应商；留空则使用模型的已知窗口。"
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -1898,7 +1909,8 @@
       "replay": "重放",
       "replayHint": "非流式；不计入限额；标记为 \"replay\"。",
       "original": "原始",
-      "replayed": "重放"
+      "replayed": "重放",
+      "routingReason": "路由"
     },
     "shadow": {
       "tab": "影子",
@@ -3480,7 +3492,8 @@
       "sync_remote_applied": "{{service}}：已应用来自其他设备的 {{changes}} 项更改",
       "key_rotated": "已在 {{providers}} 个供应商中轮换 API 密钥",
       "apply_rolled_back": "{{app}}：写入 {{provider}} 的配置时在 {{file}} 失败，已回滚所有文件（{{error}}）",
-      "skill_updates_available": "有 {{count}} 个 Skill 可更新：{{skills}}"
+      "skill_updates_available": "有 {{count}} 个 Skill 可更新：{{skills}}",
+      "secret_detected": "{{app}}：提示词中疑似包含密钥（{{kinds}}）"
     },
     "notifyTitle": "同时发送系统通知",
     "kindLabels": {
@@ -3499,7 +3512,8 @@
       "sync_remote_applied": "来自其他设备的更改",
       "key_rotated": "API 密钥轮换",
       "apply_rolled_back": "已回滚的配置写入",
-      "skill_updates_available": "Skill 更新"
+      "skill_updates_available": "Skill 更新",
+      "secret_detected": "提示词中的密钥"
     },
     "openInspector": "在请求日志中查看"
   },
@@ -3681,7 +3695,10 @@
       "modelRewritePlaceholder": "留空则保留请求的模型",
       "add": "添加规则",
       "saved": "路由规则已保存",
-      "incomplete": "每条规则都需要名称和目标供应商。"
+      "incomplete": "每条规则都需要名称和目标供应商。",
+      "project": "项目或目录",
+      "projectPlaceholder": "项目 ID 或 /路径/通配符/*",
+      "sessionId": "会话 ID"
     },
     "capture": {
       "title": "请求体捕获",
@@ -3727,6 +3744,49 @@
       "ok": "钩子运行成功，用时 {{ms}} 毫秒",
       "failed": "钩子失败：{{error}}",
       "invalidSample": "示例请求不是有效的 JSON"
+    },
+    "simulator": {
+      "title": "路由模拟器",
+      "description": "这个请求会由哪个供应商处理？显示代理的尝试顺序以及跳过其他供应商的原因，不会发送任何请求。",
+      "model": "模型",
+      "sizeKb": "请求大小（KB）",
+      "tokens": "提示词 Token（估算）",
+      "time": "本地时间",
+      "project": "项目 ID",
+      "cwd": "工作目录",
+      "run": "模拟",
+      "matchedRule": "匹配的规则：{{name}}",
+      "estimated": "估算提示词：{{tokens}} Token",
+      "order": "按尝试顺序排列的供应商",
+      "none": "没有供应商会处理这个请求。",
+      "reasons": "原因",
+      "reason": {
+        "rule_target": "被路由规则移到最前",
+        "rule_target_unavailable": "路由规则的目标不可用",
+        "context_window": "已跳过：提示词超出其上下文窗口",
+        "context_overflow": "上下文溢出，已改用更大窗口重试",
+        "spend_limit": "已跳过：已达到消费限额",
+        "budget": "已跳过：被预算阻止",
+        "circuit_open": "已跳过：熔断器打开或供应商暂停",
+        "unavailable": "已跳过：不可用"
+      }
+    },
+    "secretScan": {
+      "title": "密钥扫描",
+      "description": "在提示词离开本机之前扫描其中的 API 密钥、令牌和密码。",
+      "mode": "发现密钥时",
+      "modes": {
+        "off": "关闭",
+        "warn": "警告",
+        "redact": "脱敏",
+        "block": "阻止"
+      },
+      "hints": {
+        "off": "请求原样发送，不做扫描。",
+        "warn": "请求原样发送；活动中心会记录发现的密钥类型。",
+        "redact": "发送请求前将密钥替换为 [REDACTED]。",
+        "block": "包含密钥的请求会被拒绝并返回错误，不会发送。"
+      }
     }
   },
   "teamSync": {

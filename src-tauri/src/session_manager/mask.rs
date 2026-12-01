@@ -28,6 +28,23 @@ fn pattern() -> &'static Regex {
     })
 }
 
+/// The same credential shapes for scanning outbound prompts (RT-08), with
+/// ASCII word boundaries so the regex stays on its fast DFA path for
+/// non-ASCII text. Group `s` is the secret itself.
+pub fn secret_scan_pattern() -> &'static Regex {
+    static P: OnceLock<Regex> = OnceLock::new();
+    P.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?-u:\b)(?:sk-(?:ant-|proj-)?|xai-|AIza)(?P<s1>[A-Za-z0-9_-]{8,})",
+            r"|(?-u:\b)(?:AKIA|ASIA)(?P<s2>[A-Z0-9]{12,})(?-u:\b)",
+            r"|(?-u:\b)(?i:bearer)[ \t]+(?P<s3>[A-Za-z0-9._~+/=-]{8,})",
+            r#"|(?-u:\b)[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)[A-Z0-9_]*[ \t]*[=:][ \t]*["']?(?P<s4>[^\s"']{4,})"#,
+            r#"|(?i:"[A-Za-z0-9_-]*(?:key|token|secret|password)[A-Za-z0-9_-]*"[ \t]*:[ \t]*")(?P<s5>[^"]{4,})""#,
+        ))
+        .expect("valid secret scan regex")
+    })
+}
+
 /// Return `text` with credentials replaced by `••••`.
 pub fn mask_secrets(text: &str) -> Cow<'_, str> {
     pattern().replace_all(text, |caps: &regex::Captures<'_>| {

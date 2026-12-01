@@ -1388,7 +1388,18 @@
     "pricingModelSourceInherit": "繼承全域預設",
     "pricingModelSourceRequest": "請求模型",
     "pricingModelSourceResponse": "回傳模型",
-    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對"
+    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對",
+    "network": {
+      "title": "網路與上下文",
+      "description": "僅本機代理在請求此供應商時使用。",
+      "outboundProxy": "出站代理",
+      "outboundProxyHint": "http(s):// 或 socks5:// 位址，填 \"direct\" 則不使用任何代理。留空使用全域代理。",
+      "outboundProxyInvalid": "請填寫 http、https、socks5 或 socks5h 位址，或 \"direct\"。",
+      "caBundle": "CA 憑證（PEM 檔案）",
+      "caBundleHint": "額外信任的憑證，例如進行 TLS 檢查的企業閘道。只儲存和匯出檔案路徑。",
+      "contextWindow": "上下文視窗（Token）",
+      "contextWindowHint": "估算超過此值的提示詞會略過此供應商；留空則使用模型的已知視窗。"
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -1898,7 +1909,8 @@
       "replay": "重送",
       "replayHint": "非串流；不計入限額；標記為 \"replay\"。",
       "original": "原始",
-      "replayed": "重送"
+      "replayed": "重送",
+      "routingReason": "路由"
     },
     "shadow": {
       "tab": "影子",
@@ -3480,7 +3492,8 @@
       "sync_remote_applied": "{{service}}：已套用來自其他裝置的 {{changes}} 項變更",
       "key_rotated": "已在 {{providers}} 個供應商中輪替 API 金鑰",
       "apply_rolled_back": "{{app}}：寫入 {{provider}} 的設定時在 {{file}} 失敗，已還原所有檔案（{{error}}）",
-      "skill_updates_available": "有 {{count}} 個 Skill 可更新：{{skills}}"
+      "skill_updates_available": "有 {{count}} 個 Skill 可更新：{{skills}}",
+      "secret_detected": "{{app}}：提示詞中疑似包含密鑰（{{kinds}}）"
     },
     "notifyTitle": "同時發送系統通知",
     "kindLabels": {
@@ -3499,7 +3512,8 @@
       "sync_remote_applied": "來自其他裝置的變更",
       "key_rotated": "API 金鑰輪替",
       "apply_rolled_back": "已還原的設定寫入",
-      "skill_updates_available": "Skill 更新"
+      "skill_updates_available": "Skill 更新",
+      "secret_detected": "提示詞中的密鑰"
     },
     "openInspector": "在請求日誌中查看"
   },
@@ -3681,7 +3695,10 @@
       "modelRewritePlaceholder": "留空則保留請求的模型",
       "add": "新增規則",
       "saved": "路由規則已儲存",
-      "incomplete": "每條規則都需要名稱與目標供應商。"
+      "incomplete": "每條規則都需要名稱與目標供應商。",
+      "project": "專案或目錄",
+      "projectPlaceholder": "專案 ID 或 /路徑/萬用字元/*",
+      "sessionId": "工作階段 ID"
     },
     "capture": {
       "title": "請求內容擷取",
@@ -3727,6 +3744,49 @@
       "ok": "掛鉤執行成功，耗時 {{ms}} 毫秒",
       "failed": "掛鉤失敗：{{error}}",
       "invalidSample": "範例請求不是有效的 JSON"
+    },
+    "simulator": {
+      "title": "路由模擬器",
+      "description": "這個請求會由哪個供應商處理？顯示代理的嘗試順序以及略過其他供應商的原因，不會傳送任何請求。",
+      "model": "模型",
+      "sizeKb": "請求大小（KB）",
+      "tokens": "提示詞 Token（估算）",
+      "time": "本機時間",
+      "project": "專案 ID",
+      "cwd": "工作目錄",
+      "run": "模擬",
+      "matchedRule": "符合的規則：{{name}}",
+      "estimated": "估算提示詞：{{tokens}} Token",
+      "order": "依嘗試順序排列的供應商",
+      "none": "沒有供應商會處理這個請求。",
+      "reasons": "原因",
+      "reason": {
+        "rule_target": "被路由規則移到最前",
+        "rule_target_unavailable": "路由規則的目標無法使用",
+        "context_window": "已略過：提示詞超出其上下文視窗",
+        "context_overflow": "上下文溢位，已改用更大視窗重試",
+        "spend_limit": "已略過：已達消費上限",
+        "budget": "已略過：被預算阻擋",
+        "circuit_open": "已略過：斷路器開啟或供應商暫停",
+        "unavailable": "已略過：無法使用"
+      }
+    },
+    "secretScan": {
+      "title": "密鑰掃描",
+      "description": "在提示詞離開本機之前掃描其中的 API 金鑰、權杖與密碼。",
+      "mode": "發現密鑰時",
+      "modes": {
+        "off": "關閉",
+        "warn": "警告",
+        "redact": "遮蔽",
+        "block": "阻擋"
+      },
+      "hints": {
+        "off": "請求原樣傳送，不做掃描。",
+        "warn": "請求原樣傳送；活動中心會記錄發現的密鑰類型。",
+        "redact": "傳送請求前將密鑰替換為 [REDACTED]。",
+        "block": "包含密鑰的請求會被拒絕並回傳錯誤，不會傳送。"
+      }
     }
   },
   "teamSync": {

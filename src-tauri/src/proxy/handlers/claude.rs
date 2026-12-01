@@ -66,7 +66,13 @@ pub(super) async fn handle_messages_for_app(
     let extensions = parts.extensions;
     // NX-01: large bodies are parsed from the received frames, which are
     // released as they are read (never raw body + parsed value at once).
-    let body: Value = crate::proxy::inbound_json::read_required_json_body(body).await?;
+    let mut body: Value = crate::proxy::inbound_json::read_required_json_body(body).await?;
+    // RT-08: opt-in secret scanning of the outbound prompt.
+    if let Some(blocked) =
+        crate::proxy::secret_scan::apply_to_request(&state.db, app_type_str, &extensions, &mut body)
+    {
+        return Ok(blocked);
+    }
 
     let mut ctx = RequestContext::new(
         &state,
@@ -394,27 +400,35 @@ pub(super) async fn handle_claude_transform(
         } else {
             None
         };
-        // NX-01: the OpenAI chat converter feeds the collector itself.
-        let usage_collector = if api_format == "openai_responses" || api_format == "gemini_native" {
-            usage_collector
-        } else {
-            usage_collector.map(SseUsageCollector::fed_by_producer)
-        };
+        // NX-01 / CA-17: every converter feeds the collector itself (the
+        // chat converter inline, Responses and Gemini through
+        // `feed_converter_usage`), so the passthrough does not re-parse.
+        let usage_collector = usage_collector.map(SseUsageCollector::fed_by_producer);
 
         // 根据 api_format 选择流式转换器
         let stream = response.bytes_stream();
         let sse_stream: Box<
             dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin,
         > = if api_format == "openai_responses" {
-            Box::new(Box::pin(create_anthropic_sse_stream_from_responses(stream)))
+            Box::new(Box::pin(
+                crate::proxy::providers::converter_usage::feed_converter_usage(
+                    create_anthropic_sse_stream_from_responses(stream),
+                    usage_collector.clone(),
+                ),
+            ))
         } else if api_format == "gemini_native" {
-            Box::new(Box::pin(create_anthropic_sse_stream_from_gemini(
-                stream,
-                Some(state.gemini_shadow.clone()),
-                Some(ctx.provider.id.clone()),
-                Some(ctx.session_id.clone()),
-                tool_schema_hints.clone(),
-            )))
+            Box::new(Box::pin(
+                crate::proxy::providers::converter_usage::feed_converter_usage(
+                    create_anthropic_sse_stream_from_gemini(
+                        stream,
+                        Some(state.gemini_shadow.clone()),
+                        Some(ctx.provider.id.clone()),
+                        Some(ctx.session_id.clone()),
+                        tool_schema_hints.clone(),
+                    ),
+                    usage_collector.clone(),
+                ),
+            ))
         } else {
             Box::new(Box::pin(create_anthropic_sse_stream_with_usage(
                 stream,
@@ -578,47 +592,4 @@ pub(super) fn endpoint_with_query(uri: &axum::http::Uri, endpoint: &str) -> Stri
         Some(query) => format!("{endpoint}?{query}"),
         None => endpoint.to_string(),
     }
-}
-
-/// Codex 客户端（尤其 Desktop 登录态）可能对请求体启用 zstd 压缩，使得后续
-/// `serde_json::from_slice` 直接解析失败。这里在解析前解压，并剥掉已失真的实体头
-/// （content-encoding / content-length / transfer-encoding）——转发层会基于解压后的
-/// 明文 JSON 重新生成正确的头。
-pub(super) fn decode_codex_request_body(
-    headers: &mut axum::http::HeaderMap,
-    body_bytes: Bytes,
-) -> Result<Bytes, ProxyError> {
-    let Some(encoding) = get_content_encoding(headers) else {
-        return Ok(body_bytes);
-    };
-
-    if !is_supported_content_encoding(&encoding) {
-        return Err(ProxyError::InvalidRequest(format!(
-            "Unsupported request content-encoding: {encoding}"
-        )));
-    }
-
-    log::debug!("[Codex] 解压请求体: content-encoding={encoding}");
-    let decompressed = match decompress_body(&encoding, &body_bytes) {
-        Ok(Some(decompressed)) => decompressed,
-        // is_supported_content_encoding 已确保编码受支持，正常不会返回 None；
-        // 防御性兜底：宁可报错，也不能把压缩字节当 JSON 透传下去。
-        Ok(None) => {
-            return Err(ProxyError::InvalidRequest(format!(
-                "Unsupported request content-encoding: {encoding}"
-            )));
-        }
-        Err(e) => {
-            log::warn!("[Codex] 请求体解压失败 ({encoding}): {e}");
-            return Err(ProxyError::InvalidRequest(format!(
-                "Failed to decompress request body ({encoding}): {e}"
-            )));
-        }
-    };
-
-    headers.remove(axum::http::header::CONTENT_ENCODING);
-    headers.remove(axum::http::header::CONTENT_LENGTH);
-    headers.remove(axum::http::header::TRANSFER_ENCODING);
-
-    Ok(Bytes::from(decompressed))
 }

@@ -58,6 +58,8 @@ const emptyConditions = (): RoutingConditions => ({
   stream: null,
   hasTools: null,
   timeWindow: null,
+  project: null,
+  sessionId: null,
 });
 
 /** Move one rule (drag-and-drop or the arrow buttons). */
@@ -274,6 +276,26 @@ function SortableRuleRow({
             />
           </div>
         </div>
+        <label className="space-y-1 text-xs">
+          <span>{t("proxyTools.routing.project")}</span>
+          <Input
+            className="h-8"
+            value={c.project ?? ""}
+            placeholder={t("proxyTools.routing.projectPlaceholder")}
+            onChange={(e) => setConditions({ project: e.target.value || null })}
+          />
+        </label>
+        <label className="space-y-1 text-xs">
+          <span>{t("proxyTools.routing.sessionId")}</span>
+          <Input
+            className="h-8"
+            value={c.sessionId ?? ""}
+            placeholder="ci-*"
+            onChange={(e) =>
+              setConditions({ sessionId: e.target.value || null })
+            }
+          />
+        </label>
         <label className="space-y-1 text-xs">
           <span>{t("proxyTools.routing.target")}</span>
           <select

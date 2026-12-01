@@ -1388,7 +1388,18 @@
     "pricingModelSourceInherit": "Hériter de la valeur globale",
     "pricingModelSourceRequest": "Modèle de la requête",
     "pricingModelSourceResponse": "Modèle de la réponse",
-    "pricingModelSourceHint": "Choisir si la tarification se base sur le modèle de la requête ou celui de la réponse"
+    "pricingModelSourceHint": "Choisir si la tarification se base sur le modèle de la requête ou celui de la réponse",
+    "network": {
+      "title": "Réseau et contexte",
+      "description": "Utilisé par le proxy local pour ce fournisseur uniquement.",
+      "outboundProxy": "Proxy sortant",
+      "outboundProxyHint": "URL http(s):// ou socks5://, ou « direct » pour n'utiliser aucun proxy. Vide = proxy global.",
+      "outboundProxyInvalid": "Utilisez une URL http, https, socks5 ou socks5h, ou « direct ».",
+      "caBundle": "Bundle CA (fichier PEM)",
+      "caBundleHint": "Certificats supplémentaires de confiance, p. ex. une passerelle d'entreprise qui inspecte le TLS. Seul le chemin est enregistré et exporté.",
+      "contextWindow": "Fenêtre de contexte (jetons)",
+      "contextWindowHint": "Les prompts estimés plus grands ignorent ce fournisseur ; vide = fenêtre connue du modèle."
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -1898,7 +1909,8 @@
       "replay": "Rejouer",
       "replayHint": "Sans flux ; non compté dans les limites ; étiqueté « replay ».",
       "original": "Original",
-      "replayed": "Rejeu"
+      "replayed": "Rejeu",
+      "routingReason": "Routage"
     },
     "shadow": {
       "tab": "Shadow",
@@ -3480,7 +3492,8 @@
       "sync_remote_applied": "{{service}} : {{changes}} modifications d'autres appareils appliquées",
       "key_rotated": "Clé API renouvelée dans {{providers}} fournisseurs",
       "apply_rolled_back": "{{app}} : l'écriture de la configuration pour {{provider}} a échoué sur {{file}} ; tous les fichiers ont été restaurés ({{error}})",
-      "skill_updates_available": "Mises à jour disponibles pour {{count}} skills : {{skills}}"
+      "skill_updates_available": "Mises à jour disponibles pour {{count}} skills : {{skills}}",
+      "secret_detected": "{{app}} : un prompt contenait un secret possible ({{kinds}})"
     },
     "notifyTitle": "Afficher aussi une notification système pour",
     "kindLabels": {
@@ -3499,7 +3512,8 @@
       "sync_remote_applied": "Modifications d'autres appareils",
       "key_rotated": "Renouvellements de clé API",
       "apply_rolled_back": "Écritures de configuration annulées",
-      "skill_updates_available": "Mises à jour de skills"
+      "skill_updates_available": "Mises à jour de skills",
+      "secret_detected": "Secrets dans les prompts"
     },
     "openInspector": "Ouvrir dans l'inspecteur"
   },
@@ -3681,7 +3695,10 @@
       "modelRewritePlaceholder": "Laisser vide pour garder le modèle demandé",
       "add": "Ajouter une règle",
       "saved": "Règles de routage enregistrées",
-      "incomplete": "Chaque règle doit avoir un nom et un fournisseur cible."
+      "incomplete": "Chaque règle doit avoir un nom et un fournisseur cible.",
+      "project": "Projet ou dossier",
+      "projectPlaceholder": "ID de projet ou /chemin/glob/*",
+      "sessionId": "ID de session"
     },
     "capture": {
       "title": "Capture des corps de requête",
@@ -3727,6 +3744,49 @@
       "ok": "Hook exécuté avec succès en {{ms}} ms",
       "failed": "Échec du hook : {{error}}",
       "invalidSample": "La requête d'exemple n'est pas un JSON valide"
+    },
+    "simulator": {
+      "title": "Simulateur de routage",
+      "description": "Quel fournisseur servirait cette requête ? Affiche l'ordre que suivrait le proxy et pourquoi les autres sont ignorés, sans rien envoyer.",
+      "model": "Modèle",
+      "sizeKb": "Taille de la requête (Ko)",
+      "tokens": "Jetons du prompt (estimation)",
+      "time": "Heure locale",
+      "project": "ID de projet",
+      "cwd": "Répertoire de travail",
+      "run": "Simuler",
+      "matchedRule": "Règle correspondante : {{name}}",
+      "estimated": "Prompt estimé : {{tokens}} jetons",
+      "order": "Fournisseurs dans l'ordre où ils seraient essayés",
+      "none": "Aucun fournisseur ne servirait cette requête.",
+      "reasons": "Pourquoi",
+      "reason": {
+        "rule_target": "placé en tête par une règle de routage",
+        "rule_target_unavailable": "la cible de la règle de routage est indisponible",
+        "context_window": "ignoré : le prompt ne tient pas dans sa fenêtre de contexte",
+        "context_overflow": "dépassement de contexte, réessayé avec une fenêtre plus grande",
+        "spend_limit": "ignoré : limite de dépenses atteinte",
+        "budget": "ignoré : bloqué par un budget",
+        "circuit_open": "ignoré : disjoncteur ouvert ou fournisseur en pause",
+        "unavailable": "ignoré : indisponible"
+      }
+    },
+    "secretScan": {
+      "title": "Détection de secrets",
+      "description": "Analyser les prompts sortants à la recherche de clés d'API, jetons et mots de passe avant qu'ils ne quittent cet ordinateur.",
+      "mode": "Quand un secret est détecté",
+      "modes": {
+        "off": "Désactivé",
+        "warn": "Avertir",
+        "redact": "Masquer",
+        "block": "Bloquer"
+      },
+      "hints": {
+        "off": "Les requêtes sont envoyées telles quelles, sans analyse.",
+        "warn": "Les requêtes sont envoyées telles quelles ; le centre d'activité indique le type de secret détecté.",
+        "redact": "Les secrets sont remplacés par [REDACTED] avant l'envoi.",
+        "block": "Les requêtes contenant un secret sont rejetées avec une erreur et jamais envoyées."
+      }
     }
   },
   "teamSync": {

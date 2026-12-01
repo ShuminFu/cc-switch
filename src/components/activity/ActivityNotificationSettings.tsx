@@ -21,6 +21,7 @@ export const ACTIVITY_KINDS: ActivityKind[] = [
   "key_rotated",
   "apply_rolled_back",
   "skill_updates_available",
+  "secret_detected",
 ];
 
 /** FEAT-15: choose which activity kinds also raise an OS notification. */

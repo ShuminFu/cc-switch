@@ -65,8 +65,11 @@ import type { ResponseCacheSettings } from "./ResponseCacheSettings";
 import type { RetentionSettings } from "./RetentionSettings";
 import type { RollbackInfo } from "./RollbackInfo";
 import type { RoutingRule } from "./RoutingRule";
+import type { RoutingSimulationInput } from "./RoutingSimulationInput";
+import type { RoutingSimulationResult } from "./RoutingSimulationResult";
 import type { ScheduledBackupEntry } from "./ScheduledBackupEntry";
 import type { ScheduledBackupSettings } from "./ScheduledBackupSettings";
+import type { SecretScanSettings } from "./SecretScanSettings";
 import type { SessionCost } from "./SessionCost";
 import type { SessionSearchResult } from "./SessionSearchResult";
 import type { SessionSearchStatus } from "./SessionSearchStatus";
@@ -122,11 +125,14 @@ export const commands = {
   vacuumDatabase: () => invoke<number>("vacuum_database"),
   getRoutingRules: (appType: string) => invoke<RoutingRule[]>("get_routing_rules", { appType }),
   saveRoutingRules: (appType: string, rules: RoutingRule[]) => invoke<RoutingRule[]>("save_routing_rules", { appType, rules }),
+  simulateRouting: (appType: string, input: RoutingSimulationInput) => invoke<RoutingSimulationResult>("simulate_routing", { appType, input }),
   getLiveRequestLogs: (appType?: string, limit?: number) => invoke<LiveRequestLog[]>("get_live_request_logs", { appType, limit }),
   getCapturedBodies: (captureId: string) => invoke<CapturedBodies | null>("get_captured_bodies", { captureId }),
   getCaptureSettings: () => invoke<CaptureSettings>("get_capture_settings"),
   saveCaptureSettings: (settings: CaptureSettings) => invoke<CaptureSettings>("save_capture_settings", { settings }),
   replayRequest: (captureId: string, providerId: string) => invoke<ReplayResult>("replay_request", { captureId, providerId }),
+  getSecretScanSettings: (appType: string) => invoke<SecretScanSettings>("get_secret_scan_settings", { appType }),
+  saveSecretScanSettings: (appType: string, settings: SecretScanSettings) => invoke<SecretScanSettings>("save_secret_scan_settings", { appType, settings }),
   getShadowSettings: (appType: string) => invoke<ShadowSettings>("get_shadow_settings", { appType }),
   saveShadowSettings: (appType: string, settings: ShadowSettings) => invoke<ShadowSettings>("save_shadow_settings", { appType, settings }),
   getShadowComparison: (appType: string, since?: number) => invoke<ShadowComparisonRow[]>("get_shadow_comparison", { appType, since }),

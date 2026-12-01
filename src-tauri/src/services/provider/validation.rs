@@ -134,6 +134,18 @@ impl ProviderService {
             if let Some(usage_script) = &meta.usage_script {
                 validate_usage_script(usage_script)?;
             }
+            // RT-07: per-provider outbound proxy and CA bundle.
+            crate::proxy::outbound_route::validate(
+                meta.outbound_proxy.as_deref(),
+                meta.ca_bundle.as_deref(),
+            )
+            .map_err(|msg| {
+                AppError::localized(
+                    "provider.outbound.invalid",
+                    format!("供应商网络设置无效: {msg}"),
+                    format!("Invalid provider network settings: {msg}"),
+                )
+            })?;
         }
 
         Ok(())

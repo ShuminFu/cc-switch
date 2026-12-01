@@ -863,6 +863,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "memchr",
  "minisign-verify",
  "notify",
  "objc2 0.5.2",
