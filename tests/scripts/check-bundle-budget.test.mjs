@@ -30,6 +30,20 @@ describe("forbidden startup modules", () => {
     ]);
   });
 
+  it("keeps the framer-motion animation features out of startup (CCS-1102)", () => {
+    const initial = [
+      "framer-motion/dist/es/components/LazyMotion/index.mjs",
+      "framer-motion/dist/es/render/VisualElement.mjs",
+      "framer-motion/dist/es/render/utils/animation-state.mjs",
+      "src/lib/theme/motionFeatures.ts",
+    ];
+    expect(
+      forbiddenInitialModules(initial, FORBIDDEN_IN_INITIAL)
+        .map((h) => h.id)
+        .sort(),
+    ).toEqual(initial.slice(1).sort());
+  });
+
   it("passes a startup bundle without them", () => {
     expect(
       forbiddenInitialModules(

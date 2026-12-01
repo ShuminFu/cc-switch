@@ -1,52 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { toast } from "sonner";
-import { Checkbox } from "@/components/ui/checkbox";
 import { FormLabel } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  ChevronDown,
-  ChevronRight,
-  Download,
-  Loader2,
-  Wand2,
-} from "lucide-react";
 import EndpointSpeedTest from "./EndpointSpeedTest";
-import { ApiKeySection, EndpointField, ModelInputWithFetch } from "./shared";
+import { ApiKeySection, EndpointField } from "./shared";
 import { CopilotAuthSection } from "./CopilotAuthSection";
 import { CodexOAuthSection } from "./CodexOAuthSection";
-import {
-  copilotGetModels,
-  copilotGetModelsForAccount,
-} from "@/lib/api/copilot";
-import type { CopilotModel } from "@/lib/api/copilot";
-import {
-  fetchCodexOauthModels,
-  fetchModelsForConfig,
-  showFetchModelsError,
-  type FetchedModel,
-} from "@/lib/api/model-fetch";
 import { CustomUserAgentField } from "./CustomUserAgentField";
 import { LocalProxyRequestOverridesField } from "./LocalProxyRequestOverridesField";
 import type {
@@ -54,16 +20,25 @@ import type {
   ClaudeApiFormat,
   ClaudeApiKeyField,
 } from "@/types";
-import {
-  hasClaudeOneMMarker,
-  setClaudeOneMMarker,
-  stripClaudeOneMMarker,
-  type ClaudeModelEnvField,
-} from "./hooks/useModelState";
-import {
-  providerPresets,
-  type TemplateValueConfig,
-} from "@/config/claudeProviderPresets";
+import type { ClaudeModelEnvField } from "./hooks/useModelState";
+import type { TemplateValueConfig } from "@/config/claudeProviderPresets";
+import { ClaudeApiFormatFields } from "./claude/ClaudeApiFormatFields";
+import { ClaudeModelMappingSection } from "./claude/ClaudeModelMappingSection";
+import { useClaudeModelFetch } from "./claude/useClaudeModelFetch";
+
+/** The API endpoint hint for the selected request format. */
+function apiHintKey(apiFormat: ClaudeApiFormat): string {
+  switch (apiFormat) {
+    case "openai_responses":
+      return "providerForm.apiHintResponses";
+    case "openai_chat":
+      return "providerForm.apiHintOAI";
+    case "gemini_native":
+      return "providerForm.apiHintGeminiNative";
+    default:
+      return "providerForm.apiHint";
+  }
+}
 
 interface EndpointCandidate {
   url: string;
@@ -231,386 +206,26 @@ export function ClaudeFormFields({
   );
   const [advancedExpanded, setAdvancedExpanded] = useState(hasAnyAdvancedValue);
 
-  // 预设填充高级值后自动展开（仅从折叠→展开，不会自动折叠）
+  // A preset that fills advanced values expands the section (never collapses).
   useEffect(() => {
     if (hasAnyAdvancedValue) {
       setAdvancedExpanded(true);
     }
   }, [hasAnyAdvancedValue]);
 
-  // Copilot 可用模型列表
-  const [copilotModels, setCopilotModels] = useState<CopilotModel[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const copilotModelsRequestRef = useRef(0);
-
-  // Codex OAuth 可用模型列表
-  const [codexOauthModels, setCodexOauthModels] = useState<FetchedModel[]>([]);
-  const [codexOauthModelsLoading, setCodexOauthModelsLoading] = useState(false);
-  const codexOauthModelsRequestRef = useRef(0);
-  const fallbackUsesOneM = hasClaudeOneMMarker(claudeModel);
-
-  // 通用模型获取（非 Copilot 供应商）
-  const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
-  const [isFetchingModels, setIsFetchingModels] = useState(false);
-
-  const showModelFetchResult = useCallback(
-    (count: number) => {
-      if (count === 0) {
-        toast.info(t("providerForm.fetchModelsEmpty"));
-      } else {
-        toast.success(t("providerForm.fetchModelsSuccess", { count }));
-      }
-    },
-    [t],
-  );
-
-  const handleFetchModels = useCallback(() => {
-    if (!baseUrl || !apiKey) {
-      showFetchModelsError(null, t, {
-        hasApiKey: !!apiKey,
-        hasBaseUrl: !!baseUrl,
-      });
-      return;
-    }
-    // 当 baseURL 仍是某预设的默认值时，优先使用预设上的 modelsUrl 覆写
-    // 避免多走一次失败的候选请求（如 DeepSeek 把 /models 挂在根，而不是 /anthropic 子路径下）
-    const matchedPreset = providerPresets.find((p) => {
-      const env = (p.settingsConfig as { env?: Record<string, string> })?.env;
-      return env?.ANTHROPIC_BASE_URL === baseUrl;
-    });
-    const modelsUrl = matchedPreset?.modelsUrl;
-
-    setIsFetchingModels(true);
-    fetchModelsForConfig(
-      baseUrl,
-      apiKey,
-      isFullUrl,
-      modelsUrl,
-      customUserAgent,
-      "anthropic",
-      providerId,
-    )
-      .then((models) => {
-        setFetchedModels(models);
-        showModelFetchResult(models.length);
-      })
-      .catch((err) => {
-        console.warn("[ModelFetch] Failed:", err);
-        showFetchModelsError(err, t);
-      })
-      .finally(() => setIsFetchingModels(false));
-  }, [
+  const modelFetch = useClaudeModelFetch({
+    providerId,
     baseUrl,
     apiKey,
     isFullUrl,
     customUserAgent,
-    showModelFetchResult,
-    providerId,
-    t,
-  ]);
-
-  const handleFetchCopilotModels = useCallback(() => {
-    if (!isCopilotAuthenticated) {
-      toast.error(t("copilot.loginRequired"));
-      return;
-    }
-
-    const requestId = copilotModelsRequestRef.current + 1;
-    copilotModelsRequestRef.current = requestId;
-    setModelsLoading(true);
-    const fetchModels = selectedGitHubAccountId
-      ? copilotGetModelsForAccount(selectedGitHubAccountId)
-      : copilotGetModels();
-
-    fetchModels
-      .then((models) => {
-        if (copilotModelsRequestRef.current !== requestId) return;
-        setCopilotModels(models);
-        showModelFetchResult(models.length);
-      })
-      .catch((err) => {
-        if (copilotModelsRequestRef.current !== requestId) return;
-        console.warn("[Copilot] Failed to fetch models:", err);
-        toast.error(t("copilot.loadModelsFailed"));
-      })
-      .finally(() => {
-        if (copilotModelsRequestRef.current === requestId) {
-          setModelsLoading(false);
-        }
-      });
-  }, [
+    isCopilotPreset,
     isCopilotAuthenticated,
     selectedGitHubAccountId,
-    showModelFetchResult,
-    t,
-  ]);
-
-  const handleFetchCodexOauthModels = useCallback(() => {
-    if (!isCodexOauthAuthenticated) {
-      toast.error(t("codexOauth.loginRequired"));
-      return;
-    }
-
-    const requestId = codexOauthModelsRequestRef.current + 1;
-    codexOauthModelsRequestRef.current = requestId;
-    setCodexOauthModelsLoading(true);
-    fetchCodexOauthModels(selectedCodexAccountId)
-      .then((models) => {
-        if (codexOauthModelsRequestRef.current !== requestId) return;
-        setCodexOauthModels(models);
-        showModelFetchResult(models.length);
-      })
-      .catch((err) => {
-        if (codexOauthModelsRequestRef.current !== requestId) return;
-        console.warn("[CodexOAuth] Failed to fetch models:", err);
-        showFetchModelsError(err, t);
-      })
-      .finally(() => {
-        if (codexOauthModelsRequestRef.current === requestId) {
-          setCodexOauthModelsLoading(false);
-        }
-      });
-  }, [
+    isCodexOauthPreset,
     isCodexOauthAuthenticated,
     selectedCodexAccountId,
-    showModelFetchResult,
-    t,
-  ]);
-
-  useEffect(() => {
-    copilotModelsRequestRef.current += 1;
-    setCopilotModels([]);
-    setModelsLoading(false);
-  }, [isCopilotPreset, isCopilotAuthenticated, selectedGitHubAccountId]);
-
-  useEffect(() => {
-    codexOauthModelsRequestRef.current += 1;
-    setCodexOauthModels([]);
-    setCodexOauthModelsLoading(false);
-  }, [isCodexOauthPreset, isCodexOauthAuthenticated, selectedCodexAccountId]);
-
-  const modelFetchLoading = isCopilotPreset
-    ? modelsLoading
-    : isCodexOauthPreset
-      ? codexOauthModelsLoading
-      : isFetchingModels;
-  const handleModelFetchClick = isCopilotPreset
-    ? handleFetchCopilotModels
-    : isCodexOauthPreset
-      ? handleFetchCodexOauthModels
-      : handleFetchModels;
-
-  // 模型输入框：支持手动输入 + 下拉选择
-  const renderModelInput = (
-    id: string,
-    value: string,
-    field: ClaudeModelEnvField,
-    placeholder?: string,
-    onValueChange?: (value: string) => void,
-  ) => {
-    const updateValue =
-      onValueChange ?? ((next: string) => onModelChange(field, next));
-
-    if (isCodexOauthPreset) {
-      return (
-        <ModelInputWithFetch
-          id={id}
-          value={value}
-          onChange={updateValue}
-          placeholder={placeholder}
-          fetchedModels={codexOauthModels}
-          isLoading={codexOauthModelsLoading}
-        />
-      );
-    }
-
-    if (isCopilotPreset && copilotModels.length > 0) {
-      // 按 vendor 分组
-      const grouped: Record<string, CopilotModel[]> = {};
-      for (const model of copilotModels) {
-        const vendor = model.vendor || "Other";
-        if (!grouped[vendor]) grouped[vendor] = [];
-        grouped[vendor].push(model);
-      }
-      const vendors = Object.keys(grouped).sort();
-
-      return (
-        <div className="flex gap-1">
-          <Input
-            id={id}
-            type="text"
-            value={value}
-            onChange={(e) => updateValue(e.target.value)}
-            placeholder={placeholder}
-            autoComplete="off"
-            className="flex-1"
-          />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                aria-label={t("providerForm.chooseFetchedModel")}
-                variant="outline"
-                size="icon"
-                className="shrink-0"
-              >
-                <ChevronDown className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              className="max-h-64 overflow-y-auto z-[200]"
-            >
-              {vendors.map((vendor, vi) => (
-                <div key={vendor}>
-                  {vi > 0 && <DropdownMenuSeparator />}
-                  <DropdownMenuLabel>{vendor}</DropdownMenuLabel>
-                  {grouped[vendor].map((model) => (
-                    <DropdownMenuItem
-                      key={model.id}
-                      onSelect={() => updateValue(model.id)}
-                    >
-                      {model.id}
-                    </DropdownMenuItem>
-                  ))}
-                </div>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      );
-    }
-
-    if (isCopilotPreset && modelsLoading) {
-      return (
-        <div className="flex gap-1">
-          <Input
-            id={id}
-            type="text"
-            value={value}
-            onChange={(e) => updateValue(e.target.value)}
-            placeholder={placeholder}
-            autoComplete="off"
-            className="flex-1"
-          />
-          <Button
-            aria-label={t("common.loading")}
-            variant="outline"
-            size="icon"
-            className="shrink-0"
-            disabled
-          >
-            <Loader2 className="h-4 w-4 animate-spin" />
-          </Button>
-        </div>
-      );
-    }
-
-    if (isCopilotPreset) {
-      return (
-        <Input
-          id={id}
-          type="text"
-          value={value}
-          onChange={(e) => updateValue(e.target.value)}
-          placeholder={placeholder}
-          autoComplete="off"
-        />
-      );
-    }
-
-    // 普通供应商: 使用 ModelInputWithFetch（获取按钮在 section 标题旁）
-    return (
-      <ModelInputWithFetch
-        id={id}
-        value={value}
-        onChange={updateValue}
-        placeholder={placeholder}
-        fetchedModels={fetchedModels}
-        isLoading={isFetchingModels}
-      />
-    );
-  };
-
-  type ModelRoleRow = {
-    role: "sonnet" | "opus" | "fable" | "haiku" | "subagent";
-    label: string;
-    model: string;
-    displayName?: string;
-    modelField: ClaudeModelEnvField;
-    displayNameField?: ClaudeModelEnvField;
-    inputId: string;
-    supportsOneM: boolean;
-  };
-
-  const modelRoleRows: ModelRoleRow[] = [
-    {
-      role: "sonnet",
-      label: t("providerForm.modelRoleSonnet"),
-      model: defaultSonnetModel,
-      displayName: defaultSonnetModelName,
-      modelField: "ANTHROPIC_DEFAULT_SONNET_MODEL",
-      displayNameField: "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
-      inputId: "claudeDefaultSonnetModel",
-      supportsOneM: true,
-    },
-    {
-      role: "opus",
-      label: t("providerForm.modelRoleOpus"),
-      model: defaultOpusModel,
-      displayName: defaultOpusModelName,
-      modelField: "ANTHROPIC_DEFAULT_OPUS_MODEL",
-      displayNameField: "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
-      inputId: "claudeDefaultOpusModel",
-      supportsOneM: true,
-    },
-    {
-      role: "fable",
-      label: t("providerForm.modelRoleFable"),
-      model: defaultFableModel,
-      displayName: defaultFableModelName,
-      modelField: "ANTHROPIC_DEFAULT_FABLE_MODEL",
-      displayNameField: "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
-      inputId: "claudeDefaultFableModel",
-      supportsOneM: true,
-    },
-    {
-      role: "haiku",
-      label: t("providerForm.modelRoleHaiku"),
-      model: defaultHaikuModel,
-      displayName: defaultHaikuModelName,
-      modelField: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-      displayNameField: "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
-      inputId: "claudeDefaultHaikuModel",
-      supportsOneM: false,
-    },
-    {
-      role: "subagent",
-      label: t("providerForm.modelRoleSubagent"),
-      model: subagentModel,
-      modelField: "CLAUDE_CODE_SUBAGENT_MODEL",
-      inputId: "claudeCodeSubagentModel",
-      supportsOneM: true,
-    },
-  ];
-
-  const handleRoleModelChange = (row: ModelRoleRow, value: string) => {
-    const oldModelBase = stripClaudeOneMMarker(row.model).trim();
-    const normalizedValue = row.supportsOneM
-      ? value
-      : stripClaudeOneMMarker(value);
-    const nextModelBase = stripClaudeOneMMarker(normalizedValue).trim();
-    const displayName = row.displayName?.trim() ?? "";
-    const shouldSyncDisplayName = !displayName || displayName === oldModelBase;
-    onModelChange(row.modelField, normalizedValue);
-    if (row.displayNameField && shouldSyncDisplayName) {
-      onModelChange(row.displayNameField, nextModelBase);
-    }
-  };
-
-  const handleRoleOneMChange = (row: ModelRoleRow, enabled: boolean) => {
-    if (!row.supportsOneM) return;
-    handleRoleModelChange(row, setClaudeOneMMarker(row.model, enabled));
-  };
+  });
 
   return (
     <>
@@ -679,7 +294,6 @@ export function ClaudeFormFields({
         </div>
       )}
 
-      {/* Base URL 输入框 */}
       {shouldShowSpeedTest && (
         <EndpointField
           id="baseUrl"
@@ -687,15 +301,7 @@ export function ClaudeFormFields({
           value={baseUrl}
           onChange={onBaseUrlChange}
           placeholder={t("providerForm.apiEndpointPlaceholder")}
-          hint={
-            apiFormat === "openai_responses"
-              ? t("providerForm.apiHintResponses")
-              : apiFormat === "openai_chat"
-                ? t("providerForm.apiHintOAI")
-                : apiFormat === "gemini_native"
-                  ? t("providerForm.apiHintGeminiNative")
-                  : t("providerForm.apiHint")
-          }
+          hint={t(apiHintKey(apiFormat))}
           fullUrlHint={
             apiFormat === "gemini_native"
               ? t("providerForm.fullUrlHintGeminiNative")
@@ -750,237 +356,31 @@ export function ClaudeFormFields({
             </p>
           )}
           <CollapsibleContent className="space-y-4 pt-2">
-            {/* API 格式选择（仅非云服务商显示） */}
-            {category !== "cloud_provider" && (
-              <div className="space-y-2">
-                <FormLabel htmlFor="apiFormat">
-                  {t("providerForm.apiFormat")}
-                </FormLabel>
-                <Select value={apiFormat} onValueChange={onApiFormatChange}>
-                  <SelectTrigger id="apiFormat" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="anthropic">
-                      {t("providerForm.apiFormatAnthropic")}
-                    </SelectItem>
-                    <SelectItem value="openai_chat">
-                      {t("providerForm.apiFormatOpenAIChat")}
-                    </SelectItem>
-                    <SelectItem value="openai_responses">
-                      {t("providerForm.apiFormatOpenAIResponses")}
-                    </SelectItem>
-                    <SelectItem value="gemini_native">
-                      {t("providerForm.apiFormatGeminiNative")}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  {t("providerForm.apiFormatHint")}
-                </p>
-              </div>
-            )}
+            <ClaudeApiFormatFields
+              showApiFormat={category !== "cloud_provider"}
+              apiFormat={apiFormat}
+              onApiFormatChange={onApiFormatChange}
+              apiKeyField={apiKeyField}
+              onApiKeyFieldChange={onApiKeyFieldChange}
+            />
 
-            {/* 认证字段选择器 */}
-            <div className="space-y-2">
-              <FormLabel>{t("providerForm.authField")}</FormLabel>
-              <Select
-                value={apiKeyField}
-                onValueChange={(v) =>
-                  onApiKeyFieldChange(v as ClaudeApiKeyField)
-                }
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ANTHROPIC_AUTH_TOKEN">
-                    {t("providerForm.authFieldAuthToken")}
-                  </SelectItem>
-                  <SelectItem value="ANTHROPIC_API_KEY">
-                    {t("providerForm.authFieldApiKey")}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                {t("providerForm.authFieldHint")}
-              </p>
-            </div>
-
-            {/* 模型映射 */}
-            <div className="space-y-1 pt-2 border-t">
-              <div className="flex items-center justify-between">
-                <FormLabel>{t("providerForm.modelMappingLabel")}</FormLabel>
-                <div className="flex gap-2">
-                  {/* 一键设置按钮 */}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      const value =
-                        claudeModel ||
-                        defaultSonnetModel ||
-                        defaultOpusModel ||
-                        defaultFableModel ||
-                        defaultHaikuModel ||
-                        subagentModel;
-                      if (value) {
-                        for (const row of modelRoleRows) {
-                          const roleValue = row.supportsOneM
-                            ? value
-                            : stripClaudeOneMMarker(value);
-                          onModelChange(row.modelField, roleValue);
-                          if (row.displayNameField) {
-                            onModelChange(
-                              row.displayNameField,
-                              stripClaudeOneMMarker(roleValue),
-                            );
-                          }
-                        }
-                        toast.success(t("providerForm.quickSetSuccess"));
-                      }
-                    }}
-                    disabled={
-                      !claudeModel &&
-                      !defaultHaikuModel &&
-                      !defaultSonnetModel &&
-                      !defaultOpusModel &&
-                      !defaultFableModel &&
-                      !subagentModel
-                    }
-                    className="h-7 gap-1"
-                  >
-                    <Wand2 className="h-3.5 w-3.5" />
-                    {t("providerForm.quickSetModels")}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleModelFetchClick}
-                    disabled={modelFetchLoading}
-                    className="h-7 gap-1"
-                  >
-                    {modelFetchLoading ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                    {t("providerForm.fetchModels")}
-                  </Button>
-                </div>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {t("providerForm.modelMappingHint")}
-              </p>
-            </div>
-
-            <div className="space-y-3">
-              <div className="hidden grid-cols-[120px_1fr_minmax(0,1fr)_104px] gap-2 px-1 text-xs font-medium text-muted-foreground md:grid">
-                <span>{t("providerForm.modelRoleLabel")}</span>
-                <span>{t("providerForm.modelDisplayNameLabel")}</span>
-                <span>{t("providerForm.requestModelLabel")}</span>
-                <span>{t("providerForm.modelOneMHeader")}</span>
-              </div>
-
-              {modelRoleRows.map((row) => {
-                const modelBase = stripClaudeOneMMarker(row.model);
-                const usesOneM =
-                  row.supportsOneM && hasClaudeOneMMarker(row.model);
-
-                return (
-                  <div
-                    key={row.role}
-                    className="grid grid-cols-1 gap-2 md:grid-cols-[120px_1fr_minmax(0,1fr)_104px]"
-                  >
-                    <div className="flex h-9 items-center rounded-md border border-input bg-muted px-3 text-sm font-medium text-muted-foreground">
-                      {row.label}
-                    </div>
-                    {row.displayNameField ? (
-                      <Input
-                        value={row.displayName ?? ""}
-                        onChange={(event) =>
-                          onModelChange(
-                            row.displayNameField!,
-                            event.target.value,
-                          )
-                        }
-                        placeholder={
-                          modelBase ||
-                          t("providerForm.modelDisplayNamePlaceholder")
-                        }
-                        autoComplete="off"
-                      />
-                    ) : (
-                      <div className="flex h-9 items-center rounded-md border border-input bg-muted px-3 text-sm text-muted-foreground">
-                        {t("providerForm.modelNoDisplayName")}
-                      </div>
-                    )}
-                    {renderModelInput(
-                      row.inputId,
-                      modelBase,
-                      row.modelField,
-                      t("providerForm.modelPlaceholder"),
-                      (value) =>
-                        handleRoleModelChange(
-                          row,
-                          row.supportsOneM
-                            ? setClaudeOneMMarker(value, usesOneM)
-                            : stripClaudeOneMMarker(value),
-                        ),
-                    )}
-                    {row.supportsOneM && (
-                      <label className="flex h-9 items-center gap-2 text-sm text-muted-foreground">
-                        <Checkbox
-                          checked={usesOneM}
-                          onCheckedChange={(checked) =>
-                            handleRoleOneMChange(row, checked === true)
-                          }
-                        />
-                        {t("providerForm.modelOneMLabel")}
-                      </label>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="space-y-2 border-t pt-4">
-              <FormLabel htmlFor="claudeModel">
-                {t("providerForm.fallbackModelLabel")}
-              </FormLabel>
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_minmax(0,104px)]">
-                {renderModelInput(
-                  "claudeModel",
-                  stripClaudeOneMMarker(claudeModel),
-                  "ANTHROPIC_MODEL",
-                  t("providerForm.modelPlaceholder"),
-                  (value) =>
-                    onModelChange(
-                      "ANTHROPIC_MODEL",
-                      setClaudeOneMMarker(value, fallbackUsesOneM),
-                    ),
-                )}
-                <label className="flex h-9 items-center gap-2 text-sm text-muted-foreground">
-                  <Checkbox
-                    checked={fallbackUsesOneM}
-                    onCheckedChange={(checked) => {
-                      const base = stripClaudeOneMMarker(claudeModel).trim();
-                      if (!base) return;
-                      onModelChange(
-                        "ANTHROPIC_MODEL",
-                        setClaudeOneMMarker(base, checked === true),
-                      );
-                    }}
-                  />
-                  {t("providerForm.modelOneMLabel")}
-                </label>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {t("providerForm.fallbackModelHint")}
-              </p>
-            </div>
+            <ClaudeModelMappingSection
+              values={{
+                claudeModel,
+                defaultHaikuModel,
+                defaultHaikuModelName,
+                defaultSonnetModel,
+                defaultSonnetModelName,
+                defaultOpusModel,
+                defaultOpusModelName,
+                defaultFableModel,
+                defaultFableModelName,
+                subagentModel,
+              }}
+              onModelChange={onModelChange}
+              source={modelFetch.source}
+              onFetchModels={modelFetch.fetch}
+            />
 
             <CustomUserAgentField
               id="claude-custom-user-agent"

@@ -128,13 +128,9 @@ describe("low balance toast (CCS-1307)", () => {
 });
 
 describe("budget alert toast (CCS-1039)", () => {
-  useEnLocale([
-    "apps.claude",
-    "routing.budget.alertWarning",
-    "routing.budget.period.daily",
-  ]);
+  useEnLocale(["routing.budget.alertWarning", "routing.budget.period.daily"]);
 
-  it("names the app, not its id", async () => {
+  it("names the app by its full product name, not its id", async () => {
     render(
       <QueryClientProvider client={createTestQueryClient()}>
         <Harness activeApp="codex" />
@@ -154,7 +150,7 @@ describe("budget alert toast (CCS-1039)", () => {
       });
     });
     expect(toastMock.warning).toHaveBeenCalledWith(
-      "Claude has used 80 % of its Today budget ($8.00 of $10.00)",
+      "Claude Code has used 80 % of its Today budget ($8.00 of $10.00)",
     );
   });
 });

@@ -14,7 +14,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emitTauriEvent } from "../msw/tauriMocks";
-import { useDesktopNotifications } from "@/hooks/useDesktopNotifications";
+import {
+  budgetScopeLabel,
+  useDesktopNotifications,
+} from "@/hooks/useDesktopNotifications";
+import i18n from "i18next";
+import { useEnLocale } from "../utils/enLocale";
 import { DesktopNotificationSettings } from "@/components/settings/DesktopNotificationSettings";
 import type { AppNotification, Notifier } from "@/lib/notifications/service";
 import { queryKeys } from "@/lib/query/keys";
@@ -393,5 +398,66 @@ describe("DesktopNotificationSettings (CCS-727)", () => {
       breakerOpen: false,
       quotaNearLimit: false,
     });
+  });
+});
+
+describe("budget scope label (CCS-1039)", () => {
+  useEnLocale([
+    "routing.budget.global",
+    "routing.budget.alertWarning",
+    "routing.budget.period.daily",
+  ]);
+
+  it("names apps by their full product name", () => {
+    const t = i18n.t.bind(i18n);
+    const client = new QueryClient();
+    expect(budgetScopeLabel({ kind: "app", app: "claude" }, t, client)).toBe(
+      "Claude Code",
+    );
+    expect(budgetScopeLabel({ kind: "app", app: "codex" }, t, client)).toBe(
+      "Codex",
+    );
+    expect(
+      budgetScopeLabel({ kind: "app", app: "unknown-app" }, t, client),
+    ).toBe("unknown-app");
+    expect(budgetScopeLabel({ kind: "global" } as never, t, client)).toBe(
+      "All apps",
+    );
+  });
+
+  it("names a provider scope by the provider's name", () => {
+    const t = i18n.t.bind(i18n);
+    const client = new QueryClient();
+    client.setQueryData(queryKeys.providers.list("claude"), {
+      providers: { p1: { id: "p1", name: "Relay One", settingsConfig: {} } },
+      currentProviderId: "p1",
+    });
+    expect(
+      budgetScopeLabel(
+        { kind: "provider", app: "claude", providerId: "p1" },
+        t,
+        client,
+      ),
+    ).toBe("Relay One");
+  });
+
+  it("puts the product name in the desktop notification", async () => {
+    const { notify } = setup();
+    await act(async () => {
+      emitTauriEvent("budget-alert", {
+        threshold: 80,
+        usage: {
+          scope: { kind: "app", app: "claude" },
+          period: "daily",
+          spentUsd: 8,
+          limitUsd: 10,
+          percent: 80,
+        },
+      });
+    });
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(notify.mock.calls[0][0].body).toBe(
+      "Claude Code has used 80 % of its Today budget ($8.00 of $10.00)",
+    );
   });
 });

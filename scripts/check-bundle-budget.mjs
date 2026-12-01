@@ -35,6 +35,10 @@ export const FORBIDDEN_IN_INITIAL = [
   // CCS-1102: LazyMotion with domAnimation only.
   "framer-motion/dist/es/projection/node/create-projection-node.mjs",
   "framer-motion/dist/es/gestures/drag/",
+  // CCS-1102: the domAnimation features themselves load after first render.
+  "src/lib/theme/motionFeatures.ts",
+  "framer-motion/dist/es/render/VisualElement.mjs",
+  "framer-motion/dist/es/render/utils/animation-state.mjs",
 ];
 
 /**
