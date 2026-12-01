@@ -81,11 +81,13 @@ import type {
   OpenClawModelCatalogEntry,
   OpenClawToolsConfig,
   OpenClawWriteOutcome,
+  OperationPreview,
   OptimizerConfig,
   PackPreset,
   PackSummary,
   PackVendorKey,
   PaginatedLogs,
+  PreviewOp,
   Profile,
   ProfilesResponse,
   ProjectBinding,
@@ -1158,6 +1160,10 @@ export interface GeneratedCommands {
     args: { defaultPath?: string | null };
     result: string | null;
   };
+  preview_operation: {
+    args: { op: PreviewOp; reveal?: boolean | null };
+    result: OperationPreview;
+  };
   preview_pack_file: {
     args: void;
     result: PackSummary | null;
@@ -1319,7 +1325,7 @@ export interface GeneratedCommands {
     result: unknown;
   };
   s3_sync_save_settings: {
-    args: { settings: S3SyncSettings; passwordTouched?: boolean | null };
+    args: { settings: S3SyncSettings; passwordTouched?: boolean | null; plaintextOptOut?: boolean | null };
     result: unknown;
   };
   s3_sync_upload: {
@@ -1655,7 +1661,7 @@ export interface GeneratedCommands {
     result: unknown;
   };
   webdav_sync_save_settings: {
-    args: { settings: WebDavSyncSettings; passwordTouched?: boolean | null };
+    args: { settings: WebDavSyncSettings; passwordTouched?: boolean | null; plaintextOptOut?: boolean | null };
     result: unknown;
   };
   webdav_sync_upload: {

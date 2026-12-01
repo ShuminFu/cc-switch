@@ -283,6 +283,38 @@ describe("useDesktopNotifications (CCS-727)", () => {
     await waitFor(() => expect(again.notify).toHaveBeenCalledTimes(1));
   });
 
+  // CCS-1307: the backend's low-balance alert, with its own toggle.
+  it("notifies a low balance unless switched off", async () => {
+    const alert = {
+      app: "claude",
+      providerId: "p1",
+      providerName: "Relay",
+      remaining: 1.5,
+      unit: "USD",
+      threshold: 5,
+      action: "block",
+    };
+    const { notify } = setup();
+    await act(async () => {
+      emitTauriEvent("low-balance", alert);
+    });
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(notify.mock.calls[0][0]).toEqual({
+      title: "notifications.lowBalance.title",
+      body: "notifications.lowBalance.body notifications.lowBalance.blocked",
+    });
+    expect(toastMock.info).not.toHaveBeenCalled();
+
+    cleanup();
+    settingsState.notifications = { lowBalance: false };
+    const off = setup();
+    await act(async () => {
+      emitTauriEvent("low-balance", { ...alert, providerId: "p2" });
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(off.notify).not.toHaveBeenCalled();
+  });
+
   it("falls back to an in-app toast when the desktop notifier fails", async () => {
     const notify = vi.fn(async () => false);
     render(
@@ -334,7 +366,13 @@ describe("DesktopNotificationSettings (CCS-727)", () => {
       <SettingsHarness initial={{ breakerOpen: false }} onChange={onChange} />,
     );
     const switches = screen.getAllByRole("switch");
-    expect(switches).toHaveLength(7);
+    expect(switches).toHaveLength(8);
+    // CCS-1307: the low-balance alert has its own toggle.
+    expect(
+      screen.getByRole("switch", {
+        name: "settings.desktopNotifications.lowBalance",
+      }),
+    ).toBeChecked();
     expect(
       screen.getByRole("switch", {
         name: "settings.desktopNotifications.budgetAlert",

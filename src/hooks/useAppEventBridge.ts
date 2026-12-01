@@ -9,6 +9,10 @@ import {
   budgetScopeLabel,
   useDesktopNotifications,
 } from "@/hooks/useDesktopNotifications";
+import {
+  LOW_BALANCE_EVENT,
+  lowBalanceMessage,
+} from "@/lib/notifications/lowBalance";
 
 /**
  * Everything a provider switch can change (CCS-1031): the switched app's
@@ -66,6 +70,13 @@ export function useAppEventBridge() {
       toast.warning(message);
     }
     void queryClient.invalidateQueries({ queryKey: queryKeys.routing.all });
+  });
+
+  // CCS-1307: a provider's balance fell below its routing threshold.
+  useTauriEvent(LOW_BALANCE_EVENT, (alert) => {
+    if (!alert?.providerId) return;
+    const { title, body } = lowBalanceMessage(alert, t);
+    toast.warning(title, { description: body });
   });
 
   useTauriEvent("universal-provider-synced", async () => {

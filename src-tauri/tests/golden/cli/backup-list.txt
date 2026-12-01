@@ -1,0 +1,3 @@
+$ cc-switch backup list
+db_backup_<STAMP>.db  <TIME>  <N> bytes
+[exit 0]

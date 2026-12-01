@@ -36,7 +36,7 @@ pub mod skill;
 mod stream_check;
 mod subscription;
 mod switch_history;
-mod sync_backend;
+pub(crate) mod sync_backend;
 mod sync_encryption;
 mod sync_snapshots;
 mod sync_support;

@@ -3,6 +3,7 @@
     "actionFailed": "Aktion fehlgeschlagen: {{error}}",
     "pinFailed": "Anheften fehlgeschlagen: {{error}}",
     "pinned": "Angeheftet",
-    "pinHint": "{{shortcut}} heftet den markierten Anbieter an oder löst ihn"
+    "pinHint": "{{shortcut}} heftet den markierten Anbieter an oder löst ihn",
+    "history": "Verlauf"
   }
 }

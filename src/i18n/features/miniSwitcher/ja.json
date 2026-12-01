@@ -3,6 +3,7 @@
     "actionFailed": "操作に失敗しました: {{error}}",
     "pinFailed": "ピン留めを変更できませんでした: {{error}}",
     "pinned": "ピン留め済み",
-    "pinHint": "{{shortcut}} でハイライト中のプロバイダーをピン留め／解除します"
+    "pinHint": "{{shortcut}} でハイライト中のプロバイダーをピン留め／解除します",
+    "history": "履歴"
   }
 }

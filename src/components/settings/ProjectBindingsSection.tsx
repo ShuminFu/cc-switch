@@ -5,11 +5,11 @@
  * in that directory.
  */
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { FolderOpen, Trash2 } from "lucide-react";
+import { AlertTriangle, FolderOpen, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -85,6 +85,20 @@ export function ProjectBindingsSection() {
     onSuccess: refresh,
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
+
+  // CCS-1020: a binding whose provider no longer exists is stale.
+  const boundApps = [
+    ...new Set((bindings.data ?? []).map((b) => b.app as AppId)),
+  ];
+  const boundProviders = useQueries({
+    queries: boundApps.map((id) => providersListOptions(id)),
+  });
+  const providerName = (app: string, id: string): string | null | undefined => {
+    const index = boundApps.indexOf(app as AppId);
+    const list = index >= 0 ? boundProviders[index]?.data : undefined;
+    if (!list) return undefined;
+    return list.providers[id]?.name ?? null;
+  };
 
   const apps = mode === "projectLocal" ? LOCAL_APPS : AUTO_APPS;
   const providerList = Object.values(providers.data?.providers ?? {});
@@ -189,37 +203,49 @@ export function ProjectBindingsSection() {
       </Button>
 
       <ul className="space-y-1">
-        {(bindings.data ?? []).map((binding) => (
-          <li
-            key={`${binding.app}:${binding.path}`}
-            className="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm"
-          >
-            <div className="min-w-0">
-              <p className="truncate font-mono text-xs">{binding.path}</p>
-              <p className="text-xs text-muted-foreground">
-                {t(`apps.${binding.app}`)} · {binding.providerId} ·{" "}
-                {t(
-                  binding.mode === "projectLocal"
-                    ? "projectBindings.projectLocal"
-                    : "projectBindings.autoSwitch",
-                )}
-              </p>
-            </div>
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={t("projectBindings.unbind")}
-              onClick={() =>
-                unbind.mutate({
-                  path: binding.path,
-                  app: binding.app as AppId,
-                })
-              }
+        {(bindings.data ?? []).map((binding) => {
+          const name = providerName(binding.app, binding.providerId);
+          const stale = name === null;
+          return (
+            <li
+              key={`${binding.app}:${binding.path}`}
+              data-testid="project-binding"
+              data-stale={stale ? "true" : undefined}
+              className="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm"
             >
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          </li>
-        ))}
+              <div className="min-w-0">
+                <p className="truncate font-mono text-xs">{binding.path}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t(`apps.${binding.app}`)} · {name ?? binding.providerId} ·{" "}
+                  {t(
+                    binding.mode === "projectLocal"
+                      ? "projectBindings.projectLocal"
+                      : "projectBindings.autoSwitch",
+                  )}
+                </p>
+                {stale && (
+                  <p className="flex items-center gap-1 text-xs text-destructive">
+                    <AlertTriangle className="h-3 w-3" />
+                    {t("projectBindings.stale")}
+                  </p>
+                )}
+              </div>
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={t("projectBindings.unbind")}
+                onClick={() =>
+                  unbind.mutate({
+                    path: binding.path,
+                    app: binding.app as AppId,
+                  })
+                }
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            </li>
+          );
+        })}
       </ul>
 
       <ConfirmDialog

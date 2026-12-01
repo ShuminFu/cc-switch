@@ -8,6 +8,8 @@ import type { AppId } from "./types";
 import type {
   ClaudeDesktopDefaultRoute,
   ClaudeDesktopStatus,
+  OperationPreview,
+  PreviewOp,
   ProjectBinding,
   ProjectBindingMode,
   ProviderSortUpdate,
@@ -20,6 +22,8 @@ import type {
   SwitchRevertTarget,
 } from "@/types/generated/ipc";
 export type {
+  OperationPreview,
+  PreviewOp,
   ClaudeDesktopDefaultRoute,
   ClaudeDesktopStatus,
   ProjectBinding,
@@ -102,6 +106,18 @@ export const providersApi = {
     reveal = false,
   ): Promise<SwitchPreview> {
     return await typedInvoke("preview_switch", { id, app: appId, reveal });
+  },
+
+  /**
+   * What an operation (switch, profile apply, project binding, backup
+   * restore, team-bundle import) would write, without writing (CCS-1303).
+   * Secrets are masked unless `reveal`.
+   */
+  async previewOperation(
+    op: PreviewOp,
+    reveal = false,
+  ): Promise<OperationPreview> {
+    return await typedInvoke("preview_operation", { op, reveal });
   },
 
   async listSwitchHistory(appId?: AppId): Promise<SwitchHistoryEntry[]> {

@@ -13,6 +13,10 @@ import type { Provider, VisibleApps } from "@/types";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
 import type { AppId } from "@/lib/api";
 import { useProviderActions } from "@/hooks/useProviderActions";
+import {
+  bindingsDeleteNote,
+  useProviderBindings,
+} from "@/hooks/useProviderBindings";
 import { useOpenClawHealth } from "@/hooks/useOpenClaw";
 import { useOpenHermesWebUI } from "@/hooks/useHermes";
 import { hermesApi } from "@/lib/api/hermes";
@@ -196,6 +200,11 @@ function App() {
     provider: Provider;
     action: "remove" | "delete";
   } | null>(null);
+  // CCS-1020: deleting a provider also removes its project bindings.
+  const deleteBindings = useProviderBindings(
+    activeApp,
+    confirmAction?.action === "delete" ? confirmAction.provider.id : undefined,
+  );
 
   const effectiveEditingProvider = useLastValidValue(editingProvider);
   const effectiveUsageProvider = useLastValidValue(usageProvider);
@@ -625,7 +634,7 @@ function App() {
                 })
               : t("confirm.deleteProviderMessage", {
                   name: confirmAction.provider.name,
-                })
+                }) + bindingsDeleteNote(deleteBindings, t)
             : ""
         }
         onConfirm={() => void handleConfirmAction()}

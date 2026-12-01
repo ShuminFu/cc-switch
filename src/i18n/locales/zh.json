@@ -299,7 +299,17 @@
       "budgetWarningTitle": "花费预算已达 80%",
       "budgetExhaustedTitle": "花费预算已用完"
     },
-    "switchPreviewUnavailable": "无法打开切换预览，已取消本次切换。"
+    "switchPreviewUnavailable": "无法打开切换预览，已取消本次切换。",
+    "undo": "撤销",
+    "switchUndone": "已撤销切换",
+    "undoFailed": "撤销失败：{{error}}",
+    "nothingToUndo": "没有可撤销的切换",
+    "lowBalance": {
+      "title": "供应商余额不足",
+      "body": "{{provider}}（{{app}}）余额剩余 {{remaining}}，低于阈值 {{threshold}}。",
+      "demoted": "路由将优先使用其他供应商。",
+      "blocked": "充值前路由将跳过它。"
+    }
   },
   "confirm": {
     "deleteProvider": "删除供应商",
@@ -343,7 +353,8 @@
       "message": "「通用配置片段」可以在不同供应商之间共享插件、环境变量等配置，避免切换供应商时丢失这些设置。\n\n使用方法：\n① 编辑供应商时点击「编辑通用配置」→「从编辑内容提取」\n② 新建供应商时勾选「应用通用配置」（默认已勾选）\n\n如果您新安装了插件或 Hook，请重新提取一次通用配置。",
       "confirm": "我知道了",
       "saveFailed": "无法保存“已阅读此提示”的状态：{{error}}"
-    }
+    },
+    "deleteProviderBindings": "它绑定了 {{n}} 个项目；删除后这些绑定及写入项目的密钥也会一并移除：\n{{paths}}"
   },
   "settings": {
     "title": "设置",
@@ -967,6 +978,12 @@
         "passphraseMismatch": "本机的同步口令无法解锁远端数据，未上传任何内容。请输入其他设备使用的口令，或重新初始化远端。",
         "remoteUnencrypted": "本机已设置同步口令，但远端数据未加密，因此未下载。请重新初始化远端，以加密方式上传本机数据。",
         "manifestAuthFailed": "远端同步数据未通过完整性校验（可能被篡改），未应用任何数据。"
+      },
+      "newRemote": {
+        "title": "加密这个同步远端？",
+        "description": "新的同步远端默认使用端到端加密：设置一个同步密码，服务器只保存密文。所有同步的设备都需要相同的密码。",
+        "encrypt": "加密并保存",
+        "optOut": "不加密保存"
       }
     },
     "remoteSnapshots": {
@@ -1014,7 +1031,8 @@
       "syncConflict": "同步冲突",
       "updateAvailable": "有可用更新",
       "switchFailed": "托盘切换失败",
-      "budgetAlert": "花费预算达到 80% / 100%"
+      "budgetAlert": "花费预算达到 80% / 100%",
+      "lowBalance": "供应商余额低于阈值"
     },
     "density": "界面密度",
     "densityHint": "紧凑模式可显示更多供应商，标题栏更窄",
@@ -3418,7 +3436,8 @@
       "skill": "技能",
       "mcp": "MCP 服务器"
     },
-    "openSetting": "设置项：{{name}}"
+    "openSetting": "设置项：{{name}}",
+    "undoLastSwitch": "撤销上一次切换"
   },
   "shortcuts": {
     "title": "键盘快捷键",

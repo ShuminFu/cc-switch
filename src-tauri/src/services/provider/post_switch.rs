@@ -189,6 +189,10 @@ pub fn after_hot_switch(
 }
 
 fn deliver(effects: &PostSwitchEffects) {
+    // An operation preview (CCS-1303) tells nobody about its switches.
+    if crate::dry_run::active() {
+        return;
+    }
     #[cfg(test)]
     observed::record(effects.clone());
     if let Some(handle) = crate::ui_events::app_handle() {

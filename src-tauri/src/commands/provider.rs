@@ -135,6 +135,24 @@ pub async fn preview_switch(
         .map_err(|e| e.to_string())
 }
 
+/// What an operation (switch, profile apply, project binding, backup
+/// restore, team-bundle import) would write, without writing (CCS-1303);
+/// secrets are masked unless `reveal`.
+#[tauri::command]
+pub async fn preview_operation(
+    state: State<'_, AppState>,
+    op: crate::services::operation_preview::PreviewOp,
+    reveal: Option<bool>,
+) -> Result<crate::services::operation_preview::OperationPreview, String> {
+    let state = state.inner().shared_handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::services::operation_preview::preview(&state, &op, reveal.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {
     let imported = ProviderService::import_default_config(state, app_type.clone())?;
 

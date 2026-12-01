@@ -14,6 +14,8 @@ import type { Profile, ProfileScope, ProfilesResponse } from "../profiles";
 import type {
   ClaudeDesktopDefaultRoute,
   ClaudeDesktopStatus,
+  OperationPreview,
+  PreviewOp,
   ProjectBinding,
   ProjectBindingMode,
   ProviderSortUpdate,
@@ -174,6 +176,10 @@ export interface ProvidersCommands {
   list_switch_history: {
     args: { app?: AppId };
     result: SwitchHistoryEntry[];
+  };
+  preview_operation: {
+    args: { op: PreviewOp; reveal?: boolean };
+    result: OperationPreview;
   };
   preview_switch: {
     args: { id: string; app: AppId; reveal?: boolean };

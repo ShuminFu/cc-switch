@@ -87,6 +87,15 @@ pub(crate) fn intercept_write(path: &Path, data: &[u8]) -> bool {
     record(path, Some(data.to_vec()))
 }
 
+/// Marker content of a directory a dry run would create (a linked or
+/// copied skill); see [`plan_directory`].
+pub const DIRECTORY_MARKER: &[u8] = b"(directory)\n";
+
+/// Records that a dry run would create (`present`) or remove a directory.
+pub fn plan_directory(path: &Path, present: bool) {
+    record(path, present.then(|| DIRECTORY_MARKER.to_vec()));
+}
+
 /// Overlay state of `path`: `Some(Some(bytes))` written, `Some(None)`
 /// deleted, `None` not touched (or no dry run).
 fn overlaid(path: &Path) -> Option<Option<Vec<u8>>> {

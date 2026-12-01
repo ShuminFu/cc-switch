@@ -299,7 +299,17 @@
       "budgetWarningTitle": "花費預算已達 80%",
       "budgetExhaustedTitle": "花費預算已用完"
     },
-    "switchPreviewUnavailable": "無法開啟切換預覽，已取消本次切換。"
+    "switchPreviewUnavailable": "無法開啟切換預覽，已取消本次切換。",
+    "undo": "復原",
+    "switchUndone": "已復原切換",
+    "undoFailed": "復原失敗：{{error}}",
+    "nothingToUndo": "沒有可復原的切換",
+    "lowBalance": {
+      "title": "供應商餘額不足",
+      "body": "{{provider}}（{{app}}）餘額剩餘 {{remaining}}，低於門檻 {{threshold}}。",
+      "demoted": "路由將優先使用其他供應商。",
+      "blocked": "儲值前路由將略過它。"
+    }
   },
   "confirm": {
     "deleteProvider": "刪除供應商",
@@ -343,7 +353,8 @@
       "message": "「通用設定片段」可以在不同供應商之間共用外掛程式、環境變數等設定，避免切換供應商時遺失這些設定。\n\n使用方法：\n① 編輯供應商時點擊「編輯通用設定」→「從編輯內容擷取」\n② 新增供應商時勾選「套用通用設定」（預設已勾選）\n\n如果您新安裝了外掛程式或 Hook，請重新擷取一次通用設定。",
       "confirm": "我了解了",
       "saveFailed": "無法儲存「已閱讀此提示」的狀態：{{error}}"
-    }
+    },
+    "deleteProviderBindings": "它綁定了 {{n}} 個專案；刪除後這些綁定及寫入專案的金鑰也會一併移除：\n{{paths}}"
   },
   "settings": {
     "title": "設定",
@@ -967,6 +978,12 @@
         "passphraseMismatch": "本機的同步密語無法解鎖遠端資料，未上傳任何內容。請輸入其他裝置使用的密語，或重新初始化遠端。",
         "remoteUnencrypted": "本機已設定同步密語，但遠端資料未加密，因此未下載。請重新初始化遠端，以加密方式上傳本機資料。",
         "manifestAuthFailed": "遠端同步資料未通過完整性檢查（可能遭竄改），未套用任何資料。"
+      },
+      "newRemote": {
+        "title": "加密這個同步遠端？",
+        "description": "新的同步遠端預設使用端對端加密：設定一個同步密碼，伺服器只保存密文。所有同步的裝置都需要相同的密碼。",
+        "encrypt": "加密並儲存",
+        "optOut": "不加密儲存"
       }
     },
     "remoteSnapshots": {
@@ -1014,7 +1031,8 @@
       "syncConflict": "同步衝突",
       "updateAvailable": "有可用更新",
       "switchFailed": "系統匣切換失敗",
-      "budgetAlert": "花費預算達到 80% / 100%"
+      "budgetAlert": "花費預算達到 80% / 100%",
+      "lowBalance": "供應商餘額低於門檻"
     },
     "density": "介面密度",
     "densityHint": "緊湊模式可顯示更多供應商，標題列更窄",
@@ -3418,7 +3436,8 @@
       "skill": "技能",
       "mcp": "MCP 伺服器"
     },
-    "openSetting": "設定項：{{name}}"
+    "openSetting": "設定項：{{name}}",
+    "undoLastSwitch": "復原上一次切換"
   },
   "shortcuts": {
     "title": "鍵盤快速鍵",

@@ -199,7 +199,7 @@ describe.each(CASES)("useSyncBackend($kind)", (c) => {
 
     await act(() => result.current.save());
 
-    expect(c.api.save).toHaveBeenCalledWith(expect.any(Object), false);
+    expect(c.api.save).toHaveBeenCalledWith(expect.any(Object), false, false);
     expect(c.api.test).toHaveBeenLastCalledWith(expect.any(Object), true);
     expect(result.current.dirty).toBe(false);
     expect(result.current.justSaved).toBe(true);
@@ -228,6 +228,7 @@ describe.each(CASES)("useSyncBackend($kind)", (c) => {
     expect(c.api.save).toHaveBeenCalledWith(
       expect.objectContaining({ [secretField]: "new-secret" }),
       true,
+      false,
     );
   });
 

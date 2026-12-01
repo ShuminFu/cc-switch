@@ -99,19 +99,26 @@ fn redact_file_texts(
     (before, after, diff)
 }
 
+impl SwitchPreviewFile {
+    /// Masks secrets in the texts and the diff (CCS-907).
+    pub fn redact_secrets(&mut self) {
+        let (before, after, diff) = redact_file_texts(
+            &self.path,
+            self.before.as_deref(),
+            self.after.as_deref(),
+            &self.diff,
+        );
+        self.before = before;
+        self.after = after;
+        self.diff = diff;
+    }
+}
+
 impl SwitchPreview {
     /// Masks secrets in every file of the preview (CCS-907).
     pub fn redact_secrets(&mut self) {
         for file in &mut self.files {
-            let (before, after, diff) = redact_file_texts(
-                &file.path,
-                file.before.as_deref(),
-                file.after.as_deref(),
-                &file.diff,
-            );
-            file.before = before;
-            file.after = after;
-            file.diff = diff;
+            file.redact_secrets();
         }
     }
 }
@@ -242,7 +249,7 @@ impl ProviderService {
     }
 }
 
-fn preview_file(path: PathBuf, content: Option<Vec<u8>>) -> SwitchPreviewFile {
+pub(crate) fn preview_file(path: PathBuf, content: Option<Vec<u8>>) -> SwitchPreviewFile {
     let before_bytes = std::fs::read(&path).ok();
     let display = path.to_string_lossy().to_string();
     let changed = before_bytes != content;

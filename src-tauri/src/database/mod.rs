@@ -29,6 +29,7 @@ mod migration;
 pub(crate) mod private_fs;
 pub(crate) mod provider_keys;
 pub(crate) mod read_pool;
+pub(crate) mod row_diff;
 mod schema;
 pub(crate) mod sync_bundle;
 pub(crate) mod sync_merge;

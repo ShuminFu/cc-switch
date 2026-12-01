@@ -95,7 +95,11 @@ export interface SyncCommands {
     result: RemoteSnapshotInfo | { empty: true };
   };
   s3_sync_save_settings: {
-    args: { settings: S3SyncSettings; passwordTouched: boolean };
+    args: {
+      settings: S3SyncSettings;
+      passwordTouched: boolean;
+      plaintextOptOut?: boolean;
+    };
     result: { success: boolean };
   };
   s3_sync_upload: {
@@ -127,7 +131,11 @@ export interface SyncCommands {
     result: RemoteSnapshotInfo | { empty: true };
   };
   webdav_sync_save_settings: {
-    args: { settings: WebDavSyncSettings; passwordTouched: boolean };
+    args: {
+      settings: WebDavSyncSettings;
+      passwordTouched: boolean;
+      plaintextOptOut?: boolean;
+    };
     result: { success: boolean };
   };
   webdav_sync_upload: {

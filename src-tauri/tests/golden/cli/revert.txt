@@ -1,0 +1,4 @@
+$ cc-switch revert <ENTRY>
+Reverted (1 app):
+  <ENTRY>  <TIME>  claude         Beta Relay (beta) -> Alpha (alpha)  [revert]
+[exit 0]

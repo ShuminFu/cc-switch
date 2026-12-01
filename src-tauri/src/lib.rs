@@ -414,6 +414,7 @@ pub fn run() {
             commands::remove_provider_from_live_config,
             commands::switch_provider,
             commands::preview_switch,
+            commands::preview_operation,
             commands::list_switch_history,
             commands::get_switch_history_diff,
             commands::revert_switch_history,

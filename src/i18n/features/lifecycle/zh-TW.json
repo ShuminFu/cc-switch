@@ -76,7 +76,8 @@
     "unbind": "移除綁定",
     "gitExcludeTitle": "避免 API 金鑰進入 git？",
     "gitExcludeMessage": "此專案是 git 儲存庫，cc-switch 要寫入的檔案（包含 API 金鑰）未被忽略。cc-switch 可以將其加入 .git/info/exclude（僅影響本機複本）；否則不會建立綁定。",
-    "gitExcludeConfirm": "排除並綁定"
+    "gitExcludeConfirm": "排除並綁定",
+    "stale": "綁定的供應商已不存在：在此目錄啟動的工作階段會失敗，請移除或重新綁定。"
   },
   "teamBundles": {
     "hint": "將供應商、MCP 伺服器和提示詞作為簽章檔案分享；匯入時會驗證簽章並逐項審查。",
