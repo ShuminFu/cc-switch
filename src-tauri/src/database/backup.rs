@@ -8,7 +8,7 @@ use crate::error::AppError;
 use chrono::{Local, Utc};
 use rusqlite::backup::Backup;
 use rusqlite::types::ValueRef;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -58,7 +58,87 @@ impl Database {
         // FIX-04: include request logs still queued in the batched writer.
         self.flush_usage_logs();
         let snapshot = self.snapshot_to_memory()?;
+        // SEC-08: device-local proxy tokens and the bind address never leave this
+        // machine. The snapshot is a private copy, so it can be edited freely.
+        Self::strip_device_local_state(&snapshot)?;
         Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
+    }
+
+    /// Remove device-local state from a snapshot about to be exported for sync
+    /// (SEC-08): proxy access / client tokens, the LAN switch, the bind address.
+    fn strip_device_local_state(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "settings")? {
+            for key in crate::proxy::access_token::DEVICE_LOCAL_SETTING_KEYS {
+                conn.execute("DELETE FROM settings WHERE key = ?1", [key])
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+        }
+        if Self::table_exists(conn, "proxy_config")?
+            && Self::has_column(conn, "proxy_config", "listen_address")?
+        {
+            conn.execute("UPDATE proxy_config SET listen_address = '127.0.0.1'", [])
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Carry this device's local state from `local` into the staged import (SEC-08):
+    /// whatever the snapshot says, the proxy tokens, LAN switch and bind address
+    /// stay as they are here.
+    fn keep_device_local_state(local: &Connection, staged: &Connection) -> Result<(), AppError> {
+        let db_err = |e: rusqlite::Error| AppError::Database(e.to_string());
+        if Self::table_exists(local, "settings")? && Self::table_exists(staged, "settings")? {
+            for key in crate::proxy::access_token::DEVICE_LOCAL_SETTING_KEYS {
+                staged
+                    .execute("DELETE FROM settings WHERE key = ?1", [key])
+                    .map_err(db_err)?;
+                let value: Option<String> = local
+                    .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                        r.get(0)
+                    })
+                    .optional()
+                    .map_err(db_err)?;
+                if let Some(value) = value {
+                    staged
+                        .execute(
+                            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                            rusqlite::params![key, value],
+                        )
+                        .map_err(db_err)?;
+                }
+            }
+        }
+        let has_address = |c: &Connection| -> Result<bool, AppError> {
+            Ok(Self::table_exists(c, "proxy_config")?
+                && Self::has_column(c, "proxy_config", "listen_address")?
+                && Self::has_column(c, "proxy_config", "app_type")?)
+        };
+        if has_address(local)? && has_address(staged)? {
+            let rows: Vec<(String, String)> = {
+                let mut stmt = local
+                    .prepare("SELECT app_type, listen_address FROM proxy_config")
+                    .map_err(db_err)?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(db_err)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(db_err)?;
+                rows
+            };
+            // Rows this device has no opinion on fall back to loopback.
+            staged
+                .execute("UPDATE proxy_config SET listen_address = '127.0.0.1'", [])
+                .map_err(db_err)?;
+            for (app, address) in rows {
+                staged
+                    .execute(
+                        "UPDATE proxy_config SET listen_address = ?1 WHERE app_type = ?2",
+                        rusqlite::params![address, app],
+                    )
+                    .map_err(db_err)?;
+            }
+        }
+        Ok(())
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
@@ -118,6 +198,8 @@ impl Database {
         let (_temp_file, temp_conn) = Self::stage_sql_import(sql_content)?;
         if let Some(local_snapshot) = local_snapshot.as_ref() {
             Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
+            // SEC-08: sync imports keep this device's tokens and bind address.
+            Self::keep_device_local_state(local_snapshot, &temp_conn)?;
         }
 
         // 使用 Backup 将临时库原子写回主库
@@ -131,6 +213,10 @@ impl Database {
         }
         // FIX-04: the backup API bypasses the update hook.
         self.bump_routing_generation();
+        // SEC-08: refresh the in-memory install token from the (preserved) row.
+        if let Err(e) = crate::proxy::access_token::init(self) {
+            log::warn!("reloading the proxy access token after import failed: {e}");
+        }
         // FEAT-01: imported snapshots carry credentials inline; move them to
         // the vault.
         if let Err(e) = self.seal_all_secrets() {
@@ -846,6 +932,95 @@ mod tests {
     use crate::error::AppError;
     use crate::settings::{update_settings, AppSettings};
     use serial_test::serial;
+
+    /// SEC-08: proxy tokens, the LAN switch and the bind address are device-local:
+    /// not exported for sync, and kept on import even from a snapshot that has them.
+    #[test]
+    fn sec08_sync_keeps_device_local_tokens_and_bind_address() -> Result<(), AppError> {
+        let seed = |db: &Database, token: &str, client: &str, lan: &str, addr: &str| {
+            db.set_setting("proxy_access_token", token).unwrap();
+            db.set_setting("proxy_client_tokens", client).unwrap();
+            db.set_setting("proxy_allow_lan_clients", lan).unwrap();
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE proxy_config SET listen_address = ?1", [addr])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('p', 'claude', 'P', '{}', '{}')",
+                [],
+            )
+            .unwrap();
+        };
+        let remote = Database::memory()?;
+        seed(
+            &remote,
+            "PROXY_MANAGED-remote-token",
+            r#"[{"id":"r","name":"phone","token":"ccs-client-remote","createdAt":1}]"#,
+            "true",
+            "0.0.0.0",
+        );
+        let local = Database::memory()?;
+        seed(
+            &local,
+            "PROXY_MANAGED-local-token",
+            r#"[{"id":"l","name":"tablet","token":"ccs-client-local","createdAt":2}]"#,
+            "false",
+            "127.0.0.1",
+        );
+        {
+            let conn = crate::database::lock_conn!(local.conn);
+            conn.execute(
+                "UPDATE proxy_config SET listen_address = '192.168.1.5' WHERE app_type = 'codex'",
+                [],
+            )?;
+        }
+
+        // Excluded from the sync export.
+        let sync_sql = remote.export_sql_string_for_sync()?;
+        for leaked in [
+            "PROXY_MANAGED-remote-token",
+            "ccs-client-remote",
+            "proxy_allow_lan_clients",
+            "0.0.0.0",
+        ] {
+            assert!(
+                !sync_sql.contains(leaked),
+                "{leaked} leaked into sync export"
+            );
+        }
+
+        // Preserved on import, even from a full export (older peers) carrying them.
+        let full_sql = remote.export_sql_string()?;
+        assert!(full_sql.contains("PROXY_MANAGED-remote-token"));
+        for sql in [&sync_sql, &full_sql] {
+            local.import_sql_string_for_sync(sql)?;
+            assert_eq!(
+                local.get_setting("proxy_access_token")?.as_deref(),
+                Some("PROXY_MANAGED-local-token")
+            );
+            assert!(local
+                .get_setting("proxy_client_tokens")?
+                .is_some_and(|v| v.contains("ccs-client-local") && !v.contains("remote")));
+            assert_eq!(
+                local.get_setting("proxy_allow_lan_clients")?.as_deref(),
+                Some("false")
+            );
+            let conn = crate::database::lock_conn!(local.conn);
+            let addrs: Vec<(String, String)> = conn
+                .prepare("SELECT app_type, listen_address FROM proxy_config ORDER BY app_type")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            for (app, addr) in addrs {
+                let expected = if app == "codex" {
+                    "192.168.1.5"
+                } else {
+                    "127.0.0.1"
+                };
+                assert_eq!(addr, expected, "{app}");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn sync_import_preserves_local_only_tables() -> Result<(), AppError> {
