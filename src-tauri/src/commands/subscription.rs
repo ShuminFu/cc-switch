@@ -24,11 +24,10 @@ pub async fn get_subscription_quota(
     let inner = crate::services::subscription::get_subscription_quota(&tool).await;
     if let Ok(snapshot) = &inner {
         if let Ok(app_type) = AppType::from_str(&tool) {
-            let payload = serde_json::json!({
-                "kind": "subscription",
-                "appType": app_type.as_str(),
-                "data": snapshot,
-            });
+            let payload = crate::ui_events::UsageCacheUpdatedPayload::Subscription {
+                app_type: app_type.clone(),
+                data: snapshot.clone(),
+            };
             if let Err(e) = app.emit("usage-cache-updated", payload) {
                 log::error!("emit usage-cache-updated (subscription) 失败: {e}");
             }

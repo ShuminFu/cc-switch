@@ -3588,13 +3588,12 @@
     "provider": "Provider",
     "attachScript": "Use for provider",
     "scriptAttached": "Usage script attached",
-    "vendorKeys": "Trusted vendor keys",
-    "vendorKeysHint": "Only packs signed with one of these minisign keys can be installed. Add a vendor's key only if you trust that vendor.",
-    "builtinKey": "Built-in",
-    "removeKey": "Remove key",
-    "keyName": "Vendor name",
-    "publicKey": "minisign public key",
-    "trustKey": "Trust key"
+    "trustedKeysMoved": "Signing keys for packs are managed in Settings → Configuration lifecycle → Trusted signing keys.",
+    "downgradeWarning": "The installed version {{installed}} is newer than {{version}}. Installing replaces it with the older version.",
+    "confirmDowngrade": "Install the older version anyway",
+    "scriptsOutdated": "{{count}} attached usage script(s) come from an older version of this pack ({{providers}}).",
+    "updateScripts": "Update attached scripts ({{count}})",
+    "scriptsUpdated": "Updated {{updated}} attached script(s); {{skipped}} edited script(s) left unchanged"
   },
   "routing": {
     "inspectorLabel": "Routing:",

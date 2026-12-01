@@ -14,6 +14,7 @@ import { emitTauriEvent, tauriListenerCount } from "../msw/tauriMocks";
 import { useEnLocale } from "../utils/enLocale";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import healthDashboardEn from "@/i18n/features/healthDashboard/en.json";
+import type { AppId } from "@/lib/api/types";
 import type {
   ProviderHealthDashboard as Dashboard,
   ProviderHealthRow,
@@ -52,11 +53,11 @@ vi.mock("@/lib/query/queries", () => ({
 import { ProviderHealthDashboard } from "@/components/health/ProviderHealthDashboard";
 import { useProxyEvents } from "@/hooks/useProxyEvents";
 
-const APPS = ["claude", "codex", "gemini"];
+const APPS: AppId[] = ["claude", "codex", "gemini"];
 const PER_APP = 10;
 
 function row(
-  appType: string,
+  appType: AppId,
   i: number,
   over: Partial<ProviderHealthRow> = {},
 ): ProviderHealthRow {

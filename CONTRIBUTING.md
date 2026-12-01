@@ -53,7 +53,7 @@ pnpm dev
 | `pnpm check:docs`      | Guides and user manual in English, Chinese and Japanese; paths in this file exist                             |
 | `pnpm check:comments`  | Comments in added lines are English                                                                           |
 | `pnpm check:bundle`    | Startup JavaScript budget (after `pnpm build:renderer`)                                                       |
-| `pnpm gen:ipc-types`   | Regenerate `src/types/generated/ipc.ts` after changing Rust IPC types                                         |
+| `pnpm gen:ipc-types`   | Regenerate `src/types/generated/{ipc,commands}.ts` after changing Rust IPC types or command signatures        |
 | `pnpm test:coverage`   | Unit tests with coverage                                                                                      |
 | `pnpm test:e2e`        | Desktop UI e2e suite (see `e2e/smoke.test.mjs` for prerequisites)                                             |
 
@@ -195,7 +195,7 @@ pnpm dev
 | `pnpm check:docs`      | 检查指南和用户手册都有英文、中文、日文版本，且本文提到的路径都存在                                      |
 | `pnpm check:comments`  | 新增代码行中的注释使用英文                                                                              |
 | `pnpm check:bundle`    | 启动 JavaScript 体积预算（需先执行 `pnpm build:renderer`）                                              |
-| `pnpm gen:ipc-types`   | 修改 Rust IPC 类型后重新生成 `src/types/generated/ipc.ts`                                               |
+| `pnpm gen:ipc-types`   | 修改 Rust IPC 类型或命令签名后重新生成 `src/types/generated/{ipc,commands}.ts`                            |
 | `pnpm test:coverage`   | 运行单元测试并生成覆盖率报告                                                                            |
 | `pnpm test:e2e`        | 桌面 UI 端到端测试（前置条件见 `e2e/smoke.test.mjs`）                                                   |
 

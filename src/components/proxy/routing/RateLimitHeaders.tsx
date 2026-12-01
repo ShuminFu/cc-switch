@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { routingApi } from "@/lib/api/routing";
@@ -13,7 +14,7 @@ export function RateLimitHeaders({
   providerNames,
   proxyRunning,
 }: {
-  appType: string;
+  appType: AppId;
   providerNames: Record<string, string>;
   proxyRunning: boolean;
 }) {

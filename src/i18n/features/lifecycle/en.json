@@ -90,12 +90,10 @@
     "providers": "Providers",
     "prompts": "Prompts",
     "mcpServers": "MCP servers",
-    "includeSecrets": "Include API keys and MCP environment values (anyone with the file can read them)",
+    "includeSecrets": "Include API keys and MCP environment values (the file is encrypted with a passphrase)",
     "export_one": "Export {{count}} item",
     "export_other": "Export {{count}} items",
     "exported": "Signed bundle saved",
-    "trustedKeys": "Trusted signers",
-    "untrust": "Stop trusting this signer",
     "reviewTitle": "Import “{{name}}”",
     "reviewDescription": "The signature is valid. Review everything the bundle adds before importing.",
     "signedByYou": "Signed with your own key ({{keyId}}).",
@@ -109,7 +107,12 @@
     "routingExport": "Routing rules and aliases of this app",
     "routingSummary": "{{rules}} rule(s), {{aliases}} alias(es)",
     "routingReplaces": "Importing replaces this app's routing rules and aliases; budgets and limits stay as they are. Not selected by default.",
-    "routingAnyProvider": "usual providers"
+    "routingAnyProvider": "usual providers",
+    "passphrase": "Bundle passphrase",
+    "passphraseHint": "At least {{min}} characters. Share it with the recipients separately; without it the bundle cannot be opened.",
+    "exportedEncrypted": "Signed and encrypted bundle saved",
+    "encryptedBundle": "This bundle is encrypted. Enter its passphrase:",
+    "unlock": "Open"
   },
   "secretReveal": {
     "reveal": "Reveal secrets",
@@ -117,6 +120,21 @@
     "confirmTitle": "Show API keys in clear text?",
     "confirmMessage": "API keys and tokens in these files are masked. Revealing shows them in full on screen, where they can end up in screenshots or screen shares.",
     "confirm": "Reveal"
+  },
+  "trustedKeys": {
+    "title": "Trusted signing keys",
+    "hint": "minisign keys whose team bundles and preset packs you trust. Removing a key revokes it for both.",
+    "none": "No trusted keys yet",
+    "builtin": "Built-in",
+    "remove": "Remove {{name}}",
+    "name": "Name",
+    "publicKey": "minisign public key",
+    "purposeLabel": "Trusted for",
+    "add": "Trust key",
+    "purpose": {
+      "bundle": "Team bundles",
+      "pack": "Preset packs"
+    }
   },
   "operationPreview": {
     "title": "Changes this makes",

@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
@@ -99,7 +100,7 @@ export function useSetProxyTakeoverForApp() {
 
   return useMutation({
     meta: SILENT_MUTATION,
-    mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
+    mutationFn: ({ appType, enabled }: { appType: AppId; enabled: boolean }) =>
       proxyApi.setProxyTakeoverForApp(appType, enabled),
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -125,7 +126,7 @@ export function useSwitchProxyProvider() {
       appType,
       providerId,
     }: {
-      appType: string;
+      appType: AppId;
       providerId: string;
     }) => proxyApi.switchProxyProvider(appType, providerId),
     onSuccess: (_, variables) => {
@@ -217,7 +218,7 @@ export function useUpdateGlobalProxyConfig() {
 /**
  * 获取指定应用的代理配置
  */
-export function useAppProxyConfig(appType: string) {
+export function useAppProxyConfig(appType: AppId) {
   return useQuery({
     queryKey: queryKeys.proxy.appConfig(appType),
     queryFn: () => proxyApi.getProxyConfigForApp(appType),

@@ -426,7 +426,10 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
         // 通知主窗口刷新（profileId=null 表示该分组已清除当前项目）
         if let Err(e) = app.emit(
             "profile-applied",
-            serde_json::json!({ "profileId": null, "scope": scope.as_str() }),
+            crate::ui_events::ProfileAppliedPayload {
+                profile_id: None,
+                scope,
+            },
         ) {
             log::error!("发射 profile-applied 事件失败: {e}");
         }
@@ -535,7 +538,6 @@ fn handle_auto_click<R: tauri::Runtime>(
     app_type: &AppType,
 ) -> Result<(), AppError> {
     if let Some(app_state) = app.try_state::<AppState>() {
-        let app_type_str = app_type.as_str();
         let previous = crate::settings::get_effective_current_provider(&app_state.db, app_type)
             .ok()
             .flatten();
@@ -559,12 +561,12 @@ fn handle_auto_click<R: tauri::Runtime>(
             ),
         );
 
-        let event_data = serde_json::json!({
-            "appType": app_type_str,
-            "proxyEnabled": true,
-            "autoFailoverEnabled": true,
-            "providerId": p1_provider_id
-        });
+        let event_data = crate::ui_events::ProxyFlagsChangedPayload {
+            app_type: app_type.clone(),
+            proxy_enabled: true,
+            auto_failover_enabled: true,
+            provider_id: p1_provider_id.to_string(),
+        };
         if let Err(e) = app.emit("proxy-flags-changed", event_data) {
             log::error!("发射 proxy-flags-changed 事件失败: {e}");
         }
@@ -608,8 +610,6 @@ fn handle_provider_click<R: tauri::Runtime>(
     provider_id: &str,
 ) -> Result<(), AppError> {
     if let Some(app_state) = app.try_state::<AppState>() {
-        let app_type_str = app_type.as_str();
-
         // 切换供应商（关闭 auto_failover；失败时恢复原 failover 状态）。
         // 需要本地路由的供应商也不在这里自动启动代理，由用户在页面/设置中手动开启。
         let proxy_enabled = match switch_provider_from_tray(
@@ -620,11 +620,11 @@ fn handle_provider_click<R: tauri::Runtime>(
         ) {
             Ok(outcome) => {
                 if !outcome.warnings.is_empty() {
-                    let payload = serde_json::json!({
-                        "appType": app_type_str,
-                        "providerId": provider_id,
-                        "warnings": outcome.warnings,
-                    });
+                    let payload = crate::ui_events::TraySwitchWarningsPayload {
+                        app_type: app_type.clone(),
+                        provider_id: provider_id.to_string(),
+                        warnings: outcome.warnings,
+                    };
                     if let Err(e) = app.emit("tray-switch-warnings", payload) {
                         log::error!("发射 tray-switch-warnings 事件失败: {e}");
                     }
@@ -634,11 +634,11 @@ fn handle_provider_click<R: tauri::Runtime>(
             Err(err) => {
                 // The tray has no window to show the error in: the frontend
                 // shows a toast for this event (CCS-524).
-                let payload = serde_json::json!({
-                    "appType": app_type_str,
-                    "providerId": provider_id,
-                    "error": err.to_string(),
-                });
+                let payload = crate::ui_events::TraySwitchFailedPayload {
+                    app_type: app_type.clone(),
+                    provider_id: provider_id.to_string(),
+                    error: err.to_string(),
+                };
                 if let Err(e) = app.emit("tray-switch-failed", payload) {
                     log::error!("发射 tray-switch-failed 事件失败: {e}");
                 }
@@ -648,12 +648,12 @@ fn handle_provider_click<R: tauri::Runtime>(
 
         // The post-switch hook already emitted provider-switched and rebuilt
         // the tray menu (CCS-1201); the failover flag changed here.
-        let event_data = serde_json::json!({
-            "appType": app_type_str,
-            "proxyEnabled": proxy_enabled,
-            "autoFailoverEnabled": false,
-            "providerId": provider_id
-        });
+        let event_data = crate::ui_events::ProxyFlagsChangedPayload {
+            app_type: app_type.clone(),
+            proxy_enabled,
+            auto_failover_enabled: false,
+            provider_id: provider_id.to_string(),
+        };
         if let Err(e) = app.emit("proxy-flags-changed", event_data) {
             log::error!("发射 proxy-flags-changed 事件失败: {e}");
         }

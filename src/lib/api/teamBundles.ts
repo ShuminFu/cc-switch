@@ -8,38 +8,40 @@ export type {
   TeamBundle,
   TeamBundleImportResult,
   TeamBundlePreview,
-  TrustedBundleKey,
 } from "@/types/generated/ipc";
 
 export const teamBundlesApi = {
   getSigningKey: () => typedInvoke("get_bundle_signing_key"),
   generateSigningKey: () => typedInvoke("generate_bundle_signing_key"),
-  listTrustedKeys: () => typedInvoke("list_trusted_bundle_keys"),
-  removeTrustedKey: (keyId: string) =>
-    typedInvoke("remove_trusted_bundle_key", { keyId }),
   export: (
     path: string,
     name: string,
     selection: BundleSelection,
     includeSecrets: boolean,
+    passphrase?: string,
   ) =>
     typedInvoke("export_team_bundle", {
       path,
       name,
       selection,
       includeSecrets,
+      passphrase,
     }),
-  preview: (path: string) => typedInvoke("preview_team_bundle", { path }),
+  /** An encrypted bundle (CCS-1317) needs its passphrase. */
+  preview: (path: string, passphrase?: string) =>
+    typedInvoke("preview_team_bundle", { path, passphrase }),
   import: (
     path: string,
     selection: BundleSelection,
     trustSigner: boolean,
     allowUnusualEnv: boolean,
+    passphrase?: string,
   ) =>
     typedInvoke("import_team_bundle", {
       path,
       selection,
       trustSigner,
       allowUnusualEnv,
+      passphrase,
     }),
 };

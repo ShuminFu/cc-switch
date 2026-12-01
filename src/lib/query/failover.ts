@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { failoverApi } from "@/lib/api/failover";
 import { proxyApi } from "@/lib/api/proxy";
@@ -30,7 +31,7 @@ export function useProxyRunningFromCache(): boolean {
  * Disabled while the proxy is off; refreshed by `provider-health-changed`
  * events, with a 30 s fallback poll only while the window is visible.
  */
-export function useAllProviderHealth(appType: string, enabled = true) {
+export function useAllProviderHealth(appType: AppId, enabled = true) {
   return useQuery({
     queryKey: queryKeys.providerHealth.list(appType),
     queryFn: () => failoverApi.getAllProviderHealth(appType),
@@ -44,7 +45,7 @@ export function useAllProviderHealth(appType: string, enabled = true) {
 /**
  * 获取供应商健康状态（从批量查询中选取；代理未运行时不发起任何请求）
  */
-export function useProviderHealth(providerId: string, appType: string) {
+export function useProviderHealth(providerId: string, appType: AppId) {
   const isProxyRunning = useProxyRunningFromCache();
   const query = useAllProviderHealth(appType, isProxyRunning && !!providerId);
   return {
@@ -68,7 +69,7 @@ export function useResetCircuitBreaker() {
       appType,
     }: {
       providerId: string;
-      appType: string;
+      appType: AppId;
     }) => failoverApi.resetCircuitBreaker(providerId, appType),
     onSuccess: (_, variables) => {
       // 刷新健康状态
@@ -119,7 +120,7 @@ export function useUpdateCircuitBreakerConfig() {
  */
 export function useCircuitBreakerStats(
   providerId: string,
-  appType: string,
+  appType: AppId,
   { enabled = true }: { enabled?: boolean } = {},
 ) {
   return useQuery({
@@ -136,7 +137,7 @@ export function useCircuitBreakerStats(
 /**
  * 获取故障转移队列
  */
-export function useFailoverQueue(appType: string) {
+export function useFailoverQueue(appType: AppId) {
   return useQuery({
     queryKey: queryKeys.failover.queue(appType),
     queryFn: () => failoverApi.getFailoverQueue(appType),
@@ -147,7 +148,7 @@ export function useFailoverQueue(appType: string) {
 /**
  * 获取可添加到队列的供应商
  */
-export function useAvailableProvidersForFailover(appType: string) {
+export function useAvailableProvidersForFailover(appType: AppId) {
   return useQuery({
     queryKey: queryKeys.failover.availableProviders(appType),
     queryFn: () => failoverApi.getAvailableProvidersForFailover(appType),
@@ -167,7 +168,7 @@ export function useAddToFailoverQueue() {
       appType,
       providerId,
     }: {
-      appType: string;
+      appType: AppId;
       providerId: string;
     }) => failoverApi.addToFailoverQueue(appType, providerId),
     onSuccess: (_, variables) => {
@@ -196,7 +197,7 @@ export function useRemoveFromFailoverQueue() {
       appType,
       providerId,
     }: {
-      appType: string;
+      appType: AppId;
       providerId: string;
     }) => failoverApi.removeFromFailoverQueue(appType, providerId),
     onSuccess: (_, variables) => {
@@ -229,7 +230,7 @@ export function useRemoveFromFailoverQueue() {
 /**
  * 获取指定应用的自动故障转移开关状态
  */
-export function useAutoFailoverEnabled(appType: string) {
+export function useAutoFailoverEnabled(appType: AppId) {
   return useQuery({
     queryKey: queryKeys.failover.autoEnabled(appType),
     queryFn: () => failoverApi.getAutoFailoverEnabled(appType),
@@ -247,7 +248,7 @@ export function useSetAutoFailoverEnabled() {
 
   return useMutation({
     meta: SILENT_MUTATION,
-    mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
+    mutationFn: ({ appType, enabled }: { appType: AppId; enabled: boolean }) =>
       failoverApi.setAutoFailoverEnabled(appType, enabled),
 
     // 乐观更新

@@ -1,4 +1,5 @@
 import { typedInvoke } from "./commands";
+import type { AppId } from "./types";
 import type {
   ProxyConfig,
   ProxyStatus,
@@ -45,10 +46,7 @@ export const proxyApi = {
   },
 
   // 代理模式下切换供应商
-  async switchProxyProvider(
-    appType: string,
-    providerId: string,
-  ): Promise<void> {
+  async switchProxyProvider(appType: AppId, providerId: string): Promise<void> {
     return typedInvoke("switch_proxy_provider", { appType, providerId });
   },
 
@@ -93,7 +91,7 @@ export const proxyApi = {
 
   // 为指定应用开启/关闭接管
   async setProxyTakeoverForApp(
-    appType: string,
+    appType: AppId,
     enabled: boolean,
   ): Promise<void> {
     return typedInvoke("set_proxy_takeover_for_app", { appType, enabled });
@@ -124,7 +122,7 @@ export const proxyApi = {
   },
 
   // 获取指定应用的代理配置
-  async getProxyConfigForApp(appType: string): Promise<AppProxyConfig> {
+  async getProxyConfigForApp(appType: AppId): Promise<AppProxyConfig> {
     return typedInvoke("get_proxy_config_for_app", { appType });
   },
 
@@ -136,25 +134,22 @@ export const proxyApi = {
   // ========== 计费默认配置 API ==========
 
   // 获取默认成本倍率
-  async getDefaultCostMultiplier(appType: string): Promise<string> {
+  async getDefaultCostMultiplier(appType: AppId): Promise<string> {
     return typedInvoke("get_default_cost_multiplier", { appType });
   },
 
   // 设置默认成本倍率
-  async setDefaultCostMultiplier(
-    appType: string,
-    value: string,
-  ): Promise<void> {
+  async setDefaultCostMultiplier(appType: AppId, value: string): Promise<void> {
     return typedInvoke("set_default_cost_multiplier", { appType, value });
   },
 
   // 获取计费模式来源
-  async getPricingModelSource(appType: string): Promise<string> {
+  async getPricingModelSource(appType: AppId): Promise<string> {
     return typedInvoke("get_pricing_model_source", { appType });
   },
 
   // 设置计费模式来源
-  async setPricingModelSource(appType: string, value: string): Promise<void> {
+  async setPricingModelSource(appType: AppId, value: string): Promise<void> {
     return typedInvoke("set_pricing_model_source", { appType, value });
   },
 };

@@ -40,7 +40,9 @@ const rawErrorMessage = (error: unknown): string => {
       return payload;
     }
     if (payload && typeof payload === "object") {
-      const payloadObj = payload as Record<string, unknown>;
+      const payloadObj: Record<string, unknown> = Object.fromEntries(
+        Object.entries(payload),
+      );
       const payloadCandidate =
         payloadObj.message ?? payloadObj.error ?? payloadObj.detail;
       if (typeof payloadCandidate === "string" && payloadCandidate.trim()) {

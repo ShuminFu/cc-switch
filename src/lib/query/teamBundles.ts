@@ -12,12 +12,6 @@ export const signingKeyOptions = () =>
     queryFn: () => teamBundlesApi.getSigningKey(),
   });
 
-export const trustedKeysOptions = () =>
-  queryOptions({
-    queryKey: queryKeys.teamBundles.trustedKeys,
-    queryFn: () => teamBundlesApi.listTrustedKeys(),
-  });
-
 export const bundlePromptsOptions = (app: AppId) =>
   queryOptions({
     queryKey: queryKeys.teamBundles.prompts(app),

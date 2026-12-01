@@ -16,12 +16,9 @@ const listenSpy = vi.hoisted(() => ({ calls: [] as string[] }));
 vi.mock("@/lib/safeListen", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/safeListen")>();
   return {
-    safeListen: (
-      event: string,
-      handler: Parameters<typeof actual.safeListen>[1],
-    ) => {
-      listenSpy.calls.push(event);
-      return actual.safeListen(event, handler);
+    typedListen: (...args: Parameters<typeof actual.typedListen>) => {
+      listenSpy.calls.push(args[0]);
+      return actual.typedListen(...args);
     },
   };
 });

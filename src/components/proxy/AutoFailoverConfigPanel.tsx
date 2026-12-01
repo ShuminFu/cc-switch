@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,7 @@ import { toast } from "sonner";
 import { useAppProxyConfig, useUpdateAppProxyConfig } from "@/lib/query/proxy";
 
 export interface AutoFailoverConfigPanelProps {
-  appType: string;
+  appType: AppId;
   disabled?: boolean;
 }
 

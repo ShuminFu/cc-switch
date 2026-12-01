@@ -15,6 +15,7 @@ import type { SwitchPreviewMode } from "@/types";
 import { SwitchHistoryTimeline } from "./SwitchHistoryTimeline";
 import { ProjectBindingsSection } from "./ProjectBindingsSection";
 import { TeamBundlesSection } from "./TeamBundlesSection";
+import { TrustedKeysSection } from "./TrustedKeysSection";
 
 interface ConfigLifecycleSectionProps {
   settings: SettingsFormState;
@@ -101,6 +102,8 @@ export function ConfigLifecycleSection({
       </div>
 
       <TeamBundlesSection />
+
+      <TrustedKeysSection />
 
       <SwitchHistoryTimeline
         retain={settings.switchHistoryRetain}

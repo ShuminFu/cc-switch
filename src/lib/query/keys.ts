@@ -35,9 +35,12 @@ export const queryKeys = {
       ["switchHistory", "diff", id, reveal] as const,
   },
   projectBindings: ["projectBindings"] as const,
+  /** The one trust store for bundle and pack signing keys (CCS-1204). */
+  trustedKeys: ["trustedKeys"] as const,
+  /** Provider keys the keychain cannot resolve (CCS-1318). */
+  unresolvedKeyRefs: ["unresolvedKeyRefs"] as const,
   teamBundles: {
     signingKey: ["teamBundles", "signingKey"] as const,
-    trustedKeys: ["teamBundles", "trustedKeys"] as const,
     prompts: (appId: string) => ["teamBundles", "prompts", appId] as const,
   },
   opencodeLiveProviderIds: ["opencodeLiveProviderIds"] as const,
@@ -86,8 +89,8 @@ export const queryKeys = {
   packs: {
     all: ["packs"] as const,
     installed: ["packs", "installed"] as const,
+    outdatedScripts: ["packs", "outdatedScripts"] as const,
     presets: ["packs", "presets"] as const,
-    vendorKeys: ["packs", "vendorKeys"] as const,
     preview: (url: string) => ["packs", "preview", url] as const,
   },
 

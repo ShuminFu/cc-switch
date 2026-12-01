@@ -20,7 +20,7 @@
 //! Without a running app (the CLI in direct mode, tests) only the history
 //! and the recent providers are written.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::app_config::AppType;
 use crate::services::switch_history::{SwitchHistoryEntry, SwitchSource};
@@ -90,7 +90,20 @@ pub struct PostSwitchEffects {
     pub event: Value,
 }
 
-/// The `provider-switched` payload: the same shape for every entry point.
+/// The `provider-switched` payload: the same shape for every entry point
+/// (typed for the generated frontend event map, CCS-1206).
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSwitchedPayload {
+    pub app_type: AppType,
+    pub provider_id: String,
+    pub proxy_enabled: bool,
+    pub auto_failover_enabled: bool,
+    pub source: SwitchSource,
+}
+
+/// The `provider-switched` payload as JSON.
 pub fn event_payload(
     state: &AppState,
     app: &AppType,
@@ -105,13 +118,14 @@ pub fn event_payload(
             .flatten()
             .unwrap_or_default(),
     };
-    json!({
-        "appType": app.as_str(),
-        "providerId": provider_id,
-        "proxyEnabled": proxy_enabled,
-        "autoFailoverEnabled": auto_failover_enabled,
-        "source": source,
+    serde_json::to_value(ProviderSwitchedPayload {
+        app_type: app.clone(),
+        provider_id,
+        proxy_enabled,
+        auto_failover_enabled,
+        source,
     })
+    .unwrap_or(Value::Null)
 }
 
 /// The post-switch hook: recent providers, the event and the tray.

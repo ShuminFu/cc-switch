@@ -90,12 +90,10 @@
     "providers": "Anbieter",
     "prompts": "Eingabeaufforderungen",
     "mcpServers": "MCP-Server",
-    "includeSecrets": "API-Schlüssel und MCP-Umgebungswerte einschließen (jeder mit der Datei kann sie lesen)",
+    "includeSecrets": "API-Schlüssel und MCP-Umgebungswerte einschließen (die Datei wird mit einer Passphrase verschlüsselt)",
     "export_one": "{{count}} Eintrag exportieren",
     "export_other": "{{count}} Einträge exportieren",
     "exported": "Signiertes Paket gespeichert",
-    "trustedKeys": "Vertrauenswürdige Signierende",
-    "untrust": "Diesem Signierenden nicht mehr vertrauen",
     "reviewTitle": "„{{name}}“ importieren",
     "reviewDescription": "Die Signatur ist gültig. Prüfen Sie vor dem Import alles, was das Paket hinzufügt.",
     "signedByYou": "Mit Ihrem eigenen Schlüssel signiert ({{keyId}}).",
@@ -109,7 +107,12 @@
     "routingExport": "Routing-Regeln und Aliasse dieser App",
     "routingSummary": "{{rules}} Regel(n), {{aliases}} Alias(se)",
     "routingReplaces": "Der Import ersetzt die Routing-Regeln und Aliasse dieser App; Budgets und Limits bleiben unverändert. Standardmäßig nicht ausgewählt.",
-    "routingAnyProvider": "übliche Anbieter"
+    "routingAnyProvider": "übliche Anbieter",
+    "passphrase": "Paket-Passphrase",
+    "passphraseHint": "Mindestens {{min}} Zeichen. Teile sie den Empfängern getrennt mit; ohne sie lässt sich das Paket nicht öffnen.",
+    "exportedEncrypted": "Signiertes und verschlüsseltes Paket gespeichert",
+    "encryptedBundle": "Dieses Paket ist verschlüsselt. Gib seine Passphrase ein:",
+    "unlock": "Öffnen"
   },
   "secretReveal": {
     "reveal": "Geheimnisse anzeigen",
@@ -117,6 +120,21 @@
     "confirmTitle": "API-Schlüssel im Klartext anzeigen?",
     "confirmMessage": "API-Schlüssel und Tokens in diesen Dateien sind maskiert. Beim Anzeigen erscheinen sie vollständig auf dem Bildschirm und können in Screenshots oder Bildschirmfreigaben landen.",
     "confirm": "Anzeigen"
+  },
+  "trustedKeys": {
+    "title": "Vertrauenswürdige Signaturschlüssel",
+    "hint": "minisign-Schlüssel, deren Team-Bundles und Preset-Pakete du vertraust. Das Entfernen eines Schlüssels widerruft ihn für beides.",
+    "none": "Noch keine vertrauenswürdigen Schlüssel",
+    "builtin": "Integriert",
+    "remove": "{{name}} entfernen",
+    "name": "Bezeichnung",
+    "publicKey": "minisign-Public-Key",
+    "purposeLabel": "Vertraut für",
+    "add": "Schlüssel vertrauen",
+    "purpose": {
+      "bundle": "Team-Bundles",
+      "pack": "Preset-Pakete"
+    }
   },
   "operationPreview": {
     "title": "Diese Änderungen werden vorgenommen",

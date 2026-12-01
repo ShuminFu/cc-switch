@@ -4,7 +4,7 @@
 // - `react-hooks/rules-of-hooks` is an error from day one.
 // - `jsx-a11y` recommended rules are enforced (CCS-127).
 // - Raw `invoke` from `@tauri-apps/api/core` is only allowed inside
-//   `src/lib/api/commands.ts` (typedInvoke); everything else goes through
+//   `src/lib/api/commands/index.ts` (typedInvoke); everything else goes through
 //   the typed command map (CCS-214).
 // - No warnings are baselined: hooks deps, `any` and unused vars are errors.
 import js from "@eslint/js";
@@ -33,7 +33,7 @@ const CODEX_1M_CONTEXT_EXCEPTION = {
 };
 
 const RAW_INVOKE_MESSAGE =
-  "Call Tauri commands through typedInvoke (src/lib/api/commands.ts) instead of importing `invoke` directly.";
+  "Call Tauri commands through typedInvoke (src/lib/api/commands/index.ts) instead of importing `invoke` directly.";
 
 // CCS-1025: useAppMutation silences the global error toast for mutations
 // that report failures in their own onError.
@@ -50,7 +50,7 @@ const RAW_LISTEN_RESTRICTION = {
   name: "@tauri-apps/api/event",
   importNames: ["listen", "once"],
   message:
-    "Subscribe with useTauriEvent (@/hooks/useTauriEvent) or safeListen (@/lib/safeListen), which handle a failed subscription.",
+    "Subscribe with useTauriEvent (@/hooks/useTauriEvent) or typedListen (@/lib/safeListen), which type the payload from the generated event map and handle a failed subscription.",
 };
 
 // CCS-1102: the app renders inside <LazyMotion features={domAnimation}
@@ -512,7 +512,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/lib/api/commands.ts"],
+    files: ["src/lib/api/commands/index.ts"],
     rules: {
       "no-restricted-imports": "off",
     },

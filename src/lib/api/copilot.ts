@@ -29,7 +29,7 @@ export type {
  * @returns 设备码响应，包含用户码和验证 URL
  */
 export async function copilotStartDeviceFlow(): Promise<CopilotDeviceCodeResponse> {
-  return typedInvoke("copilot_start_device_flow");
+  return typedInvoke("copilot_start_device_flow", {});
 }
 
 /**

@@ -3588,13 +3588,12 @@
     "provider": "プロバイダー",
     "attachScript": "このプロバイダーで使う",
     "scriptAttached": "使用量スクリプトを設定しました",
-    "vendorKeys": "信頼するベンダー鍵",
-    "vendorKeysHint": "これらの minisign 鍵で署名されたパックのみインストールできます。信頼できるベンダーの鍵だけを追加してください。",
-    "builtinKey": "組み込み",
-    "removeKey": "鍵を削除",
-    "keyName": "ベンダー名",
-    "publicKey": "minisign 公開鍵",
-    "trustKey": "鍵を信頼"
+    "trustedKeysMoved": "パックの署名鍵は「設定 → 設定のライフサイクル → 信頼する署名鍵」で管理します。",
+    "downgradeWarning": "インストール済みのバージョン {{installed}} は {{version}} より新しいです。インストールすると古いバージョンに置き換わります。",
+    "confirmDowngrade": "それでも古いバージョンをインストールする",
+    "scriptsOutdated": "関連付けた使用量スクリプト {{count}} 件がこのパックの古いバージョンのものです（{{providers}}）。",
+    "updateScripts": "関連付けたスクリプトを更新（{{count}}）",
+    "scriptsUpdated": "関連付けたスクリプト {{updated}} 件を更新しました。編集済みの {{skipped}} 件はそのままです"
   },
   "routing": {
     "inspectorLabel": "ルーティング：",

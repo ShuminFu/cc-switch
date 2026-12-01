@@ -1,3 +1,4 @@
+import type { AppId } from "./types";
 import { typedInvoke } from "./commands";
 import type { EnvConflict, BackupInfo } from "@/types/env";
 
@@ -11,7 +12,7 @@ import type { EnvConflict, BackupInfo } from "@/types/env";
  * @returns 环境变量冲突列表
  */
 export async function checkEnvConflicts(
-  appType: string,
+  appType: AppId,
 ): Promise<EnvConflict[]> {
   return typedInvoke("check_env_conflicts", { app: appType });
 }
@@ -42,7 +43,7 @@ export async function restoreEnvBackup(backupPath: string): Promise<void> {
 export async function checkAllEnvConflicts(): Promise<
   Record<string, EnvConflict[]>
 > {
-  const apps = ["claude", "codex", "gemini"];
+  const apps: AppId[] = ["claude", "codex", "gemini"];
   const results: Record<string, EnvConflict[]> = {};
 
   await Promise.all(

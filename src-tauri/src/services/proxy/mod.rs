@@ -499,10 +499,10 @@ impl ProxyService {
                         if let Some(handle) = self.app_handle.read().await.as_ref() {
                             let _ = handle.emit(
                                 "proxy-official-warning",
-                                serde_json::json!({
-                                    "appType": app_type_str,
-                                    "providerName": provider.name,
-                                }),
+                                crate::ui_events::ProxyOfficialWarningPayload {
+                                    app_type: app.clone(),
+                                    provider_name: provider.name.clone(),
+                                },
                             );
                         }
                     }

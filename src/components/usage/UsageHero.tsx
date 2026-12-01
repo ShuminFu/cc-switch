@@ -24,7 +24,7 @@ import {
 } from "./format";
 import {
   CACHE_INCLUSIVE_APP_TYPES,
-  type AppType,
+  type UsageAppType,
   type UsageRangeSelection,
   type UsageSummary,
   type UsageSummaryByApp,
@@ -51,7 +51,7 @@ interface TitleTheme {
   iconBg: string;
 }
 
-const TITLE_THEMES: Record<AppType | "all", TitleTheme> = {
+const TITLE_THEMES: Record<UsageAppType | "all", TitleTheme> = {
   all: { accent: "text-primary", iconBg: "bg-primary/10" },
   claude: {
     accent: "text-amber-600 dark:text-amber-400",

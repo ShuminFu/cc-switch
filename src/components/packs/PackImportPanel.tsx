@@ -4,6 +4,7 @@
  * pack signed by a trusted vendor key is shown with an Install button, and
  * installing uses exactly the reviewed bytes.
  */
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
@@ -14,6 +15,7 @@ import { packsApi } from "@/lib/api/packs";
 import { queryKeys } from "@/lib/query/keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { PackPreviewCard } from "./PackPreviewCard";
+import { DowngradeConfirm, installAllowed } from "./DowngradeConfirm";
 
 interface PackImportPanelProps {
   url: string;
@@ -32,8 +34,10 @@ export default function PackImportPanel({
     retry: false,
     staleTime: Infinity,
   });
+  const [downgradeConfirmed, setDowngradeConfirmed] = useState(false);
   const install = useAppMutation({
-    mutationFn: (sha256: string) => packsApi.install(sha256),
+    mutationFn: (sha256: string) =>
+      packsApi.install(sha256, downgradeConfirmed),
     onSuccess: async (pack) => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.packs.all });
       toast.success(t("packs.installed", { name: pack.name }));
@@ -84,6 +88,11 @@ export default function PackImportPanel({
                 })}
               </p>
             )}
+            <DowngradeConfirm
+              pack={preview.data}
+              confirmed={downgradeConfirmed}
+              onConfirmedChange={setDowngradeConfirmed}
+            />
           </>
         )}
       </div>
@@ -97,7 +106,11 @@ export default function PackImportPanel({
         </Button>
         <Button
           onClick={() => preview.data && install.mutate(preview.data.sha256)}
-          disabled={!preview.data || install.isPending}
+          disabled={
+            !preview.data ||
+            !installAllowed(preview.data, downgradeConfirmed) ||
+            install.isPending
+          }
         >
           {install.isPending ? t("packs.installing") : t("packs.install")}
         </Button>

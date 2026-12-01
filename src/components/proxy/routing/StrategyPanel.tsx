@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -22,7 +23,7 @@ export function StrategyPanel({
   appType,
   providers,
 }: {
-  appType: string;
+  appType: AppId;
   providers: { id: string; name: string }[];
 }) {
   const { t } = useTranslation();

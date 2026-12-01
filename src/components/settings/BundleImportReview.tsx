@@ -120,10 +120,13 @@ function SignerNotice({
 export function BundleImportReview({
   path,
   preview,
+  passphrase,
   onClose,
 }: {
   path: string;
   preview: TeamBundlePreview;
+  /** Passphrase of an encrypted bundle (CCS-1317). */
+  passphrase?: string;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -165,7 +168,13 @@ export function BundleImportReview({
 
   const importBundle = useAppMutation({
     mutationFn: () =>
-      teamBundlesApi.import(path, selection, trustSigner, allowUnusual),
+      teamBundlesApi.import(
+        path,
+        selection,
+        trustSigner,
+        allowUnusual,
+        passphrase,
+      ),
     onSuccess: async (result) => {
       toast.success(
         t("teamBundles.imported", {
@@ -181,7 +190,7 @@ export function BundleImportReview({
       });
       await queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
       await queryClient.invalidateQueries({
-        queryKey: queryKeys.teamBundles.trustedKeys,
+        queryKey: queryKeys.trustedKeys,
       });
       onClose();
     },
@@ -341,6 +350,7 @@ export function BundleImportReview({
               selection,
               trustSigner,
               allowUnusualEnv: allowUnusual,
+              ...(passphrase ? { passphrase } : {}),
             }}
             enabled={!blocked}
           />

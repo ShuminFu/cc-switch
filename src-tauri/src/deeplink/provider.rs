@@ -284,6 +284,7 @@ fn build_provider_meta(request: &DeepLinkImportRequest) -> Result<Option<Provide
         // user approves the host in the usage-script editor.
         origin: Some(crate::usage_script::ORIGIN_DEEPLINK.to_string()),
         approved_private_hosts: None,
+        pack_source: None,
     };
 
     Ok(Some(ProviderMeta {

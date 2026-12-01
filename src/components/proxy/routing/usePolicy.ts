@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
 import { useTranslation } from "react-i18next";
@@ -14,7 +15,7 @@ export const EMPTY_POLICY: RoutingPolicy = {
 };
 
 /** The policy of one app, with defaults filled in. */
-export function appPolicy(policy: RoutingPolicy, appType: string): AppPolicy {
+export function appPolicy(policy: RoutingPolicy, appType: AppId): AppPolicy {
   const stored = policy.apps[appType];
   return {
     ...stored,
@@ -26,7 +27,7 @@ export function appPolicy(policy: RoutingPolicy, appType: string): AppPolicy {
 
 type PolicyWrite =
   | {
-      appType: string;
+      appType: AppId;
       update: (current: AppPolicy) => AppPolicy;
     }
   | {
@@ -89,7 +90,7 @@ export function useRoutingPolicy() {
     isLoading: query.isLoading,
     isSaving: mutation.isPending,
     /** Saves `app`'s entry as `update(stored entry)`. */
-    saveApp: (appType: string, update: (current: AppPolicy) => AppPolicy) =>
+    saveApp: (appType: AppId, update: (current: AppPolicy) => AppPolicy) =>
       run({ appType, update }),
     /** Saves the whole policy as `update(stored policy)`. */
     savePolicy: (update: (current: RoutingPolicy) => RoutingPolicy) =>

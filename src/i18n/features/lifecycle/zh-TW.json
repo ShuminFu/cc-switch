@@ -90,12 +90,10 @@
     "providers": "供應商",
     "prompts": "提示詞",
     "mcpServers": "MCP 伺服器",
-    "includeSecrets": "包含 API Key 與 MCP 環境變數值（取得檔案的人都能讀取）",
+    "includeSecrets": "包含 API Key 與 MCP 環境變數值（檔案會用密語加密）",
     "export_one": "匯出 {{count}} 項",
     "export_other": "匯出 {{count}} 項",
     "exported": "已儲存簽章設定包",
-    "trustedKeys": "受信任的簽署者",
-    "untrust": "不再信任此簽署者",
     "reviewTitle": "匯入「{{name}}」",
     "reviewDescription": "簽章有效。匯入前請檢查設定包將新增的全部內容。",
     "signedByYou": "由你自己的金鑰簽章（{{keyId}}）。",
@@ -109,7 +107,12 @@
     "routingExport": "此應用程式的路由規則和別名",
     "routingSummary": "{{rules}} 條規則，{{aliases}} 個別名",
     "routingReplaces": "匯入會取代該應用程式的路由規則和別名；預算和限額保持不變。預設不勾選。",
-    "routingAnyProvider": "一般供應商"
+    "routingAnyProvider": "一般供應商",
+    "passphrase": "設定包密語",
+    "passphraseHint": "至少 {{min}} 個字元。請另行告知接收者；沒有密語無法開啟設定包。",
+    "exportedEncrypted": "已儲存簽章並加密的設定包",
+    "encryptedBundle": "此設定包已加密，請輸入密語：",
+    "unlock": "開啟"
   },
   "secretReveal": {
     "reveal": "顯示金鑰",
@@ -117,6 +120,21 @@
     "confirmTitle": "以明文顯示 API 金鑰？",
     "confirmMessage": "這些檔案中的 API 金鑰與權杖已被遮蓋。顯示後會在螢幕上完整呈現，可能出現在截圖或螢幕分享中。",
     "confirm": "顯示"
+  },
+  "trustedKeys": {
+    "title": "受信任的簽章金鑰",
+    "hint": "你信任其團隊設定包與預設包的 minisign 金鑰。移除金鑰會同時撤銷兩種用途的信任。",
+    "none": "尚無受信任的金鑰",
+    "builtin": "內建",
+    "remove": "移除 {{name}}",
+    "name": "名稱",
+    "publicKey": "minisign 公鑰",
+    "purposeLabel": "信任用途",
+    "add": "信任金鑰",
+    "purpose": {
+      "bundle": "團隊設定包",
+      "pack": "預設包"
+    }
   },
   "operationPreview": {
     "title": "將進行的變更",

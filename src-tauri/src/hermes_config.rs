@@ -1141,6 +1141,8 @@ pub(crate) fn json_to_yaml(json: &serde_json::Value) -> Result<serde_yaml::Value
 /// directly from the `"memory"` / `"user"` strings the frontend sends, so an
 /// unknown value is rejected at the IPC boundary instead of deep in the stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "HermesMemoryKind"))]
 #[serde(rename_all = "lowercase")]
 pub enum MemoryKind {
     Memory,

@@ -31,6 +31,9 @@ import {
 
 export const BUNDLE_APPS: AppId[] = ["claude", "codex", "gemini", "opencode"];
 
+/** Shortest passphrase the backend accepts for an encrypted bundle. */
+const MIN_PASSPHRASE = 8;
+
 function CheckItem({
   checked,
   onChange,
@@ -99,6 +102,8 @@ export function BundleExportPanel({
   const [app, setApp] = useState<AppId>(initialApp ?? "claude");
   const [name, setName] = useState("");
   const [includeSecrets, setIncludeSecrets] = useState(false);
+  // CCS-1317: a bundle with secrets is encrypted with this passphrase.
+  const [exportPassphrase, setExportPassphrase] = useState("");
   const [selection, setSelection] = useState<BundleSelection>(
     initialSelection ?? EMPTY_BUNDLE_SELECTION,
   );
@@ -119,10 +124,18 @@ export function BundleExportPanel({
         name.trim() || "team",
         selection,
         includeSecrets,
+        includeSecrets ? exportPassphrase : undefined,
       );
     },
     onSuccess: (result) => {
-      if (result) toast.success(t("teamBundles.exported"));
+      if (result) {
+        toast.success(
+          includeSecrets
+            ? t("teamBundles.exportedEncrypted")
+            : t("teamBundles.exported"),
+        );
+        setExportPassphrase("");
+      }
     },
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
@@ -234,9 +247,29 @@ export function BundleExportPanel({
           <CheckItem checked={includeSecrets} onChange={setIncludeSecrets}>
             {t("teamBundles.includeSecrets")}
           </CheckItem>
+          {includeSecrets && (
+            <div className="space-y-1">
+              <Input
+                type="password"
+                className="h-8 w-64"
+                value={exportPassphrase}
+                onChange={(e) => setExportPassphrase(e.target.value)}
+                placeholder={t("teamBundles.passphrase")}
+                aria-label={t("teamBundles.passphrase")}
+                autoComplete="new-password"
+              />
+              <p className="text-xs text-muted-foreground">
+                {t("teamBundles.passphraseHint", { min: MIN_PASSPHRASE })}
+              </p>
+            </div>
+          )}
           <Button
             size="sm"
-            disabled={count === 0 || exportBundle.isPending}
+            disabled={
+              count === 0 ||
+              exportBundle.isPending ||
+              (includeSecrets && exportPassphrase.length < MIN_PASSPHRASE)
+            }
             onClick={() => exportBundle.mutate()}
           >
             <Download className="mr-1 h-3.5 w-3.5" />

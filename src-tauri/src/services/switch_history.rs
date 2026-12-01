@@ -158,6 +158,8 @@ pub struct SwitchHistoryFileDiff {
 
 /// Which side of an entry to go back to.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "SwitchRevertTarget"))]
 #[serde(rename_all = "camelCase")]
 pub enum RevertTarget {
     /// The files as they were right before the switch.

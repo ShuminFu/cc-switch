@@ -5,8 +5,9 @@
  */
 import type { TFunction } from "i18next";
 import type { LowBalanceAlert } from "@/types/generated/ipc";
+import type { EventName } from "@/lib/safeListen";
 
-export const LOW_BALANCE_EVENT = "low-balance";
+export const LOW_BALANCE_EVENT = "low-balance" satisfies EventName;
 
 export type { LowBalanceAlert };
 

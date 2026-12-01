@@ -35,6 +35,8 @@ export const DATA_REPLACE_ROOTS: readonly string[] = [
   "backupScheduleStatus",
   "sessionTrash",
   "packs",
+  "trustedKeys",
+  "unresolvedKeyRefs",
   "sessionManagerSettings",
   "globalSearch",
   "omo",

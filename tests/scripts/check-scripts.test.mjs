@@ -148,7 +148,7 @@ describe.skipIf(process.platform === "win32")("ipc-types.mjs", () => {
     expect(r.status).toBe(0);
     expect(r.log).toContain("--lib ipc_types::");
     expect(r.log).toContain("update=\n");
-    expect(r.stdout).toContain("matches the Rust IPC types");
+    expect(r.stdout).toContain("match the Rust IPC surface");
   });
 
   it("--check fails with the regeneration hint when the file is stale", () => {

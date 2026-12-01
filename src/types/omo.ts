@@ -1,10 +1,15 @@
-export interface OmoLocalFileData {
-  agents?: Record<string, Record<string, unknown>>;
-  categories?: Record<string, Record<string, unknown>>;
-  otherFields?: Record<string, unknown>;
-  filePath: string;
-  lastModified?: string;
-}
+import type { OmoLocalFileData as GeneratedOmoLocalFileData } from "./generated/ipc";
+import type { Refine } from "./refine";
+
+/** `read_omo_local_file`: the Rust `Option<Value>` fields, narrowed (CCS-1207). */
+export type OmoLocalFileData = Refine<
+  GeneratedOmoLocalFileData,
+  {
+    agents: Record<string, Record<string, unknown>> | null;
+    categories: Record<string, Record<string, unknown>> | null;
+    otherFields: Record<string, unknown> | null;
+  }
+>;
 
 export interface OmoAgentDef {
   key: string;

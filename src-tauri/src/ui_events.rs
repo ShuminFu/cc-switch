@@ -53,7 +53,7 @@ pub fn emit_proxy_state_changed() {
 pub const EVENT_BUDGET_ALERT: &str = "budget-alert";
 
 /// A spend budget crossed 80 % or 100 % (CCS-701).
-pub fn emit_budget_alert<T: serde::Serialize + Clone>(alert: &T) {
+pub fn emit_budget_alert(alert: &crate::proxy::routing::budget::BudgetAlert) {
     if let Some(handle) = APP_HANDLE.get() {
         if let Err(e) = handle.emit(EVENT_BUDGET_ALERT, alert.clone()) {
             log::warn!("emit {EVENT_BUDGET_ALERT} failed: {e}");
@@ -65,7 +65,7 @@ pub const EVENT_LOW_BALANCE: &str = "low-balance";
 
 /// A provider's prepaid balance fell below its routing threshold
 /// (CCS-1307).
-pub fn emit_low_balance<T: serde::Serialize + Clone>(alert: &T) {
+pub fn emit_low_balance(alert: &crate::proxy::quota_poller::LowBalanceAlert) {
     if let Some(handle) = APP_HANDLE.get() {
         if let Err(e) = handle.emit(EVENT_LOW_BALANCE, alert.clone()) {
             log::warn!("emit {EVENT_LOW_BALANCE} failed: {e}");
@@ -79,6 +79,101 @@ pub fn emit_provider_health_changed() {
         return;
     }
     HEALTH.schedule(HEALTH_DEBOUNCE, || emit(EVENT_PROVIDER_HEALTH_CHANGED));
+}
+
+// CCS-1206: payloads of events that used to be emitted as ad-hoc JSON. The
+// event map in src/types/generated/ipc.ts (`Events`) is generated from
+// these types and the list in ipc_types.rs.
+
+/// `proxy-official-warning`: proxy takeover was enabled while an official
+/// provider that cannot be proxied is current.
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyOfficialWarningPayload {
+    pub app_type: crate::app_config::AppType,
+    pub provider_name: String,
+}
+
+/// `proxy-flags-changed`: the tray or the CLI changed an app's proxy or
+/// failover flags.
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyFlagsChangedPayload {
+    pub app_type: crate::app_config::AppType,
+    pub proxy_enabled: bool,
+    pub auto_failover_enabled: bool,
+    pub provider_id: String,
+}
+
+/// `tray-switch-warnings`: a tray switch succeeded with warnings.
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TraySwitchWarningsPayload {
+    pub app_type: crate::app_config::AppType,
+    pub provider_id: String,
+    pub warnings: Vec<String>,
+}
+
+/// `tray-switch-failed`: a tray switch failed (CCS-524).
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TraySwitchFailedPayload {
+    pub app_type: crate::app_config::AppType,
+    pub provider_id: String,
+    pub error: String,
+}
+
+/// `deeplink-error`: a deep link URL could not be parsed.
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DeeplinkErrorPayload {
+    pub url: String,
+    pub error: String,
+}
+
+/// `profile-applied`: a profile was applied (`profileId` is `null` when the
+/// tray cleared the current profile).
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileAppliedPayload {
+    pub profile_id: Option<String>,
+    pub scope: crate::services::profile::ProfileScope,
+}
+
+/// `usage-cache-updated`: a fresh usage snapshot for the tray and the
+/// frontend query cache.
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum UsageCacheUpdatedPayload {
+    #[serde(rename_all = "camelCase")]
+    Script {
+        app_type: crate::app_config::AppType,
+        provider_id: String,
+        data: crate::provider::UsageResult,
+    },
+    #[serde(rename_all = "camelCase")]
+    Subscription {
+        app_type: crate::app_config::AppType,
+        data: crate::services::subscription::SubscriptionQuota,
+    },
+}
+
+/// `webdav-sync-status-updated` / `s3-sync-status-updated`: an automatic
+/// sync finished.
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SyncStatusUpdatedPayload {
+    pub source: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub error: Option<String>,
 }
 
 /// Merges calls made while an emission is pending into that emission.

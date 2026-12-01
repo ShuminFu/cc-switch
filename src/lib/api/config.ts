@@ -86,15 +86,14 @@ export type ExtractCommonConfigSnippetOptions = {
 };
 
 export async function extractCommonConfigSnippet(
-  appType: Exclude<AppType, "omo">,
+  appType: Exclude<AppType, "omo" | "omo_slim">,
   options?: ExtractCommonConfigSnippetOptions,
 ): Promise<string> {
-  const args: Record<string, unknown> = { appType };
   const settingsConfig = options?.settingsConfig;
-
-  if (typeof settingsConfig === "string" && settingsConfig.trim()) {
-    args.settingsConfig = settingsConfig;
-  }
-
-  return typedInvoke("extract_common_config_snippet", args);
+  return typedInvoke("extract_common_config_snippet", {
+    appType,
+    ...(typeof settingsConfig === "string" && settingsConfig.trim()
+      ? { settingsConfig }
+      : {}),
+  });
 }

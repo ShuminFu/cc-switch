@@ -228,6 +228,10 @@ ipc_types! {
     crate::openclaw_config::OpenClawWriteOutcome,
     crate::packs::PackPreset,
     crate::packs::PackSummary,
+    crate::services::full_backup::FullExportSummary,
+    crate::services::full_backup::FullRestoreReport,
+    crate::packs::attached::OutdatedPackScript,
+    crate::packs::attached::PackScriptUpdateReport,
     crate::prompt::Prompt,
     crate::provider::AuthBinding,
     crate::provider::AuthBindingSource,
@@ -403,7 +407,52 @@ ipc_types! {
     crate::services::sync_engine::SnapshotHistoryEntry,
     crate::services::tool_lifecycle::ToolVersion,
     crate::session_manager::trash::TrashEntry,
-    crate::packs::VendorKey,
+    crate::trust::TrustedSigningKey,
+    crate::hermes_config::MemoryKind,
+    crate::services::switch_history::RevertTarget,
+    crate::services::tool_lifecycle::WslShellPreferenceInput,
+    crate::session_manager::DeleteSessionRequest,
+}
+
+/// The Tauri events the backend emits and their payload types (CCS-1206),
+/// rendered as the `Events` map. tests/lib/tauriEvents.test.mjs checks the
+/// names against the `emit` sites.
+macro_rules! ipc_events {
+    ($($name:expr => $ty:ty),* $(,)?) => {
+        fn collect_events(c: &mut Collector) -> Vec<(&'static str, String)> {
+            vec![$({
+                c.visit::<$ty>();
+                <$ty as TS>::visit_dependencies(c);
+                <$ty as TS>::visit_generics(c);
+                ($name, <$ty as TS>::name(&c.cfg))
+            }),*]
+        }
+    };
+}
+
+ipc_events! {
+    "budget-alert" => crate::proxy::routing::budget::BudgetAlert,
+    "deeplink-error" => crate::ui_events::DeeplinkErrorPayload,
+    "deeplink-import" => crate::deeplink::DeepLinkImportRequest,
+    "low-balance" => crate::proxy::quota_poller::LowBalanceAlert,
+    "mcp-health-updated" => Vec<crate::services::mcp_health::McpHealth>,
+    "profile-applied" => crate::ui_events::ProfileAppliedPayload,
+    "provider-health-changed" => (),
+    // The constant: post_switch.rs is the only file naming this event.
+    crate::services::provider::post_switch::EVENT_PROVIDER_SWITCHED =>
+        crate::services::provider::post_switch::ProviderSwitchedPayload,
+    "proxy-flags-changed" => crate::ui_events::ProxyFlagsChangedPayload,
+    "proxy-official-warning" => crate::ui_events::ProxyOfficialWarningPayload,
+    "proxy-state-changed" => (),
+    "s3-sync-status-updated" => crate::ui_events::SyncStatusUpdatedPayload,
+    "sync-remote-merged" => (),
+    "tray-switch-failed" => crate::ui_events::TraySwitchFailedPayload,
+    "tray-switch-warnings" => crate::ui_events::TraySwitchWarningsPayload,
+    "universal-provider-synced" => crate::commands::UniversalProviderSyncedEvent,
+    "update-download-progress" => crate::commands::UpdateDownloadProgress,
+    "usage-cache-updated" => crate::ui_events::UsageCacheUpdatedPayload,
+    "usage-log-recorded" => (),
+    "webdav-sync-status-updated" => crate::ui_events::SyncStatusUpdatedPayload,
 }
 
 /// The generated TypeScript module.
@@ -416,13 +465,29 @@ pub(crate) fn render() -> String {
         decls: BTreeMap::new(),
     };
     collect(&mut c);
+    let events = collect_events(&mut c);
 
     let mut out = String::from(HEADER);
-    for (_, decl) in c.decls.values() {
+    for (name, (rust, decl)) in &c.decls {
+        // scripts/ipc-commands.mjs maps Rust command signatures to these
+        // names; a renamed type records its Rust name for it (CCS-1205).
+        let ident = rust.split('<').next().unwrap_or(rust);
+        let ident = ident.rsplit("::").next().unwrap_or(ident);
+        if ident != name {
+            out.push_str("// Rust: ");
+            out.push_str(ident);
+            out.push('\n');
+        }
         out.push_str("export ");
         out.push_str(decl);
         out.push('\n');
     }
+    out.push_str("\n// Tauri event name -> payload (CCS-1206).\nexport type Events = {\n");
+    for (name, payload) in events {
+        let payload = payload.replace("JsonValue", "unknown");
+        out.push_str(&format!("  \"{name}\": {payload},\n"));
+    }
+    out.push_str("};\n");
     out
 }
 

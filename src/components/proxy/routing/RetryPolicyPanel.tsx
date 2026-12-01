@@ -1,3 +1,4 @@
+import type { AppId } from "@/lib/api/types";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -30,7 +31,7 @@ const KINDS: RetryKind[] = ["connect_error", "timeout"];
  * backoff before failover, which failures qualify, and statuses that end
  * the request without failover. Bounded by the proxy timeouts.
  */
-export function RetryPolicyPanel({ appType }: { appType: string }) {
+export function RetryPolicyPanel({ appType }: { appType: AppId }) {
   const { t } = useTranslation();
   const { policy, saveApp, isSaving } = useRoutingPolicy();
   const [draft, setDraft] = useState<RetryPolicy>(DEFAULT_RETRY_POLICY);
