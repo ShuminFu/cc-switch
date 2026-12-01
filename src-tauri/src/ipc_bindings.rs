@@ -53,7 +53,7 @@ mod generate {
         projects::ProjectStats,
         quota::{ProviderQuota, ProviderQuotaStatus},
         retention::{RetentionSettings, StorageInfo},
-        webhook::{WebhookSettings, WebhookUpdate},
+        webhook::{WebhookSettings, WebhookTestResult, WebhookUpdate},
     };
     use crate::session_manager::search::{SessionSearchResult, SessionSearchStatus};
     use crate::settings::AppSettings;
@@ -300,8 +300,8 @@ mod generate {
             Cmd {
                 name: "test_usage_webhook",
                 args: vec![],
-                ret: void(),
-                imports: vec![],
+                ret: ty::<WebhookTestResult>(),
+                imports: vec![ty::<WebhookTestResult>()],
                 generic: false,
             },
             Cmd {

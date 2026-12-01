@@ -1836,7 +1836,7 @@
       "subtitle": "Webhooks, résumé d'utilisation et détection d'anomalies",
       "webhook": {
         "title": "Webhook",
-        "description": "Envoie en POST un JSON signé (HMAC-SHA256 dans X-CC-Switch-Signature) vers votre URL. Les envois échoués sont réessayés puis signalés dans le centre d'activité.",
+        "description": "Envoie les événements d'activité à un webhook : JSON signé (HMAC-SHA256 dans X-CC-Switch-Signature) ou court message pour Slack, Discord, Telegram ou ntfy. Les envois échoués sont relancés puis signalés dans le centre d'activité.",
         "enabled": "Envoyer des webhooks",
         "url": "URL du webhook",
         "secret": "Secret de signature",
@@ -1845,8 +1845,31 @@
         "saveSecret": "Enregistrer le secret",
         "removeSecret": "Supprimer le secret",
         "test": "Envoyer un événement de test",
-        "testOk": "Événement de test envoyé",
-        "testFailed": "Échec de l'événement de test : {{error}}"
+        "testOk": "Événement de test livré (HTTP {{status}})",
+        "testFailed": "Échec de l'événement de test : {{error}}",
+        "format": "Format",
+        "formats": {
+          "generic": "JSON générique",
+          "slack": "Slack",
+          "discord": "Discord",
+          "telegram": "Telegram",
+          "ntfy": "ntfy"
+        },
+        "formatHints": {
+          "generic": "Document JSON signé pour votre propre service.",
+          "slack": "URL d'un webhook entrant Slack. Les messages utilisent la langue de l'application.",
+          "discord": "URL du webhook d'un salon Discord (Paramètres du salon → Intégrations → Webhooks).",
+          "telegram": "Jeton du bot fourni par @BotFather et ID du chat où le bot peut écrire.",
+          "ntfy": "URL du sujet sur ntfy.sh ou votre propre serveur ; ajoutez un jeton d'accès pour les sujets protégés."
+        },
+        "urlSet": "Enregistrée dans le trousseau du système : {{preview}}",
+        "botToken": "Jeton du bot",
+        "accessToken": "Jeton d'accès",
+        "accessTokenPlaceholder": "Jeton d'accès (facultatif)",
+        "chatId": "ID du chat",
+        "saveToken": "Enregistrer le jeton",
+        "removeToken": "Supprimer le jeton",
+        "testStatus": "Événement de test refusé : HTTP {{status}}"
       },
       "digest": {
         "title": "Résumé d'utilisation",

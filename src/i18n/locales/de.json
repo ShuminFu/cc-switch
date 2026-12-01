@@ -1836,7 +1836,7 @@
       "subtitle": "Webhooks, Nutzungsübersicht und Auffälligkeitserkennung",
       "webhook": {
         "title": "Webhook",
-        "description": "Sendet signiertes JSON (HMAC-SHA256 in X-CC-Switch-Signature) per POST an Ihre URL. Fehlgeschlagene Zustellungen werden wiederholt und danach im Aktivitätscenter gemeldet.",
+        "description": "Aktivitätsereignisse an einen Webhook senden: signiertes JSON (HMAC-SHA256 in X-CC-Switch-Signature) oder eine kurze Nachricht für Slack, Discord, Telegram oder ntfy. Fehlgeschlagene Zustellungen werden wiederholt und danach im Aktivitätszentrum gemeldet.",
         "enabled": "Webhooks senden",
         "url": "Webhook-URL",
         "secret": "Signaturgeheimnis",
@@ -1845,8 +1845,31 @@
         "saveSecret": "Geheimnis speichern",
         "removeSecret": "Geheimnis entfernen",
         "test": "Testereignis senden",
-        "testOk": "Testereignis zugestellt",
-        "testFailed": "Testereignis fehlgeschlagen: {{error}}"
+        "testOk": "Testereignis zugestellt (HTTP {{status}})",
+        "testFailed": "Testereignis fehlgeschlagen: {{error}}",
+        "format": "Format",
+        "formats": {
+          "generic": "Generisches JSON",
+          "slack": "Slack",
+          "discord": "Discord",
+          "telegram": "Telegram",
+          "ntfy": "ntfy"
+        },
+        "formatHints": {
+          "generic": "Signiertes JSON-Dokument für deinen eigenen Dienst.",
+          "slack": "URL eines eingehenden Slack-Webhooks. Nachrichten verwenden die App-Sprache.",
+          "discord": "Webhook-URL eines Discord-Kanals (Kanaleinstellungen → Integrationen → Webhooks).",
+          "telegram": "Bot-Token von @BotFather und die Chat-ID, in die der Bot schreiben darf.",
+          "ntfy": "Topic-URL auf ntfy.sh oder deinem eigenen Server; für geschützte Topics ein Zugriffstoken angeben."
+        },
+        "urlSet": "Im Schlüsselbund des Systems gespeichert: {{preview}}",
+        "botToken": "Bot-Token",
+        "accessToken": "Zugriffstoken",
+        "accessTokenPlaceholder": "Zugriffstoken (optional)",
+        "chatId": "Chat-ID",
+        "saveToken": "Token speichern",
+        "removeToken": "Token entfernen",
+        "testStatus": "Testereignis abgelehnt: HTTP {{status}}"
       },
       "digest": {
         "title": "Nutzungsübersicht",

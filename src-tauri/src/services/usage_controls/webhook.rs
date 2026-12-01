@@ -1,7 +1,8 @@
-//! Usage webhooks (CO-07).
+//! Usage webhooks (CO-07, OB-10).
 //!
 //! Selected activity events (budget thresholds, breaker trips, the usage
-//! digest, anomalies) are POSTed as JSON to a user URL:
+//! digest, anomalies) are POSTed to a user URL. The `generic` format sends
+//! the signed CC Switch JSON document:
 //!
 //! ```text
 //! POST <url>
@@ -15,12 +16,18 @@
 //!  "timestamp": "<RFC 3339>", "data": { ...activity payload... }}
 //! ```
 //!
-//! The signature header is sent only when a secret is configured. The secret
-//! is stored in the OS keychain (`crate::secrets`, account
-//! [`SECRET_ACCOUNT`]); the database keeps a reference. Failed deliveries
-//! (network error or non-2xx) are retried with backoff ([`RETRY_BACKOFF`]);
-//! when every attempt fails a `webhook_failed` activity event is recorded.
+//! The chat formats (`slack`, `discord`, `telegram`, `ntfy`, OB-10) send a
+//! short message in the UI language instead ([`super::webhook_format`]).
+//!
+//! The signature header is sent only when a secret is configured. The webhook
+//! URL (Slack / Discord / ntfy URLs carry their credential in the path), the
+//! signing secret and the Telegram bot / ntfy access token are kept in the OS
+//! keychain (`crate::secrets`); the database holds references and the UI only
+//! sees a masked URL. Failed deliveries (network error or non-2xx) are
+//! retried with backoff ([`RETRY_BACKOFF`]); when every attempt fails a
+//! `webhook_failed` activity event is recorded.
 
+use super::webhook_format::{self, WebhookFormat};
 use super::{load_json, save_json};
 use crate::database::Database;
 use crate::error::AppError;
@@ -32,6 +39,10 @@ use std::time::Duration;
 
 pub const WEBHOOK_KEY: &str = "usage_webhook";
 pub const SECRET_ACCOUNT: &str = "usage/webhook-secret";
+/// Keychain account of the webhook URL (OB-10).
+pub const URL_ACCOUNT: &str = "usage/webhook-url";
+/// Keychain account of the Telegram bot / ntfy access token (OB-10).
+pub const TOKEN_ACCOUNT: &str = "usage/webhook-token";
 /// Waits between attempts (so 4 attempts in total).
 pub const RETRY_BACKOFF: [Duration; 3] = [
     Duration::from_secs(2),
@@ -48,8 +59,8 @@ pub const DEFAULT_EVENTS: [&str; 4] = [
     "usage_anomaly",
 ];
 
-/// Stored configuration (`secret` holds a keychain reference, or plaintext
-/// when no keychain is available).
+/// Stored configuration. `url`, `secret` and `token` hold keychain
+/// references, or plaintext when no keychain is available.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredConfig {
@@ -59,9 +70,17 @@ struct StoredConfig {
     events: Vec<String>,
     #[serde(default)]
     secret: Option<String>,
+    #[serde(default)]
+    format: WebhookFormat,
+    /// Telegram bot token or ntfy access token.
+    #[serde(default)]
+    token: Option<String>,
+    /// Telegram chat id.
+    #[serde(default)]
+    chat_id: Option<String>,
 }
 
-/// What the UI sees (never the secret itself).
+/// What the UI sees (never the URL, secret or token themselves).
 #[cfg_attr(
     test,
     derive(ts_rs::TS),
@@ -71,13 +90,18 @@ struct StoredConfig {
 #[serde(rename_all = "camelCase")]
 pub struct WebhookSettings {
     pub enabled: bool,
-    pub url: String,
+    pub format: WebhookFormat,
+    /// Scheme and host of the URL plus the last characters of its path.
+    pub url_preview: String,
+    pub has_url: bool,
     pub events: Vec<String>,
     pub has_secret: bool,
+    pub has_token: bool,
+    pub chat_id: String,
 }
 
-/// Update from the UI. `secret`: `None` keeps the stored one, `""` removes
-/// it, anything else replaces it.
+/// Update from the UI. `url`, `secret` and `token`: `None` keeps the stored
+/// value, `""` removes it, anything else replaces it.
 #[cfg_attr(
     test,
     derive(ts_rs::TS),
@@ -87,10 +111,32 @@ pub struct WebhookSettings {
 #[serde(rename_all = "camelCase")]
 pub struct WebhookUpdate {
     pub enabled: bool,
-    pub url: String,
+    #[serde(default)]
+    pub format: WebhookFormat,
+    #[cfg_attr(test, ts(optional))]
+    pub url: Option<String>,
     pub events: Vec<String>,
     #[cfg_attr(test, ts(optional))]
     pub secret: Option<String>,
+    #[cfg_attr(test, ts(optional))]
+    pub token: Option<String>,
+    #[cfg_attr(test, ts(optional))]
+    pub chat_id: Option<String>,
+}
+
+/// Outcome of a test delivery (OB-10).
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookTestResult {
+    /// HTTP status the endpoint answered with.
+    pub status: u16,
+    /// Whether the status is 2xx.
+    pub ok: bool,
 }
 
 static DB: OnceLock<Arc<Database>> = OnceLock::new();
@@ -109,40 +155,134 @@ fn validate_url(url: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// `https://hooks.slack.com/…/AbCd`: enough to recognise the URL, not to use it.
+fn mask_url(url: &str) -> String {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return String::new();
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let tail: String = {
+        let path = parsed.path().trim_end_matches('/');
+        let chars: Vec<char> = path.chars().collect();
+        if chars.len() <= 1 {
+            String::new()
+        } else {
+            let tail: String = chars[chars.len().saturating_sub(4)..].iter().collect();
+            format!("/…{tail}")
+        }
+    };
+    format!("{}://{host}{port}{tail}", parsed.scheme())
+}
+
+/// The stored document with references resolved (deliveries only).
+fn load_revealed(db: &Database) -> StoredConfig {
+    match db.get_setting(WEBHOOK_KEY) {
+        Ok(Some(raw)) => crate::secrets::revealed_document::<StoredConfig>(&raw)
+            .map(|(cfg, _)| cfg)
+            .unwrap_or_else(|e| {
+                log::warn!("[webhook] ignoring invalid {WEBHOOK_KEY}: {e}");
+                StoredConfig::default()
+            }),
+        _ => StoredConfig::default(),
+    }
+}
+
+fn usable(value: Option<&str>) -> Option<String> {
+    value
+        .filter(|s| !s.is_empty() && !crate::secrets::is_ref(s))
+        .map(str::to_string)
+}
+
 pub fn get_settings(db: &Database) -> WebhookSettings {
     let cfg: StoredConfig = load_json(db, WEBHOOK_KEY);
+    let url = crate::secrets::reveal_str(&cfg.url);
     WebhookSettings {
         enabled: cfg.enabled,
-        url: cfg.url,
+        format: cfg.format,
+        url_preview: usable(Some(&url)).map(|u| mask_url(&u)).unwrap_or_default(),
+        has_url: !cfg.url.is_empty(),
         events: if cfg.events.is_empty() {
             DEFAULT_EVENTS.iter().map(|s| s.to_string()).collect()
         } else {
             cfg.events
         },
         has_secret: cfg.secret.as_deref().is_some_and(|s| !s.is_empty()),
+        has_token: cfg.token.as_deref().is_some_and(|s| !s.is_empty()),
+        chat_id: cfg.chat_id.unwrap_or_default(),
+    }
+}
+
+/// Apply a `None` = keep / `""` = remove / value = replace update to a
+/// keychain-held field.
+fn update_secret(slot: &mut Option<String>, update: Option<&str>, account: &str) {
+    match update.map(str::trim) {
+        None => {}
+        Some("") => {
+            if let Some(old) = slot.take() {
+                crate::secrets::forget(&old);
+            }
+        }
+        Some(value) => *slot = Some(crate::secrets::protect_str(account, value)),
     }
 }
 
 pub fn save_settings(db: &Database, update: WebhookUpdate) -> Result<WebhookSettings, AppError> {
-    let url = update.url.trim().to_string();
-    if update.enabled || !url.is_empty() {
-        validate_url(&url)?;
-    }
     let mut cfg: StoredConfig = load_json(db, WEBHOOK_KEY);
-    match update.secret.as_deref() {
-        None => {}
-        Some("") => {
-            if let Some(old) = cfg.secret.take() {
-                crate::secrets::forget(&old);
+    let mut url = (!cfg.url.is_empty()).then(|| cfg.url.clone());
+    if let Some(new_url) = update.url.as_deref().map(str::trim) {
+        if !new_url.is_empty() {
+            validate_url(new_url)?;
+        }
+    }
+    update_secret(&mut url, update.url.as_deref(), URL_ACCOUNT);
+    update_secret(&mut cfg.secret, update.secret.as_deref(), SECRET_ACCOUNT);
+    update_secret(&mut cfg.token, update.token.as_deref(), TOKEN_ACCOUNT);
+    if let Some(chat_id) = update.chat_id.as_deref() {
+        let chat_id = chat_id.trim();
+        cfg.chat_id = (!chat_id.is_empty()).then(|| chat_id.to_string());
+    }
+    if update.enabled {
+        match update.format {
+            WebhookFormat::Telegram => {
+                if cfg.token.is_none() || cfg.chat_id.is_none() {
+                    return Err(AppError::InvalidInput(
+                        "Telegram needs a bot token and a chat id".into(),
+                    ));
+                }
+            }
+            _ => {
+                let plain = url.as_deref().map(crate::secrets::reveal_str);
+                match plain.as_deref() {
+                    Some(u) if crate::secrets::is_ref(u) => {}
+                    Some(u) => validate_url(u)?,
+                    None => validate_url("")?,
+                }
             }
         }
-        Some(secret) => cfg.secret = Some(crate::secrets::protect_str(SECRET_ACCOUNT, secret)),
     }
+    cfg.url = url.unwrap_or_default();
     cfg.enabled = update.enabled;
-    cfg.url = url;
+    cfg.format = update.format;
     cfg.events = update.events;
     save_json(db, WEBHOOK_KEY, &cfg)?;
     Ok(get_settings(db))
+}
+
+/// Secrets pass hook (FEAT-06): the URL is a whole-value secret whose key
+/// does not look like one, so the generic JSON walk does not see it.
+pub(crate) fn protect_url_in_document(doc: &mut Value, strip: bool) {
+    let Some(url) = doc.get_mut("url") else {
+        return;
+    };
+    let Some(text) = url.as_str().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    if strip {
+        *url = Value::String(String::new());
+    } else if !crate::secrets::is_ref(text) {
+        *url = Value::String(crate::secrets::protect_str(URL_ACCOUNT, text));
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -166,9 +306,13 @@ pub struct Delivery {
     pub id: String,
     pub body: String,
     pub secret: Option<String>,
+    pub format: WebhookFormat,
+    pub content_type: &'static str,
+    pub headers: Vec<(&'static str, String)>,
 }
 
 impl Delivery {
+    /// A `generic` (signed JSON) delivery.
     pub fn new(
         url: &str,
         event: &str,
@@ -191,32 +335,70 @@ impl Delivery {
             id,
             body,
             secret,
+            format: WebhookFormat::Generic,
+            content_type: "application/json",
+            headers: Vec::new(),
         }
+    }
+
+    /// A delivery in `format`; `message` is the localized text for chat
+    /// formats, `chat_id` the Telegram chat.
+    pub fn formatted(
+        format: WebhookFormat,
+        url: &str,
+        event: &str,
+        app: Option<&str>,
+        data: &Value,
+        message: &str,
+        chat_id: Option<&str>,
+    ) -> Self {
+        let mut d = Self::new(url, event, app, data, None);
+        let rendered = webhook_format::render(format, event, message, &d.body, chat_id);
+        d.format = format;
+        d.body = rendered.body;
+        d.content_type = rendered.content_type;
+        d.headers = rendered.headers;
+        d
     }
 }
 
-async fn attempt(client: &reqwest::Client, d: &Delivery) -> Result<(), String> {
-    let ts = chrono::Utc::now().timestamp();
+/// Send once. Returns the HTTP status, or an error when no response came.
+async fn send_once(client: &reqwest::Client, d: &Delivery) -> Result<u16, String> {
     let mut req = client
         .post(&d.url)
         .timeout(REQUEST_TIMEOUT)
-        .header("Content-Type", "application/json")
-        .header("User-Agent", "cc-switch-webhook")
-        .header("X-CC-Switch-Event", &d.event)
-        .header("X-CC-Switch-Delivery", &d.id)
-        .header("X-CC-Switch-Timestamp", ts.to_string());
-    if let Some(secret) = d.secret.as_deref().filter(|s| !s.is_empty()) {
-        req = req.header("X-CC-Switch-Signature", sign(secret, ts, &d.body));
+        .header("Content-Type", d.content_type)
+        .header("User-Agent", "cc-switch-webhook");
+    if d.format == WebhookFormat::Generic {
+        let ts = chrono::Utc::now().timestamp();
+        req = req
+            .header("X-CC-Switch-Event", &d.event)
+            .header("X-CC-Switch-Delivery", &d.id)
+            .header("X-CC-Switch-Timestamp", ts.to_string());
+        if let Some(secret) = d.secret.as_deref().filter(|s| !s.is_empty()) {
+            req = req.header("X-CC-Switch-Signature", sign(secret, ts, &d.body));
+        }
+    } else if let Some(token) = d.secret.as_deref().filter(|s| !s.is_empty()) {
+        // ntfy access token.
+        req = req.bearer_auth(token);
+    }
+    for (name, value) in &d.headers {
+        req = req.header(*name, value);
     }
     let resp = req
         .body(d.body.clone())
         .send()
         .await
         .map_err(|e| format!("request failed: {}", e.without_url()))?;
-    if resp.status().is_success() {
+    Ok(resp.status().as_u16())
+}
+
+async fn attempt(client: &reqwest::Client, d: &Delivery) -> Result<(), String> {
+    let status = send_once(client, d).await?;
+    if (200..300).contains(&status) {
         Ok(())
     } else {
-        Err(format!("HTTP {}", resp.status().as_u16()))
+        Err(format!("HTTP {status}"))
     }
 }
 
@@ -276,27 +458,62 @@ pub async fn deliver_and_report(
     }
 }
 
-fn prepared(db: &Database, event: &str, app: Option<&str>, data: &Value) -> Option<Delivery> {
-    let cfg: StoredConfig = load_json(db, WEBHOOK_KEY);
-    if !cfg.enabled || cfg.url.is_empty() {
+fn ui_language() -> String {
+    crate::settings::get_settings()
+        .language
+        .unwrap_or_else(|| "en".to_string())
+}
+
+/// Build the delivery for `kind` (`None` = the test event) when the webhook
+/// is enabled for it.
+fn prepared(
+    db: &Database,
+    kind: Option<ActivityKind>,
+    app: Option<&str>,
+    data: &Value,
+    lang: &str,
+) -> Option<Delivery> {
+    let cfg = load_revealed(db);
+    if !cfg.enabled {
         return None;
     }
-    let events = get_settings(db).events;
-    if event != "test" && !events.iter().any(|e| e == event) {
+    let event = kind.map(ActivityKind::as_str).unwrap_or("test");
+    if kind.is_some() && !get_settings(db).events.iter().any(|e| e == event) {
         return None;
     }
-    let secret = cfg
-        .secret
-        .as_deref()
-        .map(crate::secrets::reveal_str)
-        .filter(|s| !crate::secrets::is_ref(s));
-    Some(Delivery::new(&cfg.url, event, app, data, secret))
+    let url = match cfg.format {
+        WebhookFormat::Telegram => webhook_format::telegram_url(&usable(cfg.token.as_deref())?),
+        _ => usable(Some(&cfg.url))?,
+    };
+    if cfg.format == WebhookFormat::Generic {
+        return Some(Delivery::new(
+            &url,
+            event,
+            app,
+            data,
+            usable(cfg.secret.as_deref()),
+        ));
+    }
+    let message = webhook_format::message(lang, kind, app, data);
+    let mut d = Delivery::formatted(
+        cfg.format,
+        &url,
+        event,
+        app,
+        data,
+        &message,
+        cfg.chat_id.as_deref(),
+    );
+    if cfg.format == WebhookFormat::Ntfy {
+        d.secret = usable(cfg.token.as_deref());
+    }
+    Some(d)
 }
 
 /// Hook from [`crate::services::activity::record`]: queue a delivery when the
 /// webhook is enabled for `kind`. Never blocks the caller.
 pub fn on_activity(db: &Database, kind: ActivityKind, app: Option<&str>, payload: &Value) {
-    let Some(delivery) = prepared(db, kind.as_str(), app, payload) else {
+    let Some(delivery) = prepared(db, Some(kind), app, payload, &ui_language()) else {
         return;
     };
     let Some(shared) = DB.get().cloned() else {
@@ -314,19 +531,31 @@ pub fn on_activity(db: &Database, kind: ActivityKind, app: Option<&str>, payload
     ));
 }
 
-/// Send a `test` event once (no retries) and report the outcome.
-pub async fn send_test(db: &Database) -> Result<(), AppError> {
+/// Send a `test` event once (no retries) and report the HTTP status.
+pub async fn send_test(db: &Database) -> Result<WebhookTestResult, AppError> {
+    send_test_with(db, &crate::proxy::http_client::get(), &ui_language()).await
+}
+
+async fn send_test_with(
+    db: &Database,
+    client: &reqwest::Client,
+    lang: &str,
+) -> Result<WebhookTestResult, AppError> {
     let delivery = prepared(
         db,
-        "test",
+        None,
         None,
         &json!({ "message": "CC Switch webhook test" }),
+        lang,
     )
     .ok_or_else(|| AppError::InvalidInput("webhook is not enabled".into()))?;
-    deliver(&crate::proxy::http_client::get(), &delivery, &[])
+    let status = send_once(client, &delivery)
         .await
-        .map(|_| ())
-        .map_err(AppError::Message)
+        .map_err(AppError::Message)?;
+    Ok(WebhookTestResult {
+        status,
+        ok: (200..300).contains(&status),
+    })
 }
 
 #[cfg(test)]
@@ -412,38 +641,63 @@ mod tests {
         assert_eq!(sign("a", 1, "x").len(), "sha256=".len() + 64);
     }
 
+    fn generic_update(url: &str) -> WebhookUpdate {
+        WebhookUpdate {
+            enabled: true,
+            url: Some(url.into()),
+            events: vec!["budget_threshold".into()],
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn secret_is_stored_in_the_keychain_not_the_database() {
+    fn secret_and_url_are_stored_in_the_keychain_not_the_database() {
         crate::secrets::install_memory_for_tests();
         let db = Database::memory().unwrap();
         let settings = save_settings(
             &db,
             WebhookUpdate {
-                enabled: true,
-                url: "https://example.com/hook".into(),
-                events: vec!["budget_threshold".into()],
                 secret: Some("top-secret-value".into()),
+                ..generic_update("https://example.com/hook/T0KEN-in-path")
             },
         )
         .unwrap();
         assert!(settings.has_secret);
+        assert!(settings.has_url);
+        assert_eq!(settings.url_preview, "https://example.com/…path");
         let raw = db.get_setting(WEBHOOK_KEY).unwrap().unwrap();
         assert!(!raw.contains("top-secret-value"), "{raw}");
+        assert!(!raw.contains("T0KEN-in-path"), "{raw}");
         assert!(raw.contains("ccs-secret:v1:"), "{raw}");
-        // The delivery resolves the reference.
-        let d = prepared(&db, "budget_threshold", None, &json!({})).unwrap();
+        // The delivery resolves the references.
+        let d = prepared(
+            &db,
+            Some(ActivityKind::BudgetThreshold),
+            None,
+            &json!({}),
+            "en",
+        )
+        .unwrap();
         assert_eq!(d.secret.as_deref(), Some("top-secret-value"));
+        assert_eq!(d.url, "https://example.com/hook/T0KEN-in-path");
         // Events not selected are not sent.
-        assert!(prepared(&db, "breaker_opened", None, &json!({})).is_none());
+        assert!(prepared(
+            &db,
+            Some(ActivityKind::BreakerOpened),
+            None,
+            &json!({}),
+            "en"
+        )
+        .is_none());
 
-        // Saving without a secret keeps it; "" removes it.
+        // Saving without a URL / secret keeps them; "" removes the secret.
         let keep = WebhookUpdate {
             enabled: true,
-            url: "https://example.com/hook".into(),
             events: vec![],
-            secret: None,
+            ..Default::default()
         };
-        assert!(save_settings(&db, keep.clone()).unwrap().has_secret);
+        let kept = save_settings(&db, keep.clone()).unwrap();
+        assert!(kept.has_secret && kept.has_url);
         let cleared = save_settings(
             &db,
             WebhookUpdate {
@@ -457,18 +711,157 @@ mod tests {
     }
 
     #[test]
+    fn plaintext_urls_of_older_versions_are_moved_by_the_secrets_pass() {
+        let db = Database::memory().unwrap();
+        db.set_setting(
+            WEBHOOK_KEY,
+            r#"{"enabled":true,"url":"https://hooks.slack.com/services/T0/B0/legacyPLAIN","events":[]}"#,
+        )
+        .unwrap();
+        // Older documents still work (generic format by default).
+        assert_eq!(get_settings(&db).format, WebhookFormat::Generic);
+        assert_eq!(
+            get_settings(&db).url_preview,
+            "https://hooks.slack.com/…LAIN"
+        );
+        crate::secrets::install_memory_for_tests();
+        db.protect_all_secrets().unwrap();
+        let raw = db.get_setting(WEBHOOK_KEY).unwrap().unwrap();
+        assert!(!raw.contains("legacyPLAIN"), "{raw}");
+        let d = prepared(&db, Some(ActivityKind::UsageDigest), None, &json!({}), "en").unwrap();
+        assert_eq!(d.url, "https://hooks.slack.com/services/T0/B0/legacyPLAIN");
+        // Exports resolve it, exports without secrets drop it.
+        assert!(db.export_sql_string().unwrap().contains("legacyPLAIN"));
+        let stripped = db.export_sql_string_without_secrets().unwrap();
+        assert!(!stripped.contains("legacyPLAIN"));
+    }
+
+    #[test]
+    fn telegram_needs_token_and_chat_and_keeps_the_token_secret() {
+        crate::secrets::install_memory_for_tests();
+        let db = Database::memory().unwrap();
+        let missing = save_settings(
+            &db,
+            WebhookUpdate {
+                enabled: true,
+                format: WebhookFormat::Telegram,
+                token: Some("123:abc".into()),
+                ..Default::default()
+            },
+        );
+        assert!(missing.is_err());
+        let settings = save_settings(
+            &db,
+            WebhookUpdate {
+                enabled: true,
+                format: WebhookFormat::Telegram,
+                token: Some("123456:BOTsecretTOKEN".into()),
+                chat_id: Some(" -100777 ".into()),
+                events: vec!["usage_digest".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(settings.has_token && !settings.has_url);
+        assert_eq!(settings.chat_id, "-100777");
+        let raw = db.get_setting(WEBHOOK_KEY).unwrap().unwrap();
+        assert!(!raw.contains("BOTsecretTOKEN"), "{raw}");
+        let d = prepared(
+            &db,
+            Some(ActivityKind::UsageDigest),
+            None,
+            &json!({"frequency": "daily", "totalCostUsd": "1.00", "topModel": "m"}),
+            "en",
+        )
+        .unwrap();
+        assert_eq!(
+            d.url,
+            "https://api.telegram.org/bot123456:BOTsecretTOKEN/sendMessage"
+        );
+        let body: Value = serde_json::from_str(&d.body).unwrap();
+        assert_eq!(body["chat_id"], "-100777");
+        assert!(body["text"].as_str().unwrap().starts_with("CC Switch · "));
+    }
+
+    #[test]
     fn invalid_urls_are_rejected() {
         let db = Database::memory().unwrap();
         for url in ["ftp://x", "not a url", ""] {
-            let r = save_settings(
-                &db,
-                WebhookUpdate {
-                    enabled: true,
-                    url: url.into(),
-                    ..Default::default()
-                },
-            );
+            let r = save_settings(&db, generic_update(url));
             assert!(r.is_err(), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_send_reports_the_http_status() {
+        crate::secrets::install_memory_for_tests();
+        let db = Database::memory().unwrap();
+        let (url, seen) = mock_server(vec![204, 404]).await;
+        save_settings(
+            &db,
+            WebhookUpdate {
+                format: WebhookFormat::Ntfy,
+                token: Some("tk_ntfyaccess".into()),
+                ..generic_update(&url)
+            },
+        )
+        .unwrap();
+        let ok = send_test_with(&db, &client(), "de").await.unwrap();
+        assert_eq!(
+            ok,
+            WebhookTestResult {
+                status: 204,
+                ok: true
+            }
+        );
+        let not_found = send_test_with(&db, &client(), "de").await.unwrap();
+        assert_eq!(
+            not_found,
+            WebhookTestResult {
+                status: 404,
+                ok: false
+            }
+        );
+        let seen = seen.lock().unwrap();
+        let (head, body) = &seen[0];
+        assert_eq!(
+            body,
+            "Testnachricht von CC Switch: Der Webhook funktioniert."
+        );
+        assert_eq!(header(head, "title"), Some("CC Switch"));
+        assert_eq!(header(head, "authorization"), Some("Bearer tk_ntfyaccess"));
+        assert!(header(head, "x-cc-switch-event").is_none());
+        assert!(header(head, "content-type")
+            .unwrap()
+            .starts_with("text/plain"));
+    }
+
+    #[tokio::test]
+    async fn chat_formats_post_their_own_payloads() {
+        for (format, key) in [
+            (WebhookFormat::Slack, "text"),
+            (WebhookFormat::Discord, "content"),
+        ] {
+            let (url, seen) = mock_server(vec![200]).await;
+            let msg = webhook_format::message(
+                "en",
+                Some(ActivityKind::BreakerOpened),
+                Some("codex"),
+                &json!({"providerName": "Backup"}),
+            );
+            let d =
+                Delivery::formatted(format, &url, "breaker_opened", None, &json!({}), &msg, None);
+            deliver(&client(), &d, &[]).await.unwrap();
+            let seen = seen.lock().unwrap();
+            let body: Value = serde_json::from_str(&seen[0].1).unwrap();
+            assert!(
+                body[key]
+                    .as_str()
+                    .unwrap()
+                    .contains("codex: circuit breaker opened for Backup"),
+                "{body}"
+            );
+            assert!(header(&seen[0].0, "x-cc-switch-signature").is_none());
         }
     }
 

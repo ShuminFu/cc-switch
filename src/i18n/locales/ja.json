@@ -1836,7 +1836,7 @@
       "subtitle": "Webhook、使用量ダイジェスト、異常検知",
       "webhook": {
         "title": "Webhook",
-        "description": "署名付き JSON（X-CC-Switch-Signature ヘッダーに HMAC-SHA256）を指定 URL に POST します。失敗した配信は再試行され、最終的な失敗はアクティビティセンターに表示されます。",
+        "description": "アクティビティイベントを Webhook に送信します：署名付き JSON（X-CC-Switch-Signature の HMAC-SHA256）、または Slack・Discord・Telegram・ntfy 向けの短いメッセージ。失敗した配信は再試行され、最終的に失敗するとアクティビティセンターに記録されます。",
         "enabled": "Webhook を送信",
         "url": "Webhook URL",
         "secret": "署名シークレット",
@@ -1845,8 +1845,31 @@
         "saveSecret": "シークレットを保存",
         "removeSecret": "シークレットを削除",
         "test": "テストイベントを送信",
-        "testOk": "テストイベントを配信しました",
-        "testFailed": "テストイベントに失敗しました: {{error}}"
+        "testOk": "テストイベントを配信しました（HTTP {{status}}）",
+        "testFailed": "テストイベントに失敗しました: {{error}}",
+        "format": "形式",
+        "formats": {
+          "generic": "汎用 JSON",
+          "slack": "Slack",
+          "discord": "Discord",
+          "telegram": "Telegram",
+          "ntfy": "ntfy"
+        },
+        "formatHints": {
+          "generic": "独自のサービス向けの署名付き JSON ドキュメント。",
+          "slack": "Slack の Incoming Webhook URL。メッセージはアプリの言語で送信されます。",
+          "discord": "Discord チャンネルの Webhook URL（チャンネル設定 → 連携サービス → ウェブフック）。",
+          "telegram": "@BotFather で取得したボットトークンと、ボットが投稿できるチャット ID。",
+          "ntfy": "ntfy.sh または自前サーバーのトピック URL。保護されたトピックにはアクセストークンを追加してください。"
+        },
+        "urlSet": "システムのキーチェーンに保存済み：{{preview}}",
+        "botToken": "ボットトークン",
+        "accessToken": "アクセストークン",
+        "accessTokenPlaceholder": "アクセストークン（任意）",
+        "chatId": "チャット ID",
+        "saveToken": "トークンを保存",
+        "removeToken": "トークンを削除",
+        "testStatus": "テストイベントが拒否されました：HTTP {{status}}"
       },
       "digest": {
         "title": "使用量ダイジェスト",

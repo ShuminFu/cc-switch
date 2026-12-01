@@ -10,7 +10,7 @@ use crate::services::usage_controls::{
     projects::ProjectStats,
     quota::{self, ProviderQuota, ProviderQuotaStatus},
     retention::{self, RetentionSettings, StorageInfo},
-    webhook::{self, WebhookSettings, WebhookUpdate},
+    webhook::{self, WebhookSettings, WebhookTestResult, WebhookUpdate},
 };
 use crate::store::AppState;
 use tauri::State;
@@ -163,9 +163,9 @@ pub fn save_usage_webhook(
     webhook::save_settings(&state.db, update)
 }
 
-/// CO-07: send a test event now (no retries).
+/// CO-07: send a test event now (no retries); OB-10: reports the HTTP status.
 #[tauri::command]
-pub async fn test_usage_webhook(state: State<'_, AppState>) -> Result<(), AppError> {
+pub async fn test_usage_webhook(state: State<'_, AppState>) -> Result<WebhookTestResult, AppError> {
     let db = state.db.clone();
     webhook::send_test(&db).await
 }

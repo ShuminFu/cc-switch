@@ -28,7 +28,9 @@ export type { QuotaWindow } from "@/types/generated/QuotaWindow";
 export type { QuotaWindowKind } from "@/types/generated/QuotaWindowKind";
 export type { RetentionSettings } from "@/types/generated/RetentionSettings";
 export type { StorageInfo } from "@/types/generated/StorageInfo";
+export type { WebhookFormat } from "@/types/generated/WebhookFormat";
 export type { WebhookSettings } from "@/types/generated/WebhookSettings";
+export type { WebhookTestResult } from "@/types/generated/WebhookTestResult";
 export type { WebhookUpdate } from "@/types/generated/WebhookUpdate";
 
 /** Cost controls and observability (CO-01..CO-10). */

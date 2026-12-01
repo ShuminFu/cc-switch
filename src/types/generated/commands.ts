@@ -92,6 +92,7 @@ import type { SyncOutcome } from "./SyncOutcome";
 import type { SyncPreferences } from "./SyncPreferences";
 import type { TeamSubscription } from "./TeamSubscription";
 import type { WebhookSettings } from "./WebhookSettings";
+import type { WebhookTestResult } from "./WebhookTestResult";
 import type { WebhookUpdate } from "./WebhookUpdate";
 
 /** Typed wrappers for backend commands. */
@@ -124,7 +125,7 @@ export const commands = {
   getQuotaStatus: () => invoke<ProviderQuotaStatus[]>("get_quota_status"),
   getUsageWebhook: () => invoke<WebhookSettings>("get_usage_webhook"),
   saveUsageWebhook: (update: WebhookUpdate) => invoke<WebhookSettings>("save_usage_webhook", { update }),
-  testUsageWebhook: () => invoke<void>("test_usage_webhook"),
+  testUsageWebhook: () => invoke<WebhookTestResult>("test_usage_webhook"),
   getUsageDigest: () => invoke<DigestSettings>("get_usage_digest"),
   saveUsageDigest: (settings: DigestSettings) => invoke<void>("save_usage_digest", { settings }),
   getAnomalySettings: () => invoke<AnomalySettings>("get_anomaly_settings"),

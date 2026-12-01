@@ -1,36 +1,17 @@
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "@/lib/toast";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
   useAnomalySettings,
   useDigest,
   useSaveAnomalySettings,
   useSaveDigest,
-  useSaveWebhook,
-  useWebhook,
 } from "@/lib/query/usageControls";
 import { useSettingsQuery } from "@/lib/query/queries";
 import { useSaveSettingsMutation } from "@/lib/query/mutations";
-import {
-  usageControlsApi,
-  type DigestFrequency,
-} from "@/lib/api/usageControls";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { type DigestFrequency } from "@/lib/api/usageControls";
 import { cn } from "@/lib/utils";
 import { selectClass } from "./BudgetsPanel";
-
-/** Activity kinds that can be forwarded to the webhook (CO-07). */
-export const WEBHOOK_EVENTS = [
-  "budget_threshold",
-  "breaker_opened",
-  "usage_digest",
-  "usage_anomaly",
-  "limit_reached",
-  "failover_switched",
-] as const;
+import { WebhookSection } from "./WebhookSection";
 
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const hourLabel = (h: number) => `${String(h).padStart(2, "0")}:00`;
@@ -83,60 +64,12 @@ function Section({
 /** CO-07 webhook, CO-08 digest + quiet hours, CO-09 anomaly detection. */
 export function AlertsPanel() {
   const { t } = useTranslation();
-  const { data: webhook } = useWebhook();
-  const saveWebhook = useSaveWebhook();
   const { data: digest } = useDigest();
   const saveDigest = useSaveDigest();
   const { data: anomaly } = useAnomalySettings();
   const saveAnomaly = useSaveAnomalySettings();
   const { data: settings } = useSettingsQuery();
   const saveSettings = useSaveSettingsMutation();
-
-  const [url, setUrl] = useState("");
-  const [secret, setSecret] = useState("");
-  const [testing, setTesting] = useState(false);
-  useEffect(() => {
-    if (webhook) setUrl(webhook.url);
-  }, [webhook]);
-
-  const events = new Set(webhook?.events ?? []);
-  const saveHook = (patch: {
-    enabled?: boolean;
-    events?: string[];
-    secret?: string;
-  }) => {
-    if (!webhook) return;
-    saveWebhook.mutate(
-      {
-        enabled: patch.enabled ?? webhook.enabled,
-        url: url.trim(),
-        events: patch.events ?? webhook.events,
-        secret: patch.secret,
-      },
-      { onSuccess: () => setSecret("") },
-    );
-  };
-  const toggleEvent = (event: string, on: boolean) => {
-    const next = new Set(events);
-    if (on) next.add(event);
-    else next.delete(event);
-    saveHook({ events: WEBHOOK_EVENTS.filter((e) => next.has(e)) });
-  };
-  const test = async () => {
-    setTesting(true);
-    try {
-      await usageControlsApi.testWebhook();
-      toast.success(t("usage.alerts.webhook.testOk"));
-    } catch (error) {
-      toast.error(
-        t("usage.alerts.webhook.testFailed", {
-          error: extractErrorMessage(error),
-        }),
-      );
-    } finally {
-      setTesting(false);
-    }
-  };
 
   const quiet = settings?.notificationQuietHours ?? {
     enabled: false,
@@ -157,79 +90,7 @@ export function AlertsPanel() {
         title={t("usage.alerts.webhook.title")}
         description={t("usage.alerts.webhook.description")}
       >
-        <div className="flex items-center gap-2">
-          <Switch
-            aria-label={t("usage.alerts.webhook.enabled")}
-            checked={webhook?.enabled ?? false}
-            disabled={!webhook || saveWebhook.isPending || url.trim() === ""}
-            onCheckedChange={(enabled) => saveHook({ enabled })}
-          />
-          <Input
-            aria-label={t("usage.alerts.webhook.url")}
-            placeholder="https://example.com/hooks/cc-switch"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            onBlur={() => {
-              if (webhook && url.trim() !== webhook.url) saveHook({});
-            }}
-          />
-        </div>
-        <div className="flex items-center gap-2">
-          <Input
-            type="password"
-            aria-label={t("usage.alerts.webhook.secret")}
-            placeholder={
-              webhook?.hasSecret
-                ? t("usage.alerts.webhook.secretSet")
-                : t("usage.alerts.webhook.secretPlaceholder")
-            }
-            value={secret}
-            onChange={(e) => setSecret(e.target.value)}
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={secret === "" || saveWebhook.isPending}
-            onClick={() => saveHook({ secret })}
-          >
-            {t("usage.alerts.webhook.saveSecret")}
-          </Button>
-          {webhook?.hasSecret && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={saveWebhook.isPending}
-              onClick={() => saveHook({ secret: "" })}
-            >
-              {t("usage.alerts.webhook.removeSecret")}
-            </Button>
-          )}
-        </div>
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-          {WEBHOOK_EVENTS.map((event) => (
-            <label
-              key={event}
-              className="flex items-center gap-1.5 text-xs text-muted-foreground"
-            >
-              <input
-                type="checkbox"
-                aria-label={t(`activity.kindLabels.${event}`)}
-                checked={events.has(event)}
-                disabled={!webhook || saveWebhook.isPending}
-                onChange={(e) => toggleEvent(event, e.target.checked)}
-              />
-              {t(`activity.kindLabels.${event}`)}
-            </label>
-          ))}
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={!webhook?.enabled || testing}
-          onClick={test}
-        >
-          {t("usage.alerts.webhook.test")}
-        </Button>
+        <WebhookSection />
       </Section>
 
       <Section

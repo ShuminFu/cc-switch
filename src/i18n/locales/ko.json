@@ -1836,7 +1836,7 @@
       "subtitle": "웹훅, 사용량 요약, 이상 감지",
       "webhook": {
         "title": "웹훅",
-        "description": "서명된 JSON(X-CC-Switch-Signature의 HMAC-SHA256)을 URL로 POST합니다. 실패한 전송은 재시도한 뒤 활동 센터에 보고됩니다.",
+        "description": "활동 이벤트를 웹훅으로 보냅니다: 서명된 JSON(X-CC-Switch-Signature의 HMAC-SHA256) 또는 Slack, Discord, Telegram, ntfy용 짧은 메시지. 실패한 전송은 재시도되며, 최종 실패는 활동 센터에 기록됩니다.",
         "enabled": "웹훅 보내기",
         "url": "웹훅 URL",
         "secret": "서명 비밀 키",
@@ -1845,8 +1845,31 @@
         "saveSecret": "비밀 키 저장",
         "removeSecret": "비밀 키 제거",
         "test": "테스트 이벤트 보내기",
-        "testOk": "테스트 이벤트를 전송했습니다",
-        "testFailed": "테스트 이벤트 실패: {{error}}"
+        "testOk": "테스트 이벤트 전송됨(HTTP {{status}})",
+        "testFailed": "테스트 이벤트 실패: {{error}}",
+        "format": "형식",
+        "formats": {
+          "generic": "일반 JSON",
+          "slack": "Slack",
+          "discord": "Discord",
+          "telegram": "Telegram",
+          "ntfy": "ntfy"
+        },
+        "formatHints": {
+          "generic": "직접 운영하는 서비스용 서명된 JSON 문서입니다.",
+          "slack": "Slack 수신 웹훅 URL입니다. 메시지는 앱 언어로 전송됩니다.",
+          "discord": "Discord 채널 웹훅 URL입니다(채널 설정 → 연동 → 웹후크).",
+          "telegram": "@BotFather에서 받은 봇 토큰과 봇이 메시지를 보낼 수 있는 채팅 ID입니다.",
+          "ntfy": "ntfy.sh 또는 자체 서버의 토픽 URL입니다. 보호된 토픽에는 액세스 토큰을 추가하세요."
+        },
+        "urlSet": "시스템 키체인에 저장됨: {{preview}}",
+        "botToken": "봇 토큰",
+        "accessToken": "액세스 토큰",
+        "accessTokenPlaceholder": "액세스 토큰(선택)",
+        "chatId": "채팅 ID",
+        "saveToken": "토큰 저장",
+        "removeToken": "토큰 제거",
+        "testStatus": "테스트 이벤트 거부됨: HTTP {{status}}"
       },
       "digest": {
         "title": "사용량 요약",

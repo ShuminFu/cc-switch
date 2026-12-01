@@ -1836,7 +1836,7 @@
       "subtitle": "Webhook、用量摘要與異常偵測",
       "webhook": {
         "title": "Webhook",
-        "description": "向你的 URL POST 簽章 JSON（X-CC-Switch-Signature 標頭中為 HMAC-SHA256）。傳送失敗會重試，最終失敗會出現在活動中心。",
+        "description": "將活動事件傳送到 Webhook：簽章 JSON（X-CC-Switch-Signature 中的 HMAC-SHA256），或傳送到 Slack、Discord、Telegram、ntfy 的簡短訊息。傳送失敗會重試，最終失敗會記錄到活動中心。",
         "enabled": "傳送 Webhook",
         "url": "Webhook URL",
         "secret": "簽章金鑰",
@@ -1845,8 +1845,31 @@
         "saveSecret": "儲存金鑰",
         "removeSecret": "移除金鑰",
         "test": "傳送測試事件",
-        "testOk": "測試事件已送達",
-        "testFailed": "測試事件失敗：{{error}}"
+        "testOk": "測試事件已送達（HTTP {{status}}）",
+        "testFailed": "測試事件失敗：{{error}}",
+        "format": "格式",
+        "formats": {
+          "generic": "通用 JSON",
+          "slack": "Slack",
+          "discord": "Discord",
+          "telegram": "Telegram",
+          "ntfy": "ntfy"
+        },
+        "formatHints": {
+          "generic": "傳送到你自己服務的簽章 JSON 文件。",
+          "slack": "Slack Incoming Webhook 網址。訊息使用應用程式語言。",
+          "discord": "Discord 頻道 Webhook 網址（頻道設定 → 整合 → Webhook）。",
+          "telegram": "來自 @BotFather 的 Bot Token，以及機器人可以發訊息的 Chat ID。",
+          "ntfy": "ntfy.sh 或自架伺服器上的主題網址；受保護的主題需填寫存取權杖。"
+        },
+        "urlSet": "已儲存在系統鑰匙圈：{{preview}}",
+        "botToken": "Bot Token",
+        "accessToken": "存取權杖",
+        "accessTokenPlaceholder": "存取權杖（選填）",
+        "chatId": "Chat ID",
+        "saveToken": "儲存權杖",
+        "removeToken": "移除權杖",
+        "testStatus": "測試事件被拒絕：HTTP {{status}}"
       },
       "digest": {
         "title": "用量摘要",

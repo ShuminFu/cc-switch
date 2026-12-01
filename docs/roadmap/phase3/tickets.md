@@ -1308,7 +1308,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Golden tests per format; a test-send button reports the HTTP status.
+- [x] Golden tests per format; a test-send button reports the HTTP status.
 
 **Depends on:** —
 

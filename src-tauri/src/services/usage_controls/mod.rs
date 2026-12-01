@@ -24,6 +24,7 @@ pub mod projects;
 pub mod quota;
 pub mod retention;
 pub mod webhook;
+pub mod webhook_format;
 
 use crate::database::Database;
 use crate::error::AppError;

@@ -1836,7 +1836,7 @@
       "subtitle": "Webhook、用量摘要与异常检测",
       "webhook": {
         "title": "Webhook",
-        "description": "向你的 URL POST 签名 JSON（X-CC-Switch-Signature 头中为 HMAC-SHA256）。发送失败会重试，最终失败会出现在活动中心。",
+        "description": "将活动事件发送到 Webhook：签名 JSON（X-CC-Switch-Signature 中的 HMAC-SHA256），或发送到 Slack、Discord、Telegram、ntfy 的简短消息。投递失败会重试，最终失败会记录到活动中心。",
         "enabled": "发送 Webhook",
         "url": "Webhook URL",
         "secret": "签名密钥",
@@ -1845,8 +1845,31 @@
         "saveSecret": "保存密钥",
         "removeSecret": "移除密钥",
         "test": "发送测试事件",
-        "testOk": "测试事件已送达",
-        "testFailed": "测试事件失败：{{error}}"
+        "testOk": "测试事件已送达（HTTP {{status}}）",
+        "testFailed": "测试事件失败：{{error}}",
+        "format": "格式",
+        "formats": {
+          "generic": "通用 JSON",
+          "slack": "Slack",
+          "discord": "Discord",
+          "telegram": "Telegram",
+          "ntfy": "ntfy"
+        },
+        "formatHints": {
+          "generic": "发送到你自己服务的签名 JSON 文档。",
+          "slack": "Slack Incoming Webhook 地址。消息使用应用语言。",
+          "discord": "Discord 频道 Webhook 地址（频道设置 → 整合 → Webhook）。",
+          "telegram": "来自 @BotFather 的 Bot Token，以及机器人可以发消息的 Chat ID。",
+          "ntfy": "ntfy.sh 或自建服务器上的主题地址；受保护的主题需填写访问令牌。"
+        },
+        "urlSet": "已保存在系统钥匙串：{{preview}}",
+        "botToken": "Bot Token",
+        "accessToken": "访问令牌",
+        "accessTokenPlaceholder": "访问令牌（可选）",
+        "chatId": "Chat ID",
+        "saveToken": "保存令牌",
+        "removeToken": "移除令牌",
+        "testStatus": "测试事件被拒绝：HTTP {{status}}"
       },
       "digest": {
         "title": "用量摘要",

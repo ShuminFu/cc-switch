@@ -164,6 +164,15 @@ impl Database {
             };
             let mut value = original.clone();
             apply(&mut value, pass, key);
+            // OB-10: the webhook URL carries its credential in the path.
+            if key == crate::services::usage_controls::webhook::WEBHOOK_KEY
+                && pass != SecretPass::Reveal
+            {
+                crate::services::usage_controls::webhook::protect_url_in_document(
+                    &mut value,
+                    pass == SecretPass::Strip,
+                );
+            }
             if value != original {
                 write_setting(conn, key, &value.to_string())?;
                 changed += 1;
