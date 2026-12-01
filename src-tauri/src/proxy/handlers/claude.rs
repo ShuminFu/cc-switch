@@ -77,7 +77,7 @@ pub(super) async fn handle_claude_transform(
             &caps,
         )?;
 
-        // 创建使用量收集器；关闭 usage logging 时不要再解析转换后的 SSE。
+        // Usage collector: accounting runs even with usage logging off (CCS-902).
         let usage_collector =
             stream_usage_collector(ctx, state, status.as_u16(), &CLAUDE_PARSER_CONFIG);
 

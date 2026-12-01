@@ -38,10 +38,14 @@ pub(crate) struct UsageWrite {
     pub is_streaming: bool,
     /// Inbound API key of the request (CCS-711), stored on the row.
     pub inbound_key_id: Option<String>,
+    /// Whether the row is stored. With request logging off the row is still
+    /// priced and its `on_written` hook still runs (CCS-902), but nothing is
+    /// written to the database.
+    pub persist: bool,
 }
 
-/// Called with the stored row after its batch committed (spend counters,
-/// latency tracking).
+/// Called with the priced row: after its batch committed, or right after
+/// pricing when the row is not persisted (spend counters, latency tracking).
 pub(crate) type OnWritten = Box<dyn FnOnce(&RequestLog) + Send>;
 
 /// Health update of one provider (see `upsert_provider_health`).
@@ -180,6 +184,7 @@ struct Pending {
     trace_id: Option<String>,
     inbound_key_id: Option<String>,
     on_written: Option<OnWritten>,
+    persist: bool,
 }
 
 /// Writes one batch; returns the number of request-log rows stored.
@@ -201,6 +206,7 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
             } => {
                 let row = *row;
                 let inbound_key_id = row.inbound_key_id.clone();
+                let persist = row.persist;
                 let priced = crate::proxy::trace::sync_scope(trace_id.clone(), || {
                     logger.calculated_log(
                         row.request_id,
@@ -225,6 +231,7 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                         trace_id,
                         inbound_key_id,
                         on_written,
+                        persist,
                     }),
                     Err(e) => log::warn!("[USG-001] 记录使用量失败: {e}"),
                 }
@@ -241,6 +248,7 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                     trace_id,
                     inbound_key_id,
                     on_written: None,
+                    persist: true,
                 });
                 acks.extend(ack);
             }
@@ -254,11 +262,14 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
 
     // Phase 2: one transaction for the whole batch.
     let mut stored = vec![false; rows.len()];
-    if !rows.is_empty() || !health.is_empty() {
+    if rows.iter().any(|p| p.persist) || !health.is_empty() {
         match db.conn.lock() {
             Ok(mut conn) => match conn.transaction() {
                 Ok(tx) => {
                     for (i, pending) in rows.iter().enumerate() {
+                        if !pending.persist {
+                            continue;
+                        }
                         let result =
                             crate::proxy::trace::sync_scope(pending.trace_id.clone(), || {
                                 // CCS-711: the row carries the request's inbound key.
@@ -304,7 +315,8 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
     }
     let count = stored.iter().filter(|s| **s).count() as u64;
     for (pending, ok) in rows.into_iter().zip(stored) {
-        if let (true, Some(callback)) = (ok, pending.on_written) {
+        // CCS-902: an unpersisted row is accounted for all the same.
+        if let (true, Some(callback)) = (ok || !pending.persist, pending.on_written) {
             callback(&pending.log);
         }
     }
@@ -317,6 +329,7 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     fn row(id: &str) -> UsageWrite {
         UsageWrite {
@@ -338,7 +351,50 @@ mod tests {
             session_id: None,
             is_streaming: false,
             inbound_key_id: None,
+            persist: true,
         }
+    }
+
+    /// CCS-902: a row that is not persisted is still priced and its hook
+    /// runs, but nothing reaches the database.
+    #[tokio::test]
+    async fn unpersisted_rows_are_priced_and_accounted_but_not_stored() {
+        let db = Arc::new(Database::memory().unwrap());
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO model_pricing (model_id, display_name,
+                     input_cost_per_million, output_cost_per_million,
+                     cache_read_cost_per_million, cache_creation_cost_per_million)
+                 VALUES ('model-a', 'A', '1000', '1000', '0', '0')",
+                [],
+            )
+            .unwrap();
+        let writer = DbWriter::spawn(db.clone());
+        let cost = Arc::new(Mutex::new(None));
+        let seen = cost.clone();
+        let mut unpersisted = row("req-off");
+        unpersisted.persist = false;
+        writer
+            .usage(
+                unpersisted,
+                Some(Box::new(move |log| {
+                    *seen.lock().unwrap() = log.cost.as_ref().map(|c| c.total_cost);
+                })),
+            )
+            .await
+            .unwrap();
+        // 10 input + 5 output tokens at $1000 / M each.
+        assert_eq!(*cost.lock().unwrap(), Some(Decimal::new(15, 3)));
+        let count: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(writer.rows_written(), 0);
     }
 
     #[tokio::test]

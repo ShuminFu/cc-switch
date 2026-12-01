@@ -8,6 +8,9 @@
 //! - [`spawn_record`] / [`record`] resolve the pricing config, feed the TTFT
 //!   histogram ([`crate::proxy::metrics`]) and write the row on the blocking
 //!   pool — never with a synchronous SQLite write on a tokio worker.
+//! - With usage logging off the record is still priced in memory and every
+//!   accounting hook runs (budgets, key budgets, TPM correction, latency,
+//!   cost metric); only the row is not stored (CCS-902).
 //!
 //! One missing-usage policy applies to every path: a request whose response
 //! carried no billable usage still gets a row, flagged `usage_missing = 1`.
@@ -122,12 +125,10 @@ fn observe(record: &UsageRecord) {
     });
 }
 
-/// Records `record` in the background (no-op when logging is disabled).
+/// Records `record` in the background. With logging disabled the record is
+/// still priced and accounted, just not stored (CCS-902).
 pub(crate) fn spawn_record(state: &ProxyState, record: UsageRecord) {
     observe(&record);
-    if !logging_enabled(state) {
-        return;
-    }
     let state = state.clone();
     crate::proxy::trace::spawn(async move {
         write(&state, record).await;
@@ -167,18 +168,18 @@ pub(crate) fn response_record(
     UsageRecord::for_request(ctx, usage, model, status_code, false, None)
 }
 
-/// Records `record` and waits for the write (no-op when logging is disabled).
+/// Records `record` and waits for the write (or, with logging disabled, for
+/// the in-memory accounting).
 pub(crate) async fn record(state: &ProxyState, record: UsageRecord) {
     observe(&record);
-    if !logging_enabled(state) {
-        return;
-    }
     write(state, record).await;
 }
 
-/// Resolves pricing, feeds the TTFT histogram and writes the row on the
-/// blocking pool.
+/// Prices the row on the writer thread and runs the accounting hooks
+/// (spend counters, key budgets, TPM correction, latency, cost metric).
+/// The row itself is stored only when usage logging is enabled (CCS-902).
 async fn write(state: &ProxyState, record: UsageRecord) {
+    let persist = logging_enabled(state);
     let UsageRecord {
         provider_id,
         app_type,
@@ -238,6 +239,7 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         session_id,
         is_streaming,
         inbound_key_id: inbound_key_id.clone(),
+        persist,
     };
     // CCS-701: the stored row feeds the spend counters (budget alerts).
     let routing_on_written = snapshot
