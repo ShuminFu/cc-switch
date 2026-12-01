@@ -5,6 +5,8 @@
 use serde_json::Value;
 use tauri::State;
 
+use super::sync_backend;
+use crate::services::sync_backend::{S3Backend, SyncBackend, WebDavBackend};
 use crate::services::sync_engine::SnapshotHistoryEntry;
 use crate::store::AppState;
 
@@ -16,8 +18,8 @@ fn unknown_target(target: &str) -> String {
 #[tauri::command]
 pub async fn list_remote_snapshots(target: String) -> Result<Vec<SnapshotHistoryEntry>, String> {
     match target.as_str() {
-        "webdav" => super::webdav_sync::webdav_list_snapshots_impl().await,
-        "s3" => super::s3_sync::s3_list_snapshots_impl().await,
+        WebDavBackend::ID => sync_backend::list_snapshots::<WebDavBackend>().await,
+        S3Backend::ID => sync_backend::list_snapshots::<S3Backend>().await,
         other => Err(unknown_target(other)),
     }
 }
@@ -31,8 +33,10 @@ pub async fn restore_remote_snapshot(
     #[allow(non_snake_case)] snapshotId: String,
 ) -> Result<Value, String> {
     match target.as_str() {
-        "webdav" => super::webdav_sync::webdav_restore_snapshot_impl(state, snapshotId).await,
-        "s3" => super::s3_sync::s3_restore_snapshot_impl(state, snapshotId).await,
+        WebDavBackend::ID => {
+            sync_backend::restore_snapshot::<WebDavBackend>(state, snapshotId).await
+        }
+        S3Backend::ID => sync_backend::restore_snapshot::<S3Backend>(state, snapshotId).await,
         other => Err(unknown_target(other)),
     }
 }

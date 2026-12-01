@@ -3,8 +3,6 @@
 //! Implements manifest-based synchronization on top of the HTTP transport
 //! primitives in [`super::webdav`]. Artifact set: `db.sql` + `skills.zip`.
 
-use std::future::Future;
-
 use chrono::Utc;
 use serde_json::Value;
 
@@ -23,22 +21,6 @@ use super::sync_protocol::{
 };
 
 pub(crate) mod archive;
-
-// ─── Sync lock ───────────────────────────────────────────────
-
-/// The process-wide sync lock, shared with S3 (CCS-413): both apply to
-/// the same database and skills directory.
-pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    sync_engine::sync_apply_lock()
-}
-
-pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
-where
-    Fut: Future<Output = Result<T, AppError>>,
-{
-    let _guard = sync_mutex().lock().await;
-    operation.await
-}
 
 // ─── Transport ───────────────────────────────────────────────
 
@@ -149,6 +131,7 @@ pub async fn check_connection(settings: &WebDavSyncSettings) -> Result<(), AppEr
 ///
 /// Unless `force` is set, the upload is refused with a conflict error when the
 /// remote manifest changed since this device last synced.
+#[cfg(test)]
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,

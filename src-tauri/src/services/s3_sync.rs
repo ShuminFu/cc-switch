@@ -3,8 +3,6 @@
 //! Implements manifest-based synchronization on top of the S3 transport
 //! primitives in [`super::s3`]. Artifact set: `db.sql` + `skills.zip`.
 
-use std::future::Future;
-
 use chrono::Utc;
 use serde_json::Value;
 
@@ -17,22 +15,6 @@ use super::sync_protocol::{
     localized, persist_sync_success_best_effort, sha256_hex, ConditionalPutOutcome,
     PutPrecondition, RemoteLayout, DB_COMPAT_VERSION, PROTOCOL_VERSION,
 };
-
-// ─── Sync lock ───────────────────────────────────────────────
-
-/// The process-wide sync lock, shared with WebDAV (CCS-413): both apply to
-/// the same database and skills directory.
-pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    sync_engine::sync_apply_lock()
-}
-
-pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
-where
-    Fut: Future<Output = Result<T, AppError>>,
-{
-    let _guard = sync_mutex().lock().await;
-    operation.await
-}
 
 // ─── Transport ───────────────────────────────────────────────
 
@@ -134,16 +116,8 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
     s3::test_connection(&creds).await
 }
 
-/// Upload local snapshot (db + skills) to remote S3.
-pub async fn upload(
-    db: &crate::database::Database,
-    settings: &mut S3SyncSettings,
-    force: bool,
-) -> Result<Value, AppError> {
-    upload_with_options(db, settings, force, false).await
-}
-
-/// [`upload`] with the explicit "re-initialise remote" option (CCS-404).
+/// Upload local snapshot (db + skills) to remote S3; `reinitialize` is the
+/// explicit "re-initialise remote" option (CCS-404).
 pub async fn upload_with_options(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
@@ -336,14 +310,10 @@ mod tests {
     async fn concurrent_webdav_and_s3_apply_serialises() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-        assert!(std::ptr::eq(
-            sync_mutex(),
-            crate::services::webdav_sync::sync_mutex()
-        ));
         let active = Arc::new(AtomicUsize::new(0));
         let max_seen = Arc::new(AtomicUsize::new(0));
         let mut tasks = Vec::new();
-        for i in 0..8 {
+        for _ in 0..8 {
             let active = active.clone();
             let max_seen = max_seen.clone();
             tasks.push(tokio::spawn(async move {
@@ -354,11 +324,9 @@ mod tests {
                     active.fetch_sub(1, Ordering::SeqCst);
                     Ok::<(), AppError>(())
                 };
-                if i % 2 == 0 {
-                    crate::services::webdav_sync::run_with_sync_lock(op).await
-                } else {
-                    run_with_sync_lock(op).await
-                }
+                // Every backend's commands and auto-sync worker take this
+                // one lock (CCS-609).
+                crate::services::sync_backend::run_with_sync_lock(op).await
             }));
         }
         for t in tasks {
@@ -369,8 +337,8 @@ mod tests {
 
     #[test]
     fn sync_mutex_is_singleton() {
-        let m1 = sync_mutex();
-        let m2 = sync_mutex();
+        let m1 = sync_engine::sync_apply_lock();
+        let m2 = sync_engine::sync_apply_lock();
         assert!(
             std::ptr::eq(m1, m2),
             "sync_mutex must return the same instance"

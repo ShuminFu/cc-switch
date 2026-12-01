@@ -667,8 +667,7 @@ pub(crate) fn build_tray(app: &mut tauri::App, app_state: &AppState) -> StepResu
     }
 
     let _tray = tray_builder.build(app)?;
-    crate::services::webdav_auto_sync::start_worker(app_state.db.clone(), app.handle().clone());
-    crate::services::s3_auto_sync::start_worker(app_state.db.clone(), app.handle().clone());
+    crate::services::sync_auto::start_workers(app_state.db.clone(), app.handle().clone());
     Ok(())
 }
 
