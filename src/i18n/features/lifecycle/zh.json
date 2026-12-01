@@ -55,7 +55,10 @@
     "autoSwitchHint": "会话索引中出现此目录下的新会话时，切换该应用的全局供应商。CLI 在启动时读取配置，因此对之后启动的会话生效。",
     "bind": "绑定",
     "bound": "已绑定目录",
-    "unbind": "移除绑定"
+    "unbind": "移除绑定",
+    "gitExcludeTitle": "避免 API 密钥进入 git？",
+    "gitExcludeMessage": "该项目是 git 仓库，cc-switch 要写入的文件（包含 API 密钥）未被忽略。cc-switch 可以将其加入 .git/info/exclude（仅影响本地克隆）；否则不会创建绑定。",
+    "gitExcludeConfirm": "排除并绑定"
   },
   "teamBundles": {
     "hint": "将供应商、MCP 服务器和提示词作为签名文件分享；导入时会校验签名并逐项审查。",
@@ -88,5 +91,12 @@
     "routingSummary": "{{rules}} 条规则，{{aliases}} 个别名",
     "routingReplaces": "导入会替换该应用的路由规则和别名；预算和限额保持不变。默认不勾选。",
     "routingAnyProvider": "常规供应商"
+  },
+  "secretReveal": {
+    "reveal": "显示密钥",
+    "hide": "隐藏密钥",
+    "confirmTitle": "以明文显示 API 密钥？",
+    "confirmMessage": "这些文件中的 API 密钥和令牌已被遮盖。显示后会在屏幕上完整呈现，可能出现在截图或屏幕共享中。",
+    "confirm": "显示"
   }
 }

@@ -24,7 +24,8 @@ import { providersApi, settingsApi, type AppId } from "@/lib/api";
 import type { ProjectBindingMode } from "@/lib/api/providers";
 import { queryKeys } from "@/lib/query/keys";
 import { providersListOptions } from "@/lib/query/queries";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { extractErrorCode, extractErrorMessage } from "@/utils/errorUtils";
 
 const LOCAL_APPS: AppId[] = ["claude", "codex", "gemini"];
 const AUTO_APPS: AppId[] = [
@@ -54,15 +55,29 @@ export function ProjectBindingsSection() {
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.projectBindings });
 
+  // CCS-908: the target file is in a git work tree and not ignored.
+  const [gitConsent, setGitConsent] = useState(false);
   const bind = useAppMutation({
-    mutationFn: () =>
-      providersApi.bindProjectProvider(path.trim(), app, providerId, mode),
+    mutationFn: (excludeFromGit: boolean) =>
+      providersApi.bindProjectProvider(
+        path.trim(),
+        app,
+        providerId,
+        mode,
+        excludeFromGit,
+      ),
     onSuccess: async () => {
       toast.success(t("projectBindings.bound"));
       setPath("");
       await refresh();
     },
-    onError: (error) => toast.error(extractErrorMessage(error)),
+    onError: (error) => {
+      if (extractErrorCode(error) === "project_local.not_git_ignored") {
+        setGitConsent(true);
+        return;
+      }
+      toast.error(extractErrorMessage(error));
+    },
   });
   const unbind = useAppMutation({
     mutationFn: ({ path, app }: { path: string; app: AppId }) =>
@@ -168,7 +183,7 @@ export function ProjectBindingsSection() {
       <Button
         size="sm"
         disabled={!providerId || !path.trim() || bind.isPending}
-        onClick={() => bind.mutate()}
+        onClick={() => bind.mutate(false)}
       >
         {t("projectBindings.bind")}
       </Button>
@@ -206,6 +221,19 @@ export function ProjectBindingsSection() {
           </li>
         ))}
       </ul>
+
+      <ConfirmDialog
+        isOpen={gitConsent}
+        variant="info"
+        title={t("projectBindings.gitExcludeTitle")}
+        message={t("projectBindings.gitExcludeMessage")}
+        confirmText={t("projectBindings.gitExcludeConfirm")}
+        onConfirm={() => {
+          setGitConsent(false);
+          bind.mutate(true);
+        }}
+        onCancel={() => setGitConsent(false)}
+      />
     </div>
   );
 }

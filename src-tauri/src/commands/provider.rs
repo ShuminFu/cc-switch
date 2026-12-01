@@ -122,14 +122,16 @@ pub fn switch_provider(
     switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string())
 }
 
-/// What switching to a provider would write, without writing (CCS-716).
+/// What switching to a provider would write, without writing (CCS-716);
+/// secrets are masked unless `reveal` (CCS-907).
 #[tauri::command]
 pub async fn preview_switch(
     state: State<'_, AppState>,
     app: AppType,
     id: String,
+    reveal: Option<bool>,
 ) -> Result<crate::services::provider::SwitchPreview, String> {
-    ProviderService::preview_switch(&state, app, &id)
+    ProviderService::preview_switch_for_display(&state, app, &id, reveal.unwrap_or(false))
         .await
         .map_err(|e| e.to_string())
 }

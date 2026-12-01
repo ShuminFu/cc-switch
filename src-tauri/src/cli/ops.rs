@@ -244,6 +244,11 @@ impl StateHandler {
             }
             Request::Export { path } => {
                 let path = PathBuf::from(path);
+                // The CLI sends an absolute path (CCS-1023); a relative one
+                // would land in the app's own working directory.
+                if !path.is_absolute() {
+                    return Err(format!("Export path must be absolute: {}", path.display()));
+                }
                 state.db.export_sql(&path).map_err(|e| e.to_string())?;
                 Ok(json!({ "path": path.display().to_string() }))
             }

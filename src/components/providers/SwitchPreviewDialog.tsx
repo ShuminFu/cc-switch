@@ -3,6 +3,7 @@
  * the real switch as a dry run, so the diff shown is exactly what the switch
  * writes. Lazy chunk, opened through `SwitchPreviewHost`.
  */
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { FileDiff, Loader2, ShieldCheck } from "lucide-react";
@@ -16,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { UnifiedDiffView } from "@/components/common/UnifiedDiffView";
+import { RevealSecretsToggle } from "@/components/common/RevealSecretsToggle";
 import { providersApi, type AppId } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -36,9 +38,11 @@ export default function SwitchPreviewDialog({
   onCancel,
 }: SwitchPreviewDialogProps) {
   const { t } = useTranslation();
+  // CCS-907: keys are masked unless the user reveals them.
+  const [reveal, setReveal] = useState(false);
   const preview = useQuery({
-    queryKey: queryKeys.switchPreview(app, providerId),
-    queryFn: () => providersApi.previewSwitch(providerId, app),
+    queryKey: queryKeys.switchPreview(app, providerId, reveal),
+    queryFn: () => providersApi.previewSwitch(providerId, app, reveal),
     gcTime: 0,
     staleTime: 0,
   });
@@ -57,6 +61,12 @@ export default function SwitchPreviewDialog({
             {t("switchPreview.description")}
           </DialogDescription>
         </DialogHeader>
+
+        {changed.length > 0 && (
+          <div className="flex justify-end">
+            <RevealSecretsToggle revealed={reveal} onChange={setReveal} />
+          </div>
+        )}
 
         <div className="max-h-[60vh] space-y-4 overflow-y-auto pr-1">
           {preview.isLoading && (

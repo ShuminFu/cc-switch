@@ -146,3 +146,69 @@ fn retention_setting_limits_the_timeline() {
     assert_eq!(entries[0].to_id.as_deref(), Some("p3"));
     update_settings(AppSettings::default()).unwrap();
 }
+
+fn files_containing(dir: &std::path::Path, needle: &[u8]) -> Vec<std::path::PathBuf> {
+    let mut hits = Vec::new();
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return hits;
+    };
+    for entry in read.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            hits.extend(files_containing(&path, needle));
+        } else if std::fs::read(&path)
+            .unwrap_or_default()
+            .windows(needle.len())
+            .any(|w| w == needle)
+        {
+            hits.push(path);
+        }
+    }
+    hits
+}
+
+/// CCS-907: after real switches, grepping the switch history and the live
+/// backups for a planted key finds nothing, and revert is byte-identical.
+#[test]
+fn planted_keys_are_not_stored_in_clear() {
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    ensure_test_home();
+    reset_test_fs();
+    let state = create_test_state().expect("state");
+    let planted = |id: &str| {
+        Provider::with_id(
+            id.into(),
+            id.into(),
+            json!({ "env": {
+                "ANTHROPIC_BASE_URL": format!("https://{id}.test"),
+                "ANTHROPIC_AUTH_TOKEN": format!("planted-907-{id}-secret"),
+            }}),
+            None,
+        )
+    };
+    for id in ["a", "b", "c"] {
+        state.db.save_provider("claude", &planted(id)).unwrap();
+    }
+    ProviderService::switch(&state, AppType::Claude, "a").unwrap();
+    let after_a = std::fs::read(get_claude_settings_path()).unwrap();
+    ProviderService::switch(&state, AppType::Claude, "b").unwrap();
+    ProviderService::switch(&state, AppType::Claude, "c").unwrap();
+
+    let config_dir = ensure_test_home().join(".cc-switch");
+    for dir in ["switch-history", "live-backups"] {
+        let hits = files_containing(&config_dir.join(dir), b"planted-907-");
+        assert!(hits.is_empty(), "plaintext key in {hits:?}");
+    }
+    assert!(
+        config_dir.join("switch-history").join("blobs").is_dir(),
+        "the history was recorded"
+    );
+
+    let to_b = history()
+        .list(Some("claude"))
+        .into_iter()
+        .find(|e| e.to_id.as_deref() == Some("b"))
+        .unwrap();
+    futures::executor::block_on(revert_switch(&state, &to_b.id, RevertTarget::Before)).unwrap();
+    assert_eq!(std::fs::read(get_claude_settings_path()).unwrap(), after_a);
+}

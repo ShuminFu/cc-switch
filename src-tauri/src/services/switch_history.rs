@@ -2,8 +2,9 @@
 //!
 //! Every provider switch that changes an app's live files records an entry
 //! (time, app, from → to, and per file the content before and after the
-//! switch). Contents are stored once each, content-addressed, in a
-//! [`BackupStore`] namespace (`~/.cc-switch/switch-history/blobs/`, 0600);
+//! switch). Contents are stored once each, content-addressed, in an
+//! encrypted [`BackupStore`] namespace (`~/.cc-switch/switch-history/blobs/`,
+//! 0600, CCS-907: they hold whole config files, keys included);
 //! the entries live in `~/.cc-switch/switch-history/history.json`, so the
 //! timeline survives restarts. Retention (number of entries kept) is the
 //! `switchHistoryRetain` setting; blobs no entry references are deleted.
@@ -131,7 +132,7 @@ impl SwitchHistory {
     }
 
     fn blobs(&self) -> BackupStore {
-        BackupStore::at("switch-history", self.dir.join("blobs"))
+        BackupStore::at("switch-history", self.dir.join("blobs")).encrypted()
     }
 
     fn index_path(&self) -> PathBuf {
@@ -761,6 +762,120 @@ mod tests {
         let stored: Vec<serde_json::Value> =
             serde_json::from_slice(&std::fs::read(dir.join(INDEX_FILE)).unwrap()).unwrap();
         assert_eq!(stored[0], future, "unknown kind and fields are kept");
+    }
+
+    /// CCS-907: blobs are encrypted at rest; a planted key is nowhere in the
+    /// history directory, and revert still restores the exact bytes.
+    #[test]
+    fn history_blobs_hold_no_plaintext_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("history");
+        let file = tmp.path().join("settings.json");
+        write(
+            &file,
+            "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"sk-planted-history-0001\"}}",
+        );
+        let history = SwitchHistory::at(&dir);
+        let paths = vec![file.clone()];
+        let before = FilesState::capture(&paths);
+        write(
+            &file,
+            "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"sk-planted-history-0002\"}}",
+        );
+        let after = FilesState::capture(&paths);
+        history
+            .record(
+                "claude",
+                SwitchHistoryKind::Switch,
+                (Some("a".into()), Some("A".into())),
+                (Some("b".into()), Some("B".into())),
+                &before,
+                &after,
+                10,
+            )
+            .unwrap()
+            .unwrap();
+        fn grep(dir: &Path, needle: &[u8]) -> bool {
+            std::fs::read_dir(dir).unwrap().flatten().any(|e| {
+                let path = e.path();
+                if path.is_dir() {
+                    grep(&path, needle)
+                } else {
+                    std::fs::read(&path)
+                        .unwrap()
+                        .windows(needle.len())
+                        .any(|w| w == needle)
+                }
+            })
+        }
+        assert!(!grep(&dir, b"sk-planted-history-000"));
+        let entry = &history.list(None)[0];
+        history
+            .restore_files(&entry.id, RevertTarget::Before)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"sk-planted-history-0001\"}}"
+        );
+    }
+
+    /// CCS-907: history written before encryption (plaintext blobs) keeps
+    /// working: diff and revert read it, the next record encrypts it.
+    #[test]
+    fn plaintext_blobs_of_older_versions_still_revert() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("history");
+        let file = tmp.path().join("config.toml");
+        write(&file, "token = \"old-plain-secret-1\"\n");
+        let paths = vec![file.clone()];
+        let before = FilesState::capture(&paths);
+        write(&file, "token = \"old-plain-secret-2\"\n");
+        let after = FilesState::capture(&paths);
+        // An older version: the same layout without encryption.
+        let blobs = BackupStore::at("switch-history", dir.join("blobs"));
+        let put = |bytes: &[u8]| {
+            let hash = format!("{:x}", Sha256::digest(bytes));
+            blobs
+                .save_with_retain(&format!("{}.", &hash[..32]), BLOB_EXT, bytes, usize::MAX)
+                .unwrap()
+                .id
+        };
+        let entry = serde_json::json!([{
+            "id": "1-legacy",
+            "app": "codex",
+            "at": 1,
+            "kind": "switch",
+            "fromId": null,
+            "fromName": null,
+            "toId": "p",
+            "toName": null,
+            "files": [{
+                "path": file.to_string_lossy(),
+                "beforeId": put(before.0[0].1.as_deref().unwrap()),
+                "afterId": put(after.0[0].1.as_deref().unwrap()),
+            }]
+        }]);
+        std::fs::write(dir.join(INDEX_FILE), entry.to_string()).unwrap();
+
+        let history = SwitchHistory::at(&dir);
+        assert!(history.diff("1-legacy").unwrap()[0]
+            .diff
+            .contains("old-plain-secret-2"));
+        history
+            .restore_files("1-legacy", RevertTarget::Before)
+            .unwrap();
+        assert_eq!(FilesState::capture(&paths).0, before.0);
+
+        // The next record re-encrypts the old blobs in place.
+        record_change(&history, &tmp.path().join("other.json"), "x", 10);
+        for name in blob_names(&dir) {
+            let bytes = std::fs::read(dir.join("blobs").join(&name)).unwrap();
+            assert!(crate::backup_store::sealed::is_sealed(&bytes), "{name}");
+        }
+        history
+            .restore_files("1-legacy", RevertTarget::After)
+            .unwrap();
+        assert_eq!(FilesState::capture(&paths).0, after.0);
     }
 
     #[test]

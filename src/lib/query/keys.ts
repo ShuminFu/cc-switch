@@ -23,12 +23,13 @@ export const queryKeys = {
     all: ["providers"] as const,
     list: (appId: string) => ["providers", appId] as const,
   },
-  switchPreview: (appId: string, providerId: string) =>
-    ["switchPreview", appId, providerId] as const,
+  switchPreview: (appId: string, providerId: string, reveal = false) =>
+    ["switchPreview", appId, providerId, reveal] as const,
   switchHistory: {
     all: ["switchHistory"] as const,
     list: (appId: string) => ["switchHistory", "list", appId] as const,
-    diff: (id: string) => ["switchHistory", "diff", id] as const,
+    diff: (id: string, reveal = false) =>
+      ["switchHistory", "diff", id, reveal] as const,
   },
   projectBindings: ["projectBindings"] as const,
   teamBundles: {

@@ -15,10 +15,13 @@
 //! socket (see [`ipc`]); the CLI sends its request there so the app's
 //! caches, tray and windows update immediately (the same events as a tray
 //! switch). When no app answers, the CLI opens the database itself and runs
-//! the same services directly ([`ops`]). `--direct` forces that mode.
+//! the same services directly ([`ops`]). `--direct` forces that mode, and
+//! is refused while the app (or another direct CLI) holds the process lock
+//! ([`process_lock`], CCS-1022).
 
 pub mod ipc;
 pub mod ops;
+pub mod process_lock;
 
 use std::sync::Arc;
 
@@ -160,14 +163,19 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             }),
             Some(other) => return Err(format!("Unknown profile command: {other}")),
         },
-        Some("export") => Command::Run(Request::Export {
-            path: pos.next().map(str::to_string).unwrap_or_else(|| {
+        Some("export") => {
+            let raw = pos.next().map(str::to_string).unwrap_or_else(|| {
                 format!(
                     "cc-switch-export-{}.sql",
                     chrono::Local::now().format("%Y%m%d_%H%M%S")
                 )
-            }),
-        }),
+            });
+            let cwd = std::env::current_dir()
+                .map_err(|e| format!("Cannot resolve the current directory: {e}"))?;
+            Command::Run(Request::Export {
+                path: resolve_against(&raw, &cwd),
+            })
+        }
         Some(other) => return Err(format!("Unknown command: {other}\n\n{USAGE}")),
     };
     if pos.next().is_some() {
@@ -179,6 +187,18 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         direct,
         ids_only,
     })
+}
+
+/// `raw` as an absolute path, relative to the shell's directory `cwd`
+/// (CCS-1023): a running app would otherwise resolve it against its own
+/// working directory.
+pub fn resolve_against(raw: &str, cwd: &std::path::Path) -> String {
+    let path = std::path::Path::new(raw);
+    if path.is_absolute() {
+        raw.to_string()
+    } else {
+        cwd.join(path).display().to_string()
+    }
 }
 
 /// Shell completion script for `shell`.
@@ -374,6 +394,19 @@ pub fn render(request: &Request, value: &Value, ids_only: bool) -> String {
     }
 }
 
+/// The cross-process lock direct mode runs under (CCS-1022); refused while
+/// the app holds it.
+fn direct_lock() -> Result<process_lock::ProcessLock, String> {
+    match process_lock::try_acquire() {
+        Ok(Some(lock)) => Ok(lock),
+        Ok(None) => Err(process_lock::held_elsewhere_message()),
+        Err(e) => Err(format!(
+            "Cannot take {}: {e}",
+            process_lock::lock_path().display()
+        )),
+    }
+}
+
 /// Open the database without any GUI (direct mode).
 fn open_direct() -> Result<StateHandler, String> {
     let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
@@ -441,23 +474,25 @@ pub fn run(
         }
         Err(ipc::ClientError::Remote(e)) => Err(e),
         Err(ipc::ClientError::Io(e)) => Err(format!("Talking to the running app failed: {e}")),
-        Err(ipc::ClientError::NotRunning) => match open_direct() {
-            Ok(handler) => {
-                let result = handler.handle(request.clone());
-                if result.is_ok() && request == Request::ProxyStart {
-                    // Without the app the proxy lives in this process.
-                    let value = result.as_ref().ok().cloned().unwrap_or(Value::Null);
-                    let _ = writeln!(out, "{}", render(&request, &value, false));
-                    let _ = writeln!(out, "No cc-switch app is running: serving the proxy from this terminal. Press Ctrl+C to stop.");
-                    let _ = out.flush();
-                    loop {
-                        std::thread::park();
+        Err(ipc::ClientError::NotRunning) => {
+            match direct_lock().and_then(|lock| open_direct().map(|handler| (lock, handler))) {
+                Ok((_lock, handler)) => {
+                    let result = handler.handle(request.clone());
+                    if result.is_ok() && request == Request::ProxyStart {
+                        // Without the app the proxy lives in this process.
+                        let value = result.as_ref().ok().cloned().unwrap_or(Value::Null);
+                        let _ = writeln!(out, "{}", render(&request, &value, false));
+                        let _ = writeln!(out, "No cc-switch app is running: serving the proxy from this terminal. Press Ctrl+C to stop.");
+                        let _ = out.flush();
+                        loop {
+                            std::thread::park();
+                        }
                     }
+                    result
                 }
-                result
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
-        },
+        }
     };
     match result {
         Ok(value) => {
@@ -518,6 +553,8 @@ pub fn maybe_run() -> Option<i32> {
 /// Serve CLI requests from the running app (called from `setup`).
 pub fn start_app_server(app: tauri::AppHandle) {
     use tauri::Manager;
+    // Direct-mode CLIs stay out while the app runs (CCS-1022).
+    process_lock::hold_for_app();
     let Some(state) = app.try_state::<crate::store::AppState>() else {
         return;
     };
@@ -648,6 +685,27 @@ mod tests {
             parse(&args(&["--version"])).unwrap().command,
             Command::Version
         );
+    }
+
+    /// CCS-1023: the export path is made absolute on the CLI side.
+    #[test]
+    fn export_paths_resolve_against_the_shell_directory() {
+        let cwd = std::path::Path::new(if cfg!(windows) {
+            r"C:\work"
+        } else {
+            "/tmp/work"
+        });
+        let expected = cwd.join("x.sql").display().to_string();
+        assert_eq!(resolve_against("x.sql", cwd), expected);
+        let absolute = cwd.join("abs.sql").display().to_string();
+        assert_eq!(resolve_against(&absolute, cwd), absolute);
+        match parse(&args(&["export", "x.sql"])).unwrap().command {
+            Command::Run(Request::Export { path }) => {
+                assert!(std::path::Path::new(&path).is_absolute(), "{path}");
+                assert!(path.ends_with("x.sql"));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

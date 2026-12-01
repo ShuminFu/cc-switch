@@ -93,23 +93,34 @@ pub(crate) fn build_exec_line(shell: &str, cwd: Option<&Path>) -> String {
     }
 }
 
-/// 构建 provider 命令行：通过用户 shell 的交互模式执行，确保 GUI 启动的终端也加载用户 PATH。
-#[cfg_attr(windows, allow(dead_code))]
+/// The Claude command line of a provider terminal (kept for its tests;
+/// launchers use [`build_tool_command_line`]).
+#[cfg(test)]
 pub(crate) fn build_provider_command_line(
     shell: &str,
     config_path: &str,
     cwd: Option<&Path>,
 ) -> String {
-    let claude_command = format!("claude --settings {}", shell_single_quote(config_path));
+    build_tool_command_line(
+        shell,
+        &format!("claude --settings {}", shell_single_quote(config_path)),
+        cwd,
+    )
+}
+
+/// Runs `command` (already quoted) through the user's interactive shell,
+/// optionally after changing into `cwd`.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn build_tool_command_line(shell: &str, command: &str, cwd: Option<&Path>) -> String {
     let command = cwd
         .map(|dir| {
             format!(
                 "cd {} && {}",
                 shell_single_quote(&dir.to_string_lossy()),
-                claude_command
+                command
             )
         })
-        .unwrap_or(claude_command);
+        .unwrap_or_else(|| command.to_string());
 
     format!(
         "{} {} {}",
