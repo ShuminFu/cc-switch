@@ -46,6 +46,8 @@ import type { McpHealthResult } from "./McpHealthResult";
 import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
 import type { PluginInfo } from "./PluginInfo";
+import type { ProjectMcpApp } from "./ProjectMcpApp";
+import type { ProjectMcpState } from "./ProjectMcpState";
 import type { ProjectStats } from "./ProjectStats";
 import type { PromptVersion } from "./PromptVersion";
 import type { Provider } from "./Provider";
@@ -305,6 +307,8 @@ export const commands = {
   upsertMcpServer: (args: { server: unknown }) => invoke<void>("upsert_mcp_server", args),
   upsertMcpServerInConfig: (args: { app: string; id: string; spec: unknown; syncOtherSide?: boolean | null }) => invoke<boolean>("upsert_mcp_server_in_config", args),
   validateMcpCommand: (args: { cmd: string }) => invoke<boolean>("validate_mcp_command", args),
+  getProjectMcp: (args: { projectDir: string }) => invoke<ProjectMcpState>("get_project_mcp", args),
+  setProjectMcp: (args: { projectDir: string; app: ProjectMcpApp; serverIds: string[] }) => invoke<ProjectMcpState>("set_project_mcp", args),
   checkForUpdates: () => invoke<boolean>("check_for_updates"),
   copyTextToClipboard: (args: { text: string }) => invoke<boolean>("copy_text_to_clipboard", args),
   getInitError: <R = unknown>() => invoke<R>("get_init_error"),

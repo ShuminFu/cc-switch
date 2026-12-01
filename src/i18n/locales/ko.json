@@ -2222,6 +2222,21 @@
         "failed": "실패",
         "timeout": "시간 초과"
       }
+    },
+    "project": {
+      "open": "프로젝트 서버",
+      "title": "프로젝트용 MCP 서버",
+      "description": "하나의 저장소에서만 서버를 활성화합니다. CC Switch는 프로젝트의 .mcp.json(Claude Code)과 .gemini/settings.json(Gemini CLI)에 기록합니다. 비밀 값은 값이 아닌 ${VAR} 참조로 기록됩니다. 이 파일에 직접 추가한 서버는 변경하지 않습니다.",
+      "folder": "프로젝트 폴더",
+      "noFolder": "선택한 폴더 없음",
+      "choose": "폴더 선택",
+      "app": {
+        "claude": "Claude Code",
+        "gemini": "Gemini CLI"
+      },
+      "handWritten": "직접 추가됨(변경하지 않음): {{names}}",
+      "requiredEnv": "이 프로젝트에서 CLI를 시작하기 전에 다음 환경 변수를 설정하세요:",
+      "saveFailed": "프로젝트 파일을 업데이트할 수 없습니다"
     }
   },
   "prompts": {

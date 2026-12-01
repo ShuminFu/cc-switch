@@ -2222,6 +2222,21 @@
         "failed": "Falló",
         "timeout": "Tiempo agotado"
       }
+    },
+    "project": {
+      "open": "Servidores del proyecto",
+      "title": "Servidores MCP de un proyecto",
+      "description": "Activa servidores solo para un repositorio: CC Switch los escribe en el .mcp.json (Claude Code) y el .gemini/settings.json (Gemini CLI) del proyecto. Los secretos se escriben como referencias ${VAR}, nunca como valores. Los servidores añadidos a mano a estos archivos no se tocan.",
+      "folder": "Carpeta del proyecto",
+      "noFolder": "Ninguna carpeta seleccionada",
+      "choose": "Elegir carpeta",
+      "app": {
+        "claude": "Claude Code",
+        "gemini": "Gemini CLI"
+      },
+      "handWritten": "Añadidos a mano (sin cambios): {{names}}",
+      "requiredEnv": "Define estas variables de entorno antes de iniciar la CLI en este proyecto:",
+      "saveFailed": "No se pudo actualizar el archivo del proyecto"
     }
   },
   "prompts": {

@@ -6,6 +6,7 @@ use tauri::State;
 
 use crate::error::AppError;
 use crate::services::mcp_health::{self, McpHealthResult};
+use crate::services::mcp_project::{self, ProjectMcpApp, ProjectMcpState};
 use crate::services::mcp_registry::{self, McpRegistryInfo};
 use crate::store::AppState;
 
@@ -48,4 +49,25 @@ pub async fn get_mcp_health(
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, McpHealthResult>, AppError> {
     mcp_health::cached(&state.db)
+}
+
+/// EX-02: the MCP servers in a project's `.mcp.json` / `.gemini/settings.json`.
+#[tauri::command]
+pub async fn get_project_mcp(
+    project_dir: String,
+    state: State<'_, AppState>,
+) -> Result<ProjectMcpState, AppError> {
+    mcp_project::status(&state.db, &project_dir)
+}
+
+/// EX-02: write exactly `server_ids` into the project file of `app`
+/// (secrets as `${VAR}` references; hand-written entries are kept).
+#[tauri::command]
+pub async fn set_project_mcp(
+    project_dir: String,
+    app: ProjectMcpApp,
+    server_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<ProjectMcpState, AppError> {
+    mcp_project::set_servers(&state.db, &project_dir, app, &server_ids)
 }

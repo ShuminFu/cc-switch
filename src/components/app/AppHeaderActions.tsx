@@ -8,6 +8,7 @@ import {
   Cpu,
   Download,
   FolderArchive,
+  FolderGit2,
   FolderOpen,
   History,
   KeyRound,
@@ -136,6 +137,11 @@ export function AppHeaderActions(props: AppHeaderActionsProps) {
     case "mcp":
       return (
         <>
+          <ActionButton
+            icon={icon(FolderGit2)}
+            label={t("mcp.project.open")}
+            onClick={() => refs.mcp.current?.openProject()}
+          />
           <ActionButton
             icon={icon(Library)}
             label={t("mcp.registry.browse")}

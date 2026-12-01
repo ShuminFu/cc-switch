@@ -2222,6 +2222,21 @@
         "failed": "失敗",
         "timeout": "タイムアウト"
       }
+    },
+    "project": {
+      "open": "プロジェクトのサーバー",
+      "title": "プロジェクト用 MCP サーバー",
+      "description": "1 つのリポジトリだけでサーバーを有効にします。CC Switch はプロジェクトの .mcp.json（Claude Code）と .gemini/settings.json（Gemini CLI）に書き込みます。シークレットは値ではなく ${VAR} 参照として書き込まれます。これらのファイルに手動で追加したサーバーは変更しません。",
+      "folder": "プロジェクトフォルダー",
+      "noFolder": "フォルダーが選択されていません",
+      "choose": "フォルダーを選択",
+      "app": {
+        "claude": "Claude Code",
+        "gemini": "Gemini CLI"
+      },
+      "handWritten": "手動で追加（変更しません）：{{names}}",
+      "requiredEnv": "このプロジェクトで CLI を起動する前に、次の環境変数を設定してください：",
+      "saveFailed": "プロジェクトファイルを更新できませんでした"
     }
   },
   "prompts": {

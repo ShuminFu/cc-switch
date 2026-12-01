@@ -45,6 +45,7 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | Code | Meaning |
 |---|---|
 | `mcp.claude_desktop_stdio_only` | a remote (http/sse) MCP server was enabled for Claude Desktop, which runs local stdio servers only (EX-03) |
+| `mcp.project_conflict` | a project `.mcp.json` / `.gemini/settings.json` already has a hand-written server with that id; nothing was changed (EX-02) |
 
 ### Updates (N4)
 

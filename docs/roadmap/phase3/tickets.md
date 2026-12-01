@@ -1374,7 +1374,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Round trip keeps user-added servers in `.mcp.json`; no secret value is written into the repository (test).
+- [x] Round trip keeps user-added servers in `.mcp.json`; no secret value is written into the repository (test).
 
 **Depends on:** EX-01
 

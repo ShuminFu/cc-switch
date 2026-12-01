@@ -424,6 +424,8 @@ pub fn run() {
             commands::set_mcp_registry_url,
             commands::test_mcp_server,
             commands::get_mcp_health,
+            commands::get_project_mcp,
+            commands::set_project_mcp,
             commands::list_declarative_apps,
             commands::save_declarative_provider,
             commands::delete_declarative_provider,

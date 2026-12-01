@@ -226,6 +226,9 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("upsert_mcp_server", vec![("server", unknown())], void()),
         cmd("upsert_mcp_server_in_config", vec![("app", s()), ("id", s()), ("spec", unknown()), ("syncOtherSide?", opt(boolean()))], boolean()),
         cmd("validate_mcp_command", vec![("cmd", s())], boolean()),
+        // commands/mcp_registry.rs (EX-02)
+        cmd("get_project_mcp", vec![("projectDir", s())], ty::<crate::services::mcp_project::ProjectMcpState>()),
+        cmd("set_project_mcp", vec![("projectDir", s()), ("app", ty::<crate::services::mcp_project::ProjectMcpApp>()), ("serverIds", array(s()))], ty::<crate::services::mcp_project::ProjectMcpState>()),
         // commands/misc.rs
         cmd("check_for_updates", vec![], boolean()),
         cmd("copy_text_to_clipboard", vec![("text", s())], boolean()),

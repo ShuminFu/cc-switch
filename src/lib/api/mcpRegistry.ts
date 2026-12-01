@@ -3,6 +3,8 @@ import type { McpHealthResult } from "@/types/generated/McpHealthResult";
 import type { McpHealthStatus } from "@/types/generated/McpHealthStatus";
 import type { McpRegistryEntry } from "@/types/generated/McpRegistryEntry";
 import type { McpRegistryInfo } from "@/types/generated/McpRegistryInfo";
+import type { ProjectMcpApp } from "@/types/generated/ProjectMcpApp";
+import type { ProjectMcpState } from "@/types/generated/ProjectMcpState";
 import type { McpServer, McpServerSpec } from "@/types";
 
 export type {
@@ -10,6 +12,15 @@ export type {
   McpHealthStatus,
   McpRegistryEntry,
   McpRegistryInfo,
+  ProjectMcpApp,
+  ProjectMcpState,
+};
+
+/** EX-02: servers written into a project's `.mcp.json` / Gemini settings. */
+export const mcpProjectApi = {
+  get: (projectDir: string) => commands.getProjectMcp({ projectDir }),
+  set: (projectDir: string, app: ProjectMcpApp, serverIds: string[]) =>
+    commands.setProjectMcp({ projectDir, app, serverIds }),
 };
 
 /** PL-12: MCP registry browsing and server health checks. */

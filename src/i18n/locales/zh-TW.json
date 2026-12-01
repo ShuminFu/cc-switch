@@ -2222,6 +2222,21 @@
         "failed": "失敗",
         "timeout": "逾時"
       }
+    },
+    "project": {
+      "open": "專案伺服器",
+      "title": "專案級 MCP 伺服器",
+      "description": "僅為單一儲存庫啟用伺服器：CC Switch 會將其寫入專案的 .mcp.json（Claude Code）與 .gemini/settings.json（Gemini CLI）。金鑰以 ${VAR} 參照形式寫入，絕不寫入明文。手動加入這些檔案的伺服器保持不變。",
+      "folder": "專案資料夾",
+      "noFolder": "尚未選擇資料夾",
+      "choose": "選擇資料夾",
+      "app": {
+        "claude": "Claude Code",
+        "gemini": "Gemini CLI"
+      },
+      "handWritten": "手動加入（不會修改）：{{names}}",
+      "requiredEnv": "在此專案中啟動命令列工具前，請設定以下環境變數：",
+      "saveFailed": "無法更新專案檔案"
     }
   },
   "prompts": {
