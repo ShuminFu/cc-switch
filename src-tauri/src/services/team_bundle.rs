@@ -804,6 +804,8 @@ pub fn apply(
         }
     }
     let mut synced: Vec<&AppType> = Vec::new();
+    // One history group per import (CCS-1304).
+    let group_id = crate::services::provider::post_switch::new_group_id();
     for (app, provider) in &providers {
         if synced.contains(&app) {
             continue;
@@ -813,27 +815,28 @@ pub fn apply(
             continue;
         }
         synced.push(app);
-        refresh_current_provider_live(state, app, &provider.id);
+        refresh_current_provider_live(state, app, &group_id);
     }
     Ok(result)
 }
 
-/// Rewrites the live files of `app` after its current provider `id` was
-/// replaced by an import, and records the change in the switch history.
-fn refresh_current_provider_live(state: &AppState, app: &AppType, id: &str) {
-    let paths = crate::services::switch_history::tracked_paths(app);
-    let before = crate::services::switch_history::FilesState::capture(&paths);
-    if let Err(e) =
-        crate::services::ProviderService::sync_current_provider_for_app(state, app.clone())
-    {
+/// Rewrites the live files of `app` after its current provider was replaced
+/// by an import; the pipeline records the change in the switch history
+/// (source `Import`) and runs the post-switch hook.
+fn refresh_current_provider_live(state: &AppState, app: &AppType, group_id: &str) {
+    if let Err(e) = crate::services::ProviderService::sync_current_provider_for_app_with(
+        state,
+        app.clone(),
+        &crate::services::provider::SwitchContext::grouped(
+            crate::services::switch_history::SwitchSource::Import,
+            group_id,
+        ),
+    ) {
         log::warn!(
             "[team-bundle] live files of {} not updated: {e}",
             app.as_str()
         );
-        return;
     }
-    let after = crate::services::switch_history::FilesState::capture(&paths);
-    crate::services::switch_history::record_switch(state, app, Some(id), id, &before, &after);
 }
 
 fn policy_defaults(app: &str) -> crate::proxy::routing::policy::AppPolicy {

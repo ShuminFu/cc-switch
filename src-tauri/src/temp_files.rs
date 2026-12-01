@@ -61,7 +61,8 @@ pub fn create_private_file(prefix: &str, suffix: &str) -> Result<PathBuf, String
     Ok(path)
 }
 
-/// Removes launcher temp files older than 24 hours. Best effort.
+/// Removes launcher temp files and directories older than 24 hours. Best
+/// effort.
 pub fn sweep_stale() {
     let Ok(dir) = launch_dir() else { return };
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -69,7 +70,7 @@ pub fn sweep_stale() {
     };
     for entry in entries.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() {
+        if !meta.is_file() && !meta.is_dir() {
             continue;
         }
         let stale = meta
@@ -78,7 +79,10 @@ pub fn sweep_stale() {
             .and_then(|m| m.elapsed().ok())
             .map(|age| age > STALE_AFTER)
             .unwrap_or(false);
-        if stale {
+        if stale && meta.is_dir() {
+            // Generated `CODEX_HOME` directories (CCS-1024).
+            let _ = std::fs::remove_dir_all(entry.path());
+        } else if stale {
             let _ = std::fs::remove_file(entry.path());
         }
     }

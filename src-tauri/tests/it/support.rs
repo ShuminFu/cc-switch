@@ -17,6 +17,9 @@ pub fn ensure_test_home() -> &'static Path {
         // Windows 上 `dirs::home_dir()` 不受 HOME/USERPROFILE 影响（走 Known Folder API），
         // 用 CC_SWITCH_TEST_HOME 显式覆盖，以确保测试不会污染真实用户目录。
         std::env::set_var("CC_SWITCH_TEST_HOME", &base);
+        // Secrets (backup key, sync passphrase) go to files under the test
+        // home, never into the developer's real keychain.
+        std::env::set_var("CC_SWITCH_DISABLE_KEYCHAIN", "1");
         std::env::set_var("HOME", &base);
         #[cfg(windows)]
         std::env::set_var("USERPROFILE", &base);

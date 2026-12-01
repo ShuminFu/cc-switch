@@ -335,6 +335,17 @@ impl ProfileService {
         profile_id: &str,
         scope: ProfileScope,
     ) -> Result<(Vec<String>, bool), AppError> {
+        let group_id = crate::services::provider::post_switch::new_group_id();
+        Self::apply_in_group(state, profile_id, scope, &group_id)
+    }
+
+    /// [`Self::apply`] recording its switches in history group `group_id`.
+    fn apply_in_group(
+        state: &AppState,
+        profile_id: &str,
+        scope: ProfileScope,
+        group_id: &str,
+    ) -> Result<(Vec<String>, bool), AppError> {
         let mut warnings = Vec::new();
 
         // 自动保存旧项目当前状态（仅当前分组），失败不阻塞切换
@@ -384,8 +395,14 @@ impl ProfileService {
                 } else {
                     let current = crate::settings::get_effective_current_provider(&state.db, app)?;
                     if current.as_deref() != Some(target_pid.as_str()) {
-                        match ProviderService::switch(state, app.clone(), target_pid) {
-                            Ok(result) => warnings.extend(result.warnings),
+                        // One group per apply, so the whole apply can be
+                        // undone at once (CCS-1304).
+                        let ctx = crate::services::provider::SwitchContext::grouped(
+                            crate::services::switch_history::SwitchSource::Profile,
+                            group_id,
+                        );
+                        match ProviderService::switch_with(state, app.clone(), target_pid, &ctx) {
+                            Ok(outcome) => warnings.extend(outcome.warnings),
                             Err(e) => warnings.push(format!(
                                 "[{app_str}] switch provider '{target_pid}' failed: {e}"
                             )),
@@ -484,8 +501,10 @@ impl ProfileService {
         let scopes = scopes_for_apply_all(&payload);
         let mut warnings = Vec::new();
         let mut should_stop_proxy = false;
+        let group_id = crate::services::provider::post_switch::new_group_id();
         for scope in &scopes {
-            let (scope_warnings, stop) = Self::apply(state, profile_id, *scope)?;
+            let (scope_warnings, stop) =
+                Self::apply_in_group(state, profile_id, *scope, &group_id)?;
             warnings.extend(scope_warnings);
             should_stop_proxy = stop;
         }

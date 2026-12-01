@@ -204,6 +204,15 @@ export function WebdavSyncFields({
         onChange={backend.setAutoSync}
         disabled={isBusy}
       />
+      {/^http:\/\//i.test(form.baseUrl.trim()) && (
+        <SwitchRow
+          label={t("settings.webdavSync.allowInsecureHttp")}
+          hint={t("settings.webdavSync.allowInsecureHttpHint")}
+          checked={form.allowInsecureHttp}
+          onChange={(checked) => updateField("allowInsecureHttp", checked)}
+          disabled={isBusy}
+        />
+      )}
     </>
   );
 }

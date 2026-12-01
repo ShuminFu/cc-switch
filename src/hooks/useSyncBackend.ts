@@ -46,6 +46,8 @@ export interface WebdavSyncForm {
   remoteRoot: string;
   profile: string;
   autoSync: boolean;
+  /** Plain http to a non-loopback host (CCS-914). */
+  allowInsecureHttp: boolean;
 }
 
 export interface S3SyncForm {
@@ -131,6 +133,7 @@ const webdavAdapter: SyncBackendAdapter<"webdav"> = {
     remoteRoot: config?.remoteRoot ?? DEFAULT_REMOTE_ROOT,
     profile: config?.profile ?? DEFAULT_PROFILE,
     autoSync: config?.autoSync ?? false,
+    allowInsecureHttp: config?.allowInsecureHttp ?? false,
   }),
   toSettings: (form, secretTouched) => {
     const baseUrl = form.baseUrl.trim();
@@ -144,6 +147,7 @@ const webdavAdapter: SyncBackendAdapter<"webdav"> = {
       remoteRoot: form.remoteRoot.trim() || DEFAULT_REMOTE_ROOT,
       profile: form.profile.trim() || DEFAULT_PROFILE,
       autoSync: form.autoSync,
+      allowInsecureHttp: form.allowInsecureHttp,
     };
   },
   hasSavedConfig: (config) =>

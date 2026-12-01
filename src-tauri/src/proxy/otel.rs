@@ -91,7 +91,25 @@ pub fn traces_url(endpoint: &str) -> Option<String> {
 }
 
 /// The active export configuration, if export is enabled and configured.
+/// Cached per settings generation (CCS-1107): the request path no longer
+/// clones the whole settings on every request.
 pub fn config() -> Option<OtelConfig> {
+    type Cached = Option<(u64, Option<OtelConfig>)>;
+    static CACHE: std::sync::RwLock<Cached> = std::sync::RwLock::new(None);
+    let generation = crate::settings::settings_generation();
+    if let Some((cached_at, config)) = CACHE.read().ok().as_deref().and_then(Option::as_ref) {
+        if *cached_at == generation {
+            return config.clone();
+        }
+    }
+    let config = load_config();
+    if let Ok(mut cache) = CACHE.write() {
+        *cache = Some((generation, config.clone()));
+    }
+    config
+}
+
+fn load_config() -> Option<OtelConfig> {
     let settings = crate::settings::get_settings();
     if !settings.proxy_otel_enabled {
         return None;
@@ -900,5 +918,34 @@ mod tests {
         assert_eq!(attr_value(&json!(true)), json!({"boolValue": true}));
         assert_eq!(attr_value(&json!(0.5)), json!({"doubleValue": 0.5}));
         assert_eq!(attr_value(&json!("x")), json!({"stringValue": "x"}));
+    }
+
+    /// CCS-1107: the export config is cached until the settings change.
+    #[test]
+    #[serial_test::serial]
+    fn config_is_cached_per_settings_generation() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        crate::settings::reload_settings().unwrap();
+        assert_eq!(config(), None);
+        let generation = crate::settings::settings_generation();
+        assert_eq!(config(), None);
+        assert_eq!(crate::settings::settings_generation(), generation);
+
+        crate::settings::update_settings(crate::settings::AppSettings {
+            proxy_otel_enabled: true,
+            proxy_otel_endpoint: Some("http://127.0.0.1:4318".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(crate::settings::settings_generation() > generation);
+        assert_eq!(
+            config().map(|c| c.traces_url),
+            Some("http://127.0.0.1:4318/v1/traces".to_string())
+        );
+
+        crate::settings::update_settings(crate::settings::AppSettings::default()).unwrap();
+        assert_eq!(config(), None);
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 }

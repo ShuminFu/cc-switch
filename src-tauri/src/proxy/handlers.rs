@@ -67,7 +67,8 @@ pub async fn health_check() -> (StatusCode, Json<Value>) {
 
 /// 获取服务状态
 pub async fn get_status(State(state): State<ProxyState>) -> Result<Json<ProxyStatus>, ProxyError> {
-    let status = state.status.read().await.clone();
+    let mut status = state.status.read().await.clone();
+    status.live.clone().fill(&mut status);
     Ok(Json(status))
 }
 
@@ -362,6 +363,18 @@ async fn run_pipeline<T>(
             }
         }
         ctx.inbound_key_id = Some(identity.id.clone());
+        // CCS-1007: reserve the estimated cost against the key's budget.
+        match super::inbound_keys::reserve(identity, ctx.estimated_cost_usd).await {
+            Ok(reservation) => ctx
+                .reservations
+                .extend(reservation.map(std::sync::Arc::new)),
+            Err(exceeded) => {
+                return Ok(Pipeline::Done(super::ingress::key_budget_response(
+                    spec.client,
+                    &exceeded,
+                )))
+            }
+        }
     }
     super::otel::record_request(spec.app_type_str, &ctx.request_model, &body);
 
@@ -411,6 +424,9 @@ async fn run_pipeline<T>(
                 ctx.provider = provider;
             }
             ctx.routing.attempts = forwarder.take_attempts();
+            // CCS-1009: the model the last attempt sent upstream labels the
+            // error like a success would be labelled.
+            ctx.outbound_model = forwarder.last_outbound_model();
             super::routing::decision::publish(
                 &ctx.routing,
                 Some((&ctx.provider.id, &ctx.provider.name)),
@@ -965,10 +981,14 @@ fn log_forward_error(
     let request_id = uuid::Uuid::new_v4().to_string();
 
     super::otel::record_error(&ctx.provider.id, status_code, &error_message);
+    // CCS-1009: labelled with the outbound model, like successes; a request
+    // that never reached an upstream admits no new model label.
+    let outbound = ctx.outbound_model.as_deref();
     super::metrics::global().observe_request(&super::metrics::RequestObservation {
         app: ctx.app_type_str,
         provider: &ctx.provider.id,
-        model: &ctx.request_model,
+        model: outbound.unwrap_or(&ctx.request_model),
+        local_error: outbound.is_none(),
         status_code,
         latency_ms: ctx.latency_ms(),
         ..Default::default()

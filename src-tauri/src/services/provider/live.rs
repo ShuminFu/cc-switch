@@ -1136,10 +1136,7 @@ fn sync_current_provider_for_app_respecting_takeover(
         return Ok(());
     };
 
-    let has_live_backup = futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-        .ok()
-        .flatten()
-        .is_some();
+    let has_live_backup = super::has_live_backup(state, app_type);
     let live_taken_over = state
         .proxy_service
         .detect_takeover_in_live_config_for_app(app_type);
@@ -1154,7 +1151,7 @@ fn sync_current_provider_for_app_respecting_takeover(
             futures::executor::block_on(
                 state
                     .proxy_service
-                    .update_live_backup_from_provider(app_type.as_str(), provider),
+                    .update_live_backup_from_provider_inner(app_type.as_str(), provider),
             )
             .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
         }
@@ -1172,7 +1169,10 @@ fn sync_current_provider_for_app_respecting_takeover(
 /// 这确保了配置导入后无效 ID 会自动 fallback 到数据库。
 ///
 /// For additive mode apps (OpenCode), all providers are synced instead of just the current one.
-pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
+///
+/// The caller holds every app's switch lock (CCS-1017); see
+/// `ProviderService::sync_current_to_live`.
+pub(crate) fn sync_current_to_live_locked(state: &AppState) -> Result<(), AppError> {
     // Sync providers based on mode. One broken app (e.g. an unparseable live
     // file) must not prevent the other apps, MCP and Skills from syncing —
     // especially after a cloud download has already replaced the database.

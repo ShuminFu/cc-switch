@@ -329,6 +329,118 @@ pub fn remove_project_local(
     }
 }
 
+// ---- git safety (CCS-908) --------------------------------------------------
+
+fn git(project: &Path, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(project).args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::services::tool_lifecycle::CREATE_NO_WINDOW);
+    }
+    cmd.output().ok()
+}
+
+/// The work tree root containing `project` (`None`: not in a git work tree).
+/// Without a usable `git` binary the nearest `.git` directory counts.
+fn git_work_tree(project: &Path) -> Option<PathBuf> {
+    match git(project, &["rev-parse", "--show-toplevel"]) {
+        Some(out) if out.status.success() => {
+            let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            (!root.is_empty()).then(|| PathBuf::from(root))
+        }
+        Some(_) => None,
+        None => project
+            .ancestors()
+            .find(|dir| dir.join(".git").exists())
+            .map(Path::to_path_buf),
+    }
+}
+
+fn git_flag(project: &Path, args: &[&str]) -> bool {
+    git(project, args).is_some_and(|out| out.status.success())
+}
+
+/// Path of `file` relative to the work tree root, with `/` separators.
+fn repo_relative(root: &Path, file: &Path) -> Option<String> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let parent = file.parent()?;
+    let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let rel = parent.join(file.file_name()?);
+    let rel = rel.strip_prefix(&root).ok()?;
+    Some(
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+fn not_ignored_error(rel: &str) -> AppError {
+    AppError::localized(
+        "project_local.not_git_ignored",
+        format!(
+            "{rel} 位于 git 仓库中且未被忽略，写入 API 密钥后可能被提交。确认后会把它加入 .git/info/exclude。"
+        ),
+        format!(
+            "{rel} is inside a git repository and not ignored, so the API key written there could be committed. Confirm to add it to .git/info/exclude."
+        ),
+    )
+}
+
+/// Makes sure the file a project-local binding writes cannot end up in git:
+/// outside a work tree nothing is needed; an ignored file is fine; a tracked
+/// file is refused; an untracked, not ignored file is added to
+/// `.git/info/exclude` when `exclude` is set (the user's consent) and
+/// refused otherwise.
+pub fn ensure_git_ignored(project: &Path, file: &Path, exclude: bool) -> Result<(), AppError> {
+    let Some(root) = git_work_tree(project) else {
+        return Ok(());
+    };
+    let rel = repo_relative(&root, file).unwrap_or_else(|| file.display().to_string());
+    if git_flag(&root, &["ls-files", "--error-unmatch", "--", &rel]) {
+        return Err(AppError::localized(
+            "project_local.git_tracked",
+            format!("{rel} 已被 git 跟踪，不能写入 API 密钥。请先将其从仓库中移除。"),
+            format!(
+                "{rel} is tracked by git; an API key cannot be written there. Remove it from the repository first."
+            ),
+        ));
+    }
+    if git_flag(&root, &["check-ignore", "-q", "--", &rel]) {
+        return Ok(());
+    }
+    if !exclude {
+        return Err(not_ignored_error(&rel));
+    }
+    let exclude_path = match git(&root, &["rev-parse", "--git-path", "info/exclude"]) {
+        Some(out) if out.status.success() => {
+            let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        }
+        _ => root.join(".git").join("info").join("exclude"),
+    };
+    ensure_parent(&exclude_path)?;
+    let current = std::fs::read_to_string(&exclude_path).unwrap_or_default();
+    let line = format!("/{rel}");
+    if !current.lines().any(|l| l.trim() == line) {
+        let mut next = current;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str("# cc-switch project-local provider (keeps API keys out of git)\n");
+        next.push_str(&line);
+        next.push('\n');
+        crate::config::atomic_write(&exclude_path, next.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn normalize(path: &str) -> String {
     let trimmed = path.trim();
     let normalized = trimmed.trim_end_matches(['/', '\\']);
@@ -344,12 +456,15 @@ pub fn list() -> Vec<ProjectBinding> {
 }
 
 /// Adds or replaces the binding of (`path`, `app`).
+/// `exclude_from_git`: the user agreed to add the written file to
+/// `.git/info/exclude` when it is in a git work tree and not ignored.
 pub fn bind(
     state: &AppState,
     path: &str,
     app: AppType,
     provider_id: &str,
     mode: ProjectBindingMode,
+    exclude_from_git: bool,
 ) -> Result<ProjectBinding, AppError> {
     let path = normalize(path);
     let project = PathBuf::from(&path);
@@ -378,6 +493,7 @@ pub fn bind(
 
     let managed_keys = match mode {
         ProjectBindingMode::ProjectLocal => {
+            ensure_git_ignored(&project, &project_file(&app, &project)?, exclude_from_git)?;
             write_project_local(&app, &project, &provider, &old_keys)?
         }
         ProjectBindingMode::AutoSwitch => {
@@ -415,6 +531,68 @@ pub fn unbind(path: &str, app: AppType) -> Result<bool, AppError> {
     }
     crate::settings::set_project_bindings(bindings)?;
     Ok(true)
+}
+
+/// Re-writes the managed keys of every project-local binding of
+/// `provider` after it was edited (CCS-1020): a rotated key or base URL
+/// reaches the bound projects. Failures are logged per project.
+pub fn refresh_bindings_for_provider(app: &AppType, provider: &Provider) {
+    let mut bindings = list();
+    let mut changed = false;
+    for binding in bindings.iter_mut().filter(|b| {
+        b.mode == ProjectBindingMode::ProjectLocal
+            && b.app == app.as_str()
+            && b.provider_id == provider.id
+    }) {
+        match write_project_local(
+            app,
+            Path::new(&binding.path),
+            provider,
+            &binding.managed_keys,
+        ) {
+            Ok(keys) => {
+                changed |= keys != binding.managed_keys;
+                binding.managed_keys = keys;
+            }
+            Err(err) => log::warn!(
+                "Project binding {} not updated after editing provider '{}': {err}",
+                binding.path,
+                provider.id
+            ),
+        }
+    }
+    if changed {
+        if let Err(err) = crate::settings::set_project_bindings(bindings) {
+            log::warn!("Failed to save the project bindings: {err}");
+        }
+    }
+}
+
+/// Removes every binding of a deleted provider and the keys its
+/// project-local bindings wrote (CCS-1020). Returns the removed bindings.
+pub fn remove_bindings_for_provider(app: &AppType, provider_id: &str) -> Vec<ProjectBinding> {
+    let (removed, kept): (Vec<ProjectBinding>, Vec<ProjectBinding>) = list()
+        .into_iter()
+        .partition(|b| b.app == app.as_str() && b.provider_id == provider_id);
+    if removed.is_empty() {
+        return removed;
+    }
+    for binding in &removed {
+        if binding.mode == ProjectBindingMode::ProjectLocal && !binding.managed_keys.is_empty() {
+            if let Err(err) =
+                remove_project_local(app, Path::new(&binding.path), &binding.managed_keys)
+            {
+                log::warn!(
+                    "Keys of the binding {} were not removed from the project: {err}",
+                    binding.path
+                );
+            }
+        }
+    }
+    if let Err(err) = crate::settings::set_project_bindings(kept) {
+        log::warn!("Failed to save the project bindings: {err}");
+    }
+    removed
 }
 
 fn is_within(cwd: &Path, dir: &Path) -> bool {
@@ -478,10 +656,15 @@ pub fn auto_switch_pass(
         if current.as_deref() == Some(binding.provider_id.as_str()) {
             continue;
         }
-        match crate::services::ProviderService::switch(
+        // The pipeline records the switch (source AutoSwitch) and runs the
+        // post-switch hook: tray, event, recent providers (CCS-1201).
+        match crate::services::ProviderService::switch_with(
             state,
             app_type.clone(),
             &binding.provider_id,
+            &crate::services::provider::SwitchContext::new(
+                crate::services::switch_history::SwitchSource::AutoSwitch,
+            ),
         ) {
             Ok(_) => {
                 log::info!(
@@ -497,35 +680,57 @@ pub fn auto_switch_pass(
     (newest, switched)
 }
 
+/// Where the watcher reads the time and the session index (CCS-1404: tests
+/// pass a fixed clock and fake sessions).
+pub trait WatchSources {
+    fn now_ms(&self) -> i64;
+    fn sessions(&self) -> Vec<crate::session_manager::SessionMeta>;
+}
+
+/// The real clock and session index.
+pub struct SystemSources;
+
+impl WatchSources for SystemSources {
+    fn now_ms(&self) -> i64 {
+        chrono::Utc::now().timestamp_millis()
+    }
+
+    fn sessions(&self) -> Vec<crate::session_manager::SessionMeta> {
+        crate::session_manager::scan_sessions()
+    }
+}
+
+/// One tick of the watcher: without auto-switch bindings it only moves
+/// `since` to now; otherwise it scans the sessions and runs
+/// [`auto_switch_pass`]. Returns the new `since` and the switches made.
+pub fn watch_tick(
+    state: &AppState,
+    sources: &dyn WatchSources,
+    since: i64,
+) -> (i64, Vec<(AppType, String)>) {
+    if !list()
+        .iter()
+        .any(|b| b.mode == ProjectBindingMode::AutoSwitch)
+    {
+        return (sources.now_ms(), Vec::new());
+    }
+    auto_switch_pass(state, &sources.sessions(), since)
+}
+
 /// Background watcher (CCS-717): checks the session index for new sessions
 /// in auto-switch directories every 20 s while such bindings exist.
 pub fn spawn_auto_switch_watcher(app_handle: tauri::AppHandle) {
-    use tauri::{Emitter, Manager};
+    use tauri::Manager;
     tauri::async_runtime::spawn(async move {
-        let mut since = chrono::Utc::now().timestamp_millis();
+        let mut since = SystemSources.now_ms();
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(20));
         loop {
             interval.tick().await;
-            if !list()
-                .iter()
-                .any(|b| b.mode == ProjectBindingMode::AutoSwitch)
-            {
-                since = chrono::Utc::now().timestamp_millis();
-                continue;
-            }
             let handle = app_handle.clone();
             let from = since;
             let pass = tauri::async_runtime::spawn_blocking(move || {
                 let state = handle.state::<AppState>();
-                let sessions = crate::session_manager::scan_sessions();
-                let (newest, switched) = auto_switch_pass(&state, &sessions, from);
-                for (app, provider_id) in &switched {
-                    let _ = handle.emit(
-                        "provider-switched",
-                        serde_json::json!({ "appType": app.as_str(), "providerId": provider_id }),
-                    );
-                }
-                newest
+                watch_tick(&state, &SystemSources, from).0
             })
             .await;
             match pass {
@@ -711,5 +916,213 @@ mod tests {
         assert_eq!(pick("/work/web"), Some("outer"));
         assert_eq!(pick("/workshop"), None);
         assert_eq!(auto_switch_target(&bindings, "codex", "/work"), None);
+    }
+
+    fn git_init(dir: &Path) -> bool {
+        std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(dir)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn git_status(dir: &Path) -> String {
+        let out = std::process::Command::new("git")
+            .args(["status", "--porcelain", "--untracked-files=all"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// CCS-908: binding in a git repository needs consent, then leaves
+    /// `git status` clean; without consent it fails with an explanation.
+    #[test]
+    fn project_local_binding_keeps_keys_out_of_git() {
+        let repo = tempfile::tempdir().unwrap();
+        if !git_init(repo.path()) {
+            eprintln!("git not available; skipping");
+            return;
+        }
+        for app in [AppType::Claude, AppType::Codex, AppType::Gemini] {
+            let file = project_file(&app, repo.path()).unwrap();
+            let err = ensure_git_ignored(repo.path(), &file, false).unwrap_err();
+            assert_eq!(err.code(), Some("project_local.not_git_ignored"), "{err}");
+            assert!(err.to_string().contains("not ignored"), "{err}");
+            assert!(!file.exists(), "nothing written without consent");
+
+            ensure_git_ignored(repo.path(), &file, true).unwrap();
+            let provider = Provider::with_id(
+                "p".into(),
+                "p".into(),
+                json!({
+                    "env": { "ANTHROPIC_AUTH_TOKEN": "sk-x-123", "GEMINI_API_KEY": "g-123" },
+                    "auth": { "OPENAI_API_KEY": "sk-o-123" },
+                    "config": "model_provider = \"r\"\n[model_providers.r]\nbase_url = \"https://r.example\"\n"
+                }),
+                None,
+            );
+            write_project_local(&app, repo.path(), &provider, &[]).unwrap();
+            assert!(file.exists());
+            assert_eq!(git_status(repo.path()), "", "{app:?} left git status dirty");
+            // Idempotent: a second consent does not duplicate the line.
+            ensure_git_ignored(repo.path(), &file, true).unwrap();
+        }
+        let exclude = std::fs::read_to_string(repo.path().join(".git/info/exclude")).unwrap();
+        assert_eq!(exclude.matches("/.claude/settings.local.json").count(), 1);
+    }
+
+    #[test]
+    fn already_ignored_and_tracked_files() {
+        let repo = tempfile::tempdir().unwrap();
+        if !git_init(repo.path()) {
+            return;
+        }
+        let file = project_file(&AppType::Gemini, repo.path()).unwrap();
+        std::fs::write(repo.path().join(".gitignore"), ".gemini/\n").unwrap();
+        ensure_git_ignored(repo.path(), &file, false).unwrap();
+
+        // A tracked file is refused even with consent.
+        std::fs::remove_file(repo.path().join(".gitignore")).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "A=1\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "-f", ".gemini/.env"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success());
+        let err = ensure_git_ignored(repo.path(), &file, true).unwrap_err();
+        assert_eq!(err.code(), Some("project_local.git_tracked"));
+
+        // Outside a work tree nothing is checked.
+        let plain = tempfile::tempdir().unwrap();
+        let file = project_file(&AppType::Claude, plain.path()).unwrap();
+        ensure_git_ignored(plain.path(), &file, false).unwrap();
+    }
+
+    /// CCS-1404: the watcher tick against fake sessions and a fixed clock.
+    mod watcher {
+        use super::super::*;
+        use crate::services::provider::pipeline_tests::{state_with_claude, TestHome};
+        use crate::services::switch_history::{SwitchHistory, SwitchSource};
+        use crate::session_manager::SessionMeta;
+        use serial_test::serial;
+
+        struct Fake {
+            now: i64,
+            sessions: Vec<SessionMeta>,
+        }
+
+        impl WatchSources for Fake {
+            fn now_ms(&self) -> i64 {
+                self.now
+            }
+            fn sessions(&self) -> Vec<SessionMeta> {
+                self.sessions.clone()
+            }
+        }
+
+        fn session(cwd: &str, created: i64) -> SessionMeta {
+            SessionMeta {
+                provider_id: "claude".into(),
+                session_id: format!("s-{created}"),
+                title: None,
+                summary: None,
+                project_dir: Some(cwd.into()),
+                created_at: Some(created),
+                last_active_at: None,
+                source_path: None,
+                resume_command: None,
+            }
+        }
+
+        fn auto(path: &str, provider: &str) -> ProjectBinding {
+            ProjectBinding {
+                path: path.into(),
+                app: "claude".into(),
+                provider_id: provider.into(),
+                mode: ProjectBindingMode::AutoSwitch,
+                managed_keys: Vec::new(),
+            }
+        }
+
+        fn current(state: &AppState) -> Option<String> {
+            crate::settings::get_effective_current_provider(&state.db, &AppType::Claude).unwrap()
+        }
+
+        #[test]
+        #[serial]
+        fn tick_switches_to_the_deepest_binding_of_new_sessions_only() {
+            let _home = TestHome::new();
+            let state = state_with_claude(&["outer", "inner", "base"]);
+            crate::services::ProviderService::switch(&state, AppType::Claude, "base").unwrap();
+
+            // Without bindings the tick only moves `since`.
+            let fake = Fake {
+                now: 5_000,
+                sessions: vec![session("/work/api/src", 2_000)],
+            };
+            assert_eq!(watch_tick(&state, &fake, 1_000), (5_000, Vec::new()));
+            assert_eq!(current(&state).as_deref(), Some("base"));
+
+            crate::settings::set_project_bindings(vec![
+                auto("/work", "outer"),
+                auto("/work/api", "inner"),
+            ])
+            .unwrap();
+
+            // A session from before `since` is ignored.
+            let old = Fake {
+                now: 5_000,
+                sessions: vec![session("/work/api/src", 900)],
+            };
+            let (since, switched) = watch_tick(&state, &old, 1_000);
+            assert!(switched.is_empty());
+            assert_eq!(since, 1_000);
+            assert_eq!(current(&state).as_deref(), Some("base"));
+
+            // A new session in /work/api switches to the deepest binding.
+            let new = Fake {
+                now: 5_000,
+                sessions: vec![session("/work/api/src", 2_000)],
+            };
+            let (since, switched) = watch_tick(&state, &new, 1_000);
+            assert_eq!(since, 2_000);
+            assert_eq!(switched, vec![(AppType::Claude, "inner".to_string())]);
+            assert_eq!(current(&state).as_deref(), Some("inner"));
+            let entry = SwitchHistory::default_store().list(Some("claude"))[0].clone();
+            assert_eq!(entry.source, Some(SwitchSource::AutoSwitch));
+
+            // The current provider is not switched again.
+            let again = Fake {
+                now: 6_000,
+                sessions: vec![session("/work/api/x", 3_000)],
+            };
+            let entries = SwitchHistory::default_store().list(None).len();
+            let (_, switched) = watch_tick(&state, &again, 2_000);
+            assert!(switched.is_empty());
+            assert_eq!(SwitchHistory::default_store().list(None).len(), entries);
+            crate::settings::set_project_bindings(Vec::new()).unwrap();
+        }
+
+        #[test]
+        #[serial]
+        fn tick_with_a_binding_to_a_deleted_provider_does_not_panic() {
+            let _home = TestHome::new();
+            let state = state_with_claude(&["base"]);
+            crate::services::ProviderService::switch(&state, AppType::Claude, "base").unwrap();
+            crate::settings::set_project_bindings(vec![auto("/gone", "deleted")]).unwrap();
+            let fake = Fake {
+                now: 5_000,
+                sessions: vec![session("/gone/x", 2_000)],
+            };
+            let (since, switched) = watch_tick(&state, &fake, 1_000);
+            assert_eq!(since, 2_000);
+            assert!(switched.is_empty());
+            assert_eq!(current(&state).as_deref(), Some("base"));
+            crate::settings::set_project_bindings(Vec::new()).unwrap();
+        }
     }
 }

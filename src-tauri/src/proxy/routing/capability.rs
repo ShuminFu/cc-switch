@@ -6,7 +6,7 @@
 //! open), and when every candidate would be skipped they are all kept: the
 //! upstream decides, as before.
 
-use crate::model_capabilities::{capabilities_for, ModelCapabilities};
+use crate::model_capabilities::{capabilities_for, registry_capabilities, ModelCapabilities};
 use crate::provider::Provider;
 
 /// What a request needs from a model.
@@ -57,12 +57,21 @@ pub fn outbound_model(provider: &Provider, client_model: &str, forced: Option<&s
     }
 }
 
-/// Why `provider` cannot serve the request, if it cannot.
-pub fn check(
+/// Whether provider `settings` declare model capabilities of their own
+/// (`modelCatalog`, `models`). Precomputed per provider in the routing
+/// snapshot (CCS-1107), so providers without a declaration skip the scan.
+pub fn declares_capabilities(settings: &serde_json::Value) -> bool {
+    settings.get("modelCatalog").is_some() || settings.get("models").is_some()
+}
+
+/// Why `provider` cannot serve the request, if it cannot; `declares` is the
+/// provider's precomputed [`declares_capabilities`].
+pub fn check_with(
     provider: &Provider,
     client_model: &str,
     forced: Option<&str>,
     needs: &Requirements,
+    declares: bool,
 ) -> Option<String> {
     if needs.is_trivial() {
         return None;
@@ -71,7 +80,11 @@ pub fn check(
     if model.trim().is_empty() {
         return None;
     }
-    let caps = capabilities_for(&provider.settings_config, &model);
+    let caps = if declares {
+        capabilities_for(&provider.settings_config, &model)
+    } else {
+        registry_capabilities(&model)
+    };
     missing(&caps, needs, &model)
 }
 

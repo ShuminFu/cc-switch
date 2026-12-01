@@ -9,6 +9,9 @@ mod gemini_auth;
 mod injection;
 mod live;
 mod ownership;
+#[cfg(test)]
+pub(crate) mod pipeline_tests;
+pub mod post_switch;
 mod preview;
 #[cfg(test)]
 mod tests;
@@ -33,9 +36,9 @@ use crate::store::AppState;
 pub use live::{
     import_default_config, import_hermes_providers_from_live, import_openclaw_providers_from_live,
     import_opencode_providers_from_live, read_live_settings,
-    should_import_default_config_on_startup, sync_current_to_live,
-    update_toml_common_config_snippet,
+    should_import_default_config_on_startup, update_toml_common_config_snippet,
 };
+pub use post_switch::{SwitchContext, SwitchOutcome};
 pub(crate) use preview::unified_diff;
 pub use preview::SwitchPreview;
 
@@ -84,11 +87,7 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
     // 代理接管期间 live 归代理所有（开启代理时官方供应商只警告不拦截，
     // 二者可以共存）。与切换/保存路径一致：以 backup/占位符为所有权信号，
     // 只更新备份，注入后的配置由接管释放时的恢复路径落盘。
-    let has_live_backup =
-        futures::executor::block_on(state.db.get_live_backup(AppType::Codex.as_str()))
-            .ok()
-            .flatten()
-            .is_some();
+    let has_live_backup = has_live_backup(state, &AppType::Codex);
     let live_taken_over = state
         .proxy_service
         .detect_takeover_in_live_config_for_app(&AppType::Codex);
@@ -116,6 +115,104 @@ pub fn reapply_current_codex_official_live(state: &AppState) -> Result<bool, App
         log::warn!("统一会话开关重写 live 后重投影 Codex MCP 失败（将在下次同步时自愈）: {err}");
     }
     Ok(true)
+}
+
+/// Takes the per-app switch lock from synchronous code (the switch
+/// pipeline, revert, live re-syncs).
+pub(crate) fn lock_switch_blocking(
+    state: &AppState,
+    app_type: &AppType,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    futures::executor::block_on(state.proxy_service.lock_switch_for_app(app_type.as_str()))
+}
+
+/// Takes the switch locks of `apps` in [`AppType::all`] order (the one order
+/// every multi-app lock holder uses, so two of them cannot deadlock).
+pub(crate) fn lock_switches_blocking(
+    state: &AppState,
+    apps: &[AppType],
+) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    AppType::all()
+        .filter(|app| apps.contains(app))
+        .map(|app| lock_switch_blocking(state, &app))
+        .collect()
+}
+
+/// [`lock_switches_blocking`] for async callers: every app's switch lock
+/// (CCS-1017: a sync apply holds them across the import and the live sync).
+pub(crate) async fn lock_all_switches(
+    proxy: &crate::services::ProxyService,
+) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    let mut guards = Vec::new();
+    for app in AppType::all() {
+        guards.push(proxy.lock_switch_for_app(app.as_str()).await);
+    }
+    guards
+}
+
+/// Whether the proxy keeps a restore backup of the app's live config (the
+/// live files are then owned by proxy takeover).
+pub(crate) fn has_live_backup(state: &AppState, app_type: &AppType) -> bool {
+    futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// A rewrite of an app's live files that does not change its current
+/// provider (sync apply, import, edit): the state before it, recorded in
+/// the history with the state after it (CCS-1016).
+pub(crate) struct LiveRewrite {
+    app: AppType,
+    current: Option<String>,
+    paths: Vec<std::path::PathBuf>,
+    before: crate::services::switch_history::FilesState,
+}
+
+impl LiveRewrite {
+    pub(crate) fn begin(state: &AppState, app: AppType) -> Self {
+        let current = crate::settings::get_effective_current_provider(&state.db, &app)
+            .ok()
+            .flatten();
+        let paths = crate::services::switch_history::tracked_paths(&app);
+        let before = crate::services::switch_history::FilesState::capture(&paths);
+        Self {
+            app,
+            current,
+            paths,
+            before,
+        }
+    }
+
+    /// Records the change (if any file or the current provider changed)
+    /// and runs the post-switch hook for it.
+    pub(crate) fn finish(self, state: &AppState, ctx: &SwitchContext) -> Option<SwitchOutcome> {
+        let after = crate::services::switch_history::FilesState::capture(&self.paths);
+        let current = crate::settings::get_effective_current_provider(&state.db, &self.app)
+            .ok()
+            .flatten();
+        let entry = crate::services::switch_history::record_change(
+            state,
+            &self.app,
+            crate::services::switch_history::SwitchHistoryKind::Switch,
+            ctx,
+            self.current.as_deref(),
+            current.as_deref(),
+            &self.before,
+            &after,
+        )?;
+        let outcome = SwitchOutcome {
+            app: self.app,
+            from_id: self.current,
+            to_id: current,
+            source: ctx.source,
+            hot: false,
+            warnings: Vec::new(),
+            entry: Some(entry),
+        };
+        post_switch::after_switch(state, &outcome);
+        Some(outcome)
+    }
 }
 
 /// Provider business logic service
@@ -468,11 +565,7 @@ impl ProviderService {
             // 如果 Claude 代理接管处于激活状态，并且代理服务正在运行：
             // - 不直接走普通 Live 写入逻辑
             // - 改为更新 Live 备份，并在 Claude 下同步代理安全的 Live 配置
-            let has_live_backup =
-                futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                    .ok()
-                    .flatten()
-                    .is_some();
+            let has_live_backup = has_live_backup(state, &app_type);
             let live_taken_over = state
                 .proxy_service
                 .detect_takeover_in_live_config_for_app(&app_type);
@@ -517,14 +610,25 @@ impl ProviderService {
                     }
                 }
             } else {
+                // CCS-1016: the rewrite is serialized with switches and
+                // recorded in the history (source `Edit`).
+                let _switch_guard = lock_switch_blocking(state, &app_type);
+                let rewrite = LiveRewrite::begin(state, app_type.clone());
                 // CCS-410: editing the live provider keeps the user-owned keys
                 // the client app added on top of what the old version wrote.
-                write_live_preserving_user_keys(
+                let written = write_live_preserving_user_keys(
                     state.db.as_ref(),
                     &app_type,
                     &provider,
                     existing_provider.as_ref(),
-                )?;
+                );
+                if let Err(err) = written {
+                    rewrite.finish(
+                        state,
+                        &SwitchContext::new(crate::services::switch_history::SwitchSource::Edit),
+                    );
+                    return Err(err);
+                }
                 // 重写 live 后只重投影本应用的 MCP：全量 sync_all_enabled 会把
                 // 无关应用的 live 损坏（如 ~/.claude.json 坏 JSON）牵连进保存
                 // 流程。走到这里 DB 与 live 都已按新配置落盘，保存事实上已
@@ -535,8 +639,16 @@ impl ProviderService {
                         "保存供应商后重投影 {app_type:?} MCP 失败（将在下次同步时自愈）: {err}"
                     );
                 }
+                rewrite.finish(
+                    state,
+                    &SwitchContext::new(crate::services::switch_history::SwitchSource::Edit),
+                );
             }
         }
+
+        // CCS-1020: project-local bindings of this provider get the new
+        // values too.
+        crate::services::project_providers::refresh_bindings_for_provider(&app_type, &provider);
 
         Ok(true)
     }
@@ -599,7 +711,12 @@ impl ProviderService {
             ));
         }
 
-        state.db.delete_provider(app_type.as_str(), id)
+        state.db.delete_provider(app_type.as_str(), id)?;
+        // CCS-1020: bindings of a deleted provider are removed (with the
+        // keys they wrote into the projects) instead of failing every new
+        // session in an auto-switch directory.
+        crate::services::project_providers::remove_bindings_for_provider(&app_type, id);
+        Ok(())
     }
 
     /// Remove provider from live config only (for additive mode apps like OpenCode, OpenClaw)
@@ -676,19 +793,59 @@ impl ProviderService {
     ///    d. Write target provider config to live files
     ///    e. Sync MCP configuration
     pub fn switch(state: &AppState, app_type: AppType, id: &str) -> Result<SwitchResult, AppError> {
-        // Provider switches and takeover toggles both mutate live config and the
-        // restore backup. Serialize every switch per app (CCS-524: all apps, not
-        // only the takeover-capable ones), and read providers / current state
-        // only once the lock is held so a concurrent switch cannot hand us a
-        // stale snapshot (backfill of the wrong provider, lost live writes).
-        let _switch_guard =
-            futures::executor::block_on(state.proxy_service.lock_switch_for_app(app_type.as_str()));
+        let outcome = Self::switch_with(
+            state,
+            app_type,
+            id,
+            &SwitchContext::new(crate::services::switch_history::SwitchSource::Manual),
+        )?;
+        Ok(SwitchResult {
+            warnings: outcome.warnings,
+        })
+    }
 
+    /// The switch pipeline every entry point goes through (CCS-1201): the
+    /// switch and its history entry under the per-app switch lock, then the
+    /// post-switch hook ([`post_switch::after_switch`]).
+    pub fn switch_with(
+        state: &AppState,
+        app_type: AppType,
+        id: &str,
+        ctx: &SwitchContext,
+    ) -> Result<SwitchOutcome, AppError> {
+        let outcome = {
+            // Provider switches and takeover toggles both mutate live config
+            // and the restore backup. Serialize every switch per app
+            // (CCS-524: all apps, not only the takeover-capable ones), and
+            // read providers / current state only once the lock is held so a
+            // concurrent switch cannot hand us a stale snapshot (backfill of
+            // the wrong provider, lost live writes).
+            let _switch_guard = lock_switch_blocking(state, &app_type);
+            Self::switch_locked(state, app_type, id, ctx)?
+        };
+        post_switch::after_switch(state, &outcome);
+        Ok(outcome)
+    }
+
+    /// [`Self::switch_with`] for a caller that holds the app's switch lock;
+    /// the caller runs the post-switch hook.
+    pub(crate) fn switch_locked(
+        state: &AppState,
+        app_type: AppType,
+        id: &str,
+        ctx: &SwitchContext,
+    ) -> Result<SwitchOutcome, AppError> {
         // Check if provider exists
         let providers = state.db.get_all_providers(app_type.as_str())?;
         let _provider = providers
             .get(id)
             .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
+
+        // CCS-715/1016: the provider and live files before the switch, for
+        // the history.
+        let from_id = crate::settings::get_effective_current_provider(&state.db, &app_type)?;
+        let history_paths = crate::services::switch_history::tracked_paths(&app_type);
+        let files_before = crate::services::switch_history::FilesState::capture(&history_paths);
 
         // OMO / OMO Slim and Claude Desktop always take the normal path;
         // otherwise the locked current state decides: backup or live
@@ -696,11 +853,7 @@ impl ProviderService {
         // the proxy server is temporarily stopped or is in the activation
         // window before enabled=true is committed. Shared with the switch
         // preview (CCS-716).
-        let has_live_backup =
-            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                .ok()
-                .flatten()
-                .is_some();
+        let has_live_backup = has_live_backup(state, &app_type);
         let should_hot_switch = Self::uses_hot_switch(state, &app_type, _provider, has_live_backup);
 
         // Block switching to official providers when proxy takeover is active.
@@ -716,7 +869,7 @@ impl ProviderService {
             ));
         }
 
-        if should_hot_switch {
+        let warnings = if should_hot_switch {
             // Proxy takeover mode: hot-switch without restoring upstream Live config.
             // The proxy layer may still refresh proxy-safe Live fields so client labels
             // follow the selected provider while endpoints remain local.
@@ -735,11 +888,36 @@ impl ProviderService {
 
             // The proxy server will route requests to the new provider via is_current.
             // MCP sync is intentionally skipped while Live config is owned by takeover.
-            return Ok(SwitchResult::default());
-        }
+            Vec::new()
+        } else {
+            // Normal mode: full switch with Live config write
+            Self::switch_normal(state, app_type.clone(), id, &providers)?.warnings
+        };
 
-        // Normal mode: full switch with Live config write
-        Self::switch_normal(state, app_type, id, &providers)
+        let kind = if ctx.source == crate::services::switch_history::SwitchSource::Revert {
+            crate::services::switch_history::SwitchHistoryKind::Revert
+        } else {
+            crate::services::switch_history::SwitchHistoryKind::Switch
+        };
+        let entry = crate::services::switch_history::record_change(
+            state,
+            &app_type,
+            kind,
+            ctx,
+            from_id.as_deref(),
+            Some(id),
+            &files_before,
+            &crate::services::switch_history::FilesState::capture(&history_paths),
+        );
+        Ok(SwitchOutcome {
+            app: app_type,
+            from_id,
+            to_id: Some(id.to_string()),
+            source: ctx.source,
+            hot: should_hot_switch,
+            warnings,
+            entry,
+        })
     }
 
     /// Normal switch flow (non-proxy mode)
@@ -780,14 +958,9 @@ impl ProviderService {
 
         let mut result = SwitchResult::default();
 
-        // CCS-715: the live files before the switch, for the history.
-        let history_paths = crate::services::switch_history::tracked_paths(&app_type);
-        let files_before = crate::services::switch_history::FilesState::capture(&history_paths);
-
         // Backfill: Backfill current live config to current provider
         // Use effective current provider (validated existence) to ensure backfill targets valid provider
         let current_id = crate::settings::get_effective_current_provider(&state.db, &app_type)?;
-        let history_from = current_id.clone();
 
         // CCS-410: user-owned keys the client app (or the user) added to the
         // live file on their own — plugins, permissions, hooks, Codex project
@@ -800,50 +973,9 @@ impl ProviderService {
             current_id.as_deref().and_then(|cid| providers.get(cid)),
         );
 
-        if let Some(current_id) = current_id {
+        if let Some(current_id) = current_id.as_deref() {
             if current_id != id {
-                // Additive mode apps - all providers coexist in the same file,
-                // no backfill needed (backfill is for exclusive mode apps like Claude/Codex/Gemini)
-                if !app_type.is_additive_mode() {
-                    // Only backfill when switching to a different provider
-                    if let Ok(live_config) = read_live_settings(app_type.clone()) {
-                        if let Some(mut current_provider) = providers.get(&current_id).cloned() {
-                            // 切走前先把 live 里的可共享改动（含用户直接在应用内
-                            // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。
-                            // 详见 sync_common_config_snippet_from_live 的文档。
-                            Self::sync_common_config_snippet_from_live(
-                                state,
-                                &app_type,
-                                &current_provider,
-                                &live_config,
-                                &mut result,
-                            );
-
-                            // Only provider-owned keys (and keys the provider
-                            // already declares) are backfilled (CCS-410).
-                            let live_for_backfill = ownership::restrict_backfill(
-                                &app_type,
-                                live_config,
-                                &current_provider.settings_config,
-                            );
-                            current_provider.settings_config =
-                                strip_common_config_from_live_settings(
-                                    state.db.as_ref(),
-                                    &app_type,
-                                    &current_provider,
-                                    live_for_backfill,
-                                );
-                            if let Err(e) =
-                                state.db.save_provider(app_type.as_str(), &current_provider)
-                            {
-                                log::warn!("Backfill failed: {e}");
-                                result
-                                    .warnings
-                                    .push(format!("backfill_failed:{current_id}"));
-                            }
-                        }
-                    }
-                }
+                Self::backfill_outgoing(state, &app_type, providers, current_id, &mut result);
             }
         }
 
@@ -960,29 +1092,132 @@ impl ProviderService {
             log::warn!("切换供应商后重投影 {app_type:?} MCP 失败（将在下次同步时自愈）: {err}");
         }
 
-        crate::services::switch_history::record_switch(
-            state,
-            &app_type,
-            history_from.as_deref(),
-            id,
-            &files_before,
-            &crate::services::switch_history::FilesState::capture(&history_paths),
-        );
-
         Ok(result)
     }
 
-    /// Sync current provider to live configuration (re-export)
-    pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
-        sync_current_to_live(state)
+    /// Backfill (before switching away): the outgoing provider takes over
+    /// the live edits made since it was written (provider-owned keys only,
+    /// CCS-410), after shareable changes went into the common-config
+    /// snippet. Additive apps keep every provider in one file: no backfill.
+    pub(crate) fn backfill_outgoing(
+        state: &AppState,
+        app_type: &AppType,
+        providers: &indexmap::IndexMap<String, Provider>,
+        current_id: &str,
+        result: &mut SwitchResult,
+    ) {
+        if app_type.is_additive_mode() {
+            return;
+        }
+        let Ok(live_config) = read_live_settings(app_type.clone()) else {
+            return;
+        };
+        let Some(mut current_provider) = providers.get(current_id).cloned() else {
+            return;
+        };
+        // Before switching away, shareable live changes (plugins, hooks or
+        // preferences the user added in the app) go into the common-config
+        // snippet, then the rest is stripped and backfilled; see
+        // sync_common_config_snippet_from_live.
+        Self::sync_common_config_snippet_from_live(
+            state,
+            app_type,
+            &current_provider,
+            &live_config,
+            result,
+        );
+
+        // Only provider-owned keys (and keys the provider already declares)
+        // are backfilled (CCS-410).
+        let live_for_backfill =
+            ownership::restrict_backfill(app_type, live_config, &current_provider.settings_config);
+        current_provider.settings_config = strip_common_config_from_live_settings(
+            state.db.as_ref(),
+            app_type,
+            &current_provider,
+            live_for_backfill,
+        );
+        if let Err(e) = state.db.save_provider(app_type.as_str(), &current_provider) {
+            log::warn!("Backfill failed: {e}");
+            result
+                .warnings
+                .push(format!("backfill_failed:{current_id}"));
+        }
     }
 
+    /// Writes the current providers of every app to their live files after
+    /// a sync download, restore or import (source `SyncApply`).
+    pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
+        Self::sync_current_to_live_with(
+            state,
+            &SwitchContext::new(crate::services::switch_history::SwitchSource::SyncApply),
+        )
+    }
+
+    /// [`Self::sync_current_to_live`] with an explicit source. Holds every
+    /// app's switch lock, so the rewrite cannot interleave with a tray or
+    /// auto-switch write (CCS-1017).
+    pub fn sync_current_to_live_with(
+        state: &AppState,
+        ctx: &SwitchContext,
+    ) -> Result<(), AppError> {
+        let apps: Vec<AppType> = AppType::all().collect();
+        let _guards = lock_switches_blocking(state, &apps);
+        Self::sync_current_to_live_locked(state, ctx)
+    }
+
+    /// [`Self::sync_current_to_live_with`] for a caller holding every app's
+    /// switch lock. Each app whose live files changed gets a history entry
+    /// (one group) and the post-switch hook.
+    pub(crate) fn sync_current_to_live_locked(
+        state: &AppState,
+        ctx: &SwitchContext,
+    ) -> Result<(), AppError> {
+        let group = ctx
+            .group_id
+            .clone()
+            .unwrap_or_else(post_switch::new_group_id);
+        let ctx = SwitchContext {
+            source: ctx.source,
+            group_id: Some(group),
+        };
+        let before: Vec<_> = AppType::all()
+            .map(|app| LiveRewrite::begin(state, app))
+            .collect();
+        let result = live::sync_current_to_live_locked(state);
+        for rewrite in before {
+            rewrite.finish(state, &ctx);
+        }
+        result
+    }
+
+    /// Re-writes the current provider of `app_type` to its live files after
+    /// it was edited (source `Edit`).
     pub fn sync_current_provider_for_app(
         state: &AppState,
         app_type: AppType,
     ) -> Result<(), AppError> {
+        Self::sync_current_provider_for_app_with(
+            state,
+            app_type,
+            &SwitchContext::new(crate::services::switch_history::SwitchSource::Edit),
+        )
+    }
+
+    /// [`Self::sync_current_provider_for_app`] with an explicit source
+    /// (`Import` after a team-bundle import). The live rewrite happens under
+    /// the app's switch lock and is recorded in the history (CCS-1016).
+    pub fn sync_current_provider_for_app_with(
+        state: &AppState,
+        app_type: AppType,
+        ctx: &SwitchContext,
+    ) -> Result<(), AppError> {
+        let guard = lock_switch_blocking(state, &app_type);
         if app_type.is_additive_mode() {
-            return sync_current_provider_for_app_to_live(state, &app_type);
+            let rewrite = LiveRewrite::begin(state, app_type.clone());
+            let result = sync_current_provider_for_app_to_live(state, &app_type);
+            rewrite.finish(state, ctx);
+            return result;
         }
 
         let current_id =
@@ -996,11 +1231,7 @@ impl ProviderService {
             return Ok(());
         };
 
-        let has_live_backup =
-            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                .ok()
-                .flatten()
-                .is_some();
+        let has_live_backup = has_live_backup(state, &app_type);
 
         let live_taken_over = state
             .proxy_service
@@ -1010,10 +1241,15 @@ impl ProviderService {
         // here, not just proxy_config.enabled.
         if has_live_backup || live_taken_over {
             if matches!(app_type, AppType::ClaudeDesktop) {
-                write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
-                return Ok(());
+                let rewrite = LiveRewrite::begin(state, app_type.clone());
+                let result = write_live_with_common_config(state.db.as_ref(), &app_type, provider);
+                rewrite.finish(state, ctx);
+                return result;
             }
 
+            // The live files belong to the proxy: only its restore backup
+            // changes (it takes the switch lock itself).
+            drop(guard);
             futures::executor::block_on(
                 state
                     .proxy_service
@@ -1023,7 +1259,10 @@ impl ProviderService {
             return Ok(());
         }
 
-        sync_current_provider_for_app_to_live(state, &app_type)
+        let rewrite = LiveRewrite::begin(state, app_type.clone());
+        let result = sync_current_provider_for_app_to_live(state, &app_type);
+        rewrite.finish(state, ctx);
+        result
     }
 
     pub fn migrate_legacy_common_config_usage(

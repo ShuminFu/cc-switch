@@ -104,7 +104,7 @@ pub(super) fn query_model_pricing_prefix(
                 cache_read_cost_per_million, cache_creation_cost_per_million
          FROM model_pricing
          WHERE model_id LIKE ?1 ESCAPE '\\'
-         ORDER BY LENGTH(model_id) ASC
+         ORDER BY LENGTH(model_id) ASC, model_id ASC
          LIMIT 1",
         [pattern],
         |row| {
@@ -132,7 +132,7 @@ pub(super) fn escape_like(value: &str) -> String {
     escaped
 }
 
-pub(super) fn should_try_pricing_prefix_match(model_id: &str) -> bool {
+pub(crate) fn should_try_pricing_prefix_match(model_id: &str) -> bool {
     let dash_count = model_id.matches('-').count();
 
     if model_id.starts_with("claude-") {

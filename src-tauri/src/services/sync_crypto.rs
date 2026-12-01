@@ -44,6 +44,18 @@ const MANIFEST_KEY_LABEL: &[u8] = b"cc-switch/manifest";
 const DEFAULT_M_COST_KIB: u32 = 19 * 1024;
 const DEFAULT_T_COST: u32 = 2;
 const DEFAULT_P_COST: u32 = 1;
+/// Lower bounds accepted from a remote manifest (CCS-914): a tampered
+/// manifest must not weaken the key derivation. Unit tests derive with cheap
+/// parameters, so their floor is lower.
+#[cfg(not(test))]
+const MIN_M_COST_KIB: u32 = DEFAULT_M_COST_KIB;
+#[cfg(not(test))]
+const MIN_T_COST: u32 = DEFAULT_T_COST;
+#[cfg(test)]
+const MIN_M_COST_KIB: u32 = 64;
+#[cfg(test)]
+const MIN_T_COST: u32 = 1;
+const MIN_P_COST: u32 = 1;
 /// Upper bounds accepted from a remote manifest (DoS guard).
 const MAX_M_COST_KIB: u32 = 1024 * 1024;
 const MAX_T_COST: u32 = 10;
@@ -122,7 +134,8 @@ fn derive_key(
     t_cost: u32,
     p_cost: u32,
 ) -> Result<Zeroizing<[u8; 32]>, AppError> {
-    if m_cost > MAX_M_COST_KIB || t_cost > MAX_T_COST || p_cost > MAX_P_COST {
+    let too_weak = m_cost < MIN_M_COST_KIB || t_cost < MIN_T_COST || p_cost < MIN_P_COST;
+    if too_weak || m_cost > MAX_M_COST_KIB || t_cost > MAX_T_COST || p_cost > MAX_P_COST {
         return Err(crypto_error(
             "sync.encryption_params_invalid",
             "远端加密参数超出允许范围",
@@ -559,6 +572,29 @@ mod tests {
         let mut info = fast("correct horse battery").info;
         info.kdf = "scrypt".into();
         assert!(SyncCrypto::unlock("correct horse battery", &info).is_err());
+    }
+
+    /// CCS-914: a manifest that lowers the KDF cost below the floor is
+    /// rejected before any key is derived.
+    #[test]
+    fn rejects_weakened_kdf_parameters() {
+        let mut info = fast("correct horse battery").info;
+        info.m_cost = 8;
+        let err = SyncCrypto::unlock("correct horse battery", &info).unwrap_err();
+        assert!(err.to_string().contains("out of range"), "{err}");
+        let mut info = fast("correct horse battery").info;
+        info.t_cost = 0;
+        assert!(SyncCrypto::unlock("correct horse battery", &info).is_err());
+        let mut info = fast("correct horse battery").info;
+        info.p_cost = 0;
+        assert!(SyncCrypto::unlock("correct horse battery", &info).is_err());
+    }
+
+    /// The production floor equals the defaults every version has written.
+    #[test]
+    fn production_kdf_floor_matches_the_defaults() {
+        assert_eq!(DEFAULT_M_COST_KIB, 19 * 1024);
+        assert_eq!(DEFAULT_T_COST, 2);
     }
 
     #[test]

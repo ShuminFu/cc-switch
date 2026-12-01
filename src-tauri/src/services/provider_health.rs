@@ -23,7 +23,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::app_config::AppType;
-use crate::database::{lock_conn, Database};
+use crate::database::Database;
 use crate::error::AppError;
 use crate::proxy::circuit_breaker::{CircuitBreakerStats, CircuitState, OpenReason};
 use crate::proxy::routing::budget::{
@@ -291,7 +291,8 @@ pub fn load_samples(
     db: &Database,
     since: i64,
 ) -> Result<HashMap<(String, String), Vec<RequestSample>>, AppError> {
-    let conn = lock_conn!(db.conn);
+    // CCS-1013: dashboard reads use the read pool, not the writer's connection.
+    let conn = db.read_conn()?;
     let mut stmt = conn
         .prepare(
             "SELECT app_type, provider_id, created_at, latency_ms, first_token_ms, status_code
@@ -325,7 +326,7 @@ pub fn load_samples(
 pub fn load_health_records(
     db: &Database,
 ) -> Result<HashMap<(String, String), ProviderHealth>, AppError> {
-    let conn = lock_conn!(db.conn);
+    let conn = db.read_conn()?;
     let mut stmt = conn
         .prepare(
             "SELECT provider_id, app_type, is_healthy, consecutive_failures,
@@ -422,12 +423,12 @@ async fn routing_sources(
     let db = state.db.clone();
     let snapshot = SnapshotStore::new(db.clone()).load().await?;
     let today = budget::today();
-    let rows =
+    let (rows, batch) =
         tokio::task::spawn_blocking(move || crate::proxy::provider_router::seed_rows(&db, today))
             .await
             .map_err(|e| AppError::Message(e.to_string()))?;
     let spend = SpendCounters::default();
-    spend.seed(&rows, today);
+    spend.seed(&rows, today, batch);
     Ok((snapshot, Arc::new(spend)))
 }
 

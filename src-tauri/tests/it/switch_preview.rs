@@ -274,3 +274,62 @@ fn preview_lists_preserved_user_keys() {
         .expect("settings.json previewed");
     assert!(settings.changed && settings.diff.contains("ANTHROPIC_BASE_URL"));
 }
+
+/// CCS-907: the preview the webview gets holds no planted key unless the
+/// user reveals secrets.
+#[test]
+fn preview_masks_planted_keys_unless_revealed() {
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    ensure_test_home();
+    reset_test_fs();
+    let state = create_test_state().expect("state");
+    let provider = |id: &str, key: &str| {
+        Provider::with_id(
+            id.into(),
+            id.into(),
+            json!({ "env": {
+                "ANTHROPIC_BASE_URL": format!("https://{id}.example.com"),
+                "ANTHROPIC_AUTH_TOKEN": key,
+            }}),
+            None,
+        )
+    };
+    let old_key = "planted-old-key-abcdef123456";
+    let new_key = "planted-new-key-uvwxyz987654";
+    state
+        .db
+        .save_provider("claude", &provider("a", old_key))
+        .unwrap();
+    state
+        .db
+        .save_provider("claude", &provider("b", new_key))
+        .unwrap();
+    ProviderService::switch(&state, AppType::Claude, "a").unwrap();
+
+    let masked = futures::executor::block_on(ProviderService::preview_switch_for_display(
+        &state,
+        AppType::Claude,
+        "b",
+        false,
+    ))
+    .unwrap();
+    let text = serde_json::to_string(&masked).unwrap();
+    assert!(!text.contains(old_key) && !text.contains(new_key), "{text}");
+    let file = &masked.files[0];
+    assert!(
+        file.diff.contains("pla…3456") || file.diff.contains("pla…7654"),
+        "{}",
+        file.diff
+    );
+    assert!(file.diff.contains("https://b.example.com"));
+
+    let revealed = futures::executor::block_on(ProviderService::preview_switch_for_display(
+        &state,
+        AppType::Claude,
+        "b",
+        true,
+    ))
+    .unwrap();
+    let text = serde_json::to_string(&revealed).unwrap();
+    assert!(text.contains(new_key));
+}

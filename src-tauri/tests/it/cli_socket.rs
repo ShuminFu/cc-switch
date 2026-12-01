@@ -135,6 +135,26 @@ fn cli_use_while_app_is_open_updates_the_app_within_one_second() {
     assert_eq!(code, 1);
     assert!(String::from_utf8_lossy(&err).contains("No claude provider named 'nope'"));
 
+    // CCS-1023: `cd <dir> && cc-switch export x.sql` writes `<dir>/x.sql`,
+    // not a file relative to the app's working directory.
+    let shell_dir = tempfile::tempdir().expect("shell dir");
+    let previous_cwd = std::env::current_dir().expect("cwd");
+    std::env::set_current_dir(shell_dir.path()).expect("cd");
+    let parsed = parse(&args(&["export", "x.sql"]));
+    std::env::set_current_dir(&previous_cwd).expect("cd back");
+    let mut err = Vec::new();
+    let code = run(parsed.expect("parse export"), &mut Vec::new(), &mut err);
+    assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+    assert!(
+        shell_dir.path().join("x.sql").is_file(),
+        "export landed in the shell's directory"
+    );
+    // The app refuses a relative path sent by an older CLI.
+    let refused = ipc::send(&Request::Export {
+        path: "relative.sql".into(),
+    });
+    assert!(refused.is_err(), "{refused:?}");
+
     server.stop();
     assert!(
         !ipc::endpoint_path().exists(),

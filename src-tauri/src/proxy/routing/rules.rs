@@ -173,6 +173,8 @@ fn is_binary_field(map: &serde_json::Map<String, Value>, key: &str) -> bool {
 /// (CCS-1005).
 pub fn features_of(model: &str, body: &Value) -> RequestFeatures {
     const BINARY_PAYLOAD_CHARS: u64 = BINARY_PAYLOAD_TOKENS * 4;
+    #[cfg(test)]
+    BODY_WALKS.with(|n| n.set(n.get() + 1));
     fn walk(value: &Value, chars: &mut u64, images: &mut bool) {
         match value {
             Value::String(s) if is_base64_data_url(s) => *chars += BINARY_PAYLOAD_CHARS,
@@ -214,6 +216,35 @@ pub fn features_of(model: &str, body: &Value) -> RequestFeatures {
     }
 }
 
+/// Completion tokens assumed when a request sets no output limit.
+pub const DEFAULT_OUTPUT_TOKENS: u64 = 1024;
+/// Most completion tokens counted for an estimate, whatever the limit.
+pub const MAX_ESTIMATED_OUTPUT_TOKENS: u64 = 8192;
+
+/// Completion tokens a request may produce, for cost estimates: its output
+/// limit (`max_tokens`, `max_output_tokens`, `max_completion_tokens`,
+/// Gemini `generationConfig.maxOutputTokens`) capped at
+/// [`MAX_ESTIMATED_OUTPUT_TOKENS`], else [`DEFAULT_OUTPUT_TOKENS`].
+pub fn output_token_estimate(body: &Value) -> u64 {
+    ["max_tokens", "max_output_tokens", "max_completion_tokens"]
+        .iter()
+        .find_map(|k| body.get(*k).and_then(Value::as_u64))
+        .or_else(|| {
+            body.get("generationConfig")
+                .and_then(|g| g.get("maxOutputTokens"))
+                .and_then(Value::as_u64)
+        })
+        .map_or(DEFAULT_OUTPUT_TOKENS, |n| {
+            n.min(MAX_ESTIMATED_OUTPUT_TOKENS)
+        })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Full walks of a request body on this thread (CCS-1107 tests).
+    pub(crate) static BODY_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Compiles a model pattern: `/regex/` or a glob; case-insensitive.
 pub fn compile_pattern(pattern: &str) -> Result<regex::Regex, String> {
     let pattern = pattern.trim();
@@ -238,28 +269,48 @@ pub fn compile_pattern(pattern: &str) -> Result<regex::Regex, String> {
         .map_err(|e| format!("invalid model pattern {pattern:?}: {e}"))
 }
 
-/// Whether `model` matches `pattern`; compiled patterns are cached (rules
-/// are evaluated on every request).
-fn pattern_matches(pattern: &str, model: &str) -> bool {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<regex::Regex>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() > 512 {
-        cache.clear();
+/// The model patterns of a routing policy, compiled once into the routing
+/// snapshot (CCS-1108: no global regex cache and lock on the request path).
+#[derive(Debug, Default, Clone)]
+pub struct RulePatterns {
+    compiled: std::collections::HashMap<String, Option<regex::Regex>>,
+}
+
+impl RulePatterns {
+    /// Compiles every model pattern of `rules` (invalid ones never match).
+    pub fn compile<'a>(rules: impl IntoIterator<Item = &'a RoutingRule>) -> Self {
+        let compiled = rules
+            .into_iter()
+            .filter_map(|rule| rule.when.model.as_ref())
+            .map(|pattern| (pattern.clone(), compile_pattern(pattern).ok()))
+            .collect();
+        Self { compiled }
     }
-    cache
-        .entry(pattern.to_string())
-        .or_insert_with(|| compile_pattern(pattern).ok())
-        .as_ref()
-        .is_some_and(|re| re.is_match(model))
+
+    /// Whether `model` matches `pattern`; a pattern compiled elsewhere is
+    /// compiled on the spot (previews, tests).
+    fn matches(&self, pattern: &str, model: &str) -> bool {
+        match self.compiled.get(pattern) {
+            Some(re) => re.as_ref().is_some_and(|re| re.is_match(model)),
+            None => compile_pattern(pattern).is_ok_and(|re| re.is_match(model)),
+        }
+    }
 }
 
 impl RuleMatch {
     pub fn matches(&self, features: &RequestFeatures, now: &chrono::NaiveDateTime) -> bool {
+        self.matches_with(features, now, &RulePatterns::default())
+    }
+
+    /// [`Self::matches`] with precompiled model patterns.
+    pub fn matches_with(
+        &self,
+        features: &RequestFeatures,
+        now: &chrono::NaiveDateTime,
+        patterns: &RulePatterns,
+    ) -> bool {
         if let Some(pattern) = &self.model {
-            if !pattern_matches(pattern, &features.model) {
+            if !patterns.matches(pattern, &features.model) {
                 return false;
             }
         }
@@ -314,15 +365,26 @@ pub fn resolve_alias<'a>(aliases: &'a [ModelAlias], model: &str) -> Option<&'a M
 }
 
 /// The first enabled rule matching `features` (index, rule).
+#[cfg(test)]
 pub fn first_match<'a>(
     rules: &'a [RoutingRule],
     features: &RequestFeatures,
     now: &chrono::NaiveDateTime,
 ) -> Option<(usize, &'a RoutingRule)> {
+    first_match_with(rules, features, now, &RulePatterns::default())
+}
+
+/// [`first_match`] with the snapshot's precompiled patterns.
+pub fn first_match_with<'a>(
+    rules: &'a [RoutingRule],
+    features: &RequestFeatures,
+    now: &chrono::NaiveDateTime,
+    patterns: &RulePatterns,
+) -> Option<(usize, &'a RoutingRule)> {
     rules
         .iter()
         .enumerate()
-        .find(|(_, rule)| rule.enabled && rule.when.matches(features, now))
+        .find(|(_, rule)| rule.enabled && rule.when.matches_with(features, now, patterns))
 }
 
 /// Label used in explanations: `rule 3 'large'`.

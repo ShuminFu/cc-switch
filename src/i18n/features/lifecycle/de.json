@@ -37,11 +37,29 @@
     "revertAfter": "Auf diesen Stand zurücksetzen",
     "revertBefore": "Diesen Wechsel rückgängig machen",
     "confirmTitle": "Konfigurationsdateien wiederherstellen?",
-    "confirmAfter": "{{count}} Datei(en) werden genau so wiederhergestellt wie direkt nach diesem Wechsel. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
-    "confirmBefore": "{{count}} Datei(en) werden genau so wiederhergestellt wie direkt vor diesem Wechsel. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
+    "confirmAfter": "{{count}} Datei(en) kehren zum Stand direkt nach diesem Wechsel zurück: exakt, wenn sie sich seitdem nicht geändert haben, sonst wird der damalige Anbieter wiederhergestellt. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
+    "confirmBefore": "{{count}} Datei(en) kehren zum Stand direkt vor diesem Wechsel zurück: exakt, wenn sie sich seitdem nicht geändert haben, sonst wird der damalige Anbieter wiederhergestellt. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
     "confirm": "Wiederherstellen",
     "reverted": "Konfigurationsdateien wiederhergestellt",
-    "revertFailed": "Wiederherstellung fehlgeschlagen: {{error}}"
+    "revertFailed": "Wiederherstellung fehlgeschlagen: {{error}}",
+    "source": {
+      "manual": "Anwendung",
+      "tray": "Infobereich",
+      "cli": "Kommandozeile",
+      "autoSwitch": "Auto-Wechsel",
+      "failover": "Ausfallumschaltung",
+      "profile": "Profil",
+      "revert": "Wiederherstellung",
+      "syncApply": "Synchronisierung",
+      "import": "Importieren",
+      "edit": "Bearbeitung"
+    },
+    "groupHint": "Zusammen mit anderen Einträgen von einem Vorgang aufgezeichnet",
+    "groupCount": "{{count}} Apps",
+    "revertGroup": "Vorgang rückgängig machen",
+    "confirmGroup": "Alle {{count}} Einträge dieses Vorgangs werden rückgängig gemacht, der neueste zuerst. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
+    "readOnly": "Schreibgeschützt (neuere Version)",
+    "providerRestored": "Die Konfigurationsdateien wurden nach diesem Zeitpunkt geändert, daher wurde der damalige Anbieter statt der exakten Dateien wiederhergestellt"
   },
   "projectBindings": {
     "mode": "Modus",
@@ -55,7 +73,10 @@
     "autoSwitchHint": "Wechselt den globalen Anbieter der App, sobald eine neue Sitzung in diesem Verzeichnis im Sitzungsindex erscheint. Die CLI liest ihre Konfiguration beim Start, daher gilt das für danach gestartete Sitzungen.",
     "bind": "Binden",
     "bound": "Verzeichnis gebunden",
-    "unbind": "Bindung entfernen"
+    "unbind": "Bindung entfernen",
+    "gitExcludeTitle": "API-Schlüssel aus git heraushalten?",
+    "gitExcludeMessage": "Dieses Projekt ist ein git-Repository, und die Datei, die cc-switch schreibt (sie enthält den API-Schlüssel), wird nicht ignoriert. cc-switch kann sie in .git/info/exclude eintragen (betrifft nur diesen Klon). Andernfalls wird die Bindung nicht angelegt.",
+    "gitExcludeConfirm": "Ausschließen und binden"
   },
   "teamBundles": {
     "hint": "Anbieter, MCP-Server und Prompts als signierte Datei teilen; Importe werden geprüft und überprüft.",
@@ -88,5 +109,12 @@
     "routingSummary": "{{rules}} Regel(n), {{aliases}} Alias(se)",
     "routingReplaces": "Der Import ersetzt die Routing-Regeln und Aliasse dieser App; Budgets und Limits bleiben unverändert. Standardmäßig nicht ausgewählt.",
     "routingAnyProvider": "übliche Anbieter"
+  },
+  "secretReveal": {
+    "reveal": "Geheimnisse anzeigen",
+    "hide": "Geheimnisse ausblenden",
+    "confirmTitle": "API-Schlüssel im Klartext anzeigen?",
+    "confirmMessage": "API-Schlüssel und Tokens in diesen Dateien sind maskiert. Beim Anzeigen erscheinen sie vollständig auf dem Bildschirm und können in Screenshots oder Bildschirmfreigaben landen.",
+    "confirm": "Anzeigen"
   }
 }

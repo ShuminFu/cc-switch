@@ -12,6 +12,7 @@ import type {
   ProjectBinding,
   ProjectBindingMode,
   ProviderSortUpdate,
+  RevertResult as SwitchRevertResult,
   SwitchHistoryEntry,
   SwitchHistoryFileDiff,
   SwitchPreview,
@@ -23,8 +24,10 @@ export type {
   ProjectBinding,
   ProjectBindingMode,
   ProviderSortUpdate,
+  RevertResult as SwitchRevertResult,
   SwitchHistoryEntry,
   SwitchHistoryFileDiff,
+  SwitchSource,
   SwitchPreview,
   SwitchPreviewFile,
   SwitchResult,
@@ -93,23 +96,43 @@ export const providersApi = {
     return await typedInvoke("switch_provider", { id, app: appId });
   },
 
-  async previewSwitch(id: string, appId: AppId): Promise<SwitchPreview> {
-    return await typedInvoke("preview_switch", { id, app: appId });
+  /** Secrets are masked unless `reveal` (CCS-907). */
+  async previewSwitch(
+    id: string,
+    appId: AppId,
+    reveal = false,
+  ): Promise<SwitchPreview> {
+    return await typedInvoke("preview_switch", { id, app: appId, reveal });
   },
 
   async listSwitchHistory(appId?: AppId): Promise<SwitchHistoryEntry[]> {
     return await typedInvoke("list_switch_history", { app: appId });
   },
 
-  async getSwitchHistoryDiff(id: string): Promise<SwitchHistoryFileDiff[]> {
-    return await typedInvoke("get_switch_history_diff", { id });
+  /** Secrets are masked unless `reveal` (CCS-907). */
+  async getSwitchHistoryDiff(
+    id: string,
+    reveal = false,
+  ): Promise<SwitchHistoryFileDiff[]> {
+    return await typedInvoke("get_switch_history_diff", { id, reveal });
   },
 
   async revertSwitchHistory(
     id: string,
     target: SwitchRevertTarget,
-  ): Promise<SwitchHistoryEntry> {
+  ): Promise<SwitchRevertResult> {
     return await typedInvoke("revert_switch_history", { id, target });
+  },
+
+  /** Reverts every entry of one operation (CCS-1304). */
+  async revertSwitchHistoryGroup(
+    groupId: string,
+    target: SwitchRevertTarget,
+  ): Promise<SwitchRevertResult> {
+    return await typedInvoke("revert_switch_history_group", {
+      groupId,
+      target,
+    });
   },
 
   async listProjectBindings(): Promise<ProjectBinding[]> {
@@ -121,12 +144,14 @@ export const providersApi = {
     appId: AppId,
     providerId: string,
     mode: ProjectBindingMode,
+    excludeFromGit = false,
   ): Promise<ProjectBinding> {
     return await typedInvoke("bind_project_provider", {
       path,
       app: appId,
       providerId,
       mode,
+      excludeFromGit,
     });
   },
 

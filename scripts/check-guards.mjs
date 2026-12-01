@@ -63,7 +63,7 @@ export function productionLines(text) {
 // block_on call sites (two-way ratchet).
 
 /** Lower this when call sites are removed; the check fails until you do. */
-export const BLOCK_ON_BASELINE = 34;
+export const BLOCK_ON_BASELINE = 31;
 const BLOCK_ON = /executor::block_on|async_runtime::block_on/;
 
 export function checkBlockOn(root, baseline = BLOCK_ON_BASELINE) {
