@@ -13,6 +13,13 @@ import {
 } from "./msw/unmockedIpc";
 import { failTauriListen } from "./msw/tauriMocks";
 
+// CCS-1103: views render with the test instance's copy (keys unless a
+// test loads English), not with the real `views` feature locale.
+vi.mock("@/i18n/lazyView", async () => {
+  const { lazy } = await import("react");
+  return { lazyView: lazy };
+});
+
 // CCS-1402: one async budget for findBy*/waitFor instead of ad-hoc timeouts.
 configure({ asyncUtilTimeout: 3000 });
 

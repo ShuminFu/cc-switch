@@ -49,10 +49,33 @@ const locales = fs
   .filter((f) => f.endsWith(".json"))
   .map((f) => f.replace(/\.json$/, ""));
 
-/** A t() over one locale file (no fallback), as the app would render it. */
+const readTree = (file: string): Record<string, unknown> =>
+  JSON.parse(fs.readFileSync(file, "utf8"));
+const mergeTrees = (
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): Record<string, unknown> => {
+  const out = { ...a };
+  for (const [key, value] of Object.entries(b)) {
+    out[key] =
+      typeof value === "object" && typeof out[key] === "object"
+        ? mergeTrees(
+            out[key] as Record<string, unknown>,
+            value as Record<string, unknown>,
+          )
+        : value;
+  }
+  return out;
+};
+
+/**
+ * A t() over one language (no fallback), as the app renders the settings
+ * view: the main locale plus the views' copy (CCS-1103).
+ */
 const tFor = (locale: string): TFunction => {
-  const data = JSON.parse(
-    fs.readFileSync(path.join(localesDir, `${locale}.json`), "utf8"),
+  const data = mergeTrees(
+    readTree(path.join(localesDir, `${locale}.json`)),
+    readTree(path.join(localesDir, `../features/views/${locale}.json`)),
   );
   return ((key: string, options?: Record<string, unknown>) => {
     let node: unknown = data;

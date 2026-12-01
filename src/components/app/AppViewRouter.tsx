@@ -1,4 +1,5 @@
-import { lazy, Suspense, type ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
+import { lazyView } from "@/i18n/lazyView";
 import { m, AnimatePresence } from "framer-motion";
 import type { AppId } from "@/lib/api";
 import type { SkillsPageSource } from "@/components/skills/skillsPageHeader";
@@ -6,44 +7,46 @@ import { ViewSkeleton } from "@/components/ui/skeleton";
 
 // CCS-529: every page except the provider list is loaded on demand, so the
 // editors, charts and panels they pull in stay out of the startup chunk.
-const SettingsPage = lazy(() =>
+const SettingsPage = lazyView(() =>
   import("@/components/settings/SettingsPage").then((m) => ({
     default: m.SettingsPage,
   })),
 );
-const PromptPanel = lazy(() => import("@/components/prompts/PromptPanel"));
-const UnifiedMcpPanel = lazy(() => import("@/components/mcp/UnifiedMcpPanel"));
-const SkillsPage = lazy(() =>
+const PromptPanel = lazyView(() => import("@/components/prompts/PromptPanel"));
+const UnifiedMcpPanel = lazyView(
+  () => import("@/components/mcp/UnifiedMcpPanel"),
+);
+const SkillsPage = lazyView(() =>
   import("@/components/skills/SkillsPage").then((m) => ({
     default: m.SkillsPage,
   })),
 );
-const UnifiedSkillsPanel = lazy(
+const UnifiedSkillsPanel = lazyView(
   () => import("@/components/skills/UnifiedSkillsPanel"),
 );
-const UniversalProviderPanel = lazy(() =>
+const UniversalProviderPanel = lazyView(() =>
   import("@/components/universal").then((m) => ({
     default: m.UniversalProviderPanel,
   })),
 );
-const SessionManagerPage = lazy(() =>
+const SessionManagerPage = lazyView(() =>
   import("@/components/sessions/SessionManagerPage").then((m) => ({
     default: m.SessionManagerPage,
   })),
 );
-const WorkspaceFilesPanel = lazy(
+const WorkspaceFilesPanel = lazyView(
   () => import("@/components/workspace/WorkspaceFilesPanel"),
 );
-const EnvPanel = lazy(() => import("@/components/openclaw/EnvPanel"));
-const ToolsPanel = lazy(() => import("@/components/openclaw/ToolsPanel"));
-const AgentsDefaultsPanel = lazy(
+const EnvPanel = lazyView(() => import("@/components/openclaw/EnvPanel"));
+const ToolsPanel = lazyView(() => import("@/components/openclaw/ToolsPanel"));
+const AgentsDefaultsPanel = lazyView(
   () => import("@/components/openclaw/AgentsDefaultsPanel"),
 );
-const HermesMemoryPanel = lazy(
+const HermesMemoryPanel = lazyView(
   () => import("@/components/hermes/HermesMemoryPanel"),
 );
 // The dashboard and its copy (feature locale) load on first use.
-const ProviderHealthDashboard = lazy(() =>
+const ProviderHealthDashboard = lazyView(() =>
   import("@/i18n/featureLocales").then(({ withFeatureLocale }) =>
     withFeatureLocale(
       "healthDashboard",

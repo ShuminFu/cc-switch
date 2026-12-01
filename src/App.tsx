@@ -1,12 +1,6 @@
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { lazyView } from "@/i18n/lazyView";
 import type { Provider, VisibleApps } from "@/types";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
 import type { AppId } from "@/lib/api";
@@ -62,27 +56,29 @@ import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 // CCS-529: the provider forms (react-hook-form, zod, presets) are split out
 // of the startup chunk; they are fetched right after the first render.
 // Only opened when a provider's usage query is configured.
-const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
-const AddProviderDialog = lazy(() =>
+const UsageScriptModal = lazyView(
+  () => import("@/components/UsageScriptModal"),
+);
+const AddProviderDialog = lazyView(() =>
   import("@/components/providers/AddProviderDialog").then((m) => ({
     default: m.AddProviderDialog,
   })),
 );
-const EditProviderDialog = lazy(() =>
+const EditProviderDialog = lazyView(() =>
   import("@/components/providers/EditProviderDialog").then((m) => ({
     default: m.EditProviderDialog,
   })),
 );
 
 // CCS-725: the palette (cmdk) and the cheat sheet load on first use.
-const CommandPalette = lazy(
+const CommandPalette = lazyView(
   () => import("@/components/palette/CommandPalette"),
 );
-const ShortcutCheatSheet = lazy(
+const ShortcutCheatSheet = lazyView(
   () => import("@/components/palette/ShortcutCheatSheet"),
 );
 // CCS-730: first-run wizard (replaces the welcome notice), loaded on demand.
-const OnboardingWizard = lazy(
+const OnboardingWizard = lazyView(
   () => import("@/components/onboarding/OnboardingWizard"),
 );
 

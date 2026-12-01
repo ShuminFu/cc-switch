@@ -62,18 +62,42 @@ const lazyLocaleBackend: BackendModule = {
   },
 };
 
+let viewsLoad: Promise<void> | null = null;
+
 /**
- * Safety net for a key missing from the active language (CCS-1101): once
- * pending locale loads settle, a key that is still missing makes English
- * the fallback and loads it; the "added" store event re-renders.
+ * The copy of the lazily loaded views (CCS-1103), loaded once. A failed
+ * load is not cached.
+ */
+export function loadViewLocale(): Promise<void> {
+  viewsLoad ??= import("./featureLocales")
+    .then(({ loadFeatureLocale, VIEWS_FEATURE }) =>
+      loadFeatureLocale(VIEWS_FEATURE),
+    )
+    .catch((error: unknown) => {
+      viewsLoad = null;
+      throw error;
+    });
+  return viewsLoad;
+}
+
+/**
+ * Safety net for a key missing from the active language: it may belong to
+ * a view whose copy is not loaded yet (CCS-1103), so that copy loads first;
+ * once pending locale loads settle, a key that is still missing makes
+ * English the fallback and loads it (CCS-1101). The "added" store event
+ * re-renders.
  */
 function onMissingKey(key: string, options?: TOptions): void {
-  if (!i18n.language || i18n.language === "en") return;
-  const fallback = i18n.options.fallbackLng;
-  if (Array.isArray(fallback) && fallback.includes("en")) return;
-  void localeLoadsSettled().then(() => {
-    if (!i18n.exists(key, options)) void enableEnglishFallback();
-  });
+  void loadViewLocale()
+    .catch(() => undefined)
+    .then(() => localeLoadsSettled())
+    .then(() => {
+      if (i18n.exists(key, options)) return;
+      if (!i18n.language || i18n.language === "en") return;
+      const fallback = i18n.options.fallbackLng;
+      if (Array.isArray(fallback) && fallback.includes("en")) return;
+      void enableEnglishFallback();
+    });
 }
 
 /** Resolves once the initial language is loaded. */

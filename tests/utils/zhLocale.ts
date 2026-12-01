@@ -1,8 +1,30 @@
 import i18n from "i18next";
 import { afterAll, beforeAll } from "vitest";
-import zh from "@/i18n/locales/zh.json";
+import zhMain from "@/i18n/locales/zh.json";
 
 type Tree = { [key: string]: string | Tree };
+
+function deepMerge(target: Tree, source: Tree): Tree {
+  for (const [key, value] of Object.entries(source)) {
+    const existing = target[key];
+    target[key] =
+      typeof value === "object" && typeof existing === "object"
+        ? deepMerge({ ...existing }, value)
+        : value;
+  }
+  return target;
+}
+
+// The main locale plus every feature locale (CCS-1103 moved the copy of
+// lazily loaded views into the `views` feature).
+const featureZh = import.meta.glob<{ default: Tree }>(
+  "../../src/i18n/features/*/zh.json",
+  { eager: true },
+);
+const zh: Tree = Object.values(featureZh).reduce(
+  (acc, module) => deepMerge(acc, module.default),
+  deepMerge({}, zhMain as Tree),
+);
 
 function pick(source: Tree, keys: string[]): Tree {
   const out: Tree = {};
@@ -34,7 +56,7 @@ function pick(source: Tree, keys: string[]): Tree {
  */
 export function useZhLocale(keys: string[]): void {
   beforeAll(() => {
-    i18n.addResourceBundle("zh", "translation", pick(zh as Tree, keys), true);
+    i18n.addResourceBundle("zh", "translation", pick(zh, keys), true);
   });
   afterAll(() => {
     i18n.removeResourceBundle("zh", "translation");
