@@ -3,14 +3,13 @@ name: Desktop E2E
 # DX-04: drive the real app window with WebdriverIO through tauri-driver
 # (WebKitWebDriver) under xvfb. Linux only: there is no WebDriver for macOS
 # WKWebView. Specs: tests/e2e-desktop/ (see docs/dev/testing.md).
+#
+# CA-03: the job is a required check ("Desktop E2E"), so the workflow runs on
+# every PR; a `changes` job skips the expensive part when no app file changed
+# (a skipped job counts as passed for branch protection).
 on:
   pull_request:
     branches: [main]
-    paths:
-      - "src/**"
-      - "src-tauri/**"
-      - "tests/e2e-desktop/**"
-      - ".github/workflows/e2e-desktop.yml"
   push:
     branches: [main]
   workflow_dispatch:
@@ -21,10 +20,34 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read # dorny/paths-filter lists the PR's files
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Filter paths
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            app:
+              - "src/**"
+              - "src-tauri/**"
+              - "tests/e2e-desktop/**"
+              - ".github/workflows/e2e-desktop.yml"
+
   e2e:
-    name: WebdriverIO smoke (Linux, xvfb)
+    name: Desktop E2E
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:

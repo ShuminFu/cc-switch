@@ -120,6 +120,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 - [ ] The beta release log shows `signtool verify /pa` passing for the MSI and exe.
 - [ ] `gpg --verify` passes for the Linux artifacts with `cc-switch-release-key.asc`.
 
+_Code-side done (signature check before publish (`scripts/verify-release.mjs`), `REQUIRE_SIGNING` ratchet, fingerprint pinning; ADR-0026). Remaining owner steps: [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md)._
+
 **Depends on:** owner (certificates, secrets)
 
 ---
@@ -141,6 +143,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 - [ ] A fresh install shows the new preset after the daily refresh without an app update.
 - [ ] A tampered `catalog.json` falls back to the bundled copy (manual check recorded in STATUS).
+
+_Code-side done (`scripts/catalog-check.mjs` (pre-upload check, tamper/restore), `catalog.yml` dry run, preset-name test; ADR-0026). Remaining owner steps: [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md)._
 
 **Depends on:** owner (release, signing key)
 
@@ -165,6 +169,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 - [ ] One green run of each job is linked from STATUS.
 - [ ] `backend.needs` includes `keychain-linux`; branch protection lists `Desktop E2E`.
 
+_Code-side done (`backend.needs` includes `keychain-linux`, `Desktop E2E` requirable, fuzz crash issues, `scripts/ci-first-runs.mjs` + ledger; ADR-0026). Remaining owner steps: [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md)._
+
 **Depends on:** owner (branch protection)
 
 ---
@@ -187,6 +193,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 - [ ] `spctl --assess --type install` accepts the downloaded macOS CLI.
 - [ ] Every CLI asset has a signature that verifies in the release log.
 
+_Code-side done (CLI signing/notarization steps in `release.yml`, verified by `scripts/verify-release.mjs`; ADR-0026). Remaining owner steps: [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md)._
+
 **Depends on:** CA-01, owner (Apple credentials)
 
 ---
@@ -207,6 +215,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 **Acceptance criteria**
 
 - [ ] The extension installs from both registries; the `.vsix` is attached to the release.
+
+_Code-side done (`vscode-extension` release job, `scripts/vscode-release.mjs`, extension icon; ADR-0026). Remaining owner steps: [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md)._
 
 **Depends on:** owner (publisher accounts, tokens)
 
@@ -229,6 +239,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 - [ ] `brew install --cask`, `winget install`, `yay -S` and `flatpak install` install the current release.
 
+_Code-side done (`package-submit` release job, `scripts/submit-packages.mjs` (dry run, `flathub-check`), Flathub screenshots/OARS; ADR-0026). Remaining owner steps: [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md)._
+
 **Depends on:** owner (maintainer accounts)
 
 ---
@@ -250,6 +262,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 - [ ] Each locale has a recorded review date and reviewer handle in `docs/dev/` (or the locale README).
 
+_Code-side done (`scripts/i18n-review.mjs` packets, apply and per-locale records, `docs/dev/i18n-review.md`; ADR-0026). Remaining owner steps: [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md)._
+
 **Depends on:** owner (reviewers)
 
 ---
@@ -270,6 +284,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 **Acceptance criteria**
 
 - [ ] Both rows record date, version and result; no open finding rated serious.
+
+_Code-side done (`docs/dev/screen-reader/script.json`, `scripts/a11y-manual.mjs` checklist/template/record; ADR-0026). Remaining owner steps: [OWNER-CHECKLIST.md](OWNER-CHECKLIST.md)._
 
 **Depends on:** owner (a human tester on each OS)
 

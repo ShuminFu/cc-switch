@@ -70,6 +70,17 @@ Run with VoiceOver (macOS, Safari engine = the Tauri WebView) and NVDA (Windows,
 
 Automated (M5): the in-app scale (Settings → General → *Interface size*, 90–150 %, Ctrl/Cmd +/−/0, AX-02) is checked at 150 % by `tests/e2e-desktop/specs/04-zoom.e2e.ts` (no horizontal overflow in the main views, screenshots uploaded by the Desktop E2E workflow). Reduced motion (AX-01) follows the OS setting or the *Motion* override in Settings → General: `DisplayPrefsProvider` sets framer-motion's `MotionConfig` and the `reduce-motion` class on `<html>` (CSS animations and transitions finish at once; Tailwind's `motion-reduce:` / `motion-safe:` variants follow the same class), view changes render without a transition and toasts do not slide (`tests/components/ReducedMotion.test.tsx`).
 
+## Running the manual pass (CA-08)
+
+The checklist above is expanded into a step-by-step script per screen (every view in `src/components/app/views.ts`, the dialogs, the palette and the flows above) in [`screen-reader/script.json`](screen-reader/script.json):
+
+1. `node scripts/a11y-manual.mjs checklist --os macos --out voiceover.md` (or `--os windows` for NVDA): the script with the reader's keys, a setup line per screen and the expected announcement for every check.
+2. `node scripts/a11y-manual.mjs template --os macos --out voiceover-results.csv`: the results sheet. Fill `result` (pass / fail / na) for every row; for a failure also `severity` (critical, serious, moderate, minor) and in `notes` what was actually announced.
+3. `node scripts/a11y-manual.mjs record --os macos --results voiceover-results.csv --tester <handle> --version <app version> --issues-dir a11y-issues --dry-run` checks the sheet and lists the findings; without `--dry-run` it writes one issue draft per finding (with the `gh issue create` command) and replaces the macOS row below. Re-run with `--issue-refs "#123,#124"` once the issues exist, so the row links them.
+4. Fix the serious and critical findings, re-check them with the screen reader and record again.
+
+`tests/scripts/a11yManual.test.ts` fails when a view has no screen in the script, or a flow of the checklist above has no check.
+
 ## Results
 
 | Date | Version | OS | Screen reader | Result / issues |

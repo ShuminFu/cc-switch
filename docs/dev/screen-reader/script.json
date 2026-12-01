@@ -1,0 +1,308 @@
+{
+  "_comment": "CA-08: manual screen-reader test script. One entry per screen; `views` are ids from src/components/app/views.ts (a test checks every view is covered). `standard: true` adds the three standard checks (arrival, names, primary action). Render with `node scripts/a11y-manual.mjs checklist --os macos|windows`.",
+  "readers": {
+    "macos": {
+      "name": "VoiceOver",
+      "start": "Cmd+F5 (VO = Ctrl+Option). Safari engine (the Tauri WebView). Turn on 'Speak hints'. Optional: VO+Shift+F8 opens the caption panel for copying announcements.",
+      "next": "VO+Right",
+      "activate": "VO+Space",
+      "list": "VO+U (rotor: headings, links, form controls, landmarks)"
+    },
+    "windows": {
+      "name": "NVDA",
+      "start": "Ctrl+Alt+N. WebView2 engine. Use the speech viewer (NVDA menu → Tools → Speech viewer) to copy announcements.",
+      "next": "Down Arrow (browse mode) / Tab (focus mode)",
+      "activate": "Enter / Space",
+      "list": "NVDA+F7 (elements list: headings, links, form fields, landmarks)"
+    }
+  },
+  "standardChecks": [
+    {
+      "id": "arrive",
+      "task": "Open the view from the header (or Ctrl/Cmd+K → its name).",
+      "expect": "The view's title is announced (heading or focused region); focus is not left on a control of the previous view."
+    },
+    {
+      "id": "names",
+      "task": "Open the element list ({list}) and walk every form control and button of the view.",
+      "expect": "Every control has a meaningful name (no bare 'button', 'unlabeled', file names or icon names); toggles announce on/off; disabled controls say so."
+    },
+    {
+      "id": "primary",
+      "task": "Do the view's main action with the keyboard only (see the screen's notes).",
+      "expect": "The action is reachable without the mouse and its result (toast, new row, state change) is announced."
+    }
+  ],
+  "screens": [
+    {
+      "id": "shell",
+      "title": "App shell and header",
+      "views": [],
+      "setup": "Fresh start of the app, default view.",
+      "checks": [
+        {
+          "id": "landmarks",
+          "task": "Open the element list ({list}) and look at the landmarks/regions.",
+          "expect": "Header/navigation and main content are separate landmarks; the app switcher is reachable."
+        },
+        {
+          "id": "app-switch",
+          "task": "Tab to the app switcher (Claude / Codex / Gemini …), change the app.",
+          "expect": "Each app button has its name and pressed/selected state; the change is announced or focus lands on the new list."
+        },
+        {
+          "id": "back-escape",
+          "task": "Open Settings, then press Escape.",
+          "expect": "Back to the previous view; focus returns to a sensible place (the header button), not to the document start."
+        }
+      ]
+    },
+    {
+      "id": "providers",
+      "title": "Provider list",
+      "views": ["providers"],
+      "setup": "At least three providers for the current app, one with a status (e.g. rate limited).",
+      "checks": [
+        {
+          "id": "switch",
+          "flow": "Switch provider",
+          "task": "Tab to a provider card and activate Enable.",
+          "expect": "The card's name and status (dot label, e.g. 'Rate limited · until 14:05') are announced; the success toast is announced."
+        },
+        {
+          "id": "search",
+          "task": "Ctrl/Cmd+F, type part of a provider name.",
+          "expect": "The search field is named; the filtered result count or list change is announced or discoverable."
+        },
+        {
+          "id": "bulk",
+          "flow": "Bulk actions",
+          "task": "Select → tick two cards → Delete → confirm → Undo in the toast.",
+          "expect": "Each card has a labelled checkbox; the toolbar is announced as 'Bulk actions'; the selected count updates (live); delete asks for confirmation; Undo is reachable."
+        },
+        {
+          "id": "review",
+          "flow": "Review changes",
+          "task": "Turn on review above the list, switch provider.",
+          "expect": "Dialog title, file paths and added/removed lines are announced; 'Always review' and Apply are reachable; Escape closes and focus returns."
+        },
+        {
+          "id": "drift",
+          "flow": "Drift banner",
+          "task": "Edit ~/.claude/settings.json by hand while the app is open.",
+          "expect": "The alert is announced; Keep mine / Restore / Dismiss are reachable."
+        },
+        {
+          "id": "sort",
+          "task": "Reorder a provider with the keyboard (drag handle: Space, arrows, Space).",
+          "expect": "Pick up, move and drop are announced; the new position sticks."
+        }
+      ]
+    },
+    {
+      "id": "add-provider",
+      "title": "Add / edit provider dialog",
+      "views": [],
+      "setup": "Provider list, + button in the header.",
+      "checks": [
+        {
+          "id": "open",
+          "flow": "Add provider",
+          "task": "Activate +.",
+          "expect": "Focus moves into the dialog; its title is announced."
+        },
+        {
+          "id": "fields",
+          "task": "Walk the preset list and every field.",
+          "expect": "Presets and fields are announced with their labels; required fields say so."
+        },
+        {
+          "id": "errors",
+          "task": "Submit with an empty required field.",
+          "expect": "The validation error is announced and tied to its field."
+        },
+        {
+          "id": "close",
+          "task": "Escape.",
+          "expect": "The dialog closes and focus returns to the + button."
+        }
+      ]
+    },
+    {
+      "id": "palette",
+      "title": "Command palette and global search",
+      "views": [],
+      "setup": "Any view.",
+      "checks": [
+        {
+          "id": "palette",
+          "flow": "Switch via palette",
+          "task": "Ctrl/Cmd+K, type part of a provider name, arrow through results, Enter.",
+          "expect": "The input is a named combobox; the active option is announced while moving; Enter switches and the result is announced."
+        },
+        {
+          "id": "global-search",
+          "task": "Ctrl/Cmd+Shift+F, search '#tag' and a plain word.",
+          "expect": "Result groups (providers, MCP, skills, prompts) and counts are announced; Escape closes and focus returns."
+        }
+      ]
+    },
+    {
+      "id": "settings",
+      "title": "Settings",
+      "views": ["settings"],
+      "setup": "Ctrl/Cmd+,",
+      "checks": [
+        {
+          "id": "tabs",
+          "task": "Move through the settings tabs.",
+          "expect": "Tabs are announced as tabs with selected state and position ('2 of 6')."
+        },
+        {
+          "id": "proxy",
+          "flow": "Proxy toggle",
+          "task": "Proxy tab: toggle the proxy on and off.",
+          "expect": "The switch announces its name and on/off state; the running status text is reachable."
+        },
+        {
+          "id": "interface-size",
+          "task": "General → Interface size; Ctrl/Cmd + / − / 0.",
+          "expect": "The control announces the value; changes are announced or reflected in the control."
+        },
+        {
+          "id": "motion",
+          "task": "General → Motion override.",
+          "expect": "Options are named; the selected one is announced."
+        }
+      ]
+    },
+    {
+      "id": "onboarding",
+      "title": "Onboarding wizard",
+      "views": [],
+      "setup": "Settings → General → Run setup wizard.",
+      "checks": [
+        {
+          "id": "steps",
+          "flow": "Onboarding",
+          "task": "Go through every step with the keyboard only.",
+          "expect": "Step title and 'Step n of 4' are announced; every step can be completed without the mouse."
+        },
+        {
+          "id": "skip",
+          "task": "Skip setup from a middle step.",
+          "expect": "Skip is reachable from any step; focus lands in the main view afterwards."
+        }
+      ]
+    },
+    {
+      "id": "home",
+      "title": "Home / overview",
+      "views": ["home"],
+      "standard": true,
+      "notes": "Primary action: open a card's detail or the linked view."
+    },
+    {
+      "id": "prompts",
+      "title": "Prompts",
+      "views": ["prompts"],
+      "standard": true,
+      "notes": "Primary action: create a prompt snippet, enable it for an app."
+    },
+    {
+      "id": "skills",
+      "title": "Skills and skill discovery",
+      "views": ["skills", "skillsDiscovery"],
+      "standard": true,
+      "notes": "Primary action: open discovery, install a skill, go back (Escape)."
+    },
+    {
+      "id": "mcp",
+      "title": "MCP servers",
+      "views": ["mcp"],
+      "standard": true,
+      "notes": "Primary action: toggle a server for an app; add a server through the form dialog (labels, errors, focus return)."
+    },
+    {
+      "id": "universal",
+      "title": "Universal providers",
+      "views": ["universal"],
+      "standard": true,
+      "notes": "Primary action: add a universal provider and apply it to an app."
+    },
+    {
+      "id": "sessions",
+      "title": "Sessions",
+      "views": ["sessions"],
+      "standard": true,
+      "notes": "Primary action: search sessions, open one, resume with a provider; the session list is a list with item count."
+    },
+    {
+      "id": "workspace",
+      "title": "Workspace / projects",
+      "views": ["workspace"],
+      "standard": true,
+      "notes": "Primary action: pin a provider to a project and remove the pin."
+    },
+    {
+      "id": "openclaw",
+      "title": "OpenClaw environment, tools and agents",
+      "views": ["openclawEnv", "openclawTools", "openclawAgents"],
+      "standard": true,
+      "notes": "Switch the app to OpenClaw first. Primary action: edit and save one entry in each view."
+    },
+    {
+      "id": "hermes",
+      "title": "Hermes memory",
+      "views": ["hermesMemory"],
+      "standard": true,
+      "notes": "Switch the app to Hermes first. Primary action: edit and save the memory."
+    },
+    {
+      "id": "more-apps",
+      "title": "More apps",
+      "views": ["moreApps"],
+      "standard": true,
+      "notes": "Primary action: enable an additional app; it appears in the app switcher."
+    },
+    {
+      "id": "agent-config",
+      "title": "Agent configuration (hooks, subagents, commands, permissions)",
+      "views": ["agentConfig"],
+      "standard": true,
+      "notes": "Primary action: add a hook and a library item; the editor fields are labelled; delete asks for confirmation."
+    },
+    {
+      "id": "global",
+      "title": "Focus, contrast, zoom and motion (whole app)",
+      "views": [],
+      "checks": [
+        {
+          "id": "focus-order",
+          "task": "Tab through the header, provider list, a dialog and the Settings tabs.",
+          "expect": "Focus order follows the visual order; every focused element shows a visible ring in light and dark themes."
+        },
+        {
+          "id": "focus-trap",
+          "task": "Open and close three different dialogs.",
+          "expect": "Focus moves into each dialog, never lands behind it, and returns to the trigger on close."
+        },
+        {
+          "id": "contrast",
+          "task": "Check body, muted and diff text with the devtools contrast picker in both themes.",
+          "expect": "Text ≥ 4.5:1, large text and meaningful icons ≥ 3:1; colour is never the only signal."
+        },
+        {
+          "id": "zoom",
+          "task": "200 % system zoom (and 150 % Interface size).",
+          "expect": "No clipped controls or horizontal scrolling in the main views."
+        },
+        {
+          "id": "motion",
+          "task": "Turn on the OS 'reduce motion' setting, change views, trigger a toast.",
+          "expect": "View changes and toasts do not animate in a way that hinders use."
+        }
+      ]
+    }
+  ]
+}

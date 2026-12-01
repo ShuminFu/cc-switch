@@ -2,12 +2,19 @@ name: Catalog
 
 # FEAT-08: publish the signed preset & pricing catalog without an app release.
 # Runs weekly (pricing refresh from models.dev) and on demand, e.g. after
-# editing catalog/presets.json.
+# editing catalog/presets.json. CA-02: every run checks the signed file the
+# way the app will before uploading it; `dry_run` stops after the check and
+# keeps the result as a workflow artifact instead of touching the release.
 
 on:
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build, sign and check only (no release upload)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -38,7 +45,20 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: pnpm tauri signer sign dist/catalog.json
 
+      - name: Check like the app (signature, format, version)
+        run: node scripts/catalog-check.mjs verify dist/catalog.json --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the checked catalog (dry run)
+        if: inputs.dry_run
+        uses: actions/upload-artifact@v7
+        with:
+          name: catalog-dry-run
+          path: |
+            dist/catalog.json
+            dist/catalog.json.sig
+
       - name: Upload to the latest release
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

@@ -36,3 +36,5 @@ coverage/
 
 # PL-08: generated package manifests
 packaging/out/
+# CA-07 review packets (scripts/i18n-review.mjs export)
+i18n-review-out/

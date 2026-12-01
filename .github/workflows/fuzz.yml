@@ -2,6 +2,8 @@ name: Fuzz
 
 # SR-02: nightly cargo-fuzz run, 10 minutes per target. A crash fails the job
 # and uploads the reproducer (src-tauri/fuzz/artifacts/<target>/).
+# CA-03: the crash input is minimized (`cargo fuzz tmin`) and an issue
+# "Fuzz crash: <target>" is opened (or commented) with it inlined.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -17,6 +19,7 @@ concurrency:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   fuzz:
@@ -75,9 +78,38 @@ jobs:
           path: src-tauri/fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
 
+      - name: Minimize the crash input
+        if: failure()
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          crash=$(ls -t fuzz/artifacts/${{ matrix.target }}/crash-* fuzz/artifacts/${{ matrix.target }}/oom-* fuzz/artifacts/${{ matrix.target }}/timeout-* 2>/dev/null | head -1 || true)
+          if [ -z "$crash" ]; then echo "no crash file"; exit 0; fi
+          timeout 600 cargo +nightly fuzz tmin ${{ matrix.target }} "$crash" -- -runs=20000 || true
+
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-crash-${{ matrix.target }}
           path: src-tauri/fuzz/artifacts/${{ matrix.target }}
+
+      - name: Open or update the crash issue
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          title=$(node scripts/fuzz-crash-issue.mjs --target ${{ matrix.target }} \
+            --artifacts src-tauri/fuzz/artifacts/${{ matrix.target }} \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --sha "$GITHUB_SHA" --out issue.md) || { echo "no crash input; nothing to report"; exit 0; }
+          gh label create fuzz --color B60205 --description "Found by the nightly fuzz run" --force --repo "$GITHUB_REPOSITORY" || true
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label fuzz \
+            --search "\"$title\" in:title" --json number,title -q ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file issue.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --label fuzz --body-file issue.md
+          fi
