@@ -18,21 +18,19 @@ use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
-use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
-};
+use crate::services::session_usage::{metadata_modified_nanos, SessionSyncResult};
 use crate::services::sql_helpers::usd_to_micros;
 use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
 use rust_decimal::Decimal;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const CODEX_THREAD_REQUEST_ID_PREFIX: &str = "codex_session:thread-v1";
 
 /// 累计 token 用量（跟踪 total_token_usage 字段）
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct CumulativeTokens {
     input: u64,
     cached_input: u64,
@@ -54,12 +52,31 @@ impl DeltaTokens {
 }
 
 /// 单文件解析时的运行状态
+///
+/// FIX-26: persisted (as JSON in `session_log_sync.parse_state`) together with
+/// the byte offset it belongs to, so the next import seeks to that offset and
+/// continues with the same cumulative-token baseline, model, event numbering
+/// and replay boundary instead of re-parsing the file from the start.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct FileParseState {
     thread_id: Option<String>,
+    /// The session replays parent history before its own events.
+    #[serde(default)]
+    carries_history_snapshot: bool,
     current_model: String,
     prev_total: Option<CumulativeTokens>,
     event_index: u32,
+    /// 1-based line of the replay boundary, once it has been seen.
     history_replay_boundary: Option<i64>,
+}
+
+/// Stored sync progress of one Codex log (FIX-26).
+#[derive(Debug, Clone, Default)]
+struct CodexSyncRow {
+    last_modified: i64,
+    last_line_offset: i64,
+    last_byte_offset: Option<i64>,
+    parse_state: Option<String>,
 }
 
 /// Codex 子代理日志中的 `id` 是当前线程的唯一 ID，`session_id` 则指向父线程。
@@ -122,44 +139,48 @@ fn read_codex_session_identity(file_path: &Path) -> Option<CodexSessionIdentity>
     None
 }
 
+/// Whether a JSONL line is the event that starts the current thread after a
+/// fork/subagent history replay.
+fn is_replay_boundary_line(line: &str) -> bool {
+    if !line.contains("\"thread_settings_applied\"")
+        && !line.contains("\"inter_agent_communication")
+    {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return false;
+    };
+    let Some(event_type) = value.get("type").and_then(|value| value.as_str()) else {
+        return false;
+    };
+    event_type.starts_with("inter_agent_communication")
+        || (event_type == "event_msg"
+            && value
+                .get("payload")
+                .and_then(|payload| payload.get("type"))
+                .and_then(|value| value.as_str())
+                == Some("thread_settings_applied"))
+}
+
 /// fork/子代理日志会先重放父线程历史，再以接管事件开始当前线程。
-/// 返回接管事件所在行；此前的 token_count 只用于恢复累计值基线。
-fn codex_history_replay_boundary(
-    file_path: &Path,
-    identity: Option<&CodexSessionIdentity>,
-) -> Option<i64> {
-    if !identity.is_some_and(|identity| identity.carries_history_snapshot) {
-        return None;
+/// 返回接管事件所在行（从文件开头计的 1-based 行号）；此前的 token_count
+/// 只用于恢复累计值基线。从 `start_byte`（之前已读 `base_line` 行）开始扫描，
+/// 以便续读时只看新增部分。
+fn codex_history_replay_boundary(file_path: &Path, start_byte: u64, base_line: i64) -> Option<i64> {
+    let mut file = fs::File::open(file_path).ok()?;
+    if start_byte > 0 {
+        file.seek(SeekFrom::Start(start_byte)).ok()?;
     }
-
-    let file = fs::File::open(file_path).ok()?;
-    for (index, line) in BufReader::new(file).lines().enumerate() {
-        let Ok(line) = line else {
-            continue;
-        };
-        if !line.contains("\"thread_settings_applied\"")
-            && !line.contains("\"inter_agent_communication")
-        {
-            continue;
+    let mut line_no = base_line;
+    for (line, complete) in crate::services::session_usage::JsonlLines::new(BufReader::new(file)) {
+        if !complete {
+            break;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        let Some(event_type) = value.get("type").and_then(|value| value.as_str()) else {
-            continue;
-        };
-        let is_replay_boundary = event_type.starts_with("inter_agent_communication")
-            || (event_type == "event_msg"
-                && value
-                    .get("payload")
-                    .and_then(|payload| payload.get("type"))
-                    .and_then(|value| value.as_str())
-                    == Some("thread_settings_applied"));
-        if is_replay_boundary {
-            return Some(index as i64 + 1);
+        line_no += 1;
+        if is_replay_boundary_line(&line) {
+            return Some(line_no);
         }
     }
-
     None
 }
 
@@ -169,27 +190,79 @@ fn is_history_snapshot_event(state: &FileParseState, line_offset: i64) -> bool {
         .is_some_and(|boundary| line_offset < boundary)
 }
 
-fn get_codex_sync_state(db: &Database, file_path: &Path) -> Result<(i64, i64), AppError> {
+fn codex_sync_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodexSyncRow> {
+    Ok(CodexSyncRow {
+        last_modified: row.get(0)?,
+        last_line_offset: row.get(1)?,
+        last_byte_offset: row.get(2)?,
+        parse_state: row.get(3)?,
+    })
+}
+
+fn write_codex_sync_row(
+    conn: &rusqlite::Connection,
+    file_path: &str,
+    row: &CodexSyncRow,
+) -> Result<(), AppError> {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    conn.execute(
+        "INSERT OR REPLACE INTO session_log_sync
+           (file_path, last_modified, last_line_offset, last_synced_at, last_byte_offset, parse_state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            file_path,
+            row.last_modified,
+            row.last_line_offset,
+            now,
+            row.last_byte_offset,
+            row.parse_state
+        ],
+    )
+    .map_err(|e| AppError::Database(crate::tr!("sessionUsage.updateSyncStateFailed", e)))?;
+    Ok(())
+}
+
+/// Stored progress of a log. A log moved to `archived_sessions/` inherits the
+/// progress of the same file name under `sessions/` (byte offset and parse
+/// state included).
+fn get_codex_sync_state(db: &Database, file_path: &Path) -> Result<CodexSyncRow, AppError> {
     let file_path_str = file_path.to_string_lossy().to_string();
-    let state = get_sync_state(db, &file_path_str)?;
-    if state != (0, 0)
-        || file_path
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            != Some("archived_sessions")
+    let conn = lock_conn!(db.conn);
+    let own = conn.query_row(
+        "SELECT last_modified, last_line_offset, last_byte_offset, parse_state
+         FROM session_log_sync WHERE file_path = ?1",
+        rusqlite::params![file_path_str],
+        codex_sync_row,
+    );
+    match own {
+        Ok(row) => return Ok(row),
+        Err(rusqlite::Error::QueryReturnedNoRows) => {}
+        Err(error) => {
+            return Err(AppError::Database(crate::tr!(
+                "sessionUsage.codexArchiveStateFailed",
+                error
+            )))
+        }
+    }
+    if file_path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        != Some("archived_sessions")
     {
-        return Ok(state);
+        return Ok(CodexSyncRow::default());
     }
 
     let Some(file_name) = file_path.file_name().and_then(|name| name.to_str()) else {
-        return Ok(state);
+        return Ok(CodexSyncRow::default());
     };
     let slash_suffix = format!("/{file_name}");
     let backslash_suffix = format!("\\{file_name}");
-    let conn = lock_conn!(db.conn);
     let inherited = conn.query_row(
-        "SELECT last_modified, last_line_offset
+        "SELECT last_modified, last_line_offset, last_byte_offset, parse_state
          FROM session_log_sync
          WHERE file_path <> ?1
            AND (substr(file_path, -length(?2)) = ?2
@@ -197,20 +270,63 @@ fn get_codex_sync_state(db: &Database, file_path: &Path) -> Result<(i64, i64), A
          ORDER BY last_line_offset DESC, last_modified DESC
          LIMIT 1",
         rusqlite::params![file_path_str, slash_suffix, backslash_suffix],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        codex_sync_row,
     );
-    drop(conn);
 
     match inherited {
         Ok(inherited) => {
-            update_sync_state(db, &file_path_str, inherited.0, inherited.1)?;
+            write_codex_sync_row(&conn, &file_path_str, &inherited)?;
             Ok(inherited)
         }
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(state),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(CodexSyncRow::default()),
         Err(error) => Err(AppError::Database(crate::tr!(
             "sessionUsage.codexArchiveStateFailed",
             error
         ))),
+    }
+}
+
+/// Where and with what state to continue parsing a Codex log (FIX-26).
+struct CodexResume {
+    start_byte: u64,
+    base_line: i64,
+    /// Lines (from the start) already imported; parsed only to rebuild state.
+    /// Non-zero only for rows without a stored parse state.
+    skip_lines: i64,
+    state: Option<FileParseState>,
+}
+
+fn plan_codex_resume(row: &CodexSyncRow, file_len: u64) -> CodexResume {
+    let stored_state = row
+        .parse_state
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<FileParseState>(json).ok());
+    match (row.last_byte_offset, stored_state) {
+        (Some(offset), Some(state)) if offset >= 0 && (offset as u64) <= file_len => CodexResume {
+            start_byte: offset as u64,
+            base_line: row.last_line_offset,
+            skip_lines: 0,
+            state: Some(state),
+        },
+        (Some(offset), _) if offset < 0 || (offset as u64) > file_len => {
+            log::info!(
+                "[CODEX-SYNC] 文件变短（{offset} > {file_len} 字节），视为截断/轮转，从头重新读取"
+            );
+            CodexResume {
+                start_byte: 0,
+                base_line: 0,
+                skip_lines: 0,
+                state: None,
+            }
+        }
+        // No stored parse state (written before schema v20): re-parse from the
+        // start once, skipping events already imported, then store the state.
+        _ => CodexResume {
+            start_byte: 0,
+            base_line: 0,
+            skip_lines: row.last_line_offset,
+            state: None,
+        },
     }
 }
 
@@ -398,42 +514,62 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     let file_modified = metadata_modified_nanos(&metadata);
 
     // 检查同步状态
-    let (last_modified, last_offset) = get_codex_sync_state(db, file_path)?;
+    let stored = get_codex_sync_state(db, file_path)?;
 
     // 文件未变化则跳过
-    if file_modified <= last_modified {
+    if file_modified <= stored.last_modified {
         return Ok((0, 0));
     }
 
-    let identity = read_codex_session_identity(file_path);
-
-    // 打开文件逐行解析
-    let file = fs::File::open(file_path)
-        .map_err(|e| AppError::Config(crate::tr!("sessionUsage.openFileFailed", e)))?;
-    let reader = BufReader::new(file);
-    let history_replay_boundary = codex_history_replay_boundary(file_path, identity.as_ref());
-
-    let mut state = FileParseState {
-        thread_id: identity.map(|identity| identity.thread_id),
-        current_model: "unknown".to_string(),
-        prev_total: None,
-        event_index: 0,
-        history_replay_boundary,
+    // FIX-26: resume at the stored byte offset with the stored parse state.
+    let resume = plan_codex_resume(&stored, metadata.len());
+    let last_offset = resume.skip_lines;
+    let mut state = match resume.state {
+        Some(state) => state,
+        None => {
+            let identity = read_codex_session_identity(file_path);
+            FileParseState {
+                carries_history_snapshot: identity
+                    .as_ref()
+                    .is_some_and(|identity| identity.carries_history_snapshot),
+                thread_id: identity.map(|identity| identity.thread_id),
+                current_model: "unknown".to_string(),
+                prev_total: None,
+                event_index: 0,
+                history_replay_boundary: None,
+            }
+        }
     };
+    // The replay boundary may only appear in the newly appended part.
+    if state.carries_history_snapshot && state.history_replay_boundary.is_none() {
+        state.history_replay_boundary =
+            codex_history_replay_boundary(file_path, resume.start_byte, resume.base_line);
+    }
 
-    let mut line_offset: i64 = 0;
+    let mut file = fs::File::open(file_path)
+        .map_err(|e| AppError::Config(crate::tr!("sessionUsage.openFileFailed", e)))?;
+    if resume.start_byte > 0 {
+        file.seek(SeekFrom::Start(resume.start_byte))
+            .map_err(|e| AppError::Config(crate::tr!("sessionUsage.openFileFailed", e)))?;
+    }
+    let reader = BufReader::new(file);
+
+    let mut line_offset: i64 = resume.base_line;
+    let mut byte_offset: u64 = resume.start_byte;
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
     // FIX-26: rows are collected and written in one transaction per file.
     let mut pending: Vec<PendingCodexRow> = Vec::new();
 
-    for (line, complete) in crate::services::session_usage::JsonlLines::new(reader) {
+    let mut lines = crate::services::session_usage::JsonlLines::new(reader);
+    while let Some((line, complete)) = lines.next() {
         // FIX-26: a trailing line without '\n' is still being written; stop before
         // it so the stored offset never skips it.
         if !complete {
             break;
         }
         line_offset += 1;
+        byte_offset += lines.last_len();
 
         if line.trim().is_empty() {
             continue;
@@ -607,12 +743,18 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
         }
     }
 
-    // 更新同步状态（同一事务）
-    crate::services::session_usage::update_sync_state_on(
+    // 更新同步状态（同一事务）：字节偏移与该位置的解析状态一起保存
+    let parse_state = serde_json::to_string(&state)
+        .map_err(|e| AppError::Database(crate::tr!("sessionUsage.updateSyncStateFailed", e)))?;
+    write_codex_sync_row(
         &tx,
         &file_path_str,
-        file_modified,
-        line_offset,
+        &CodexSyncRow {
+            last_modified: file_modified,
+            last_line_offset: line_offset,
+            last_byte_offset: Some(byte_offset as i64),
+            parse_state: Some(parse_state),
+        },
     )?;
     tx.commit()
         .map_err(|e| AppError::Database(crate::tr!("sessionUsage.updateSyncStateFailed", e)))?;
@@ -744,6 +886,7 @@ fn find_codex_pricing(conn: &rusqlite::Connection, model_id: &str) -> Option<Mod
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::session_usage::{get_sync_state, update_sync_state};
     use tempfile::tempdir;
 
     fn write_jsonl(path: &Path, values: &[serde_json::Value]) {
@@ -954,6 +1097,179 @@ mod tests {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         assert_eq!((rows, input, output), (2, 300, 40), "each delta once");
+        Ok(())
+    }
+
+    fn bump_mtime(path: &Path, secs: u64) {
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(secs);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+    }
+
+    fn stored_row(db: &Database, path: &Path) -> CodexSyncRow {
+        let conn = db.conn.lock().expect("conn");
+        conn.query_row(
+            "SELECT last_modified, last_line_offset, last_byte_offset, parse_state
+             FROM session_log_sync WHERE file_path = ?1",
+            [path.to_string_lossy()],
+            codex_sync_row,
+        )
+        .unwrap()
+    }
+
+    fn usage_rows(db: &Database) -> Vec<(String, i64, i64, i64)> {
+        let conn = db.conn.lock().expect("conn");
+        let mut stmt = conn
+            .prepare(
+                "SELECT request_id, input_tokens, cache_read_tokens, output_tokens
+                 FROM proxy_request_logs ORDER BY request_id",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// FIX-26: the second import seeks to the stored byte offset and continues
+    /// from the stored cumulative totals. The already-read prefix is blanked
+    /// (same length) before the second import: re-parsing it would lose the
+    /// thread id, model and token baseline, so the exact rows prove the resume.
+    #[test]
+    fn fix26_codex_resumes_at_byte_offset_with_stored_parse_state() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-resume.jsonl");
+        let first = [
+            session_meta("resume", "resume").to_string(),
+            turn_context().to_string(),
+            token_count(100, 50, 10).to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        fs::write(&file, &first).unwrap();
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+
+        let row = stored_row(&db, &file);
+        assert_eq!(row.last_byte_offset, Some(first.len() as i64));
+        assert_eq!(row.last_line_offset, 3);
+        let state: FileParseState =
+            serde_json::from_str(row.parse_state.as_deref().unwrap()).unwrap();
+        assert_eq!(state.thread_id.as_deref(), Some("resume"));
+        assert_eq!(state.current_model, "gpt-5.6-sol");
+        assert_eq!(state.event_index, 1);
+        assert_eq!(
+            state.prev_total,
+            Some(CumulativeTokens {
+                input: 100,
+                cached_input: 50,
+                output: 10
+            })
+        );
+
+        let blanked: String = first
+            .chars()
+            .map(|c| if c == '\n' { '\n' } else { ' ' })
+            .collect();
+        let appended = token_count(250, 120, 40).to_string() + "\n";
+        fs::write(&file, blanked + &appended).unwrap();
+        bump_mtime(&file, 5);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+
+        assert_eq!(
+            usage_rows(&db),
+            vec![
+                ("codex_session:thread-v1:resume:1".to_string(), 100, 50, 10),
+                ("codex_session:thread-v1:resume:2".to_string(), 150, 70, 30),
+            ]
+        );
+        let row = stored_row(&db, &file);
+        assert_eq!(
+            row.last_byte_offset,
+            Some((first.len() + appended.len()) as i64)
+        );
+        assert_eq!(row.last_line_offset, 4);
+        Ok(())
+    }
+
+    /// FIX-26: a file shorter than the stored offset was truncated or rotated;
+    /// it is read again from the start with a fresh parse state.
+    #[test]
+    fn fix26_codex_truncated_file_restarts_from_the_start() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-rotated.jsonl");
+        write_jsonl(
+            &file,
+            &[
+                session_meta("old", "old"),
+                turn_context(),
+                token_count(100, 50, 10),
+                token_count(300, 120, 40),
+                token_count(500, 200, 60),
+            ],
+        );
+        assert_eq!(sync_single_codex_file(&db, &file)?, (3, 0));
+
+        write_jsonl(&file, &[session_meta("new", "new"), token_count(70, 0, 7)]);
+        bump_mtime(&file, 5);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+
+        let rows = usage_rows(&db);
+        assert!(
+            rows.contains(&("codex_session:thread-v1:new:1".to_string(), 70, 0, 7)),
+            "rotated file imported from a zero baseline: {rows:?}"
+        );
+        let state: FileParseState =
+            serde_json::from_str(stored_row(&db, &file).parse_state.as_deref().unwrap()).unwrap();
+        assert_eq!(state.thread_id.as_deref(), Some("new"));
+        assert_eq!(state.event_index, 1);
+        Ok(())
+    }
+
+    /// FIX-26: a subagent log whose replay boundary is written after the first
+    /// import still treats only the post-boundary usage as new.
+    #[test]
+    fn fix26_codex_replay_boundary_found_in_appended_part() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("child-late.jsonl");
+        let first = [
+            session_meta("child", "parent").to_string(),
+            turn_context().to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        fs::write(&file, &first).unwrap();
+        assert_eq!(sync_single_codex_file(&db, &file)?, (0, 0));
+        let state: FileParseState =
+            serde_json::from_str(stored_row(&db, &file).parse_state.as_deref().unwrap()).unwrap();
+        assert!(state.carries_history_snapshot);
+        assert_eq!(state.history_replay_boundary, None);
+
+        let rest = [
+            token_count(1_000, 900, 100).to_string(),
+            serde_json::json!({
+                "timestamp": "2026-07-10T03:00:03Z",
+                "type": "event_msg",
+                "payload": { "type": "thread_settings_applied" }
+            })
+            .to_string(),
+            token_count(1_300, 1_050, 150).to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        fs::write(&file, first.clone() + &rest).unwrap();
+        bump_mtime(&file, 5);
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 1));
+        assert_eq!(
+            usage_rows(&db),
+            vec![("codex_session:thread-v1:child:2".to_string(), 300, 150, 50)]
+        );
         Ok(())
     }
 

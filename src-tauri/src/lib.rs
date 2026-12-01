@@ -30,6 +30,7 @@ mod grok_config;
 pub mod hermes_config;
 pub mod i18n;
 mod init_status;
+mod keyed_mutex;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;

@@ -1,5 +1,4 @@
 use indexmap::IndexMap;
-use std::collections::HashMap;
 
 use crate::app_config::{AppType, McpServer};
 use crate::error::AppError;
@@ -251,54 +250,6 @@ impl McpService {
                 Self::sync_server_to_app(state, server, app)?;
             } else {
                 Self::remove_server_from_app(state, &server.id, app)?;
-            }
-        }
-
-        Ok(())
-    }
-
-    // ========================================================================
-    // 兼容层：支持旧的 v3.6.x 命令（已废弃，将在 v4.0 移除）
-    // ========================================================================
-
-    /// [已废弃] 获取指定应用的 MCP 服务器（兼容旧 API）
-    #[deprecated(since = "3.7.0", note = "Use get_all_servers instead")]
-    pub fn get_servers(
-        state: &AppState,
-        app: AppType,
-    ) -> Result<HashMap<String, serde_json::Value>, AppError> {
-        let all_servers = Self::get_all_servers(state)?;
-        let mut result = HashMap::new();
-
-        for (id, server) in all_servers {
-            if server.apps.is_enabled_for(&app) {
-                result.insert(id, server.server);
-            }
-        }
-
-        Ok(result)
-    }
-
-    /// [已废弃] 设置 MCP 服务器在指定应用的启用状态（兼容旧 API）
-    #[deprecated(since = "3.7.0", note = "Use toggle_app instead")]
-    pub fn set_enabled(
-        state: &AppState,
-        app: AppType,
-        id: &str,
-        enabled: bool,
-    ) -> Result<bool, AppError> {
-        Self::toggle_app(state, id, app, enabled)?;
-        Ok(true)
-    }
-
-    /// [已废弃] 同步启用的 MCP 到指定应用（兼容旧 API）
-    #[deprecated(since = "3.7.0", note = "Use sync_all_enabled instead")]
-    pub fn sync_enabled(state: &AppState, app: AppType) -> Result<(), AppError> {
-        let servers = Self::get_all_servers(state)?;
-
-        for server in servers.values() {
-            if server.apps.is_enabled_for(&app) {
-                Self::sync_server_to_app(state, server, &app)?;
             }
         }
 
@@ -677,26 +628,5 @@ mod tests {
         assert_eq!(servers["existing"].server["args"], json!(["existing"]));
         assert!(servers["fresh"].apps.codex);
         assert_eq!(fx.codex_config(), live);
-    }
-
-    #[test]
-    #[serial]
-    #[allow(deprecated)]
-    fn legacy_get_servers_filters_by_app() {
-        let fx = Fixture::new();
-        fx.state
-            .db
-            .save_mcp_server(&codex_server("a", true))
-            .unwrap();
-        fx.state
-            .db
-            .save_mcp_server(&codex_server("b", false))
-            .unwrap();
-        let servers = McpService::get_servers(&fx.state, AppType::Codex).unwrap();
-        assert_eq!(servers.len(), 1);
-        assert!(servers.contains_key("a"));
-        assert!(McpService::get_servers(&fx.state, AppType::Gemini)
-            .unwrap()
-            .is_empty());
     }
 }
