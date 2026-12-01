@@ -2138,7 +2138,12 @@
       "imported": "已匯入「{{name}}」：新增 {{providers}} 個供應商、{{mcp}} 個 MCP 伺服器",
       "importFailed": "匯入專案分享包失敗",
       "missingSecrets": "請為以下供應商補填 API Key：{{names}}",
-      "skillsToInstall": "請從儲存庫安裝以下 Skills：{{names}}"
+      "skillsToInstall": "請從儲存庫安裝以下 Skills：{{names}}",
+      "keysTitle": "為匯入的供應商填寫 API Key",
+      "keysDescription": "分享包不包含密鑰。可以現在填寫，也可以留空，之後在各供應商的編輯頁補填。",
+      "keysLater": "稍後",
+      "keysSaved": "已為 {{count}} 個供應商儲存密鑰",
+      "keysSaveFailed": "儲存密鑰失敗"
     },
     "applyToAllApps": "將此專案套用到其包含的全部應用"
   },

@@ -2138,7 +2138,12 @@
       "imported": "Imported \"{{name}}\": {{providers}} provider(s), {{mcp}} MCP server(s) added",
       "importFailed": "Failed to import the profile bundle",
       "missingSecrets": "Add API keys for: {{names}}",
-      "skillsToInstall": "Install these skills from their repos: {{names}}"
+      "skillsToInstall": "Install these skills from their repos: {{names}}",
+      "keysTitle": "Add API keys for imported providers",
+      "keysDescription": "The bundle didn't include secrets. Enter them now, or leave fields empty and add them later from each provider's edit page.",
+      "keysLater": "Later",
+      "keysSaved": "Saved keys for {{count}} provider(s)",
+      "keysSaveFailed": "Could not save the keys"
     },
     "applyToAllApps": "Apply this project to all its apps"
   },

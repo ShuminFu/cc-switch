@@ -23,6 +23,8 @@ import {
   useUpdateProfileMutation,
 } from "@/lib/query/profiles";
 import { queryKeys } from "@/lib/query/keys";
+import type { ProfileBundleImportResult } from "@/lib/api/profiles";
+import { BundleKeyPromptDialog } from "./BundleKeyPromptDialog";
 
 interface ProfileManageDialogProps {
   isOpen: boolean;
@@ -52,6 +54,10 @@ export function ProfileManageDialog({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
+  // 导入后需要补填密钥的供应商（FEAT-07）
+  const [missingSecrets, setMissingSecrets] = useState<
+    ProfileBundleImportResult["missingSecrets"]
+  >([]);
 
   const profiles = data?.profiles ?? [];
   const queryClient = useQueryClient();
@@ -81,11 +87,7 @@ export function ProfileManageDialog({
       await queryClient.invalidateQueries({ queryKey: queryKeys.providersAll });
       const notes: string[] = [];
       if (result.missingSecrets.length > 0) {
-        notes.push(
-          t("profiles.bundle.missingSecrets", {
-            names: result.missingSecrets.map((m) => m.providerName).join(", "),
-          }),
-        );
+        setMissingSecrets(result.missingSecrets);
       }
       if (result.skillsToInstall.length > 0) {
         notes.push(
@@ -264,6 +266,11 @@ export function ProfileManageDialog({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <BundleKeyPromptDialog
+        missing={missingSecrets}
+        open={missingSecrets.length > 0}
+        onClose={() => setMissingSecrets([])}
+      />
 
       {confirm && (
         <ConfirmDialog

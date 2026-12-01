@@ -2138,7 +2138,12 @@
       "imported": "「{{name}}」をインポートしました：プロバイダー {{providers}} 件、MCP サーバー {{mcp}} 件を追加",
       "importFailed": "プロファイルバンドルのインポートに失敗しました",
       "missingSecrets": "次のプロバイダーに API キーを入力してください：{{names}}",
-      "skillsToInstall": "次の Skills をリポジトリからインストールしてください：{{names}}"
+      "skillsToInstall": "次の Skills をリポジトリからインストールしてください：{{names}}",
+      "keysTitle": "インポートしたプロバイダーの API キーを入力",
+      "keysDescription": "共有バンドルには秘密情報が含まれていません。今すぐ入力するか、空欄のままにして後で各プロバイダーの編集画面から追加できます。",
+      "keysLater": "後で",
+      "keysSaved": "{{count}} 件のプロバイダーのキーを保存しました",
+      "keysSaveFailed": "キーを保存できませんでした"
     },
     "applyToAllApps": "このプロジェクトを含まれるすべてのアプリに適用"
   },

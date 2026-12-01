@@ -2138,7 +2138,12 @@
       "imported": "已导入「{{name}}」：新增 {{providers}} 个供应商、{{mcp}} 个 MCP 服务器",
       "importFailed": "导入项目分享包失败",
       "missingSecrets": "请为以下供应商补填 API Key：{{names}}",
-      "skillsToInstall": "请从仓库安装以下 Skills：{{names}}"
+      "skillsToInstall": "请从仓库安装以下 Skills：{{names}}",
+      "keysTitle": "为导入的供应商填写 API Key",
+      "keysDescription": "分享包不包含密钥。可以现在填写，也可以留空，之后在各供应商的编辑页补填。",
+      "keysLater": "稍后",
+      "keysSaved": "已为 {{count}} 个供应商保存密钥",
+      "keysSaveFailed": "保存密钥失败"
     },
     "applyToAllApps": "将此项目应用到其包含的全部应用"
   },
