@@ -16,8 +16,8 @@ export function useUsageEventBridge() {
   const queryClient = useQueryClient();
 
   useTauriEvent("usage-log-recorded", () => {
-    // invalidate 整个 usage 命名空间：summary / trends / providerStats /
-    // modelStats / logs 全部跟着重拉
+    // The whole usage namespace: summary, trends, provider and model
+    // stats and logs all refetch.
     void queryClient.invalidateQueries({ queryKey: usageKeys.all });
   });
 }
