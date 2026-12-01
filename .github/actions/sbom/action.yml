@@ -1,0 +1,62 @@
+name: CycloneDX SBOMs
+description: >-
+  CycloneDX SBOMs of the Rust (src-tauri/Cargo.lock) and npm (pnpm-lock.yaml)
+  dependency trees, each checked to list components (CCS-803). Shared by the
+  release and the release dry run (CCS-926), so the dry run exercises the
+  same steps.
+
+inputs:
+  name:
+    description: File name stem, e.g. the tag (CC-Switch-<name>-cargo.cdx.json).
+    required: true
+  output-dir:
+    description: Directory the two .cdx.json files are written to.
+    required: false
+    default: sbom
+
+runs:
+  using: composite
+  steps:
+    - name: Stage the npm manifest for the npm SBOM
+      id: npm
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/npm-sbom"
+        cp package.json pnpm-lock.yaml "$RUNNER_TEMP/npm-sbom/"
+        echo "dir=$RUNNER_TEMP/npm-sbom" >> "$GITHUB_OUTPUT"
+
+    - name: SBOM (cargo)
+      uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      with:
+        path: src-tauri
+        format: cyclonedx-json
+        output-file: ${{ inputs.output-dir }}/CC-Switch-${{ inputs.name }}-cargo.cdx.json
+        syft-version: v1.57.2
+        upload-artifact: false
+        upload-release-assets: false
+
+    - name: SBOM (npm)
+      uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      with:
+        path: ${{ steps.npm.outputs.dir }}
+        format: cyclonedx-json
+        output-file: ${{ inputs.output-dir }}/CC-Switch-${{ inputs.name }}-npm.cdx.json
+        syft-version: v1.57.2
+        upload-artifact: false
+        upload-release-assets: false
+
+    - name: Check the SBOMs
+      shell: bash
+      env:
+        SBOM_DIR: ${{ inputs.output-dir }}
+      run: |
+        set -euo pipefail
+        count=0
+        for f in "$SBOM_DIR"/*.cdx.json; do
+          n=$(jq '.components | length' "$f")
+          echo "$f: $n components"
+          [ "$n" -gt 0 ] || { echo "::error::$f lists no components" >&2; exit 1; }
+          count=$((count + 1))
+        done
+        [ "$count" -eq 2 ] || { echo "::error::expected 2 SBOMs, found $count" >&2; exit 1; }
