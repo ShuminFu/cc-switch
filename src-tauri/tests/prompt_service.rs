@@ -136,7 +136,13 @@ fn importing_without_a_prompt_file_fails_without_creating_a_prompt() {
     let err = PromptService::import_from_file(&state, AppType::Claude)
         .expect_err("no CLAUDE.md to import");
     assert!(
-        matches!(err, cc_switch_lib::AppError::Message(_)),
+        matches!(
+            err,
+            cc_switch_lib::AppError::Localized {
+                key: "prompt.fileNotFound",
+                ..
+            }
+        ),
         "{err:?}"
     );
     assert!(PromptService::get_prompts(&state, AppType::Claude)

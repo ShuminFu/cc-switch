@@ -25,12 +25,23 @@ fn err(key: &'static str, message: String) -> AppError {
 
 fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32], AppError> {
     // 19 MiB / 2 iterations: OWASP's recommended Argon2id baseline
-    let params = Params::new(19 * 1024, 2, 1, Some(32))
-        .map_err(|e| AppError::Message(format!("argon2 params: {e}")))?;
+    let params = Params::new(19 * 1024, 2, 1, Some(32)).map_err(|e| {
+        AppError::from(crate::domain_err!(
+            crate::services::error::ServiceErrorKind::Crypto,
+            "sync.keyDerivationFailed",
+            e
+        ))
+    })?;
     let mut key = [0u8; 32];
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(passphrase.as_bytes(), salt, &mut key)
-        .map_err(|e| AppError::Message(format!("argon2: {e}")))?;
+        .map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ServiceErrorKind::Crypto,
+                "sync.keyDerivationFailed",
+                e
+            ))
+        })?;
     Ok(key)
 }
 
@@ -54,7 +65,12 @@ pub(crate) fn encrypt(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, App
     let cipher = XChaCha20Poly1305::new((&key).into());
     let ciphertext = cipher
         .encrypt(XNonce::from_slice(&nonce), plaintext)
-        .map_err(|_| AppError::Message("sync encryption failed".to_string()))?;
+        .map_err(|_| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ServiceErrorKind::Crypto,
+                "sync.encryptFailed"
+            ))
+        })?;
     let mut out = Vec::with_capacity(HEADER_LEN + ciphertext.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&salt);

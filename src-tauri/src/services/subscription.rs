@@ -4,7 +4,10 @@
 //! 第一层：仅读取凭据，不实现登录/刷新。
 #![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
+use crate::app_config::AppType;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::pin::Pin;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::collections::HashMap;
@@ -1263,116 +1266,141 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
 /// 分支的"过期也试一把"重试同样用 `?` 传播瞬时错误——不能折叠成"已过期"，
 /// 否则一次网络抖动会被误报成确定性的凭据过期。
 pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, String> {
-    match tool {
-        "claude" => {
-            let (token, status, message) = read_claude_credentials();
+    // REF-21: the query comes from the app's registry entry.
+    match AppType::all()
+        .find(|app| app.as_str() == tool)
+        .and_then(|app| app.entry().subscription_quota)
+    {
+        Some(query) => query().await,
+        None => Ok(SubscriptionQuota::not_found(tool)),
+    }
+}
 
-            match status {
-                CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("claude")),
-                CredentialStatus::ParseError => Ok(SubscriptionQuota::error(
-                    "claude",
-                    CredentialStatus::ParseError,
-                    message.unwrap_or_else(|| "Failed to parse credentials".to_string()),
-                )),
-                CredentialStatus::Expired => {
-                    // 即使过期也尝试调用 API（token 可能实际上仍有效）
-                    if let Some(token) = token {
-                        let result = query_claude_quota(&token).await?;
-                        if result.success {
-                            return Ok(result);
-                        }
-                    }
-                    Ok(SubscriptionQuota::error(
-                        "claude",
-                        CredentialStatus::Expired,
-                        message.unwrap_or_else(|| "OAuth token has expired".to_string()),
-                    ))
-                }
-                CredentialStatus::Valid => {
-                    let token = token.expect("token must be Some when status is Valid");
-                    query_claude_quota(&token).await
+type QuotaFuture = Pin<Box<dyn Future<Output = Result<SubscriptionQuota, String>> + Send>>;
+
+/// Claude Code OAuth subscription quota (registry hook, REF-21).
+pub(crate) fn claude_quota() -> QuotaFuture {
+    Box::pin(claude_quota_impl())
+}
+
+async fn claude_quota_impl() -> Result<SubscriptionQuota, String> {
+    let (token, status, message) = read_claude_credentials();
+
+    match status {
+        CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("claude")),
+        CredentialStatus::ParseError => Ok(SubscriptionQuota::error(
+            "claude",
+            CredentialStatus::ParseError,
+            message.unwrap_or_else(|| "Failed to parse credentials".to_string()),
+        )),
+        CredentialStatus::Expired => {
+            // 即使过期也尝试调用 API（token 可能实际上仍有效）
+            if let Some(token) = token {
+                let result = query_claude_quota(&token).await?;
+                if result.success {
+                    return Ok(result);
                 }
             }
+            Ok(SubscriptionQuota::error(
+                "claude",
+                CredentialStatus::Expired,
+                message.unwrap_or_else(|| "OAuth token has expired".to_string()),
+            ))
         }
-        "codex" => {
-            let (token, account_id, status, message) = read_codex_credentials();
+        CredentialStatus::Valid => {
+            let token = token.expect("token must be Some when status is Valid");
+            query_claude_quota(&token).await
+        }
+    }
+}
 
-            match status {
-                CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("codex")),
-                CredentialStatus::ParseError => Ok(SubscriptionQuota::error(
+/// Codex (ChatGPT) subscription quota (registry hook, REF-21).
+pub(crate) fn codex_quota() -> QuotaFuture {
+    Box::pin(codex_quota_impl())
+}
+
+async fn codex_quota_impl() -> Result<SubscriptionQuota, String> {
+    let (token, account_id, status, message) = read_codex_credentials();
+
+    match status {
+        CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("codex")),
+        CredentialStatus::ParseError => Ok(SubscriptionQuota::error(
+            "codex",
+            CredentialStatus::ParseError,
+            message.unwrap_or_else(|| "Failed to parse credentials".to_string()),
+        )),
+        CredentialStatus::Expired => {
+            // 即使可能过期也尝试调用 API
+            if let Some(token) = token {
+                let result = query_codex_quota(
+                    &token,
+                    account_id.as_deref(),
                     "codex",
-                    CredentialStatus::ParseError,
-                    message.unwrap_or_else(|| "Failed to parse credentials".to_string()),
-                )),
-                CredentialStatus::Expired => {
-                    // 即使可能过期也尝试调用 API
-                    if let Some(token) = token {
-                        let result = query_codex_quota(
-                            &token,
-                            account_id.as_deref(),
-                            "codex",
-                            "Authentication failed. Please re-login with Codex CLI.",
-                        )
-                        .await?;
-                        if result.success {
-                            return Ok(result);
-                        }
-                    }
-                    Ok(SubscriptionQuota::error(
-                        "codex",
-                        CredentialStatus::Expired,
-                        message.unwrap_or_else(|| "Codex OAuth token may be stale".to_string()),
-                    ))
-                }
-                CredentialStatus::Valid => {
-                    let token = token.expect("token must be Some when status is Valid");
-                    query_codex_quota(
-                        &token,
-                        account_id.as_deref(),
-                        "codex",
-                        "Authentication failed. Please re-login with Codex CLI.",
-                    )
-                    .await
+                    "Authentication failed. Please re-login with Codex CLI.",
+                )
+                .await?;
+                if result.success {
+                    return Ok(result);
                 }
             }
+            Ok(SubscriptionQuota::error(
+                "codex",
+                CredentialStatus::Expired,
+                message.unwrap_or_else(|| "Codex OAuth token may be stale".to_string()),
+            ))
         }
-        "gemini" => {
-            let (token, refresh_token, status, message) = read_gemini_credentials();
+        CredentialStatus::Valid => {
+            let token = token.expect("token must be Some when status is Valid");
+            query_codex_quota(
+                &token,
+                account_id.as_deref(),
+                "codex",
+                "Authentication failed. Please re-login with Codex CLI.",
+            )
+            .await
+        }
+    }
+}
 
-            match status {
-                CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("gemini")),
-                CredentialStatus::ParseError => Ok(SubscriptionQuota::error(
-                    "gemini",
-                    CredentialStatus::ParseError,
-                    message.unwrap_or_else(|| "Failed to parse credentials".to_string()),
-                )),
-                CredentialStatus::Expired => {
-                    // Gemini access_token 仅 ~1h 有效，尝试用 refresh_token 刷新
-                    if let Some(ref rt) = refresh_token {
-                        if let Some(new_token) = refresh_gemini_token(rt).await {
-                            return query_gemini_quota(&new_token).await;
-                        }
-                    }
-                    // 刷新失败，尝试用旧 token
-                    if let Some(ref token) = token {
-                        let result = query_gemini_quota(token).await?;
-                        if result.success {
-                            return Ok(result);
-                        }
-                    }
-                    Ok(SubscriptionQuota::error(
-                        "gemini",
-                        CredentialStatus::Expired,
-                        message.unwrap_or_else(|| "Gemini OAuth token has expired".to_string()),
-                    ))
-                }
-                CredentialStatus::Valid => {
-                    let token = token.expect("token must be Some when status is Valid");
-                    query_gemini_quota(&token).await
+/// Gemini (Google OAuth) subscription quota (registry hook, REF-21).
+pub(crate) fn gemini_quota() -> QuotaFuture {
+    Box::pin(gemini_quota_impl())
+}
+
+async fn gemini_quota_impl() -> Result<SubscriptionQuota, String> {
+    let (token, refresh_token, status, message) = read_gemini_credentials();
+
+    match status {
+        CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("gemini")),
+        CredentialStatus::ParseError => Ok(SubscriptionQuota::error(
+            "gemini",
+            CredentialStatus::ParseError,
+            message.unwrap_or_else(|| "Failed to parse credentials".to_string()),
+        )),
+        CredentialStatus::Expired => {
+            // Gemini access_token 仅 ~1h 有效，尝试用 refresh_token 刷新
+            if let Some(ref rt) = refresh_token {
+                if let Some(new_token) = refresh_gemini_token(rt).await {
+                    return query_gemini_quota(&new_token).await;
                 }
             }
+            // 刷新失败，尝试用旧 token
+            if let Some(ref token) = token {
+                let result = query_gemini_quota(token).await?;
+                if result.success {
+                    return Ok(result);
+                }
+            }
+            Ok(SubscriptionQuota::error(
+                "gemini",
+                CredentialStatus::Expired,
+                message.unwrap_or_else(|| "Gemini OAuth token has expired".to_string()),
+            ))
         }
-        _ => Ok(SubscriptionQuota::not_found(tool)),
+        CredentialStatus::Valid => {
+            let token = token.expect("token must be Some when status is Valid");
+            query_gemini_quota(&token).await
+        }
     }
 }
 
@@ -1386,221 +1414,4 @@ fn now_millis() -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn window_seconds_map_to_expected_tier_names() {
-        // 官方特例窗口
-        assert_eq!(window_seconds_to_tier_name(18000), TIER_FIVE_HOUR);
-        assert_eq!(window_seconds_to_tier_name(604800), TIER_SEVEN_DAY);
-        // Codex 免费方案的次要窗口是 30 天（30 * 24 * 3600 = 2_592_000 秒）。
-        // 前端 TIER_I18N_KEYS 与 tray 月分组都需要认得 "30_day"，见 #3651。
-        assert_eq!(window_seconds_to_tier_name(2_592_000), TIER_THIRTY_DAY);
-        // 其他窗口按小时/天回退命名
-        assert_eq!(window_seconds_to_tier_name(3600), "1_hour");
-        assert_eq!(window_seconds_to_tier_name(86400), "1_day");
-        assert_eq!(window_seconds_to_tier_name(7 * 3600), "7_hour");
-        assert_eq!(window_seconds_to_tier_name(3 * 86400 + 100), "3_day");
-    }
-
-    const FAR_FUTURE_MS: i64 = 4_102_444_800_000; // 2100-01-01
-    const PAST_MS: i64 = 1_500_000_000_000; // 2017-07-14 (above the 1e12 millis threshold)
-
-    #[test]
-    fn claude_credentials_valid_with_either_key_name() {
-        for key in ["claudeAiOauth", "claude.ai_oauth"] {
-            let content = serde_json::json!({
-                key: {"accessToken": "tok", "expiresAt": FAR_FUTURE_MS}
-            })
-            .to_string();
-            let (token, status, message) = parse_claude_credentials_json(&content);
-            assert_eq!(token.as_deref(), Some("tok"), "{key}");
-            assert!(matches!(status, CredentialStatus::Valid), "{key}");
-            assert!(message.is_none());
-        }
-        // No expiry at all → valid.
-        let (_, status, _) =
-            parse_claude_credentials_json(r#"{"claudeAiOauth":{"accessToken":"tok"}}"#);
-        assert!(matches!(status, CredentialStatus::Valid));
-    }
-
-    #[test]
-    fn claude_credentials_expired_keeps_token() {
-        let content =
-            format!(r#"{{"claudeAiOauth":{{"accessToken":"tok","expiresAt":{PAST_MS}}}}}"#);
-        let (token, status, message) = parse_claude_credentials_json(&content);
-        assert_eq!(token.as_deref(), Some("tok"));
-        assert!(matches!(status, CredentialStatus::Expired));
-        assert_eq!(message.as_deref(), Some("OAuth token has expired"));
-    }
-
-    #[test]
-    fn claude_credentials_failure_paths() {
-        let cases = [
-            ("not json", "Failed to parse credentials JSON"),
-            ("{}", "No OAuth entry found in credentials"),
-            (r#"{"claudeAiOauth":"str"}"#, "Failed to parse OAuth entry"),
-            (r#"{"claudeAiOauth":{}}"#, "accessToken is empty or missing"),
-            (
-                r#"{"claudeAiOauth":{"accessToken":""}}"#,
-                "accessToken is empty or missing",
-            ),
-        ];
-        for (content, expected) in cases {
-            let (token, status, message) = parse_claude_credentials_json(content);
-            assert!(token.is_none(), "{content}");
-            assert!(matches!(status, CredentialStatus::ParseError), "{content}");
-            assert!(message.unwrap().starts_with(expected), "{content}");
-        }
-    }
-
-    #[test]
-    fn token_expiry_accepts_seconds_millis_and_iso_strings() {
-        use serde_json::json;
-        assert!(is_token_expired(&json!(1_000_000_000))); // seconds, 2001
-        assert!(is_token_expired(&json!(PAST_MS))); // millis, 2017
-        assert!(!is_token_expired(&json!(FAR_FUTURE_MS)));
-        assert!(!is_token_expired(&json!(4_102_444_800_u64))); // seconds, 2100
-        assert!(is_token_expired(&json!("2001-01-01T00:00:00Z")));
-        assert!(!is_token_expired(&json!("2100-01-01T00:00:00+00:00")));
-        assert!(is_token_expired(&json!("2001-01-01T00:00:00.000")));
-        // Unparseable / other types are never treated as expired.
-        assert!(!is_token_expired(&json!("tomorrow")));
-        assert!(!is_token_expired(&json!(-5)));
-        assert!(!is_token_expired(&json!(null)));
-    }
-
-    #[test]
-    fn codex_credentials_paths() {
-        let valid = parse_codex_credentials_json(
-            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"at","account_id":"acc"},"last_refresh":"2100-01-01T00:00:00Z"}"#,
-        );
-        assert_eq!(valid.0.as_deref(), Some("at"));
-        assert_eq!(valid.1.as_deref(), Some("acc"));
-        assert!(matches!(valid.2, CredentialStatus::Valid));
-
-        let stale = parse_codex_credentials_json(
-            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"at"},"last_refresh":"2001-01-01T00:00:00Z"}"#,
-        );
-        assert_eq!(stale.0.as_deref(), Some("at"));
-        assert!(matches!(stale.2, CredentialStatus::Expired));
-
-        let api_key_mode = parse_codex_credentials_json(r#"{"auth_mode":"apikey"}"#);
-        assert!(matches!(api_key_mode.2, CredentialStatus::NotFound));
-        assert_eq!(
-            api_key_mode.3.as_deref(),
-            Some("Codex not using OAuth mode")
-        );
-
-        for (content, expected) in [
-            ("{", "Failed to parse Codex auth JSON"),
-            (r#"{"auth_mode":"chatgpt"}"#, "No tokens in Codex auth"),
-            (
-                r#"{"auth_mode":"chatgpt","tokens":{"access_token":""}}"#,
-                "access_token is empty or missing",
-            ),
-        ] {
-            let (token, _, status, message) = parse_codex_credentials_json(content);
-            assert!(token.is_none(), "{content}");
-            assert!(matches!(status, CredentialStatus::ParseError), "{content}");
-            assert!(message.unwrap().starts_with(expected), "{content}");
-        }
-    }
-
-    #[test]
-    fn codex_token_staleness_threshold_is_eight_days() {
-        let fresh = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339();
-        let old = (chrono::Utc::now() - chrono::Duration::days(9)).to_rfc3339();
-        assert!(!is_codex_token_stale(&fresh));
-        assert!(is_codex_token_stale(&old));
-        assert!(!is_codex_token_stale("garbage"));
-    }
-
-    #[test]
-    fn gemini_file_credentials_paths() {
-        let valid = parse_gemini_file_json(&format!(
-            r#"{{"access_token":"at","refresh_token":"rt","expiry_date":{FAR_FUTURE_MS}}}"#
-        ));
-        assert_eq!(valid.0.as_deref(), Some("at"));
-        assert_eq!(valid.1.as_deref(), Some("rt"));
-        assert!(matches!(valid.2, CredentialStatus::Valid));
-
-        let expired = parse_gemini_file_json(&format!(
-            r#"{{"access_token":"at","refresh_token":"rt","expiry_date":{PAST_MS}}}"#
-        ));
-        assert!(matches!(expired.2, CredentialStatus::Expired));
-        assert_eq!(expired.1.as_deref(), Some("rt"));
-
-        let missing = parse_gemini_file_json(r#"{"refresh_token":"rt"}"#);
-        assert!(missing.0.is_none());
-        assert_eq!(missing.1.as_deref(), Some("rt"));
-        assert!(matches!(missing.2, CredentialStatus::ParseError));
-
-        let bad = parse_gemini_file_json("[");
-        assert!(matches!(bad.2, CredentialStatus::ParseError));
-    }
-
-    #[test]
-    fn gemini_keychain_credentials_nested_and_flat() {
-        let nested = parse_gemini_keychain_json(&format!(
-            r#"{{"token":{{"accessToken":"at","refreshToken":"rt","expiresAt":{FAR_FUTURE_MS}}}}}"#
-        ));
-        assert_eq!(nested.0.as_deref(), Some("at"));
-        assert!(matches!(nested.2, CredentialStatus::Valid));
-
-        let expired = parse_gemini_keychain_json(&format!(
-            r#"{{"token":{{"accessToken":"at","expiresAt":{PAST_MS}}}}}"#
-        ));
-        assert!(matches!(expired.2, CredentialStatus::Expired));
-
-        let empty =
-            parse_gemini_keychain_json(r#"{"token":{"accessToken":"","refreshToken":"rt"}}"#);
-        assert!(empty.0.is_none());
-        assert_eq!(empty.1.as_deref(), Some("rt"));
-        assert!(matches!(empty.2, CredentialStatus::ParseError));
-
-        // Flat (file-format) payload in the keychain falls back to the file parser.
-        let flat = parse_gemini_keychain_json(r#"{"access_token":"flat"}"#);
-        assert_eq!(flat.0.as_deref(), Some("flat"));
-        assert!(matches!(flat.2, CredentialStatus::Valid));
-
-        assert!(matches!(
-            parse_gemini_keychain_json("nope").2,
-            CredentialStatus::ParseError
-        ));
-    }
-
-    #[test]
-    fn gemini_project_id_and_model_classification() {
-        use serde_json::json;
-        assert_eq!(extract_project_id(&json!("p-1")).as_deref(), Some("p-1"));
-        assert_eq!(
-            extract_project_id(&json!({"id": "p-2", "projectId": "x"})).as_deref(),
-            Some("p-2")
-        );
-        assert_eq!(
-            extract_project_id(&json!({"projectId": "p-3"})).as_deref(),
-            Some("p-3")
-        );
-        assert_eq!(extract_project_id(&json!({"other": 1})), None);
-        assert_eq!(extract_project_id(&json!(42)), None);
-
-        assert_eq!(
-            classify_gemini_model("gemini-2.5-flash-lite"),
-            TIER_GEMINI_FLASH_LITE
-        );
-        assert_eq!(classify_gemini_model("gemini-2.5-flash"), TIER_GEMINI_FLASH);
-        assert_eq!(classify_gemini_model("gemini-2.5-pro"), TIER_GEMINI_PRO);
-        assert_eq!(classify_gemini_model("gemma-3"), "gemma-3");
-    }
-
-    #[test]
-    fn unix_timestamps_render_as_rfc3339() {
-        assert_eq!(
-            unix_ts_to_iso(0).as_deref(),
-            Some("1970-01-01T00:00:00+00:00")
-        );
-        assert_eq!(unix_ts_to_iso(i64::MAX), None);
-    }
-}
+mod tests;

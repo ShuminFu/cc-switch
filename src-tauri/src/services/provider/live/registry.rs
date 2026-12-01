@@ -192,16 +192,26 @@ impl AppLive for ClaudeApp {
     }
 
     fn remove_common_config(&self, settings: &Value, trimmed: &str) -> Result<Value, AppError> {
-        let source = serde_json::from_str::<Value>(trimmed)
-            .map_err(|e| AppError::Message(format!("Invalid Claude common config: {e}")))?;
+        let source = serde_json::from_str::<Value>(trimmed).map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::InvalidConfig,
+                "provider.claudeCommonConfigInvalid",
+                e
+            ))
+        })?;
         let mut result = settings.clone();
         json_deep_remove(&mut result, &source);
         Ok(result)
     }
 
     fn apply_common_config(&self, settings: &Value, trimmed: &str) -> Result<Value, AppError> {
-        let source = serde_json::from_str::<Value>(trimmed)
-            .map_err(|e| AppError::Message(format!("Invalid Claude common config: {e}")))?;
+        let source = serde_json::from_str::<Value>(trimmed).map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::InvalidConfig,
+                "provider.claudeCommonConfigInvalid",
+                e
+            ))
+        })?;
         let mut result = settings.clone();
         json_deep_merge(&mut result, &source);
         Ok(result)
@@ -405,14 +415,20 @@ impl AppLive for CodexApp {
             DocumentMut::new()
         } else {
             config_toml.parse::<DocumentMut>().map_err(|e| {
-                AppError::Message(format!(
-                    "Invalid Codex config.toml while removing common config: {e}"
+                AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::InvalidConfig,
+                    "provider.codexConfigTomlInvalid",
+                    e
                 ))
             })?
         };
-        let source_doc = trimmed
-            .parse::<DocumentMut>()
-            .map_err(|e| AppError::Message(format!("Invalid Codex common config snippet: {e}")))?;
+        let source_doc = trimmed.parse::<DocumentMut>().map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::InvalidConfig,
+                "provider.codexCommonSnippetInvalid",
+                e
+            ))
+        })?;
 
         remove_toml_table_like(target_doc.as_table_mut(), source_doc.as_table());
         if let Some(obj) = result.as_object_mut() {
@@ -428,14 +444,20 @@ impl AppLive for CodexApp {
             DocumentMut::new()
         } else {
             config_toml.parse::<DocumentMut>().map_err(|e| {
-                AppError::Message(format!(
-                    "Invalid Codex config.toml while applying common config: {e}"
+                AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::InvalidConfig,
+                    "provider.codexConfigTomlInvalid",
+                    e
                 ))
             })?
         };
-        let source_doc = trimmed
-            .parse::<DocumentMut>()
-            .map_err(|e| AppError::Message(format!("Invalid Codex common config snippet: {e}")))?;
+        let source_doc = trimmed.parse::<DocumentMut>().map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::InvalidConfig,
+                "provider.codexCommonSnippetInvalid",
+                e
+            ))
+        })?;
 
         merge_toml_table_like(target_doc.as_table_mut(), source_doc.as_table());
         if let Some(obj) = result.as_object_mut() {
@@ -550,8 +572,13 @@ impl AppLive for GeminiApp {
     }
 
     fn remove_common_config(&self, settings: &Value, trimmed: &str) -> Result<Value, AppError> {
-        let source = serde_json::from_str::<Value>(trimmed)
-            .map_err(|e| AppError::Message(format!("Invalid Gemini common config: {e}")))?;
+        let source = serde_json::from_str::<Value>(trimmed).map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::InvalidConfig,
+                "provider.geminiCommonConfigInvalid",
+                e
+            ))
+        })?;
         let mut result = settings.clone();
         if let Some(env) = result.get_mut("env") {
             json_deep_remove(env, &source);
@@ -560,8 +587,13 @@ impl AppLive for GeminiApp {
     }
 
     fn apply_common_config(&self, settings: &Value, trimmed: &str) -> Result<Value, AppError> {
-        let source = serde_json::from_str::<Value>(trimmed)
-            .map_err(|e| AppError::Message(format!("Invalid Gemini common config: {e}")))?;
+        let source = serde_json::from_str::<Value>(trimmed).map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::InvalidConfig,
+                "provider.geminiCommonConfigInvalid",
+                e
+            ))
+        })?;
         let mut result = settings.clone();
         if let Some(env) = result.get_mut("env") {
             json_deep_merge(env, &source);

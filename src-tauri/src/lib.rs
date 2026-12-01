@@ -30,6 +30,7 @@ mod grok_config;
 pub mod hermes_config;
 pub mod i18n;
 mod init_status;
+mod keyed_mutex;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;
@@ -55,6 +56,8 @@ mod tray;
 mod usage_events;
 mod usage_script;
 
+#[cfg(test)]
+mod file_size_guard;
 #[cfg(test)]
 mod sec06_log_tests;
 #[cfg(test)]

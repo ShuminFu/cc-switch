@@ -620,7 +620,6 @@ fn migration_from_v3_8_schema_v1_to_current_schema_v3() {
     // v1 -> v2：providers 新增字段必须补齐
     for column in [
         "cost_multiplier",
-        "limit_daily_usd",
         "limit_monthly_usd",
         "provider_type",
         "in_failover_queue",
@@ -630,6 +629,12 @@ fn migration_from_v3_8_schema_v1_to_current_schema_v3() {
             "providers.{column} should exist after migration"
         );
     }
+
+    // REF-24: the unused daily-limit column is dropped by v18 -> v19.
+    assert!(
+        !Database::has_column(&conn, "providers", "limit_daily_usd").expect("check column"),
+        "providers.limit_daily_usd should be dropped"
+    );
 
     // 旧 provider 不应丢失，且新增字段应有默认值
     let provider_count: i64 = conn

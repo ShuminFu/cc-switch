@@ -1,3 +1,4 @@
+use crate::services::error::EnvError;
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "windows"))]
 use std::fs;
@@ -17,7 +18,7 @@ use winreg::enums::*;
 use winreg::RegKey;
 
 /// Check environment variables for conflicts
-pub fn check_env_conflicts(app: &str) -> Result<Vec<EnvConflict>, String> {
+pub fn check_env_conflicts(app: &str) -> Result<Vec<EnvConflict>, EnvError> {
     let keywords = get_keywords_for_app(app);
     let mut conflicts = Vec::new();
 
@@ -31,19 +32,18 @@ pub fn check_env_conflicts(app: &str) -> Result<Vec<EnvConflict>, String> {
     Ok(conflicts)
 }
 
-/// Get relevant keywords for each app
-fn get_keywords_for_app(app: &str) -> Vec<&str> {
-    match app.to_lowercase().as_str() {
-        "claude" => vec!["ANTHROPIC"],
-        "codex" => vec!["OPENAI"],
-        "gemini" => vec!["GEMINI", "GOOGLE_GEMINI"],
-        _ => vec![],
-    }
+/// Get relevant keywords for each app (REF-21: from the app's registry entry)
+fn get_keywords_for_app(app: &str) -> Vec<&'static str> {
+    let app = app.to_lowercase();
+    crate::app_config::AppType::all()
+        .find(|entry| entry.as_str() == app)
+        .map(|entry| entry.entry().env_conflict_keywords.to_vec())
+        .unwrap_or_default()
 }
 
 /// Check system environment variables (Windows Registry or Unix env)
 #[cfg(target_os = "windows")]
-fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
+fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, EnvError> {
     let mut conflicts = Vec::new();
 
     // Check HKEY_CURRENT_USER\Environment
@@ -80,7 +80,7 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
+fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, EnvError> {
     let mut conflicts = Vec::new();
 
     // Check current process environment
@@ -100,7 +100,7 @@ fn check_system_env(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
 
 /// Check shell configuration files for environment variable exports (Unix only)
 #[cfg(not(target_os = "windows"))]
-fn check_shell_configs(keywords: &[&str]) -> Result<Vec<EnvConflict>, String> {
+fn check_shell_configs(keywords: &[&str]) -> Result<Vec<EnvConflict>, EnvError> {
     let mut conflicts = Vec::new();
 
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());

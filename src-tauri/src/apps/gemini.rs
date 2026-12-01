@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{
+use super::{SessionHooks, 
     first_non_empty, home, skills_dir_with_override, str_at, ApiFamily, AppEntry, AppType,
     ProxyProfile, TerminalEnv,
     DoctorProfile,
@@ -75,6 +75,16 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         file_id_suffixes: &[(".env", "Env")],
         ..DoctorProfile::DEFAULT
     },
+    sessions: Some(SessionHooks {
+        scan: crate::session_manager::providers::gemini::scan_sessions,
+        roots: || vec![crate::gemini_config::get_gemini_dir().join("tmp")],
+        load_messages: crate::session_manager::providers::gemini::load_messages,
+        delete: crate::session_manager::providers::gemini::delete_session,
+        sqlite: None,
+    }),
+    subscription_quota: Some(crate::services::subscription::gemini_quota),
+    env_conflict_keywords: &["GEMINI", "GOOGLE_GEMINI"],
+    deeplink_merge: Some(crate::deeplink::provider::merge_gemini_config),
 };
 
 /// Gemini uses Google-specific env keys (with a legacy GOOGLE_API_KEY fallback).

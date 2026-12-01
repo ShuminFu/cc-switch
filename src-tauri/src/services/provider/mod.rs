@@ -85,7 +85,13 @@ pub async fn reapply_current_codex_official_live(state: &AppState) -> Result<boo
             .proxy_service
             .update_live_backup_from_provider(AppType::Codex.as_str(), provider)
             .await
-            .map_err(|e| AppError::Message(crate::tr!("provider.updateLiveBackupFailed", e)))?;
+            .map_err(|e| {
+                AppError::from(crate::domain_err!(
+                    crate::services::error::ProviderErrorKind::LiveSync,
+                    "provider.updateLiveBackupFailed",
+                    e
+                ))
+            })?;
         return Ok(true);
     }
 

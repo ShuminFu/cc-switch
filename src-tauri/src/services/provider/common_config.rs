@@ -186,13 +186,20 @@ impl ProviderService {
         // Get current provider
         let current_id = Self::current(state, app_type.clone())?;
         if current_id.is_empty() {
-            return Err(AppError::Message("No current provider".to_string()));
+            return Err(AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::NotFound,
+                "provider.noCurrent"
+            )));
         }
 
         let providers = state.db.get_all_providers(app_type.as_str())?;
-        let provider = providers
-            .get(&current_id)
-            .ok_or_else(|| AppError::Message(format!("Provider {current_id} not found")))?;
+        let provider = providers.get(&current_id).ok_or_else(|| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::NotFound,
+                "provider.notFoundId",
+                id = current_id
+            ))
+        })?;
 
         Self::extract_common_config_snippet_from_settings(app_type, &provider.settings_config)
     }
@@ -332,8 +339,13 @@ impl ProviderService {
             return Ok("{}".to_string());
         }
 
-        serde_json::to_string_pretty(&config)
-            .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))
+        serde_json::to_string_pretty(&config).map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::Serialize,
+                "provider.serializeFailed",
+                e
+            ))
+        })
     }
 
     /// Extract common config for Codex (TOML format)
@@ -348,9 +360,13 @@ impl ProviderService {
             return Ok(String::new());
         }
 
-        let mut doc = config_toml
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| AppError::Message(format!("TOML parse error: {e}")))?;
+        let mut doc = config_toml.parse::<toml_edit::DocumentMut>().map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::InvalidConfig,
+                "provider.codexConfigTomlInvalid",
+                e
+            ))
+        })?;
 
         // Remove provider-specific fields.
         let root = doc.as_table_mut();
@@ -447,8 +463,13 @@ impl ProviderService {
             return Ok("{}".to_string());
         }
 
-        serde_json::to_string_pretty(&Value::Object(snippet))
-            .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))
+        serde_json::to_string_pretty(&Value::Object(snippet)).map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::Serialize,
+                "provider.serializeFailed",
+                e
+            ))
+        })
     }
 
     /// Extract common config for OpenCode (JSON format)
@@ -470,8 +491,13 @@ impl ProviderService {
             return Ok("{}".to_string());
         }
 
-        serde_json::to_string_pretty(&config)
-            .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))
+        serde_json::to_string_pretty(&config).map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::Serialize,
+                "provider.serializeFailed",
+                e
+            ))
+        })
     }
 
     /// Extract common config for OpenClaw (JSON format)
@@ -491,7 +517,12 @@ impl ProviderService {
             return Ok("{}".to_string());
         }
 
-        serde_json::to_string_pretty(&config)
-            .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))
+        serde_json::to_string_pretty(&config).map_err(|e| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::Serialize,
+                "provider.serializeFailed",
+                e
+            ))
+        })
     }
 }

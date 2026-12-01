@@ -70,12 +70,22 @@ pub fn build_share_link(
     if !include_secrets {
         strip_secrets(&mut config);
     }
-    let config_json = serde_json::to_string(&config)
-        .map_err(|e| AppError::Message(format!("serialize provider config: {e}")))?;
+    let config_json = serde_json::to_string(&config).map_err(|e| {
+        AppError::from(crate::domain_err!(
+            crate::services::error::ServiceErrorKind::Serialize,
+            "deeplink.share.serializeFailed",
+            e
+        ))
+    })?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(config_json);
 
-    let mut url = Url::parse("ccswitch://v1/import")
-        .map_err(|e| AppError::Message(format!("share link base: {e}")))?;
+    let mut url = Url::parse("ccswitch://v1/import").map_err(|e| {
+        AppError::from(crate::domain_err!(
+            crate::services::error::ServiceErrorKind::InvalidInput,
+            "deeplink.share.linkFailed",
+            e
+        ))
+    })?;
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("resource", "provider");
@@ -189,6 +199,123 @@ mod tests {
         assert!(!text.contains("sk-codex-secret"));
         assert!(!text.contains("tok-secret"));
         assert!(text.contains("gw.example.com"));
+    }
+
+    fn assert_same_display_fields(imported: &Provider, original: &Provider) {
+        assert_eq!(imported.name, original.name);
+        assert_eq!(imported.website_url, original.website_url);
+        assert_eq!(imported.notes, original.notes);
+        assert_eq!(imported.icon, original.icon);
+    }
+
+    fn codex_provider() -> Provider {
+        provider(json!({
+            "auth": { "OPENAI_API_KEY": "sk-codex-secret" },
+            "config": "# relay profile\nmodel_provider = \"relay\"\nmodel = \"gpt-5-codex\"\nmodel_reasoning_effort = \"medium\"\n\n[model_providers.relay]\nname = \"Relay & Co\"\nbase_url = \"https://gw.example.com/v1\"\nwire_api = \"responses\"\nexperimental_bearer_token = \"tok-secret\"\n\n[model_providers.backup]\nbase_url = \"https://backup.example.com/v1\"\n\n[mcp_servers.docs]\ncommand = \"npx\"\n"
+        }))
+    }
+
+    /// FEAT-13 AC: share → import yields the same Codex provider minus
+    /// secrets: the TOML (comments, extra tables, the inactive provider,
+    /// reasoning effort) is kept as written; only credentials are gone.
+    #[test]
+    fn codex_round_trip_yields_the_same_provider_minus_secrets() {
+        let original = codex_provider();
+        let link = build_share_link("codex", &original, false).expect("link");
+        assert!(!link.contains("sk-codex-secret"));
+
+        let imported = import(&link, "codex");
+        assert_same_display_fields(&imported, &original);
+        let mut expected = original.settings_config.clone();
+        strip_secrets(&mut expected);
+        assert_eq!(imported.settings_config, expected);
+        let config = imported.settings_config["config"].as_str().expect("toml");
+        assert!(!config.contains("tok-secret"));
+        assert!(config.contains("# relay profile"));
+        assert!(config.contains("[model_providers.backup]"));
+    }
+
+    #[test]
+    fn codex_round_trip_with_secrets_is_exact() {
+        let original = codex_provider();
+        let link = build_share_link("codex", &original, true).expect("link");
+        let imported = import(&link, "codex");
+        assert_same_display_fields(&imported, &original);
+        assert_eq!(imported.settings_config, original.settings_config);
+    }
+
+    fn gemini_provider() -> Provider {
+        provider(json!({
+            "env": {
+                "GEMINI_API_KEY": "AIza-secret",
+                "GOOGLE_GEMINI_BASE_URL": "https://gemini-relay.example.com",
+                "GEMINI_MODEL": "gemini-3-pro",
+                "GEMINI_CLI_SYSTEM_SETTINGS_PATH": "/etc/gemini.json"
+            },
+            "config": { "general": { "previewFeatures": true } }
+        }))
+    }
+
+    /// FEAT-13 AC: share → import yields the same Gemini provider minus
+    /// secrets (extra env keys and the `config` block survive).
+    #[test]
+    fn gemini_round_trip_yields_the_same_provider_minus_secrets() {
+        let original = gemini_provider();
+        let link = build_share_link("gemini", &original, false).expect("link");
+        assert!(!link.contains("AIza-secret"));
+
+        let imported = import(&link, "gemini");
+        assert_same_display_fields(&imported, &original);
+        let mut expected = original.settings_config.clone();
+        strip_secrets(&mut expected);
+        assert_eq!(imported.settings_config, expected);
+        assert_eq!(
+            imported.settings_config["env"]["GOOGLE_GEMINI_BASE_URL"],
+            "https://gemini-relay.example.com"
+        );
+    }
+
+    #[test]
+    fn gemini_round_trip_with_secrets_is_exact() {
+        let original = gemini_provider();
+        let link = build_share_link("gemini", &original, true).expect("link");
+        let imported = import(&link, "gemini");
+        assert_same_display_fields(&imported, &original);
+        assert_eq!(imported.settings_config, original.settings_config);
+    }
+
+    /// URL params still win over the carried config when they differ.
+    #[test]
+    fn url_params_override_the_shared_config() {
+        let link = build_share_link("codex", &codex_provider(), false).expect("link");
+        let mut request = parse_deeplink_url(&link).expect("parse");
+        request.endpoint = Some("https://other.example.com/v1/".into());
+        request.model = Some("gpt-5.6-sol".into());
+        request.api_key = Some("sk-new".into());
+        let merged = parse_and_merge_config(&request).expect("merge");
+        let imported = build_provider_from_request(&AppType::Codex, &merged).expect("build");
+        let config = imported.settings_config["config"].as_str().expect("toml");
+        assert!(config.contains("base_url = \"https://other.example.com/v1\""));
+        assert!(config.contains("model = \"gpt-5.6-sol\""));
+        assert!(
+            config.contains("https://backup.example.com/v1"),
+            "inactive provider untouched"
+        );
+        assert_eq!(imported.settings_config["auth"]["OPENAI_API_KEY"], "sk-new");
+
+        let link = build_share_link("gemini", &gemini_provider(), false).expect("link");
+        let mut request = parse_deeplink_url(&link).expect("parse");
+        request.endpoint = Some("https://other.example.com".into());
+        let merged = parse_and_merge_config(&request).expect("merge");
+        let imported = build_provider_from_request(&AppType::Gemini, &merged).expect("build");
+        assert_eq!(
+            imported.settings_config["env"]["GOOGLE_GEMINI_BASE_URL"],
+            "https://other.example.com"
+        );
+        assert_eq!(
+            imported.settings_config["env"]["GEMINI_MODEL"],
+            "gemini-3-pro"
+        );
     }
 
     #[test]

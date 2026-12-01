@@ -17,11 +17,12 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
+use crate::keyed_mutex::KeyedMutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 
 use super::copilot_auth::{GitHubAccount, GitHubDeviceCodeResponse};
 
@@ -224,7 +225,7 @@ pub struct CodexOAuthManager {
     /// 内存缓存的 access_token（不持久化）
     access_tokens: Arc<RwLock<HashMap<String, CachedAccessToken>>>,
     /// 每个账号的刷新锁
-    refresh_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    refresh_locks: KeyedMutex,
     /// 进行中的 Device Code 流程：device_auth_id -> {user_code, expires_at_ms}
     /// 过期条目会在 start_device_flow 时被清理，防止放弃的登录流程导致无界增长
     pending_device_codes: Arc<RwLock<HashMap<String, PendingDeviceCode>>>,
@@ -239,7 +240,7 @@ impl CodexOAuthManager {
             accounts: Arc::new(RwLock::new(HashMap::new())),
             default_account_id: Arc::new(RwLock::new(None)),
             access_tokens: Arc::new(RwLock::new(HashMap::new())),
-            refresh_locks: Arc::new(RwLock::new(HashMap::new())),
+            refresh_locks: KeyedMutex::new(),
             pending_device_codes: Arc::new(RwLock::new(HashMap::new())),
             storage_path,
         };
@@ -511,7 +512,7 @@ impl CodexOAuthManager {
 
         log::info!("[CodexOAuth] 账号 {account_id} 的 access_token 需要刷新");
 
-        let refresh_lock = self.get_refresh_lock(account_id).await;
+        let refresh_lock = self.refresh_locks.get(account_id).await;
         let _guard = refresh_lock.lock().await;
 
         // double-check
@@ -600,10 +601,7 @@ impl CodexOAuthManager {
             let mut tokens = self.access_tokens.write().await;
             tokens.remove(account_id);
         }
-        {
-            let mut locks = self.refresh_locks.write().await;
-            locks.remove(account_id);
-        }
+        self.refresh_locks.remove(account_id).await;
 
         {
             let accounts = self.accounts.read().await;
@@ -649,10 +647,7 @@ impl CodexOAuthManager {
             let mut tokens = self.access_tokens.write().await;
             tokens.clear();
         }
-        {
-            let mut locks = self.refresh_locks.write().await;
-            locks.clear();
-        }
+        self.refresh_locks.clear().await;
         {
             let mut pending = self.pending_device_codes.write().await;
             pending.clear();
@@ -763,22 +758,6 @@ impl CodexOAuthManager {
         }
 
         Self::fallback_default_account_id(&accounts)
-    }
-
-    async fn get_refresh_lock(&self, account_id: &str) -> Arc<Mutex<()>> {
-        {
-            let locks = self.refresh_locks.read().await;
-            if let Some(lock) = locks.get(account_id) {
-                return Arc::clone(lock);
-            }
-        }
-
-        let mut locks = self.refresh_locks.write().await;
-        Arc::clone(
-            locks
-                .entry(account_id.to_string())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
     }
 
     fn write_store_atomic(&self, content: &str) -> Result<(), CodexOAuthError> {

@@ -61,7 +61,13 @@ pub fn publish(signal: &ProfileAppliedSignal) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
-    let json = serde_json::to_vec(signal).map_err(|e| AppError::Message(e.to_string()))?;
+    let json = serde_json::to_vec(signal).map_err(|e| {
+        AppError::from(crate::domain_err!(
+            crate::services::error::ServiceErrorKind::Serialize,
+            "profile.signalSerializeFailed",
+            e
+        ))
+    })?;
     crate::config::atomic_write(&path, &json)
 }
 

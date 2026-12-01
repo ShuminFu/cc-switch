@@ -25,6 +25,7 @@ use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::provider::Provider;
 use crate::proxy::providers::{get_adapter, ClaudeAdapter, ProviderAdapter};
+use crate::services::error::{StreamCheckError, StreamCheckErrorKind};
 
 /// 健康状态枚举
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -107,7 +108,9 @@ impl StreamCheckService {
             }
 
             // 仅超时 / abort 类网络抖动值得重试；连接被拒、DNS 失败等立即返回。
-            if Self::should_retry(&result.message) && attempt < config.max_retries {
+            let timed_out =
+                result.error_category.as_deref() == Some(StreamCheckErrorKind::Timeout.as_str());
+            if timed_out && attempt < config.max_retries {
                 last_result = Some(result);
                 continue;
             }
@@ -167,9 +170,10 @@ impl StreamCheckService {
     /// （见 `ProviderCard.tsx`），故此处对其提取失败直接报错即可，不做官方端点回退。
     fn resolve_base_url(app_type: &AppType, provider: &Provider) -> Result<String, AppError> {
         if provider.category.as_deref() == Some("official") {
-            return Err(AppError::Message(
-                "Official providers do not expose a reachability-check target".to_string(),
-            ));
+            return Err(AppError::from(crate::domain_err!(
+                crate::services::error::StreamCheckErrorKind::NoTarget,
+                "streamCheck.officialNoTarget"
+            )));
         }
 
         crate::services::app_registry::get(app_type).reachability_base_url(provider)
@@ -185,10 +189,13 @@ impl StreamCheckService {
         base_url: &str,
         timeout: std::time::Duration,
         custom_ua: Option<HeaderValue>,
-    ) -> Result<u16, AppError> {
+    ) -> Result<u16, StreamCheckError> {
         let url = base_url.trim();
         if url.is_empty() {
-            return Err(AppError::Message(crate::tr!("streamCheck.emptyBaseUrl")));
+            return Err(crate::domain_err!(
+                crate::services::error::StreamCheckErrorKind::NoTarget,
+                "streamCheck.emptyBaseUrl"
+            ));
         }
 
         let mut req = client
@@ -209,7 +216,7 @@ impl StreamCheckService {
 
     /// 将探测原始结果包装成 `StreamCheckResult`。
     fn build_result(
-        result: Result<u16, AppError>,
+        result: Result<u16, StreamCheckError>,
         response_time: u64,
         degraded_threshold_ms: u64,
     ) -> StreamCheckResult {
@@ -235,7 +242,7 @@ impl StreamCheckService {
                 model_used: String::new(),
                 tested_at,
                 retry_count: 0,
-                error_category: None,
+                error_category: Some(e.kind().as_str().to_string()),
             },
         }
     }
@@ -253,13 +260,25 @@ impl StreamCheckService {
         lower.contains("timeout") || lower.contains("abort") || lower.contains("timed out")
     }
 
-    fn map_request_error(e: reqwest::Error) -> AppError {
-        if e.is_timeout() {
-            AppError::Message("Request timeout".to_string())
+    /// REF-22: the kind decides retries; the message is localized.
+    fn map_request_error(e: reqwest::Error) -> StreamCheckError {
+        if e.is_timeout() || Self::should_retry(&e.to_string()) {
+            crate::domain_err!(
+                crate::services::error::StreamCheckErrorKind::Timeout,
+                "streamCheck.timeout"
+            )
         } else if e.is_connect() {
-            AppError::Message(format!("Connection failed: {e}"))
+            crate::domain_err!(
+                crate::services::error::StreamCheckErrorKind::Connect,
+                "streamCheck.connectFailed",
+                e
+            )
         } else {
-            AppError::Message(e.to_string())
+            crate::domain_err!(
+                crate::services::error::StreamCheckErrorKind::Request,
+                "streamCheck.requestFailed",
+                e
+            )
         }
     }
 
@@ -282,14 +301,26 @@ impl StreamCheckService {
     ) -> Result<String, AppError> {
         get_adapter(app_type)
             .extract_base_url(provider)
-            .map_err(|e| AppError::Message(format!("Failed to extract base_url: {e}")))
+            .map_err(|e| {
+                AppError::from(crate::domain_err!(
+                    crate::services::error::StreamCheckErrorKind::InvalidConfig,
+                    "streamCheck.baseUrlExtractFailed",
+                    e
+                ))
+            })
     }
 
     /// Claude Desktop providers use the Claude settings shape.
     pub(crate) fn claude_desktop_base_url(provider: &Provider) -> Result<String, AppError> {
         ClaudeAdapter::new()
             .extract_base_url(provider)
-            .map_err(|e| AppError::Message(format!("Failed to extract base_url: {e}")))
+            .map_err(|e| {
+                AppError::from(crate::domain_err!(
+                    crate::services::error::StreamCheckErrorKind::InvalidConfig,
+                    "streamCheck.baseUrlExtractFailed",
+                    e
+                ))
+            })
     }
 
     /// OpenCode: explicit `options.baseURL`, else the SDK package's default.
@@ -440,10 +471,38 @@ mod tests {
         }
     }
 
+    /// REF-22: a failed probe reports its kind; only timeouts are retried.
+    #[test]
+    fn test_build_result_reports_error_kind() {
+        let timeout = StreamCheckService::build_result(
+            Err(crate::domain_err!(
+                StreamCheckErrorKind::Timeout,
+                "streamCheck.timeout"
+            )),
+            5,
+            1500,
+        );
+        assert_eq!(timeout.error_category.as_deref(), Some("timeout"));
+        let refused = StreamCheckService::build_result(
+            Err(crate::domain_err!(
+                StreamCheckErrorKind::Connect,
+                "streamCheck.connectFailed",
+                e = "refused"
+            )),
+            5,
+            1500,
+        );
+        assert_eq!(refused.error_category.as_deref(), Some("connect"));
+    }
+
     #[test]
     fn test_build_result_network_error_is_unreachable() {
         let r = StreamCheckService::build_result(
-            Err(AppError::Message("Connection failed: refused".to_string())),
+            Err(crate::domain_err!(
+                StreamCheckErrorKind::Connect,
+                "streamCheck.connectFailed",
+                e = "refused"
+            )),
             5,
             1500,
         );
