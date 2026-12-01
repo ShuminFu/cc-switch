@@ -192,6 +192,14 @@ pub fn export_profile_bundle(
     Ok(filePath)
 }
 
+/// 项目分享链接（FEAT-07）：去密钥的分享包编码进 `ccswitch://` 深链
+#[tauri::command]
+#[specta::specta]
+pub fn profile_share_link(state: State<'_, AppState>, id: String) -> Result<String, AppError> {
+    let bundle = crate::services::profile_bundle::export_bundle(&state, &id)?;
+    crate::deeplink::profile_share_link(&bundle)
+}
+
 /// 导入项目分享包（FEAT-07）：只新增本机缺少的条目，返回需补填密钥的供应商
 #[tauri::command]
 #[specta::specta]

@@ -1,7 +1,8 @@
+import type { ProfileBundleImportResult } from "./profiles";
 import { commands as deeplinkCommands } from "./bindings/deeplink";
 import { unwrapAs } from "@/lib/api/invoke";
 
-export type ResourceType = "provider" | "prompt" | "mcp" | "skill";
+export type ResourceType = "provider" | "prompt" | "mcp" | "skill" | "profile";
 
 export interface DeepLinkImportRequest {
   version: string;
@@ -68,7 +69,8 @@ export type ImportResult =
       importedIds: string[];
       failed: Array<{ id: string; error: string }>;
     }
-  | { type: "skill"; key: string };
+  | { type: "skill"; key: string }
+  | { type: "profile"; result: ProfileBundleImportResult };
 
 export const deeplinkApi = {
   /**

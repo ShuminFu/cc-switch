@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Download, Pencil, Trash2, Upload, X } from "lucide-react";
+import { Check, Download, Link, Pencil, Trash2, Upload, X } from "lucide-react";
+import { copyText } from "@/lib/clipboard";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { profilesApi } from "@/lib/api/profiles";
@@ -62,6 +63,18 @@ export function ProfileManageDialog({
   const profiles = data?.profiles ?? [];
   const queryClient = useQueryClient();
   const bundleFilter = { name: "CC Switch Profile", extensions: ["json"] };
+
+  // 分享链接（FEAT-07）：同样去掉所有密钥；太大时提示改用分享包文件
+  const copyShareLink = async (id: string) => {
+    try {
+      await copyText(await profilesApi.shareLink(id));
+      toast.success(t("profiles.bundle.linkCopied"));
+    } catch (error) {
+      toast.error(t("profiles.bundle.linkFailed"), {
+        description: extractErrorMessage(error) || undefined,
+      });
+    }
+  };
 
   // 分享包导出 / 导入（FEAT-07）：导出会去掉所有密钥
   const exportBundle = async (id: string, name: string) => {
@@ -214,6 +227,16 @@ export function ProfileManageDialog({
                       }
                     >
                       <Download className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
+                      title={t("profiles.bundle.copyLink")}
+                      aria-label={t("profiles.bundle.copyLink")}
+                      onClick={() => void copyShareLink(profile.id)}
+                    >
+                      <Link className="h-3.5 w-3.5" />
                     </Button>
                     <Button
                       variant="ghost"

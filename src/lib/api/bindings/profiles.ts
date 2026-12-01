@@ -101,6 +101,17 @@ async applyProfileAllScopes(id: string) : Promise<Result<string[], CommandErrorP
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * 项目分享链接（FEAT-07）：去密钥的分享包编码进 `ccswitch://` 深链
+ */
+async profileShareLink(id: string) : Promise<Result<string, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("profile_share_link", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 

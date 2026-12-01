@@ -2143,7 +2143,10 @@
       "keysDescription": "分享包不包含密钥。可以现在填写，也可以留空，之后在各供应商的编辑页补填。",
       "keysLater": "稍后",
       "keysSaved": "已为 {{count}} 个供应商保存密钥",
-      "keysSaveFailed": "保存密钥失败"
+      "keysSaveFailed": "保存密钥失败",
+      "copyLink": "复制分享链接（不含 API Key）",
+      "linkCopied": "分享链接已复制。对方打开即可导入项目，链接不包含 API Key。",
+      "linkFailed": "无法生成分享链接"
     },
     "applyToAllApps": "将此项目应用到其包含的全部应用"
   },
@@ -2655,7 +2658,10 @@
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查询地址",
     "usageAutoInterval": "自动查询",
-    "usageAutoIntervalValue": "每 {{minutes}} 分钟"
+    "usageAutoIntervalValue": "每 {{minutes}} 分钟",
+    "importProfile": "导入项目",
+    "importProfileDescription": "导入他人分享的项目。只会新增本机没有的供应商、MCP 与提示词；MCP 默认停用，切换到该项目前不会改动任何配置。",
+    "profileName": "项目"
   },
   "iconPicker": {
     "search": "搜索图标",

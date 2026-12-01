@@ -2143,7 +2143,10 @@
       "keysDescription": "分享包不包含密鑰。可以現在填寫，也可以留空，之後在各供應商的編輯頁補填。",
       "keysLater": "稍後",
       "keysSaved": "已為 {{count}} 個供應商儲存密鑰",
-      "keysSaveFailed": "儲存密鑰失敗"
+      "keysSaveFailed": "儲存密鑰失敗",
+      "copyLink": "複製分享連結（不含 API Key）",
+      "linkCopied": "分享連結已複製。對方開啟即可匯入專案，連結不包含 API Key。",
+      "linkFailed": "無法產生分享連結"
     },
     "applyToAllApps": "將此專案套用到其包含的全部應用"
   },
@@ -2655,7 +2658,10 @@
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查詢位址",
     "usageAutoInterval": "自動查詢",
-    "usageAutoIntervalValue": "每 {{minutes}} 分鐘"
+    "usageAutoIntervalValue": "每 {{minutes}} 分鐘",
+    "importProfile": "匯入專案",
+    "importProfileDescription": "匯入他人分享的專案。只會新增本機沒有的供應商、MCP 與提示詞；MCP 預設停用，切換到該專案前不會改動任何設定。",
+    "profileName": "專案"
   },
   "iconPicker": {
     "search": "搜尋圖示",

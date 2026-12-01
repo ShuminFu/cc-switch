@@ -60,6 +60,11 @@ export const profilesApi = {
     return await unwrap(commands.exportProfileBundle(id, filePath));
   },
 
+  /** 项目分享链接（去密钥的分享包编码进 ccswitch:// 深链，FEAT-07） */
+  async shareLink(id: string): Promise<string> {
+    return await unwrap(commands.profileShareLink(id));
+  },
+
   async importBundle(filePath: string): Promise<ProfileBundleImportResult> {
     return await unwrap(commands.importProfileBundle(filePath));
   },

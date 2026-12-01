@@ -211,6 +211,7 @@ permissions = [
   "allow-patch-settings",
   "allow-pick-directory",
   "allow-probe-tool-installations",
+  "allow-profile-share-link",
   "allow-queryProviderUsage",
   "allow-read-claude-mcp-config",
   "allow-read-claude-plugin-config",

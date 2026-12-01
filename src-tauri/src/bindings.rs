@@ -158,6 +158,7 @@ mod tests {
                 crate::commands::profile::clear_current_profile,
                 crate::commands::profile::apply_profile,
                 crate::commands::profile::apply_profile_all_scopes,
+                crate::commands::profile::profile_share_link,
             ]),
             "profiles.ts",
         );

@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Share a project as a link** (FEAT-07): "Copy share link" in the project manager creates a `ccswitch://` link (no API keys); opening it imports the project and asks for the missing keys.
 - **Key prompt after importing a project bundle** (FEAT-07): providers that arrived without API keys are listed with an input for each missing field, so keys can be filled in right away.
 - **Multi-app projects** (FEAT-06): "Apply this project to all its apps" switches every app the project has a snapshot for (e.g. Claude → X, Codex → Y, Gemini → Z) in one step.
 - **Projects for OpenCode, OpenClaw and Hermes** (FEAT-06): a project remembers which providers are enabled in the app's config (plus MCP / Skills / memory files where the app supports them) and restores that set in one click.

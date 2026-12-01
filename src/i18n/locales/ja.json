@@ -2143,7 +2143,10 @@
       "keysDescription": "共有バンドルには秘密情報が含まれていません。今すぐ入力するか、空欄のままにして後で各プロバイダーの編集画面から追加できます。",
       "keysLater": "後で",
       "keysSaved": "{{count}} 件のプロバイダーのキーを保存しました",
-      "keysSaveFailed": "キーを保存できませんでした"
+      "keysSaveFailed": "キーを保存できませんでした",
+      "copyLink": "共有リンクをコピー（API キーなし）",
+      "linkCopied": "共有リンクをコピーしました。受け取った人が開くとプロジェクトをインポートできます。API キーは含まれません。",
+      "linkFailed": "共有リンクを作成できませんでした"
     },
     "applyToAllApps": "このプロジェクトを含まれるすべてのアプリに適用"
   },
@@ -2655,7 +2658,10 @@
     "usageApiKey": "使用量 API キー",
     "usageBaseUrl": "使用量クエリ URL",
     "usageAutoInterval": "自動クエリ",
-    "usageAutoIntervalValue": "{{minutes}} 分ごと"
+    "usageAutoIntervalValue": "{{minutes}} 分ごと",
+    "importProfile": "プロジェクトをインポート",
+    "importProfileDescription": "共有されたプロジェクトをインポートします。まだ持っていないプロバイダー、MCP、プロンプトだけを追加します。MCP は無効の状態で追加され、プロジェクトに切り替えるまで設定は変更されません。",
+    "profileName": "プロジェクト"
   },
   "iconPicker": {
     "search": "アイコンを検索",

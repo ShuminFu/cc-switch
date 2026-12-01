@@ -2143,7 +2143,10 @@
       "keysDescription": "The bundle didn't include secrets. Enter them now, or leave fields empty and add them later from each provider's edit page.",
       "keysLater": "Later",
       "keysSaved": "Saved keys for {{count}} provider(s)",
-      "keysSaveFailed": "Could not save the keys"
+      "keysSaveFailed": "Could not save the keys",
+      "copyLink": "Copy share link (no API keys)",
+      "linkCopied": "Share link copied. Recipients open it to import the project; API keys are not included.",
+      "linkFailed": "Could not create a share link"
     },
     "applyToAllApps": "Apply this project to all its apps"
   },
@@ -2655,7 +2658,10 @@
     "usageApiKey": "Usage API Key",
     "usageBaseUrl": "Usage Query URL",
     "usageAutoInterval": "Auto Query",
-    "usageAutoIntervalValue": "Every {{minutes}} minutes"
+    "usageAutoIntervalValue": "Every {{minutes}} minutes",
+    "importProfile": "Import project",
+    "importProfileDescription": "Import a shared project. Only providers, MCP servers and prompts you don't have yet are added; MCP servers start disabled and nothing is applied until you switch to the project.",
+    "profileName": "Project"
   },
   "iconPicker": {
     "search": "Search Icons",

@@ -85,6 +85,19 @@ pub async fn import_from_deeplink_unified(
                 "failed": result.failed
             }))
         }
+        "profile" => {
+            // FEAT-07：项目分享链接，与导入分享包文件走同一路径
+            let raw = request
+                .config
+                .as_deref()
+                .ok_or_else(|| AppError::InvalidInput("Missing profile bundle".to_string()))?;
+            let bundle = crate::deeplink::decode_profile_bundle(raw)?;
+            let result = crate::services::profile_bundle::import_bundle(&state, bundle)?;
+            Ok(serde_json::json!({
+                "type": "profile",
+                "result": result
+            }))
+        }
         "skill" => {
             let skill_key =
                 import_skill_from_deeplink(&state, request).map_err(|e| e.to_string())?;
