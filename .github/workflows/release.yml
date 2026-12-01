@@ -270,9 +270,13 @@ jobs:
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          REQUIRE_SIGNING: ${{ vars.REQUIRE_SIGNING }}
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not $env:WINDOWS_CERTIFICATE) {
+            # CA-01: once signing is live, REQUIRE_SIGNING=true (repository
+            # variable) turns a missing certificate into a failed release.
+            if ($env:REQUIRE_SIGNING -eq 'true') { throw 'REQUIRE_SIGNING is set but WINDOWS_CERTIFICATE is missing' }
             Write-Host "No Windows signing certificate configured; building unsigned."
             "thumbprint=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
             exit 0
@@ -318,7 +322,11 @@ jobs:
             Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
           Get-ChildItem src-tauri/target -Recurse -Include *.msi, cc-switch.exe |
             Where-Object { $_.FullName -match '\\release\\' } |
-            ForEach-Object { & $signtool.FullName verify /pa /v $_.FullName; if ($LASTEXITCODE) { exit 1 } }
+            ForEach-Object {
+              & $signtool.FullName verify /pa /v $_.FullName
+              if ($LASTEXITCODE) { exit 1 }
+              "signtool verify /pa: OK ``$($_.Name)``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+            }
 
       - name: Build Tauri App (Linux)
         if: runner.os == 'Linux'
@@ -597,41 +605,8 @@ jobs:
             echo "No .rpm found (optional)"
           fi
 
-      # QA-09: GPG-sign Linux packages (embedded rpm signature + detached
-      # .asc for deb/rpm). Dormant until LINUX_GPG_PRIVATE_KEY (armored) and
-      # LINUX_GPG_PASSPHRASE secrets exist; the public key ships as
-      # cc-switch-release-key.asc.
-      - name: Sign Linux packages
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
-          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          if [ -z "${LINUX_GPG_PRIVATE_KEY:-}" ]; then
-            echo "No Linux signing key configured; packages stay unsigned."
-            exit 0
-          fi
-          export GNUPGHOME="$(mktemp -d)"
-          echo "$LINUX_GPG_PRIVATE_KEY" | gpg --batch --import
-          KEYID=$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^sec/{print $5; exit}')
-          gpg --batch --armor --export "$KEYID" > release-assets/cc-switch-release-key.asc
-          sudo apt-get install -y --no-install-recommends rpm >/dev/null
-          for RPM in release-assets/*.rpm; do
-            [ -e "$RPM" ] || continue
-            rpm --define "_gpg_name $KEYID" --define "_gpg_sign_cmd_extra_args --pinentry-mode loopback --passphrase $LINUX_GPG_PASSPHRASE" --addsign "$RPM"
-          done
-          for PKG in release-assets/*.deb release-assets/*.rpm; do
-            [ -e "$PKG" ] || continue
-            gpg --batch --yes --pinentry-mode loopback --passphrase "$LINUX_GPG_PASSPHRASE" \
-              --local-user "$KEYID" --armor --detach-sign "$PKG"
-            gpg --batch --verify "$PKG.asc" "$PKG"
-          done
-          rm -rf "$GNUPGHOME"
-
       # PL-01: the companion CLI ships as a standalone binary per platform
-      # (macOS: universal; not notarized, see the user manual).
+      # (macOS: universal). CA-04 signs it below.
       - name: Build companion CLI (cc-switch-cli)
         shell: bash
         env:
@@ -664,6 +639,95 @@ jobs:
               cp src-tauri/target/release/cc-switch-cli "release-assets/cc-switch-cli-$VERSION-Linux-$ARCH_SUFFIX"
               ;;
           esac
+
+      # CA-04: Developer ID signature (hardened runtime, secure timestamp) and
+      # notarization of the macOS CLI. A bare Mach-O cannot be stapled, so it is
+      # notarized as a zip and Gatekeeper looks the ticket up online.
+      - name: Sign and notarize companion CLI (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 30
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          CLI="release-assets/cc-switch-cli-${GITHUB_REF_NAME}-macOS"
+          codesign --force --options runtime --timestamp \
+            --identifier com.ccswitch.cli --sign "$APPLE_SIGNING_IDENTITY" "$CLI"
+          codesign --verify --strict --verbose=2 "$CLI"
+          ZIP="$RUNNER_TEMP/cc-switch-cli-notarize.zip"
+          ditto -c -k --keepParent "$CLI" "$ZIP"
+          for attempt in 1 2 3; do
+            if xcrun notarytool submit "$ZIP" --apple-id "$APPLE_ID" \
+              --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && { echo "❌ CLI notarization failed" >&2; exit 1; }
+            sleep $((attempt * 60))
+          done
+          rm -f "$ZIP"
+          spctl --assess --type install --verbose=4 "$CLI"
+          echo "✅ macOS CLI signed, notarized and accepted by spctl"
+
+      # CA-04: Authenticode for the Windows CLI, with the certificate the app uses.
+      - name: Sign companion CLI (Windows)
+        if: runner.os == 'Windows' && steps.wincert.outputs.thumbprint != ''
+        shell: pwsh
+        env:
+          WINDOWS_CERT_THUMBPRINT: ${{ steps.wincert.outputs.thumbprint }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+          Get-ChildItem release-assets -Filter 'cc-switch-cli-*.exe' | ForEach-Object {
+            & $signtool.FullName sign /sha1 $env:WINDOWS_CERT_THUMBPRINT /fd sha256 /tr http://timestamp.digicert.com /td sha256 $_.FullName
+            if ($LASTEXITCODE) { exit 1 }
+            & $signtool.FullName verify /pa /v $_.FullName
+            if ($LASTEXITCODE) { exit 1 }
+          }
+
+      # QA-09 / CA-01: GPG-sign Linux assets (embedded rpm signature + detached
+      # .asc for deb/rpm/AppImage and, CA-04, the Linux CLI). Dormant until the
+      # LINUX_GPG_PRIVATE_KEY (armored) and LINUX_GPG_PASSPHRASE secrets exist;
+      # the public key ships as cc-switch-release-key.asc. With the repository
+      # variable REQUIRE_SIGNING=true a missing key fails the release instead.
+      - name: Sign Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          REQUIRE_SIGNING: ${{ vars.REQUIRE_SIGNING }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LINUX_GPG_PRIVATE_KEY:-}" ]; then
+            if [ "${REQUIRE_SIGNING:-}" = "true" ]; then
+              echo "❌ REQUIRE_SIGNING is set but LINUX_GPG_PRIVATE_KEY is missing" >&2
+              exit 1
+            fi
+            echo "No Linux signing key configured; packages stay unsigned."
+            exit 0
+          fi
+          export GNUPGHOME="$(mktemp -d)"
+          echo "$LINUX_GPG_PRIVATE_KEY" | gpg --batch --import
+          KEYID=$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^sec/{print $5; exit}')
+          gpg --batch --armor --export "$KEYID" > release-assets/cc-switch-release-key.asc
+          gpg --batch --fingerprint "$KEYID"
+          sudo apt-get install -y --no-install-recommends rpm >/dev/null
+          for RPM in release-assets/*.rpm; do
+            [ -e "$RPM" ] || continue
+            rpm --define "_gpg_name $KEYID" --define "_gpg_sign_cmd_extra_args --pinentry-mode loopback --passphrase $LINUX_GPG_PASSPHRASE" --addsign "$RPM"
+          done
+          for PKG in release-assets/*.deb release-assets/*.rpm release-assets/*.AppImage release-assets/cc-switch-cli-*-Linux-*; do
+            [ -e "$PKG" ] || continue
+            case "$PKG" in *.asc|*.sig) continue ;; esac
+            gpg --batch --yes --pinentry-mode loopback --passphrase "$LINUX_GPG_PASSPHRASE" \
+              --local-user "$KEYID" --armor --detach-sign "$PKG"
+            gpg --batch --verify "$PKG.asc" "$PKG"
+          done
+          rm -rf "$GNUPGHOME"
 
       - name: List prepared assets
         shell: bash
@@ -724,6 +788,24 @@ jobs:
         run: |
           set -euo pipefail
           ls -la release-assets
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+
+      # CA-01 / CA-04: check every signature (updater minisign, Linux GPG with
+      # the pinned fingerprint, Authenticode and macOS CLI presence) before
+      # anything is published; the table lands in the run summary.
+      - name: Verify release signatures
+        shell: bash
+        env:
+          REQUIRE_SIGNING: ${{ vars.REQUIRE_SIGNING }}
+        run: |
+          set -euo pipefail
+          req=()
+          if [ "${REQUIRE_SIGNING:-}" = "true" ]; then req=(--require gpg,authenticode,macos-cli); fi
+          node scripts/verify-release.mjs --assets release-assets "${req[@]}" --summary "$GITHUB_STEP_SUMMARY"
 
       # FEAT-17: release body = download table + docs/release-notes/<tag>-en.md
       - name: Compose release body
@@ -830,6 +912,8 @@ jobs:
           set -euo pipefail
           node src/scripts/build-catalog.mjs --out catalog.json
           npx --yes @tauri-apps/cli@2 signer sign catalog.json
+          # CA-02: refuse to upload a catalog the app would reject.
+          node src/scripts/catalog-check.mjs verify catalog.json --summary "$GITHUB_STEP_SUMMARY"
       - name: Upload manifests
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

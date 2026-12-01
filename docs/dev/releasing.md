@@ -45,6 +45,8 @@ Presets and model prices can ship without an app release:
 
 To demonstrate a preset-only update: add a preset to `catalog/presets.json`, run the workflow, then restart the app (or call `refresh_catalog`). The preset shows up without a new build.
 
+Before every upload (Catalog workflow and release job) `node scripts/catalog-check.mjs verify dist/catalog.json` checks the file the way the app will: signature against the updater key, format, preset shape and a version not older than the bundled copy (CA-02). Run the workflow with **dry_run** to get the signed, checked file as a workflow artifact without touching the release. `tests/scripts/catalogCheck.test.ts` fails when a preset in `catalog/presets.json` has the same name as a bundled one (the app would hide it). For the manual fallback check, `node scripts/catalog-check.mjs tamper ~/.cc-switch/catalog` corrupts the cached copy (restart: the bundled catalog is used) and `restore` undoes it.
+
 ## Code signing (QA-09)
 
 | Platform | How | Secrets (repository → Settings → Secrets) |
@@ -54,4 +56,8 @@ To demonstrate a preset-only update: add a preset to `catalog/presets.json`, run
 | Linux | GPG: embedded rpm signature (`rpm --addsign`) plus detached `.asc` for every `.deb`/`.rpm`; the public key is published as `cc-switch-release-key.asc` in each release | `LINUX_GPG_PRIVATE_KEY` (armored), `LINUX_GPG_PASSPHRASE` |
 | Updater | minisign (`tauri signer`) | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` |
 
-The Windows and Linux steps do nothing until their secrets exist: buying the certificate and creating the release key are owner decisions. Once they're added, the next tag produces signed artifacts with no workflow change.
+The Windows and Linux steps do nothing until their secrets exist: buying the certificate and creating the release key are owner decisions. Once they're added, the next tag produces signed artifacts with no workflow change. After the first verified signed release, set the repository **variable** `REQUIRE_SIGNING=true`: from then on a missing certificate or key fails the release instead of producing unsigned files.
+
+**Companion CLI (CA-04).** `cc-switch-cli` is signed like the app: macOS with the Developer ID (`codesign --options runtime --timestamp`), notarized as a zip and checked with `spctl --assess --type install`; Windows with `signtool sign` + `verify /pa` when the Authenticode certificate is configured; Linux with a detached `.asc` from the release key.
+
+**Verification (CA-01).** Before the release is published, `node scripts/verify-release.mjs --assets release-assets` checks every updater `.sig` (minisign, updater key from `tauri.conf.json`), every Linux `.asc` against `cc-switch-release-key.asc` and the fingerprint pinned in `packaging/signing/release-key.json`, and that Windows `.msi`/`.exe` and the macOS CLI carry a signature (the platform jobs run `signtool verify /pa`, `codesign` and `spctl` themselves). The table goes to the run summary. With `REQUIRE_SIGNING=true` it also fails when a kind is unsigned. The same command works on a published release: `gh release download <tag> --dir dl && node scripts/verify-release.mjs --assets dl --require gpg`. `node scripts/verify-release.mjs pin <fingerprint>` records the release key in `release-key.json`, SECURITY.md and the user manual's install page. Tests use throwaway keys only (`tests/scripts/releaseVerify.test.ts`).

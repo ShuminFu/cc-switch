@@ -1,0 +1,4 @@
+{
+  "_comment": "CA-01: the Linux release key (cc-switch-release-key.asc). Set with `node scripts/verify-release.mjs pin <fingerprint>`, which also updates SECURITY.md and the user manual's install page. While null, the release check reports the key's fingerprint without enforcing it.",
+  "fingerprint": null
+}

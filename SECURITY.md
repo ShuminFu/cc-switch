@@ -105,4 +105,11 @@ Security fixes are released as patch versions and announced via [GitHub Releases
   gpg --verify CC-Switch-<version>-Linux-x86_64.deb.asc CC-Switch-<version>-Linux-x86_64.deb
   sudo rpm --import cc-switch-release-key.asc && rpm --checksig CC-Switch-<version>-Linux-x86_64.rpm
   ```
+  Check that `gpg --fingerprint` shows this fingerprint for the imported key:
+
+  <!-- release-key-fingerprint -->
+Release key fingerprint: _not published yet (Linux signing is not active)_
+<!-- /release-key-fingerprint -->
+* **Command-line tool (`cc-switch-cli`)**: the macOS binary is signed with the same Developer ID as the app and notarized (`codesign -dv cc-switch-cli`, `spctl --assess --type install cc-switch-cli`); the Windows `.exe` carries the Authenticode signature; the Linux binary has a detached `.asc` verified like the packages above.
+* **Maintainers** can check a whole release at once: `gh release download <tag> --dir dl && node scripts/verify-release.mjs --assets dl` (docs/dev/releasing.md).
 
