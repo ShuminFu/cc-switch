@@ -927,7 +927,29 @@ async fn routing_explanation_survives_a_restart() {
     let (status, body, _) = harness.post().await;
     assert_eq!(status, 200, "{body}");
     let router = harness.server.provider_router();
-    router.writer().flush().await;
+    // The usage row is queued by a background task after the response is
+    // sent, so a single flush can run before it is enqueued: flush and poll.
+    let mut stored = false;
+    for _ in 0..250 {
+        router.writer().flush().await;
+        let count: i64 = harness
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE data_source = 'proxy'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if count > 0 {
+            stored = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(stored, "the request row is written");
 
     let path = crate::config::get_app_config_dir().join("cc-switch.db");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
