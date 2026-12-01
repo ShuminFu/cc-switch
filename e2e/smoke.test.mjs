@@ -685,6 +685,35 @@ describe("cc-switch smoke", () => {
     });
   });
 
+  // CCS-1404: the mini switcher's global hotkey really registers with the
+  // OS (X11 under xvfb), is persisted, and is released again. Global
+  // shortcuts are machine-wide, so this runs only where asked
+  // (CC_SWITCH_E2E_HOTKEY=1, the nightly hotkey job).
+  it(
+    "registers and releases the mini switcher hotkey",
+    { skip: process.env.CC_SWITCH_E2E_HOTKEY !== "1" },
+    async () => {
+      const hotkey = "CmdOrCtrl+Alt+Shift+F12";
+      const saved = await invoke("set_mini_switcher_hotkey", { hotkey });
+      assert.equal(saved, hotkey);
+      await waitFor("hotkey saved to settings.json", async () => {
+        return readSettings().miniSwitcherHotkey === hotkey;
+      });
+      // Registering the same accelerator again is a no-op, not a conflict.
+      assert.equal(
+        await invoke("set_mini_switcher_hotkey", { hotkey }),
+        hotkey,
+      );
+      assert.equal(
+        await invoke("set_mini_switcher_hotkey", { hotkey: null }),
+        null,
+      );
+      await waitFor("hotkey cleared", async () => {
+        return !readSettings().miniSwitcherHotkey;
+      });
+    },
+  );
+
   it("opens the session manager", async () => {
     await click(
       await find(

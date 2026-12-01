@@ -91,3 +91,13 @@ fn conflicts_serialize_for_the_ui() {
     .unwrap();
     assert_eq!(value["kind"], "inUse");
 }
+
+/// CCS-1404: the accelerator the nightly e2e hotkey smoke test registers
+/// passes the static checks unchanged.
+#[test]
+fn nightly_smoke_hotkey_is_accepted_as_is() {
+    assert_eq!(
+        check_hotkey("CmdOrCtrl+Alt+Shift+F12").as_deref(),
+        Ok("CmdOrCtrl+Alt+Shift+F12")
+    );
+}
