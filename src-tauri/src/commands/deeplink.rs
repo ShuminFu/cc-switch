@@ -51,18 +51,66 @@ pub async fn import_from_deeplink(
     Ok(provider_id)
 }
 
+/// Result of [`import_from_deeplink_unified`], tagged by `type` (REF-02).
+/// Only describes the TS type; the command still builds the JSON with `json!`.
+#[derive(serde::Serialize, specta::Type)]
+#[serde(
+    tag = "type",
+    rename_all = "lowercase",
+    rename = "DeepLinkImportResult"
+)]
+#[allow(dead_code)]
+pub enum DeepLinkImportResultShape {
+    Provider {
+        id: String,
+    },
+    Prompt {
+        id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Mcp {
+        imported_count: u32,
+        imported_ids: Vec<String>,
+        failed: Vec<McpImportErrorShape>,
+    },
+    Profile {
+        result: crate::services::profile_bundle::BundleImportResult,
+    },
+    Skill {
+        key: String,
+    },
+}
+
+/// One failed server in an MCP deep-link import
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "McpImportError")]
+#[allow(dead_code)]
+pub struct McpImportErrorShape {
+    id: String,
+    error: String,
+}
+
 /// Import resource from a deep link request (unified handler)
 #[tauri::command]
 #[specta::specta]
 pub async fn import_from_deeplink_unified(
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,
+) -> Result<crate::bindings::Shaped<DeepLinkImportResultShape>, AppError> {
+    import_from_deeplink_unified_json(&state, request)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn import_from_deeplink_unified_json(
+    state: &State<'_, AppState>,
+    request: DeepLinkImportRequest,
 ) -> Result<serde_json::Value, AppError> {
     log::info!("Importing {} resource from deep link", request.resource);
 
     match request.resource.as_str() {
         "provider" => {
-            let provider_id = import_provider_from_deeplink(&state, request)
+            let provider_id = import_provider_from_deeplink(state, request)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
@@ -72,14 +120,14 @@ pub async fn import_from_deeplink_unified(
         }
         "prompt" => {
             let prompt_id =
-                import_prompt_from_deeplink(&state, request).map_err(|e| e.to_string())?;
+                import_prompt_from_deeplink(state, request).map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
                 "type": "prompt",
                 "id": prompt_id
             }))
         }
         "mcp" => {
-            let result = import_mcp_from_deeplink(&state, request).map_err(|e| e.to_string())?;
+            let result = import_mcp_from_deeplink(state, request).map_err(|e| e.to_string())?;
             // Add type field to the result
             Ok(serde_json::json!({
                 "type": "mcp",
@@ -95,7 +143,7 @@ pub async fn import_from_deeplink_unified(
                 .as_deref()
                 .ok_or_else(|| AppError::InvalidInput("Missing profile bundle".to_string()))?;
             let bundle = crate::deeplink::decode_profile_bundle(raw)?;
-            let result = crate::services::profile_bundle::import_bundle(&state, bundle)?;
+            let result = crate::services::profile_bundle::import_bundle(state, bundle)?;
             Ok(serde_json::json!({
                 "type": "profile",
                 "result": result
@@ -103,7 +151,7 @@ pub async fn import_from_deeplink_unified(
         }
         "skill" => {
             let skill_key =
-                import_skill_from_deeplink(&state, request).map_err(|e| e.to_string())?;
+                import_skill_from_deeplink(state, request).map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
                 "type": "skill",
                 "key": skill_key
@@ -113,5 +161,38 @@ pub async fn import_from_deeplink_unified(
             "Unsupported resource type: {}",
             request.resource
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DeepLinkImportResultShape, McpImportErrorShape};
+
+    /// The declared TS shape serializes exactly like the `json!` the command returns (REF-02)
+    #[test]
+    fn import_result_shape_matches_runtime_json() {
+        let shape = DeepLinkImportResultShape::Mcp {
+            imported_count: 1,
+            imported_ids: vec!["a".into()],
+            failed: vec![McpImportErrorShape {
+                id: "b".into(),
+                error: "e".into(),
+            }],
+        };
+        let runtime = serde_json::json!({
+            "type": "mcp",
+            "importedCount": 1,
+            "importedIds": ["a"],
+            "failed": [{"id": "b", "error": "e"}]
+        });
+        assert_eq!(
+            serde_json::to_string(&shape).unwrap(),
+            serde_json::to_string(&runtime).unwrap()
+        );
+        let provider = DeepLinkImportResultShape::Provider { id: "p".into() };
+        assert_eq!(
+            serde_json::to_string(&provider).unwrap(),
+            r#"{"type":"provider","id":"p"}"#
+        );
     }
 }

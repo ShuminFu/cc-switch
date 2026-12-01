@@ -43,7 +43,7 @@ async importFromDeeplink(request: DeepLinkImportRequest) : Promise<Result<string
 /**
  * Import resource from a deep link request (unified handler)
  */
-async importFromDeeplinkUnified(request: DeepLinkImportRequest) : Promise<Result<JsonValue, CommandErrorPayload>> {
+async importFromDeeplinkUnified(request: DeepLinkImportRequest) : Promise<Result<DeepLinkImportResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("import_from_deeplink_unified", { request }) };
 } catch (e) {
@@ -63,6 +63,19 @@ async importFromDeeplinkUnified(request: DeepLinkImportRequest) : Promise<Result
 
 /** user-defined types **/
 
+export type BundleImportResult = { profileId: string; profileName: string; providersAdded: number; mcpAdded: number; promptsAdded: number; 
+/**
+ * 新增且被去除了密钥的供应商：需要在编辑页补填
+ */
+missingSecrets: MissingSecrets[]; 
+/**
+ * 本机未安装的 Skill（需从仓库安装）
+ */
+skillsToInstall: BundleSkill[] }
+/**
+ * Skill 只记录来源，不打包文件内容
+ */
+export type BundleSkill = { id: string; name: string; directory: string; repoOwner?: string | null; repoName?: string | null; repoBranch?: string | null }
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
@@ -194,7 +207,16 @@ usageUserId?: string | null;
  * Auto query interval in minutes (0 to disable)
  */
 usageAutoInterval?: number | null }
-export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+/**
+ * Result of [`import_from_deeplink_unified`], tagged by `type` (REF-02).
+ * Only describes the TS type; the command still builds the JSON with `json!`.
+ */
+export type DeepLinkImportResult = { type: "provider"; id: string } | { type: "prompt"; id: string } | { type: "mcp"; importedCount: number; importedIds: string[]; failed: McpImportError[] } | { type: "profile"; result: BundleImportResult } | { type: "skill"; key: string }
+/**
+ * One failed server in an MCP deep-link import
+ */
+export type McpImportError = { id: string; error: string }
+export type MissingSecrets = { app: string; providerId: string; providerName: string; fields: string[] }
 
 /** tauri-specta globals **/
 

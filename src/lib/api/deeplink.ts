@@ -1,6 +1,5 @@
-import type { ProfileBundleImportResult } from "./profiles";
 import { commands as deeplinkCommands } from "./bindings/deeplink";
-import { unwrapAs } from "@/lib/api/invoke";
+import { unwrap, unwrapAs } from "@/lib/api/invoke";
 
 export type ResourceType = "provider" | "prompt" | "mcp" | "skill" | "profile";
 
@@ -51,26 +50,8 @@ export interface DeepLinkImportRequest {
   usageAutoInterval?: number;
 }
 
-export interface McpImportResult {
-  importedCount: number;
-  importedIds: string[];
-  failed: Array<{
-    id: string;
-    error: string;
-  }>;
-}
-
-export type ImportResult =
-  | { type: "provider"; id: string }
-  | { type: "prompt"; id: string }
-  | {
-      type: "mcp";
-      importedCount: number;
-      importedIds: string[];
-      failed: Array<{ id: string; error: string }>;
-    }
-  | { type: "skill"; key: string }
-  | { type: "profile"; result: ProfileBundleImportResult };
+/** 由 Rust 生成（REF-02），按 `type` 区分 */
+export type ImportResult = import("./bindings/deeplink").DeepLinkImportResult;
 
 export const deeplinkApi = {
   /**
@@ -102,6 +83,6 @@ export const deeplinkApi = {
   importFromDeeplink: async (
     request: DeepLinkImportRequest,
   ): Promise<ImportResult> => {
-    return unwrapAs(deeplinkCommands.importFromDeeplinkUnified(request));
+    return unwrap(deeplinkCommands.importFromDeeplinkUnified(request));
   },
 };
