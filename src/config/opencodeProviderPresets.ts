@@ -2,6 +2,10 @@ import type { ProviderCategory, OpenCodeProviderConfig } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
 import { vendorMeta } from "./vendors/registry";
 import { apiKeyTemplate } from "./presetTemplates";
+import {
+  openclawProviderPresets,
+  type OpenClawProviderPreset,
+} from "./openclawProviderPresets";
 
 export interface OpenCodeProviderPreset {
   name: string;
@@ -280,182 +284,89 @@ export function getPresetModelDefaults(
   return models.find((m) => m.id === modelId);
 }
 
-export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
-  {
-    name: "Shengsuanyun",
-    ...vendorMeta("Shengsuanyun"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "Shengsuanyun",
-      options: {
-        baseURL: "https://router.shengsuanyun.com/api/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "anthropic/claude-opus-4.8": { name: "Claude Opus 4.8" },
-        "anthropic/claude-sonnet-5": { name: "Claude Sonnet 5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "Qiniu",
-    ...vendorMeta("Qiniu"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "Qiniu",
-      options: {
-        baseURL: "https://api.qnaigc.com/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "FennoAI",
-    ...vendorMeta("FennoAI"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "FennoAI",
-      options: {
-        baseURL: "https://api.fenno.ai/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "ZetaAPI",
-    ...vendorMeta("ZetaAPI"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "ZetaAPI",
-      options: {
-        baseURL: "https://api.zetaapi.ai/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "TeamoRouter",
-    ...vendorMeta("TeamoRouter"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "TeamoRouter",
-      options: {
-        baseURL: "https://api.teamorouter.com/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "Amux",
-    ...vendorMeta("Amux"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "Amux",
-      options: {
-        baseURL: "https://api.amux.ai/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "Code0",
-    ...vendorMeta("Code0"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "Code0",
-      options: {
-        baseURL: "https://code0.ai/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "NekoCode",
-    ...vendorMeta("NekoCode"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "NekoCode",
-      options: {
-        baseURL: "https://nekocode.ai/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "火山Agentplan",
-    ...vendorMeta("火山Agentplan"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "火山Agentplan",
-      options: {
-        baseURL: "https://ark.cn-beijing.volces.com/api/coding/v3",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "ark-code-latest": {
-          name: "Ark Code Latest",
-        },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "BytePlus",
-    ...vendorMeta("BytePlus"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "BytePlus",
-      options: {
-        baseURL: "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "ark-code-latest": {
-          name: "Ark Code Latest",
-        },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
+/** Per-preset differences from the OpenClaw projection (REF-18). */
+export interface OpenCodeOverride {
+  /** AI SDK package when it does not follow from the OpenClaw `api` */
+  npm?: string;
+  /** `options.baseURL` when it differs from the OpenClaw `baseUrl` */
+  baseURL?: string;
+  /** `false`: no `options.setCacheKey` */
+  setCacheKey?: false;
+  /** `false`: no `settingsConfig.name` */
+  name?: false;
+}
+
+const OPENCLAW_API_TO_NPM: Record<string, string> = {
+  "anthropic-messages": "@ai-sdk/anthropic",
+  "openai-completions": "@ai-sdk/openai-compatible",
+  "openai-responses": "@ai-sdk/openai",
+};
+
+/**
+ * OpenClaw preset → OpenCode preset (REF-18). OpenCode and OpenClaw describe the
+ * same vendor endpoint and model list in two config shapes, so the OpenCode
+ * entry is derived: the AI SDK package follows from the OpenClaw `api`, the
+ * models become `{ id: { name } }`, and the `baseUrl` template value is renamed
+ * to `baseURL`. Template values are copied, so each preset keeps its own
+ * mutable `editorValue`.
+ */
+export function toOpenCodePreset(
+  preset: OpenClawProviderPreset,
+  override: OpenCodeOverride = {},
+): OpenCodeProviderPreset {
+  const {
+    settingsConfig: claw,
+    suggestedDefaults: _defaults,
+    templateValues,
+    ...meta
+  } = preset;
+  const options: Record<string, unknown> = {
+    baseURL: override.baseURL ?? claw.baseUrl,
+    apiKey: "",
+  };
+  if (override.setCacheKey !== false) options.setCacheKey = true;
+  const settingsConfig = {
+    npm: override.npm ?? OPENCLAW_API_TO_NPM[claw.api ?? ""],
+    ...(override.name === false ? {} : { name: preset.name }),
+    options,
+    models: Object.fromEntries(
+      (claw.models ?? []).map((m) => [m.id, { name: m.name }]),
+    ),
+  } as OpenCodeProviderConfig;
+  const projected: OpenCodeProviderPreset = { ...meta, settingsConfig };
+  if (templateValues) {
+    const { baseUrl, ...rest } = JSON.parse(
+      JSON.stringify(templateValues),
+    ) as Record<string, TemplateValueConfig>;
+    projected.templateValues = baseUrl ? { baseURL: baseUrl, ...rest } : rest;
+  }
+  return projected;
+}
+
+const openclawPresetByName = new Map(
+  openclawProviderPresets.map((preset) => [preset.name, preset]),
+);
+
+/**
+ * OpenCode preset list (order = UI order). A name (optionally with an override)
+ * is projected from the OpenClaw preset of that name; a full object is an
+ * OpenCode-only preset or one whose model list genuinely differs.
+ */
+const OPENCODE_PRESETS: (
+  | string
+  | [string, OpenCodeOverride]
+  | OpenCodeProviderPreset
+)[] = [
+  ["Shengsuanyun", { baseURL: "https://router.shengsuanyun.com/api/v1" }],
+  "Qiniu",
+  "FennoAI",
+  "ZetaAPI",
+  "TeamoRouter",
+  "Amux",
+  "Code0",
+  "NekoCode",
+  "火山Agentplan",
+  "BytePlus",
   {
     name: "DouBaoSeed",
     ...vendorMeta("DouBaoSeed"),
@@ -475,136 +386,12 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     },
     templateValues: apiKeyTemplate(),
   },
-  {
-    name: "CCSub",
-    ...vendorMeta("CCSub"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "CCSub",
-      options: {
-        baseURL: "https://www.ccsub.net/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "SubRouter",
-    ...vendorMeta("SubRouter"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "SubRouter",
-      options: {
-        baseURL: "https://subrouter.ai/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "Unity2.ai",
-    ...vendorMeta("Unity2.ai"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "Unity2.ai",
-      options: {
-        baseURL: "https://api.unity2.ai/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "DeepSeek",
-    websiteUrl: "https://platform.deepseek.com",
-    apiKeyUrl: "https://platform.deepseek.com/api_keys",
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      options: {
-        baseURL: "https://api.deepseek.com/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "deepseek-v4-pro": { name: "DeepSeek V4 Pro" },
-        "deepseek-v4-flash": { name: "DeepSeek V4 Flash" },
-      },
-    },
-    category: "cn_official",
-    icon: "deepseek",
-    iconColor: "#1E88E5",
-    templateValues: apiKeyTemplate("sk-..."),
-  },
-  {
-    name: "Zhipu GLM",
-    ...vendorMeta("Zhipu GLM"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "Zhipu GLM",
-      options: {
-        baseURL: "https://open.bigmodel.cn/api/coding/paas/v4",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "glm-5.1": { name: "GLM-5.1" },
-      },
-    },
-    templateValues: {
-      baseURL: {
-        label: "Base URL",
-        placeholder: "https://open.bigmodel.cn/api/coding/paas/v4",
-        defaultValue: "https://open.bigmodel.cn/api/coding/paas/v4",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-  },
-  {
-    name: "Zhipu GLM en",
-    ...vendorMeta("Zhipu GLM en"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "Zhipu GLM en",
-      options: {
-        baseURL: "https://api.z.ai/api/coding/paas/v4",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "glm-5.1": { name: "GLM-5.1" },
-      },
-    },
-    templateValues: {
-      baseURL: {
-        label: "Base URL",
-        placeholder: "https://api.z.ai/api/coding/paas/v4",
-        defaultValue: "https://api.z.ai/api/coding/paas/v4",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-  },
+  "CCSub",
+  "SubRouter",
+  "Unity2.ai",
+  ["DeepSeek", { name: false }],
+  "Zhipu GLM",
+  "Zhipu GLM en",
   {
     name: "Bailian",
     ...vendorMeta("Bailian"),
@@ -632,132 +419,10 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       },
     },
   },
-  {
-    name: "Kimi",
-    ...vendorMeta("Kimi"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "Kimi",
-      options: {
-        baseURL: "https://api.moonshot.cn/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "kimi-k2.7-code": { name: "Kimi K2.7 Code" },
-      },
-    },
-    templateValues: {
-      baseURL: {
-        label: "Base URL",
-        placeholder: "https://api.moonshot.cn/v1",
-        defaultValue: "https://api.moonshot.cn/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-  },
-  {
-    name: "Kimi For Coding",
-    primePartner: true,
-    websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
-    apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "Kimi For Coding",
-      options: {
-        baseURL: "https://api.kimi.com/coding/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "kimi-for-coding": { name: "Kimi For Coding" },
-      },
-    },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
-    templateValues: {
-      baseURL: {
-        label: "Base URL",
-        placeholder: "https://api.kimi.com/coding/v1",
-        defaultValue: "https://api.kimi.com/coding/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-  },
-  {
-    name: "StepFun",
-    websiteUrl: "https://platform.stepfun.com/step-plan",
-    apiKeyUrl: "https://platform.stepfun.com/interface-key",
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "StepFun",
-      options: {
-        baseURL: "https://api.stepfun.com/step_plan/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "step-3.5-flash-2603": { name: "Step 3.5 Flash 2603" },
-        "step-3.5-flash": { name: "Step 3.5 Flash" },
-      },
-    },
-    category: "cn_official",
-    icon: "stepfun",
-    iconColor: "#16D6D2",
-    templateValues: {
-      baseURL: {
-        label: "Base URL",
-        placeholder: "https://api.stepfun.com/step_plan/v1",
-        defaultValue: "https://api.stepfun.com/step_plan/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "step-...",
-        editorValue: "",
-      },
-    },
-  },
-  {
-    name: "StepFun en",
-    ...vendorMeta("StepFun en"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "StepFun en",
-      options: {
-        baseURL: "https://api.stepfun.ai/step_plan/v1",
-        apiKey: "",
-      },
-      models: {
-        "step-3.5-flash-2603": { name: "Step 3.5 Flash 2603" },
-        "step-3.5-flash": { name: "Step 3.5 Flash" },
-      },
-    },
-    templateValues: {
-      baseURL: {
-        label: "Base URL",
-        placeholder: "https://api.stepfun.ai/step_plan/v1",
-        defaultValue: "https://api.stepfun.ai/step_plan/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "step-...",
-        editorValue: "",
-      },
-    },
-  },
+  "Kimi",
+  ["Kimi For Coding", { npm: "@ai-sdk/anthropic" }],
+  "StepFun",
+  ["StepFun en", { setCacheKey: false }],
   {
     name: "StepFun Step Plan",
     websiteUrl: "https://platform.stepfun.com/docs/zh/step-plan/overview",
@@ -779,35 +444,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     iconColor: "#005AFF",
     templateValues: apiKeyTemplate("step-..."),
   },
-  {
-    name: "ModelScope",
-    ...vendorMeta("ModelScope"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "ModelScope",
-      options: {
-        baseURL: "https://api-inference.modelscope.cn/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "ZhipuAI/GLM-5.1": { name: "GLM-5.1" },
-      },
-    },
-    templateValues: {
-      baseURL: {
-        label: "Base URL",
-        placeholder: "https://api-inference.modelscope.cn/v1",
-        defaultValue: "https://api-inference.modelscope.cn/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-  },
+  "ModelScope",
   {
     name: "KAT-Coder",
     ...vendorMeta("KAT-Coder"),
@@ -878,48 +515,8 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       },
     },
   },
-  {
-    name: "MiniMax",
-    ...vendorMeta("MiniMax"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "MiniMax",
-      options: {
-        baseURL: "https://api.minimaxi.com/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "MiniMax-M2.7": { name: "MiniMax M2.7" },
-      },
-    },
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "MiniMax en",
-    ...vendorMeta("MiniMax en"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "MiniMax en",
-      options: {
-        baseURL: "https://api.minimax.io/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "MiniMax-M2.7": { name: "MiniMax M2.7" },
-      },
-    },
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-    templateValues: apiKeyTemplate(),
-  },
+  "MiniMax",
+  "MiniMax en",
   {
     name: "BaiLing",
     ...vendorMeta("BaiLing"),
@@ -989,7 +586,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     },
     templateValues: apiKeyTemplate("tp-...", "Token Plan API Key"),
   },
-
   {
     name: "OpenCode Go",
     ...vendorMeta("OpenCode Go"),
@@ -1011,105 +607,11 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     },
     templateValues: apiKeyTemplate(),
   },
-  {
-    name: "AiHubMix",
-    ...vendorMeta("AiHubMix"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "AiHubMix",
-      options: {
-        baseURL: "https://aihubmix.com/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "claude-opus-4-8": { name: "Claude Opus 4.8" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "CherryIN",
-    ...vendorMeta("CherryIN"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "CherryIN",
-      options: {
-        baseURL: "https://open.cherryin.net/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "anthropic/claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "anthropic/claude-opus-4.8": { name: "Claude Opus 4.8" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "DMXAPI",
-    ...vendorMeta("DMXAPI"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "DMXAPI",
-      options: {
-        baseURL: "https://www.dmxapi.cn/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "claude-opus-4-8": { name: "Claude Opus 4.8" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "OpenRouter",
-    websiteUrl: "https://openrouter.ai",
-    apiKeyUrl: "https://openrouter.ai/keys",
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "OpenRouter",
-      options: {
-        baseURL: "https://openrouter.ai/api/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "anthropic/claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "anthropic/claude-opus-4.8": { name: "Claude Opus 4.8" },
-      },
-    },
-    category: "aggregator",
-    icon: "openrouter",
-    iconColor: "#6566F1",
-    templateValues: apiKeyTemplate("sk-or-..."),
-  },
-  {
-    name: "TheRouter",
-    ...vendorMeta("TheRouter"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "TheRouter",
-      options: {
-        baseURL: "https://api.therouter.ai/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "anthropic/claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "openai/gpt-5.3-codex": { name: "GPT-5.3 Codex" },
-        "openai/gpt-5.2": { name: "GPT-5.2" },
-        "google/gemini-3.5-flash": {
-          name: "Gemini 3.5 Flash",
-        },
-        "qwen/qwen3-coder-480b": { name: "Qwen3 Coder 480B" },
-      },
-    },
-    templateValues: apiKeyTemplate("sk-..."),
-  },
+  ["AiHubMix", { baseURL: "https://aihubmix.com/v1" }],
+  ["CherryIN", { baseURL: "https://open.cherryin.net/v1" }],
+  ["DMXAPI", { baseURL: "https://www.dmxapi.cn/v1" }],
+  ["OpenRouter", { npm: "@ai-sdk/anthropic" }],
+  "TheRouter",
   {
     name: "Novita AI",
     ...vendorMeta("Novita AI"),
@@ -1144,150 +646,14 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     },
     templateValues: apiKeyTemplate(),
   },
-  {
-    name: "PIPELLM",
-    ...vendorMeta("PIPELLM"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "PIPELLM",
-      options: {
-        baseURL: "https://cc-api.pipellm.ai",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-opus-4-8": { name: "claude-opus-4-8" },
-        "claude-sonnet-5": { name: "claude-sonnet-5" },
-        "claude-haiku-4-5-20251001": { name: "claude-haiku-4-5-20251001" },
-      },
-    },
-    templateValues: apiKeyTemplate("pipe-..."),
-  },
-
-  {
-    name: "PackyCode",
-    ...vendorMeta("PackyCode"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "PackyCode",
-      options: {
-        baseURL: "https://www.packyapi.com/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "claude-opus-4-8": { name: "Claude Opus 4.8" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "APIKEY.FUN",
-    ...vendorMeta("APIKEY.FUN"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "APIKEY.FUN",
-      options: {
-        baseURL: "https://api.apikey.fun/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-opus-4-8": { name: "Claude Opus 4.8" },
-        "claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "claude-haiku-4-5": { name: "Claude Haiku 4.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "APINebula",
-    ...vendorMeta("APINebula"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "APINebula",
-      options: {
-        baseURL: "https://apinebula.com/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.5": { name: "GPT-5.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "AtlasCloud",
-    ...vendorMeta("AtlasCloud"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "AtlasCloud",
-      options: {
-        baseURL: "https://api.atlascloud.ai/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "zai-org/glm-5.1": { name: "GLM 5.1" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "SudoCode",
-    ...vendorMeta("SudoCode"),
-    settingsConfig: {
-      npm: "@ai-sdk/openai",
-      name: "SudoCode",
-      options: {
-        baseURL: "https://api.sudocode.chat/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "gpt-5.6-sol": { name: "GPT-5.6 Sol" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "Cubence",
-    ...vendorMeta("Cubence"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "Cubence",
-      options: {
-        baseURL: "https://api.cubence.com/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "claude-opus-4-8": { name: "Claude Opus 4.8" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "AIGoCode",
-    ...vendorMeta("AIGoCode"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "AIGoCode",
-      options: {
-        baseURL: "https://api.aigocode.com",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "claude-opus-4-8": { name: "Claude Opus 4.8" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
+  "PIPELLM",
+  ["PackyCode", { baseURL: "https://www.packyapi.com/v1" }],
+  ["APIKEY.FUN", { baseURL: "https://api.apikey.fun/v1" }],
+  "APINebula",
+  "AtlasCloud",
+  "SudoCode",
+  ["Cubence", { baseURL: "https://api.cubence.com/v1" }],
+  "AIGoCode",
   {
     name: "RightCode",
     ...vendorMeta("RightCode"),
@@ -1323,80 +689,10 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     },
     templateValues: apiKeyTemplate(),
   },
-  {
-    name: "ClaudeCN",
-    ...vendorMeta("ClaudeCN"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "ClaudeCN",
-      options: {
-        baseURL: "https://claudecn.top",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "claude-opus-4-8": { name: "Claude Opus 4.8" },
-        "claude-haiku-4-5": { name: "Claude Haiku 4.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "RunAPI",
-    ...vendorMeta("RunAPI"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "RunAPI",
-      options: {
-        baseURL: "https://runapi.co",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "claude-opus-4-8": { name: "Claude Opus 4.8" },
-        "claude-haiku-4-5": { name: "Claude Haiku 4.5" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "CrazyRouter",
-    ...vendorMeta("CrazyRouter"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "CrazyRouter",
-      options: {
-        baseURL: "https://cn.crazyrouter.com",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "claude-opus-4-8": { name: "Claude Opus 4.8" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
-  {
-    name: "SSSAiCode",
-    ...vendorMeta("SSSAiCode"),
-    settingsConfig: {
-      npm: "@ai-sdk/anthropic",
-      name: "SSSAiCode",
-      options: {
-        baseURL: "https://node-hk.sssaicodeapi.com/api/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "claude-sonnet-5": { name: "Claude Sonnet 5" },
-        "claude-opus-4-8": { name: "Claude Opus 4.8" },
-      },
-    },
-    templateValues: apiKeyTemplate(),
-  },
+  "ClaudeCN",
+  "RunAPI",
+  ["CrazyRouter", { baseURL: "https://cn.crazyrouter.com" }],
+  ["SSSAiCode", { baseURL: "https://node-hk.sssaicodeapi.com/api/v1" }],
   {
     name: "Micu",
     ...vendorMeta("Micu"),
@@ -1526,3 +822,14 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     isCustomTemplate: true,
   },
 ];
+
+export const opencodeProviderPresets: OpenCodeProviderPreset[] =
+  OPENCODE_PRESETS.map((entry) => {
+    if (typeof entry === "object" && !Array.isArray(entry)) return entry;
+    const [name, override] = typeof entry === "string" ? [entry] : entry;
+    const preset = openclawPresetByName.get(name);
+    if (!preset) {
+      throw new Error(`OpenCode preset "${name}" has no OpenClaw preset`);
+    }
+    return toOpenCodePreset(preset, override);
+  });
