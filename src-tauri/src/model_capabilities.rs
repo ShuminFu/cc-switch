@@ -6,7 +6,9 @@
 //! 1. the provider's own declaration (`modelCatalog.models`, `modelCatalog`
 //!    or `models` in its settings);
 //! 2. metadata reported by the provider's model list (`model_fetch`), kept
-//!    in memory per model;
+//!    per (provider, model) with a model-only fallback, capped, and persisted
+//!    with a TTL in `learned_model_capabilities` (CCS-1316): one model id can
+//!    have different context windows on different gateways;
 //! 3. the shipped table `resources/model_capabilities.json`;
 //! 4. capability fields of pricing entries (built-in pricing data and
 //!    signed pricing updates, CCS-310).
@@ -159,11 +161,69 @@ fn shipped() -> &'static HashMap<String, ModelCapabilities> {
     )
 }
 
+/// Most model-list entries kept (in memory and in the table).
+pub const MAX_LEARNED: usize = 4096;
+/// Model-list metadata older than this is ignored and pruned.
+pub const LEARNED_TTL_SECS: i64 = 30 * 86_400;
+
+/// Model-list metadata of one (provider, model); provider `""` is the
+/// model-only fallback.
+#[derive(Debug, Clone, Copy)]
+struct FetchedEntry {
+    caps: ModelCapabilities,
+    /// Epoch seconds of the last report.
+    at: i64,
+}
+
+/// Key of [`Learned::fetched`]: (provider id or `""`, normalized model).
+type FetchedKey = (String, String);
+
 /// Capabilities learned at run time: model-list metadata and pricing data.
 #[derive(Default)]
 struct Learned {
-    fetched: HashMap<String, ModelCapabilities>,
+    fetched: HashMap<FetchedKey, FetchedEntry>,
     pricing: HashMap<String, ModelCapabilities>,
+    /// Entries changed since the last [`persist_learned`].
+    dirty: std::collections::HashSet<FetchedKey>,
+    /// Whether the table was read ([`load_learned`]).
+    loaded: bool,
+}
+
+impl Learned {
+    fn fresh(&self, provider: &str, key: &str, now: i64) -> Option<ModelCapabilities> {
+        self.fetched
+            .get(&(provider.to_string(), key.to_string()))
+            .filter(|e| now - e.at < LEARNED_TTL_SECS)
+            .map(|e| e.caps)
+    }
+
+    /// Stores (merges) an entry, evicting the oldest one beyond
+    /// [`MAX_LEARNED`].
+    fn put(&mut self, key: FetchedKey, caps: ModelCapabilities, at: i64) {
+        let entry = self.fetched.entry(key.clone()).or_insert(FetchedEntry {
+            caps: ModelCapabilities::default(),
+            at,
+        });
+        entry.caps = caps.or(entry.caps);
+        entry.at = entry.at.max(at);
+        self.dirty.insert(key);
+        while self.fetched.len() > MAX_LEARNED {
+            let Some(oldest) = self
+                .fetched
+                .iter()
+                .min_by_key(|(_, e)| e.at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.fetched.remove(&oldest);
+            self.dirty.remove(&oldest);
+        }
+    }
+}
+
+fn now_secs() -> i64 {
+    chrono::Utc::now().timestamp()
 }
 
 fn learned() -> &'static RwLock<Learned> {
@@ -207,33 +267,127 @@ pub fn merge_pricing_document(document: &[u8]) -> usize {
 }
 
 /// Remembers what a provider's model list reported about `model`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn record_fetched(model: &str, caps: ModelCapabilities) {
+    record_fetched_for(None, model, caps);
+}
+
+/// Remembers what the model list of `provider` (when known) reported about
+/// `model`: under (provider, model) and as the model-only fallback
+/// (CCS-1316).
+pub fn record_fetched_for(provider: Option<&str>, model: &str, caps: ModelCapabilities) {
     if caps.is_empty() || model.trim().is_empty() {
         return;
     }
+    let key = table_key(model);
+    let now = now_secs();
     let mut learned = learned().write().unwrap_or_else(|e| e.into_inner());
-    let entry = learned.fetched.entry(table_key(model)).or_default();
-    *entry = caps.or(*entry);
+    if let Some(provider) = provider.map(str::trim).filter(|p| !p.is_empty()) {
+        learned.put((provider.to_string(), key.clone()), caps, now);
+    }
+    learned.put((String::new(), key), caps, now);
 }
 
 /// Capabilities of `model` from the model-independent sources (model-list
 /// metadata, shipped table, pricing data) — without a provider declaration.
 pub fn registry_capabilities(model: &str) -> ModelCapabilities {
+    registry_capabilities_for(None, model)
+}
+
+/// [`registry_capabilities`] as served by `provider`: what its own model
+/// list reported comes first (CCS-1316), then the model-only sources.
+pub fn registry_capabilities_for(provider: Option<&str>, model: &str) -> ModelCapabilities {
     let key = table_key(model);
+    let now = now_secs();
     let learned = learned().read().unwrap_or_else(|e| e.into_inner());
-    learned
-        .fetched
-        .get(&key)
-        .copied()
-        .unwrap_or_default()
+    let own = provider
+        .and_then(|p| learned.fresh(p, &key, now))
+        .unwrap_or_default();
+    own.or(learned.fresh("", &key, now).unwrap_or_default())
         .or(shipped().get(&key).copied().unwrap_or_default())
         .or(learned.pricing.get(&key).copied().unwrap_or_default())
 }
 
+/// Reads the persisted model-list metadata once per process (CCS-1316);
+/// entries past [`LEARNED_TTL_SECS`] are skipped. Values recorded since
+/// start win over stored ones.
+pub fn load_learned(db: &crate::database::Database) {
+    {
+        let mut learned = learned().write().unwrap_or_else(|e| e.into_inner());
+        if learned.loaded {
+            return;
+        }
+        learned.loaded = true;
+    }
+    merge_stored(db);
+}
+
+/// Adds the stored, unexpired entries to memory (entries already in memory
+/// win).
+fn merge_stored(db: &crate::database::Database) {
+    let rows = match db.load_learned_capabilities(now_secs() - LEARNED_TTL_SECS, MAX_LEARNED) {
+        Ok(rows) => rows,
+        Err(e) => {
+            log::warn!("[Capabilities] reading learned capabilities failed: {e}");
+            return;
+        }
+    };
+    let mut learned = learned().write().unwrap_or_else(|e| e.into_inner());
+    for (provider, model, raw, at) in rows {
+        let Ok(caps) = serde_json::from_str::<ModelCapabilities>(&raw) else {
+            continue;
+        };
+        let key = (provider, model);
+        if learned.fetched.contains_key(&key) {
+            continue;
+        }
+        learned.fetched.insert(key, FetchedEntry { caps, at });
+    }
+}
+
+/// Writes the entries changed since the last call and prunes the table
+/// (TTL and [`MAX_LEARNED`]).
+pub fn persist_learned(db: &crate::database::Database) -> Result<(), crate::error::AppError> {
+    let rows: Vec<(String, String, String, i64)> = {
+        let mut learned = learned().write().unwrap_or_else(|e| e.into_inner());
+        let dirty = std::mem::take(&mut learned.dirty);
+        dirty
+            .into_iter()
+            .filter_map(|key| {
+                let entry = learned.fetched.get(&key)?;
+                let raw = serde_json::to_string(&entry.caps).ok()?;
+                Some((key.0, key.1, raw, entry.at))
+            })
+            .collect()
+    };
+    db.store_learned_capabilities(&rows, now_secs() - LEARNED_TTL_SECS, MAX_LEARNED)
+}
+
+/// Forgets the in-memory entries of `model` (a simulated restart).
+#[cfg(test)]
+fn forget_model_for_test(model: &str) {
+    let key = table_key(model);
+    let mut learned = learned().write().unwrap_or_else(|e| e.into_inner());
+    learned.fetched.retain(|(_, m), _| *m != key);
+    learned.dirty.retain(|(_, m)| *m != key);
+}
+
 /// Capabilities of `model` as served by a provider with `settings`:
 /// the provider's declaration first, then the registry.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn capabilities_for(settings: &Value, model: &str) -> ModelCapabilities {
     declared_capabilities(settings, model).or(registry_capabilities(model))
+}
+
+/// [`capabilities_for`] of provider `provider_id`: its declaration, then
+/// what its own model list reported (CCS-1316), then the model-only
+/// sources.
+pub fn capabilities_for_provider(
+    provider_id: &str,
+    settings: &Value,
+    model: &str,
+) -> ModelCapabilities {
+    declared_capabilities(settings, model).or(registry_capabilities_for(Some(provider_id), model))
 }
 
 /// Image-input capability shared by Codex catalog generation and proxy request
@@ -517,6 +671,73 @@ mod tests {
             registry_capabilities("fetched-model-q").context_window,
             Some(32_768)
         );
+    }
+
+    /// CCS-1316 AC: one model id with different windows on two providers
+    /// resolves per provider (the model-only fallback serves the rest), and
+    /// the values survive a restart through the table.
+    #[test]
+    fn capabilities_are_learned_per_provider_and_persisted() {
+        let db = crate::database::Database::memory().unwrap();
+        let window = |w: u64| ModelCapabilities {
+            context_window: Some(w),
+            ..Default::default()
+        };
+        record_fetched_for(Some("gw-a"), "shared-model-1316", window(32_000));
+        record_fetched_for(Some("gw-b"), "shared-model-1316", window(200_000));
+        let of = |p: Option<&str>| registry_capabilities_for(p, "shared-model-1316").context_window;
+        assert_eq!(of(Some("gw-a")), Some(32_000));
+        assert_eq!(of(Some("gw-b")), Some(200_000));
+        assert!(of(None).is_some(), "model-only fallback");
+        assert_eq!(of(Some("gw-c")), of(None));
+        persist_learned(&db).unwrap();
+
+        // A restart: memory is empty until the table is read.
+        forget_model_for_test("shared-model-1316");
+        assert_eq!(of(Some("gw-a")), None);
+        merge_stored(&db);
+        assert_eq!(of(Some("gw-a")), Some(32_000));
+        assert_eq!(of(Some("gw-b")), Some(200_000));
+
+        // Expired rows are neither loaded nor kept.
+        db.store_learned_capabilities(
+            &[(
+                "gw-old".into(),
+                table_key("shared-model-1316"),
+                serde_json::to_string(&window(1)).unwrap(),
+                now_secs() - LEARNED_TTL_SECS - 10,
+            )],
+            now_secs() - LEARNED_TTL_SECS,
+            MAX_LEARNED,
+        )
+        .unwrap();
+        forget_model_for_test("shared-model-1316");
+        merge_stored(&db);
+        assert_eq!(of(Some("gw-old")), of(None));
+        assert_eq!(of(None), Some(200_000), "the newest report is the fallback");
+        forget_model_for_test("shared-model-1316");
+    }
+
+    #[test]
+    fn learned_entries_are_capped() {
+        let mut learned = Learned::default();
+        for i in 0..(MAX_LEARNED + 10) {
+            learned.put(
+                ("p".into(), format!("m{i}")),
+                ModelCapabilities {
+                    tools: Some(true),
+                    ..Default::default()
+                },
+                i as i64,
+            );
+        }
+        assert_eq!(learned.fetched.len(), MAX_LEARNED);
+        assert!(!learned
+            .fetched
+            .contains_key(&("p".to_string(), "m0".to_string())));
+        assert!(learned
+            .fetched
+            .contains_key(&("p".to_string(), format!("m{}", MAX_LEARNED + 9))));
     }
 
     #[test]

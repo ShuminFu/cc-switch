@@ -200,6 +200,8 @@ pub struct RouteOverrides {
     /// Upstream API format for Claude-app providers (not for managed-auth
     /// providers, whose format is fixed).
     pub api_format: Option<crate::proxy::kinds::ApiFormat>,
+    /// Limit-queue priority a routing rule set (CCS-1314).
+    pub priority: crate::proxy::routing::limits::RequestPriority,
 }
 
 impl RequestForwarder {

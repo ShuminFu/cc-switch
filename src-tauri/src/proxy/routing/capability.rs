@@ -6,7 +6,9 @@
 //! open), and when every candidate would be skipped they are all kept: the
 //! upstream decides, as before.
 
-use crate::model_capabilities::{capabilities_for, registry_capabilities, ModelCapabilities};
+use crate::model_capabilities::{
+    capabilities_for_provider, registry_capabilities_for, ModelCapabilities,
+};
 use crate::provider::Provider;
 
 /// What a request needs from a model.
@@ -80,10 +82,12 @@ pub fn check_with(
     if model.trim().is_empty() {
         return None;
     }
+    // CCS-1316: what this provider's own model list reported comes before
+    // the model-only sources.
     let caps = if declares {
-        capabilities_for(&provider.settings_config, &model)
+        capabilities_for_provider(&provider.id, &provider.settings_config, &model)
     } else {
-        registry_capabilities(&model)
+        registry_capabilities_for(Some(&provider.id), &model)
     };
     missing(&caps, needs, &model)
 }

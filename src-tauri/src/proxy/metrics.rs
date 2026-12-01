@@ -16,6 +16,7 @@
 //! (CCS-1108).
 
 pub mod prometheus;
+pub mod routing;
 
 use serde::Serialize;
 use std::collections::HashMap;

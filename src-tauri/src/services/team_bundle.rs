@@ -923,6 +923,7 @@ mod tests {
                     model: Some("upstream-large".into()),
                     api_format: None,
                     strategy: None,
+                    priority: None,
                 }],
                 aliases: vec![ModelAlias {
                     alias: "fast".into(),

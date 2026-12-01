@@ -56,6 +56,18 @@ pub fn emit_budget_alert<T: serde::Serialize + Clone>(alert: &T) {
     }
 }
 
+pub const EVENT_LOW_BALANCE: &str = "low-balance";
+
+/// A provider's prepaid balance fell below its routing threshold
+/// (CCS-1307).
+pub fn emit_low_balance<T: serde::Serialize + Clone>(alert: &T) {
+    if let Some(handle) = APP_HANDLE.get() {
+        if let Err(e) = handle.emit(EVENT_LOW_BALANCE, alert.clone()) {
+            log::warn!("emit {EVENT_LOW_BALANCE} failed: {e}");
+        }
+    }
+}
+
 /// A provider's health record was updated (debounced).
 pub fn emit_provider_health_changed() {
     if APP_HANDLE.get().is_none() {
