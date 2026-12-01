@@ -110,13 +110,16 @@ pub async fn upload_with_conflict_check(
 
     // 原子上传（SYNC-04）：先传内容寻址文件，manifest 最后写。中途失败时远端的
     // manifest 仍指向上一份完整快照，其他设备照常可下载。
-    let previous = match fetch_remote_snapshot(settings, &auth, RemoteLayout::Current).await {
-        Ok(found) => found,
-        Err(e) => {
-            log::debug!("[WebDAV] previous manifest unreadable, uploading without reuse: {e}");
-            None
-        }
-    };
+    let (previous, remote_unreadable) =
+        match fetch_remote_snapshot(settings, &auth, RemoteLayout::Current).await {
+            Ok(found) => (found, false),
+            Err(e) => {
+                log::debug!("[WebDAV] previous manifest unreadable, uploading without reuse: {e}");
+                (None, true)
+            }
+        };
+    // 合并设备列表并按远端设备能力选择加密格式（SYNC-10）
+    snapshot.seal_for_upload(previous.as_ref().map(|s| &s.manifest), remote_unreadable)?;
     // 跨设备用量（SYNC-F4）：合并进远端 usage.json，或原样保留其他设备的数据
     let prev_manifest = previous.as_ref().map(|s| &s.manifest);
     let prev_usage = match prev_manifest {
@@ -227,8 +230,8 @@ pub async fn download(
 
     validate_manifest_compat(&snapshot.manifest, snapshot.layout)?;
 
-    // Download and verify artifacts（skills.zip 流式写入临时文件，SYNC-10）
-    let db_sql = download_and_verify(
+    // Download and verify artifacts（流式写入临时文件，SYNC-10）
+    let db_sql = download_and_verify_to_file(
         settings,
         &auth,
         snapshot.layout,
@@ -246,9 +249,9 @@ pub async fn download(
     .await?;
 
     // 加密快照先解密（FEAT-12）；口令缺失或错误时在改动任何本地数据前失败
-    let db_sql = crate::services::sync_protocol::decrypt_downloaded(
+    crate::services::sync_protocol::decrypt_downloaded(
         &snapshot.manifest,
-        db_sql,
+        &db_sql,
         &skills_zip,
         crate::services::sync_protocol::configured_sync_passphrase().as_deref(),
     )?;
@@ -362,7 +365,7 @@ pub(crate) async fn restore_snapshot(
         source: e,
     })?;
     validate_manifest_compat(&manifest, RemoteLayout::Current)?;
-    let db_sql = download_and_verify(
+    let db_sql = download_and_verify_to_file(
         settings,
         &auth,
         RemoteLayout::Current,
@@ -378,9 +381,9 @@ pub(crate) async fn restore_snapshot(
         &manifest.artifacts,
     )
     .await?;
-    let db_sql = crate::services::sync_protocol::decrypt_downloaded(
+    crate::services::sync_protocol::decrypt_downloaded(
         &manifest,
-        db_sql,
+        &db_sql,
         &skills_zip,
         crate::services::sync_protocol::configured_sync_passphrase().as_deref(),
     )?;

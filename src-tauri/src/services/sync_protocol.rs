@@ -30,6 +30,18 @@ pub(crate) const SECRETS_STRIPPED: &str = "stripped";
 /// 选择性同步（SYNC-F2）的部分快照声明的协议版本。不认识 `categories` 的旧版客户端
 /// 只接受 v2 / v3，会拒绝部分快照，而不是把缺失的类别当作“已删除”清空本机数据。
 pub(crate) const PROTOCOL_VERSION_PARTIAL: u32 = PROTOCOL_VERSION + 2;
+/// 分块流式加密（SYNC-10，v2）快照至少声明的协议版本：只接受 v2 的旧版客户端
+/// （早于 FEAT-12，不认识加密字段）据此拒绝，而不是把密文当 SQL；认识 v3 的客户端
+/// 都会检查 `encryption`，遇到不认识的方案明确报 `sync.encryption_unsupported`。
+pub(crate) const PROTOCOL_VERSION_STREAM_ENCRYPTED: u32 = PROTOCOL_VERSION_SECRETS_STRIPPED;
+/// 本客户端写入 manifest 的能力标记（SYNC-10）：能读取分块流式加密（v2）。
+pub(crate) const CAP_STREAM_ENCRYPTION: &str = "stream-encryption-v2";
+/// 本客户端的全部能力
+pub(crate) const CLIENT_CAPABILITIES: &[&str] = &[CAP_STREAM_ENCRYPTION];
+/// 设备列表中超过这么多天没有上传的设备不再影响格式选择（SYNC-10）
+const PEER_STALE_DAYS: i64 = 180;
+/// 设备列表上限（来自远端，不可信）
+const MAX_SYNC_DEVICES: usize = 64;
 pub(crate) const DB_COMPAT_VERSION: u32 = 6;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
@@ -104,6 +116,111 @@ pub(crate) struct SyncManifest {
     /// `manifest-<sha>.json`，其引用的文件在它被移出历史之前不会被清理。旧版客户端忽略该字段。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<SnapshotRef>,
+    /// 写这份 manifest 的客户端的能力（SYNC-10）。旧版客户端没有该字段，
+    /// 据此可知远端最近一次是旧版客户端写的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// 最近向该远端上传过的设备及其能力（SYNC-10）。每次上传时合并：旧版客户端
+    /// 上传会丢掉该字段，此时把它作为无能力的设备补记回来。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<SyncDevice>,
+}
+
+/// 设备列表中的一项（SYNC-10）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncDevice {
+    pub device_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// 该设备最近一次上传的时间（RFC 3339）
+    #[serde(default)]
+    pub last_seen: String,
+}
+
+impl SyncDevice {
+    fn can_read_stream_encryption(&self) -> bool {
+        self.capabilities.iter().any(|c| c == CAP_STREAM_ENCRYPTION)
+    }
+}
+
+/// 本次上传要写入的设备列表：远端列表去掉过期项，补记远端 manifest 的写入者
+/// （旧版客户端写的 manifest 没有能力字段，记为无能力），再更新本机。
+pub(crate) fn merge_sync_devices(
+    previous: Option<&SyncManifest>,
+    me: &str,
+    now: chrono::DateTime<Utc>,
+) -> Vec<SyncDevice> {
+    let mut devices: Vec<SyncDevice> = Vec::new();
+    let upsert = |devices: &mut Vec<SyncDevice>, d: SyncDevice| {
+        devices.retain(|x| x.device_name != d.device_name);
+        devices.push(d);
+    };
+    if let Some(prev) = previous {
+        for d in prev.devices.iter().take(MAX_SYNC_DEVICES) {
+            if let Some(name) = normalize_device_name(&d.device_name) {
+                upsert(
+                    &mut devices,
+                    SyncDevice {
+                        device_name: name,
+                        ..d.clone()
+                    },
+                );
+            }
+        }
+        if let Some(name) = normalize_device_name(&prev.device_name) {
+            upsert(
+                &mut devices,
+                SyncDevice {
+                    device_name: name,
+                    app_version: prev.app_version.clone(),
+                    capabilities: prev.capabilities.clone(),
+                    last_seen: prev.created_at.clone(),
+                },
+            );
+        }
+    }
+    let cutoff = now - chrono::Duration::days(PEER_STALE_DAYS);
+    devices.retain(|d| {
+        chrono::DateTime::parse_from_rfc3339(&d.last_seen)
+            .map(|t| t.with_timezone(&Utc) >= cutoff)
+            // 时间无法解析：保守起见保留
+            .unwrap_or(true)
+    });
+    upsert(
+        &mut devices,
+        SyncDevice {
+            device_name: me.to_string(),
+            app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            capabilities: CLIENT_CAPABILITIES.iter().map(|c| c.to_string()).collect(),
+            last_seen: now.to_rfc3339(),
+        },
+    );
+    devices.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+    devices.truncate(MAX_SYNC_DEVICES);
+    devices.sort_by(|a, b| a.device_name.cmp(&b.device_name));
+    devices
+}
+
+/// 加密格式选择（SYNC-10）：只有设备列表中除本机外的每台设备都能读取 v2 时才写
+/// v2，否则继续写 v1。远端 manifest 存在但读不出来时保守地写 v1。
+pub(crate) fn choose_encryption_scheme(
+    devices: &[SyncDevice],
+    me: &str,
+    remote_unreadable: bool,
+) -> crate::services::sync_crypto::Scheme {
+    use crate::services::sync_crypto::Scheme;
+    let all_capable = devices
+        .iter()
+        .filter(|d| d.device_name != me)
+        .all(SyncDevice::can_read_stream_encryption);
+    if all_capable && !remote_unreadable {
+        Scheme::V2
+    } else {
+        Scheme::V1
+    }
 }
 
 /// 历史快照条目（SYNC-F3）
@@ -175,7 +292,8 @@ pub(crate) struct ArtifactMeta {
 
 pub(crate) struct LocalSnapshot {
     pub manifest: SyncManifest,
-    pub db_sql: Vec<u8>,
+    /// 数据库导出在临时文件中，上传时流式读取（SYNC-10）
+    pub db_sql: tempfile::TempPath,
     /// skills.zip 保存在临时文件中，上传时流式读取（SYNC-10）
     pub skills_zip: tempfile::TempPath,
     pub manifest_bytes: Vec<u8>,
@@ -184,6 +302,9 @@ pub(crate) struct LocalSnapshot {
     pub snapshot_id: String,
     /// 跨设备用量汇总（SYNC-F4）；None = 本次不上传新的 usage.json
     pub usage_json: Option<Vec<u8>>,
+    /// 待加密的同步口令（FEAT-12）。加密格式要看远端设备列表才能决定（SYNC-10），
+    /// 由 [`LocalSnapshot::seal_for_upload`] 取走；未取走时拒绝规划上传。
+    pub passphrase: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,12 +339,25 @@ pub(crate) fn build_local_snapshot_with(
 ) -> Result<LocalSnapshot, AppError> {
     // 关闭的类别不导出（SYNC-F2）
     let extra_skip = categories.export_skip_tables();
-    let sql_string = if strip_secrets {
-        db.export_sql_string_for_sync_stripped_with(&extra_skip)?
-    } else {
-        db.export_sql_string_for_sync_with(&extra_skip)?
-    };
-    let db_sql = sql_string.into_bytes();
+    // 数据库导出直接写入临时文件（SYNC-10），不在内存中拼出整个 SQL
+    let db_sql = tempfile::NamedTempFile::new()
+        .map_err(|e| {
+            io_context_localized(
+                "sync.snapshot_tmpdir_failed",
+                "创建快照临时文件失败",
+                "Failed to create temporary file for snapshot",
+                e,
+            )
+        })?
+        .into_temp_path();
+    {
+        let file = std::fs::File::create(&db_sql).map_err(|e| AppError::io(&db_sql, e))?;
+        let mut out =
+            std::io::BufWriter::with_capacity(crate::services::sync_stream::CHUNK_SIZE, file);
+        db.export_sql_for_sync_to(&mut out, &extra_skip, strip_secrets)?;
+        std::io::Write::flush(&mut out).map_err(|e| AppError::io(&db_sql, e))?;
+    }
+    let (db_sha, db_size) = crate::services::sync_stream::sha256_file(&db_sql)?;
 
     // Pack skills into deterministic ZIP（留在临时文件里，不读入内存，SYNC-10）
     let skills_zip = tempfile::NamedTempFile::new()
@@ -249,8 +383,8 @@ pub(crate) fn build_local_snapshot_with(
     artifacts.insert(
         REMOTE_DB_SQL.to_string(),
         ArtifactMeta {
-            sha256: sha256_hex(&db_sql),
-            size: db_sql.len() as u64,
+            sha256: db_sha,
+            size: db_size,
             path: None,
         },
     );
@@ -288,6 +422,8 @@ pub(crate) fn build_local_snapshot_with(
         categories: manifest_categories,
         summary: db.content_summary().ok(),
         history: Vec::new(),
+        capabilities: CLIENT_CAPABILITIES.iter().map(|c| c.to_string()).collect(),
+        devices: Vec::new(),
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -301,6 +437,7 @@ pub(crate) fn build_local_snapshot_with(
         manifest_hash,
         snapshot_id: local_snapshot_id,
         usage_json: None,
+        passphrase: None,
     })
 }
 
@@ -349,58 +486,83 @@ pub(crate) fn configured_sync_passphrase() -> Option<String> {
 impl LocalSnapshot {
     /// 用口令加密全部 artifact（FEAT-12）。`snapshot_id` 不变（基于明文），
     /// 内容未变时自动同步仍可跳过上传；manifest 记录密文的 sha256 / 大小。
-    pub(crate) fn encrypt_with(&mut self, passphrase: &str) -> Result<(), AppError> {
+    /// v2（SYNC-10）逐块流式加密两个临时文件；v1 需要整个文件在内存中。
+    pub(crate) fn encrypt_with(
+        &mut self,
+        passphrase: &str,
+        scheme: crate::services::sync_crypto::Scheme,
+    ) -> Result<(), AppError> {
         use crate::services::sync_crypto;
-        self.db_sql = sync_crypto::encrypt(&self.db_sql, passphrase)?;
-        let skills_plain =
-            std::fs::read(&self.skills_zip).map_err(|e| AppError::io(&self.skills_zip, e))?;
-        let sealed = sync_crypto::encrypt(&skills_plain, passphrase)?;
-        std::fs::write(&self.skills_zip, &sealed).map_err(|e| AppError::io(&self.skills_zip, e))?;
+        use crate::services::sync_stream::sha256_file;
+        sync_crypto::encrypt_file(&self.db_sql, passphrase, scheme)?;
+        sync_crypto::encrypt_file(&self.skills_zip, passphrase, scheme)?;
+        for (name, path) in [
+            (REMOTE_DB_SQL, &self.db_sql),
+            (REMOTE_SKILLS_ZIP, &self.skills_zip),
+        ] {
+            let (sha256, size) = sha256_file(path)?;
+            if let Some(meta) = self.manifest.artifacts.get_mut(name) {
+                meta.sha256 = sha256;
+                meta.size = size;
+            }
+        }
+        self.manifest.encryption = Some(scheme.manifest_value().to_string());
+        if scheme == sync_crypto::Scheme::V2 {
+            self.manifest.version = self.manifest.version.max(PROTOCOL_VERSION_STREAM_ENCRYPTED);
+        }
+        self.refresh_manifest_bytes()
+    }
 
-        let db_meta = self.manifest.artifacts.get_mut(REMOTE_DB_SQL);
-        if let Some(meta) = db_meta {
-            meta.sha256 = sha256_hex(&self.db_sql);
-            meta.size = self.db_sql.len() as u64;
+    /// 上传前的最后一步（SYNC-10）：按远端 manifest 合并设备列表，并在设置了口令时
+    /// 选择加密格式后加密。`previous` 为远端当前 manifest；`remote_unreadable` 表示
+    /// 远端有 manifest 但读取或解析失败（此时只写 v1）。
+    pub(crate) fn seal_for_upload(
+        &mut self,
+        previous: Option<&SyncManifest>,
+        remote_unreadable: bool,
+    ) -> Result<(), AppError> {
+        let me = self.manifest.device_name.clone();
+        self.manifest.devices = merge_sync_devices(previous, &me, Utc::now());
+        match self.passphrase.take() {
+            Some(passphrase) => {
+                let scheme =
+                    choose_encryption_scheme(&self.manifest.devices, &me, remote_unreadable);
+                log::debug!("[Sync] encrypting snapshot as {}", scheme.manifest_value());
+                self.encrypt_with(&passphrase, scheme)
+            }
+            None => self.refresh_manifest_bytes(),
         }
-        if let Some(meta) = self.manifest.artifacts.get_mut(REMOTE_SKILLS_ZIP) {
-            meta.sha256 = sha256_hex(&sealed);
-            meta.size = sealed.len() as u64;
-        }
-        self.manifest.encryption = Some(sync_crypto::ENCRYPTION_SCHEME.to_string());
-        self.manifest_bytes = serde_json::to_vec_pretty(&self.manifest)
-            .map_err(|e| AppError::JsonSerialize { source: e })?;
-        self.manifest_hash = sha256_hex(&self.manifest_bytes);
-        Ok(())
     }
 }
 
-/// 构建本地快照；设置了同步口令时加密 artifact（FEAT-12）
+/// 构建本地快照（FEAT-12）：有口令时导出完整数据，由 [`LocalSnapshot::seal_for_upload`]
+/// 在看过远端设备列表后加密；无口令时明文上传但剥离密钥。
 pub(crate) fn build_upload_snapshot(
     db: &crate::database::Database,
 ) -> Result<LocalSnapshot, AppError> {
-    // 有口令：加密完整数据；无口令：明文上传但剥离密钥（FEAT-12）
     match configured_sync_passphrase() {
         Some(passphrase) => {
             let mut snapshot = build_local_snapshot(db, false)?;
-            snapshot.encrypt_with(&passphrase)?;
+            snapshot.passphrase = Some(passphrase);
             Ok(snapshot)
         }
         None => build_local_snapshot(db, true),
     }
 }
 
-/// 下载并校验后的 artifact 按 manifest 解密（FEAT-12）。未加密时原样返回。
+/// 下载并校验后的 artifact 文件按 manifest 原地解密（FEAT-12；v1 与 v2 都接受，
+/// SYNC-10）。未加密时不做任何事。在改动任何本地数据之前失败。
 pub(crate) fn decrypt_downloaded(
     manifest: &SyncManifest,
-    db_sql: Vec<u8>,
+    db_sql: &std::path::Path,
     skills_zip: &std::path::Path,
     passphrase: Option<&str>,
-) -> Result<Vec<u8>, AppError> {
+) -> Result<(), AppError> {
     use crate::services::sync_crypto;
     let Some(scheme) = manifest.encryption.as_deref() else {
-        return Ok(db_sql);
+        return Ok(());
     };
-    if scheme != sync_crypto::ENCRYPTION_SCHEME {
+    if sync_crypto::Scheme::from_manifest(scheme).is_none() {
         return Err(localized(
             "sync.encryption_unsupported",
             format!("不支持的同步加密方案: {scheme}，请升级应用"),
@@ -414,11 +576,9 @@ pub(crate) fn decrypt_downloaded(
             "The remote data is encrypted; set the sync passphrase in sync settings first",
         ));
     };
-    let db_plain = sync_crypto::decrypt(&db_sql, passphrase)?;
-    let sealed = std::fs::read(skills_zip).map_err(|e| AppError::io(skills_zip, e))?;
-    let skills_plain = sync_crypto::decrypt(&sealed, passphrase)?;
-    std::fs::write(skills_zip, skills_plain).map_err(|e| AppError::io(skills_zip, e))?;
-    Ok(db_plain)
+    sync_crypto::decrypt_file(db_sql, passphrase)?;
+    sync_crypto::decrypt_file(skills_zip, passphrase)?;
+    Ok(())
 }
 
 // ─── Atomic upload plan (SYNC-04) ────────────────────────────
@@ -479,7 +639,7 @@ impl LocalSnapshot {
     /// artifact 的上传来源：数据库导出在内存中，skills.zip 在临时文件中（SYNC-10）
     pub(crate) fn artifact_source(&self, artifact_name: &str) -> Option<ArtifactSource<'_>> {
         match artifact_name {
-            REMOTE_DB_SQL => Some(ArtifactSource::Bytes(&self.db_sql)),
+            REMOTE_DB_SQL => Some(ArtifactSource::File(&self.db_sql)),
             REMOTE_SKILLS_ZIP => Some(ArtifactSource::File(&self.skills_zip)),
             crate::services::usage_sync::REMOTE_USAGE_JSON => {
                 self.usage_json.as_deref().map(ArtifactSource::Bytes)
@@ -496,7 +656,14 @@ impl LocalSnapshot {
         passphrase: Option<&str>,
     ) -> Result<(), AppError> {
         let bytes = match (&self.manifest.encryption, passphrase) {
-            (Some(_), Some(p)) => crate::services::sync_crypto::encrypt(&plain, p)?,
+            (Some(scheme), Some(p)) => {
+                use crate::services::sync_crypto::{encrypt_with, Scheme};
+                encrypt_with(
+                    &plain,
+                    p,
+                    Scheme::from_manifest(scheme).unwrap_or(Scheme::V1),
+                )?
+            }
             (Some(_), None) => return Ok(()),
             (None, _) => plain,
         };
@@ -535,6 +702,12 @@ impl LocalSnapshot {
         &mut self,
         previous: Option<&SyncManifest>,
     ) -> Result<UploadPlan, AppError> {
+        // 有口令却未加密：绝不上传明文（SYNC-10 起加密在 seal_for_upload 中进行）
+        if self.passphrase.is_some() {
+            return Err(AppError::Message(
+                "sync snapshot was not sealed before upload".to_string(),
+            ));
+        }
         let previous_paths: Vec<String> = previous
             .map(|m| {
                 m.artifacts
@@ -927,34 +1100,28 @@ pub(crate) fn verify_artifact(
 /// 快照包含的类别会被覆盖，其余类别保留本机数据，技能目录也只在技能类别生效时替换。
 pub(crate) fn apply_snapshot(
     db: &crate::database::Database,
-    db_sql: &[u8],
+    db_sql: &std::path::Path,
     skills_zip: &std::path::Path,
     remote_categories: Option<&[String]>,
 ) -> Result<String, AppError> {
     use crate::services::sync_categories::{
         applied_categories, import_preserve_tables, CATEGORY_SKILLS,
     };
-    let sql_str = std::str::from_utf8(db_sql).map_err(|e| {
-        localized(
-            "sync.sql_not_utf8",
-            format!("SQL 非 UTF-8: {e}"),
-            format!("SQL is not valid UTF-8: {e}"),
-        )
-    })?;
+    // SQL 从文件逐条语句流式导入（SYNC-10）；先确认是 CC Switch 导出再动技能目录
+    crate::database::Database::check_sql_export_file(db_sql)?;
     let local = crate::settings::effective_sync_categories();
     let applied = applied_categories(&local, remote_categories);
     let preserve = import_preserve_tables(&applied);
     let replace_skills = applied.contains(&CATEGORY_SKILLS);
     if !replace_skills {
-        let db_result = db.import_sql_string_for_sync_with(sql_str, &preserve);
-        return db_result;
+        return db.import_sql_file_for_sync_with(db_sql, &preserve);
     }
     let skills_backup = backup_current_skills()?;
 
     // Replace skills first, then import database; roll back skills on DB failure.
     restore_skills_zip_file(skills_zip)?;
 
-    let imported = db.import_sql_string_for_sync_with(sql_str, &preserve);
+    let imported = db.import_sql_file_for_sync_with(db_sql, &preserve);
     if let Err(db_err) = imported {
         if let Err(rollback_err) = restore_skills_from_backup(&skills_backup) {
             return Err(localized(
@@ -1496,7 +1663,11 @@ mod atomic_upload_tests {
         LocalSnapshot {
             manifest_bytes: serde_json::to_vec(&manifest).unwrap(),
             manifest,
-            db_sql: db.to_vec(),
+            db_sql: {
+                let f = tempfile::NamedTempFile::new().unwrap();
+                std::fs::write(f.path(), db).unwrap();
+                f.into_temp_path()
+            },
             skills_zip: {
                 let f = tempfile::NamedTempFile::new().unwrap();
                 std::fs::write(f.path(), skills).unwrap();
@@ -1505,6 +1676,7 @@ mod atomic_upload_tests {
             manifest_hash: String::new(),
             snapshot_id,
             usage_json: None,
+            passphrase: None,
         }
     }
 
@@ -1761,7 +1933,8 @@ mod atomic_upload_tests {
 
         // Encrypted snapshots encrypt usage too, and skip it without a passphrase
         let mut enc = snap(b"db-3", b"s");
-        enc.encrypt_with("pw").unwrap();
+        enc.encrypt_with("pw", crate::services::sync_crypto::Scheme::V2)
+            .unwrap();
         enc.attach_usage(b"{}".to_vec(), None).unwrap();
         assert!(!enc.manifest.artifacts.contains_key(REMOTE_USAGE_JSON));
         enc.attach_usage(b"{}".to_vec(), Some("pw")).unwrap();
@@ -1821,62 +1994,201 @@ mod atomic_upload_tests {
         assert_eq!(remote.download().unwrap().0, b"db-new");
     }
 
+    fn file_bytes(path: &std::path::Path) -> Vec<u8> {
+        std::fs::read(path).unwrap()
+    }
+
+    /// Download side: copy the remote bytes into temp files and decrypt them.
+    fn decrypt_copies(
+        manifest: &SyncManifest,
+        db: &[u8],
+        skills: &[u8],
+        passphrase: Option<&str>,
+    ) -> Result<(Vec<u8>, Vec<u8>), AppError> {
+        let dir = tempfile::tempdir().unwrap();
+        let (db_path, skills_path) = (dir.path().join("db.sql"), dir.path().join("skills.zip"));
+        std::fs::write(&db_path, db).unwrap();
+        std::fs::write(&skills_path, skills).unwrap();
+        decrypt_downloaded(manifest, &db_path, &skills_path, passphrase)?;
+        Ok((file_bytes(&db_path), file_bytes(&skills_path)))
+    }
+
     #[test]
     fn encrypted_snapshots_round_trip_and_fail_cleanly_without_the_passphrase() {
-        let mut s = snap(
-            b"INSERT INTO providers VALUES ('sk-live-123');",
-            b"skills-zip",
-        );
-        let plain_id = s.snapshot_id.clone();
-        s.encrypt_with("pass phrase").unwrap();
+        use crate::services::sync_crypto::Scheme;
+        for scheme in [Scheme::V1, Scheme::V2] {
+            let mut s = snap(
+                b"INSERT INTO providers VALUES ('sk-live-123');",
+                b"skills-zip",
+            );
+            let plain_id = s.snapshot_id.clone();
+            s.encrypt_with("pass phrase", scheme).unwrap();
 
-        // Uploaded bytes are ciphertext; the manifest describes them, and the
-        // snapshot id still reflects the plaintext (so "unchanged" detection works).
-        assert!(!s.db_sql.windows(7).any(|w| w == b"sk-live"));
-        assert_eq!(
-            s.manifest.encryption.as_deref(),
-            Some(crate::services::sync_crypto::ENCRYPTION_SCHEME)
-        );
-        assert_eq!(
-            s.manifest.artifacts[REMOTE_DB_SQL].sha256,
-            sha256_hex(&s.db_sql)
-        );
-        verify_artifact(
-            &s.db_sql,
-            REMOTE_DB_SQL,
-            &s.manifest.artifacts[REMOTE_DB_SQL],
-        )
-        .unwrap();
-        assert_eq!(s.snapshot_id, plain_id);
+            // Uploaded bytes are ciphertext; the manifest describes them, and the
+            // snapshot id still reflects the plaintext (so "unchanged" detection works).
+            let sealed_db = file_bytes(&s.db_sql);
+            assert!(!sealed_db.windows(7).any(|w| w == b"sk-live"));
+            assert_eq!(
+                s.manifest.encryption.as_deref(),
+                Some(scheme.manifest_value())
+            );
+            verify_artifact(
+                &sealed_db,
+                REMOTE_DB_SQL,
+                &s.manifest.artifacts[REMOTE_DB_SQL],
+            )
+            .unwrap();
+            assert_eq!(s.snapshot_id, plain_id);
+            // v2 snapshots declare at least v3, which pre-FEAT-12 clients refuse.
+            let expected_version = match scheme {
+                Scheme::V1 => PROTOCOL_VERSION,
+                Scheme::V2 => PROTOCOL_VERSION_STREAM_ENCRYPTED,
+            };
+            assert_eq!(s.manifest.version, expected_version);
+            validate_manifest_compat(&s.manifest, RemoteLayout::Current).unwrap();
 
-        let sealed_db = s.db_sql.clone();
-        let sealed_skills = std::fs::read(&s.skills_zip).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let skills_path = dir.path().join("skills.zip");
+            let sealed_skills = file_bytes(&s.skills_zip);
+            // No passphrase / wrong passphrase: clean errors.
+            let err = decrypt_copies(&s.manifest, &sealed_db, &sealed_skills, None).unwrap_err();
+            assert!(err.to_string().contains("passphrase") || err.to_string().contains("口令"));
+            assert!(decrypt_copies(&s.manifest, &sealed_db, &sealed_skills, Some("nope")).is_err());
 
-        // No passphrase: clean error, nothing decrypted.
-        std::fs::write(&skills_path, &sealed_skills).unwrap();
-        let err =
-            decrypt_downloaded(&s.manifest, sealed_db.clone(), &skills_path, None).unwrap_err();
-        assert!(err.to_string().contains("passphrase") || err.to_string().contains("口令"));
-        // Wrong passphrase: clean error.
-        assert!(
-            decrypt_downloaded(&s.manifest, sealed_db.clone(), &skills_path, Some("nope")).is_err()
-        );
-
-        // Right passphrase: plaintext back.
-        std::fs::write(&skills_path, &sealed_skills).unwrap();
-        let db =
-            decrypt_downloaded(&s.manifest, sealed_db, &skills_path, Some("pass phrase")).unwrap();
-        assert_eq!(db, b"INSERT INTO providers VALUES ('sk-live-123');");
-        assert_eq!(std::fs::read(&skills_path).unwrap(), b"skills-zip");
+            // Right passphrase: plaintext back.
+            let (db, skills) =
+                decrypt_copies(&s.manifest, &sealed_db, &sealed_skills, Some("pass phrase"))
+                    .unwrap();
+            assert_eq!(db, b"INSERT INTO providers VALUES ('sk-live-123');");
+            assert_eq!(skills, b"skills-zip");
+        }
 
         // Plain manifests pass through untouched.
         let plain = snap(b"db", b"sk");
         assert_eq!(
-            decrypt_downloaded(&plain.manifest, b"db".to_vec(), &skills_path, None).unwrap(),
-            b"db"
+            decrypt_copies(&plain.manifest, b"db", b"sk", None).unwrap(),
+            (b"db".to_vec(), b"sk".to_vec())
         );
+        // Unknown schemes fail with a clear "update the app" error.
+        let mut future = snap(b"db", b"sk").manifest;
+        future.encryption = Some("some-future-scheme".into());
+        let err = decrypt_copies(&future, b"db", b"sk", Some("pw")).unwrap_err();
+        assert!(err.to_string().contains("update") || err.to_string().contains("升级"));
+    }
+
+    /// What a client from before SYNC-10 does with a downloaded manifest:
+    /// it accepts protocol v2-v4 and only the v1 encryption scheme.
+    fn pre_stream_client_reads(m: &SyncManifest) -> Result<(), String> {
+        if ![2, 3, 4].contains(&m.version) {
+            return Err(format!("protocol version incompatible: v{}", m.version));
+        }
+        match m.encryption.as_deref() {
+            None | Some(crate::services::sync_crypto::ENCRYPTION_SCHEME) => Ok(()),
+            Some(other) => Err(format!(
+                "unsupported encryption scheme {other}; update the app"
+            )),
+        }
+    }
+
+    /// What a client from before FEAT-12 does: protocol v2 only, ignores `encryption`.
+    fn pre_encryption_client_reads(m: &SyncManifest) -> Result<(), String> {
+        if m.version != PROTOCOL_VERSION {
+            return Err(format!("protocol version incompatible: v{}", m.version));
+        }
+        Ok(())
+    }
+
+    /// An older client re-uploads: it drops the fields it does not know.
+    fn as_written_by_old_client(mut m: SyncManifest, name: &str, created_at: &str) -> SyncManifest {
+        m.capabilities.clear();
+        m.devices.clear();
+        m.device_name = name.into();
+        m.created_at = created_at.into();
+        m
+    }
+
+    fn sealed(previous: Option<&SyncManifest>, unreadable: bool, name: &str) -> SyncManifest {
+        let mut s = snap(b"INSERT INTO t VALUES (1);", b"zip");
+        s.manifest.device_name = name.into();
+        s.manifest.capabilities = CLIENT_CAPABILITIES.iter().map(|c| c.to_string()).collect();
+        s.passphrase = Some("pw".into());
+        s.seal_for_upload(previous, unreadable).unwrap();
+        assert!(s.passphrase.is_none());
+        s.plan_atomic_upload(previous).unwrap();
+        s.manifest
+    }
+
+    #[test]
+    fn writers_pick_v2_only_when_every_known_peer_can_read_it() {
+        use crate::services::sync_crypto::{ENCRYPTION_SCHEME, ENCRYPTION_SCHEME_V2};
+        let now = Utc::now().to_rfc3339();
+
+        // Empty remote: no peers, v2.
+        let a1 = sealed(None, false, "A");
+        assert_eq!(a1.encryption.as_deref(), Some(ENCRYPTION_SCHEME_V2));
+        assert_eq!(a1.devices.len(), 1);
+        // A peer that knows v1 only fails clearly instead of misreading.
+        assert!(pre_stream_client_reads(&a1)
+            .unwrap_err()
+            .contains("update the app"));
+        assert!(pre_encryption_client_reads(&a1).is_err());
+
+        // Unreadable remote manifest: stay on v1.
+        assert_eq!(
+            sealed(None, true, "A").encryption.as_deref(),
+            Some(ENCRYPTION_SCHEME)
+        );
+
+        // Another new device keeps v2, and both are listed.
+        let b1 = sealed(Some(&a1), false, "B");
+        assert_eq!(b1.encryption.as_deref(), Some(ENCRYPTION_SCHEME_V2));
+        assert_eq!(
+            b1.devices
+                .iter()
+                .map(|d| d.device_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["A", "B"]
+        );
+
+        // An old client (C) uploads on top: it drops `devices`/`capabilities`.
+        let c = as_written_by_old_client(b1.clone(), "C", &now);
+        // The next new writer sees C as a peer without v2 and writes v1, which C reads.
+        let a2 = sealed(Some(&c), false, "A");
+        assert_eq!(a2.encryption.as_deref(), Some(ENCRYPTION_SCHEME));
+        assert!(pre_stream_client_reads(&a2).is_ok());
+        let c_entry = a2.devices.iter().find(|d| d.device_name == "C").unwrap();
+        assert!(c_entry.capabilities.is_empty());
+        // C stays remembered after further new uploads, so v1 sticks...
+        let b2 = sealed(Some(&a2), false, "B");
+        assert_eq!(b2.encryption.as_deref(), Some(ENCRYPTION_SCHEME));
+        // ...until C upgrades and uploads itself.
+        let c2 = sealed(Some(&b2), false, "C");
+        assert_eq!(c2.encryption.as_deref(), Some(ENCRYPTION_SCHEME_V2));
+        let a3 = sealed(Some(&c2), false, "A");
+        assert_eq!(a3.encryption.as_deref(), Some(ENCRYPTION_SCHEME_V2));
+
+        // A peer that has not uploaded for half a year no longer holds v2 back.
+        let mut stale = b2.clone();
+        for d in &mut stale.devices {
+            if d.device_name == "C" {
+                d.last_seen =
+                    (Utc::now() - chrono::Duration::days(PEER_STALE_DAYS + 1)).to_rfc3339();
+            }
+        }
+        let a4 = sealed(Some(&stale), false, "A");
+        assert_eq!(a4.encryption.as_deref(), Some(ENCRYPTION_SCHEME_V2));
+        assert!(!a4.devices.iter().any(|d| d.device_name == "C"));
+
+        // The manifest fields round-trip through JSON; old manifests parse without them.
+        let json = serde_json::to_vec(&a2).unwrap();
+        let back: SyncManifest = serde_json::from_slice(&json).unwrap();
+        assert_eq!(back.devices, a2.devices);
+        assert_eq!(back.capabilities, a2.capabilities);
+    }
+
+    #[test]
+    fn an_unsealed_passphrase_snapshot_is_never_planned_for_upload() {
+        let mut s = snap(b"db", b"sk");
+        s.passphrase = Some("pw".into());
+        assert!(s.plan_atomic_upload(None).is_err());
     }
 
     #[test]

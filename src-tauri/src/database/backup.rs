@@ -10,8 +10,179 @@ use rusqlite::backup::Backup;
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 use std::fs;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
+
+/// A database copy in a temporary file; the file is removed on drop (after
+/// the connection is closed: fields drop in order).
+pub(crate) struct TempDb {
+    conn: Connection,
+    _path: tempfile::TempPath,
+}
+
+impl std::ops::Deref for TempDb {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+/// `push_str` over a writer, so the dump code reads like building a string.
+struct SqlOut<'a> {
+    out: &'a mut dyn Write,
+}
+
+impl SqlOut<'_> {
+    fn push_str(&mut self, s: &str) -> Result<(), AppError> {
+        self.out.write_all(s.as_bytes()).map_err(sql_write_err)
+    }
+}
+
+fn sql_write_err(e: std::io::Error) -> AppError {
+    AppError::IoContext {
+        context: "写入 SQL 导出失败".to_string(),
+        source: e,
+    }
+}
+
+/// Whether `sql` is one or more complete SQL statements (SQLite's own
+/// tokenizer, so semicolons inside strings, comments and trigger bodies are
+/// handled exactly as `execute_batch` would).
+fn sql_complete(sql: &str) -> bool {
+    let Ok(c) = std::ffi::CString::new(sql) else {
+        // An embedded NUL can never become valid; let execution report it.
+        return true;
+    };
+    // SAFETY: `c` is a valid NUL-terminated string that outlives the call, and
+    // sqlite3_complete only reads it.
+    unsafe { rusqlite::ffi::sqlite3_complete(c.as_ptr()) != 0 }
+}
+
+/// Statement-by-statement reader for a CC Switch SQL export (SYNC-10). Only
+/// the statement being read is held in memory (the dump writes one statement
+/// per line, so that is one row).
+pub(crate) struct SqlStatements<R> {
+    reader: R,
+    buf: Vec<u8>,
+    /// Largest number of bytes buffered at once (tests assert on it).
+    pub(crate) max_buffered: usize,
+    eof: bool,
+}
+
+impl<R: BufRead> SqlStatements<R> {
+    pub(crate) fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buf: Vec::new(),
+            max_buffered: 0,
+            eof: false,
+        }
+    }
+
+    fn read_line(&mut self) -> Result<bool, AppError> {
+        let n = self
+            .reader
+            .read_until(b'\n', &mut self.buf)
+            .map_err(|e| AppError::IoContext {
+                context: "读取 SQL 导入失败".to_string(),
+                source: e,
+            })?;
+        self.max_buffered = self.max_buffered.max(self.buf.len());
+        if n == 0 {
+            self.eof = true;
+        }
+        Ok(n > 0)
+    }
+
+    fn text(bytes: &[u8]) -> Result<&str, AppError> {
+        std::str::from_utf8(bytes).map_err(|e| {
+            AppError::localized(
+                "sync.sql_not_utf8",
+                format!("SQL 非 UTF-8: {e}"),
+                format!("SQL is not valid UTF-8: {e}"),
+            )
+        })
+    }
+
+    /// Check the export header (after an optional BOM and blank lines) before
+    /// anything is executed. The lines read stay buffered for execution.
+    pub(crate) fn check_header(&mut self) -> Result<(), AppError> {
+        loop {
+            let has_line = self.read_line()?;
+            let start = if self.buf.starts_with("\u{feff}".as_bytes()) {
+                3
+            } else {
+                0
+            };
+            let rest = &self.buf[start..];
+            let trimmed = rest
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .map(|i| &rest[i..]);
+            match trimmed {
+                Some(t) if t.len() >= CC_SWITCH_SQL_EXPORT_HEADER.len() || !has_line => {
+                    let text = String::from_utf8_lossy(t);
+                    Database::validate_cc_switch_sql_export(&text)?;
+                    if start > 0 {
+                        self.buf.drain(..start);
+                    }
+                    return Ok(());
+                }
+                Some(_) => {}
+                None if !has_line => {
+                    return Database::validate_cc_switch_sql_export("");
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// The next complete statement (with any comments before it), or `None` at the end.
+    pub(crate) fn next_statement(&mut self) -> Result<Option<String>, AppError> {
+        loop {
+            let ends_with_semicolon = self
+                .buf
+                .iter()
+                .rev()
+                .find(|b| !b.is_ascii_whitespace())
+                .is_some_and(|b| *b == b';');
+            if ends_with_semicolon && sql_complete(Self::text(&self.buf)?) {
+                let stmt = Self::text(&self.buf)?.to_string();
+                self.buf.clear();
+                return Ok(Some(stmt));
+            }
+            if self.eof || !self.read_line()? {
+                if self.buf.iter().all(|b| b.is_ascii_whitespace()) {
+                    self.buf.clear();
+                    return Ok(None);
+                }
+                let stmt = Self::text(&self.buf)?.to_string();
+                self.buf.clear();
+                return Ok(Some(stmt));
+            }
+        }
+    }
+
+    /// Execute every statement on `conn`, one at a time.
+    fn execute_all(&mut self, conn: &Connection) -> Result<(), AppError> {
+        while let Some(stmt) = self.next_statement()? {
+            conn.execute_batch(&stmt)
+                .map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
+        }
+        Ok(())
+    }
+}
+
+fn sync_preserve_tables_with<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    let mut preserve: Vec<&str> = SYNC_PRESERVE_TABLES.to_vec();
+    for table in extra {
+        if !preserve.contains(table) {
+            preserve.push(table);
+        }
+    }
+    preserve
+}
 
 /// 数据库存储占用（DB-05）
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
@@ -227,19 +398,46 @@ impl Database {
         &self,
         extra_skip: &[&str],
     ) -> Result<String, AppError> {
+        let mut out = Vec::new();
+        self.export_sql_for_sync_to(&mut out, extra_skip, false)?;
+        String::from_utf8(out).map_err(|e| AppError::Database(e.to_string()))
+    }
+
+    /// 同步导出写入 `out`（SYNC-10：流式写入临时文件，不在内存中拼出整个 SQL）。
+    /// `strip` = 未设置同步口令：密钥替换为占位符（FEAT-12）。需要改写数据时
+    /// 在临时文件副本上进行，而不是把整个库复制进内存。
+    pub(crate) fn export_sql_for_sync_to(
+        &self,
+        out: &mut dyn Write,
+        extra_skip: &[&str],
+        strip: bool,
+    ) -> Result<(), AppError> {
         let skip = sync_skip_tables_with(extra_skip);
+        if strip {
+            let copy = self.snapshot_to_temp_file()?;
+            // 钥匙串引用先解析：整字段引用随后被替换为占位符；嵌在配置文本（如 Grok
+            // config.toml）里的密钥与未开启钥匙串时一样按原文导出，而不是变成其他设备
+            // 无法解析的引用。
+            if self.has_secret_refs()? {
+                self.resolve_secrets_on_conn(&copy)?;
+            }
+            let stripped = crate::services::sync_secrets::strip_secrets(&copy)
+                .map_err(|e| AppError::Database(format!("剥离同步密钥失败: {e}")))?;
+            log::info!("同步上传未加密：已剥离 {stripped} 个密钥字段");
+            return Self::dump_sql_to(&copy, &skip, out);
+        }
         if self.has_secret_refs()? {
-            let copy = self.snapshot_to_memory()?;
+            let copy = self.snapshot_to_temp_file()?;
             let unresolved = self.resolve_secrets_on_conn(&copy)?;
             if unresolved > 0 {
                 log::warn!("同步导出：{unresolved} 个钥匙串引用无法解析，已原样导出");
             }
-            return Self::dump_sql(&copy, &skip);
+            return Self::dump_sql_to(&copy, &skip, out);
         }
         let conn = lock_conn!(self.conn);
         conn.execute_batch("BEGIN DEFERRED;")
             .map_err(|e| AppError::Database(e.to_string()))?;
-        let result = Self::dump_sql(&conn, &skip);
+        let result = Self::dump_sql_to(&conn, &skip, out);
         let _ = conn.execute_batch("COMMIT;");
         result
     }
@@ -251,21 +449,14 @@ impl Database {
     }
 
     /// 剥离密钥的同步导出，另外跳过 `extra_skip` 中的表（SYNC-F2）
+    #[cfg(test)]
     pub(crate) fn export_sql_string_for_sync_stripped_with(
         &self,
         extra_skip: &[&str],
     ) -> Result<String, AppError> {
-        let copy = self.snapshot_to_memory()?;
-        // 钥匙串引用先解析：整字段引用随后被替换为占位符；嵌在配置文本（如 Grok
-        // config.toml）里的密钥与未开启钥匙串时一样按原文导出，而不是变成其他设备
-        // 无法解析的引用。
-        if self.has_secret_refs()? {
-            self.resolve_secrets_on_conn(&copy)?;
-        }
-        let stripped = crate::services::sync_secrets::strip_secrets(&copy)
-            .map_err(|e| AppError::Database(format!("剥离同步密钥失败: {e}")))?;
-        log::info!("同步上传未加密：已剥离 {stripped} 个密钥字段");
-        Self::dump_sql(&copy, &sync_skip_tables_with(extra_skip))
+        let mut out = Vec::new();
+        self.export_sql_for_sync_to(&mut out, extra_skip, true)?;
+        String::from_utf8(out).map_err(|e| AppError::Database(e.to_string()))
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
@@ -307,18 +498,36 @@ impl Database {
 
     /// 同步导入，另外保留本机 `extra_preserve` 中的表（SYNC-F2：本机关闭或远端快照
     /// 未包含的类别保持本机数据）
+    #[cfg(test)]
     pub(crate) fn import_sql_string_for_sync_with(
         &self,
         sql_raw: &str,
         extra_preserve: &[&str],
     ) -> Result<String, AppError> {
-        let mut preserve: Vec<&str> = SYNC_PRESERVE_TABLES.to_vec();
-        for table in extra_preserve {
-            if !preserve.contains(table) {
-                preserve.push(table);
-            }
-        }
-        self.import_sql_string_inner(sql_raw, &preserve)
+        self.import_sql_reader_inner(
+            std::io::Cursor::new(sql_raw.as_bytes()),
+            &sync_preserve_tables_with(extra_preserve),
+        )
+    }
+
+    /// 只校验 SQL 文件头（不读入整个文件），用于在改动任何数据之前尽早失败
+    pub(crate) fn check_sql_export_file(path: &Path) -> Result<(), AppError> {
+        let file = fs::File::open(path).map_err(|e| AppError::io(path, e))?;
+        SqlStatements::new(std::io::BufReader::new(file)).check_header()
+    }
+
+    /// 从下载的 SQL 文件流式导入同步快照（SYNC-10：逐条语句读取执行，不把整个
+    /// SQL 读入内存）
+    pub(crate) fn import_sql_file_for_sync_with(
+        &self,
+        path: &Path,
+        extra_preserve: &[&str],
+    ) -> Result<String, AppError> {
+        let file = fs::File::open(path).map_err(|e| AppError::io(path, e))?;
+        self.import_sql_reader_inner(
+            std::io::BufReader::with_capacity(crate::services::sync_stream::CHUNK_SIZE, file),
+            &sync_preserve_tables_with(extra_preserve),
+        )
     }
 
     fn import_sql_string_inner(
@@ -326,8 +535,17 @@ impl Database {
         sql_raw: &str,
         preserve_tables: &[&str],
     ) -> Result<String, AppError> {
-        let sql_content = sql_raw.trim_start_matches('\u{feff}');
-        Self::validate_cc_switch_sql_export(sql_content)?;
+        self.import_sql_reader_inner(std::io::Cursor::new(sql_raw.as_bytes()), preserve_tables)
+    }
+
+    fn import_sql_reader_inner<R: BufRead>(
+        &self,
+        reader: R,
+        preserve_tables: &[&str],
+    ) -> Result<String, AppError> {
+        // 先校验文件头再做任何改动
+        let mut statements = SqlStatements::new(reader);
+        statements.check_header()?;
         // 钥匙串开关属于本机：导入后恢复，并在开启时把导入的明文密钥移入钥匙串（FEAT-12）
         let keychain_on = self.secrets_in_keychain_enabled();
 
@@ -337,7 +555,7 @@ impl Database {
         let local_snapshot = if preserve_tables.is_empty() {
             None
         } else {
-            Some(self.snapshot_to_memory()?)
+            Some(self.snapshot_to_temp_file()?)
         };
 
         // 在临时数据库执行导入，确保失败不会污染主库
@@ -353,13 +571,13 @@ impl Database {
         // load_extension 以及白名单外的 PRAGMA。
         install_import_authorizer(&mut temp_conn)
             .map_err(|e| AppError::Database(format!("安装导入授权器失败: {e}")))?;
-        let exec_result = temp_conn.execute_batch(sql_content);
+        let exec_result = statements.execute_all(&temp_conn);
         temp_conn
             .authorizer(
                 None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
             )
             .map_err(|e| AppError::Database(format!("移除导入授权器失败: {e}")))?;
-        exec_result.map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
+        exec_result?;
 
         // 补齐缺失表/索引并进行基础校验
         Self::create_tables_on_conn(&temp_conn)?;
@@ -416,6 +634,30 @@ impl Database {
         }
 
         Ok(snapshot)
+    }
+
+    /// 与 [`Self::snapshot_to_memory`] 相同，但副本在临时文件中（SYNC-10：同步导出 /
+    /// 导入不再把整个库，包括日志表，复制进内存）
+    pub(crate) fn snapshot_to_temp_file(&self) -> Result<TempDb, AppError> {
+        let path = NamedTempFile::new()
+            .map_err(|e| AppError::IoContext {
+                context: "创建临时数据库文件失败".to_string(),
+                source: e,
+            })?
+            .into_temp_path();
+        let mut copy = Connection::open(&path).map_err(|e| AppError::Database(e.to_string()))?;
+        {
+            let conn = lock_conn!(self.conn);
+            let backup =
+                Backup::new(&conn, &mut copy).map_err(|e| AppError::Database(e.to_string()))?;
+            backup
+                .step(-1)
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        Ok(TempDb {
+            conn: copy,
+            _path: path,
+        })
     }
 
     fn validate_cc_switch_sql_export(sql: &str) -> Result<(), AppError> {
@@ -956,7 +1198,18 @@ impl Database {
 
     /// 导出数据库为 SQL 文本
     fn dump_sql(conn: &Connection, skip_tables: &[&str]) -> Result<String, AppError> {
-        let mut output = String::new();
+        let mut out = Vec::new();
+        Self::dump_sql_to(conn, skip_tables, &mut out)?;
+        String::from_utf8(out).map_err(|e| AppError::Database(e.to_string()))
+    }
+
+    /// 导出数据库为 SQL 文本并逐行写入 `out`（SYNC-10）
+    pub(crate) fn dump_sql_to(
+        conn: &Connection,
+        skip_tables: &[&str],
+        out: &mut dyn Write,
+    ) -> Result<(), AppError> {
+        let mut output = SqlOut { out };
         let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let user_version: i64 = conn
             .query_row("PRAGMA user_version;", [], |row| row.get(0))
@@ -964,10 +1217,10 @@ impl Database {
 
         output.push_str(&format!(
             "-- CC Switch SQLite 导出\n-- 生成时间: {timestamp}\n-- user_version: {user_version}\n"
-        ));
-        output.push_str("PRAGMA foreign_keys=OFF;\n");
-        output.push_str(&format!("PRAGMA user_version={user_version};\n"));
-        output.push_str("BEGIN TRANSACTION;\n");
+        ))?;
+        output.push_str("PRAGMA foreign_keys=OFF;\n")?;
+        output.push_str(&format!("PRAGMA user_version={user_version};\n"))?;
+        output.push_str("BEGIN TRANSACTION;\n")?;
 
         // 导出 schema
         let mut stmt = conn
@@ -993,8 +1246,8 @@ impl Database {
                 continue;
             }
 
-            output.push_str(&sql);
-            output.push_str(";\n");
+            output.push_str(&sql)?;
+            output.push_str(";\n")?;
 
             if obj_type == "table" && !name.starts_with("sqlite_") {
                 tables.push(name);
@@ -1048,12 +1301,12 @@ impl Database {
                 output.push_str(&format!(
                     "INSERT INTO \"{table}\" ({cols}) VALUES ({});\n",
                     values.join(", ")
-                ));
+                ))?;
             }
         }
 
-        output.push_str("COMMIT;\nPRAGMA foreign_keys=ON;\n");
-        Ok(output)
+        output.push_str("COMMIT;\nPRAGMA foreign_keys=ON;\n")?;
+        output.out.flush().map_err(sql_write_err)
     }
 
     /// 获取表的列名列表
@@ -1940,5 +2193,115 @@ mod tests {
         )
         .unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// SYNC-10: a large snapshot is dumped to a file, encrypted chunk by chunk
+    /// (v2) and imported statement by statement; the import never buffers more
+    /// than one statement, and the data survives the round trip.
+    #[test]
+    fn large_sync_snapshot_streams_through_files_in_chunks() -> Result<(), AppError> {
+        use crate::services::sync_crypto::{self, Scheme, STREAM_CHUNK_SIZE};
+        use std::io::Write as _;
+        let source = Database::memory()?;
+        let rows = 3000;
+        {
+            let conn = crate::database::lock_conn!(source.conn);
+            let filler = "x".repeat(2000);
+            let mut stmt = conn.prepare(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES (?1, 'claude', ?2, ?3, '{}')",
+            )?;
+            for i in 0..rows {
+                // Semicolons, quotes and newlines inside values must not split statements.
+                let config = format!(
+                    "{{\"env\":{{\"ANTHROPIC_BASE_URL\":\"https://h{i}\"}},\"note\":\"a;b';\n;{filler}\"}}"
+                );
+                stmt.execute(rusqlite::params![
+                    format!("p{i}"),
+                    format!("P {i};"),
+                    config
+                ])?;
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("db.sql");
+        {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+            source.export_sql_for_sync_to(&mut out, &[], false)?;
+            out.flush().unwrap();
+        }
+        let plain_len = std::fs::metadata(&path).unwrap().len() as usize;
+        assert!(plain_len > 6 * 1024 * 1024, "{plain_len}");
+
+        // Statement reader: one row at a time.
+        let mut statements =
+            super::SqlStatements::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
+        statements.check_header()?;
+        let mut count = 0;
+        while statements.next_statement()?.is_some() {
+            count += 1;
+        }
+        assert!(count > rows, "{count}");
+        assert!(
+            statements.max_buffered < 8 * 1024,
+            "buffered {} bytes",
+            statements.max_buffered
+        );
+
+        // v2 encryption: one sealed chunk per 64 KiB, header + 16-byte tags.
+        let original = std::fs::read(&path).unwrap();
+        sync_crypto::encrypt_file(&path, "pw", Scheme::V2)?;
+        let sealed_len = std::fs::metadata(&path).unwrap().len() as usize;
+        let chunks = plain_len.div_ceil(STREAM_CHUNK_SIZE);
+        assert_eq!(sealed_len, plain_len + 44 + chunks * 16);
+        sync_crypto::decrypt_file(&path, "pw")?;
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+
+        // Streaming import reproduces every row.
+        let target = Database::memory()?;
+        Database::check_sql_export_file(&path)?;
+        target.import_sql_file_for_sync_with(&path, &[])?;
+        let conn = crate::database::lock_conn!(target.conn);
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM providers WHERE id LIKE 'p%'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(n, rows as i64);
+        let name: String =
+            conn.query_row("SELECT name FROM providers WHERE id = 'p7'", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(name, "P 7;");
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_import_rejects_foreign_and_non_utf8_sql_before_changing_anything() {
+        let db = Database::memory().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let foreign = dir.path().join("foreign.sql");
+        std::fs::write(&foreign, b"DROP TABLE providers;").unwrap();
+        assert!(Database::check_sql_export_file(&foreign).is_err());
+        assert!(db.import_sql_file_for_sync_with(&foreign, &[]).is_err());
+        let bom = dir.path().join("bom.sql");
+        std::fs::write(&bom, "\u{feff}\n\n-- CC Switch SQLite 导出\n").unwrap();
+        assert!(Database::check_sql_export_file(&bom).is_ok());
+        let bad = dir.path().join("bad.sql");
+        let mut bytes = "-- CC Switch SQLite 导出\nSELECT '".as_bytes().to_vec();
+        bytes.extend_from_slice(&[0xff, 0xfe]);
+        bytes.extend_from_slice(b"';\n");
+        std::fs::write(&bad, bytes).unwrap();
+        let err = db.import_sql_file_for_sync_with(&bad, &[]).unwrap_err();
+        assert!(err.to_string().contains("UTF-8"), "{err}");
+        let conn = db.conn.lock().unwrap();
+        let tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'providers'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 1);
     }
 }
