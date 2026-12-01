@@ -82,6 +82,11 @@
     "trustSigner": "信任此簽署者",
     "containsSecrets": "此設定包包含 API Key。",
     "import": "匯入所選項目",
-    "imported": "已匯入 {{providers}} 個供應商、{{mcp}} 個 MCP 伺服器、{{prompts}} 個提示詞"
+    "imported": "已匯入 {{providers}} 個供應商、{{mcp}} 個 MCP 伺服器、{{prompts}} 個提示詞、{{routing}} 個應用程式的路由規則",
+    "routing": "路由規則",
+    "routingExport": "此應用程式的路由規則和別名",
+    "routingSummary": "{{rules}} 條規則，{{aliases}} 個別名",
+    "routingReplaces": "匯入會取代該應用程式的路由規則和別名；預算和限額保持不變。預設不勾選。",
+    "routingAnyProvider": "一般供應商"
   }
 }

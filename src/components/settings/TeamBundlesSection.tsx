@@ -1,6 +1,6 @@
 /**
  * Signed team bundles (CCS-723): export a selection of providers, MCP
- * servers and prompts signed with this device's minisign key; import with
+ * servers, prompts and routing rules (CCS-702) signed with this device's minisign key; import with
  * signature verification and the deep-link review (CCS-407).
  */
 import { useMemo, useState } from "react";
@@ -78,7 +78,10 @@ function ImportReview({
     })),
     mcpServers: bundle.mcpServers.map((s) => s.id),
     prompts: bundle.prompts.map((p) => ({ app: p.app, id: p.prompt.id })),
+    // Replacing routing rules is opt-in.
+    routing: [],
   });
+  const routing = bundle.routing ?? [];
   const [trustSigner, setTrustSigner] = useState(false);
   const [allowUnusual, setAllowUnusual] = useState(false);
 
@@ -111,8 +114,10 @@ function ImportReview({
           providers: result.providers,
           mcp: result.mcpServers,
           prompts: result.prompts,
+          routing: result.routing,
         }),
       );
+      await queryClient.invalidateQueries({ queryKey: queryKeys.routing.all });
       await queryClient.invalidateQueries({
         queryKey: queryKeys.providers.all,
       });
@@ -281,6 +286,60 @@ function ImportReview({
             </section>
           )}
 
+          {routing.length > 0 && (
+            <section className="space-y-1">
+              <h4 className="font-medium">{t("teamBundles.routing")}</h4>
+              <p className="text-xs text-muted-foreground">
+                {t("teamBundles.routingReplaces")}
+              </p>
+              {routing.map((entry) => (
+                <label key={entry.app} className="flex items-start gap-2">
+                  <Checkbox
+                    checked={selection.routing.includes(entry.app)}
+                    onCheckedChange={(v) =>
+                      setSelection((s) => ({
+                        ...s,
+                        routing: toggle(
+                          s.routing,
+                          entry.app,
+                          v === true,
+                          (app) => app === entry.app,
+                        ),
+                      }))
+                    }
+                  />
+                  <span className="min-w-0">
+                    <span className="font-medium">
+                      {t(`apps.${entry.app}`)}
+                    </span>{" "}
+                    <span className="text-xs text-muted-foreground">
+                      {t("teamBundles.routingSummary", {
+                        rules: entry.rules.length,
+                        aliases: entry.aliases.length,
+                      })}
+                    </span>
+                    <ul className="mt-1 space-y-0.5 font-mono text-xs">
+                      {entry.rules.map((rule, i) => (
+                        <li key={`r${i}`}>
+                          {i + 1}. {rule.name || rule.when.model || "*"} →{" "}
+                          {rule.providers.length > 0
+                            ? rule.providers.join(", ")
+                            : t("teamBundles.routingAnyProvider")}
+                          {rule.model ? ` (${rule.model})` : ""}
+                        </li>
+                      ))}
+                      {entry.aliases.map((alias) => (
+                        <li key={`a${alias.alias}`}>
+                          {alias.alias} = {alias.model}
+                        </li>
+                      ))}
+                    </ul>
+                  </span>
+                </label>
+              ))}
+            </section>
+          )}
+
           <UnusualEnvConsent
             keys={preview.unusualEnvKeys}
             checked={allowUnusual}
@@ -313,6 +372,7 @@ export function TeamBundlesSection() {
     providers: [],
     mcpServers: [],
     prompts: [],
+    routing: [],
   });
   const [review, setReview] = useState<{
     path: string;
@@ -386,7 +446,8 @@ export function TeamBundlesSection() {
   const count =
     selection.providers.length +
     selection.mcpServers.length +
-    selection.prompts.length;
+    selection.prompts.length +
+    selection.routing.length;
 
   return (
     <div className="space-y-3" data-settings-anchor="teamBundles">
@@ -545,6 +606,18 @@ export function TeamBundlesSection() {
               ))}
             </div>
           </div>
+          <label className="flex items-center gap-2 text-xs">
+            <Checkbox
+              checked={selection.routing.includes(app)}
+              onCheckedChange={(v) =>
+                setSelection((s) => ({
+                  ...s,
+                  routing: toggle(s.routing, app, v === true, (a) => a === app),
+                }))
+              }
+            />
+            {t("teamBundles.routingExport")}
+          </label>
           <label className="flex items-center gap-2 text-xs">
             <Checkbox
               checked={includeSecrets}

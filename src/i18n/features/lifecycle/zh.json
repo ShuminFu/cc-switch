@@ -82,6 +82,11 @@
     "trustSigner": "信任此签名者",
     "containsSecrets": "此配置包包含 API Key。",
     "import": "导入所选项",
-    "imported": "已导入 {{providers}} 个供应商、{{mcp}} 个 MCP 服务器、{{prompts}} 个提示词"
+    "imported": "已导入 {{providers}} 个供应商、{{mcp}} 个 MCP 服务器、{{prompts}} 个提示词、{{routing}} 个应用的路由规则",
+    "routing": "路由规则",
+    "routingExport": "此应用的路由规则和别名",
+    "routingSummary": "{{rules}} 条规则，{{aliases}} 个别名",
+    "routingReplaces": "导入会替换该应用的路由规则和别名；预算和限额保持不变。默认不勾选。",
+    "routingAnyProvider": "常规供应商"
   }
 }

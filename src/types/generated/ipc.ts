@@ -103,10 +103,16 @@ export type BundleProvider = {
   app: string,
   provider: Provider,
 };
+export type BundleRouting = {
+  app: string,
+  rules: Array<RoutingRule>,
+  aliases: Array<ModelAlias>,
+};
 export type BundleSelection = {
   providers: Array<EntityRef>,
   mcpServers: Array<string>,
   prompts: Array<EntityRef>,
+  routing: Array<string>,
 };
 export type CandidateNote = {
   providerId: string,
@@ -1500,11 +1506,13 @@ export type TeamBundle = {
   providers: Array<BundleProvider>,
   mcpServers: Array<McpServer>,
   prompts: Array<BundlePrompt>,
+  routing?: Array<BundleRouting>,
 };
 export type TeamBundleImportResult = {
   providers: number,
   mcpServers: number,
   prompts: number,
+  routing: number,
 };
 export type TeamBundlePreview = {
   keyId: string,

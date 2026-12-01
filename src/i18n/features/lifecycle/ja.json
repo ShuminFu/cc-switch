@@ -82,6 +82,11 @@
     "trustSigner": "この署名者を信頼する",
     "containsSecrets": "このバンドルには API キーが含まれています。",
     "import": "選択した項目をインポート",
-    "imported": "プロバイダー {{providers}} 件、MCP サーバー {{mcp}} 件、プロンプト {{prompts}} 件をインポートしました"
+    "imported": "プロバイダー {{providers}} 件、MCP サーバー {{mcp}} 件、プロンプト {{prompts}} 件、{{routing}} 個のアプリのルーティングルールをインポートしました",
+    "routing": "ルーティングルール",
+    "routingExport": "このアプリのルーティングルールとエイリアス",
+    "routingSummary": "ルール {{rules}} 件、エイリアス {{aliases}} 件",
+    "routingReplaces": "インポートすると、このアプリのルーティングルールとエイリアスが置き換えられます。予算と制限はそのままです。既定では選択されていません。",
+    "routingAnyProvider": "通常のプロバイダー"
   }
 }

@@ -82,6 +82,11 @@
     "trustSigner": "Diesem Signierenden vertrauen",
     "containsSecrets": "Dieses Paket enthält API-Schlüssel.",
     "import": "Auswahl importieren",
-    "imported": "{{providers}} Anbieter, {{mcp}} MCP-Server und {{prompts}} Prompts importiert"
+    "imported": "{{providers}} Anbieter, {{mcp}} MCP-Server, {{prompts}} Prompts und die Routing-Regeln von {{routing}} App(s) importiert",
+    "routing": "Routing-Regeln",
+    "routingExport": "Routing-Regeln und Aliasse dieser App",
+    "routingSummary": "{{rules}} Regel(n), {{aliases}} Alias(se)",
+    "routingReplaces": "Der Import ersetzt die Routing-Regeln und Aliasse dieser App; Budgets und Limits bleiben unverändert. Standardmäßig nicht ausgewählt.",
+    "routingAnyProvider": "übliche Anbieter"
   }
 }

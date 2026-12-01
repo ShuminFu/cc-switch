@@ -82,6 +82,11 @@
     "trustSigner": "Trust this signer",
     "containsSecrets": "This bundle contains API keys.",
     "import": "Import selected",
-    "imported": "Imported {{providers}} provider(s), {{mcp}} MCP server(s), {{prompts}} prompt(s)"
+    "imported": "Imported {{providers}} provider(s), {{mcp}} MCP server(s), {{prompts}} prompt(s), routing rules of {{routing}} app(s)",
+    "routing": "Routing rules",
+    "routingExport": "Routing rules and aliases of this app",
+    "routingSummary": "{{rules}} rule(s), {{aliases}} alias(es)",
+    "routingReplaces": "Importing replaces this app's routing rules and aliases; budgets and limits stay as they are. Not selected by default.",
+    "routingAnyProvider": "usual providers"
   }
 }

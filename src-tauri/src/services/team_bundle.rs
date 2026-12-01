@@ -1,4 +1,5 @@
-//! Signed team bundles of providers, MCP servers and prompts (CCS-723).
+//! Signed team bundles of providers, MCP servers, prompts and routing rules
+//! (CCS-723, CCS-702).
 //!
 //! A team bundle is a selection of entities, serialized as JSON (`payload`)
 //! and signed with the device's minisign key. The signed file carries the
@@ -9,7 +10,9 @@
 //! variable, plus consent for unusual environment variables.
 //!
 //! Secrets (provider API keys, MCP env / header values) are left out unless
-//! the exporter opts in. The signing key is generated on demand; its secret
+//! the exporter opts in. Routing rules and aliases (CCS-702) travel per app;
+//! importing them replaces that app's rules and aliases (budgets, strategy
+//! and limits stay local) and is opt-in in the review. The signing key is generated on demand; its secret
 //! half lives in the OS keychain (file fallback, 0600), its public half in
 //! `settings.json`. Imported MCP servers are not started by health checks
 //! until approved (CCS-720).
@@ -25,6 +28,8 @@ use crate::auth::SecureTokenStore;
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::provider::Provider;
+use crate::proxy::routing::policy::RoutingPolicy;
+use crate::proxy::routing::rules::{ModelAlias, RoutingRule};
 use crate::store::AppState;
 
 pub const SIGNED_FORMAT: &str = "cc-switch-signed-team-bundle";
@@ -49,6 +54,18 @@ pub struct BundlePrompt {
     pub prompt: Prompt,
 }
 
+/// Routing rules and aliases of one app (CCS-702).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct BundleRouting {
+    pub app: String,
+    #[serde(default)]
+    pub rules: Vec<RoutingRule>,
+    #[serde(default)]
+    pub aliases: Vec<ModelAlias>,
+}
+
 /// The signed content.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -65,6 +82,10 @@ pub struct TeamBundle {
     pub mcp_servers: Vec<McpServer>,
     #[serde(default)]
     pub prompts: Vec<BundlePrompt>,
+    /// Absent in bundles without routing rules (and in older bundles).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub routing: Vec<BundleRouting>,
 }
 
 /// The file written to disk.
@@ -99,6 +120,9 @@ pub struct BundleSelection {
     pub mcp_servers: Vec<String>,
     #[serde(default)]
     pub prompts: Vec<EntityRef>,
+    /// Apps whose routing rules and aliases to export / import.
+    #[serde(default)]
+    pub routing: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -131,6 +155,8 @@ pub struct TeamBundleImportResult {
     pub providers: usize,
     pub mcp_servers: usize,
     pub prompts: usize,
+    /// Apps whose routing rules were replaced.
+    pub routing: usize,
 }
 
 fn err(key: &'static str, zh: impl Into<String>, en: impl Into<String>) -> AppError {
@@ -382,6 +408,19 @@ pub fn build(
             prompt,
         });
     }
+    let mut routing = Vec::new();
+    if !selection.routing.is_empty() {
+        let policy = RoutingPolicy::load(&state.db);
+        for app in &selection.routing {
+            let app: AppType = app.parse()?;
+            let app_policy = policy.app(app.as_str());
+            routing.push(BundleRouting {
+                app: app.as_str().to_string(),
+                rules: app_policy.rules.clone(),
+                aliases: app_policy.aliases.clone(),
+            });
+        }
+    }
     Ok(TeamBundle {
         format: PAYLOAD_FORMAT.to_string(),
         version: VERSION,
@@ -391,6 +430,7 @@ pub fn build(
         providers,
         mcp_servers,
         prompts,
+        routing,
     })
 }
 
@@ -521,8 +561,48 @@ pub fn import(
             "The bundle sets environment variables that need your consent",
         ));
     }
-    let bundle = preview.bundle;
+    let result = apply(state, preview.bundle, selection)?;
+    if !preview.trusted && trust_signer {
+        let mut keys = crate::settings::get_settings().trusted_bundle_keys;
+        keys.push(crate::settings::TrustedBundleKey {
+            key_id: preview.key_id.clone(),
+            public_key: preview.public_key.clone(),
+        });
+        crate::settings::set_trusted_bundle_keys(keys)?;
+    }
+    Ok(result)
+}
+
+/// Writes the entities of a verified `bundle` that `selection` names;
+/// anything not selected is left alone.
+pub fn apply(
+    state: &AppState,
+    bundle: TeamBundle,
+    selection: &BundleSelection,
+) -> Result<TeamBundleImportResult, AppError> {
     let mut result = TeamBundleImportResult::default();
+    // Routing first: an invalid rule set fails the import before anything
+    // else is written.
+    let chosen: Vec<&BundleRouting> = bundle
+        .routing
+        .iter()
+        .filter(|r| selection.routing.contains(&r.app))
+        .collect();
+    if !chosen.is_empty() {
+        let mut policy = RoutingPolicy::load(&state.db);
+        for entry in chosen {
+            let app: AppType = entry.app.parse()?;
+            let app_policy = policy
+                .apps
+                .entry(app.as_str().to_string())
+                .or_insert_with(|| policy_defaults(app.as_str()));
+            app_policy.rules = entry.rules.clone();
+            app_policy.aliases = entry.aliases.clone();
+            result.routing += 1;
+        }
+        // `save` validates every rule pattern and alias.
+        policy.save(&state.db)?;
+    }
     for entry in bundle.providers {
         if !selection
             .providers
@@ -567,15 +647,11 @@ pub fn import(
         state.db.save_prompt(app.as_str(), &prompt)?;
         result.prompts += 1;
     }
-    if !preview.trusted && trust_signer {
-        let mut keys = crate::settings::get_settings().trusted_bundle_keys;
-        keys.push(crate::settings::TrustedBundleKey {
-            key_id: preview.key_id.clone(),
-            public_key: preview.public_key.clone(),
-        });
-        crate::settings::set_trusted_bundle_keys(keys)?;
-    }
     Ok(result)
+}
+
+fn policy_defaults(app: &str) -> crate::proxy::routing::policy::AppPolicy {
+    RoutingPolicy::default().app(app).into_owned()
 }
 
 #[cfg(test)]
@@ -606,6 +682,7 @@ mod tests {
             }],
             mcp_servers: Vec::new(),
             prompts: Vec::new(),
+            routing: Vec::new(),
         }
     }
 
@@ -641,6 +718,148 @@ mod tests {
         let mut wrong = signed;
         wrong.format = "something-else".into();
         assert!(verify(&wrong).is_err());
+    }
+
+    fn routing_policy() -> RoutingPolicy {
+        use crate::proxy::routing::rules::RuleMatch;
+        let mut policy = RoutingPolicy::default();
+        policy.apps.insert(
+            "claude".into(),
+            crate::proxy::routing::policy::AppPolicy {
+                rules: vec![RoutingRule {
+                    name: "large".into(),
+                    enabled: true,
+                    when: RuleMatch {
+                        model: Some("*-large".into()),
+                        ..Default::default()
+                    },
+                    providers: vec!["relay-a".into()],
+                    model: Some("upstream-large".into()),
+                    api_format: None,
+                    strategy: None,
+                }],
+                aliases: vec![ModelAlias {
+                    alias: "fast".into(),
+                    model: "upstream-small".into(),
+                }],
+                ..Default::default()
+            },
+        );
+        policy
+    }
+
+    fn memory_state() -> AppState {
+        AppState::new(Arc::new(crate::database::Database::memory().unwrap()))
+    }
+
+    #[test]
+    fn routing_rules_round_trip_through_a_signed_bundle() {
+        let source = memory_state();
+        routing_policy().save(&source.db).unwrap();
+        let selection = BundleSelection {
+            routing: vec!["claude".into()],
+            ..Default::default()
+        };
+        let bundle = build(&source, "team", &selection, false).unwrap();
+        assert_eq!(bundle.routing.len(), 1);
+        let (sk, pk) = keypair();
+        let payload = serde_json::to_string_pretty(&bundle).unwrap();
+        let signed = sign_payload(&payload, &sk, &pk).unwrap();
+
+        // The signature covers the rules: redirecting one is rejected.
+        let mut tampered = signed.clone();
+        tampered.payload = tampered.payload.replace("relay-a", "relay-evil");
+        assert_ne!(tampered.payload, signed.payload);
+        assert!(verify(&tampered).is_err());
+
+        // The target keeps its own budgets; rules and aliases are replaced.
+        let target = memory_state();
+        let mut local = RoutingPolicy::default();
+        local.apps.insert(
+            "claude".into(),
+            crate::proxy::routing::policy::AppPolicy {
+                budget: crate::proxy::routing::budget::BudgetLimits::new(Some(2.0), None),
+                aliases: vec![ModelAlias {
+                    alias: "old".into(),
+                    model: "x".into(),
+                }],
+                ..Default::default()
+            },
+        );
+        local.save(&target.db).unwrap();
+        let verified = verify(&signed).unwrap();
+        let result = apply(&target, verified, &selection).unwrap();
+        assert_eq!(result.routing, 1);
+        let imported = RoutingPolicy::load(&target.db);
+        let claude = imported.app("claude");
+        let expected = routing_policy();
+        assert_eq!(claude.rules, expected.app("claude").rules);
+        assert_eq!(claude.aliases, expected.app("claude").aliases);
+        assert_eq!(claude.budget.daily_usd, Some(2.0));
+    }
+
+    #[test]
+    fn routing_import_is_opt_in() {
+        let source = memory_state();
+        routing_policy().save(&source.db).unwrap();
+        let bundle = build(
+            &source,
+            "team",
+            &BundleSelection {
+                routing: vec!["claude".into()],
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+        let target = memory_state();
+        let result = apply(&target, bundle.clone(), &BundleSelection::default()).unwrap();
+        assert_eq!(result, TeamBundleImportResult::default());
+        assert_eq!(RoutingPolicy::load(&target.db), RoutingPolicy::default());
+
+        // Selecting another app does not import this one either.
+        let other = BundleSelection {
+            routing: vec!["codex".into()],
+            ..Default::default()
+        };
+        assert_eq!(apply(&target, bundle, &other).unwrap().routing, 0);
+        assert_eq!(RoutingPolicy::load(&target.db), RoutingPolicy::default());
+    }
+
+    #[test]
+    fn invalid_routing_rules_fail_the_import_before_any_write() {
+        let mut bundle = sample();
+        bundle.routing = vec![BundleRouting {
+            app: "claude".into(),
+            rules: Vec::new(),
+            aliases: vec![ModelAlias {
+                alias: " ".into(),
+                model: "m".into(),
+            }],
+        }];
+        let target = memory_state();
+        let selection = BundleSelection {
+            providers: vec![EntityRef {
+                app: "claude".into(),
+                id: "p".into(),
+            }],
+            routing: vec!["claude".into()],
+            ..Default::default()
+        };
+        assert!(apply(&target, bundle, &selection).is_err());
+        assert!(target
+            .db
+            .get_provider_by_id("p", "claude")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn bundles_without_routing_keep_their_payload_shape() {
+        let json = serde_json::to_value(sample()).unwrap();
+        assert!(json.get("routing").is_none());
+        let old: TeamBundle = serde_json::from_value(json).unwrap();
+        assert!(old.routing.is_empty());
     }
 
     #[test]
