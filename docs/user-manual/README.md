@@ -16,6 +16,26 @@
 - Last updated: 2026-05-29
 - Compatible with CC Switch v3.16.0+
 
+## Feature coverage (DOC-03)
+
+Every user-facing feature of the previous roadmap
+([`next-phase-roadmap.md`](../roadmap/next-phase-roadmap.md)) has a page or
+section, in each language (`en/`, `zh/`, `ja/`, same file names):
+
+| Feature | Page |
+|---------|------|
+| FEAT-01 OS keychain for secrets | [6.1 secret vault](./en/6-security/6.1-secret-vault.md) |
+| FEAT-02 End-to-end encrypted sync | [6.3 sync encryption](./en/6-security/6.3-sync-encryption.md) |
+| FEAT-03 Proxy access tokens, LAN clients | [6.2 proxy access](./en/6-security/6.2-proxy-access.md) |
+| FEAT-04 Remote `config_url` in deep links | [6.6 deep-link safety](./en/6-security/6.6-deeplink-safety.md#remote-configuration-config_url) |
+| FEAT-05 Deep-link MCP preview | [6.6 deep-link safety](./en/6-security/6.6-deeplink-safety.md#mcp-servers) |
+| FEAT-06 Lightweight mode, Copilot optimizer, Hermes live config | [6.8 other additions](./en/6-security/6.8-other-additions.md) |
+| FEAT-07 "Agents" view removed | [6.8 other additions](./en/6-security/6.8-other-additions.md#the-agents-placeholder-is-gone) |
+| FEAT-08 Config health | [6.5 config health](./en/6-security/6.5-health-check.md) |
+| FEAT-09 Untrusted usage scripts | [6.6 deep-link safety](./en/6-security/6.6-deeplink-safety.md#usage-scripts) |
+| FEAT-10 Directory rules, `cc-switch profile apply` | [6.4 projects & CLI](./en/6-security/6.4-projects-cli.md) |
+| Bridge capture mode (REF-04 / QA-14) | [6.7 capture mode](./en/6-security/6.7-capture-mode.md) |
+
 ## Links
 
 - [GitHub Issues](https://github.com/farion1231/cc-switch/issues)

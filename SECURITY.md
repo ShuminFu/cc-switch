@@ -94,5 +94,33 @@ Logs never contain raw deep-link URLs, and upstream response bodies are truncate
 ### Untrusted inputs / 不可信输入
 
 - **Deep links** (`ccswitch://`) can come from any web page. Every import shows a confirmation dialog first. Remote `configUrl`s are fetched over HTTPS only, with no redirects, a size cap, and a refusal to connect to private, loopback or link-local addresses. MCP imports show the exact command and warn about shell interpreters, and never enable existing servers for extra apps without an explicit checkbox.
-- **Usage scripts** run in an embedded QuickJS sandbox on a worker thread, with a 2 s CPU deadline and memory and stack limits. Template variables are escaped before they are substituted. Scripts imported from deep links do not run automatically until you review and save them.
+- **Usage scripts** run in an embedded QuickJS sandbox on a worker thread, with a 2 s CPU deadline and memory and stack limits. Template variables (`{{apiKey}}`, `{{baseUrl}}`, …) are never spliced into the script source: each placeholder is replaced by a random identifier-safe token, the values are exposed to the script only through a frozen `vars` object, and the real values are substituted into the resulting request after the script has run. Scripts imported from deep links do not run automatically until you review and save them.
 - **Skill archives** are extracted with path-traversal, symlink-escape, entry-count and size checks.
+- **The webview** runs under a strict Content-Security-Policy (`src-tauri/tauri.conf.json`, pinned by `tests/config/tauriSecurityConfig.test.ts`): scripts only from the app bundle, images only from the bundle, `data:` and GitHub avatars, network access only to the app's IPC and `https://models.dev`, no plugins (`object-src 'none'`), no `<base>` and no framing. A provider icon or any injected markup therefore cannot load remote content or send data anywhere.
+
+## Verifying a release / 验证发布文件
+
+Every GitHub release (from v3.18 on) carries, next to the installers:
+
+- `SHA256SUMS` — the SHA-256 of every file in the release;
+- a **build-provenance attestation** (Sigstore, signed by GitHub Actions) covering every file listed in `SHA256SUMS`, proving it was built by `.github/workflows/release.yml` in this repository from the tagged commit;
+- `cc-switch-<tag>-cargo.cdx.json` and `cc-switch-<tag>-npm.cdx.json` — CycloneDX SBOMs of the Rust crates and npm packages that ship in the app;
+- `*.sig` — the updater's minisign signatures (checked by the app itself before installing an update).
+
+```sh
+TAG=v3.18.0
+gh release download "$TAG" --repo farion1231/cc-switch --dir cc-switch-$TAG
+cd cc-switch-$TAG
+
+# 1. checksums
+sha256sum -c SHA256SUMS            # macOS: shasum -a 256 -c SHA256SUMS
+
+# 2. provenance: built by this repository's release workflow
+gh attestation verify CC-Switch-$TAG-Linux-x86_64.AppImage --repo farion1231/cc-switch
+gh attestation verify CC-Switch-$TAG-Windows.msi --repo farion1231/cc-switch \
+  --signer-workflow farion1231/cc-switch/.github/workflows/release.yml
+```
+
+`gh attestation verify` exits non-zero unless the file's digest matches an attestation issued for this repository. On Windows, the MSI and the portable exe are additionally Authenticode-signed (right-click → Properties → Digital Signatures, or `Get-AuthenticodeSignature <file>`); macOS builds are signed with a Developer ID and notarized (`spctl -a -vv "CC Switch.app"`).
+
+每个 GitHub Release（v3.18 起）除安装包外还包含：`SHA256SUMS`（所有文件的 SHA-256）、覆盖这些文件的**构建来源证明**（由 GitHub Actions 通过 Sigstore 签发，证明文件由本仓库的 `release.yml` 从对应标签构建）、CycloneDX 格式的 SBOM（Rust 与 npm 依赖），以及更新器使用的 `*.sig` 签名。用上面的 `sha256sum -c SHA256SUMS` 校验文件完整性，用 `gh attestation verify <文件> --repo farion1231/cc-switch` 校验来源。Windows 的 MSI 与便携版 exe 另有 Authenticode 签名，macOS 版本使用 Developer ID 签名并经过公证。

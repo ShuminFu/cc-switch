@@ -20,9 +20,15 @@ There are many ways to contribute:
 
 ### Prerequisites
 
-- Node.js 18+ and pnpm 8+
-- Rust 1.85+ and Cargo
-- [Tauri 2.0 prerequisites](https://v2.tauri.app/start/prerequisites/)
+- **Node.js 22+** and **pnpm 10** — the exact pnpm version is pinned in
+  `package.json` (`packageManager`); `corepack enable` picks it up.
+- **Rust 1.95** — pinned in `rust-toolchain.toml`; `rustup` installs it (with
+  `rustfmt` and `clippy`) the first time you run `cargo` in the repo.
+- [Tauri 2.0 prerequisites](https://v2.tauri.app/start/prerequisites/) (on Linux:
+  `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`,
+  `librsvg2-dev`, `libsoup-3.0-dev`, `libssl-dev`).
+- Optional: [`cargo-nextest`](https://nexte.st) (CI's test runner) and
+  [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny).
 
 ### Quick Start
 
@@ -32,6 +38,9 @@ pnpm install
 
 # Start development server with hot reload
 pnpm dev
+
+# Run every check CI runs (frontend + backend)
+pnpm check:all
 ```
 
 ### Useful Commands
@@ -40,32 +49,50 @@ pnpm dev
 |---------|-------------|
 | `pnpm dev` | Start dev server (hot reload) |
 | `pnpm build` | Production build |
+| `pnpm check:all` | Everything CI's checks run, in CI's order (`--frontend` / `--backend` for one side) |
 | `pnpm typecheck` | TypeScript type checking |
-| `pnpm test:unit` | Run unit tests |
-| `pnpm lint` | ESLint check |
-| `pnpm format` | Format code (Prettier) |
-| `pnpm format:check` | Check code formatting |
+| `pnpm lint` | ESLint; per-rule warnings may not exceed `.eslint-baseline.json` |
+| `pnpm format` / `pnpm format:check` | Format / check formatting (Prettier) |
+| `pnpm check:i18n` | Locale key parity, no inline fallbacks, backend message catalogs, zh-TW wording |
+| `pnpm check:a11y` | Icon-only buttons have a name, every dialog has a description |
+| `pnpm check:test-sleeps` | No test sleeps longer than 100 ms |
+| `pnpm test:unit` | Unit tests (Vitest) |
+| `pnpm test:coverage` | Unit tests with a coverage report (`coverage/`) |
+| `pnpm test:e2e:smoke` | End-to-end smoke test of a built app through tauri-driver (see `tests/e2e/`) |
+| `pnpm test:e2e:clients` | Claude Code / Codex / Gemini CLI through the proxy (needs the CLIs installed) |
 
-For Rust backend:
+For the Rust backend (from the repo root):
 
 ```bash
-cd src-tauri
-cargo fmt        # Format Rust code
-cargo clippy     # Run linter
-cargo test       # Run tests
+cargo fmt --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --lib --bins --tests -- -D warnings
+scripts/check-rust-unwraps.sh            # non-test unwrap()/expect() count may not grow
+cargo test --manifest-path src-tauri/Cargo.toml                   # or: cargo nextest run
+cargo test --manifest-path src-tauri/Cargo.toml --features test-hooks   # + fault-injection tests
+(cd src-tauri && cargo deny check advisories licenses bans sources)
 ```
+
+**Tests never touch your OS keychain.** Unit tests compile the keychain out, and
+the integration tests' shared setup (`src-tauri/tests/support.rs`) sets
+`CC_SWITCH_DISABLE_KEYCHAIN=1`; `pnpm check:all` sets it for the whole run. Set
+it yourself when you run a dev build that should not use the keychain.
+
+The end-to-end harness (`tests/e2e/`) drives a debug build with
+`tauri-driver`: `pnpm tauri build --debug --no-bundle`, install `tauri-driver`
+(`cargo install tauri-driver --locked`) and WebKitWebDriver
+(`webkit2gtk-driver`), then on Linux run
+`xvfb-run -a dbus-run-session -- pnpm test:e2e:smoke`.
 
 ## Code Style
 
 - **Frontend**: Prettier for formatting, ESLint for linting, strict TypeScript (`pnpm typecheck`)
-- **Backend**: `cargo fmt` for formatting, `cargo clippy` for linting
+- **Backend**: `cargo fmt` for formatting, `cargo clippy` for linting (`src-tauri/clippy.toml` bans a few APIs, e.g. `std::fs::write` in shipped code)
 - **Tauri 2.0**: Command names must use camelCase
 
 Run all checks before submitting:
 
 ```bash
-pnpm typecheck && pnpm format:check && pnpm test:unit
-cd src-tauri && cargo fmt --check && cargo clippy && cargo test
+pnpm check:all
 ```
 
 ## Pull Request Guidelines
@@ -77,10 +104,9 @@ cd src-tauri && cargo fmt --check && cargo clippy && cargo test
 
 ### PR Checklist
 
-- [ ] `pnpm typecheck` passes
-- [ ] `pnpm format:check` passes
-- [ ] `cargo clippy` passes (if Rust code changed)
-- [ ] Updated i18n files if user-facing text changed
+- [ ] `pnpm check:all` passes (or at least the side you changed: `--frontend` / `--backend`)
+- [ ] Updated all four locale files if user-facing text changed
+- [ ] Added or updated tests for the change
 
 ### Commit Convention
 
@@ -151,12 +177,11 @@ Only if the app supports them:
 
 ## Internationalization (i18n)
 
-CC Switch supports three languages. When modifying user-facing text:
+CC Switch supports four languages (English, Simplified Chinese, Traditional
+Chinese, Japanese). When modifying user-facing text:
 
-1. Update **all three** locale files:
-   - `src/locales/en/translation.json`
-   - `src/locales/zh/translation.json`
-   - `src/locales/ja/translation.json`
+1. Update **all four** locale files in `src/i18n/locales/`: `en.json`,
+   `zh.json`, `zh-TW.json`, `ja.json` (`pnpm check:i18n` enforces parity).
 2. Use the `t()` function from i18next for all UI text.
 3. Never hardcode user-facing strings.
 4. Backend (Rust) messages that reach the UI (command errors, dialogs) go through
@@ -213,6 +238,15 @@ with no space before （ or ：. Keep ASCII inside code, paths, URLs,
 `{placeholders}`, product names and example values (`例如：gpt-5`).
 Never change `{placeholders}`, product names, code identifiers or keys.
 
+## Repository Layout Notes
+
+- `deplink.html` (repo root) is the deep-link generator published on GitHub
+  Pages (`farion1231.github.io/cc-switch/deplink.html`, linked from the user
+  manual); it stays at the root so that URL keeps working.
+- Design documents live in `docs/design/`, release engineering in
+  [`docs/releasing.md`](./docs/releasing.md), the architecture overview in
+  [`docs/architecture.md`](./docs/architecture.md).
+
 ## Questions?
 
 - [Open a question](https://github.com/farion1231/cc-switch/issues/new?template=question.yml)
@@ -242,9 +276,15 @@ Never change `{placeholders}`, product names, code identifiers or keys.
 
 ### 前提条件
 
-- Node.js 18+ 和 pnpm 8+
-- Rust 1.85+ 和 Cargo
-- [Tauri 2.0 开发环境](https://v2.tauri.app/start/prerequisites/)
+- **Node.js 22+** 和 **pnpm 10** —— pnpm 的确切版本写在 `package.json`
+  （`packageManager`）中，执行 `corepack enable` 即可使用。
+- **Rust 1.95** —— 由 `rust-toolchain.toml` 固定；首次在仓库中运行 `cargo` 时，
+  `rustup` 会自动安装（含 `rustfmt` 和 `clippy`）。
+- [Tauri 2.0 开发环境](https://v2.tauri.app/start/prerequisites/)（Linux：
+  `libwebkit2gtk-4.1-dev`、`libgtk-3-dev`、`libayatana-appindicator3-dev`、
+  `librsvg2-dev`、`libsoup-3.0-dev`、`libssl-dev`）。
+- 可选：[`cargo-nextest`](https://nexte.st)（CI 使用的测试运行器）和
+  [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny)。
 
 ### 快速开始
 
@@ -254,6 +294,9 @@ pnpm install
 
 # 启动开发服务器（热重载）
 pnpm dev
+
+# 运行 CI 中的全部检查（前端 + 后端）
+pnpm check:all
 ```
 
 ### 常用命令
@@ -262,32 +305,48 @@ pnpm dev
 |------|------|
 | `pnpm dev` | 启动开发服务器（热重载） |
 | `pnpm build` | 构建生产版本 |
+| `pnpm check:all` | 按 CI 的顺序运行 CI 的全部检查（`--frontend` / `--backend` 只跑一侧） |
 | `pnpm typecheck` | TypeScript 类型检查 |
-| `pnpm test:unit` | 运行单元测试 |
-| `pnpm lint` | ESLint 检查 |
-| `pnpm format` | 格式化代码（Prettier） |
-| `pnpm format:check` | 检查代码格式 |
+| `pnpm lint` | ESLint；各规则的警告数不得超过 `.eslint-baseline.json` |
+| `pnpm format` / `pnpm format:check` | 格式化 / 检查格式（Prettier） |
+| `pnpm check:i18n` | 语言文件键一致、无内联兜底文案、后端消息目录、繁体中文用词 |
+| `pnpm check:a11y` | 纯图标按钮必须有名称，每个对话框必须有描述 |
+| `pnpm check:test-sleeps` | 测试中不得休眠超过 100 ms |
+| `pnpm test:unit` | 单元测试（Vitest） |
+| `pnpm test:coverage` | 带覆盖率报告的单元测试（`coverage/`） |
+| `pnpm test:e2e:smoke` | 通过 tauri-driver 对构建出的应用做端到端冒烟测试（见 `tests/e2e/`） |
+| `pnpm test:e2e:clients` | Claude Code / Codex / Gemini CLI 经代理的端到端测试（需已安装这些 CLI） |
 
-Rust 后端命令：
+Rust 后端命令（在仓库根目录执行）：
 
 ```bash
-cd src-tauri
-cargo fmt        # 格式化 Rust 代码
-cargo clippy     # 运行 Clippy 检查
-cargo test       # 运行测试
+cargo fmt --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --lib --bins --tests -- -D warnings
+scripts/check-rust-unwraps.sh            # 非测试代码中的 unwrap()/expect() 数量不得增加
+cargo test --manifest-path src-tauri/Cargo.toml                   # 或：cargo nextest run
+cargo test --manifest-path src-tauri/Cargo.toml --features test-hooks   # 含故障注入测试
+(cd src-tauri && cargo deny check advisories licenses bans sources)
 ```
+
+**测试不会访问你的系统钥匙串。** 单元测试在编译时就去掉了钥匙串，集成测试的公共初始化
+（`src-tauri/tests/support.rs`）会设置 `CC_SWITCH_DISABLE_KEYCHAIN=1`，`pnpm check:all`
+也会为整个运行设置该变量。运行不应使用钥匙串的开发版本时，请自行设置它。
+
+端到端测试（`tests/e2e/`）通过 `tauri-driver` 驱动调试版本：先执行
+`pnpm tauri build --debug --no-bundle`，安装 `tauri-driver`（`cargo install tauri-driver --locked`）
+和 WebKitWebDriver（`webkit2gtk-driver`），然后在 Linux 上运行
+`xvfb-run -a dbus-run-session -- pnpm test:e2e:smoke`。
 
 ## 代码规范
 
 - **前端**：使用 Prettier 格式化、ESLint 检查、严格 TypeScript（`pnpm typecheck`）
-- **后端**：使用 `cargo fmt` 格式化、`cargo clippy` 检查
+- **后端**：使用 `cargo fmt` 格式化、`cargo clippy` 检查（`src-tauri/clippy.toml` 禁用了少数 API，例如发布代码中的 `std::fs::write`）
 - **Tauri 2.0**：命令名必须使用 camelCase
 
 提交前运行所有检查：
 
 ```bash
-pnpm typecheck && pnpm format:check && pnpm test:unit
-cd src-tauri && cargo fmt --check && cargo clippy && cargo test
+pnpm check:all
 ```
 
 ## Pull Request 指南
@@ -299,10 +358,9 @@ cd src-tauri && cargo fmt --check && cargo clippy && cargo test
 
 ### PR 检查清单
 
-- [ ] `pnpm typecheck` 通过
-- [ ] `pnpm format:check` 通过
-- [ ] `cargo clippy` 通过（如修改了 Rust 代码）
-- [ ] 如修改了用户可见文本，已更新国际化文件
+- [ ] `pnpm check:all` 通过（至少通过你修改的一侧：`--frontend` / `--backend`）
+- [ ] 如修改了用户可见文本，已更新全部四个语言文件
+- [ ] 为改动添加或更新了测试
 
 ### 提交信息规范
 
@@ -347,12 +405,10 @@ CC Switch 管理的每个应用都只在一处登记：`src-tauri/src/apps/mod.r
 
 ## 国际化（i18n）
 
-CC Switch 支持三种语言。修改用户可见文本时：
+CC Switch 支持四种语言（英文、简体中文、繁体中文、日文）。修改用户可见文本时：
 
-1. **同时更新三个**语言文件：
-   - `src/locales/en/translation.json`
-   - `src/locales/zh/translation.json`
-   - `src/locales/ja/translation.json`
+1. **同时更新四个**语言文件（`src/i18n/locales/` 下的 `en.json`、`zh.json`、
+   `zh-TW.json`、`ja.json`；`pnpm check:i18n` 会检查一致性）。
 2. 所有 UI 文本使用 i18next 的 `t()` 函数。
 3. 不要硬编码用户可见的字符串。
 4. 后端（Rust）返回给界面的文案（命令错误、对话框）使用

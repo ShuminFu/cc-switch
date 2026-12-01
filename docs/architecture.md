@@ -93,5 +93,13 @@ Add the vendor once to `VENDORS` in `src/config/vendors.ts` (metadata, sponsor f
 
 ## Quality gates
 
-- `pnpm typecheck`, `pnpm lint` (ESLint incl. jsx-a11y; per-rule warning counts may not exceed `.eslint-baseline.json`), `pnpm format:check`, `pnpm check:i18n`, `pnpm check:a11y` (icon-only buttons need a name, every dialog a description), `pnpm test:coverage`, initial-bundle budget
-- `cargo fmt --check`, `cargo clippy -- -D warnings` (`clippy::await_holding_lock` is denied crate-wide), `cargo test --features test-hooks`, `cargo deny check advisories licenses bans`, coverage report; the backend matrix runs on Linux, Windows and macOS
+What `.github/workflows/ci.yml` runs on every PR (`pnpm check:all` runs the same frontend and backend steps locally):
+
+- Frontend: `pnpm typecheck`, `pnpm format:check`, `pnpm lint` (ESLint incl. jsx-a11y; per-rule warning counts may not exceed `.eslint-baseline.json`), `pnpm check:a11y` (icon-only buttons need a name, every dialog a description), `pnpm check:i18n`, `pnpm check:test-sleeps` (no test sleeps over 100 ms), `pnpm test:coverage` with a JUnit timing summary, initial-bundle budget.
+- Backend on Linux and Windows: `cargo fmt --check`, `cargo clippy --lib --bins --tests -- -D warnings` (`clippy::await_holding_lock` is denied crate-wide, `clippy.toml` bans a few APIs), the unwrap/expect ratchet (`scripts/check-rust-unwraps.sh`), `cargo nextest run --profile ci` (retries; flaky tests and the slowest tests in the job summary). macOS runs the same in `ci-macos.yml` on `main`, nightly, or with the `ci:macos` PR label; it is not a required PR check.
+- Coverage (report only): `cargo llvm-cov --features test-hooks` (includes the fault-injection tests).
+- Supply chain: `cargo deny check advisories licenses bans sources` (crates.io only, unmaintained crates fail unless listed in `deny.toml`), `pnpm audit --prod --audit-level high`.
+- Workflows: actionlint and zizmor (`.github/zizmor.yml`); actions are pinned by commit SHA.
+- End to end (`e2e.yml`): a tauri-driver smoke test of a debug build and Claude Code / Codex / Gemini CLI through the token-guarded proxy, against the mock upstream in `tests/e2e/`.
+
+Releasing (preflight, signing, checksums, SBOM, provenance, promotion, key custody) is described in [`docs/releasing.md`](./releasing.md).

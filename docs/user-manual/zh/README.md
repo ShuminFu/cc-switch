@@ -36,11 +36,21 @@
 │   ├── 4.4 用量统计
 │   └── 4.5 模型检查
 │
-└── 5. 常见问题
-    ├── 5.1 配置文件说明
-    ├── 5.2 FAQ
-    ├── 5.3 深度链接协议
-    └── 5.4 环境变量冲突
+├── 5. 常见问题
+│   ├── 5.1 配置文件说明
+│   ├── 5.2 FAQ
+│   ├── 5.3 深度链接协议
+│   └── 5.4 环境变量冲突
+│
+└── 6. 安全与诊断
+    ├── 6.1 在系统钥匙串中保存 API Key
+    ├── 6.2 代理访问令牌与局域网设备
+    ├── 6.3 云同步端到端加密
+    ├── 6.4 按目录切换项目与命令行
+    ├── 6.5 配置健康检查
+    ├── 6.6 深度链接导入的安全措施
+    ├── 6.7 Bridge 抓取模式
+    └── 6.8 其他新增功能
 ```
 
 ## 文件列表
@@ -94,6 +104,19 @@
 | [5.2-questions.md](./5-faq/5.2-questions.md) | 常见问题解答 |
 | [5.3-deeplink.md](./5-faq/5.3-deeplink.md) | 深度链接协议、生成和使用方法 |
 | [5.4-env-conflict.md](./5-faq/5.4-env-conflict.md) | 环境变量冲突检测与处理 |
+
+### 6. 安全与诊断
+
+| 文件 | 内容 |
+|------|------|
+| [6.1-secret-vault.md](./6-security/6.1-secret-vault.md) | 加密密钥库、钥匙串状态、回退方式、迁移到另一台电脑 |
+| [6.2-proxy-access.md](./6-security/6.2-proxy-access.md) | 代理访问令牌、重新生成、局域网设备与设备令牌 |
+| [6.3-sync-encryption.md](./6-security/6.3-sync-encryption.md) | 云同步端到端加密、密码、仅限 HTTPS 规则 |
+| [6.4-projects-cli.md](./6-security/6.4-projects-cli.md) | 目录规则与供 shell 钩子使用的 `cc-switch profile apply` |
+| [6.5-health-check.md](./6-security/6.5-health-check.md) | 配置健康检查、一键修复、隐藏密钥的诊断报告 |
+| [6.6-deeplink-safety.md](./6-security/6.6-deeplink-safety.md) | 远程配置下载限制、MCP 命令预览、未信任的用量脚本 |
+| [6.7-capture-mode.md](./6-security/6.7-capture-mode.md) | 用于问题报告的 bridge 流量抓取（需手动开启） |
+| [6.8-other-additions.md](./6-security/6.8-other-additions.md) | 轻量模式快捷键、Copilot 优化器、Hermes 实时配置 |
 
 ## 快速链接
 

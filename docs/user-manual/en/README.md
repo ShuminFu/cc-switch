@@ -36,11 +36,21 @@ CC Switch User Manual
 │   ├── 4.4 Usage Statistics
 │   └── 4.5 Model Test
 │
-└── 5. FAQ
-    ├── 5.1 Configuration Files
-    ├── 5.2 FAQ
-    ├── 5.3 Deep Link Protocol
-    └── 5.4 Environment Variable Conflicts
+├── 5. FAQ
+│   ├── 5.1 Configuration Files
+│   ├── 5.2 FAQ
+│   ├── 5.3 Deep Link Protocol
+│   └── 5.4 Environment Variable Conflicts
+│
+└── 6. Security & Diagnostics
+    ├── 6.1 API Keys in the System Keychain
+    ├── 6.2 Proxy Access Token and LAN Devices
+    ├── 6.3 End-to-End Sync Encryption
+    ├── 6.4 Projects by Directory and the CLI
+    ├── 6.5 Config Health
+    ├── 6.6 Deep-Link Import Safety
+    ├── 6.7 Bridge Capture Mode
+    └── 6.8 Other Additions
 ```
 
 ## File List
@@ -94,6 +104,19 @@ CC Switch User Manual
 | [5.2-questions.md](./5-faq/5.2-questions.md) | Frequently asked questions |
 | [5.3-deeplink.md](./5-faq/5.3-deeplink.md) | Deep link protocol, generation and usage |
 | [5.4-env-conflict.md](./5-faq/5.4-env-conflict.md) | Environment variable conflict detection and resolution |
+
+### 6. Security & Diagnostics
+
+| File | Description |
+|------|-------------|
+| [6.1-secret-vault.md](./6-security/6.1-secret-vault.md) | Encrypted key vault, keychain status, fallback, moving to another computer |
+| [6.2-proxy-access.md](./6-security/6.2-proxy-access.md) | Proxy access token, regenerating it, LAN devices and device tokens |
+| [6.3-sync-encryption.md](./6-security/6.3-sync-encryption.md) | End-to-end encryption of Cloud Sync, passphrase, HTTPS-only rule |
+| [6.4-projects-cli.md](./6-security/6.4-projects-cli.md) | Directory rules and `cc-switch profile apply` for shell hooks |
+| [6.5-health-check.md](./6-security/6.5-health-check.md) | Config health checks, one-click fixes, redacted report |
+| [6.6-deeplink-safety.md](./6-security/6.6-deeplink-safety.md) | Remote config fetch limits, MCP command preview, untrusted usage scripts |
+| [6.7-capture-mode.md](./6-security/6.7-capture-mode.md) | Opt-in capture of bridged traffic for bug reports |
+| [6.8-other-additions.md](./6-security/6.8-other-additions.md) | Lightweight-mode shortcut, Copilot optimizer, Hermes live config |
 
 ## Quick Links
 

@@ -5,7 +5,31 @@ All notable changes to CC Switch will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.17.0] - 2026-07-13
+## [Unreleased]
+
+User documentation for everything below: [user manual §6, Security & Diagnostics](docs/user-manual/en/6-security/) (also in [中文](docs/user-manual/zh/6-security/) and [日本語](docs/user-manual/ja/6-security/)).
+
+### Added
+
+- **API keys in the system keychain**: provider keys are sealed in an encrypted vault whose master key lives in the OS credential store; the database and its backups hold only references. Falls back to the database when no keychain is available, with the status shown in Settings. ([6.1](docs/user-manual/en/6-security/6.1-secret-vault.md))
+- **End-to-end sync encryption**: WebDAV/S3 snapshots are encrypted with a passphrase (Argon2id + XChaCha20-Poly1305) before upload; plain `http://` is only allowed for LAN / loopback hosts. ([6.3](docs/user-manual/en/6-security/6.3-sync-encryption.md))
+- **Proxy access tokens and LAN devices**: every proxy route except `/health` requires the install token (written by takeover) or a named, revocable device token; other devices only while "Allow other devices" is on. ([6.2](docs/user-manual/en/6-security/6.2-proxy-access.md))
+- **Projects by directory**: directory rules apply a project when a session or provider terminal is opened there, and `cc-switch profile apply <project>` lets shell hooks do the same. ([6.4](docs/user-manual/en/6-security/6.4-projects-cli.md))
+- **Config health**: one panel checks live configs, takeover state, the proxy port, environment variables, database integrity, key-file permissions and CLI versions, with fixes and a redacted report. ([6.5](docs/user-manual/en/6-security/6.5-health-check.md))
+- **Deep-link safety**: remote `config_url` (HTTPS, public IPs only, 256 KB / 10 s), MCP command preview with risky-command warnings, and untrusted-until-saved usage scripts. ([6.6](docs/user-manual/en/6-security/6.6-deeplink-safety.md))
+- **Bridge capture mode** (`CC_SWITCH_BRIDGE_CAPTURE_DIR`) for recording sanitized bridged traffic for bug reports. ([6.7](docs/user-manual/en/6-security/6.7-capture-mode.md))
+- Lightweight-mode toggle and shortcut, GitHub Copilot optimizer settings, Hermes live-config editing. ([6.8](docs/user-manual/en/6-security/6.8-other-additions.md))
+
+### Security
+
+- Tighter webview Content-Security-Policy: no remote scripts, images only from the app (and GitHub avatars), network access only to the app's IPC and models.dev.
+- Releases ship `SHA256SUMS`, CycloneDX SBOMs and a build-provenance attestation (`gh attestation verify`), see SECURITY.md; Windows builds are Authenticode-signed once a certificate is configured.
+- Flatpak: keychain access, `ccswitch://` handler, and only the managed config directories instead of the whole home folder.
+
+### Changed
+
+- Releases are published as pre-releases and reach the in-app updater only after promotion; updater notes come from the release notes instead of "Release vX".
+
 
 Development since v3.16.5 is headlined by project profiles — named snapshots of provider/MCP/Skills/prompt state, switchable per scope from a new header switcher or the tray (schema v12) — and a deep Codex push: official ChatGPT-subscription sessions can now route through the local proxy takeover with a corrected client identity, gpt-5.6 lands across context-window injection and Sol/Terra/Luna pricing with 1.25× cache-write rates, and a native Anthropic Messages upstream joins the Codex format options. A proxy-correctness wave makes the Responses↔Anthropic bridges fail closed and round-trip reasoning/tool results losslessly, strengthens prompt-cache breakpoint injection, and fixes cache-write accounting across historical token semantics (schema v13); a config.toml hardening batch stops deleted MCP servers from resurrecting, fails MCP sync closed on unparseable files, extends switch-time common-config autosync to Codex, and moves the common-config merge to backend toml_edit. Usage tooling gains Zhipu team-plan quota queries, Codex sub-agent and free-plan accounting, and transient-failure retry, while Kimi For Coding's 256K window finally takes effect — rounded out by a Codex default-model form field, renamed-session titles, OpenCode form and live-sync fixes, and preset updates (SudoCode sponsorship, LongCat-2.0, GPT-5.6 defaults, Hunyuan Hy3 pricing).
 

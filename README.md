@@ -439,9 +439,9 @@ Download the latest Linux build from the [Releases](../../releases) page:
 
 ### Environment Requirements
 
-- Node.js 18+
-- pnpm 8+
-- Rust 1.85+
+- Node.js 22+
+- pnpm 10 (pinned in `package.json` `packageManager`; `corepack enable`)
+- Rust 1.95 (pinned in `rust-toolchain.toml`)
 - Tauri CLI 2.8+
 
 ### Development Commands
