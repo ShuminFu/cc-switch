@@ -1,0 +1,5955 @@
+{
+  "description": "FEAT-15 golden cases: see src-tauri/src/services/coding_plan_golden.rs",
+  "cases": [
+    {
+      "name": "unknown_provider",
+      "input": {
+        "baseUrl": "https://relay.example.com/v1",
+        "apiKey": "k"
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Unknown coding plan provider",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "volcengine_pay_as_you_go_is_not_a_coding_plan",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/v3",
+        "apiKey": "k"
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Unknown coding plan provider",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "empty_base_url",
+      "input": {
+        "baseUrl": "",
+        "apiKey": "k"
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Unknown coding plan provider",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "detection_order_zhipu_before_zenmux",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/zenmux",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true,
+            "data": {
+              "level": "lite",
+              "limits": []
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "lite",
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "k",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "detection_order_kimi_first",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/bigmodel.cn",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {}
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown_explicit_provider_falls_back_to_base_url",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/",
+        "apiKey": "k",
+        "codingPlanProvider": "kimi"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "usage": {
+              "limit": 10,
+              "remaining": 5
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "weekly_limit",
+                "utilization": 50.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_full",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "sk-kimi"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "limits": [
+              {
+                "window": {
+                  "duration": 300
+                },
+                "detail": {
+                  "limit": 100,
+                  "remaining": 40,
+                  "resetTime": "2026-12-01T10:00:00Z"
+                }
+              },
+              {
+                "detail": {
+                  "limit": "200",
+                  "remaining": "50",
+                  "resetTime": 1764583200
+                }
+              },
+              {
+                "noDetail": true
+              }
+            ],
+            "usage": {
+              "limit": 1000,
+              "remaining": 250,
+              "resetTime": 1764583200000
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 60.0,
+                "resetsAt": "2026-12-01T10:00:00Z"
+              },
+              {
+                "name": "five_hour",
+                "utilization": 75.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 75.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer sk-kimi",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_defaults_and_zero_limit",
+      "input": {
+        "baseUrl": "https://API.KIMI.COM/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "limits": [
+              {
+                "detail": {}
+              },
+              {
+                "detail": {
+                  "limit": 0,
+                  "remaining": 5,
+                  "resetTime": -1
+                }
+              },
+              {
+                "detail": null
+              },
+              {
+                "detail": {
+                  "limit": "abc",
+                  "remaining": true,
+                  "resetTime": 0
+                }
+              }
+            ],
+            "usage": null
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 100.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 100.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 100.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 100.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_remaining_exceeds_limit",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "limits": [
+              {
+                "detail": {
+                  "limit": 10,
+                  "remaining": 20,
+                  "resetTime": 1500000000000.0
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_limits_not_array",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "limits": {
+              "detail": {
+                "limit": 1,
+                "remaining": 0
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_empty_object",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {}
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_array_body",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": [
+            1,
+            2
+          ]
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_fractional",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "usage": {
+              "limit": 3,
+              "remaining": 1,
+              "resetTime": "soon"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "weekly_limit",
+                "utilization": 66.66666666666666,
+                "resetsAt": "soon"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_http_401",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 401,
+          "raw": "{}"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (HTTP 401 Unauthorized)",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_http_403",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 403,
+          "raw": "forbidden"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (HTTP 403 Forbidden)",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_http_500",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 500,
+          "raw": "upstream exploded"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error (HTTP 500 Internal Server Error): upstream exploded",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_http_429",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 429,
+          "raw": "slow down"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error (HTTP 429 Too Many Requests): slow down",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_invalid_json",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "raw": "not-json"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Failed to parse response: expected ident at line 1 column 2",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_truncated_body",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "kind": "truncate"
+        }
+      ],
+      "expected": {
+        "result": {
+          "err": "Failed to read response: error decoding response body"
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_connection_closed",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "k"
+      },
+      "responses": [
+        {
+          "kind": "close"
+        }
+      ],
+      "expected": {
+        "result": {
+          "err": "Network error: error sending request for url (<origin>/coding/v1/usages)"
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer k",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "kimi_blank_key",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": "   "
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API key is empty",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "kimi_key_not_trimmed_in_header",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "apiKey": " sk-pad "
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {}
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer  sk-pad",
+              "accept": "application/json"
+            },
+            "url": "https://api.kimi.com/coding/v1/usages"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_cn_units",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true,
+            "code": 200,
+            "data": {
+              "level": "pro",
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 3,
+                  "number": 5,
+                  "percentage": 26.5,
+                  "nextResetTime": 1764583200000
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 6,
+                  "number": 7,
+                  "percentage": 5,
+                  "nextResetTime": 1765000000000
+                },
+                {
+                  "type": "TIME_LIMIT",
+                  "unit": 5,
+                  "percentage": 7
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "pro",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 26.5,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 5.0,
+                "resetsAt": "2025-12-06T05:46:40+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_en_weekly_resets_sooner",
+      "input": {
+        "baseUrl": "https://api.z.ai/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true,
+            "data": {
+              "level": "max",
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 3,
+                  "number": 5,
+                  "percentage": 10,
+                  "nextResetTime": 1765000000000
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 6,
+                  "number": 1,
+                  "percentage": 90,
+                  "nextResetTime": 1764583200000
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "max",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 10.0,
+                "resetsAt": "2025-12-06T05:46:40+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 90.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://api.z.ai/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_reset_order_fallback",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "percentage": 53.0,
+                  "nextResetTime": 2000000000000
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "percentage": 44.0,
+                  "nextResetTime": 1000000000000
+                },
+                {
+                  "type": "TIME_LIMIT",
+                  "percentage": 7.0
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 44.0,
+                "resetsAt": "2001-09-09T01:46:40+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 53.0,
+                "resetsAt": "2033-05-18T03:33:20+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_missing_reset_goes_first",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "percentage": 25.0,
+                  "nextResetTime": 2000000000000
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "percentage": 0.0
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 25.0,
+                "resetsAt": "2033-05-18T03:33:20+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_type_case_and_bad_percentages",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "limits": [
+                {
+                  "type": "tokens_limit",
+                  "percentage": "12",
+                  "nextResetTime": 1000000000000
+                },
+                {
+                  "type": "Tokens_Limit",
+                  "percentage": null,
+                  "nextResetTime": 2000000000000
+                },
+                {
+                  "type": "TokensLimit",
+                  "percentage": 50
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": "2001-09-09T01:46:40+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 0.0,
+                "resetsAt": "2033-05-18T03:33:20+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_extreme_percentages",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 3,
+                  "percentage": -5.5
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 6,
+                  "percentage": 150.25
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": -5.5,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 150.25,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_partial_units",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 6,
+                  "percentage": 30,
+                  "nextResetTime": 1000000000000
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "percentage": 60,
+                  "nextResetTime": 2000000000000
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 60.0,
+                "resetsAt": "2033-05-18T03:33:20+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 30.0,
+                "resetsAt": "2001-09-09T01:46:40+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_duplicate_units",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 3,
+                  "percentage": 1
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 3,
+                  "percentage": 2,
+                  "nextResetTime": 1000000000000
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 1.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 2.0,
+                "resetsAt": "2001-09-09T01:46:40+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_unknown_units_and_extra_entries",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 9,
+                  "percentage": 1,
+                  "nextResetTime": 3000000000000
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 9,
+                  "percentage": 2,
+                  "nextResetTime": 1000000000000
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 9,
+                  "percentage": 3,
+                  "nextResetTime": 2000000000000
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "percentage": 4
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 4.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 2.0,
+                "resetsAt": "2001-09-09T01:46:40+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_float_unit_and_reset",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 3.0,
+                  "percentage": 1,
+                  "nextResetTime": 1500000000000.0
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": "6",
+                  "percentage": 2,
+                  "nextResetTime": -5000
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 6,
+                  "percentage": 3,
+                  "nextResetTime": -1
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 1.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 3.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_success_false_with_msg",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": false,
+            "msg": "token expired",
+            "data": {
+              "limits": []
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error: token expired",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_success_false_without_msg",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": false
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error: Unknown error",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_success_string_false_passes",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": "false",
+            "data": {
+              "level": ""
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "",
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_missing_data",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Missing 'data' field in response",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_null_data",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true,
+            "data": null
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_level_not_string",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "level": 3,
+              "limits": {
+                "type": "TOKENS_LIMIT"
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_uppercase_cn_base",
+      "input": {
+        "baseUrl": "https://OPEN.BIGMODEL.CN/api/coding/paas/v4",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {}
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_bigmodel_subdomain",
+      "input": {
+        "baseUrl": "https://dev.bigmodel.cn/api",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {}
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_http_401",
+      "input": {
+        "baseUrl": "https://api.z.ai/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 401,
+          "raw": ""
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (HTTP 401 Unauthorized)",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://api.z.ai/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_http_500",
+      "input": {
+        "baseUrl": "https://api.z.ai/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 500,
+          "raw": "{\"error\":\"boom\"}"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error (HTTP 500 Internal Server Error): {\"error\":\"boom\"}",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://api.z.ai/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_invalid_json",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "raw": "<html>"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Failed to parse response: expected value at line 1 column 1",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_connection_closed",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "zk"
+      },
+      "responses": [
+        {
+          "kind": "close"
+        }
+      ],
+      "expected": {
+        "result": {
+          "err": "Network error: error sending request for url (<origin>/api/monitor/usage/quota/limit)"
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "zk",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_blank_key",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": ""
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API key is empty",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "zhipu_team_ok",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "team-key",
+        "codingPlanProvider": "zhipu_team",
+        "teamOrganizationId": " org-xxx ",
+        "teamProjectId": "proj_xxx"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true,
+            "data": {
+              "level": "max",
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 3,
+                  "number": 5,
+                  "percentage": 26.0
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 6,
+                  "number": 1,
+                  "percentage": 5.0
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "max",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 26.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 5.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "team-key",
+              "bigmodel-organization": "org-xxx",
+              "bigmodel-project": "proj_xxx",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit?type=2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_team_provider_wins_over_base_url",
+      "input": {
+        "baseUrl": "https://api.kimi.com/coding",
+        "apiKey": "team-key",
+        "codingPlanProvider": "ZHIPU_TEAM",
+        "teamOrganizationId": "o",
+        "teamProjectId": "p"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true,
+            "data": {
+              "level": "max",
+              "limits": [
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 3,
+                  "number": 5,
+                  "percentage": 26.0
+                },
+                {
+                  "type": "TOKENS_LIMIT",
+                  "unit": 6,
+                  "number": 1,
+                  "percentage": 5.0
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "max",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 26.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 5.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "team-key",
+              "bigmodel-organization": "o",
+              "bigmodel-project": "p",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit?type=2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_team_missing_project",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "key",
+        "codingPlanProvider": "zhipu_team",
+        "teamOrganizationId": "org"
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Zhipu team plan needs the API key + organization ID + project ID",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "zhipu_team_missing_org",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "key",
+        "codingPlanProvider": "zhipu_team",
+        "teamProjectId": "proj"
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Zhipu team plan needs the API key + organization ID + project ID",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "zhipu_team_blank_org",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "key",
+        "codingPlanProvider": "zhipu_team",
+        "teamOrganizationId": "  ",
+        "teamProjectId": "proj"
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Zhipu team plan needs the API key + organization ID + project ID",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "zhipu_team_blank_key",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "  ",
+        "codingPlanProvider": "zhipu_team",
+        "teamOrganizationId": "org",
+        "teamProjectId": "proj"
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Zhipu team plan needs the API key + organization ID + project ID",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "zhipu_team_mixed_case_missing",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "key",
+        "codingPlanProvider": "Zhipu_Team"
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Zhipu team plan needs the API key + organization ID + project ID",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "zhipu_team_http_403",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "k",
+        "codingPlanProvider": "zhipu_team",
+        "teamOrganizationId": "o",
+        "teamProjectId": "p"
+      },
+      "responses": [
+        {
+          "status": 403,
+          "raw": ""
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (HTTP 403 Forbidden)",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "k",
+              "bigmodel-organization": "o",
+              "bigmodel-project": "p",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit?type=2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zhipu_team_success_false",
+      "input": {
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "apiKey": "k",
+        "codingPlanProvider": "zhipu_team",
+        "teamOrganizationId": "o",
+        "teamProjectId": "p"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": false,
+            "msg": "no team plan"
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error: no team plan",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "k",
+              "bigmodel-organization": "o",
+              "bigmodel-project": "p",
+              "content-type": "application/json",
+              "accept-language": "en-US,en",
+              "accept": "*/*"
+            },
+            "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit?type=2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_cn_two_tiers",
+      "input": {
+        "baseUrl": "https://api.minimaxi.com/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "base_resp": {
+              "status_code": 0,
+              "status_msg": "success"
+            },
+            "model_remains": [
+              {
+                "model_name": "general",
+                "current_interval_remaining_percent": 40.0,
+                "end_time": 1764583200000,
+                "current_weekly_status": 1,
+                "current_weekly_remaining_percent": 75.5,
+                "weekly_end_time": 1765000000000
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 60.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 24.5,
+                "resetsAt": "2025-12-06T05:46:40+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_en_video_first_weekly_status_3",
+      "input": {
+        "baseUrl": "https://api.minimax.io/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "model_remains": [
+              {
+                "model_name": "video",
+                "current_interval_remaining_percent": 1,
+                "end_time": 1
+              },
+              {
+                "model_name": "general",
+                "current_interval_remaining_percent": 100,
+                "end_time": 1764583200000,
+                "current_weekly_status": 3,
+                "current_weekly_remaining_percent": 100,
+                "weekly_end_time": 1765000000000
+              },
+              {
+                "model_name": "general",
+                "current_interval_remaining_percent": 0
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_weekly_status_2",
+      "input": {
+        "baseUrl": "https://api.minimaxi.com/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "model_remains": [
+              {
+                "model_name": "general",
+                "current_interval_remaining_percent": 50,
+                "current_weekly_status": 2,
+                "current_weekly_remaining_percent": 10
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 50.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_missing_general",
+      "input": {
+        "baseUrl": "https://api.minimaxi.com/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "model_remains": [
+              {
+                "model_name": "video",
+                "current_interval_remaining_percent": 1
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_missing_model_remains",
+      "input": {
+        "baseUrl": "https://api.minimaxi.com/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "base_resp": {
+              "status_code": 0
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_missing_and_string_percent",
+      "input": {
+        "baseUrl": "https://api.minimaxi.com/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "model_remains": [
+              {
+                "model_name": "general",
+                "current_interval_remaining_percent": "40",
+                "end_time": 1,
+                "current_weekly_status": 1,
+                "current_weekly_remaining_percent": 20,
+                "weekly_end_time": "x"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "weekly_limit",
+                "utilization": 80.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_negative_percent_and_no_end_time",
+      "input": {
+        "baseUrl": "https://api.minimaxi.com/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "model_remains": [
+              {
+                "model_name": "general",
+                "current_interval_remaining_percent": -10,
+                "current_weekly_status": 1,
+                "current_weekly_remaining_percent": 120.5
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 110.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": -20.5,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_weekly_status_float",
+      "input": {
+        "baseUrl": "https://api.minimaxi.com/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "model_remains": [
+              {
+                "model_name": "general",
+                "current_interval_remaining_percent": 5,
+                "current_weekly_status": 1.0,
+                "current_weekly_remaining_percent": 1
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 95.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_base_resp_error",
+      "input": {
+        "baseUrl": "https://api.minimaxi.com/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "base_resp": {
+              "status_code": 1004,
+              "status_msg": "login fail"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error (code 1004): login fail",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_base_resp_empty",
+      "input": {
+        "baseUrl": "https://api.minimax.io/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "base_resp": {},
+            "model_remains": []
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error (code -1): Unknown error",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_base_resp_string_zero",
+      "input": {
+        "baseUrl": "https://api.minimax.io/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "base_resp": {
+              "status_code": "0",
+              "status_msg": 7
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error (code -1): Unknown error",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_base_resp_null",
+      "input": {
+        "baseUrl": "https://api.minimax.io/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "base_resp": null
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error (code -1): Unknown error",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_http_403",
+      "input": {
+        "baseUrl": "https://api.minimaxi.com/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 403,
+          "raw": "nope"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (HTTP 403 Forbidden)",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_http_502",
+      "input": {
+        "baseUrl": "https://api.minimax.io/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "status": 502,
+          "raw": "bad gateway"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error (HTTP 502 Bad Gateway): bad gateway",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "minimax_truncated",
+      "input": {
+        "baseUrl": "https://api.minimax.io/anthropic",
+        "apiKey": "mk"
+      },
+      "responses": [
+        {
+          "kind": "truncate"
+        }
+      ],
+      "expected": {
+        "result": {
+          "err": "Failed to read response: error decoding response body"
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer mk",
+              "content-type": "application/json",
+              "accept": "*/*"
+            },
+            "url": "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_full",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true,
+            "data": {
+              "plan": {
+                "tier": "pro"
+              },
+              "account_status": "active",
+              "quota_5_hour": {
+                "usage_percentage": 0.25,
+                "resets_at": "2026-12-01T10:00:00Z",
+                "used_value_usd": "1.5",
+                "max_value_usd": 6
+              },
+              "quota_7_day": {
+                "usage_percentage": "0.5",
+                "resets_at": 1764583200,
+                "max_value_usd": "x"
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "pro (active)",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 25.0,
+                "resetsAt": "2026-12-01T10:00:00Z",
+                "usedValueUsd": 1.5,
+                "maxValueUsd": 6.0
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 50.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_plan_without_status",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true,
+            "data": {
+              "plan": {
+                "tier": "max"
+              },
+              "quota_5_hour": null
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "max ()",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_empty_plan_tier",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true,
+            "data": {
+              "plan": {
+                "tier": ""
+              },
+              "account_status": "x",
+              "quota_7_day": {}
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "weekly_limit",
+                "utilization": 0.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_plan_tier_not_string",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true,
+            "data": {
+              "plan": {
+                "tier": 1
+              },
+              "account_status": 2
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_success_missing",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {}
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error: Unknown error",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_success_false_with_message",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": false,
+            "message": "subscription expired"
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error: subscription expired",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_success_truthy_string",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": "true",
+            "message": 5
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error: Unknown error",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_missing_data",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "success": true
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Missing 'data' field in response",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_http_401",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 401,
+          "raw": "{}"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (HTTP 401 Unauthorized)",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_http_429",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 429,
+          "raw": "slow down"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "API error (HTTP 429 Too Many Requests): slow down",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_invalid_json",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "raw": "not-json"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Failed to parse response: expected ident at line 1 column 2",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_connection_closed",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "kind": "close"
+        }
+      ],
+      "expected": {
+        "result": {
+          "err": "Network error: error sending request for url (<origin>/api/v1/usage/subscription)"
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "zenmux_truncated",
+      "input": {
+        "baseUrl": "https://zenmux.ai/api/v1/usage/subscription",
+        "apiKey": "zm"
+      },
+      "responses": [
+        {
+          "kind": "truncate"
+        }
+      ],
+      "expected": {
+        "result": {
+          "err": "Failed to read response: error decoding response body"
+        },
+        "requests": [
+          {
+            "method": "GET",
+            "headers": {
+              "authorization": "Bearer zm",
+              "accept": "application/json"
+            },
+            "url": "https://zenmux.ai/api/v1/usage/subscription"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_missing_aksk",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "k"
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Volcengine usage query needs the account AccessKey ID + Secret (not the inference API key)",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "volc_blank_secret",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "  "
+      },
+      "responses": [],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "not_found",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Volcengine usage query needs the account AccessKey ID + Secret (not the inference API key)",
+            "queriedAtSet": false
+          }
+        },
+        "requests": []
+      }
+    },
+    {
+      "name": "volc_afp_success",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "RequestId": "r1",
+              "Action": "GetAFPUsage"
+            },
+            "Result": {
+              "PlanType": " Pro ",
+              "AFPFiveHour": {
+                "Quota": 100,
+                "Used": 25,
+                "ResetTime": 1764583200
+              },
+              "AFPDaily": {
+                "Quota": 9999,
+                "Used": 1,
+                "ResetTime": 1764583200
+              },
+              "AFPWeekly": {
+                "Quota": "500",
+                "Used": "100",
+                "ResetTime": "2026-12-07T00:00:00+08:00"
+              },
+              "AFPMonthly": {
+                "Quota": 0,
+                "Used": 0
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Agent Plan Pro",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 25.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 20.0,
+                "resetsAt": "2026-12-07T00:00:00+08:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_afp_trims_credentials",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "  AKLTpad  ",
+        "secretAccessKey": " c2VjcmV0 "
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "RequestId": "r1",
+              "Action": "GetAFPUsage"
+            },
+            "Result": {
+              "PlanType": " Pro ",
+              "AFPFiveHour": {
+                "Quota": 100,
+                "Used": 25,
+                "ResetTime": 1764583200
+              },
+              "AFPDaily": {
+                "Quota": 9999,
+                "Used": 1,
+                "ResetTime": 1764583200
+              },
+              "AFPWeekly": {
+                "Quota": "500",
+                "Used": "100",
+                "ResetTime": "2026-12-07T00:00:00+08:00"
+              },
+              "AFPMonthly": {
+                "Quota": 0,
+                "Used": 0
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Agent Plan Pro",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 25.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 20.0,
+                "resetsAt": "2026-12-07T00:00:00+08:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTpad/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_afp_without_result_wrapper_blank_plan",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "PlanType": "  ",
+            "AFPMonthly": {
+              "Quota": 10,
+              "Used": 20
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "monthly",
+                "utilization": 200.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_afp_no_plan_type",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "PlanType": 3,
+              "AFPWeekly": {
+                "Quota": 1,
+                "Used": 0,
+                "ResetTime": 0
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "weekly_limit",
+                "utilization": 0.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_afp_empty_then_coding",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "AFPFiveHour": {
+                "Quota": 0
+              }
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "QuotaUsage": [
+                {
+                  "Level": "session",
+                  "Percent": 12.5,
+                  "ResetTime": 1764583200
+                },
+                {
+                  "Level": "weekly",
+                  "UsedPercent": "30",
+                  "ResetTimestamp": 1764583200000
+                },
+                {
+                  "Level": "MONTHLY",
+                  "Percent": null,
+                  "UsagePercent": 7
+                },
+                {
+                  "Level": "daily",
+                  "Percent": 1
+                },
+                {
+                  "Type": "5h",
+                  "ResetTime": null,
+                  "ResetTimestamp": 1764583200
+                },
+                {
+                  "Level": 5,
+                  "Period": "week",
+                  "Percent": "x"
+                },
+                {
+                  "Window": "Rolling_5h",
+                  "Percent": 3,
+                  "ResetTime": -1
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Coding Plan",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 12.5,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 30.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "monthly",
+                "utilization": 7.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 3.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_coding_usages_variant",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "Result": {}
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "QuotaUsage": "x",
+              "Usages": [
+                {
+                  "Label": "week",
+                  "Percent": 1
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Coding Plan",
+            "success": true,
+            "tiers": [
+              {
+                "name": "weekly_limit",
+                "utilization": 1.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_coding_details_variant_unwrapped",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {}
+        },
+        {
+          "status": 200,
+          "body": {
+            "Details": [
+              {
+                "Period": "fivehour",
+                "UsagePercent": "9.5",
+                "ResetTimestamp": "2026-12-01T00:00:00Z"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Coding Plan",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 9.5,
+                "resetsAt": "2026-12-01T00:00:00Z"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_both_empty",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "AFPFiveHour": {
+                "Quota": 0
+              },
+              "Filler": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "QuotaUsage": [
+                {
+                  "Level": "daily"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "No active subscription found (signature OK). Raw: GetAFPUsage={\"Result\":{\"AFPFiveHour\":{\"Quota\":0},\"Filler\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx || GetCodingPlanUsage={\"Result\":{\"QuotaUsage\":[{\"Level\":\"daily\"}]}}",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_soft_http_then_coding_ok",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 500,
+          "raw": "gateway hiccup"
+        },
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "QuotaUsage": [
+                {
+                  "Level": "session",
+                  "Percent": 12.5,
+                  "ResetTime": 1764583200
+                },
+                {
+                  "Level": "weekly",
+                  "UsedPercent": "30",
+                  "ResetTimestamp": 1764583200000
+                },
+                {
+                  "Level": "MONTHLY",
+                  "Percent": null,
+                  "UsagePercent": 7
+                },
+                {
+                  "Level": "daily",
+                  "Percent": 1
+                },
+                {
+                  "Type": "5h",
+                  "ResetTime": null,
+                  "ResetTimestamp": 1764583200
+                },
+                {
+                  "Level": 5,
+                  "Period": "week",
+                  "Percent": "x"
+                },
+                {
+                  "Window": "Rolling_5h",
+                  "Percent": 3,
+                  "ResetTime": -1
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Coding Plan",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 12.5,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 30.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "monthly",
+                "utilization": 7.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 3.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_soft_both",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 500,
+          "raw": "gateway hiccup"
+        },
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "Error": {
+                "Code": "InvalidParameter",
+                "Message": "bad region"
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "GetAFPUsage: API error (HTTP 500 Internal Server Error): gateway hiccup; GetCodingPlanUsage: API error (InvalidParameter): bad region",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_soft_then_empty",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 503,
+          "raw": "{\"ResponseMetadata\":{\"Error\":{\"Code\":\"InternalError\",\"Message\":\"oops\"}}}"
+        },
+        {
+          "status": 200,
+          "body": {
+            "Result": {}
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "GetAFPUsage: API error (HTTP 503 Service Unavailable, InternalError): oops",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_auth_http_401",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 401,
+          "raw": "{}"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (HTTP 401 Unauthorized). Check the AccessKey ID / Secret are correct and the account has Ark usage-query (OpenAPI) permission.",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_auth_http_403_second",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "Result": {}
+          }
+        },
+        {
+          "status": 403,
+          "raw": ""
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (HTTP 403 Forbidden). Check the AccessKey ID / Secret are correct and the account has Ark usage-query (OpenAPI) permission.",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_auth_http_400_envelope",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 400,
+          "raw": "{\"ResponseMetadata\":{\"Error\":{\"Code\":\"InvalidAuthorization\",\"Message\":\"bad auth header\"}}}"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (HTTP 400 Bad Request, InvalidAuthorization): bad auth header. Check the AccessKey ID / Secret are correct and the account has Ark usage-query (OpenAPI) permission.",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_http_400_envelope_soft",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 400,
+          "raw": "{\"Error\":{\"Code\":\"InvalidAction\",\"Message\":\"no such action\"}}"
+        },
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "QuotaUsage": [
+                {
+                  "Level": "session",
+                  "Percent": 12.5,
+                  "ResetTime": 1764583200
+                },
+                {
+                  "Level": "weekly",
+                  "UsedPercent": "30",
+                  "ResetTimestamp": 1764583200000
+                },
+                {
+                  "Level": "MONTHLY",
+                  "Percent": null,
+                  "UsagePercent": 7
+                },
+                {
+                  "Level": "daily",
+                  "Percent": 1
+                },
+                {
+                  "Type": "5h",
+                  "ResetTime": null,
+                  "ResetTimestamp": 1764583200
+                },
+                {
+                  "Level": 5,
+                  "Period": "week",
+                  "Percent": "x"
+                },
+                {
+                  "Window": "Rolling_5h",
+                  "Percent": 3,
+                  "ResetTime": -1
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Coding Plan",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 12.5,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 30.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "monthly",
+                "utilization": 7.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 3.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_200_envelope_auth_top_level",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "Error": {
+              "Code": "SignatureDoesNotMatch",
+              "Message": "sig"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (SignatureDoesNotMatch): sig. Check the AccessKey ID / Secret are correct and the account has Ark usage-query (OpenAPI) permission.",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_200_envelope_auth_keywords",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "Error": {
+                "Code": "Forbidden.Token",
+                "Message": ""
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "expired",
+            "credentialMessage": "Invalid API key",
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "Authentication failed (Forbidden.Token): . Check the AccessKey ID / Secret are correct and the account has Ark usage-query (OpenAPI) permission.",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_envelope_without_code_or_message",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "Error": {}
+            },
+            "Result": {
+              "AFPFiveHour": {
+                "Quota": 2,
+                "Used": 1
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 50.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_envelope_message_only",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "Error": {
+                "Message": "throttled"
+              }
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "Error": {
+                "Code": 5,
+                "Message": "x"
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "GetAFPUsage: API error (): throttled; GetCodingPlanUsage: API error (): x",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_envelope_prefers_response_metadata",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "Error": {
+                "Code": "QuotaExceeded"
+              }
+            },
+            "Error": {
+              "Code": "AccessDenied"
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "QuotaUsage": [
+                {
+                  "Level": "session",
+                  "Percent": 12.5,
+                  "ResetTime": 1764583200
+                },
+                {
+                  "Level": "weekly",
+                  "UsedPercent": "30",
+                  "ResetTimestamp": 1764583200000
+                },
+                {
+                  "Level": "MONTHLY",
+                  "Percent": null,
+                  "UsagePercent": 7
+                },
+                {
+                  "Level": "daily",
+                  "Percent": 1
+                },
+                {
+                  "Type": "5h",
+                  "ResetTime": null,
+                  "ResetTimestamp": 1764583200
+                },
+                {
+                  "Level": 5,
+                  "Period": "week",
+                  "Percent": "x"
+                },
+                {
+                  "Window": "Rolling_5h",
+                  "Percent": 3,
+                  "ResetTime": -1
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Coding Plan",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 12.5,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 30.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "monthly",
+                "utilization": 7.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 3.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_envelope_metadata_null_error_falls_back",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "Error": null
+            },
+            "Error": {
+              "Code": "AccessDenied",
+              "Message": "no"
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {}
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "No active subscription found (signature OK). Raw: GetAFPUsage={\"ResponseMetadata\":{\"Error\":null},\"Error\":{\"Code\":\"AccessDenied\",\"Message\":\"no\"}} || GetCodingPlanUsage={}",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_transient_first",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "kind": "close"
+        },
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "QuotaUsage": [
+                {
+                  "Level": "session",
+                  "Percent": 12.5,
+                  "ResetTime": 1764583200
+                },
+                {
+                  "Level": "weekly",
+                  "UsedPercent": "30",
+                  "ResetTimestamp": 1764583200000
+                },
+                {
+                  "Level": "MONTHLY",
+                  "Percent": null,
+                  "UsagePercent": 7
+                },
+                {
+                  "Level": "daily",
+                  "Percent": 1
+                },
+                {
+                  "Type": "5h",
+                  "ResetTime": null,
+                  "ResetTimestamp": 1764583200
+                },
+                {
+                  "Level": 5,
+                  "Period": "week",
+                  "Percent": "x"
+                },
+                {
+                  "Window": "Rolling_5h",
+                  "Percent": 3,
+                  "ResetTime": -1
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "err": "GetAFPUsage: Network error: error sending request for url (<origin>/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01)"
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_transient_second",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "Result": {}
+          }
+        },
+        {
+          "kind": "truncate"
+        }
+      ],
+      "expected": {
+        "result": {
+          "err": "GetCodingPlanUsage: Failed to read response: error decoding response body"
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_invalid_json_then_coding",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "raw": "not-json"
+        },
+        {
+          "status": 200,
+          "body": {
+            "Result": {
+              "QuotaUsage": [
+                {
+                  "Level": "session",
+                  "Percent": 12.5,
+                  "ResetTime": 1764583200
+                },
+                {
+                  "Level": "weekly",
+                  "UsedPercent": "30",
+                  "ResetTimestamp": 1764583200000
+                },
+                {
+                  "Level": "MONTHLY",
+                  "Percent": null,
+                  "UsagePercent": 7
+                },
+                {
+                  "Level": "daily",
+                  "Percent": 1
+                },
+                {
+                  "Type": "5h",
+                  "ResetTime": null,
+                  "ResetTimestamp": 1764583200
+                },
+                {
+                  "Level": 5,
+                  "Period": "week",
+                  "Percent": "x"
+                },
+                {
+                  "Window": "Rolling_5h",
+                  "Percent": 3,
+                  "ResetTime": -1
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Coding Plan",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 12.5,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 30.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "monthly",
+                "utilization": 7.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 0.0,
+                "resetsAt": null
+              },
+              {
+                "name": "five_hour",
+                "utilization": 3.0,
+                "resetsAt": null
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_non2xx_invalid_json_body",
+      "input": {
+        "baseUrl": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 400,
+          "raw": "<html>bad</html>"
+        },
+        {
+          "status": 404,
+          "raw": "{\"Error\":{\"Code\":\"\",\"Message\":\"\"}}"
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": null,
+            "success": false,
+            "tiers": [],
+            "extraUsage": null,
+            "error": "GetAFPUsage: API error (HTTP 400 Bad Request): <html>bad</html>; GetCodingPlanUsage: API error (HTTP 404 Not Found): {\"Error\":{\"Code\":\"\",\"Message\":\"\"}}",
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          },
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetCodingPlanUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_region_ap",
+      "input": {
+        "baseUrl": "https://ark.ap-southeast-1.volces.com/api/coding",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "RequestId": "r1",
+              "Action": "GetAFPUsage"
+            },
+            "Result": {
+              "PlanType": " Pro ",
+              "AFPFiveHour": {
+                "Quota": 100,
+                "Used": 25,
+                "ResetTime": 1764583200
+              },
+              "AFPDaily": {
+                "Quota": 9999,
+                "Used": 1,
+                "ResetTime": 1764583200
+              },
+              "AFPWeekly": {
+                "Quota": "500",
+                "Used": "100",
+                "ResetTime": "2026-12-07T00:00:00+08:00"
+              },
+              "AFPMonthly": {
+                "Quota": 0,
+                "Used": 0
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Agent Plan Pro",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 25.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 20.0,
+                "resetsAt": "2026-12-07T00:00:00+08:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/ap-southeast-1/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=ap-southeast-1&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_region_default",
+      "input": {
+        "baseUrl": "https://volces.com/api/coding",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "RequestId": "r1",
+              "Action": "GetAFPUsage"
+            },
+            "Result": {
+              "PlanType": " Pro ",
+              "AFPFiveHour": {
+                "Quota": 100,
+                "Used": 25,
+                "ResetTime": 1764583200
+              },
+              "AFPDaily": {
+                "Quota": 9999,
+                "Used": 1,
+                "ResetTime": 1764583200
+              },
+              "AFPWeekly": {
+                "Quota": "500",
+                "Used": "100",
+                "ResetTime": "2026-12-07T00:00:00+08:00"
+              },
+              "AFPMonthly": {
+                "Quota": 0,
+                "Used": 0
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Agent Plan Pro",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 25.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 20.0,
+                "resetsAt": "2026-12-07T00:00:00+08:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_region_uppercase_base",
+      "input": {
+        "baseUrl": "HTTPS://ARK.CN-SHANGHAI.VOLCES.COM/api/coding",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "RequestId": "r1",
+              "Action": "GetAFPUsage"
+            },
+            "Result": {
+              "PlanType": " Pro ",
+              "AFPFiveHour": {
+                "Quota": 100,
+                "Used": 25,
+                "ResetTime": 1764583200
+              },
+              "AFPDaily": {
+                "Quota": 9999,
+                "Used": 1,
+                "ResetTime": 1764583200
+              },
+              "AFPWeekly": {
+                "Quota": "500",
+                "Used": "100",
+                "ResetTime": "2026-12-07T00:00:00+08:00"
+              },
+              "AFPMonthly": {
+                "Quota": 0,
+                "Used": 0
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Agent Plan Pro",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 25.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 20.0,
+                "resetsAt": "2026-12-07T00:00:00+08:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-beijing/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-beijing&Version=2024-01-01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "volc_region_without_scheme",
+      "input": {
+        "baseUrl": "ark.cn-guangzhou.volces.com/api/coding",
+        "apiKey": "inference-key",
+        "accessKeyId": "AKLTtest",
+        "secretAccessKey": "c2VjcmV0"
+      },
+      "responses": [
+        {
+          "status": 200,
+          "body": {
+            "ResponseMetadata": {
+              "RequestId": "r1",
+              "Action": "GetAFPUsage"
+            },
+            "Result": {
+              "PlanType": " Pro ",
+              "AFPFiveHour": {
+                "Quota": 100,
+                "Used": 25,
+                "ResetTime": 1764583200
+              },
+              "AFPDaily": {
+                "Quota": 9999,
+                "Used": 1,
+                "ResetTime": 1764583200
+              },
+              "AFPWeekly": {
+                "Quota": "500",
+                "Used": "100",
+                "ResetTime": "2026-12-07T00:00:00+08:00"
+              },
+              "AFPMonthly": {
+                "Quota": 0,
+                "Used": 0
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "result": {
+          "ok": {
+            "tool": "coding_plan",
+            "credentialStatus": "valid",
+            "credentialMessage": "Agent Plan Pro",
+            "success": true,
+            "tiers": [
+              {
+                "name": "five_hour",
+                "utilization": 25.0,
+                "resetsAt": "2025-12-01T10:00:00+00:00"
+              },
+              {
+                "name": "weekly_limit",
+                "utilization": 20.0,
+                "resetsAt": "2026-12-07T00:00:00+08:00"
+              }
+            ],
+            "extraUsage": null,
+            "error": null,
+            "queriedAtSet": true
+          }
+        },
+        "requests": [
+          {
+            "method": "POST",
+            "headers": {
+              "x-date": "<x-date>",
+              "x-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "content-type": "application/json; charset=utf-8",
+              "authorization": "HMAC-SHA256 Credential=AKLTtest/<date>/cn-guangzhou/ark/request, SignedHeaders=host;x-date;x-content-sha256;content-type, Signature=<signature>",
+              "accept": "*/*"
+            },
+            "url": "https://open.volcengineapi.com/?Action=GetAFPUsage&Region=cn-guangzhou&Version=2024-01-01"
+          }
+        ]
+      }
+    }
+  ]
+}

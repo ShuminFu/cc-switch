@@ -2,6 +2,8 @@ pub mod activity_log;
 pub mod balance;
 pub mod codex_oauth_models;
 pub mod coding_plan;
+#[cfg(test)]
+mod coding_plan_golden;
 pub mod config;
 pub mod doctor;
 pub mod env_checker;

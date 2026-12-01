@@ -45,6 +45,20 @@ fn detect_provider(base_url: &str) -> Option<CodingPlanProvider> {
     }
 }
 
+/// Request URL hook. In tests, a task-local origin (see `golden_tests`) redirects
+/// every request to a local fixture server and records the URL that would have
+/// been requested; in production it is the identity.
+fn endpoint(url: &str) -> String {
+    #[cfg(test)]
+    {
+        crate::services::coding_plan_golden::rewrite(url)
+    }
+    #[cfg(not(test))]
+    {
+        url.to_string()
+    }
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -103,7 +117,7 @@ async fn query_kimi(api_key: &str) -> Result<SubscriptionQuota, String> {
     let client = crate::proxy::http_client::get();
 
     let resp = client
-        .get("https://api.kimi.com/coding/v1/usages")
+        .get(endpoint("https://api.kimi.com/coding/v1/usages"))
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Accept", "application/json")
         .timeout(std::time::Duration::from_secs(15))
@@ -321,7 +335,7 @@ async fn query_zhipu(base_url: &str, api_key: &str) -> Result<SubscriptionQuota,
     );
 
     let resp = client
-        .get(&url)
+        .get(endpoint(&url))
         .header("Authorization", api_key) // 注意：智谱不加 Bearer 前缀
         .header("Content-Type", "application/json")
         .header("Accept-Language", "en-US,en")
@@ -418,7 +432,7 @@ async fn query_minimax(api_key: &str, is_cn: bool) -> Result<SubscriptionQuota, 
     let url = format!("https://{api_domain}/v1/api/openplatform/coding_plan/remains");
 
     let resp = client
-        .get(&url)
+        .get(endpoint(&url))
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Content-Type", "application/json")
         .timeout(std::time::Duration::from_secs(15))
@@ -496,7 +510,7 @@ async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota
     let client = crate::proxy::http_client::get();
 
     let resp = client
-        .get(base_url)
+        .get(endpoint(base_url))
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Accept", "application/json")
         .timeout(std::time::Duration::from_secs(15))
@@ -848,7 +862,7 @@ fn volcengine_canonical_query(action: &str, region: &str) -> String {
 /// 生成火山引擎签名 V4 的鉴权头，返回 `(Authorization, X-Date, X-Content-Sha256)`，
 /// 三者都要塞进请求头；`canonical_query` 必须与实际请求 URL 的 query 完全一致。
 /// `now` 作参数传入便于写确定性单测。
-fn volcengine_sign(
+pub(crate) fn volcengine_sign(
     access_key_id: &str,
     secret_access_key: &str,
     region: &str,
@@ -911,7 +925,7 @@ async fn volcengine_openapi_call(
     );
 
     let resp = client
-        .post(&url)
+        .post(endpoint(&url))
         .header("X-Date", x_date)
         .header("X-Content-Sha256", x_content_sha256)
         .header("Content-Type", VOLCENGINE_CONTENT_TYPE)
@@ -1214,7 +1228,7 @@ async fn query_zhipu_team_at(
     let url = format!("{quota_url_base}?type=2");
 
     let resp = client
-        .get(&url)
+        .get(endpoint(&url))
         .header("Authorization", api_key) // 与个人版一致：智谱不加 Bearer 前缀
         .header("bigmodel-organization", organization_id)
         .header("bigmodel-project", project_id)
