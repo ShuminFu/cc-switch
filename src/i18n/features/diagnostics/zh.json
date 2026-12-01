@@ -1,0 +1,10 @@
+{
+  "diagnostics": {
+    "title": "诊断包",
+    "description": "将最近的日志、崩溃日志、版本信息、设置、代理状态和最近的切换记录保存为 zip，便于提交问题报告。API 密钥、令牌和密码会先被移除。",
+    "export": "导出诊断信息",
+    "exporting": "正在导出…",
+    "exported": "已将 {{files}} 个文件保存到 {{path}}",
+    "exportFailed": "导出诊断信息失败：{{error}}"
+  }
+}

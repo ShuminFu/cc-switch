@@ -76,8 +76,7 @@ afterEach(() => {
 });
 
 /** Lets any rejection nobody handled surface. */
-const flushRejections = () =>
-  new Promise((resolve) => setTimeout(resolve, 0));
+const flushRejections = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const FLOWS: Array<[string, (client: QueryClient) => Promise<void>]> = [
   [

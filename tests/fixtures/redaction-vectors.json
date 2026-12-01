@@ -1,0 +1,66 @@
+[
+  {
+    "input": "plain text without secrets",
+    "expected": "plain text without secrets"
+  },
+  {
+    "input": "key sk-ant-api03-AbCdEfGh1234567890 in a message",
+    "expected": "key sk-[REDACTED] in a message"
+  },
+  {
+    "input": "OPENAI sk-proj-abcdefghij_KLMNOP-123",
+    "expected": "OPENAI sk-[REDACTED]"
+  },
+  {
+    "input": "github ghp_abcdefghijklmnopqrstuvwxyz012345",
+    "expected": "github [REDACTED]"
+  },
+  {
+    "input": "slack xoxb-1234567890-abcdefghij",
+    "expected": "slack [REDACTED]"
+  },
+  {
+    "input": "aws AKIAABCDEFGHIJKLMNOP done",
+    "expected": "aws [REDACTED] done"
+  },
+  {
+    "input": "google AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz012345",
+    "expected": "google [REDACTED]"
+  },
+  {
+    "input": "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+    "expected": "jwt [REDACTED]"
+  },
+  {
+    "input": "Authorization: Bearer abcdefghijklmnop.qrs",
+    "expected": "Authorization: [REDACTED] [REDACTED]"
+  },
+  {
+    "input": "header basic dXNlcjpwYXNzd29yZA==",
+    "expected": "header basic [REDACTED]"
+  },
+  {
+    "input": "config {\"apiKey\": \"plainvalue1234\", \"name\": \"kept\"}",
+    "expected": "config {\"apiKey\": \"[REDACTED]\", \"name\": \"kept\"}"
+  },
+  {
+    "input": "url https://user:hunter22@proxy.example.com:8080/path",
+    "expected": "url https://user:[REDACTED]@proxy.example.com:8080/path"
+  },
+  {
+    "input": "env ANTHROPIC_AUTH_TOKEN=sk-short password=hunter22 ok",
+    "expected": "env ANTHROPIC_AUTH_TOKEN=[REDACTED] password=[REDACTED] ok"
+  },
+  {
+    "input": "query ?api_key=abcd1234&model=x",
+    "expected": "query ?api_key=[REDACTED]&model=x"
+  },
+  {
+    "input": "short sk-abc stays",
+    "expected": "short sk-abc stays"
+  },
+  {
+    "input": "[2026-01-01][INFO][proxy] forwarding with x-api-key: sk-live-0123456789abcdef",
+    "expected": "[2026-01-01][INFO][proxy] forwarding with x-api-key: [REDACTED]"
+  }
+]

@@ -186,6 +186,7 @@ ipc_types! {
     crate::commands::ManagedAuthDeviceCodeResponse,
     crate::commands::ManagedAuthStatus,
     crate::commands::DetectedProxy,
+    crate::commands::DiagnosticsExport,
     crate::commands::ProxyTestResult,
     crate::commands::UpstreamProxyStatus,
     crate::commands::McpConfigResponse,

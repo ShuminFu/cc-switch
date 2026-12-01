@@ -1,0 +1,26 @@
+{
+  "$comment": "Phase-2 features and the user-manual page (under docs/user-manual/<lang>/) that documents each. scripts/check-docs.mjs requires every listed ticket and checks the page exists in en, zh and ja and is linked from that language's README (CCS-1425).",
+  "features": {
+    "CCS-701": "4-proxy/4.7-budgets.md",
+    "CCS-702": "4-proxy/4.6-routing-rules.md",
+    "CCS-703": "4-proxy/4.6-routing-rules.md",
+    "CCS-704": "4-proxy/4.6-routing-rules.md",
+    "CCS-705": "4-proxy/4.6-routing-rules.md",
+    "CCS-706": "4-proxy/4.6-routing-rules.md",
+    "CCS-707": "4-proxy/4.9-observability.md",
+    "CCS-708": "4-proxy/4.9-observability.md",
+    "CCS-711": "4-proxy/4.8-inbound-keys.md",
+    "CCS-712": "4-proxy/4.6-routing-rules.md",
+    "CCS-714": "4-proxy/4.7-budgets.md",
+    "CCS-715": "2-providers/2.7-project-providers.md",
+    "CCS-716": "2-providers/2.7-project-providers.md",
+    "CCS-717": "2-providers/2.7-project-providers.md",
+    "CCS-718": "1-getting-started/1.6-cli.md",
+    "CCS-722": "3-extensions/3.7-session-trash.md",
+    "CCS-723": "3-extensions/3.6-team-bundles.md",
+    "CCS-725": "1-getting-started/1.7-quick-access.md",
+    "CCS-729": "1-getting-started/1.7-quick-access.md",
+    "CCS-735": "3-extensions/3.6-team-bundles.md",
+    "CCS-801": "1-getting-started/1.2-installation.md"
+  }
+}

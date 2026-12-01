@@ -47,7 +47,10 @@ function setup() {
   return { client, ...hook };
 }
 
-const drag = { active: { id: "c" }, over: { id: "a" } } as unknown as DragEndEvent;
+const drag = {
+  active: { id: "c" },
+  over: { id: "a" },
+} as unknown as DragEndEvent;
 
 describe("useDragSort optimistic reorder (CCS-530)", () => {
   it("shows the new order before the IPC call returns", async () => {

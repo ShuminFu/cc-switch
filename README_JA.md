@@ -439,10 +439,12 @@ paru -S cc-switch-bin
 
 ### 開発環境
 
-- Node.js 18+
-- pnpm 8+
+- Node.js 22.12+
+- pnpm 10+
 - Rust 1.95+
 - Tauri CLI 2.8+
+
+環境構築の詳細、すべてのチェック、`pnpm gate` については [CONTRIBUTING.md](./CONTRIBUTING.md) を参照してください。
 
 ### 開発コマンド
 

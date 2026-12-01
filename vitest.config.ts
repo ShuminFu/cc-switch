@@ -15,6 +15,14 @@ export default defineConfig({
     globals: true,
     // CCS-1402: one per-test budget instead of per-test overrides.
     testTimeout: 15000,
+    // CCS-1418: small machines set VITEST_MAX_WORKERS (pnpm gate documents
+    // it); vitest refuses maxWorkers below minWorkers, so both are set.
+    ...(process.env.VITEST_MAX_WORKERS
+      ? {
+          maxWorkers: Number(process.env.VITEST_MAX_WORKERS),
+          minWorkers: 1,
+        }
+      : {}),
     // Local agent worktrees live under .claude/ and must not be collected.
     // e2e/ is the tauri-driver suite (pnpm test:e2e), not a vitest suite.
     exclude: [...configDefaults.exclude, ".claude/**", "e2e/**"],

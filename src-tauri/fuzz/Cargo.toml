@@ -1,0 +1,55 @@
+# cargo-fuzz targets (CCS-1409). Needs a nightly toolchain and cargo-fuzz:
+#
+#   cd src-tauri
+#   cargo +nightly fuzz run anthropic_sse -- -max_total_time=60
+#
+# The nightly workflow (.github/workflows/nightly.yml) runs every target for
+# five minutes on the corpus in corpus/<target>/. When a target crashes it
+# minimizes the input and uploads it; commit the minimized file to
+# regressions/<target>/ together with the fix. `cargo test` replays corpus/
+# and regressions/ through the same entry points (src/fuzz_api.rs), so a
+# fixed crash stays fixed without a nightly toolchain.
+[package]
+name = "cc-switch-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+cc-switch = { path = "..", features = ["fuzzing"] }
+
+# Not part of the app's build: its own workspace and lock file.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "anthropic_sse"
+path = "fuzz_targets/anthropic_sse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deep_link"
+path = "fuzz_targets/deep_link.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bundle_decode"
+path = "fuzz_targets/bundle_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codex_toml_merge"
+path = "fuzz_targets/codex_toml_merge.rs"
+test = false
+doc = false
+bench = false

@@ -29,7 +29,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// CHECK_ROOT points the check at a fixture tree (tests/scripts, CCS-1420).
+const root = process.env.CHECK_ROOT
+  ? path.resolve(process.env.CHECK_ROOT)
+  : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const localesDir = path.join(root, "src/i18n/locales");
 const srcDir = path.join(root, "src");
 const REFERENCE_LOCALE = "en";

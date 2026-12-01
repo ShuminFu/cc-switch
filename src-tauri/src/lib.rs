@@ -17,6 +17,11 @@ mod database;
 mod deeplink;
 pub mod dry_run;
 mod error;
+#[cfg(test)]
+mod property_tests;
+// CCS-1409: entry points of the fuzz targets (src-tauri/fuzz).
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzz_api;
 mod gemini_config;
 mod gemini_mcp;
 mod grok_config;
@@ -553,6 +558,7 @@ pub fn run() {
             commands::s3_sync_save_settings,
             commands::s3_sync_fetch_remote_info,
             commands::save_file_dialog,
+            commands::export_diagnostics,
             commands::open_file_dialog,
             commands::open_zip_file_dialog,
             commands::create_db_backup,

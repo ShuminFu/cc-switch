@@ -164,6 +164,42 @@ export function checkRustVersions({ toolchainToml, cargoToml, docs }) {
   return errors;
 }
 
+/**
+ * CCS-1424: Node and pnpm versions in the READMEs (`Node.js 22.12+`,
+ * `pnpm 10+`) must match package.json#engines.node and packageManager.
+ * Every README must state both.
+ */
+export function checkNodePnpmVersions({ enginesNode, pnpmMajor, docs }) {
+  const errors = [];
+  const node = /^>=\s*(\d+(?:\.\d+)?)/.exec(enginesNode ?? "")?.[1];
+  const nodeMM = node && (node.includes(".") ? node : `${node}.0`);
+  for (const [file, text] of Object.entries(docs)) {
+    const nodes = [...text.matchAll(/Node(?:\.js)? (\d+(?:\.\d+)?)\+/g)];
+    const pnpms = [...text.matchAll(/pnpm (\d+)\+/g)];
+    if (/^README/.test(file) && (nodes.length === 0 || pnpms.length === 0)) {
+      errors.push(
+        `${file}: state the Node.js and pnpm versions ("Node.js ${node}+", "pnpm ${pnpmMajor}+")`,
+      );
+    }
+    for (const m of nodes) {
+      const v = m[1].includes(".") ? m[1] : `${m[1]}.0`;
+      if (nodeMM && v !== nodeMM) {
+        errors.push(
+          `${file}: says "Node.js ${m[1]}+", package.json#engines.node is ${enginesNode}`,
+        );
+      }
+    }
+    for (const m of pnpms) {
+      if (pnpmMajor && m[1] !== String(pnpmMajor)) {
+        errors.push(
+          `${file}: says "pnpm ${m[1]}+", package.json#packageManager pins pnpm ${pnpmMajor}`,
+        );
+      }
+    }
+  }
+  return errors;
+}
+
 function listWorkflowFiles() {
   const files = [];
   const wfDir = path.join(root, ".github", "workflows");
@@ -228,6 +264,13 @@ function main() {
     ...checkRustVersions({
       toolchainToml: read("rust-toolchain.toml"),
       cargoToml: read("src-tauri/Cargo.toml"),
+      docs,
+    }),
+  );
+  errors.push(
+    ...checkNodePnpmVersions({
+      enginesNode,
+      pnpmMajor: pmMatch?.[1],
       docs,
     }),
   );

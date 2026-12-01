@@ -173,4 +173,3 @@ module.exports = {
     ({ addVariant }) => addVariant("compact", ":is([data-density=compact] &)"),
   ],
 };
-

@@ -30,7 +30,10 @@ export function bundleReport(): Plugin {
           initial: initial.has(c.fileName),
           topModules: Object.entries(c.modules)
             .map(([id, m]) => ({
-              id: id.replace(/^.*node_modules\/(\.pnpm\/[^/]+\/node_modules\/)?/, ""),
+              id: id.replace(
+                /^.*node_modules\/(\.pnpm\/[^/]+\/node_modules\/)?/,
+                "",
+              ),
               bytes: m.renderedLength,
             }))
             .sort((a, b) => b.bytes - a.bytes)
@@ -43,7 +46,9 @@ export function bundleReport(): Plugin {
       // Startup also fetches the active locale and the English fallback.
       const localeBytes = new Map(
         chunks
-          .filter((c) => /\/i18n\/locales\/[\w-]+\.json$/.test(c.facadeModuleId ?? ""))
+          .filter((c) =>
+            /\/i18n\/locales\/[\w-]+\.json$/.test(c.facadeModuleId ?? ""),
+          )
           .map((c) => [
             c.facadeModuleId!.replace(/^.*\/([\w-]+)\.json$/, "$1"),
             Buffer.byteLength(c.code, "utf8"),

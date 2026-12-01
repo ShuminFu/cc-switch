@@ -370,6 +370,10 @@ export type DetectedProxy = {
   proxyType: string,
   port: number,
 };
+export type DiagnosticsExport = {
+  path: string,
+  files: Array<string>,
+};
 export type DiscoverableSkill = {
   key: string,
   name: string,
