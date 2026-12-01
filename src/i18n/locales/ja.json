@@ -298,7 +298,8 @@
       "updateAvailableBody": "CC Switch {{version}} をインストールできます。",
       "budgetWarningTitle": "支出予算が 80% に到達",
       "budgetExhaustedTitle": "支出予算を使い切りました"
-    }
+    },
+    "switchPreviewUnavailable": "切り替えプレビューを開けなかったため、切り替えを中止しました。"
   },
   "confirm": {
     "deleteProvider": "プロバイダーを削除",

@@ -298,7 +298,8 @@
       "updateAvailableBody": "CC Switch {{version}} kann installiert werden.",
       "budgetWarningTitle": "Ausgabenbudget bei 80 %",
       "budgetExhaustedTitle": "Ausgabenbudget aufgebraucht"
-    }
+    },
+    "switchPreviewUnavailable": "Die Wechselvorschau konnte nicht geöffnet werden, daher wurde der Wechsel abgebrochen."
   },
   "confirm": {
     "deleteProvider": "Anbieter löschen",

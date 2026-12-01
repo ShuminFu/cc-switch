@@ -298,7 +298,8 @@
       "updateAvailableBody": "CC Switch {{version}} 已可安裝。",
       "budgetWarningTitle": "花費預算已達 80%",
       "budgetExhaustedTitle": "花費預算已用完"
-    }
+    },
+    "switchPreviewUnavailable": "無法開啟切換預覽，已取消本次切換。"
   },
   "confirm": {
     "deleteProvider": "刪除供應商",

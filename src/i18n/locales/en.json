@@ -298,7 +298,8 @@
       "updateAvailableBody": "CC Switch {{version}} is ready to install.",
       "budgetWarningTitle": "Spend budget at 80%",
       "budgetExhaustedTitle": "Spend budget used up"
-    }
+    },
+    "switchPreviewUnavailable": "The switch preview could not be opened, so the switch was cancelled."
   },
   "confirm": {
     "deleteProvider": "Delete Provider",
