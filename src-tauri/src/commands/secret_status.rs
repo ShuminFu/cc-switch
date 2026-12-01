@@ -92,7 +92,12 @@ fn collect_references(conn: &Connection) -> BTreeSet<String> {
 }
 
 fn is_resolvable(reference: &str) -> bool {
-    let opened = secret_vault::open(&json!({ "value": reference }));
+    // FIX-27: unresolved references are kept as-is and reported by
+    // `open_checked`, so ask it directly.
+    let (opened, unresolved) = secret_vault::open_checked(&json!({ "value": reference }));
+    if unresolved {
+        return false;
+    }
     match opened.get("value").and_then(|v| v.as_str()) {
         Some(s) => !s.is_empty() && !s.starts_with(REF_PREFIX),
         None => false,

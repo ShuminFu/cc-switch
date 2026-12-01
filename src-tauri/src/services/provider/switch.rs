@@ -418,8 +418,9 @@ pub(super) mod test_hooks {
         let now = IN_FLIGHT.fetch_add(1, Ordering::SeqCst) + 1;
         MAX_IN_FLIGHT.fetch_max(now, Ordering::SeqCst);
         let ms = DELAY_MS.load(Ordering::SeqCst);
-        if ms > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
+        // In 10 ms steps so the QA-12 sleep check can read the bound.
+        for _ in 0..ms.div_ceil(10) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         Some(InFlight)
     }
