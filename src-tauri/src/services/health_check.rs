@@ -319,7 +319,43 @@ fn check_private_permissions(id: &str, path: &Path) -> HealthCheck {
     }
 }
 
-#[cfg(not(unix))]
+/// SEC-12 on Windows: report ACL entries that give broad groups (Everyone, Users,
+/// Authenticated Users) access. Report only: ACLs are not changed automatically.
+#[cfg(windows)]
+fn check_private_permissions(id: &str, path: &Path) -> HealthCheck {
+    if !path.exists() {
+        return not_present(id);
+    }
+    let mut cmd = std::process::Command::new("icacls");
+    cmd.arg(path);
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.output() {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let broad = broad_acl_entries(&text);
+            if broad.is_empty() {
+                HealthCheck::new(id, CheckStatus::Ok, crate::tr!("healthCheck.aclOwnerOnly"))
+            } else {
+                HealthCheck::new(
+                    id,
+                    CheckStatus::Warn,
+                    crate::tr!("healthCheck.aclTooOpen", entries = broad.join(", ")),
+                )
+            }
+        }
+        _ => HealthCheck::new(
+            id,
+            CheckStatus::Skipped,
+            crate::tr!("healthCheck.notApplicableOs"),
+        ),
+    }
+}
+
+#[cfg(all(not(unix), not(windows)))]
 fn check_private_permissions(id: &str, _path: &Path) -> HealthCheck {
     HealthCheck::new(
         id,
@@ -328,9 +364,52 @@ fn check_private_permissions(id: &str, _path: &Path) -> HealthCheck {
     )
 }
 
-/// Files whose permissions the doctor checks and can tighten.
+/// ACL entries in `icacls` output that grant access to groups other users belong to
+/// (matched by English name or well-known SID).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn broad_acl_entries(icacls_output: &str) -> Vec<String> {
+    const BROAD: &[&str] = &[
+        "Everyone:",
+        "BUILTIN\\Users:",
+        "NT AUTHORITY\\Authenticated Users:",
+        "*S-1-1-0:",
+        "*S-1-5-11:",
+        "*S-1-5-32-545:",
+    ];
+    let mut out = Vec::new();
+    for line in icacls_output.lines() {
+        for principal in BROAD {
+            if let Some(pos) = line.find(principal) {
+                let entry = line[pos..].trim().to_string();
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Files and directories whose permissions the doctor checks and can tighten
+/// (SEC-12 adds CC Switch's own data: the config dir, database, vault, backups,
+/// logs and crash log).
 pub fn secret_files() -> Vec<(&'static str, std::path::PathBuf)> {
+    let app_dir = crate::config::get_app_config_dir();
+    let db = app_dir.join("cc-switch.db");
+    let sibling = |suffix: &str| {
+        let mut p = db.as_os_str().to_owned();
+        p.push(suffix);
+        std::path::PathBuf::from(p)
+    };
     vec![
+        ("permissions.appConfigDir", app_dir.clone()),
+        ("permissions.database", db.clone()),
+        ("permissions.databaseWal", sibling("-wal")),
+        ("permissions.databaseShm", sibling("-shm")),
+        ("permissions.secretVault", app_dir.join("secrets.vault")),
+        ("permissions.backups", app_dir.join("backups")),
+        ("permissions.logs", crate::panic_hook::get_log_dir()),
+        ("permissions.crashLog", app_dir.join("crash.log")),
         (
             "permissions.ccSwitchSettings",
             crate::settings::settings_file_path(),
@@ -350,27 +429,20 @@ pub fn secret_files() -> Vec<(&'static str, std::path::PathBuf)> {
     ]
 }
 
-/// Tighten secret-bearing files to 0600 (unix only). Returns how many changed.
+/// Tighten secret-bearing files to owner-only (unix only): files lose group/other
+/// bits (0600 at most), directories become 0700. Returns how many changed.
 pub fn fix_permissions() -> Result<usize, String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut changed = 0;
-        for (_, path) in secret_files() {
-            if let Ok(meta) = std::fs::metadata(&path) {
-                if meta.permissions().mode() & 0o077 != 0 {
-                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
-                    changed += 1;
-                }
-            }
+    fix_permissions_of(&secret_files())
+}
+
+fn fix_permissions_of(items: &[(&'static str, std::path::PathBuf)]) -> Result<usize, String> {
+    let mut changed = 0;
+    for (_, path) in items {
+        if crate::config::restrict_to_owner(path).map_err(|e| format!("{}: {e}", path.display()))? {
+            changed += 1;
         }
-        Ok(changed)
     }
-    #[cfg(not(unix))]
-    {
-        Ok(0)
-    }
+    Ok(changed)
 }
 
 fn takeover_check(app: &AppType, taken_over: bool, proxy_running: bool) -> HealthCheck {
@@ -768,6 +840,74 @@ mod tests {
         assert_eq!(c.fix.as_deref(), Some("fixPermissions"));
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(check_private_permissions("p", &f).status, CheckStatus::Ok);
+    }
+
+    /// SEC-12: the doctor lists CC Switch's own data and fixes files and dirs.
+    #[test]
+    fn sec12_secret_files_cover_db_vault_logs_and_crash_log() {
+        let ids: Vec<&str> = secret_files().iter().map(|(id, _)| *id).collect();
+        for id in [
+            "permissions.appConfigDir",
+            "permissions.database",
+            "permissions.databaseWal",
+            "permissions.databaseShm",
+            "permissions.secretVault",
+            "permissions.backups",
+            "permissions.logs",
+            "permissions.crashLog",
+        ] {
+            assert!(ids.contains(&id), "{id} missing");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sec12_fix_permissions_tightens_files_and_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let db = data.join("cc-switch.db");
+        let log = data.join("crash.log");
+        std::fs::write(&db, b"x").unwrap();
+        std::fs::write(&log, b"x").unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let items = vec![
+            ("permissions.appConfigDir", data.clone()),
+            ("permissions.database", db.clone()),
+            ("permissions.crashLog", log.clone()),
+            ("permissions.secretVault", data.join("missing.vault")),
+        ];
+        for (id, path) in &items[..3] {
+            assert_eq!(
+                check_private_permissions(id, path).status,
+                CheckStatus::Warn
+            );
+        }
+        assert_eq!(
+            check_private_permissions("permissions.secretVault", &items[3].1).status,
+            CheckStatus::Skipped
+        );
+
+        assert_eq!(fix_permissions_of(&items).unwrap(), 3);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&data), 0o700);
+        assert_eq!(mode(&db), 0o600);
+        assert_eq!(mode(&log), 0o600);
+        for (id, path) in &items[..3] {
+            assert_eq!(check_private_permissions(id, path).status, CheckStatus::Ok);
+        }
+        assert_eq!(fix_permissions_of(&items).unwrap(), 0, "idempotent");
+    }
+
+    #[test]
+    fn sec12_broad_windows_acl_entries_are_reported() {
+        let out = "C:\\Users\\a\\.cc-switch\\cc-switch.db BUILTIN\\Users:(I)(RX)\n                                 NT AUTHORITY\\SYSTEM:(I)(F)\n                                 HOST\\a:(I)(F)\n                                 Everyone:(R)\n";
+        let broad = broad_acl_entries(out);
+        assert_eq!(broad, vec!["BUILTIN\\Users:(I)(RX)", "Everyone:(R)"]);
+        assert!(broad_acl_entries("C:\\x HOST\\a:(F)\n NT AUTHORITY\\SYSTEM:(F)").is_empty());
     }
 
     #[test]

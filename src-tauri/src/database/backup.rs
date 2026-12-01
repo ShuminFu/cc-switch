@@ -149,7 +149,12 @@ impl Database {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        crate::config::atomic_write(target_path, dump.as_bytes())
+        // SEC-12: the export carries resolved API keys.
+        crate::config::atomic_write_with(
+            target_path,
+            dump.as_bytes(),
+            crate::config::NewFileMode::AlwaysPrivate,
+        )
     }
 
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）
@@ -477,6 +482,8 @@ impl Database {
             counter += 1;
         }
 
+        // SEC-12: created owner-only, not chmod-ed after the data is written.
+        crate::config::create_private_file_if_missing(&backup_path)?;
         {
             let conn = lock_conn!(self.conn);
             let mut dest_conn =
@@ -1702,5 +1709,72 @@ mod restore_staging_tests {
         // the backup file itself is not modified by the staging
         let raw = Connection::open(env.backups.join(&name)).expect("open");
         assert_eq!(Database::get_user_version(&raw).unwrap(), 12);
+    }
+}
+
+/// SEC-12: the config dir, database (with -wal/-shm), backups and exports are
+/// owner-only from the moment they are created.
+#[cfg(all(test, unix))]
+mod sec12_mode_tests {
+    use super::*;
+    use serial_test::serial;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(p: &Path) -> u32 {
+        fs::metadata(p).expect("metadata").permissions().mode() & 0o777
+    }
+
+    #[test]
+    #[serial]
+    fn sec12_new_db_backup_and_export_are_owner_only() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let saved = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        // A permissive umask must not leak into the files.
+        let old_umask = unsafe { libc::umask(0o022) };
+
+        let dir = get_app_config_dir();
+        fs::create_dir_all(&dir).expect("dir");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let db_path = dir.join("cc-switch.db");
+        let db = Database::init_at(&db_path).expect("db");
+        db.save_provider(
+            "claude",
+            &crate::provider::Provider::with_id(
+                "p".into(),
+                "P".into(),
+                serde_json::json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-1"}}),
+                None,
+            ),
+        )
+        .expect("write");
+
+        assert_eq!(mode(&dir), 0o700, "config dir");
+        assert_eq!(mode(&db_path), 0o600, "database");
+        for suffix in ["-wal", "-shm"] {
+            let mut p = db_path.as_os_str().to_owned();
+            p.push(suffix);
+            let p = PathBuf::from(p);
+            if p.exists() {
+                assert_eq!(mode(&p), 0o600, "{suffix}");
+            }
+        }
+
+        let backup = db.backup_database_file().expect("backup").expect("path");
+        assert_eq!(mode(&backup), 0o600, "backup");
+        assert_eq!(mode(backup.parent().expect("dir")), 0o700, "backups dir");
+
+        let export = home.path().join("export.sql");
+        db.export_sql(&export).expect("export");
+        assert_eq!(mode(&export), 0o600, "new export");
+        fs::set_permissions(&export, fs::Permissions::from_mode(0o644)).expect("chmod");
+        db.export_sql(&export).expect("re-export");
+        assert_eq!(mode(&export), 0o600, "overwritten export");
+
+        unsafe { libc::umask(old_umask) };
+        match saved {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
     }
 }

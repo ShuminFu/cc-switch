@@ -187,6 +187,8 @@
   "grok.modelsMissing": "Grok Build configuration is missing [models]",
   "grok.notTable": "Grok Build configuration must be a TOML table",
   "grok.settingsNotObject": "Grok Build configuration must be a JSON object",
+  "healthCheck.aclOwnerOnly": "No access for other users",
+  "healthCheck.aclTooOpen": "Other users have access: {entries}. Remove these entries in the file's Security properties.",
   "healthCheck.cannotRead": "cannot read: {e}",
   "healthCheck.cliCannotReadOutput": "cannot read output: {e}",
   "healthCheck.cliCannotRun": "cannot run: {e}",

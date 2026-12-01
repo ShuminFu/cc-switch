@@ -977,7 +977,15 @@
           "ccSwitchSettings": "CC Switch 設定檔權限",
           "claudeSettings": "Claude 設定檔權限",
           "codexAuth": "Codex 認證檔案權限",
-          "geminiEnv": "Gemini .env 檔案權限"
+          "geminiEnv": "Gemini .env 檔案權限",
+          "appConfigDir": "CC Switch 資料資料夾權限",
+          "database": "資料庫檔案權限",
+          "databaseWal": "資料庫 WAL 檔案權限",
+          "databaseShm": "資料庫共用記憶體檔案權限",
+          "secretVault": "金鑰庫檔案權限",
+          "backups": "備份資料夾權限",
+          "logs": "日誌資料夾權限",
+          "crashLog": "當機日誌權限"
         },
         "cli": {
           "claude": "Claude Code CLI 版本",

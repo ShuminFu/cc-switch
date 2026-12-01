@@ -977,7 +977,15 @@
           "ccSwitchSettings": "CC Switch settings file permissions",
           "claudeSettings": "Claude settings file permissions",
           "codexAuth": "Codex auth file permissions",
-          "geminiEnv": "Gemini .env file permissions"
+          "geminiEnv": "Gemini .env file permissions",
+          "appConfigDir": "CC Switch data folder permissions",
+          "database": "Database file permissions",
+          "databaseWal": "Database WAL file permissions",
+          "databaseShm": "Database shared-memory file permissions",
+          "secretVault": "Secret vault file permissions",
+          "backups": "Backup folder permissions",
+          "logs": "Log folder permissions",
+          "crashLog": "Crash log permissions"
         },
         "cli": {
           "claude": "Claude Code CLI version",

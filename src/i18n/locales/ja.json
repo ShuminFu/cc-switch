@@ -977,7 +977,15 @@
           "ccSwitchSettings": "CC Switch 設定ファイルの権限",
           "claudeSettings": "Claude 設定ファイルの権限",
           "codexAuth": "Codex 認証ファイルの権限",
-          "geminiEnv": "Gemini .env ファイルの権限"
+          "geminiEnv": "Gemini .env ファイルの権限",
+          "appConfigDir": "CC Switch データフォルダーの権限",
+          "database": "データベースファイルの権限",
+          "databaseWal": "データベース WAL ファイルの権限",
+          "databaseShm": "データベース共有メモリファイルの権限",
+          "secretVault": "シークレット保管庫ファイルの権限",
+          "backups": "バックアップフォルダーの権限",
+          "logs": "ログフォルダーの権限",
+          "crashLog": "クラッシュログの権限"
         },
         "cli": {
           "claude": "Claude Code CLI のバージョン",

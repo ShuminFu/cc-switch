@@ -145,7 +145,14 @@ impl Database {
         // 确保父目录存在
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+            // SEC-12: the config dir holds the database, the vault and backups.
+            if let Err(e) = crate::config::restrict_to_owner(parent) {
+                log::warn!("could not restrict {}: {e}", parent.display());
+            }
         }
+        // SEC-12: a new database (and the -wal / -shm files SQLite derives from
+        // its mode) is created owner-only, never with umask permissions.
+        crate::config::create_private_file_if_missing(&db_path)?;
 
         let mut conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
 

@@ -572,6 +572,50 @@ pub fn sweep_stale_temp_files_at_startup() {
     }
 }
 
+/// SEC-12: remove group/other access from `path` (a file or directory). No-op on
+/// non-unix platforms and for paths that do not exist. Returns whether it changed.
+pub fn restrict_to_owner(path: &Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = match fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let mode = meta.permissions().mode() & 0o7777;
+        if mode & 0o077 == 0 {
+            return Ok(false);
+        }
+        let owner_only = if meta.is_dir() { 0o700 } else { mode & 0o700 };
+        fs::set_permissions(path, fs::Permissions::from_mode(owner_only))?;
+        Ok(true)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(false)
+    }
+}
+
+/// SEC-12: create an empty file readable by its owner only, unless it already
+/// exists. Used before SQLite opens a new database / backup file, so the file (and
+/// the `-wal` / `-shm` files SQLite derives from it) never exist with umask modes.
+pub fn create_private_file_if_missing(path: &Path) -> Result<(), AppError> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    match opts.open(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(AppError::io(path, e)),
+    }
+}
+
 /// 复制文件
 pub fn copy_file(from: &Path, to: &Path) -> Result<(), AppError> {
     fs::copy(from, to).map_err(|e| AppError::IoContext {
