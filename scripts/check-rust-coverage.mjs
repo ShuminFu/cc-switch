@@ -13,12 +13,11 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { compareCoverage } from "./check-coverage-baseline.mjs";
 
 /**
- * Absolute floor for Rust line coverage. Not measured yet (the instrumented
- * build did not fit the dev container's disk): set it to the first value
- * the `rust-test` job reports on main minus one point. Until then the
- * relative check against main's stored summary is the gate.
+ * Absolute floor for Rust line coverage: the measured baseline minus one
+ * point. Measured 2026-12-01 with `cargo llvm-cov` (debug info off, as in
+ * CI): 73.63 % of lines (93,636 / 127,163). Raise it as coverage grows.
  */
-export const RUST_LINE_FLOOR = 0;
+export const RUST_LINE_FLOOR = 72.6;
 
 /** llvm-cov JSON summary → the `{ total: { metric: { pct, covered, total } } }` shape. */
 export function toSummary(llvmCov) {

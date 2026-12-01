@@ -26,7 +26,7 @@ The full gate (Rust fmt, clippy on Linux and the Windows target, `cargo test`; f
 | CA-08 | VoiceOver and NVDA pass | Testers; script in `docs/dev/screen-reader/` |
 | CA-10 | Green `visual` job | First CI run (baselines were rendered in this container; fonts may differ) |
 | CA-11 | Green Desktop E2E with the 8 specs | First CI run; all 8 pass in a local tauri-driver run |
-| QA-01 | Rust coverage gate with a real floor | First main run; then set `RUST_LINE_FLOOR` in `scripts/check-rust-coverage.mjs` to that value minus 1 |
+| QA-01 | Coverage in a PR summary and a failing test PR | First CI run. The floor is set: 73.63 % measured locally, `RUST_LINE_FLOOR` = 72.6 |
 | QA-03 | Nightly cargo-fuzz run of the 9 targets | The sanitizer build did not fit this environment; 1M mutated inputs per target ran locally without a crash |
 | CA-23 | Green `jetbrains.yml` run | JetBrains' servers were blocked here; the plugin module was never compiled. Bump `verifierIdeVersions` to the two latest IDEs |
 | MO-02 | `docker run` of the proxy image | No Docker in this environment; `proxy-image` CI job untested |
