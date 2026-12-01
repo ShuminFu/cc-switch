@@ -4,6 +4,7 @@
 
 use super::parser::TokenUsage;
 use rust_decimal::Decimal;
+use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 
 /// 成本明细
@@ -68,7 +69,7 @@ impl InputTokenSemantics {
     }
 
     /// Input tokens billed at the input price.
-    fn billable_input(self, usage: &TokenUsage) -> u32 {
+    pub(crate) fn billable_input(self, usage: &TokenUsage) -> u32 {
         match self {
             Self::Fresh => usage.input_tokens,
             Self::Total => usage
@@ -218,6 +219,123 @@ impl ModelPricing {
 
 /// 1-hour cache writes cost this many times the input price.
 pub const CACHE_WRITE_1H_INPUT_MULTIPLIER: Decimal = Decimal::TWO;
+
+/// The `model_pricing` table in memory (CCS-1213): the one pricing engine
+/// for routing (`least_cost`), shadow comparisons and admission estimates.
+/// [`Self::resolve`] picks a row exactly like usage pricing
+/// (`find_model_pricing_row`): the exact candidates first, then the shortest
+/// `<candidate>-…` row for families that allow a prefix match.
+#[derive(Debug, Default, Clone)]
+pub struct PricingTable {
+    exact: HashMap<String, ModelPricing>,
+    /// Lower-cased id → stored id: the prefix index (`LIKE` ignores ASCII case).
+    by_prefix: BTreeMap<String, String>,
+}
+
+impl PricingTable {
+    pub fn from_rows(rows: impl IntoIterator<Item = (String, ModelPricing)>) -> Self {
+        let mut table = Self::default();
+        for (id, pricing) in rows {
+            table.by_prefix.insert(id.to_ascii_lowercase(), id.clone());
+            table.exact.insert(id, pricing);
+        }
+        table
+    }
+
+    /// Reads every `model_pricing` row; unparseable rows are skipped (usage
+    /// pricing fails on them too).
+    pub fn load(conn: &rusqlite::Connection) -> Result<Self, crate::error::AppError> {
+        let db_err = |e: rusqlite::Error| crate::error::AppError::Database(e.to_string());
+        let mut stmt = conn
+            .prepare(
+                "SELECT model_id, input_cost_per_million, output_cost_per_million,
+                        cache_read_cost_per_million, cache_creation_cost_per_million
+                 FROM model_pricing",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(db_err)?
+            .filter_map(Result::ok)
+            .filter_map(|(id, input, output, read, write)| {
+                Some((
+                    id,
+                    ModelPricing::from_strings(&input, &output, &read, &write).ok()?,
+                ))
+            })
+            .collect::<Vec<_>>();
+        Ok(Self::from_rows(rows))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.exact.is_empty()
+    }
+
+    /// The pricing of `model`, resolved like usage pricing.
+    pub fn resolve(&self, model: &str) -> Option<&ModelPricing> {
+        let candidates = crate::model_id::pricing_candidates(model);
+        if let Some(found) = candidates.iter().find_map(|c| self.exact.get(c)) {
+            return Some(found);
+        }
+        candidates
+            .iter()
+            .filter(|c| crate::services::usage_stats::should_try_pricing_prefix_match(c))
+            .find_map(|candidate| {
+                let prefix = format!("{}-", candidate.to_ascii_lowercase());
+                self.by_prefix
+                    .range(prefix.clone()..)
+                    .take_while(|(lower, _)| lower.starts_with(&prefix))
+                    .min_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.1.cmp(b.1)))
+                    .and_then(|(_, id)| self.exact.get(id))
+            })
+    }
+
+    /// Cost of `usage` on `model` for `app_type`, exactly as the usage
+    /// writer prices a row (`None` when the model has no price).
+    pub fn cost(
+        &self,
+        app_type: &str,
+        model: &str,
+        usage: &TokenUsage,
+        multiplier: Decimal,
+    ) -> Option<CostBreakdown> {
+        self.resolve(model)
+            .map(|pricing| CostCalculator::calculate_for_app(app_type, usage, pricing, multiplier))
+    }
+}
+
+/// Expected USD cost of one request of `input_tokens` prompt tokens and
+/// `output_tokens` completion tokens on `pricing`, when a share
+/// `cache_hit_ratio` (0–1) of the prompt is read from the prompt cache
+/// (CCS-1213: `least_cost` ranks by this, not by list prices).
+pub fn expected_request_cost(
+    pricing: &ModelPricing,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_hit_ratio: f64,
+    multiplier: Decimal,
+) -> f64 {
+    use rust_decimal::prelude::ToPrimitive;
+    let to_f64 = |d: Decimal| d.to_f64().unwrap_or(0.0);
+    let hit = if cache_hit_ratio.is_finite() {
+        cache_hit_ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let input = to_f64(pricing.input_cost_per_million);
+    let read = to_f64(pricing.cache_read_cost_per_million);
+    let output = to_f64(pricing.output_cost_per_million);
+    let prompt = input_tokens as f64 * ((1.0 - hit) * input + hit * read);
+    (prompt + output_tokens as f64 * output) / 1_000_000.0 * to_f64(multiplier)
+}
 
 #[cfg(test)]
 mod tests {
@@ -464,5 +582,81 @@ mod tests {
         // 验证高精度计算
         assert!(cost.total_cost > Decimal::ZERO);
         assert!(cost.total_cost.to_string().len() > 2); // 确保保留了小数位
+    }
+
+    /// CCS-1213: the in-memory table resolves a model exactly like usage
+    /// pricing (exact candidates, then the shortest prefix row only for
+    /// families that allow it), so `gpt-4` never borrows `gpt-4-32k`.
+    #[test]
+    fn pricing_table_resolves_like_usage_pricing() {
+        let db = crate::database::Database::memory().unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("DELETE FROM model_pricing", []).unwrap();
+            for (id, input) in [
+                ("gpt-4-32k", "60"),
+                ("claude-sonnet-4-5-20250929", "3"),
+                ("claude-sonnet-4-5-20251201-preview", "9"),
+                ("model-a", "1"),
+            ] {
+                conn.execute(
+                    "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+                         output_cost_per_million, cache_read_cost_per_million,
+                         cache_creation_cost_per_million)
+                     VALUES (?1, ?1, ?2, '2', '0.1', '1.25')",
+                    rusqlite::params![id, input],
+                )
+                .unwrap();
+            }
+        }
+        let table = {
+            let conn = db.conn.lock().unwrap();
+            PricingTable::load(&conn).unwrap()
+        };
+        let conn = db.conn.lock().unwrap();
+        for model in [
+            "gpt-4",
+            "claude-sonnet-4-5",
+            "anthropic/claude-sonnet-4.5",
+            "model-a",
+            "MODEL-A",
+            "unknown-model",
+        ] {
+            let sql = crate::services::usage_stats::find_model_pricing(&conn, model)
+                .map(|p| p.input_cost_per_million);
+            let memory = table.resolve(model).map(|p| p.input_cost_per_million);
+            assert_eq!(memory, sql, "{model}");
+        }
+        assert!(table.resolve("gpt-4").is_none());
+        assert_eq!(
+            table
+                .resolve("claude-sonnet-4-5")
+                .map(|p| p.input_cost_per_million),
+            Some(Decimal::from(3))
+        );
+    }
+
+    /// CCS-1213: the table prices usage with the calculator, cache tiers
+    /// included; `expected_request_cost` weighs cache reads by hit ratio.
+    #[test]
+    fn pricing_table_costs_match_the_calculator() {
+        let pricing = ModelPricing::from_strings("3", "15", "0.3", "3.75").unwrap();
+        let table = PricingTable::from_rows([("model-a".to_string(), pricing.clone())]);
+        let usage = TokenUsage {
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_tokens: 1_000,
+            cache_creation_tokens: 200,
+            ..Default::default()
+        };
+        let direct = CostCalculator::calculate_for_app("claude", &usage, &pricing, Decimal::TWO);
+        let via_table = table
+            .cost("claude", "model-a", &usage, Decimal::TWO)
+            .unwrap();
+        assert_eq!(via_table.total_cost, direct.total_cost);
+        let cold = expected_request_cost(&pricing, 1_000_000, 0, 0.0, Decimal::ONE);
+        let warm = expected_request_cost(&pricing, 1_000_000, 0, 1.0, Decimal::ONE);
+        assert!((cold - 3.0).abs() < 1e-9);
+        assert!((warm - 0.3).abs() < 1e-9);
     }
 }

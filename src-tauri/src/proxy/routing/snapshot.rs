@@ -15,6 +15,7 @@ use crate::proxy::kinds::PricingSource;
 use crate::proxy::types::{
     AppProxyConfig, CopilotOptimizerConfig, OptimizerConfig, RectifierConfig,
 };
+use crate::proxy::usage::calculator::PricingTable;
 use arc_swap::ArcSwap;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -39,6 +40,8 @@ pub struct AppRouting {
     pub db_current: Option<String>,
     pub default_cost_multiplier: Decimal,
     pub default_pricing_source: PricingSource,
+    /// Providers whose settings declare model capabilities (CCS-1107).
+    pub declares_capabilities: std::collections::HashSet<String>,
 }
 
 impl AppRouting {
@@ -50,7 +53,13 @@ impl AppRouting {
             db_current: None,
             default_cost_multiplier: Decimal::ONE,
             default_pricing_source: PricingSource::Response,
+            declares_capabilities: Default::default(),
         }
+    }
+
+    /// Whether `provider_id` declares model capabilities in its settings.
+    pub fn declares_capabilities(&self, provider_id: &str) -> bool {
+        self.declares_capabilities.contains(provider_id)
     }
 
     /// The provider "current" for this app: the device-local setting when it
@@ -95,87 +104,18 @@ pub struct RoutingSnapshot {
     pub copilot_optimizer: CopilotOptimizerConfig,
     /// Budgets, strategies, rules, retry policy (CCS-701…706).
     pub policy: super::policy::RoutingPolicy,
-    /// Model prices for `least_cost` (CCS-703).
-    pub prices: ModelPrices,
-}
-
-/// The `model_pricing` table in memory: (input, output) USD per million
-/// tokens, looked up with the same candidates as usage pricing.
-#[derive(Debug, Default, Clone)]
-pub struct ModelPrices {
-    rows: HashMap<String, (f64, f64)>,
-}
-
-impl ModelPrices {
-    fn load(db: &Database) -> Result<Self, AppError> {
-        let conn = crate::database::lock_conn!(db.conn);
-        let mut stmt = conn
-            .prepare("SELECT model_id, input_cost_per_million, output_cost_per_million FROM model_pricing")
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(|e| AppError::Database(e.to_string()))?
-            .filter_map(Result::ok)
-            .filter_map(|(id, input, output)| {
-                Some((
-                    id.to_ascii_lowercase(),
-                    (input.trim().parse().ok()?, output.trim().parse().ok()?),
-                ))
-            })
-            .collect();
-        Ok(Self { rows })
-    }
-
-    #[cfg(test)]
-    pub fn from_rows(rows: &[(&str, f64, f64)]) -> Self {
-        Self {
-            rows: rows
-                .iter()
-                .map(|(id, i, o)| (id.to_ascii_lowercase(), (*i, *o)))
-                .collect(),
-        }
-    }
-
-    /// Input + output price per million tokens of `model` (exact candidate,
-    /// else the shortest dated variant `<candidate>-…`).
-    pub fn blended(&self, model: &str) -> Option<f64> {
-        self.split(model).map(|(i, o)| i + o)
-    }
-
-    /// (input, output) price per million tokens of `model`, looked up like
-    /// [`Self::blended`].
-    pub fn split(&self, model: &str) -> Option<(f64, f64)> {
-        let candidates = crate::model_id::pricing_candidates(model);
-        for candidate in &candidates {
-            if let Some(price) = self.rows.get(&candidate.to_ascii_lowercase()) {
-                return Some(*price);
-            }
-        }
-        for candidate in &candidates {
-            let prefix = format!("{}-", candidate.to_ascii_lowercase());
-            if let Some((_, price)) = self
-                .rows
-                .iter()
-                .filter(|(id, _)| id.starts_with(&prefix))
-                .min_by_key(|(id, _)| id.len())
-            {
-                return Some(*price);
-            }
-        }
-        None
-    }
+    /// Model pricing, resolved like usage pricing (CCS-1213): `least_cost`,
+    /// shadow costs and admission estimates.
+    pub prices: PricingTable,
+    /// Every routing rule's model pattern, compiled (CCS-1108).
+    pub rule_patterns: super::rules::RulePatterns,
 }
 
 impl RoutingSnapshot {
     fn empty() -> Self {
         Self {
             prices: Default::default(),
+            rule_patterns: Default::default(),
             policy: Default::default(),
             generation: None,
             apps: HashMap::new(),
@@ -215,10 +155,16 @@ impl RoutingSnapshot {
                 multiplier = m;
                 source = s;
             }
+            let declares_capabilities = providers
+                .values()
+                .filter(|p| super::capability::declares_capabilities(&p.settings_config))
+                .map(|p| p.id.clone())
+                .collect();
             apps.insert(
                 app.to_string(),
                 AppRouting {
                     config,
+                    declares_capabilities,
                     providers,
                     queue,
                     db_current,
@@ -228,14 +174,21 @@ impl RoutingSnapshot {
                 },
             );
         }
+        let policy = super::policy::RoutingPolicy::load(db);
+        let rule_patterns =
+            super::rules::RulePatterns::compile(policy.apps.values().flat_map(|app| &app.rules));
         Ok(Self {
             generation: Some(generation),
             apps,
             rectifier: db.get_rectifier_config().unwrap_or_default(),
             optimizer: db.get_optimizer_config().unwrap_or_default(),
             copilot_optimizer: db.get_copilot_optimizer_config().unwrap_or_default(),
-            policy: super::policy::RoutingPolicy::load(db),
-            prices: ModelPrices::load(db)?,
+            policy,
+            rule_patterns,
+            prices: {
+                let conn = crate::database::lock_conn!(db.conn);
+                PricingTable::load(&conn)?
+            },
         })
     }
 }

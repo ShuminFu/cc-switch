@@ -93,10 +93,14 @@ hmac = "0.12"
 json5 = "0.4"
 json-five = "0.3.1"
 sys-locale = "0.3"
+fs4 = { version = "1.1", default-features = false, features = ["sync"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2.0.1", features = ["v2_16"] }
@@ -106,7 +110,7 @@ keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.52"
 keyring = { version = "3.6.3", features = ["windows-native"] }
-windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_UI_Shell", "Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_UI_Shell", "Win32_System_Console", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [target.'cfg(all(target_os = "windows", target_arch = "aarch64"))'.dependencies]
 rquickjs = { version = "0.8", features = ["bindgen"] }

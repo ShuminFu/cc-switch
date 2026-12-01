@@ -329,6 +329,118 @@ pub fn remove_project_local(
     }
 }
 
+// ---- git safety (CCS-908) --------------------------------------------------
+
+fn git(project: &Path, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(project).args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::services::tool_lifecycle::CREATE_NO_WINDOW);
+    }
+    cmd.output().ok()
+}
+
+/// The work tree root containing `project` (`None`: not in a git work tree).
+/// Without a usable `git` binary the nearest `.git` directory counts.
+fn git_work_tree(project: &Path) -> Option<PathBuf> {
+    match git(project, &["rev-parse", "--show-toplevel"]) {
+        Some(out) if out.status.success() => {
+            let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            (!root.is_empty()).then(|| PathBuf::from(root))
+        }
+        Some(_) => None,
+        None => project
+            .ancestors()
+            .find(|dir| dir.join(".git").exists())
+            .map(Path::to_path_buf),
+    }
+}
+
+fn git_flag(project: &Path, args: &[&str]) -> bool {
+    git(project, args).is_some_and(|out| out.status.success())
+}
+
+/// Path of `file` relative to the work tree root, with `/` separators.
+fn repo_relative(root: &Path, file: &Path) -> Option<String> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let parent = file.parent()?;
+    let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let rel = parent.join(file.file_name()?);
+    let rel = rel.strip_prefix(&root).ok()?;
+    Some(
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+fn not_ignored_error(rel: &str) -> AppError {
+    AppError::localized(
+        "project_local.not_git_ignored",
+        format!(
+            "{rel} 位于 git 仓库中且未被忽略，写入 API 密钥后可能被提交。确认后会把它加入 .git/info/exclude。"
+        ),
+        format!(
+            "{rel} is inside a git repository and not ignored, so the API key written there could be committed. Confirm to add it to .git/info/exclude."
+        ),
+    )
+}
+
+/// Makes sure the file a project-local binding writes cannot end up in git:
+/// outside a work tree nothing is needed; an ignored file is fine; a tracked
+/// file is refused; an untracked, not ignored file is added to
+/// `.git/info/exclude` when `exclude` is set (the user's consent) and
+/// refused otherwise.
+pub fn ensure_git_ignored(project: &Path, file: &Path, exclude: bool) -> Result<(), AppError> {
+    let Some(root) = git_work_tree(project) else {
+        return Ok(());
+    };
+    let rel = repo_relative(&root, file).unwrap_or_else(|| file.display().to_string());
+    if git_flag(&root, &["ls-files", "--error-unmatch", "--", &rel]) {
+        return Err(AppError::localized(
+            "project_local.git_tracked",
+            format!("{rel} 已被 git 跟踪，不能写入 API 密钥。请先将其从仓库中移除。"),
+            format!(
+                "{rel} is tracked by git; an API key cannot be written there. Remove it from the repository first."
+            ),
+        ));
+    }
+    if git_flag(&root, &["check-ignore", "-q", "--", &rel]) {
+        return Ok(());
+    }
+    if !exclude {
+        return Err(not_ignored_error(&rel));
+    }
+    let exclude_path = match git(&root, &["rev-parse", "--git-path", "info/exclude"]) {
+        Some(out) if out.status.success() => {
+            let path = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        }
+        _ => root.join(".git").join("info").join("exclude"),
+    };
+    ensure_parent(&exclude_path)?;
+    let current = std::fs::read_to_string(&exclude_path).unwrap_or_default();
+    let line = format!("/{rel}");
+    if !current.lines().any(|l| l.trim() == line) {
+        let mut next = current;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str("# cc-switch project-local provider (keeps API keys out of git)\n");
+        next.push_str(&line);
+        next.push('\n');
+        crate::config::atomic_write(&exclude_path, next.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn normalize(path: &str) -> String {
     let trimmed = path.trim();
     let normalized = trimmed.trim_end_matches(['/', '\\']);
@@ -344,12 +456,15 @@ pub fn list() -> Vec<ProjectBinding> {
 }
 
 /// Adds or replaces the binding of (`path`, `app`).
+/// `exclude_from_git`: the user agreed to add the written file to
+/// `.git/info/exclude` when it is in a git work tree and not ignored.
 pub fn bind(
     state: &AppState,
     path: &str,
     app: AppType,
     provider_id: &str,
     mode: ProjectBindingMode,
+    exclude_from_git: bool,
 ) -> Result<ProjectBinding, AppError> {
     let path = normalize(path);
     let project = PathBuf::from(&path);
@@ -378,6 +493,7 @@ pub fn bind(
 
     let managed_keys = match mode {
         ProjectBindingMode::ProjectLocal => {
+            ensure_git_ignored(&project, &project_file(&app, &project)?, exclude_from_git)?;
             write_project_local(&app, &project, &provider, &old_keys)?
         }
         ProjectBindingMode::AutoSwitch => {
@@ -711,5 +827,89 @@ mod tests {
         assert_eq!(pick("/work/web"), Some("outer"));
         assert_eq!(pick("/workshop"), None);
         assert_eq!(auto_switch_target(&bindings, "codex", "/work"), None);
+    }
+
+    fn git_init(dir: &Path) -> bool {
+        std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(dir)
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn git_status(dir: &Path) -> String {
+        let out = std::process::Command::new("git")
+            .args(["status", "--porcelain", "--untracked-files=all"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// CCS-908: binding in a git repository needs consent, then leaves
+    /// `git status` clean; without consent it fails with an explanation.
+    #[test]
+    fn project_local_binding_keeps_keys_out_of_git() {
+        let repo = tempfile::tempdir().unwrap();
+        if !git_init(repo.path()) {
+            eprintln!("git not available; skipping");
+            return;
+        }
+        for app in [AppType::Claude, AppType::Codex, AppType::Gemini] {
+            let file = project_file(&app, repo.path()).unwrap();
+            let err = ensure_git_ignored(repo.path(), &file, false).unwrap_err();
+            assert_eq!(err.code(), Some("project_local.not_git_ignored"), "{err}");
+            assert!(err.to_string().contains("not ignored"), "{err}");
+            assert!(!file.exists(), "nothing written without consent");
+
+            ensure_git_ignored(repo.path(), &file, true).unwrap();
+            let provider = Provider::with_id(
+                "p".into(),
+                "p".into(),
+                json!({
+                    "env": { "ANTHROPIC_AUTH_TOKEN": "sk-x-123", "GEMINI_API_KEY": "g-123" },
+                    "auth": { "OPENAI_API_KEY": "sk-o-123" },
+                    "config": "model_provider = \"r\"\n[model_providers.r]\nbase_url = \"https://r.example\"\n"
+                }),
+                None,
+            );
+            write_project_local(&app, repo.path(), &provider, &[]).unwrap();
+            assert!(file.exists());
+            assert_eq!(git_status(repo.path()), "", "{app:?} left git status dirty");
+            // Idempotent: a second consent does not duplicate the line.
+            ensure_git_ignored(repo.path(), &file, true).unwrap();
+        }
+        let exclude = std::fs::read_to_string(repo.path().join(".git/info/exclude")).unwrap();
+        assert_eq!(exclude.matches("/.claude/settings.local.json").count(), 1);
+    }
+
+    #[test]
+    fn already_ignored_and_tracked_files() {
+        let repo = tempfile::tempdir().unwrap();
+        if !git_init(repo.path()) {
+            return;
+        }
+        let file = project_file(&AppType::Gemini, repo.path()).unwrap();
+        std::fs::write(repo.path().join(".gitignore"), ".gemini/\n").unwrap();
+        ensure_git_ignored(repo.path(), &file, false).unwrap();
+
+        // A tracked file is refused even with consent.
+        std::fs::remove_file(repo.path().join(".gitignore")).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "A=1\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "-f", ".gemini/.env"])
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success());
+        let err = ensure_git_ignored(repo.path(), &file, true).unwrap_err();
+        assert_eq!(err.code(), Some("project_local.git_tracked"));
+
+        // Outside a work tree nothing is checked.
+        let plain = tempfile::tempdir().unwrap();
+        let file = project_file(&AppType::Claude, plain.path()).unwrap();
+        ensure_git_ignored(plain.path(), &file, false).unwrap();
     }
 }

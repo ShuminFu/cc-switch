@@ -91,6 +91,92 @@ pub struct ProxyStatus {
     /// 当前活跃的代理目标列表
     #[serde(default)]
     pub active_targets: Vec<ActiveTarget>,
+    /// Hot-path counters behind the fields above (CCS-1108); merged in by
+    /// [`LiveCounters::fill`] when the status is read.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub live: std::sync::Arc<LiveCounters>,
+}
+
+/// Counters every request updates (CCS-1108): atomics, so the request path
+/// takes no status write lock. Readers call [`Self::fill`].
+#[derive(Debug, Default)]
+pub struct LiveCounters {
+    active_connections: std::sync::atomic::AtomicUsize,
+    total_requests: std::sync::atomic::AtomicU64,
+    success_requests: std::sync::atomic::AtomicU64,
+    failover_count: std::sync::atomic::AtomicU64,
+    /// Unix milliseconds of the last request; 0 = none.
+    last_request_ms: std::sync::atomic::AtomicI64,
+    /// Whether `ProxyStatus.last_error` may be set (a success clears it
+    /// under the write lock only then).
+    has_error: std::sync::atomic::AtomicBool,
+}
+
+impl LiveCounters {
+    pub fn connection_opened(&self) {
+        self.active_connections
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn connection_closed(&self) {
+        let _ = self.active_connections.fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |n| Some(n.saturating_sub(1)),
+        );
+    }
+
+    pub fn request_started(&self) {
+        use std::sync::atomic::Ordering;
+        self.total_requests.fetch_add(1, Ordering::Relaxed);
+        self.last_request_ms
+            .store(chrono::Utc::now().timestamp_millis(), Ordering::Relaxed);
+    }
+
+    pub fn request_succeeded(&self, failover: bool) {
+        use std::sync::atomic::Ordering;
+        self.success_requests.fetch_add(1, Ordering::Relaxed);
+        if failover {
+            self.failover_count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Notes that `last_error` was set.
+    pub fn error_recorded(&self) {
+        self.has_error
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether `last_error` needs clearing; resets the flag.
+    pub fn take_error(&self) -> bool {
+        self.has_error
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    pub fn active_connections(&self) -> usize {
+        self.active_connections
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Copies the counters into `status` (and derives the success rate).
+    pub fn fill(&self, status: &mut ProxyStatus) {
+        use std::sync::atomic::Ordering;
+        status.active_connections = self.active_connections.load(Ordering::Relaxed);
+        status.total_requests = self.total_requests.load(Ordering::Relaxed);
+        status.success_requests = self.success_requests.load(Ordering::Relaxed);
+        status.failover_count = self.failover_count.load(Ordering::Relaxed);
+        status.success_rate = if status.total_requests > 0 {
+            status.success_requests as f32 / status.total_requests as f32 * 100.0
+        } else {
+            0.0
+        };
+        let last = self.last_request_ms.load(Ordering::Relaxed);
+        status.last_request_at = (last > 0)
+            .then(|| chrono::DateTime::from_timestamp_millis(last))
+            .flatten()
+            .map(|t| t.to_rfc3339());
+    }
 }
 
 /// 活跃的代理目标信息

@@ -524,6 +524,8 @@
       "profile": "Sync Profile Name",
       "autoSync": "Auto Sync",
       "autoSyncHint": "When enabled, each database change triggers an automatic WebDAV upload.",
+      "allowInsecureHttp": "Allow insecure HTTP",
+      "allowInsecureHttpHint": "Plain http to a remote host sends your WebDAV password and, without a sync passphrase, your data unencrypted. Only for trusted networks.",
       "test": "Test Connection",
       "testing": "Testing...",
       "testSuccess": "Connection successful",

@@ -56,6 +56,33 @@ pub fn parse_base_url(raw: &str) -> Result<Url, AppError> {
     }
 }
 
+/// Plain `http` is only accepted for loopback hosts unless the user opted
+/// in (CCS-914): credentials and, without a passphrase, the whole snapshot
+/// would travel in clear.
+pub fn check_transport_security(raw: &str, allow_insecure_http: bool) -> Result<(), AppError> {
+    let url = parse_base_url(raw)?;
+    if url.scheme() != "http" || allow_insecure_http || is_loopback_host(&url) {
+        return Ok(());
+    }
+    Err(AppError::localized(
+        "webdav.base_url.insecure_http",
+        "WebDAV 地址使用未加密的 http，仅允许本机地址。请改用 https，或在确认风险后开启「允许不安全的 HTTP」。",
+        "The WebDAV URL uses unencrypted http, which is only allowed for this computer. Use https, or turn on \"Allow insecure HTTP\" if you accept the risk.",
+    ))
+}
+
+fn is_loopback_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(domain)) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            domain == "localhost" || domain.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 /// Build a full URL from a base URL string and path segments.
 ///
 /// Each segment is individually percent-encoded by the `url` crate.
@@ -742,5 +769,24 @@ mod tests {
             err.to_string().contains("too large") || err.to_string().contains("超过"),
             "unexpected error: {err}"
         );
+    }
+
+    /// CCS-914: http only for loopback hosts unless overridden.
+    #[test]
+    fn insecure_http_needs_loopback_or_override() {
+        for ok in [
+            "https://dav.example.com/dav",
+            "http://localhost:8080/dav",
+            "http://127.0.0.1/dav",
+            "http://[::1]:5005/",
+            "http://nas.localhost/",
+        ] {
+            assert!(check_transport_security(ok, false).is_ok(), "{ok}");
+        }
+        for public in ["http://dav.example.com/dav", "http://192.168.1.10/dav"] {
+            let err = check_transport_security(public, false).unwrap_err();
+            assert!(err.to_string().contains("http"), "{err}");
+            assert!(check_transport_security(public, true).is_ok());
+        }
     }
 }

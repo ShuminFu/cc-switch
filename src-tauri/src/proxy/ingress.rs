@@ -618,14 +618,7 @@ pub async fn authenticate(policy: &AccessPolicy, request: &mut Request) -> Resul
                         identity.name,
                         exceeded.period
                     );
-                    return Err(protocol.error_response(
-                        StatusCode::FORBIDDEN,
-                        "permission_error",
-                        &format!(
-                            "The {} budget of ${:.2} for this CC Switch key is used up",
-                            exceeded.period, exceeded.limit_usd
-                        ),
-                    ));
+                    return Err(key_budget_response(protocol, &exceeded));
                 }
                 // CCS-1308: a key scoped to some apps only calls their routes.
                 if let Some(app) = inbound_keys::app_of_path(&path) {
@@ -659,6 +652,33 @@ pub async fn authenticate(policy: &AccessPolicy, request: &mut Request) -> Resul
         }
         None => Ok(()),
     }
+}
+
+/// CCS-1011: an exhausted key budget answers like an exhausted router
+/// budget: 429 with `retry-after` (seconds until the period resets) and
+/// `x-cc-switch-budget: key`.
+pub fn key_budget_response(
+    protocol: ClientProtocol,
+    exceeded: &super::inbound_keys::BudgetExceeded,
+) -> Response {
+    let mut response = protocol.error_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limit_error",
+        &format!(
+            "The {} budget of ${:.2} for this CC Switch key is used up",
+            exceeded.period, exceeded.limit_usd
+        ),
+    );
+    let headers = response.headers_mut();
+    headers.insert(
+        header::RETRY_AFTER,
+        http::HeaderValue::from(exceeded.retry_after_secs),
+    );
+    headers.insert(
+        super::routing::budget::BUDGET_HEADER,
+        http::HeaderValue::from_static("key"),
+    );
+    response
 }
 
 /// State of the ingress middleware: the access policy and the shared limit

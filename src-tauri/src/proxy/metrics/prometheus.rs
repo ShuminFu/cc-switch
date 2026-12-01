@@ -324,6 +324,40 @@ pub fn render(
         );
     }
 
+    writer_gauges(&mut w);
+    w.out
+}
+
+/// The usage writer's queue (CCS-1013): depth and dropped health updates.
+fn writer_gauges(w: &mut Writer) {
+    use crate::proxy::usage::writer;
+    w.family(
+        "ccswitch_writer_queue_depth",
+        "gauge",
+        "Usage, error and health writes waiting for the database writer.",
+    );
+    w.sample(
+        "ccswitch_writer_queue_depth",
+        &[],
+        writer::queue_depth() as f64,
+    );
+    w.family(
+        "ccswitch_writer_dropped_health_writes_total",
+        "counter",
+        "Provider health updates skipped because the writer queue was nearly full.",
+    );
+    w.sample(
+        "ccswitch_writer_dropped_health_writes_total",
+        &[],
+        writer::dropped_health_writes() as f64,
+    );
+}
+
+/// Only the writer gauges (tests).
+#[cfg(test)]
+pub(crate) fn render_writer_gauges() -> String {
+    let mut w = Writer { out: String::new() };
+    writer_gauges(&mut w);
     w.out
 }
 
@@ -575,6 +609,7 @@ pub(crate) mod tests {
             output_tokens: 20,
             cache_read_tokens: 80,
             cache_creation_tokens: 0,
+            local_error: false,
         });
         m.observe_request(&RequestObservation {
             app: "codex",

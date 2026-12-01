@@ -75,6 +75,15 @@ pub struct RequestContext {
     pub route_overrides: crate::proxy::forwarder::RouteOverrides,
     /// The app's retry policy (CCS-706).
     pub retry_policy: crate::proxy::routing::retry_policy::RetryPolicy,
+    /// What routing saw of the body (features and size estimate), computed
+    /// once per request (CCS-1107).
+    pub route: crate::proxy::provider_router::RouteRequest,
+    /// Estimated cost of the request on its first provider (CCS-1007).
+    pub estimated_cost_usd: f64,
+    /// Budget reservations of the request (router budgets, inbound key);
+    /// released once its usage was added, or when the request ends without
+    /// usage (CCS-1007).
+    pub reservations: Vec<std::sync::Arc<crate::proxy::routing::budget::Reservation>>,
 }
 
 impl RequestContext {
@@ -186,6 +195,7 @@ impl RequestContext {
                         status,
                         message,
                         retry_after_secs,
+                        budget_scope,
                         decision,
                     } => {
                         crate::proxy::routing::decision::publish(&decision, None);
@@ -193,6 +203,7 @@ impl RequestContext {
                             status,
                             message,
                             retry_after_secs,
+                            budget_scope,
                         }
                     }
                     SelectError::Internal(e) => ProxyError::DatabaseError(e.to_string()),
@@ -200,6 +211,8 @@ impl RequestContext {
             })?;
         let routing = selection.decision;
         let providers = selection.providers;
+        let estimated_cost_usd = selection.estimated_cost_usd;
+        let reservations = selection.reservation.into_iter().collect();
         let route_overrides = crate::proxy::forwarder::RouteOverrides {
             alias_model: selection.alias_model,
             model: selection.model_override,
@@ -243,7 +256,16 @@ impl RequestContext {
             routing,
             route_overrides,
             retry_policy,
+            route: route_request,
+            estimated_cost_usd,
+            reservations,
         })
+    }
+
+    /// Estimated prompt tokens of the request (CCS-1107: the walk done for
+    /// routing, reused for TPM limits and mirrors).
+    pub fn token_estimate(&self) -> u64 {
+        self.route.context_tokens
     }
 
     /// 从 URI 提取模型名称（Gemini 专用）
@@ -295,6 +317,7 @@ impl RequestContext {
         )
         .with_route_overrides(self.route_overrides.clone())
         .with_retry_policy(self.retry_policy.clone())
+        .with_token_estimate(self.token_estimate())
     }
 
     /// 获取 Provider 列表（用于故障转移）

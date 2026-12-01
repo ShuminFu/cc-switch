@@ -8,18 +8,74 @@
 //!
 //! Calls made on this thread are excluded from the request-path database
 //! call counter ([`crate::database::DbConn::calls`]).
+//!
+//! CCS-1013: the queue is bounded ([`QUEUE_CAPACITY`]). While something
+//! holds the database connection (a restore, a migration) and the queue
+//! fills, health updates are dropped first (from three quarters full on)
+//! and usage writers wait asynchronously for room instead of piling rows up
+//! in memory. The depth is exported as `ccswitch_writer_queue_depth`.
 
-use super::logger::{insert_request_log, RequestLog, UsageLogger};
+use super::logger::{insert_request_log_from, RequestLog, UsageLogger};
 use super::parser::TokenUsage;
 use crate::database::Database;
 use rust_decimal::Decimal;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 /// Most operations written in one transaction.
 const MAX_BATCH: usize = 256;
+
+/// Operations queued at most (CCS-1013).
+pub(crate) const QUEUE_CAPACITY: usize = 4096;
+
+/// `data_source` of proxied requests.
+pub(crate) const DATA_SOURCE_PROXY: &str = "proxy";
+/// `data_source` of shadow mirrors (CCS-1010): counted in budgets, hidden
+/// from the usage dashboards.
+pub(crate) const DATA_SOURCE_SHADOW: &str = "shadow";
+
+/// Operations queued across every writer (the exported gauge).
+static QUEUE_DEPTH: AtomicUsize = AtomicUsize::new(0);
+/// Health updates dropped because the queue was (nearly) full.
+static DROPPED_HEALTH: AtomicU64 = AtomicU64::new(0);
+/// Batches committed (CCS-1007): bumped while the writer still holds the
+/// connection, so a reader holding that connection sees exactly the rows of
+/// batches up to the value it reads.
+static COMMITTED_BATCHES: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// The committed batch whose callbacks are running on this thread;
+    /// `None` for rows that were not stored.
+    static CALLBACK_BATCH: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Operations waiting in the writer queues (`ccswitch_writer_queue_depth`).
+pub(crate) fn queue_depth() -> usize {
+    QUEUE_DEPTH.load(Ordering::Relaxed)
+}
+
+/// Health updates dropped under backpressure since start.
+pub(crate) fn dropped_health_writes() -> u64 {
+    DROPPED_HEALTH.load(Ordering::Relaxed)
+}
+
+/// Batches committed since start. Read it while holding the main
+/// connection: every row of a batch up to this number is then visible, and
+/// none of a later one.
+pub(crate) fn committed_batches() -> u64 {
+    COMMITTED_BATCHES.load(Ordering::Acquire)
+}
+
+/// Inside an [`OnWritten`] callback: the committed batch of the stored row
+/// (`None` when the row was not stored). Spend counters seeded from the
+/// database at batch `n` skip callbacks of batches up to `n` (CCS-1007).
+pub(crate) fn current_batch() -> Option<u64> {
+    CALLBACK_BATCH.with(Cell::get)
+}
 
 /// A priced usage row to write.
 pub(crate) struct UsageWrite {
@@ -42,6 +98,9 @@ pub(crate) struct UsageWrite {
     /// priced and its `on_written` hook still runs (CCS-902), but nothing is
     /// written to the database.
     pub persist: bool,
+    /// `data_source` of the row ([`DATA_SOURCE_PROXY`] or
+    /// [`DATA_SOURCE_SHADOW`]).
+    pub data_source: &'static str,
 }
 
 /// Called with the priced row: after its batch committed, or right after
@@ -80,22 +139,85 @@ enum Op {
 /// Handle to the writer thread; the thread ends when the last handle drops.
 #[derive(Clone)]
 pub(crate) struct DbWriter {
-    tx: mpsc::Sender<Op>,
+    tx: mpsc::SyncSender<Op>,
     rows_written: Arc<AtomicU64>,
+    /// Operations queued for this writer.
+    depth: Arc<AtomicUsize>,
+    capacity: usize,
+}
+
+/// Why an operation was not queued.
+enum Enqueue {
+    Full(Op),
+    Closed,
 }
 
 impl DbWriter {
     pub(crate) fn spawn(db: Arc<Database>) -> Self {
-        let (tx, rx) = mpsc::channel::<Op>();
+        Self::spawn_with_capacity(db, QUEUE_CAPACITY)
+    }
+
+    pub(crate) fn spawn_with_capacity(db: Arc<Database>, capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        let (tx, rx) = mpsc::sync_channel::<Op>(capacity);
         let rows_written = Arc::new(AtomicU64::new(0));
+        let depth = Arc::new(AtomicUsize::new(0));
         let counter = rows_written.clone();
+        let queued = depth.clone();
         let spawned = std::thread::Builder::new()
             .name("cc-switch-db-writer".into())
-            .spawn(move || run(db, rx, counter));
+            .spawn(move || run(db, rx, counter, queued));
         if let Err(e) = spawned {
             log::error!("[USG-004] 无法启动数据库写入线程: {e}");
         }
-        Self { tx, rows_written }
+        Self {
+            tx,
+            rows_written,
+            depth,
+            capacity,
+        }
+    }
+
+    /// Operations queued for this writer.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn depth(&self) -> usize {
+        self.depth.load(Ordering::Relaxed)
+    }
+
+    fn try_enqueue(&self, op: Op) -> Result<(), Enqueue> {
+        self.depth.fetch_add(1, Ordering::Relaxed);
+        QUEUE_DEPTH.fetch_add(1, Ordering::Relaxed);
+        match self.tx.try_send(op) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.depth.fetch_sub(1, Ordering::Relaxed);
+                QUEUE_DEPTH.fetch_sub(1, Ordering::Relaxed);
+                match e {
+                    mpsc::TrySendError::Full(op) => Err(Enqueue::Full(op)),
+                    mpsc::TrySendError::Disconnected(_) => Err(Enqueue::Closed),
+                }
+            }
+        }
+    }
+
+    /// Queues `op`, waiting (without blocking the runtime) while the queue
+    /// is full: the backpressure of CCS-1013.
+    async fn enqueue(&self, mut op: Op) -> bool {
+        let mut wait = Duration::from_millis(1);
+        loop {
+            match self.try_enqueue(op) {
+                Ok(()) => return true,
+                Err(Enqueue::Closed) => {
+                    log::warn!("[USG-004] 数据库写入线程已退出，丢弃一次写入");
+                    return false;
+                }
+                Err(Enqueue::Full(back)) => {
+                    op = back;
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(Duration::from_millis(50));
+                }
+            }
+        }
     }
 
     /// Request-log rows committed since start.
@@ -104,48 +226,72 @@ impl DbWriter {
         self.rows_written.load(Ordering::Acquire)
     }
 
-    fn send(&self, op: Op) {
-        if self.tx.send(op).is_err() {
-            log::warn!("[USG-004] 数据库写入线程已退出，丢弃一次写入");
-        }
-    }
-
-    /// Queues a usage row; `on_written` runs after it committed. The future
-    /// resolves once the row is stored.
-    pub(crate) fn usage(
+    /// Queues a usage row (waiting while the queue is full) and resolves
+    /// once it is stored; `on_written` runs after it committed. `Err` when
+    /// the writer is gone.
+    pub(crate) async fn usage(
         &self,
         row: UsageWrite,
         on_written: Option<OnWritten>,
-    ) -> oneshot::Receiver<()> {
+    ) -> Result<(), oneshot::error::RecvError> {
         let (ack, done) = oneshot::channel();
-        self.send(Op::Usage {
+        // The sender is dropped with the op when the writer is gone.
+        self.enqueue(Op::Usage {
             row: Box::new(row),
             trace_id: crate::proxy::trace::current(),
             on_written,
             ack: Some(ack),
-        });
-        done
+        })
+        .await;
+        done.await
     }
 
     /// Queues an already-built row (error rows); the row carries its own
     /// inbound key id (CCS-1212).
     pub(crate) fn log(&self, row: RequestLog) -> oneshot::Receiver<()> {
         let (ack, done) = oneshot::channel();
-        self.send(Op::Log {
+        let op = Op::Log {
             row: Box::new(row),
             trace_id: crate::proxy::trace::current(),
             ack: Some(ack),
-        });
+        };
+        match self.try_enqueue(op) {
+            Ok(()) => {}
+            Err(Enqueue::Closed) => log::warn!("[USG-004] 数据库写入线程已退出，丢弃一次写入"),
+            Err(Enqueue::Full(op)) => match tokio::runtime::Handle::try_current() {
+                Ok(handle) => {
+                    let writer = self.clone();
+                    handle.spawn(async move {
+                        writer.enqueue(op).await;
+                    });
+                }
+                Err(_) => log::warn!("[USG-004] 写入队列已满，丢弃一条错误日志"),
+            },
+        }
         done
     }
 
-    /// Queues a health update.
+    /// Queues a health update; dropped (and acknowledged at once) when the
+    /// queue is three quarters full, so usage rows keep the room.
     pub(crate) fn health(&self, row: HealthWrite) -> oneshot::Receiver<()> {
         let (ack, done) = oneshot::channel();
-        self.send(Op::Health {
+        let drop_it = |ack: oneshot::Sender<()>| {
+            DROPPED_HEALTH.fetch_add(1, Ordering::Relaxed);
+            log::debug!("[USG-004] 写入队列繁忙，跳过一次健康状态更新");
+            let _ = ack.send(());
+        };
+        if self.depth() >= self.capacity - self.capacity / 4 {
+            drop_it(ack);
+            return done;
+        }
+        match self.try_enqueue(Op::Health {
             row,
             ack: Some(ack),
-        });
+        }) {
+            Ok(()) => {}
+            Err(Enqueue::Full(Op::Health { ack: Some(ack), .. })) => drop_it(ack),
+            Err(_) => log::warn!("[USG-004] 数据库写入线程已退出，丢弃一次写入"),
+        }
         done
     }
 
@@ -153,13 +299,23 @@ impl DbWriter {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn flush(&self) {
         let (ack, done) = oneshot::channel();
-        self.send(Op::Flush(ack));
-        let _ = done.await;
+        if self.enqueue(Op::Flush(ack)).await {
+            let _ = done.await;
+        }
     }
 }
 
-fn run(db: Arc<Database>, rx: mpsc::Receiver<Op>, rows_written: Arc<AtomicU64>) {
+fn run(
+    db: Arc<Database>,
+    rx: mpsc::Receiver<Op>,
+    rows_written: Arc<AtomicU64>,
+    depth: Arc<AtomicUsize>,
+) {
     crate::database::mark_thread_uncounted();
+    let dequeued = |n: usize| {
+        depth.fetch_sub(n, Ordering::Relaxed);
+        QUEUE_DEPTH.fetch_sub(n, Ordering::Relaxed);
+    };
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];
         while batch.len() < MAX_BATCH {
@@ -168,6 +324,7 @@ fn run(db: Arc<Database>, rx: mpsc::Receiver<Op>, rows_written: Arc<AtomicU64>) 
                 Err(_) => break,
             }
         }
+        dequeued(batch.len());
         let stored = write_batch(&db, batch);
         rows_written.fetch_add(stored, Ordering::AcqRel);
     }
@@ -178,6 +335,7 @@ struct Pending {
     trace_id: Option<String>,
     on_written: Option<OnWritten>,
     persist: bool,
+    data_source: &'static str,
 }
 
 /// Writes one batch; returns the number of request-log rows stored.
@@ -200,6 +358,7 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                 let row = *row;
                 let inbound_key_id = row.inbound_key_id.clone();
                 let persist = row.persist;
+                let data_source = row.data_source;
                 let priced = crate::proxy::trace::sync_scope(trace_id.clone(), || {
                     logger.calculated_log(
                         row.request_id,
@@ -227,6 +386,7 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                             trace_id,
                             on_written,
                             persist,
+                            data_source,
                         })
                     }
                     Err(e) => log::warn!("[USG-001] 记录使用量失败: {e}"),
@@ -239,6 +399,7 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                     trace_id,
                     on_written: None,
                     persist: true,
+                    data_source: DATA_SOURCE_PROXY,
                 });
                 acks.extend(ack);
             }
@@ -252,6 +413,7 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
 
     // Phase 2: one transaction for the whole batch.
     let mut stored = vec![false; rows.len()];
+    let mut batch_seq = None;
     if rows.iter().any(|p| p.persist) || !health.is_empty() {
         match db.conn.lock() {
             Ok(mut conn) => match conn.transaction() {
@@ -262,7 +424,7 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                         }
                         let result =
                             crate::proxy::trace::sync_scope(pending.trace_id.clone(), || {
-                                insert_request_log(&tx, &pending.log)
+                                insert_request_log_from(&tx, &pending.log, pending.data_source)
                             });
                         match result {
                             Ok(()) => stored[i] = true,
@@ -281,9 +443,15 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                             log::warn!("[USG-004] 更新供应商健康状态失败: {e}");
                         }
                     }
-                    if let Err(e) = tx.commit() {
-                        log::warn!("[USG-004] 批量写入提交失败: {e}");
-                        stored.iter_mut().for_each(|s| *s = false);
+                    match tx.commit() {
+                        // CCS-1007: numbered while the connection is held.
+                        Ok(()) => {
+                            batch_seq = Some(COMMITTED_BATCHES.fetch_add(1, Ordering::AcqRel) + 1)
+                        }
+                        Err(e) => {
+                            log::warn!("[USG-004] 批量写入提交失败: {e}");
+                            stored.iter_mut().for_each(|s| *s = false);
+                        }
                     }
                 }
                 Err(e) => log::warn!("[USG-004] 无法开始批量写入事务: {e}"),
@@ -303,7 +471,9 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
     for (pending, ok) in rows.into_iter().zip(stored) {
         // CCS-902: an unpersisted row is accounted for all the same.
         if let (true, Some(callback)) = (ok || !pending.persist, pending.on_written) {
+            CALLBACK_BATCH.with(|b| b.set(if ok { batch_seq } else { None }));
             callback(&pending.log);
+            CALLBACK_BATCH.with(|b| b.set(None));
         }
     }
     for ack in acks {
@@ -338,6 +508,7 @@ mod tests {
             is_streaming: false,
             inbound_key_id: None,
             persist: true,
+            data_source: DATA_SOURCE_PROXY,
         }
     }
 
@@ -401,23 +572,30 @@ mod tests {
         let mut acks = Vec::new();
         for i in 0..50 {
             let written = written.clone();
-            acks.push(writer.usage(
-                row(&format!("req-{i}")),
-                Some(Box::new(move |_| {
-                    written.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                })),
-            ));
+            let writer = writer.clone();
+            acks.push(tokio::spawn(async move {
+                writer
+                    .usage(
+                        row(&format!("req-{i}")),
+                        Some(Box::new(move |_| {
+                            written.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        })),
+                    )
+                    .await
+                    .unwrap();
+            }));
         }
-        acks.push(writer.health(HealthWrite {
+        let health = writer.health(HealthWrite {
             provider_id: "p".into(),
             app_type: "claude".into(),
             success: false,
             error_msg: Some("boom".into()),
             failure_threshold: 1,
-        }));
+        });
         for ack in acks {
             ack.await.unwrap();
         }
+        health.await.unwrap();
         let count: i64 = db
             .conn
             .lock()
@@ -438,5 +616,98 @@ mod tests {
         writer.usage(row("req-x"), None).await.unwrap();
         writer.flush().await;
         assert_eq!(db.conn.calls(), before);
+    }
+
+    /// CCS-1013 AC: with the connection held under load, the queue stays
+    /// within its capacity (writers wait instead of buffering), health
+    /// updates are dropped first, the depth is visible, and everything
+    /// queued is written once the connection is free. (The ticket's 10 s
+    /// hold is shortened to keep the suite fast; the bound does not depend
+    /// on the duration.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn full_queue_applies_backpressure_and_drops_health_first() {
+        const CAPACITY: usize = 8;
+        let db = Arc::new(Database::memory().unwrap());
+        let writer = DbWriter::spawn_with_capacity(db.clone(), CAPACITY);
+        let dropped_before = dropped_health_writes();
+
+        // Something else holds the connection (a restore, a migration).
+        let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                let _conn = db.conn.lock().unwrap();
+                held_tx.send(()).unwrap();
+                let _ = hold_rx.recv();
+            })
+        };
+        held_rx.recv().unwrap();
+
+        let mut tasks = Vec::new();
+        for i in 0..200 {
+            let writer = writer.clone();
+            tasks.push(tokio::spawn(async move {
+                writer.usage(row(&format!("bp-{i}")), None).await.unwrap();
+            }));
+        }
+        let mut max_depth = 0;
+        for _ in 0..40 {
+            max_depth = max_depth.max(writer.depth());
+            assert!(queue_depth() >= writer.depth().min(1));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // One batch is in the writer's hands, the rest wait in the queue.
+        assert!(max_depth <= CAPACITY, "depth {max_depth} > {CAPACITY}");
+        assert!(max_depth >= CAPACITY - 1, "the queue filled up");
+        // A health update is dropped (and acknowledged) instead of queued.
+        writer
+            .health(HealthWrite {
+                provider_id: "p".into(),
+                app_type: "claude".into(),
+                success: true,
+                error_msg: None,
+                failure_threshold: 1,
+            })
+            .await
+            .unwrap();
+        assert!(dropped_health_writes() > dropped_before);
+        let rendered = crate::proxy::metrics::prometheus::render_writer_gauges();
+        assert!(rendered.contains("ccswitch_writer_queue_depth "));
+
+        hold_tx.send(()).unwrap();
+        holder.join().unwrap();
+        for task in tasks {
+            task.await.unwrap();
+        }
+        writer.flush().await;
+        let count: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 200);
+        assert_eq!(writer.depth(), 0);
+    }
+
+    /// CCS-1010: shadow rows carry their data source.
+    #[tokio::test]
+    async fn rows_keep_their_data_source() {
+        let db = Arc::new(Database::memory().unwrap());
+        let writer = DbWriter::spawn(db.clone());
+        let mut shadow = row("shadow:1");
+        shadow.data_source = DATA_SOURCE_SHADOW;
+        writer.usage(shadow, None).await.unwrap();
+        writer.usage(row("live:1"), None).await.unwrap();
+        let sources: Vec<String> = {
+            let conn = db.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT data_source FROM proxy_request_logs ORDER BY request_id")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        assert_eq!(sources, ["proxy", "shadow"]);
     }
 }

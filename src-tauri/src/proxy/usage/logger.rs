@@ -71,6 +71,16 @@ pub(crate) fn insert_request_log(
     conn: &rusqlite::Connection,
     log: &RequestLog,
 ) -> Result<(), AppError> {
+    insert_request_log_from(conn, log, super::writer::DATA_SOURCE_PROXY)
+}
+
+/// [`insert_request_log`] with the row's `data_source` (CCS-1010: shadow
+/// mirrors are stored as `shadow`).
+pub(crate) fn insert_request_log_from(
+    conn: &rusqlite::Connection,
+    log: &RequestLog,
+    data_source: &str,
+) -> Result<(), AppError> {
     {
         let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
             if let Some(cost) = &log.cost {
@@ -110,8 +120,8 @@ pub(crate) fn insert_request_log(
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                 latency_ms, first_token_ms, status_code, error_message, session_id,
                 provider_type, is_streaming, cost_multiplier, created_at, trace_id, usage_missing,
-                inbound_key_id
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+                inbound_key_id, data_source
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
             rusqlite::params![
                 log.request_id,
                 log.provider_id,
@@ -141,6 +151,7 @@ pub(crate) fn insert_request_log(
                 crate::proxy::trace::current(),
                 usage_missing as i64,
                 log.inbound_key_id,
+                data_source,
             ],
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;

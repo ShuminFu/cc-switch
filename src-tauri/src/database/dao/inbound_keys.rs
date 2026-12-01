@@ -235,15 +235,31 @@ impl Database {
         Ok(conn.execute("DELETE FROM inbound_api_keys WHERE id = ?1", [id])? > 0)
     }
 
-    /// Cost (USD) attributed to `key_id` since `since` (unix seconds).
+    /// Cost (USD) attributed to `key_id` since `since` (unix seconds, a
+    /// local midnight): detail rows plus the daily rollups of pruned days
+    /// (CCS-1012), so a monthly budget does not reset early on day 31.
     pub fn inbound_key_spend_since(&self, key_id: &str, since: i64) -> Result<f64, AppError> {
         let conn = lock_conn!(self.conn);
-        Ok(conn.query_row(
-            "SELECT COALESCE(SUM(CAST(total_cost_usd AS REAL)), 0) FROM proxy_request_logs
-             WHERE inbound_key_id = ?1 AND created_at >= ?2",
-            params![key_id, since],
-            |r| r.get(0),
-        )?)
+        inbound_key_spend_since_on(&conn, key_id, since)
+    }
+
+    /// [`Self::inbound_key_spend_since`] for today and this month, read
+    /// while holding the main connection, with the number of the last
+    /// committed writer batch (CCS-1007): counters seeded from it skip the
+    /// spend callbacks of batches up to that number.
+    pub fn inbound_key_spend_seed(
+        &self,
+        key_id: &str,
+        day_start: i64,
+        month_start: i64,
+    ) -> Result<(f64, f64, u64), AppError> {
+        let conn = lock_conn!(self.conn);
+        let batch = crate::proxy::usage::writer::committed_batches();
+        Ok((
+            inbound_key_spend_since_on(&conn, key_id, day_start)?,
+            inbound_key_spend_since_on(&conn, key_id, month_start)?,
+            batch,
+        ))
     }
 
     /// Usage of every key that has requests since `month_start`, plus the
@@ -254,29 +270,47 @@ impl Database {
         month_start: i64,
     ) -> Result<std::collections::HashMap<String, InboundKeyUsage>, AppError> {
         let conn = lock_conn!(self.conn);
+        // CCS-1012: pruned days come from the per-key rollups.
         let mut stmt = conn.prepare(
-            "SELECT inbound_key_id,
-                SUM(CASE WHEN created_at >= ?1 THEN 1 ELSE 0 END),
-                COALESCE(SUM(CASE WHEN created_at >= ?1 THEN CAST(total_cost_usd AS REAL) ELSE 0 END), 0),
-                SUM(CASE WHEN created_at >= ?2 THEN 1 ELSE 0 END),
-                COALESCE(SUM(CASE WHEN created_at >= ?2 THEN CAST(total_cost_usd AS REAL) ELSE 0 END), 0),
-                MAX(created_at)
-             FROM proxy_request_logs
-             WHERE inbound_key_id IS NOT NULL
-             GROUP BY inbound_key_id",
+            "SELECT k,
+                COALESCE(SUM(CASE WHEN today THEN n ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN today THEN cost ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN month THEN n ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN month THEN cost ELSE 0 END), 0),
+                MAX(last_at)
+             FROM (
+                SELECT inbound_key_id AS k, 1 AS n, CAST(total_cost_usd AS REAL) AS cost,
+                    created_at >= ?1 AS today, created_at >= ?2 AS month, created_at AS last_at
+                FROM proxy_request_logs
+                WHERE inbound_key_id IS NOT NULL
+                UNION ALL
+                SELECT inbound_key_id, request_count, CAST(total_cost_usd AS REAL),
+                    date >= ?3, date >= ?4, NULL
+                FROM usage_daily_rollups
+                WHERE inbound_key_id <> ''
+             )
+             GROUP BY k",
         )?;
-        let rows = stmt.query_map(params![day_start, month_start], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                InboundKeyUsage {
-                    requests_today: r.get::<_, i64>(1)?.max(0) as u64,
-                    cost_today_usd: r.get(2)?,
-                    requests_month: r.get::<_, i64>(3)?.max(0) as u64,
-                    cost_month_usd: r.get(4)?,
-                    last_used_at: r.get(5)?,
-                },
-            ))
-        })?;
+        let rows = stmt.query_map(
+            params![
+                day_start,
+                month_start,
+                local_date(day_start),
+                local_date(month_start)
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    InboundKeyUsage {
+                        requests_today: r.get::<_, i64>(1)?.max(0) as u64,
+                        cost_today_usd: r.get(2)?,
+                        requests_month: r.get::<_, i64>(3)?.max(0) as u64,
+                        cost_month_usd: r.get(4)?,
+                        last_used_at: r.get(5)?,
+                    },
+                ))
+            },
+        )?;
         let mut out = std::collections::HashMap::new();
         for row in rows {
             let (id, usage) = row?;
@@ -284,6 +318,32 @@ impl Database {
         }
         Ok(out)
     }
+}
+
+/// The local calendar date (`YYYY-MM-DD`, the rollups' `date`) of `ts`.
+fn local_date(ts: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(ts, 0)
+        .earliest()
+        .map(|t| t.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+fn inbound_key_spend_since_on(
+    conn: &rusqlite::Connection,
+    key_id: &str,
+    since: i64,
+) -> Result<f64, AppError> {
+    Ok(conn.query_row(
+        "SELECT
+            COALESCE((SELECT SUM(CAST(total_cost_usd AS REAL)) FROM proxy_request_logs
+                      WHERE inbound_key_id = ?1 AND created_at >= ?2), 0)
+          + COALESCE((SELECT SUM(CAST(total_cost_usd AS REAL)) FROM usage_daily_rollups
+                      WHERE inbound_key_id = ?1 AND date >= ?3), 0)",
+        params![key_id, since, local_date(since)],
+        |r| r.get(0),
+    )?)
 }
 
 #[cfg(test)]
@@ -375,6 +435,52 @@ mod tests {
         assert_eq!(k1.last_used_at, Some(150));
         assert!((db.inbound_key_spend_since("k1", 100)? - 0.25).abs() < 1e-9);
         assert_eq!(db.inbound_key_spend_since("none", 0)?, 0.0);
+        Ok(())
+    }
+
+    /// CCS-1012 AC: a 31-day-old keyed row is rolled up and the key's spend
+    /// over that period (its "monthly" spend) is unchanged; so is the list
+    /// view's month total.
+    #[test]
+    fn key_spend_survives_the_rollup() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let now = chrono::Utc::now().timestamp();
+        let old = now - 31 * 86_400;
+        {
+            let conn = lock_conn!(db.conn);
+            for (id, key, cost, at) in [
+                ("old-1", Some("k1"), "0.40", old),
+                ("old-2", Some("k1"), "0.10", old + 60),
+                ("old-3", None, "5", old),
+                ("new-1", Some("k1"), "0.25", now - 60),
+            ] {
+                conn.execute(
+                    "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                        total_cost_usd, latency_ms, status_code, created_at, inbound_key_id)
+                     VALUES (?1, 'p', 'claude', 'm', ?2, 1, 200, ?3, ?4)",
+                    params![id, cost, at, key],
+                )?;
+            }
+        }
+        let since = old - 86_400;
+        let before = db.inbound_key_spend_since("k1", since)?;
+        let view_before = db.inbound_key_usage(now - 3_600, since)?["k1"].clone();
+        assert!((before - 0.75).abs() < 1e-9);
+
+        assert_eq!(db.rollup_and_prune(30)?, 3);
+        let after = db.inbound_key_spend_since("k1", since)?;
+        assert!((after - before).abs() < 1e-9, "{after} != {before}");
+        let view_after = db.inbound_key_usage(now - 3_600, since)?["k1"].clone();
+        assert_eq!(view_after.requests_month, view_before.requests_month);
+        assert!((view_after.cost_month_usd - view_before.cost_month_usd).abs() < 1e-9);
+        assert_eq!(view_after.requests_today, 1);
+        // Rows without a key stay unattributed.
+        let unkeyed: i64 = lock_conn!(db.conn).query_row(
+            "SELECT COUNT(*) FROM usage_daily_rollups WHERE inbound_key_id = ''",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(unkeyed, 1);
         Ok(())
     }
 }

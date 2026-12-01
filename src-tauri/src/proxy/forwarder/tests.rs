@@ -61,6 +61,9 @@ fn test_forwarder(
         retry: Default::default(),
         prepared: Default::default(),
         held_limit: Default::default(),
+        token_estimate: None,
+        last_outbound_model: Default::default(),
+        live: Default::default(),
     }
 }
 

@@ -2,11 +2,24 @@
 
 use crate::session_manager;
 
+/// Keys of the configured providers are masked in transcripts and in the
+/// search index by exact match (CCS-915).
+fn refresh_masking(state: &tauri::State<'_, crate::store::AppState>) -> impl FnOnce() {
+    let db = state.db.clone();
+    move || crate::auth::redact::refresh_known_secrets(&db)
+}
+
 #[tauri::command]
-pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, String> {
-    let sessions = tauri::async_runtime::spawn_blocking(session_manager::scan_sessions)
-        .await
-        .map_err(|e| format!("Failed to scan sessions: {e}"))?;
+pub async fn list_sessions(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<Vec<session_manager::SessionMeta>, String> {
+    let refresh = refresh_masking(&state);
+    let sessions = tauri::async_runtime::spawn_blocking(move || {
+        refresh();
+        session_manager::scan_sessions()
+    })
+    .await
+    .map_err(|e| format!("Failed to scan sessions: {e}"))?;
     Ok(sessions)
 }
 
@@ -20,12 +33,15 @@ pub async fn get_session_scan_status() -> Result<Vec<session_manager::ProviderSc
 /// Paginated transcript loading (CCS-305).
 #[tauri::command]
 pub async fn get_session_messages_page(
+    state: tauri::State<'_, crate::store::AppState>,
     providerId: String,
     sourcePath: String,
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<session_manager::MessagePage, String> {
+    let refresh = refresh_masking(&state);
     tauri::async_runtime::spawn_blocking(move || {
+        refresh();
         session_manager::load_messages_page(
             &providerId,
             &sourcePath,
@@ -59,12 +75,15 @@ pub async fn search_sessions(
 
 #[tauri::command]
 pub async fn get_session_messages(
+    state: tauri::State<'_, crate::store::AppState>,
     providerId: String,
     sourcePath: String,
 ) -> Result<Vec<session_manager::SessionMessage>, String> {
     let provider_id = providerId.clone();
     let source_path = sourcePath.clone();
+    let refresh = refresh_masking(&state);
     tauri::async_runtime::spawn_blocking(move || {
+        refresh();
         session_manager::load_messages(&provider_id, &source_path)
     })
     .await

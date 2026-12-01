@@ -112,6 +112,7 @@ fn tools_list_request() -> Value {
 }
 
 /// Outcome of a transport-level check.
+#[derive(Debug)]
 enum Probe {
     Ok(Option<usize>),
     Failed(String),
@@ -161,6 +162,7 @@ fn probe_stdio(spec: &Value, timeout: Duration) -> Probe {
     } else {
         Command::new(command)
     };
+    process_tree::isolate(&mut cmd);
     cmd.args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -179,6 +181,7 @@ fn probe_stdio(spec: &Value, timeout: Duration) -> Probe {
         Ok(child) => child,
         Err(err) => return Probe::Failed(format!("failed to start {command}: {err}")),
     };
+    let tree = process_tree::Tree::attach(&child);
     let deadline = Instant::now() + timeout;
 
     let (tx, rx) = mpsc::channel::<Option<String>>();
@@ -258,6 +261,8 @@ fn probe_stdio(spec: &Value, timeout: Duration) -> Probe {
         Ok(tool_count(&tools))
     })();
 
+    // `npx`/`uvx` start the real server as a grandchild: end the whole tree.
+    tree.kill();
     let _ = child.kill();
     let status = child.wait().ok();
     match outcome {
@@ -281,6 +286,124 @@ fn probe_stdio(spec: &Value, timeout: Duration) -> Probe {
             };
             Probe::Failed(format!("{reason}{code}{detail}"))
         }
+    }
+}
+
+/// Kills a probe together with every process it started (CCS-916).
+mod process_tree {
+    use std::process::{Child, Command};
+
+    /// Unix: the probe leads a new process group.
+    #[cfg(unix)]
+    pub fn isolate(cmd: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    /// Windows: no console window flashes up for a probe.
+    #[cfg(windows)]
+    pub fn isolate(cmd: &mut Command) {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::services::tool_lifecycle::CREATE_NO_WINDOW);
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn isolate(_cmd: &mut Command) {}
+
+    #[cfg(unix)]
+    pub struct Tree {
+        pgid: i32,
+    }
+
+    #[cfg(unix)]
+    impl Tree {
+        pub fn attach(child: &Child) -> Self {
+            Self {
+                pgid: child.id() as i32,
+            }
+        }
+
+        pub fn kill(&self) {
+            // SAFETY: plain syscall; the group was created by `isolate`, so
+            // it only holds the probe and its descendants.
+            unsafe {
+                libc::killpg(self.pgid, libc::SIGKILL);
+            }
+        }
+    }
+
+    /// Windows: a Job Object that kills every process in it when closed.
+    #[cfg(windows)]
+    pub struct Tree {
+        job: Option<windows_sys::Win32::Foundation::HANDLE>,
+    }
+
+    #[cfg(windows)]
+    impl Tree {
+        pub fn attach(child: &Child) -> Self {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+                SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            };
+            // SAFETY: Win32 calls on handles owned here; the job is closed on
+            // every failure path.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return Self { job: None };
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                ) != 0
+                    && AssignProcessToJobObject(job, child.as_raw_handle() as _) != 0;
+                if !ok {
+                    CloseHandle(job);
+                    return Self { job: None };
+                }
+                Self { job: Some(job) }
+            }
+        }
+
+        pub fn kill(&self) {
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            if let Some(job) = self.job {
+                // SAFETY: `job` is a live job handle owned by this value.
+                unsafe {
+                    TerminateJobObject(job, 1);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            if let Some(job) = self.job.take() {
+                // SAFETY: closing the handle kills what is left (KILL_ON_JOB_CLOSE).
+                unsafe {
+                    windows_sys::Win32::Foundation::CloseHandle(job);
+                }
+            }
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub struct Tree;
+
+    #[cfg(not(any(unix, windows)))]
+    impl Tree {
+        pub fn attach(_child: &Child) -> Self {
+            Tree
+        }
+        pub fn kill(&self) {}
     }
 }
 
@@ -603,6 +726,46 @@ sleep 5"#;
         assert_eq!(missing.status, McpHealthStatus::Unhealthy);
 
         assert_eq!(cached()["ok"].tool_count, Some(3));
+    }
+
+    /// CCS-916: a server started through a wrapper (`npx`, `uvx`) runs as a
+    /// grandchild; it must not survive the probe deadline.
+    #[cfg(unix)]
+    #[test]
+    fn probe_kills_grandchildren_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let spec = sh(&format!(
+            "sleep 60 & echo $! > {}; wait",
+            pid_file.display()
+        ));
+        let started = Instant::now();
+        let probe = probe_stdio(&spec, Duration::from_millis(500));
+        assert!(matches!(probe, Probe::TimedOut), "{probe:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let alive = || {
+            // SAFETY: signal 0 only checks that the process exists.
+            let exists = unsafe { libc::kill(pid, 0) } == 0;
+            // An unreaped zombie (no init reaping in containers) is dead.
+            let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|stat| {
+                    stat.rsplit(')')
+                        .next()
+                        .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+                })
+                .unwrap_or(false);
+            exists && !zombie
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "grandchild {pid} survived the probe");
     }
 
     #[cfg(unix)]

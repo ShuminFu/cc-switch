@@ -98,20 +98,18 @@ pub struct ForwardError {
 /// `active_connections` 计数过早归零。RAII guard 让"减量"由 Rust 类型系统驱动，
 /// 不需要每条出口路径都手动调用。
 pub(crate) struct ActiveConnectionGuard {
-    status: Arc<RwLock<ProxyStatus>>,
+    /// CCS-1108: an atomic counter; no status write lock, no task on drop.
+    live: Arc<super::types::LiveCounters>,
     /// The provider limit slot of the answering attempt (CCS-705): held
     /// for as long as the response, stream included, is being relayed.
     limit_permit: Option<crate::proxy::routing::limits::LimitPermit>,
 }
 
 impl ActiveConnectionGuard {
-    pub(crate) async fn acquire(status: Arc<RwLock<ProxyStatus>>) -> Self {
-        {
-            let mut s = status.write().await;
-            s.active_connections = s.active_connections.saturating_add(1);
-        }
+    pub(crate) fn acquire(live: Arc<super::types::LiveCounters>) -> Self {
+        live.connection_opened();
         Self {
-            status,
+            live,
             limit_permit: None,
         }
     }
@@ -119,15 +117,7 @@ impl ActiveConnectionGuard {
 
 impl Drop for ActiveConnectionGuard {
     fn drop(&mut self) {
-        // Drop 不能 await：把减量操作调度到 tokio runtime
-        let status = self.status.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let mut s = status.write().await;
-                s.active_connections = s.active_connections.saturating_sub(1);
-            });
-        }
-        // 没有 runtime 时静默丢失计数（仅 UI 展示用，可接受最终一致性）
+        self.live.connection_closed();
     }
 }
 
@@ -176,6 +166,13 @@ pub struct RequestForwarder {
     /// Limit slot of the current attempt (CCS-705); handed to the
     /// response's connection guard when the attempt answers.
     held_limit: std::sync::Mutex<Option<crate::proxy::routing::limits::LimitPermit>>,
+    /// Prompt token estimate computed with the request's routing features
+    /// (CCS-1107); `None` walks the body when a TPM limit needs it.
+    token_estimate: Option<u64>,
+    /// Model the latest attempt sent upstream (CCS-1009: error metrics).
+    last_outbound_model: std::sync::Mutex<Option<String>>,
+    /// The status's atomic counters, read once per request (CCS-1108).
+    live: std::sync::OnceLock<Arc<super::types::LiveCounters>>,
 }
 
 /// An upstream request body ready to send, with what was derived while
@@ -330,7 +327,19 @@ impl RequestForwarder {
             retry: Default::default(),
             prepared: Default::default(),
             held_limit: Default::default(),
+            token_estimate: None,
+            last_outbound_model: Default::default(),
+            live: Default::default(),
         }
+    }
+
+    /// The status's atomic counters (one read lock per forwarder).
+    async fn live(&self) -> Arc<super::types::LiveCounters> {
+        if let Some(live) = self.live.get() {
+            return live.clone();
+        }
+        let live = self.status.read().await.live.clone();
+        self.live.get_or_init(|| live).clone()
     }
 
     /// Cache key of the body `forward` would prepare for `provider`, or
@@ -422,6 +431,12 @@ impl RequestForwarder {
         self
     }
 
+    /// Uses the token estimate already computed for routing (CCS-1107).
+    pub fn with_token_estimate(mut self, tokens: u64) -> Self {
+        self.token_estimate = Some(tokens);
+        self
+    }
+
     /// Applies the routing rule's rewrites to every attempt.
     pub fn with_route_overrides(mut self, route: RouteOverrides) -> Self {
         self.route = route;
@@ -446,6 +461,23 @@ impl RequestForwarder {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
+    }
+
+    /// Model the latest attempt sent upstream, if one was sent.
+    pub fn last_outbound_model(&self) -> Option<String> {
+        self.last_outbound_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn note_outbound_model(&self, model: Option<&str>) {
+        if let Some(model) = model.filter(|m| !m.is_empty()) {
+            *self
+                .last_outbound_model
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(model.to_string());
+        }
     }
 
     /// Attempt outcomes recorded so far (drained).

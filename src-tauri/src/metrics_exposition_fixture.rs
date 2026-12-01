@@ -23,12 +23,12 @@ fn sample_exposition() -> String {
     let m = ProxyMetrics::default();
     m.request_started();
     m.attempt();
-    // Five models past the cap: they fold into `other`.
+    // Five models past the (per-app) cap: they fold into `other`.
     for i in 0..MAX_MODEL_LABELS + 5 {
         let model = format!("model-{i:02}");
         let provider = if i % 2 == 0 { "p1" } else { "p\"2\\x\ny" };
         m.observe_request(&RequestObservation {
-            app: if i % 3 == 0 { "codex" } else { "claude" },
+            app: "claude",
             provider,
             model: &model,
             status_code: [200, 429, 503][i % 3],
@@ -38,9 +38,18 @@ fn sample_exposition() -> String {
             output_tokens: 20,
             cache_read_tokens: 5,
             cache_creation_tokens: 1,
+            local_error: false,
         });
         m.add_cost("claude", provider, &model, 0.001 * (i + 1) as f64);
     }
+    m.observe_request(&RequestObservation {
+        app: "codex",
+        provider: "p\"2\\x\ny",
+        model: "codex-model",
+        status_code: 200,
+        latency_ms: 300,
+        ..Default::default()
+    });
     render(
         &m,
         &[

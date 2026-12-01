@@ -1042,6 +1042,94 @@ impl Database {
         Ok(())
     }
 
+    /// v21 → v22: `usage_daily_rollups` keeps the inbound key (CCS-1012), so a
+    /// key's spend and history survive the 30-day rollup. The key joins the
+    /// primary key; existing rollups belong to no key (`''`).
+    pub(super) fn migrate_v21_to_v22(conn: &Connection) -> Result<(), AppError> {
+        if !Self::table_exists(conn, "usage_daily_rollups")? {
+            return Ok(());
+        }
+        if Self::has_column(conn, "usage_daily_rollups", "inbound_key_id")? {
+            return Ok(());
+        }
+        // A table without the usual key columns is not rebuilt (its rows
+        // could not be copied); it only gains the column.
+        for column in ["date", "app_type", "provider_id", "model"] {
+            if !Self::has_column(conn, "usage_daily_rollups", column)? {
+                Self::add_column_if_missing(
+                    conn,
+                    "usage_daily_rollups",
+                    "inbound_key_id",
+                    "TEXT NOT NULL DEFAULT ''",
+                )?;
+                return Ok(());
+            }
+        }
+        conn.execute_batch(
+            "ALTER TABLE usage_daily_rollups RENAME TO usage_daily_rollups_v20;
+             CREATE TABLE usage_daily_rollups (
+                 date TEXT NOT NULL,
+                 app_type TEXT NOT NULL,
+                 provider_id TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 request_model TEXT NOT NULL DEFAULT '',
+                 pricing_model TEXT NOT NULL DEFAULT '',
+                 request_count INTEGER NOT NULL DEFAULT 0,
+                 success_count INTEGER NOT NULL DEFAULT 0,
+                 input_tokens INTEGER NOT NULL DEFAULT 0,
+                 output_tokens INTEGER NOT NULL DEFAULT 0,
+                 cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                 cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                 input_token_semantics INTEGER NOT NULL DEFAULT 0,
+                 total_cost_usd TEXT NOT NULL DEFAULT '0',
+                 avg_latency_ms INTEGER NOT NULL DEFAULT 0,
+                 inbound_key_id TEXT NOT NULL DEFAULT '',
+                 PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model,
+                              inbound_key_id)
+             );",
+        )
+        .map_err(|e| {
+            AppError::Database(format!(
+                "v21 -> v22 rebuild of usage_daily_rollups failed: {e}"
+            ))
+        })?;
+        // Copy the columns the old table has (hand-made or very old tables
+        // may lack some); the others take their defaults.
+        let mut columns = Vec::new();
+        for column in [
+            "date",
+            "app_type",
+            "provider_id",
+            "model",
+            "request_model",
+            "pricing_model",
+            "request_count",
+            "success_count",
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_creation_tokens",
+            "input_token_semantics",
+            "total_cost_usd",
+            "avg_latency_ms",
+        ] {
+            if Self::has_column(conn, "usage_daily_rollups_v20", column)? {
+                columns.push(column);
+            }
+        }
+        let list = columns.join(", ");
+        let copy = format!(
+            "INSERT INTO usage_daily_rollups ({list}) SELECT {list} FROM usage_daily_rollups_v20;"
+        );
+        conn.execute_batch(&format!("{copy} DROP TABLE usage_daily_rollups_v20;"))
+            .map_err(|e| {
+                AppError::Database(format!(
+                    "v21 -> v22 copy of usage_daily_rollups failed: {e}"
+                ))
+            })?;
+        Ok(())
+    }
+
     /// v17 → v18: a proxied request whose response carried no usage still gets
     /// a row, flagged `usage_missing = 1` (CCS-505).
     pub(super) fn migrate_v17_to_v18(conn: &Connection) -> Result<(), AppError> {

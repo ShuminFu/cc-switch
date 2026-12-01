@@ -10,16 +10,176 @@
 //! - are pruned to the one user-facing retention setting
 //!   ([`crate::settings::effective_backup_retain_count`]) per series,
 //! - can be listed, restored and pinned (a pinned backup is never pruned).
+//!
+//! Namespaces that hold whole live config files (live backups, switch
+//! history blobs) are encrypted at rest (CCS-907): XChaCha20-Poly1305 under
+//! a random key kept in the OS keychain (0600 file fallback, like the sync
+//! passphrase). Reads decrypt transparently, so restores stay byte for byte;
+//! plaintext backups written by older versions are still read and are
+//! re-encrypted in place the next time the namespace is written.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
 use crate::error::AppError;
 
 const PINS_FILE: &str = "pins.json";
+
+/// Encryption at rest of backup contents (CCS-907).
+pub mod sealed {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    use chacha20poly1305::aead::{rand_core::RngCore, Aead, AeadCore, KeyInit, OsRng, Payload};
+    use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+    use zeroize::Zeroizing;
+
+    /// Header of an encrypted backup: `MAGIC || nonce (24) || ciphertext+tag`.
+    pub const MAGIC: &[u8] = b"CCSB1\0";
+    const NONCE_LEN: usize = 24;
+    /// Keychain account of the key (service `cc-switch`).
+    #[cfg_attr(test, allow(dead_code))]
+    const KEY_ACCOUNT: &str = "backup-key";
+    /// File fallback of the key when no keychain is available.
+    #[cfg_attr(test, allow(dead_code))]
+    const KEY_FILE: &str = "backup.key";
+
+    /// The data key of encrypted backups.
+    pub struct BlobKey(Zeroizing<[u8; 32]>);
+
+    impl BlobKey {
+        pub fn random() -> Self {
+            let mut key = Zeroizing::new([0u8; 32]);
+            OsRng.fill_bytes(key.as_mut());
+            Self(key)
+        }
+
+        #[cfg_attr(test, allow(dead_code))]
+        fn from_b64(text: &str) -> Option<Self> {
+            let bytes = Zeroizing::new(B64.decode(text.trim()).ok()?);
+            let array: [u8; 32] = bytes.as_slice().try_into().ok()?;
+            Some(Self(Zeroizing::new(array)))
+        }
+
+        #[cfg_attr(test, allow(dead_code))]
+        fn to_b64(&self) -> Zeroizing<String> {
+            Zeroizing::new(B64.encode(self.0.as_ref()))
+        }
+
+        pub fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, AppError> {
+            let cipher = XChaCha20Poly1305::new(self.0.as_ref().into());
+            let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+            let ciphertext = cipher
+                .encrypt(
+                    &nonce,
+                    Payload {
+                        msg: plaintext,
+                        aad,
+                    },
+                )
+                .map_err(|_| AppError::Message("Failed to encrypt a backup".to_string()))?;
+            let mut out = Vec::with_capacity(MAGIC.len() + NONCE_LEN + ciphertext.len());
+            out.extend_from_slice(MAGIC);
+            out.extend_from_slice(&nonce);
+            out.extend_from_slice(&ciphertext);
+            Ok(out)
+        }
+
+        pub fn open(&self, sealed: &[u8], aad: &[u8]) -> Option<Vec<u8>> {
+            let body = sealed.strip_prefix(MAGIC)?;
+            if body.len() < NONCE_LEN {
+                return None;
+            }
+            let (nonce, ciphertext) = body.split_at(NONCE_LEN);
+            XChaCha20Poly1305::new(self.0.as_ref().into())
+                .decrypt(
+                    XNonce::from_slice(nonce),
+                    Payload {
+                        msg: ciphertext,
+                        aad,
+                    },
+                )
+                .ok()
+        }
+    }
+
+    /// Whether `bytes` is an encrypted backup.
+    pub fn is_sealed(bytes: &[u8]) -> bool {
+        bytes.starts_with(MAGIC)
+    }
+
+    /// Key per config directory (tests switch directories).
+    static CACHE: Mutex<Option<(PathBuf, Arc<BlobKey>)>> = Mutex::new(None);
+
+    /// The backup key, created on first use. A keychain that exists but
+    /// cannot be read is an error: a new key would make every existing
+    /// backup unreadable.
+    pub fn key() -> Result<Arc<BlobKey>, AppError> {
+        let dir = crate::config::get_app_config_dir();
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_dir, key)) = cache.as_ref() {
+            if *cached_dir == dir {
+                return Ok(key.clone());
+            }
+        }
+        let key = Arc::new(load_or_create(&dir)?);
+        *cache = Some((dir, key.clone()));
+        Ok(key)
+    }
+
+    #[cfg(test)]
+    fn load_or_create(_dir: &Path) -> Result<BlobKey, AppError> {
+        // Unit tests never touch a keychain or the user's config directory.
+        static TEST_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+        let bytes = *TEST_KEY.get_or_init(|| *BlobKey::random().0);
+        Ok(BlobKey(Zeroizing::new(bytes)))
+    }
+
+    #[cfg(not(test))]
+    fn load_or_create(dir: &Path) -> Result<BlobKey, AppError> {
+        let store = crate::auth::open_secret_store(KEY_ACCOUNT, dir.join(KEY_FILE));
+        let unreadable = |e: std::io::Error| key_unavailable(&e.to_string());
+        match store.load().map_err(unreadable)? {
+            Some(text) => BlobKey::from_b64(&text).ok_or_else(|| key_unavailable("malformed key")),
+            None => {
+                crate::database::private_fs::create_private_dir_all(dir)?;
+                let key = BlobKey::random();
+                store.save(&key.to_b64()).map_err(unreadable)?;
+                // Read back before anything is encrypted with it.
+                match store.load().map_err(unreadable)?.as_deref() {
+                    Some(text) if text == key.to_b64().as_str() => Ok(key),
+                    _ => Err(key_unavailable("read-back mismatch")),
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn key_unavailable(detail: &str) -> AppError {
+        AppError::localized(
+            "backup.key_unavailable",
+            format!("无法读取备份加密密钥（系统钥匙串）：{detail}"),
+            format!("The backup encryption key (OS keychain) is not available: {detail}"),
+        )
+    }
+
+    pub(crate) fn undecryptable(id: &str) -> AppError {
+        AppError::localized(
+            "backup.undecryptable",
+            format!("无法解密备份 {id}：加密密钥已更换或文件已损坏。"),
+            format!(
+                "Backup {id} cannot be decrypted: the encryption key changed or the file is damaged."
+            ),
+        )
+    }
+}
+
+/// Directories whose plaintext backups were already re-encrypted by this
+/// process.
+static MIGRATED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 /// One stored backup.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -40,6 +200,8 @@ pub struct BackupEntry {
 pub struct BackupStore {
     namespace: String,
     dir: PathBuf,
+    /// New backups are encrypted at rest (CCS-907).
+    encrypted: bool,
 }
 
 impl BackupStore {
@@ -48,11 +210,19 @@ impl BackupStore {
         Self {
             namespace: namespace.into(),
             dir: dir.into(),
+            encrypted: false,
         }
     }
 
+    /// Encrypts new backups at rest (and re-encrypts plaintext ones the
+    /// first time this process writes the namespace).
+    pub fn encrypted(mut self) -> Self {
+        self.encrypted = true;
+        self
+    }
+
     /// Live files of an app before a switch overwrites them
-    /// (`~/.cc-switch/live-backups/<app>/`).
+    /// (`~/.cc-switch/live-backups/<app>/`, encrypted).
     pub fn live(app: &str) -> Self {
         Self::at(
             format!("live/{app}"),
@@ -60,6 +230,7 @@ impl BackupStore {
                 .join("live-backups")
                 .join(app),
         )
+        .encrypted()
     }
 
     /// Hermes `config.yaml` (`~/.cc-switch/backups/hermes/`).
@@ -154,10 +325,89 @@ impl BackupStore {
                 pinned: false,
             });
         }
-        crate::config::atomic_write_with_mode(&path, &bytes, 0o600)?;
+        let stored = if self.encrypted {
+            sealed::key()?.seal(&bytes, self.aad(&id).as_bytes())?
+        } else {
+            bytes
+        };
+        crate::config::atomic_write_with_mode(&path, &stored, 0o600)?;
         self.prune_series(series, ext, retain);
+        if self.encrypted {
+            self.encrypt_legacy_once();
+        }
         self.entry(&id, series)
             .ok_or_else(|| AppError::Message(format!("backup {} vanished", path.display())))
+    }
+
+    /// Associated data of an encrypted backup: the namespace and the file
+    /// name, so encrypted files cannot be swapped.
+    fn aad(&self, id: &str) -> String {
+        format!("cc-switch-backup\0{}\0{id}", self.namespace)
+    }
+
+    /// Plain content of a stored backup file.
+    fn decode(&self, id: &str, bytes: Vec<u8>) -> Result<Vec<u8>, AppError> {
+        if !sealed::is_sealed(&bytes) {
+            // Written before encryption existed (or a plain namespace).
+            return Ok(bytes);
+        }
+        sealed::key()?
+            .open(&bytes, self.aad(id).as_bytes())
+            .ok_or_else(|| sealed::undecryptable(id))
+    }
+
+    fn encrypt_legacy_once(&self) {
+        let first = MIGRATED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.dir.clone());
+        if first {
+            match self.encrypt_legacy() {
+                Ok(0) => {}
+                Ok(n) => log::info!("Encrypted {n} plaintext {} backup(s)", self.namespace),
+                Err(err) => log::warn!(
+                    "Failed to encrypt plaintext {} backups: {err}",
+                    self.namespace
+                ),
+            }
+        }
+    }
+
+    /// Re-encrypts every plaintext backup of an encrypted namespace in place
+    /// (same name, same modification time, so listing order and pruning are
+    /// unchanged). Returns how many were converted. No-op for plain
+    /// namespaces; the key is only loaded when there is something to do.
+    pub fn encrypt_legacy(&self) -> Result<usize, AppError> {
+        if !self.encrypted || crate::dry_run::active() {
+            return Ok(0);
+        }
+        let Ok(read) = fs::read_dir(&self.dir) else {
+            return Ok(0);
+        };
+        let mut converted = 0;
+        for entry in read.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let path = entry.path();
+            if name == PINS_FILE || name.starts_with('.') || !path.is_file() {
+                continue;
+            }
+            let bytes = fs::read(&path).map_err(|e| AppError::io(&path, e))?;
+            if sealed::is_sealed(&bytes) {
+                continue;
+            }
+            let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let sealed_bytes = sealed::key()?.seal(&bytes, self.aad(&name).as_bytes())?;
+            crate::config::atomic_write_with_mode(&path, &sealed_bytes, 0o600)?;
+            if let Some(modified) = modified {
+                if let Ok(file) = fs::File::options().write(true).open(&path) {
+                    let _ = file.set_modified(modified);
+                }
+            }
+            converted += 1;
+        }
+        Ok(converted)
     }
 
     fn entry(&self, id: &str, series: &str) -> Option<BackupEntry> {
@@ -256,8 +506,7 @@ impl BackupStore {
     /// Copies backup `id` over `target` (atomic replace, keeps a symlinked
     /// target a symlink).
     pub fn restore(&self, id: &str, target: &Path) -> Result<(), AppError> {
-        let path = self.checked_path(id)?;
-        let bytes = fs::read(&path).map_err(|e| AppError::io(&path, e))?;
+        let bytes = self.read(id)?;
         crate::config::atomic_write(target, &bytes)
     }
 
@@ -271,10 +520,11 @@ impl BackupStore {
         Ok(())
     }
 
-    /// Reads backup `id`.
+    /// Reads backup `id` (decrypted).
     pub fn read(&self, id: &str) -> Result<Vec<u8>, AppError> {
         let path = self.checked_path(id)?;
-        fs::read(&path).map_err(|e| AppError::io(&path, e))
+        let bytes = fs::read(&path).map_err(|e| AppError::io(&path, e))?;
+        self.decode(id, bytes)
     }
 
     fn pins(&self) -> BTreeSet<String> {
@@ -393,5 +643,79 @@ mod tests {
         for bad in ["", "../x", "a/b", PINS_FILE, ".hidden", "missing.yaml"] {
             assert!(store.restore(bad, &target).is_err(), "{bad}");
         }
+    }
+
+    fn files_containing(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+        let mut hits = Vec::new();
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                hits.extend(files_containing(&path, needle));
+            } else if fs::read(&path)
+                .unwrap()
+                .windows(needle.len())
+                .any(|w| w == needle)
+            {
+                hits.push(path);
+            }
+        }
+        hits
+    }
+
+    /// CCS-907: encrypted namespaces never hold plaintext; reads and
+    /// restores return the exact bytes.
+    #[test]
+    fn encrypted_store_round_trips_without_plaintext_on_disk() {
+        let (tmp, store) = store();
+        let store = store.encrypted();
+        let secret = b"{\"env\":{\"ANTHROPIC_AUTH_TOKEN\":\"sk-planted-907-key\"}}\r\n\x00";
+        let entry = store
+            .save_with_retain("settings.json.", "bak", secret, 10)
+            .unwrap();
+        assert!(files_containing(store.dir(), b"sk-planted-907-key").is_empty());
+        assert!(sealed::is_sealed(&fs::read(&entry.path).unwrap()));
+        assert_eq!(store.read(&entry.id).unwrap(), secret);
+        let target = tmp.path().join("settings.json");
+        store.restore(&entry.id, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), secret);
+
+        // A file moved to another name does not decrypt (bound to its id).
+        let moved = store.dir().join("settings.json.moved.bak");
+        fs::copy(&entry.path, &moved).unwrap();
+        assert!(store.read("settings.json.moved.bak").is_err());
+    }
+
+    /// CCS-907: plaintext backups of older versions stay readable and are
+    /// encrypted in place (same name and time) on the next write.
+    #[test]
+    fn legacy_plaintext_backups_are_read_and_migrated() {
+        let (_tmp, plain) = store();
+        let old = plain
+            .save_with_retain(
+                "auth.json.",
+                "bak",
+                b"{\"OPENAI_API_KEY\":\"sk-legacy-plain-1\"}",
+                10,
+            )
+            .unwrap();
+        let mtime = fs::metadata(&old.path).unwrap().modified().unwrap();
+        let store = plain.clone().encrypted();
+        assert_eq!(
+            store.read(&old.id).unwrap(),
+            b"{\"OPENAI_API_KEY\":\"sk-legacy-plain-1\"}"
+        );
+
+        assert_eq!(store.encrypt_legacy().unwrap(), 1);
+        assert!(files_containing(store.dir(), b"sk-legacy-plain-1").is_empty());
+        assert_eq!(fs::metadata(&old.path).unwrap().modified().unwrap(), mtime);
+        assert_eq!(
+            store.read(&old.id).unwrap(),
+            b"{\"OPENAI_API_KEY\":\"sk-legacy-plain-1\"}"
+        );
+        assert_eq!(store.encrypt_legacy().unwrap(), 0, "idempotent");
+        // Pins stay a readable list.
+        store.set_pinned(&old.id, true).unwrap();
+        assert_eq!(store.encrypt_legacy().unwrap(), 0);
+        assert!(store.list("auth.json.", "bak")[0].pinned);
     }
 }

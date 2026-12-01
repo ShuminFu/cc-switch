@@ -338,11 +338,14 @@ fn push_provider_model_filters(
     }
 }
 
+/// Rows the usage dashboards count: no shadow mirrors (CCS-1010: they are
+/// counted in budgets, not shown as traffic) and no session-log rows that
+/// duplicate a proxied request.
 pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
     let data_source = data_source_expr(log_alias);
     let proxy_data_source = data_source_expr("proxy_dedup");
     format!(
-        "NOT (
+        "({data_source} <> 'shadow' AND NOT (
             {data_source} IN ('session_log', 'codex_session', 'gemini_session', 'opencode_session')
             AND EXISTS (
                 SELECT 1
@@ -370,7 +373,7 @@ pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
                       OR LOWER({log_alias}.model) = 'unknown'
                   )
             )
-        )"
+        ))"
     )
 }
 
@@ -562,4 +565,5 @@ pub use export::{UsageExportFormat, UsageExportKind, UsageExportStats};
 pub use limits::ProviderLimitStatus;
 pub(crate) use pricing_resolve::{
     find_model_pricing, find_model_pricing_row, is_placeholder_pricing_model,
+    should_try_pricing_prefix_match,
 };

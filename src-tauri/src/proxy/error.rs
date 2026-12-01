@@ -90,6 +90,8 @@ pub enum ProxyError {
         status: u16,
         message: String,
         retry_after_secs: Option<u64>,
+        /// The exhausted budget, sent as `x-cc-switch-budget` (CCS-1011).
+        budget_scope: Option<String>,
     },
 }
 
@@ -99,6 +101,7 @@ impl IntoResponse for ProxyError {
             status,
             message,
             retry_after_secs,
+            budget_scope,
         } = &self
         {
             let http_status =
@@ -115,6 +118,13 @@ impl IntoResponse for ProxyError {
                     response
                         .headers_mut()
                         .insert(axum::http::header::RETRY_AFTER, value);
+                }
+            }
+            if let Some(scope) = budget_scope {
+                if let Ok(value) = axum::http::HeaderValue::from_str(scope) {
+                    response
+                        .headers_mut()
+                        .insert(crate::proxy::routing::budget::BUDGET_HEADER, value);
                 }
             }
             return response;

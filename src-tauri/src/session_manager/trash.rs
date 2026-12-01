@@ -23,6 +23,8 @@ use super::provider::SessionProvider;
 
 /// Days a trashed session is kept.
 pub const RETENTION_DAYS: i64 = 30;
+/// Default size cap of the trash (`sessionTrashMaxMb`).
+pub const DEFAULT_MAX_TRASH_MB: u32 = 1024;
 const ENTRY_FILE: &str = "entry.json";
 const FILES_DIR: &str = "files";
 const TRANSCRIPT_FILE: &str = "transcript.json";
@@ -195,7 +197,7 @@ pub fn trash_session(
             .virtual_session_store(session_id, source_path)
             .unwrap_or_else(|| Err(format!("Unsupported session source: {source_path}")))?;
         let transcript = provider.load_messages(source_path).unwrap_or_default();
-        return trash_rows_with(
+        let entry = trash_rows_with(
             &base,
             provider.id(),
             session_id,
@@ -203,12 +205,14 @@ pub fn trash_session(
             meta,
             &transcript,
             &store,
-        );
+        )?;
+        prune_to_size_in(&base, max_trash_bytes());
+        return Ok(entry);
     }
 
     let (root, source) = super::validated_root_and_source(provider, Path::new(source_path))?;
     let paths = provider.trash_paths(&root, &source, session_id);
-    trash_with(
+    let entry = trash_with(
         &base,
         provider.id(),
         session_id,
@@ -216,7 +220,9 @@ pub fn trash_session(
         meta,
         &paths,
         || provider.delete_session(&root, &source, session_id),
-    )
+    )?;
+    prune_to_size_in(&base, max_trash_bytes());
+    Ok(entry)
 }
 
 /// Move a SQLite-backed session's rows into a trash entry under `base`.
@@ -287,6 +293,56 @@ fn entries_in(base: &Path) -> Vec<(PathBuf, TrashEntry)> {
         .collect()
 }
 
+fn dir_size(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_dir() {
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| dir_size(&e.path()))
+            .sum()
+    } else {
+        meta.len()
+    }
+}
+
+/// Size cap of the trash in bytes (`sessionTrashMaxMb`, CCS-915).
+pub fn max_trash_bytes() -> u64 {
+    let mb = crate::settings::get_session_manager_settings()
+        .session_trash_max_mb
+        .unwrap_or(DEFAULT_MAX_TRASH_MB);
+    u64::from(mb.max(1)) * 1024 * 1024
+}
+
+/// Deletes the oldest entries until the trash fits in `max_bytes`; the
+/// newest entry is always kept. Returns how many were purged.
+pub(crate) fn prune_to_size_in(base: &Path, max_bytes: u64) -> usize {
+    let mut entries: Vec<(PathBuf, TrashEntry, u64)> = entries_in(base)
+        .into_iter()
+        .map(|(dir, entry)| {
+            let size = dir_size(&dir);
+            (dir, entry, size)
+        })
+        .collect();
+    entries.sort_by_key(|(_, e, _)| e.deleted_at);
+    let mut total: u64 = entries.iter().map(|(_, _, size)| size).sum();
+    let mut purged = 0;
+    let keep_newest = entries.len().saturating_sub(1);
+    for (dir, _, size) in entries.into_iter().take(keep_newest) {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_dir_all(&dir).is_ok() {
+            total = total.saturating_sub(size);
+            purged += 1;
+        }
+    }
+    purged
+}
+
 /// Remove entries past their expiry; returns how many were purged.
 pub(crate) fn purge_expired_in(base: &Path, now: i64) -> usize {
     let mut purged = 0;
@@ -320,8 +376,58 @@ fn entry_dir(base: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Whether `path` lies below one of `roots` (CCS-915). `..` components are
+/// refused outright; the nearest existing ancestor is canonicalized so a
+/// symlink cannot lead outside, and an empty `roots` contains nothing.
+pub(crate) fn contained_in(path: &Path, roots: &[PathBuf]) -> bool {
+    use std::path::Component;
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
+    let mut existing = path;
+    let mut rest = Vec::new();
+    while !existing.exists() {
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                existing = parent;
+            }
+            _ => return false,
+        }
+    }
+    let Ok(mut resolved) = std::fs::canonicalize(existing) else {
+        return false;
+    };
+    for name in rest.iter().rev() {
+        resolved.push(name);
+    }
+    roots.iter().any(|root| {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        resolved.starts_with(&root)
+    })
+}
+
+/// Session roots of a provider (empty when the provider is unknown).
+fn provider_roots(provider_id: &str) -> Vec<PathBuf> {
+    super::provider::provider(provider_id)
+        .map(|p| p.roots())
+        .unwrap_or_default()
+}
+
 /// Put a trashed session back where it was. Refuses to overwrite anything.
 pub(crate) fn restore_in(base: &Path, id: &str) -> Result<TrashEntry, String> {
+    restore_in_with(base, id, provider_roots)
+}
+
+pub(crate) fn restore_in_with(
+    base: &Path,
+    id: &str,
+    roots_of: impl Fn(&str) -> Vec<PathBuf>,
+) -> Result<TrashEntry, String> {
     let dir = entry_dir(base, id)?;
     let entry = read_entry(&dir).ok_or_else(|| format!("Trash entry is unreadable: {id}"))?;
     if !entry.restorable {
@@ -338,9 +444,13 @@ pub(crate) fn restore_in(base: &Path, id: &str) -> Result<TrashEntry, String> {
         return Ok(entry);
     }
     // Restored files must go back below the provider's own roots.
-    let roots: Vec<PathBuf> = super::provider::provider(&entry.provider_id)
-        .map(|p| p.roots())
-        .unwrap_or_default();
+    let roots = roots_of(&entry.provider_id);
+    if roots.is_empty() {
+        return Err(format!(
+            "Cannot restore: no session directories are known for {}",
+            entry.provider_id
+        ));
+    }
     for item in &entry.items {
         let original = Path::new(&item.original);
         if original.exists() {
@@ -349,29 +459,80 @@ pub(crate) fn restore_in(base: &Path, id: &str) -> Result<TrashEntry, String> {
                 original.display()
             ));
         }
-        if !roots.is_empty() && !roots.iter().any(|root| original.starts_with(root)) {
+        if !contained_in(original, &roots) {
             return Err(format!(
                 "Cannot restore outside the session directories: {}",
                 original.display()
             ));
         }
-        if !item.stored.starts_with(FILES_DIR) || item.stored.contains("..") {
+        let stored = Path::new(&item.stored);
+        let valid_stored = stored.starts_with(FILES_DIR)
+            && stored
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !valid_stored {
             return Err("Corrupted trash entry".to_string());
         }
     }
-    for item in &entry.items {
-        let from = dir.join(&item.stored);
-        let to = Path::new(&item.original);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        if std::fs::rename(&from, to).is_err() {
-            copy_recursive(&from, to)
-                .map_err(|e| format!("Failed to restore {}: {e}", to.display()))?;
-        }
-    }
+    restore_items_staged(&dir, &entry)?;
     let _ = std::fs::remove_dir_all(&dir);
     Ok(entry)
+}
+
+/// Copies every item next to its target first, then renames them all into
+/// place; a failure leaves neither half-restored files nor a damaged trash
+/// entry (CCS-915).
+fn restore_items_staged(dir: &Path, entry: &TrashEntry) -> Result<(), String> {
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let discard = |staged: &[(PathBuf, PathBuf)]| {
+        for (stage, _) in staged {
+            let _ = remove_any(stage);
+        }
+    };
+    for (index, item) in entry.items.iter().enumerate() {
+        let from = dir.join(&item.stored);
+        let to = PathBuf::from(&item.original);
+        let parent = to
+            .parent()
+            .ok_or_else(|| format!("Cannot restore {}", to.display()))?;
+        let staging = parent.join(format!(".cc-switch-restore-{}-{index}", entry.id));
+        let result = std::fs::create_dir_all(parent)
+            .and_then(|_| copy_recursive(&from, &staging))
+            .map_err(|e| format!("Failed to restore {}: {e}", to.display()));
+        if let Err(e) = result {
+            let _ = remove_any(&staging);
+            discard(&staged);
+            return Err(e);
+        }
+        staged.push((staging, to));
+    }
+    let mut placed: Vec<&PathBuf> = Vec::new();
+    for (stage, to) in &staged {
+        let result = if to.exists() {
+            Err(format!("Cannot restore: {} already exists", to.display()))
+        } else {
+            std::fs::rename(stage, to)
+                .map_err(|e| format!("Failed to restore {}: {e}", to.display()))
+        };
+        if let Err(e) = result {
+            for done in &placed {
+                let _ = remove_any(done);
+            }
+            discard(&staged);
+            return Err(e);
+        }
+        placed.push(to);
+    }
+    Ok(())
+}
+
+fn remove_any(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 fn restore_rows_in(
@@ -466,14 +627,9 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].title.as_deref(), Some("hello"));
 
-        // Restore checks roots only for registered providers' real roots;
-        // use the generic entry path with no root restriction by editing it.
-        let dir = trash.path().join(&entry.id);
-        let mut stored = read_entry(&dir).unwrap();
-        stored.provider_id = "unknown-test-provider".into();
-        write_entry(&dir, &stored).unwrap();
-
-        restore_in(trash.path(), &entry.id).unwrap();
+        // The test session lives outside the provider's real roots.
+        let root_dir = root.path().to_path_buf();
+        restore_in_with(trash.path(), &entry.id, |_| vec![root_dir.clone()]).unwrap();
         assert!(path.exists());
         assert!(root
             .path()
@@ -636,9 +792,12 @@ mod tests {
         )
         .unwrap();
         std::fs::write(&file, "new").unwrap();
-        assert!(restore_in(trash.path(), &entry.id)
-            .unwrap_err()
-            .contains("already exists"));
+        let root_dir = root.path().to_path_buf();
+        assert!(
+            restore_in_with(trash.path(), &entry.id, |_| vec![root_dir.clone()])
+                .unwrap_err()
+                .contains("already exists")
+        );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
 
         // Not yet expired at day 29, purged at day 30.
@@ -677,5 +836,136 @@ mod tests {
         let err = restore_in(trash.path(), &entry.id).unwrap_err();
         assert!(err.contains("outside"), "{err}");
         assert_eq!(purge_in(trash.path(), None).unwrap(), 1);
+    }
+
+    fn trash_file(trash: &Path, file: &Path) -> TrashEntry {
+        trash_with(
+            trash,
+            "claude",
+            "s",
+            &file.display().to_string(),
+            &TrashMeta::default(),
+            &[file.to_path_buf()],
+            || {
+                std::fs::remove_file(file)
+                    .map(|_| true)
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .unwrap()
+    }
+
+    /// CCS-915: a tampered `entry.json` pointing at `<root>/../x` is refused,
+    /// and so is any restore when no session root is known.
+    #[test]
+    fn restore_refuses_parent_components_and_empty_roots() {
+        let root = tempdir().unwrap();
+        let trash = tempdir().unwrap();
+        let file = root.path().join("s.jsonl");
+        std::fs::write(&file, "x").unwrap();
+        let entry = trash_file(trash.path(), &file);
+        let roots = || vec![root.path().to_path_buf()];
+
+        // Empty roots (unknown provider): no restore at all.
+        let err = restore_in_with(trash.path(), &entry.id, |_| Vec::new()).unwrap_err();
+        assert!(err.contains("no session directories"), "{err}");
+
+        // `<root>/../escaped` passes a lexical prefix check but not this one.
+        let dir = trash.path().join(&entry.id);
+        let mut tampered = read_entry(&dir).unwrap();
+        let escaped = root.path().join("..").join("escaped.jsonl");
+        tampered.items[0].original = escaped.display().to_string();
+        write_entry(&dir, &tampered).unwrap();
+        let err = restore_in_with(trash.path(), &entry.id, |_| roots()).unwrap_err();
+        assert!(err.contains("outside"), "{err}");
+        assert!(!root.path().parent().unwrap().join("escaped.jsonl").exists());
+
+        // A stored path leaving the entry directory is refused too.
+        tampered.items[0].original = file.display().to_string();
+        tampered.items[0].stored = "files/../../x".into();
+        write_entry(&dir, &tampered).unwrap();
+        assert!(restore_in_with(trash.path(), &entry.id, |_| roots()).is_err());
+
+        assert!(!contained_in(Path::new("relative/x"), &roots()));
+        assert!(contained_in(&root.path().join("new/dir/x"), &roots()));
+    }
+
+    /// CCS-915: a symlink inside the root that points outside does not
+    /// make an outside path look contained.
+    #[cfg(unix)]
+    #[test]
+    fn containment_follows_symlinks() {
+        let root = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+        assert!(!contained_in(
+            &root.path().join("link").join("x.jsonl"),
+            &[root.path().to_path_buf()]
+        ));
+    }
+
+    /// CCS-915: a multi-item restore that cannot finish leaves nothing
+    /// half-restored and keeps the trash entry.
+    #[test]
+    fn failed_multi_item_restore_leaves_no_partial_files() {
+        let root = tempdir().unwrap();
+        let trash = tempdir().unwrap();
+        let a = root.path().join("a.jsonl");
+        let b = root.path().join("b.jsonl");
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let entry = trash_with(
+            trash.path(),
+            "claude",
+            "s",
+            &a.display().to_string(),
+            &TrashMeta::default(),
+            &[a.clone(), b.clone()],
+            || {
+                std::fs::remove_file(&a).unwrap();
+                std::fs::remove_file(&b).unwrap();
+                Ok(true)
+            },
+        )
+        .unwrap();
+        // The second item's stored copy is gone: staging it fails.
+        let dir = trash.path().join(&entry.id);
+        std::fs::remove_file(dir.join(&entry.items[1].stored)).unwrap();
+        let roots = vec![root.path().to_path_buf()];
+        assert!(restore_in_with(trash.path(), &entry.id, |_| roots.clone()).is_err());
+        assert!(!a.exists() && !b.exists(), "nothing half-restored");
+        let leftovers: Vec<_> = std::fs::read_dir(root.path()).unwrap().collect();
+        assert!(leftovers.is_empty(), "no staging files left: {leftovers:?}");
+        assert!(dir.join(ENTRY_FILE).is_file(), "trash entry kept");
+    }
+
+    /// CCS-915: the trash is pruned to its size cap, oldest first.
+    #[test]
+    fn trash_is_pruned_to_its_size_cap() {
+        let root = tempdir().unwrap();
+        let trash = tempdir().unwrap();
+        let mut ids = Vec::new();
+        for i in 0..4 {
+            let file = root.path().join(format!("s{i}.jsonl"));
+            std::fs::write(&file, vec![b'x'; 4096]).unwrap();
+            let entry = trash_file(trash.path(), &file);
+            // Distinct, increasing deletion times.
+            let dir = trash.path().join(&entry.id);
+            let mut stored = read_entry(&dir).unwrap();
+            stored.deleted_at = 1_000 + i;
+            stored.expires_at = i64::MAX;
+            write_entry(&dir, &stored).unwrap();
+            ids.push(entry.id);
+        }
+        // Room for about two entries.
+        assert_eq!(prune_to_size_in(trash.path(), 10_000), 2);
+        let left: Vec<String> = list_in(trash.path(), now_ms())
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(left, vec![ids[3].clone(), ids[2].clone()]);
+        // The newest entry survives even when it alone exceeds the cap.
+        assert_eq!(prune_to_size_in(trash.path(), 1), 1);
+        assert_eq!(list_in(trash.path(), now_ms()).len(), 1);
     }
 }

@@ -74,6 +74,48 @@ pub(crate) fn unified_diff(path: &str, before: &str, after: &str) -> String {
         .to_string()
 }
 
+/// Before/after text and unified diff of one file with secrets masked
+/// (CCS-907): values of known provider keys, secret-named fields and
+/// well-known token shapes become `sk-…abcd`. Only what the webview shows is
+/// masked; restores always use the stored bytes.
+fn redact_file_texts(
+    path: &str,
+    before: Option<&str>,
+    after: Option<&str>,
+    diff: &str,
+) -> (Option<String>, Option<String>, String) {
+    let redact = |text: &str| crate::auth::redact::redact_config_text(text, &[]);
+    let before = before.map(redact);
+    let after = after.map(redact);
+    let diff = if diff.is_empty() {
+        String::new()
+    } else {
+        unified_diff(
+            path,
+            before.as_deref().unwrap_or(""),
+            after.as_deref().unwrap_or(""),
+        )
+    };
+    (before, after, diff)
+}
+
+impl SwitchPreview {
+    /// Masks secrets in every file of the preview (CCS-907).
+    pub fn redact_secrets(&mut self) {
+        for file in &mut self.files {
+            let (before, after, diff) = redact_file_texts(
+                &file.path,
+                file.before.as_deref(),
+                file.after.as_deref(),
+                &file.diff,
+            );
+            file.before = before;
+            file.after = after;
+            file.diff = diff;
+        }
+    }
+}
+
 fn key_paths(value: &Value, prefix: &str, out: &mut Vec<String>) {
     match value {
         Value::Object(map) if !map.is_empty() && prefix.is_empty() => {
@@ -112,6 +154,22 @@ impl ProviderService {
             || state
                 .proxy_service
                 .detect_takeover_in_live_config_for_app(app_type)
+    }
+
+    /// The preview as the webview gets it: secrets masked unless `reveal`
+    /// (CCS-907).
+    pub async fn preview_switch_for_display(
+        state: &AppState,
+        app_type: AppType,
+        id: &str,
+        reveal: bool,
+    ) -> Result<SwitchPreview, AppError> {
+        let mut preview = Self::preview_switch(state, app_type, id).await?;
+        if !reveal {
+            crate::auth::redact::refresh_known_secrets(&state.db);
+            preview.redact_secrets();
+        }
+        Ok(preview)
     }
 
     /// What switching `app_type` to provider `id` would write, without

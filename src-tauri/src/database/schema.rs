@@ -294,7 +294,9 @@ impl Database {
                 input_token_semantics INTEGER NOT NULL DEFAULT 0,
                 total_cost_usd TEXT NOT NULL DEFAULT '0',
                 avg_latency_ms INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)
+                inbound_key_id TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model,
+                             inbound_key_id)
             )",
             [],
         )
@@ -572,6 +574,11 @@ impl Database {
                         log::info!("迁移数据库从 v20 到 v21（入站密钥限流、过期、应用范围与轮换）");
                         Self::migrate_v20_to_v21(conn)?;
                         Self::set_user_version(conn, 21)?;
+                    }
+                    21 => {
+                        log::info!("Migrating database v21 -> v22 (per-key daily rollups)");
+                        Self::migrate_v21_to_v22(conn)?;
+                        Self::set_user_version(conn, 22)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
