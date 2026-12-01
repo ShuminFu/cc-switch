@@ -594,6 +594,15 @@ export type LogFilters = {
   endDate?: number | null,
   inboundKeyId?: string | null,
 };
+export type LowBalanceAlert = {
+  app: string,
+  providerId: string,
+  providerName: string,
+  remaining: number,
+  unit: string | null,
+  threshold: number,
+  action: BalanceAction,
+};
 export type ManagedAuthAccount = {
   id: string,
   provider: string,
@@ -709,6 +718,7 @@ export type NotificationSettings = {
   updateAvailable?: boolean,
   switchFailed?: boolean,
   budgetAlert?: boolean,
+  lowBalance?: boolean,
 };
 export type OmoLocalFileData = {
   agents: unknown | null,

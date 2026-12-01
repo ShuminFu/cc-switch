@@ -180,6 +180,7 @@ fn recently_used(app: &str, provider: &str, now: i64) -> bool {
 
 /// Payload of the `low-balance` event.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LowBalanceAlert {
     pub app: String,

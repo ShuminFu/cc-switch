@@ -320,6 +320,7 @@ ipc_types! {
     crate::services::provider::SwitchPreview,
     crate::services::operation_preview::OperationPreview,
     crate::services::operation_preview::PreviewOp,
+    crate::proxy::quota_poller::LowBalanceAlert,
     crate::services::provider_health::DashboardBreakerState,
     crate::services::provider_health::LatencySummary,
     crate::services::provider_health::ProviderHealthDashboard,

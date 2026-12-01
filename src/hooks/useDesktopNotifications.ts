@@ -28,6 +28,12 @@ import {
 import { BudgetAlertLedger, budgetAlertKey } from "@/lib/notifications/budget";
 import type { NotificationSettings } from "@/types";
 import type { BudgetAlert } from "@/types/routing";
+import {
+  LOW_BALANCE_EVENT,
+  lowBalanceKey,
+  lowBalanceMessage,
+  type LowBalanceAlert,
+} from "@/lib/notifications/lowBalance";
 
 /** Apps whose providers sit behind the proxy's circuit breaker. */
 const BREAKER_APPS = ["claude", "codex", "gemini"] as const;
@@ -264,6 +270,17 @@ export function useDesktopNotifications(notifier?: Notifier) {
       // useAppEventBridge already shows the alert as a toast.
       { key: budgetAlertKey(alert, now), fallback: false },
     );
+  });
+
+  // ----- balance below the routing threshold (CCS-1307) ------------------
+  useTauriEvent<LowBalanceAlert>(LOW_BALANCE_EVENT, (alert) => {
+    if (!alert?.providerId) return;
+    if (!isNotificationEnabled(settingsRef.current, "lowBalance")) return;
+    void service.notify("lowBalance", lowBalanceMessage(alert, t), {
+      key: lowBalanceKey(alert),
+      // useAppEventBridge already shows the alert as a toast.
+      fallback: false,
+    });
   });
 
   // ----- tray switch failed ----------------------------------------------
