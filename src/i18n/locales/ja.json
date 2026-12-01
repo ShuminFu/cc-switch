@@ -459,6 +459,14 @@
     "selectFileFailed": "有効な SQL バックアップファイルを選択してください",
     "configCorrupted": "SQL ファイルが壊れているか形式が無効な可能性があります",
     "backupId": "バックアップ ID",
+    "codexMigrationBackups": {
+      "title": "Codex 移行バックアップ",
+      "description": "CC Switch が Codex のセッションを履歴グループ間で移動する前に保存したファイルのコピーです。自動では削除されません。",
+      "files": "ファイル数: {{count}}",
+      "confirmTitle": "このバックアップを削除しますか？",
+      "confirm": "バックアップフォルダは完全に削除されます。",
+      "confirmLedger": "このバックアップは「セッション履歴の統合」をオフにしたとき公式セッションを元に戻すために使われます。削除するとそれらのセッションは復元できなくなります。削除しますか？"
+    },
     "backupManager": {
       "title": "データベースバックアップ",
       "description": "以前の状態に復元するための自動データベーススナップショット",

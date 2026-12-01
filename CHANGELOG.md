@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Codex migration backups in Settings → Backup** (DB-02): the folders CC Switch saved before moving Codex sessions between history groups are listed with their size and can be deleted one by one (with a warning for the backup needed to undo "unified session history").
 - **Usage across all your devices** (SYNC-F4): turn on "Share usage totals across devices" under Settings → Cloud sync and each device uploads only its daily totals (requests, tokens and cost per app, no request logs) next to the sync snapshot. The usage dashboard then shows an "All devices" card with per-device and combined totals for the last 7, 30 or 90 days.
 - **Remote snapshot history** (SYNC-F3): WebDAV and S3 sync keep the last 5 snapshots on the remote as restore points. Settings → Cloud sync → "Restore from remote snapshot" lists them with device, time and item counts and restores one into this device after a safety backup, without changing the remote.
 - **Sync conflict dialog** (SYNC-F1): when another device uploaded since this device last synced, Upload (and the "auto-sync paused" notification) opens a comparison of both sides: device, time, schema version and provider / MCP / prompt / skill / project counts with the change per category. Choose Keep local (overwrite the remote), Take remote (a safety backup of this device is made first and named in the confirmation) or Cancel.

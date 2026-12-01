@@ -25,6 +25,10 @@ export type CodexUnifyHistoryRestoreResult =
 export type WebDavSyncResult =
   import("./bindings/webdav_sync").SyncTransferResult;
 
+/** 由 Rust 生成（DB-02） */
+export type CodexMigrationBackup =
+  import("./bindings/import_export").CodexMigrationBackup;
+
 /** 由 Rust 生成（DB-05 / DB-F2） */
 export type StorageStats = import("./bindings/import_export").StorageStats;
 
@@ -498,6 +502,20 @@ export const backupsApi = {
 
   async deleteDbBackup(filename: string): Promise<void> {
     await unwrap(importexportCommands.deleteDbBackup(filename));
+  },
+
+  /** Codex 会话迁移留下的备份目录（DB-02） */
+  async listCodexMigrationBackups(): Promise<CodexMigrationBackup[]> {
+    return await unwrap(importexportCommands.listCodexMigrationBackups());
+  },
+
+  async deleteCodexMigrationBackup(
+    migration: string,
+    name: string,
+  ): Promise<void> {
+    await unwrap(
+      importexportCommands.deleteCodexMigrationBackup(migration, name),
+    );
   },
 
   /** 固定备份（不参与轮转）/ 设置备注（DB-F1） */

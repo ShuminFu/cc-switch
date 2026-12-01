@@ -459,6 +459,14 @@
     "selectFileFailed": "請選擇有效的 SQL 備份檔案",
     "configCorrupted": "SQL 檔案可能已損壞或格式不正確",
     "backupId": "備份 ID",
+    "codexMigrationBackups": {
+      "title": "Codex 遷移備份",
+      "description": "CC Switch 在不同歷史分組之間遷移 Codex 工作階段前儲存的檔案副本，不會自動清理。",
+      "files": "檔案數：{{count}}",
+      "confirmTitle": "刪除這個備份？",
+      "confirm": "此備份資料夾將被永久刪除。",
+      "confirmLedger": "關閉「統一工作階段歷史」時需要用這個備份把官方工作階段還原回去。刪除後這些工作階段將無法還原。仍要刪除？"
+    },
     "backupManager": {
       "title": "資料庫備份",
       "description": "自動備份的資料庫快照，可用於還原至之前的狀態",

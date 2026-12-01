@@ -459,6 +459,14 @@
     "selectFileFailed": "Please choose a valid SQL backup file",
     "configCorrupted": "SQL file may be corrupted or invalid",
     "backupId": "Backup ID",
+    "codexMigrationBackups": {
+      "title": "Codex migration backups",
+      "description": "Copies of Codex session files made before CC Switch moved sessions between history buckets. They are never deleted automatically.",
+      "files": "files: {{count}}",
+      "confirmTitle": "Delete this backup?",
+      "confirm": "The backup folder is deleted permanently.",
+      "confirmLedger": "This backup is used to move official sessions back when you turn off \"unified session history\". After deleting it, those sessions can no longer be restored. Delete anyway?"
+    },
     "backupManager": {
       "title": "Database Backups",
       "description": "Automatic database snapshots for restoring to a previous state",

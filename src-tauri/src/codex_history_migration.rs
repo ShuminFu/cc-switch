@@ -746,6 +746,116 @@ fn insert_known_cc_switch_legacy_source_id(ids: &mut BTreeSet<String>, provider_
     }
 }
 
+/// 一次 Codex 会话迁移留下的备份目录（DB-02）
+#[derive(Debug, Clone, serde::Serialize, specta::Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexMigrationBackup {
+    /// 迁移名（`backups/` 下的子目录）
+    pub migration: String,
+    /// 本次备份目录名（`YYYYmmdd_HHMMSS[_n]`）
+    pub name: String,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    /// 关闭“统一会话”开关时据此还原；删除后无法再还原这批会话
+    pub restore_ledger: bool,
+}
+
+/// 会留下备份目录的迁移
+const MIGRATION_BACKUP_NAMES: &[&str] = &[
+    MIGRATION_NAME,
+    OFFICIAL_UNIFY_MIGRATION_NAME,
+    OFFICIAL_UNIFY_RESTORE_BACKUP_NAME,
+];
+
+fn dir_size(dir: &Path) -> (u64, u64) {
+    let mut bytes = 0;
+    let mut files = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                files += 1;
+                bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    (bytes, files)
+}
+
+/// 列出 `~/.cc-switch/backups/<迁移名>/<时间>` 下的 Codex 迁移备份，新的在前（DB-02）
+pub fn list_codex_migration_backups() -> Vec<CodexMigrationBackup> {
+    list_codex_migration_backups_in(&get_app_config_dir().join("backups"))
+}
+
+fn list_codex_migration_backups_in(backups_dir: &Path) -> Vec<CodexMigrationBackup> {
+    let mut out = Vec::new();
+    for migration in MIGRATION_BACKUP_NAMES {
+        let Ok(entries) = fs::read_dir(backups_dir.join(migration)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let (size_bytes, file_count) = dir_size(&entry.path());
+            out.push(CodexMigrationBackup {
+                migration: migration.to_string(),
+                name,
+                size_bytes,
+                file_count,
+                restore_ledger: *migration == OFFICIAL_UNIFY_MIGRATION_NAME,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.name.cmp(&a.name).then(a.migration.cmp(&b.migration)));
+    out
+}
+
+/// 删除一个 Codex 迁移备份目录（DB-02）。只接受已知迁移名与单段目录名。
+pub fn delete_codex_migration_backup(migration: &str, name: &str) -> Result<(), AppError> {
+    delete_codex_migration_backup_in(&get_app_config_dir().join("backups"), migration, name)
+}
+
+fn delete_codex_migration_backup_in(
+    backups_dir: &Path,
+    migration: &str,
+    name: &str,
+) -> Result<(), AppError> {
+    let valid_name = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !MIGRATION_BACKUP_NAMES.contains(&migration) || !valid_name {
+        return Err(AppError::InvalidInput(format!(
+            "Invalid Codex migration backup: {migration}/{name}"
+        )));
+    }
+    let dir = backups_dir.join(migration).join(name);
+    if !dir.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "Codex migration backup not found: {migration}/{name}"
+        )));
+    }
+    fs::remove_dir_all(&dir).map_err(|e| AppError::io(&dir, e))?;
+    // 迁移目录空了就一并删除
+    let parent = backups_dir.join(migration);
+    if fs::read_dir(&parent).is_ok_and(|mut e| e.next().is_none()) {
+        let _ = fs::remove_dir(&parent);
+    }
+    Ok(())
+}
+
 fn migration_backup_root(migration_name: &str) -> PathBuf {
     let parent = get_app_config_dir().join("backups").join(migration_name);
     let base = Local::now().format("%Y%m%d_%H%M%S").to_string();
@@ -2709,5 +2819,53 @@ model_provider = "aihubmix"
 
         let ids = collect_source_model_provider_ids(&db).expect("collect ids");
         assert!(!ids.contains("my-local-relay"));
+    }
+}
+
+#[cfg(test)]
+mod migration_backup_tests {
+    use super::*;
+
+    #[test]
+    fn lists_and_deletes_migration_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path();
+        let a = backups.join(MIGRATION_NAME).join("20260101_120000");
+        let b = backups
+            .join(OFFICIAL_UNIFY_MIGRATION_NAME)
+            .join("20260202_120000");
+        fs::create_dir_all(a.join("jsonl")).unwrap();
+        fs::write(a.join("jsonl").join("x.jsonl"), b"12345").unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(b.join("meta.json"), b"{}").unwrap();
+        // Unknown folders are ignored.
+        fs::create_dir_all(backups.join("other").join("x")).unwrap();
+
+        let list = list_codex_migration_backups_in(backups);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "20260202_120000");
+        assert!(list[0].restore_ledger);
+        assert_eq!(list[1].size_bytes, 5);
+        assert_eq!(list[1].file_count, 1);
+        assert!(!list[1].restore_ledger);
+
+        for (m, n) in [
+            ("other", "x"),
+            (MIGRATION_NAME, ".."),
+            (MIGRATION_NAME, "../x"),
+            (MIGRATION_NAME, "missing"),
+        ] {
+            assert!(
+                delete_codex_migration_backup_in(backups, m, n).is_err(),
+                "{m}/{n}"
+            );
+        }
+        delete_codex_migration_backup_in(backups, MIGRATION_NAME, "20260101_120000").unwrap();
+        assert!(!a.exists());
+        assert!(
+            !backups.join(MIGRATION_NAME).exists(),
+            "empty parent removed"
+        );
+        assert_eq!(list_codex_migration_backups_in(backups).len(), 1);
     }
 }

@@ -403,6 +403,8 @@ mod tests {
                 crate::commands::import_export::restore_secrets_from_keychain,
                 crate::commands::import_export::create_db_backup,
                 crate::commands::import_export::list_db_backups,
+                crate::commands::import_export::list_codex_migration_backups,
+                crate::commands::import_export::delete_codex_migration_backup,
                 crate::commands::import_export::restore_db_backup,
                 crate::commands::import_export::rename_db_backup,
                 crate::commands::import_export::delete_db_backup,

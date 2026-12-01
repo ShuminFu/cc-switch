@@ -158,6 +158,28 @@ async listDbBackups() : Promise<Result<BackupEntry[], CommandErrorPayload>> {
 }
 },
 /**
+ * Codex 会话迁移留下的备份目录（DB-02）
+ */
+async listCodexMigrationBackups() : Promise<Result<CodexMigrationBackup[], CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_codex_migration_backups") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * 删除一个 Codex 迁移备份目录（DB-02）
+ */
+async deleteCodexMigrationBackup(migration: string, name: string) : Promise<Result<null, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_codex_migration_backup", { migration, name }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Restore database from a backup file
  */
 async restoreDbBackup(filename: string) : Promise<Result<string, CommandErrorPayload>> {
@@ -252,6 +274,22 @@ containsLogs: boolean;
  * 备份中的供应商 / MCP 等数量（DB-F1）；无法读取时为 None
  */
 summary: ContentSummary | null }
+/**
+ * 一次 Codex 会话迁移留下的备份目录（DB-02）
+ */
+export type CodexMigrationBackup = { 
+/**
+ * 迁移名（`backups/` 下的子目录）
+ */
+migration: string; 
+/**
+ * 本次备份目录名（`YYYYmmdd_HHMMSS[_n]`）
+ */
+name: string; sizeBytes: number; fileCount: number; 
+/**
+ * 关闭“统一会话”开关时据此还原；删除后无法再还原这批会话
+ */
+restoreLedger: boolean }
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */

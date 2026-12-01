@@ -177,6 +177,8 @@ pub(crate) fn invoke_handler(
         crate::commands::migrate_secrets_to_keychain,
         crate::commands::restore_secrets_from_keychain,
         crate::commands::list_db_backups,
+        crate::commands::list_codex_migration_backups,
+        crate::commands::delete_codex_migration_backup,
         crate::commands::restore_db_backup,
         crate::commands::rename_db_backup,
         crate::commands::delete_db_backup,

@@ -269,6 +269,21 @@ pub async fn create_db_backup(state: State<'_, AppState>) -> Result<String, AppE
     .map_err(AppError::from)
 }
 
+/// Codex 会话迁移留下的备份目录（DB-02）
+#[tauri::command]
+#[specta::specta]
+pub fn list_codex_migration_backups(
+) -> Result<Vec<crate::codex_history_migration::CodexMigrationBackup>, AppError> {
+    Ok(crate::codex_history_migration::list_codex_migration_backups())
+}
+
+/// 删除一个 Codex 迁移备份目录（DB-02）
+#[tauri::command]
+#[specta::specta]
+pub fn delete_codex_migration_backup(migration: String, name: String) -> Result<(), AppError> {
+    crate::codex_history_migration::delete_codex_migration_backup(&migration, &name)
+}
+
 /// List all database backup files
 #[tauri::command]
 #[specta::specta]

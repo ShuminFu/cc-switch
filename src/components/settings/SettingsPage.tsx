@@ -44,6 +44,7 @@ import { TerminalSettings } from "@/components/settings/TerminalSettings";
 import { DirectorySettings } from "@/components/settings/DirectorySettings";
 import { ImportExportSection } from "@/components/settings/ImportExportSection";
 import { BackupListSection } from "@/components/settings/BackupListSection";
+import { CodexMigrationBackupsSection } from "@/components/settings/CodexMigrationBackupsSection";
 import { StorageSection } from "@/components/settings/StorageSection";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { SyncPassphraseField } from "@/components/settings/SyncPassphraseField";
@@ -441,6 +442,7 @@ export function SettingsPage({
                                 handleAutoSave(updates)
                               }
                             />
+                            <CodexMigrationBackupsSection />
                             <StorageSection
                               requestLogRetainDays={
                                 settings.requestLogRetainDays
