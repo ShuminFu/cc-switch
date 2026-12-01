@@ -44,3 +44,17 @@ Within 48 h of a stable release (ticket target), a maintainer with the accounts 
 Automating the submissions is possible once the secrets exist (a release job using `brew bump-cask-pr`, `wingetcreate` with a PAT, an AUR deploy key); they are deliberately not part of this change.
 
 **Flathub readiness.** The generated manifest builds from the released `.deb` files (Flathub accepts prebuilt binaries of redistributable apps; CC Switch is MIT). Before the first submission it still needs the GNOME runtime bumped to a supported version, `--filesystem=home` narrowed to the folders CC Switch manages (`~/.cc-switch`, `~/.claude`, `~/.codex`, `~/.gemini`, …) because reviewers require minimal permissions, and screenshots in the metainfo.
+
+# Headless proxy service (MO-02)
+
+`cc-switch-cli proxy serve` runs the proxy without the desktop window (MO-01, ADR-0024). Files to run it as a service:
+
+| File | What |
+|---|---|
+| `docker/Dockerfile` | Image with the CLI only (built from source in a Rust stage). Runs as uid 10001, `HOME=/data` (volume), listens on `0.0.0.0:15721`. `docker run -p 15721:15721 -v "$HOME/.cc-switch:/data/.cc-switch" cc-switch-proxy` — the mounted folder must be writable by uid 10001. `/health` is open; every other request from outside the container needs a client key. |
+| `systemd/cc-switch-proxy.service` | systemd **user** unit (`~/.config/systemd/user/`), binary in `~/.local/bin`. |
+| `launchd/com.ccswitch.proxy.plist` | launchd agent (`~/Library/LaunchAgents/`, replace `@HOME@`). |
+
+CI (`proxy-image` in `ci.yml`) builds the image on changes to `src-tauri/` or `packaging/docker/`, starts it with a temp data dir and checks `/health`, the non-root uid and that a request without a key gets 401. The release workflow pushes `ghcr.io/<owner>/<repo>-proxy:<version>` (and `latest` for stable tags).
+
+Only one proxy may run on a database: the desktop app shows "proxy running elsewhere" while the service holds the lock, and a second service exits with an error.

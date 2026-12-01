@@ -847,3 +847,34 @@ jobs:
               --repo "$GITHUB_REPOSITORY"
           fi
           gh release upload updater-beta beta.json --clobber --repo "$GITHUB_REPOSITORY"
+
+  # MO-02: container image of the headless proxy (`cc-switch-cli proxy serve`).
+  proxy-image:
+    name: Proxy container image
+    runs-on: ubuntu-22.04
+    needs: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-proxy"
+          version="${GITHUB_REF_NAME#v}"
+          docker build -f packaging/docker/Dockerfile -t "$image:$version" .
+          docker push "$image:$version"
+          if [[ "$version" != *-* ]]; then
+            docker tag "$image:$version" "$image:latest"
+            docker push "$image:latest"
+          fi

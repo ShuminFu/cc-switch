@@ -1,0 +1,30 @@
+# MO-02: CC Switch headless proxy as a systemd *user* service.
+#
+#   cp packaging/systemd/cc-switch-proxy.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now cc-switch-proxy
+#   journalctl --user -u cc-switch-proxy -f
+#
+# To keep it running while you are logged out: `loginctl enable-linger $USER`.
+# Edit --listen for LAN access (0.0.0.0:15721); remote clients then need a
+# client key (Settings → Routing → Remote access).
+
+[Unit]
+Description=CC Switch proxy (headless)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/cc-switch-cli proxy serve --listen 127.0.0.1:15721
+Environment=CC_SWITCH_LOG=info
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.cc-switch
+UMask=0077
+
+[Install]
+WantedBy=default.target
