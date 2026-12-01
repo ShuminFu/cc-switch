@@ -1,37 +1,5 @@
 use super::*;
 
-#[test]
-fn launch_config_file_is_private_and_sanitized() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = write_claude_config(
-        dir.path(),
-        "../evil id",
-        &[("ANTHROPIC_AUTH_TOKEN".into(), "sk-test".into())],
-    )
-    .unwrap();
-    let name = path.file_name().unwrap().to_string_lossy().to_string();
-    assert!(name.starts_with("claude____evil_id_"), "{name}");
-    assert_eq!(path.parent().unwrap(), dir.path());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-}
-
-#[test]
-fn dedupe_env_vars_keeps_first() {
-    let out = dedupe_env_vars(vec![
-        ("A".into(), "1".into()),
-        ("B".into(), "2".into()),
-        ("A".into(), "3".into()),
-    ]);
-    assert_eq!(
-        out,
-        vec![("A".into(), "1".into()), ("B".into(), "2".into())]
-    );
-}
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -64,26 +32,77 @@ fn test_build_exec_line() {
 
 #[test]
 fn test_build_provider_command_line_uses_user_shell_environment() {
+    let cli = "'claude' '--settings' '/tmp/claude config.json'";
     assert_eq!(
-        build_provider_command_line("/bin/zsh", "/tmp/claude config.json", None),
-        "'/bin/zsh' -lic 'claude --settings '\"'\"'/tmp/claude config.json'\"'\"''"
+        build_provider_command_line("/bin/zsh", cli, None),
+        r#"'/bin/zsh' -lic ''"'"'claude'"'"' '"'"'--settings'"'"' '"'"'/tmp/claude config.json'"'"''"#
     );
     assert_eq!(
-        build_provider_command_line(
-            "/bin/bash",
-            "/tmp/claude config.json",
-            Some(Path::new("/tmp/project"))
-        ),
-        r#"'/bin/bash' -ic 'cd '"'"'/tmp/project'"'"' && claude --settings '"'"'/tmp/claude config.json'"'"''"#
+        build_provider_command_line("/bin/bash", cli, Some(Path::new("/tmp/project"))),
+        r#"'/bin/bash' -ic 'cd '"'"'/tmp/project'"'"' && '"'"'claude'"'"' '"'"'--settings'"'"' '"'"'/tmp/claude config.json'"'"''"#
     );
     assert_eq!(
         build_provider_command_line(
             "/bin/sh",
-            "/tmp/claude config.json",
+            "'codex'",
             Some(Path::new("/tmp/project O'Brien"))
         ),
-        r#"'/bin/sh' -c 'cd '"'"'/tmp/project O'"'"'"'"'"'"'"'"'Brien'"'"' && claude --settings '"'"'/tmp/claude config.json'"'"''"#
+        r#"'/bin/sh' -c 'cd '"'"'/tmp/project O'"'"'"'"'"'"'"'"'Brien'"'"' && '"'"'codex'"'"''"#
     );
+}
+
+/// AG-03: the generated launcher runs the app's own CLI with the provider
+/// and removes the temp files on exit.
+#[test]
+fn posix_launcher_scripts_start_each_apps_cli() {
+    use crate::services::launch::LaunchPlan;
+    let script_file = Path::new("/tmp/cc_switch_launcher_1.sh");
+    for (app, program, env) in [
+        (AppType::Claude, "claude", vec![]),
+        (
+            AppType::Codex,
+            "codex",
+            vec![("CC_SWITCH_CODEX_API_KEY", "sk-x")],
+        ),
+        (AppType::Gemini, "gemini", vec![("GEMINI_API_KEY", "k")]),
+        (
+            AppType::GrokBuild,
+            "grok",
+            vec![("GROK_HOME", "/tmp/cc_switch_grok_1")],
+        ),
+    ] {
+        let plan = LaunchPlan {
+            app,
+            program: program.into(),
+            args: vec!["--flag".into()],
+            env: env
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            temp_paths: vec![PathBuf::from("/tmp/cc_switch_tmp 1")],
+        };
+        let script = build_posix_launcher_script(&plan, "/bin/bash", None, script_file);
+        assert!(script.starts_with("#!/usr/bin/env sh\ntrap "), "{script}");
+        assert!(
+            script.contains(&format!(
+                "'/bin/bash' -ic ''\"'\"'{program}'\"'\"' '\"'\"'--flag'\"'\"''"
+            )),
+            "{script}"
+        );
+        assert_eq!(program == "claude", script.contains("claude"), "{script}");
+        assert!(script.contains("cc_switch_tmp 1"));
+        for (k, _) in &plan.env {
+            assert!(script.contains(&format!("export {k}=")));
+            assert!(script.contains(&format!("unset {k}")));
+        }
+        let batch = build_windows_launcher_batch(&plan, Some(Path::new(r"C:\work dir")));
+        assert!(batch.starts_with("@echo off\r\ncd /d \"C:\\work dir\" || exit /b 1\r\n"));
+        assert!(
+            batch.contains(&format!("call {program} --flag\r\n")),
+            "{batch}"
+        );
+        assert!(batch.ends_with("del \"%~f0\" >nul 2>&1\r\n"));
+    }
 }
 
 #[test]

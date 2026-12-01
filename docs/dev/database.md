@@ -84,3 +84,9 @@ Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strin
 ## Prompt history (PL-14, v24)
 
 `prompt_versions(id, app_type, prompt_id, name, content, source, created_at)` keeps the edit history of every prompt (`dao/prompt_versions.rs`). `PromptService::upsert_prompt` appends a row per save (`source = edit`; a save identical to the newest version is collapsed), back-filling the live file appends `live`, restores append `restore`, and the v24 migration seeds one `initial` row per existing prompt. Only the newest 50 versions per prompt are kept. `created_at` is Unix **milliseconds**. `restore_prompt_version` rewrites the live prompt file with `atomic_write` *before* updating the row when the prompt is active, so a failed write leaves both unchanged.
+
+## Composed, shared and templated prompts (AG-13, AG-14, CA-13, v26)
+
+`prompts` gains `sort_index INTEGER` (order of composed prompts, `NULL` = by `created_at`), `target_apps TEXT` (JSON array of other app ids the prompt is also written to, `NULL` = own app only) and `templated BOOLEAN NOT NULL DEFAULT 0` (render `{{variables}}` at write time). The v26 migration only adds the columns (`add_column_if_missing`), so existing rows keep their meaning and single-prompt files are untouched. (v25 is reserved for a parallel branch; on this branch `24 → 25` is a no-op step.)
+
+Settings keys: `prompt_compose.<app>` (`"true"`: several prompts between `<!-- cc-switch:begin/end <id> -->` markers), `prompt_variables` (JSON map of global variables), `prompt_project_context` (JSON `{name, dir?, variables}` of the active project, set on profile activation). Version history keeps the template text, never the rendered file.

@@ -44,6 +44,9 @@ const MoreAppsPage = lazy(() =>
     default: m.MoreAppsPage,
   })),
 );
+const AgentConfigPage = lazy(
+  () => import("@/components/agentConfig/AgentConfigPage"),
+);
 const HermesMemoryPanel = lazy(
   () => import("@/components/hermes/HermesMemoryPanel"),
 );
@@ -99,6 +102,7 @@ export const VIEW_RENDERERS: Record<
   ),
   hermesMemory: () => <HermesMemoryPanel />,
   moreApps: () => <MoreAppsPage />,
+  agentConfig: (ctx) => <AgentConfigPage appId={ctx.sharedFeatureApp} />,
   skills: (ctx) => (
     <UnifiedSkillsPanel
       ref={ctx.refs.unifiedSkills}

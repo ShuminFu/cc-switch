@@ -32,12 +32,14 @@ impl ProxyService {
             ));
         }
 
+        crate::services::live_overlay::strip_claude_current(&mut value);
         Ok(value)
     }
 
     pub(crate) fn write_claude_live(&self, config: &Value) -> Result<(), String> {
         let path = get_claude_settings_path();
         let settings = crate::services::provider::sanitize_claude_settings_for_live(config);
+        let settings = crate::services::live_overlay::finalize_claude(&settings);
         write_json_file(&path, &settings).map_err(|e| format!("写入 Claude 配置失败: {e}"))
     }
 
@@ -184,8 +186,11 @@ impl ProxyService {
                     // switches from an API-key-backed official session to the
                     // built-in empty `codex-official` seed.
                     let config_path = get_codex_config_path();
-                    crate::config::write_text_file(&config_path, cfg)
-                        .map_err(|e| format!("写入 Codex config 失败: {e}"))?;
+                    crate::config::write_text_file(
+                        &config_path,
+                        &crate::services::live_overlay::finalize_codex(cfg),
+                    )
+                    .map_err(|e| format!("写入 Codex config 失败: {e}"))?;
                 } else {
                     crate::codex_config::write_codex_live_atomic(auth, Some(cfg))
                         .map_err(|e| format!("写入 Codex 配置失败: {e}"))?;
@@ -198,8 +203,11 @@ impl ProxyService {
             }
             (None, Some(cfg)) => {
                 let config_path = get_codex_config_path();
-                crate::config::write_text_file(&config_path, cfg)
-                    .map_err(|e| format!("写入 Codex config 失败: {e}"))?;
+                crate::config::write_text_file(
+                    &config_path,
+                    &crate::services::live_overlay::finalize_codex(cfg),
+                )
+                .map_err(|e| format!("写入 Codex config 失败: {e}"))?;
             }
             (None, None) => {}
         }

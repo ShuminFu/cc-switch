@@ -55,6 +55,7 @@ fn prompt_restores_after_delete() {
             enabled: false,
             created_at: Some(1),
             updated_at: Some(2),
+            ..Default::default()
         };
         state.db.save_prompt("claude", &prompt).unwrap();
         PromptService::delete_prompt(state, AppType::Claude, "p1").unwrap();
@@ -232,6 +233,7 @@ fn restore_refuses_to_overwrite_an_existing_item() {
             enabled: false,
             created_at: None,
             updated_at: None,
+            ..Default::default()
         };
         state.db.save_prompt("codex", &prompt).unwrap();
         PromptService::delete_prompt(state, AppType::Codex, "dup").unwrap();

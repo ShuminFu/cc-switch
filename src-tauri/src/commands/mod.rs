@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 mod activity;
+mod agent_config;
 mod apps;
 mod auth;
 mod balance;
@@ -51,6 +52,7 @@ mod webdav_sync;
 mod workspace;
 
 pub use activity::*;
+pub use agent_config::*;
 pub use apps::*;
 pub use auth::*;
 pub use balance::*;

@@ -33,7 +33,8 @@ CC Switch User Manual
 │   ├── 3.4 Session Manager
 │   ├── 3.5 Workspace & Memory
 │   ├── 3.6 Projects
-│   └── 3.7 Project Sharing & Directory Activation
+│   ├── 3.7 Project Sharing & Directory Activation
+│   └── 3.8 Hooks, Permissions & Codex Profiles
 │
 ├── 4. Proxy & High Availability
 │   ├── 4.1 Proxy Service
@@ -101,6 +102,7 @@ CC Switch User Manual
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | Workspace files and daily memory (OpenClaw) |
 | [3.6-projects.md](./3-extensions/3.6-projects.md) | Projects: switch provider / MCP / Skills / memory snapshots |
 | [3.7-project-sharing.md](./3-extensions/3.7-project-sharing.md) | Share projects as JSON, `.cc-switch.toml` and shell hooks for per-directory activation |
+| [3.8-hooks-permissions.md](./3-extensions/3.8-hooks-permissions.md) | Claude Code hooks, permission / sandbox presets, Codex profiles |
 
 ### 4. Proxy & High Availability
 

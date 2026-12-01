@@ -9,6 +9,8 @@ pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Re
         AppType::Claude => {
             let path = get_claude_settings_path();
             let settings = sanitize_claude_settings_for_live(&provider.settings_config);
+            // ADR-0015: managed hooks / permission presets survive the rewrite.
+            let settings = crate::services::live_overlay::finalize_claude(&settings);
             write_json_file(&path, &settings)?;
         }
         AppType::ClaudeDesktop => {
@@ -327,7 +329,9 @@ pub fn read_live_settings(app_type: AppType) -> Result<Value, AppError> {
                     "Claude settings file is missing",
                 ));
             }
-            read_json_file(&path)
+            let mut value: Value = read_json_file(&path)?;
+            crate::services::live_overlay::strip_claude_current(&mut value);
+            Ok(value)
         }
         AppType::ClaudeDesktop => Err(AppError::localized(
             "claude_desktop.live.read_unsupported",

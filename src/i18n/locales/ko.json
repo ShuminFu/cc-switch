@@ -1099,7 +1099,13 @@
       }
     },
     "contentSearchOff": "메시지 검색이 꺼져 있어 제목과 디렉터리만 검색합니다.",
-    "contentSearchEnable": "켜기"
+    "contentSearchEnable": "켜기",
+    "resumeWithProvider": {
+      "title": "공급자를 선택해 재개…",
+      "launched": "{{name}}(으)로 재개합니다 (활성 공급자는 그대로)",
+      "failed": "재개할 수 없습니다: {{error}}",
+      "none": "이 앱의 공급자가 없습니다"
+    }
   },
   "console": {
     "providerSwitchReceived": "공급자 전환 이벤트 수신:",
@@ -2282,6 +2288,34 @@
         "restore": "복원됨",
         "initial": "기록 사용 전 내용"
       }
+    },
+    "compose": {
+      "label": "여러 프롬프트 조합",
+      "hint": "활성화된 프롬프트는 마커 사이에 기록되며, 파일에 직접 작성한 텍스트는 유지됩니다.",
+      "enabledCount": "프롬프트 {{count}}개 활성화됨",
+      "failed": "프롬프트 조합을 업데이트할 수 없습니다",
+      "moveUp": "위로 이동",
+      "moveDown": "아래로 이동"
+    },
+    "variables": {
+      "open": "변수",
+      "title": "프롬프트 변수",
+      "description": "템플릿으로 표시된 프롬프트의 {{placeholder}} 자리표시자에 들어갈 값입니다. 프롬프트 파일을 쓸 때 적용되며 라이브러리에는 템플릿이 남습니다.",
+      "global": "전역 변수 (한 줄에 하나, 이름 = 값)",
+      "builtins": "기본 제공: {{builtins}}. 기본값: {{withDefault}}.",
+      "project": "활성 프로젝트: {{name}} (.cc-switch.toml [variables] 값이 우선)",
+      "noProject": "활성 프로젝트 없음: {{projectName}}에는 기본값이나 프로젝트 활성화가 필요합니다.",
+      "saved": "변수를 저장했습니다",
+      "failed": "변수를 저장할 수 없습니다",
+      "badge": "템플릿",
+      "useInPrompt": "이 프롬프트에서 변수 사용",
+      "syntax": "{{plain}} 또는 {{withDefault}}으로 작성하세요. {{escape}} 는 중괄호를 그대로 둡니다. 정의되지 않은 변수가 있으면 쓰기가 중단됩니다."
+    },
+    "shared": {
+      "from": "{{app}}에서 공유됨",
+      "to": "{{apps}}에도 기록",
+      "label": "다음에도 기록",
+      "hint": "선택한 각 앱의 프롬프트 파일에도 (CC Switch 마커 사이에) 기록됩니다."
     }
   },
   "profiles": {
@@ -3948,6 +3982,66 @@
       "import": "앱에서 가져오기",
       "imported": "서버 {{count}}개를 가져왔습니다",
       "synced": "MCP 서버를 업데이트했습니다"
+    }
+  },
+  "agentConfig": {
+    "title": "훅 및 권한",
+    "description": "공급자와 함께 CLI 자체 설정에 저장되는 항목입니다. 공급자를 전환하거나 프록시를 사용할 때도 CC Switch가 유지합니다.",
+    "unsupported": "이 앱에는 관리할 항목이 없습니다.",
+    "hooks": {
+      "title": "Claude Code 훅",
+      "description": "이벤트 발생 시 Claude Code가 실행하는 명령으로, {{path}}의 hooks 블록에 기록됩니다.",
+      "add": "훅 추가",
+      "saved": "훅을 저장했습니다",
+      "deleted": "훅을 삭제했습니다",
+      "empty": "CC Switch가 관리하는 훅이 아직 없습니다.",
+      "enabled": "활성화됨",
+      "test": "샘플 데이터로 테스트",
+      "timedOut": "시간 초과",
+      "exitCode": "종료 코드 {{code}}, {{ms}}ms",
+      "blocking": "작업을 차단함 (종료 코드 2)",
+      "unmanaged": "직접 작성한 훅",
+      "unmanagedHint": "그대로 유지됩니다. 가져오면 여기서 활성화, 비활성화, 테스트할 수 있습니다.",
+      "adopt": "가져오기",
+      "adopted": "훅을 가져왔습니다",
+      "event": "이벤트",
+      "matcher": "도구 매처",
+      "timeout": "제한 시간(초)",
+      "command": "명령"
+    },
+    "presets": {
+      "title": "권한 프리셋",
+      "claudeHint": "Claude Code 권한에 allow / deny / ask 규칙을 전역 또는 프로젝트별(.claude/settings.local.json)로 추가합니다. 프리셋을 제거하면 파일이 복원됩니다.",
+      "codexHint": "config.toml의 Codex approval_policy와 sandbox_mode를 설정합니다. 제거하면 이전 값이 복원됩니다.",
+      "active": "적용 중",
+      "remove": "제거",
+      "applyGlobal": "전역 적용",
+      "applyProject": "프로젝트에 적용…",
+      "projects": "프리셋이 적용된 프로젝트",
+      "reviewTitle": "권한 변경 검토",
+      "applied": "프리셋을 적용했습니다",
+      "removed": "프리셋을 제거했습니다",
+      "items": {
+        "read-only-review": {
+          "name": "읽기 전용 검토",
+          "description": "읽기와 검색은 자유롭게, 편집은 거부, 셸과 웹 접근은 먼저 묻습니다."
+        },
+        "trusted-repo": {
+          "name": "신뢰하는 저장소",
+          "description": "편집과 일반 git 명령 허용, .env와 rm -rf 거부, push는 묻습니다."
+        },
+        "ci": {
+          "name": "CI",
+          "description": "작업 공간 안에서 묻지 않고 실행, 네트워크 요청과 git push는 거부합니다."
+        }
+      }
+    },
+    "codexProfiles": {
+      "title": "Codex 프로필",
+      "description": "공급자를 codex --profile cc-<이름>으로 노출합니다. 기본 공급자는 그대로이며 API 키는 표시된 환경 변수에서 읽습니다.",
+      "empty": "Codex 공급자가 아직 없습니다.",
+      "expose": "{{name}}을(를) Codex 프로필로 노출",
+      "envKey": "API 키: ${{name}}"
     }
   }
 }

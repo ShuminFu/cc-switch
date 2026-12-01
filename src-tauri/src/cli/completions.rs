@@ -7,7 +7,7 @@
 const APPS: &str = "claude claude-desktop codex gemini grokbuild opencode openclaw hermes";
 const SHELLS: &str = "bash zsh fish pwsh";
 const SCOPES: &str = "claude codex claude-desktop";
-const COMMANDS: &str = "status list switch profile proxy usage hook completions help";
+const COMMANDS: &str = "status list switch run profile proxy usage hook completions help";
 const FLAGS: &str = "--json --yes --quiet --direct --remote --scope --help --version";
 
 fn bash() -> String {

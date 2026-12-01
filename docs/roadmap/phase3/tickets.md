@@ -511,8 +511,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] The global live config is unchanged after `run` (test).
-- [ ] Exit code and signals pass through; temp files are gone after normal exit and Ctrl-C.
+- [x] The global live config is unchanged after `run` (test).
+- [x] Exit code and signals pass through; temp files are gone after normal exit and Ctrl-C.
 
 **Depends on:** —
 
@@ -533,8 +533,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] For each of the four apps the generated command line is covered by a quoting test per OS.
-- [ ] Opening a Codex terminal no longer starts `claude`.
+- [x] For each of the four apps the generated command line is covered by a quoting test per OS.
+- [x] Opening a Codex terminal no longer starts `claude`.
 
 **Depends on:** AG-02
 
@@ -555,8 +555,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] `codex --profile cc-<slug>` uses that provider while the default provider is unchanged (fixture test on the TOML).
-- [ ] Removing the provider removes its profile; user-written profiles are untouched.
+- [x] `codex --profile cc-<slug>` uses that provider while the default provider is unchanged (fixture test on the TOML).
+- [x] Removing the provider removes its profile; user-written profiles are untouched.
 
 **Depends on:** —
 
@@ -577,8 +577,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Hooks survive provider switches and proxy takeover (round-trip test).
-- [ ] A disabled hook is removed from the live file and restored on enable.
+- [x] Hooks survive provider switches and proxy takeover (round-trip test).
+- [x] A disabled hook is removed from the live file and restored on enable.
 
 **Depends on:** —
 
@@ -642,8 +642,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Applying then removing a preset restores the previous file exactly.
-- [ ] The diff dialog shows the permission changes before writing.
+- [x] Applying then removing a preset restores the previous file exactly.
+- [x] The diff dialog shows the permission changes before writing.
 
 **Depends on:** —
 
@@ -664,7 +664,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Resuming with provider B leaves the live config on provider A (test with the runner stubbed).
+- [x] Resuming with provider B leaves the live config on provider A (test with the runner stubbed).
 
 **Depends on:** AG-02
 
@@ -750,8 +750,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Hand-written text outside the markers is preserved across enable/disable (test).
-- [ ] Existing single-prompt users see no change after upgrade.
+- [x] Hand-written text outside the markers is preserved across enable/disable (test).
+- [x] Existing single-prompt users see no change after upgrade.
 
 **Depends on:** —
 
@@ -772,7 +772,7 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Editing a shared prompt updates every targeted file in one staged apply (`config::apply_staged`).
+- [x] Editing a shared prompt updates every targeted file in one staged apply (`config::apply_staged`).
 
 **Depends on:** AG-13
 
@@ -793,8 +793,8 @@ Prefixes: **CA** carry-over & gaps from phase 2 (STATUS notes, ADR known limits)
 
 **Acceptance criteria**
 
-- [ ] Unknown variables block the write with a coded error naming them.
-- [ ] Version history (v24) stores templates, not rendered text.
+- [x] Unknown variables block the write with a coded error naming them.
+- [x] Version history (v24) stores templates, not rendered text.
 
 **Depends on:** AG-13
 

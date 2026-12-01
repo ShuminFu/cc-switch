@@ -1099,7 +1099,13 @@
       }
     },
     "contentSearchOff": "Die Nachrichtensuche ist aus, daher werden nur Titel und Verzeichnisse durchsucht.",
-    "contentSearchEnable": "Einschalten"
+    "contentSearchEnable": "Einschalten",
+    "resumeWithProvider": {
+      "title": "Mit Anbieter fortsetzen…",
+      "launched": "Wird mit {{name}} fortgesetzt (der aktive Anbieter bleibt unverändert)",
+      "failed": "Fortsetzen fehlgeschlagen: {{error}}",
+      "none": "Keine Anbieter für diese App"
+    }
   },
   "console": {
     "providerSwitchReceived": "Anbieterwechsel-Ereignis empfangen:",
@@ -2282,6 +2288,34 @@
         "restore": "Wiederhergestellt",
         "initial": "Vor Aktivierung des Verlaufs"
       }
+    },
+    "compose": {
+      "label": "Mehrere Prompts kombinieren",
+      "hint": "Aktivierte Prompts werden zwischen Markierungen geschrieben; dein eigener Text in der Datei bleibt erhalten.",
+      "enabledCount": "{{count}} Prompts aktiviert",
+      "failed": "Die Prompt-Zusammenstellung konnte nicht aktualisiert werden",
+      "moveUp": "Nach oben",
+      "moveDown": "Nach unten"
+    },
+    "variables": {
+      "open": "Variablen",
+      "title": "Prompt-Variablen",
+      "description": "Werte für {{placeholder}}-Platzhalter in Prompts, die als Vorlage markiert sind. Sie werden beim Schreiben der Prompt-Datei eingesetzt; die Bibliothek behält die Vorlage.",
+      "global": "Globale Variablen (eine Zeile pro Name = Wert)",
+      "builtins": "Eingebaut: {{builtins}}. Standardwerte: {{withDefault}}.",
+      "project": "Aktives Projekt: {{name}} (Werte aus .cc-switch.toml [variables] haben Vorrang)",
+      "noProject": "Kein aktives Projekt: {{projectName}} braucht einen Standardwert oder eine Projektaktivierung.",
+      "saved": "Variablen gespeichert",
+      "failed": "Variablen konnten nicht gespeichert werden",
+      "badge": "Vorlage",
+      "useInPrompt": "Variablen in diesem Prompt verwenden",
+      "syntax": "Schreibe {{plain}} oder {{withDefault}}; {{escape}} lässt geschweifte Klammern stehen. Unbekannte Variablen verhindern das Schreiben."
+    },
+    "shared": {
+      "from": "Geteilt aus {{app}}",
+      "to": "Auch in {{apps}}",
+      "label": "Auch schreiben in",
+      "hint": "Der Prompt wird zusätzlich in die Prompt-Datei jeder ausgewählten App geschrieben (zwischen CC-Switch-Markierungen)."
     }
   },
   "profiles": {
@@ -3948,6 +3982,66 @@
       "import": "Aus der App importieren",
       "imported": "{{count}} Server importiert",
       "synced": "MCP-Server aktualisiert"
+    }
+  },
+  "agentConfig": {
+    "title": "Hooks & Berechtigungen",
+    "description": "Einstellungen, die neben dem Anbieter in der eigenen Konfiguration der CLI liegen. CC Switch behält sie beim Anbieterwechsel und bei Proxy-Nutzung bei.",
+    "unsupported": "Für diese App gibt es nichts zu verwalten.",
+    "hooks": {
+      "title": "Claude-Code-Hooks",
+      "description": "Befehle, die Claude Code bei Ereignissen ausführt, im hooks-Block von {{path}}.",
+      "add": "Hook hinzufügen",
+      "saved": "Hook gespeichert",
+      "deleted": "Hook gelöscht",
+      "empty": "Noch keine von CC Switch verwalteten Hooks.",
+      "enabled": "Aktiviert",
+      "test": "Mit Beispieldaten testen",
+      "timedOut": "Zeitüberschreitung",
+      "exitCode": "Exit-Code {{code}} in {{ms}} ms",
+      "blocking": "blockiert die Aktion (Exit-Code 2)",
+      "unmanaged": "Von Hand geschriebene Hooks",
+      "unmanagedHint": "Diese bleiben unverändert. Übernimm einen, um ihn hier zu aktivieren, zu deaktivieren oder zu testen.",
+      "adopt": "Übernehmen",
+      "adopted": "Hook übernommen",
+      "event": "Ereignis",
+      "matcher": "Tool-Matcher",
+      "timeout": "Timeout (s)",
+      "command": "Befehl"
+    },
+    "presets": {
+      "title": "Berechtigungsvorlagen",
+      "claudeHint": "Fügt allow-/deny-/ask-Regeln zu den Claude-Code-Berechtigungen hinzu, global oder für ein Projekt (.claude/settings.local.json). Entfernen stellt die Datei wieder her.",
+      "codexHint": "Setzt Codex approval_policy und sandbox_mode in config.toml. Entfernen stellt die vorherigen Werte wieder her.",
+      "active": "Aktiv",
+      "remove": "Entfernen",
+      "applyGlobal": "Global anwenden",
+      "applyProject": "Auf ein Projekt anwenden…",
+      "projects": "Projekte mit Vorlage",
+      "reviewTitle": "Berechtigungsänderungen prüfen",
+      "applied": "Vorlage angewendet",
+      "removed": "Vorlage entfernt",
+      "items": {
+        "read-only-review": {
+          "name": "Nur-Lese-Review",
+          "description": "Lesen und Suchen frei; Bearbeiten verboten, Shell und Webzugriff fragen nach."
+        },
+        "trusted-repo": {
+          "name": "Vertrauenswürdiges Repo",
+          "description": "Bearbeiten und gängige git-Befehle erlaubt; .env-Dateien und rm -rf verboten; push fragt nach."
+        },
+        "ci": {
+          "name": "CI",
+          "description": "Läuft ohne Rückfragen im Workspace; Netzwerkabrufe und git push verboten."
+        }
+      }
+    },
+    "codexProfiles": {
+      "title": "Codex-Profile",
+      "description": "Stellt einen Anbieter als codex --profile cc-<Name> bereit. Der Standardanbieter bleibt; der API-Schlüssel wird aus der angezeigten Umgebungsvariable gelesen.",
+      "empty": "Noch keine Codex-Anbieter.",
+      "expose": "{{name}} als Codex-Profil bereitstellen",
+      "envKey": "API-Schlüssel aus ${{name}}"
     }
   }
 }

@@ -1099,7 +1099,13 @@
       }
     },
     "contentSearchOff": "A pesquisa nas mensagens está desativada, então só títulos e diretórios são pesquisados.",
-    "contentSearchEnable": "Ativar"
+    "contentSearchEnable": "Ativar",
+    "resumeWithProvider": {
+      "title": "Retomar com provedor…",
+      "launched": "Retomando com {{name}} (o provedor ativo não muda)",
+      "failed": "Não foi possível retomar: {{error}}",
+      "none": "Nenhum provedor para este app"
+    }
   },
   "console": {
     "providerSwitchReceived": "Evento de troca de provedor recebido:",
@@ -2282,6 +2288,34 @@
         "restore": "Restaurada",
         "initial": "Antes de ativar o histórico"
       }
+    },
+    "compose": {
+      "label": "Combinar vários prompts",
+      "hint": "Os prompts ativados são gravados entre marcadores; seu próprio texto no arquivo é mantido.",
+      "enabledCount": "{{count}} prompts ativados",
+      "failed": "Não foi possível atualizar a combinação de prompts",
+      "moveUp": "Mover para cima",
+      "moveDown": "Mover para baixo"
+    },
+    "variables": {
+      "open": "Variáveis",
+      "title": "Variáveis de prompt",
+      "description": "Valores para os marcadores {{placeholder}} em prompts marcados como modelo. São aplicados ao gravar o arquivo; a biblioteca mantém o modelo.",
+      "global": "Variáveis globais (uma linha nome = valor)",
+      "builtins": "Embutidas: {{builtins}}. Padrões: {{withDefault}}.",
+      "project": "Projeto ativo: {{name}} (valores de .cc-switch.toml [variables] têm prioridade)",
+      "noProject": "Nenhum projeto ativo: {{projectName}} precisa de um padrão ou de um projeto ativado.",
+      "saved": "Variáveis salvas",
+      "failed": "Não foi possível salvar as variáveis",
+      "badge": "Modelo",
+      "useInPrompt": "Usar variáveis neste prompt",
+      "syntax": "Escreva {{plain}} ou {{withDefault}}; {{escape}} mantém as chaves literais. Variáveis desconhecidas bloqueiam a gravação."
+    },
+    "shared": {
+      "from": "Compartilhado de {{app}}",
+      "to": "Também em {{apps}}",
+      "label": "Gravar também em",
+      "hint": "O prompt também é gravado no arquivo de prompt de cada app escolhido (entre marcadores do CC Switch)."
     }
   },
   "profiles": {
@@ -3948,6 +3982,66 @@
       "import": "Importar do app",
       "imported": "{{count}} servidores importados",
       "synced": "Servidores MCP atualizados"
+    }
+  },
+  "agentConfig": {
+    "title": "Hooks e permissões",
+    "description": "Configurações que ficam na própria configuração da CLI ao lado do provedor. O CC Switch as mantém ao trocar de provedor e com o proxy.",
+    "unsupported": "Nada para gerenciar neste app.",
+    "hooks": {
+      "title": "Hooks do Claude Code",
+      "description": "Comandos que o Claude Code executa em eventos, gravados no bloco hooks de {{path}}.",
+      "add": "Adicionar hook",
+      "saved": "Hook salvo",
+      "deleted": "Hook excluído",
+      "empty": "Ainda não há hooks gerenciados pelo CC Switch.",
+      "enabled": "Ativado",
+      "test": "Testar com dados de exemplo",
+      "timedOut": "Tempo esgotado",
+      "exitCode": "Código de saída {{code}} em {{ms}} ms",
+      "blocking": "bloqueia a ação (código de saída 2)",
+      "unmanaged": "Hooks escritos à mão",
+      "unmanagedHint": "Eles ficam como estão. Adote um para ativá-lo, desativá-lo ou testá-lo aqui.",
+      "adopt": "Adotar",
+      "adopted": "Hook adotado",
+      "event": "Evento",
+      "matcher": "Filtro de ferramenta",
+      "timeout": "Tempo limite (s)",
+      "command": "Comando"
+    },
+    "presets": {
+      "title": "Predefinições de permissão",
+      "claudeHint": "Adiciona regras allow / deny / ask às permissões do Claude Code, globalmente ou para um projeto (.claude/settings.local.json). Remover restaura o arquivo.",
+      "codexHint": "Define approval_policy e sandbox_mode do Codex no config.toml. Remover restaura os valores anteriores.",
+      "active": "Ativa",
+      "remove": "Remover",
+      "applyGlobal": "Aplicar globalmente",
+      "applyProject": "Aplicar a um projeto…",
+      "projects": "Projetos com predefinição",
+      "reviewTitle": "Revisar mudanças de permissão",
+      "applied": "Predefinição aplicada",
+      "removed": "Predefinição removida",
+      "items": {
+        "read-only-review": {
+          "name": "Revisão somente leitura",
+          "description": "Ler e pesquisar livremente; edições negadas, shell e acesso web perguntam antes."
+        },
+        "trusted-repo": {
+          "name": "Repositório confiável",
+          "description": "Edições e comandos git comuns permitidos; .env e rm -rf negados; push pergunta."
+        },
+        "ci": {
+          "name": "CI",
+          "description": "Executa sem perguntas dentro do workspace; acessos de rede e git push negados."
+        }
+      }
+    },
+    "codexProfiles": {
+      "title": "Perfis do Codex",
+      "description": "Expõe um provedor como codex --profile cc-<nome>. O provedor padrão não muda; a chave de API é lida da variável de ambiente indicada.",
+      "empty": "Ainda não há provedores do Codex.",
+      "expose": "Expor {{name}} como perfil do Codex",
+      "envKey": "Chave de API de ${{name}}"
     }
   }
 }

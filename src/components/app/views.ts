@@ -21,6 +21,7 @@ export const VIEW_IDS = [
   "openclawAgents",
   "hermesMemory",
   "moreApps",
+  "agentConfig",
 ] as const;
 
 export type View = (typeof VIEW_IDS)[number];
@@ -49,6 +50,7 @@ export const VIEW_META: Record<View, ViewMeta> = {
   openclawAgents: { titleKey: "openclaw.agents.title" },
   hermesMemory: { titleKey: "hermes.memory.title" },
   moreApps: { titleKey: "moreApps.title" },
+  agentConfig: { titleKey: "agentConfig.title" },
 };
 
 export function isView(value: unknown): value is View {
@@ -90,6 +92,8 @@ export function isViewAvailable(
       return activeApp === "openclaw";
     case "hermesMemory":
       return activeApp === "hermes";
+    case "agentConfig":
+      return activeApp === "claude" || activeApp === "codex";
     default:
       return true;
   }

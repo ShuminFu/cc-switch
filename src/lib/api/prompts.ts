@@ -1,8 +1,9 @@
 import { commands } from "@/types/generated/commands";
 import type { PromptVersion } from "@/types/generated/PromptVersion";
+import type { PromptSettings } from "@/types/generated/PromptSettings";
 import type { AppId } from "./types";
 
-export type { PromptVersion };
+export type { PromptVersion, PromptSettings };
 
 export interface Prompt {
   id: string;
@@ -12,6 +13,14 @@ export interface Prompt {
   enabled: boolean;
   createdAt?: number;
   updatedAt?: number;
+  /** AG-13: position among composed prompts (lower first). */
+  sortIndex?: number;
+  /** AG-14: other apps this prompt is also written to. */
+  targetApps?: string[];
+  /** CA-13: render {{variables}} when writing the file. */
+  templated?: boolean;
+  /** AG-14: set when the prompt belongs to another app and is shared. */
+  ownerApp?: string;
 }
 
 export const promptsApi = {
@@ -55,5 +64,29 @@ export const promptsApi = {
 
   async getCurrentFileContent(app: AppId): Promise<string | null> {
     return await commands.getCurrentPromptFileContent({ app });
+  },
+
+  /** AG-13: enable / disable one prompt without touching the others. */
+  setEnabled(app: AppId, id: string, enabled: boolean): Promise<void> {
+    return commands.setPromptEnabled({ app, id, enabled });
+  },
+
+  /** AG-13: order of the composed prompts. */
+  reorder(app: AppId, ids: string[]): Promise<void> {
+    return commands.reorderPrompts({ app, ids });
+  },
+
+  /** AG-13: composition mode on / off. */
+  setCompose(app: AppId, enabled: boolean): Promise<void> {
+    return commands.setPromptCompose({ app, enabled });
+  },
+
+  getSettings(app: AppId): Promise<PromptSettings> {
+    return commands.getPromptSettings({ app });
+  },
+
+  /** CA-13: global prompt variables. */
+  setVariables(variables: Record<string, string>): Promise<void> {
+    return commands.setPromptVariables({ variables });
   },
 };

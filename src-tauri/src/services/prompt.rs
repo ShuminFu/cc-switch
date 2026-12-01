@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
 use indexmap::IndexMap;
 
 use crate::app_config::AppType;
@@ -6,6 +9,7 @@ use crate::database::PromptVersion;
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::prompt_files::prompt_file_path;
+use crate::services::{prompt_compose, prompt_vars};
 use crate::store::AppState;
 
 /// 安全地获取当前 Unix 时间戳
@@ -26,17 +30,51 @@ impl PromptService {
         state.db.get_prompts(app.as_str())
     }
 
+    /// AG-14: the app's own prompts plus prompts of other apps shared with
+    /// it (marked with `owner_app`), for the prompt list.
+    pub fn list_for_app(
+        state: &AppState,
+        app: AppType,
+    ) -> Result<IndexMap<String, Prompt>, AppError> {
+        let mut out = state.db.get_prompts(app.as_str())?;
+        for (owner, prompt) in shared_from_others(state, &app)? {
+            if !out.contains_key(&prompt.id) {
+                let mut prompt = prompt;
+                prompt.owner_app = Some(owner);
+                out.insert(prompt.id.clone(), prompt);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn upsert_prompt(
         state: &AppState,
         app: AppType,
         _id: &str,
         prompt: Prompt,
     ) -> Result<(), AppError> {
-        // 检查是否为已启用的提示词
-        let is_enabled = prompt.enabled;
+        let mut prompt = prompt;
+        prompt.owner_app = None;
+        prompt.target_apps = normalize_targets(&app, prompt.target_apps.take())?;
+        let previous = state.db.get_prompts(app.as_str())?.shift_remove(&prompt.id);
+        // CA-13: an enabled template must render for every app it is written to.
+        if prompt.enabled && prompt.templated {
+            for target in prompt.apps(app.as_str()) {
+                prompt_vars::render(&state.db, &target, &prompt.content)?;
+            }
+        }
+        let mut affected = prompt.apps(app.as_str());
+        if let Some(prev) = &previous {
+            for a in prev.apps(app.as_str()) {
+                if !affected.contains(&a) {
+                    affected.push(a);
+                }
+            }
+        }
 
         state.db.save_prompt(app.as_str(), &prompt)?;
-        // PL-14: keep the edit history (identical saves are collapsed).
+        // PL-14: keep the edit history (identical saves are collapsed). The
+        // template is stored, never the rendered text (CA-13).
         state.db.add_prompt_version(
             app.as_str(),
             &prompt.id,
@@ -45,25 +83,17 @@ impl PromptService {
             "edit",
         )?;
 
-        if is_enabled {
-            // 启用提示词：写入内容到文件
-            let target_path = prompt_file_path(&app)?;
-            write_text_file(&target_path, &prompt.content)?;
-        } else {
-            // 禁用提示词：检查是否还有其他已启用的提示词
-            let prompts = state.db.get_prompts(app.as_str())?;
-            let any_enabled = prompts.values().any(|p| p.enabled);
-
-            if !any_enabled {
-                // 所有提示词都已禁用，清空文件
-                let target_path = prompt_file_path(&app)?;
-                if target_path.exists() {
-                    write_text_file(&target_path, "")?;
-                }
+        let touches_files = prompt.enabled || previous.as_ref().is_some_and(|p| p.enabled);
+        if !touches_files {
+            // Legacy behaviour: with no prompt enabled the file is cleared;
+            // otherwise saving a disabled prompt leaves the file alone.
+            if enabled_for(state, &app)?.is_empty() && !compose_active(state, &app)? {
+                return write_apps(state, &[app.as_str().to_string()]);
             }
+            return Ok(());
         }
-
-        Ok(())
+        // AG-14: every targeted file changes in one staged apply.
+        write_apps(state, &affected)
     }
 
     pub fn delete_prompt(state: &AppState, app: AppType, id: &str) -> Result<(), AppError> {
@@ -83,8 +113,10 @@ impl PromptService {
 
     pub fn enable_prompt(state: &AppState, app: AppType, id: &str) -> Result<(), AppError> {
         // 回填当前 live 文件内容到已启用的提示词，或创建备份
+        // (legacy single-prompt files only: composed files keep user text
+        // outside the markers, AG-13).
         let target_path = prompt_file_path(&app)?;
-        if target_path.exists() {
+        if target_path.exists() && !compose_active(state, &app)? {
             if let Ok(live_content) = std::fs::read_to_string(&target_path) {
                 if !live_content.trim().is_empty() {
                     let mut prompts = state.db.get_prompts(app.as_str())?;
@@ -129,6 +161,7 @@ impl PromptService {
                                 enabled: false,
                                 created_at: Some(timestamp),
                                 updated_at: Some(timestamp),
+                                ..Default::default()
                             };
                             log::info!("回填 live 提示词内容，创建备份: {backup_id}");
                             state.db.save_prompt(app.as_str(), &backup_prompt)?;
@@ -140,17 +173,27 @@ impl PromptService {
 
         // 启用目标提示词并写入文件
         let mut prompts = state.db.get_prompts(app.as_str())?;
-
-        for prompt in prompts.values_mut() {
-            prompt.enabled = false;
+        let target = prompts
+            .get(id)
+            .cloned()
+            .ok_or_else(|| AppError::InvalidInput(format!("提示词 {id} 不存在")))?;
+        if target.templated {
+            for a in target.apps(app.as_str()) {
+                prompt_vars::render(&state.db, &a, &target.content)?;
+            }
         }
 
-        if let Some(prompt) = prompts.get_mut(id) {
-            prompt.enabled = true;
-            write_text_file(&target_path, &prompt.content)?; // 原子写入
-            state.db.save_prompt(app.as_str(), prompt)?;
-        } else {
-            return Err(AppError::InvalidInput(format!("提示词 {id} 不存在")));
+        let mut affected = vec![app.as_str().to_string()];
+        for prompt in prompts.values_mut() {
+            let enable = prompt.id == id;
+            if prompt.enabled != enable || enable {
+                for a in prompt.apps(app.as_str()) {
+                    if !affected.contains(&a) {
+                        affected.push(a);
+                    }
+                }
+            }
+            prompt.enabled = enable;
         }
 
         // Save all prompts to disable others
@@ -158,7 +201,144 @@ impl PromptService {
             state.db.save_prompt(app.as_str(), prompt)?;
         }
 
+        write_apps(state, &affected)
+    }
+
+    /// AG-13: enable or disable one prompt without touching the others
+    /// (composition mode).
+    pub fn set_enabled(
+        state: &AppState,
+        app: AppType,
+        id: &str,
+        enabled: bool,
+    ) -> Result<(), AppError> {
+        let mut prompt = state
+            .db
+            .get_prompts(app.as_str())?
+            .shift_remove(id)
+            .ok_or_else(|| AppError::InvalidInput(format!("提示词 {id} 不存在")))?;
+        if enabled && prompt.templated {
+            for a in prompt.apps(app.as_str()) {
+                prompt_vars::render(&state.db, &a, &prompt.content)?;
+            }
+        }
+        if enabled && !compose_active(state, &app)? {
+            set_compose_flag(state, &app, true)?;
+            prepare_compose(state, &app)?;
+        }
+        prompt.enabled = enabled;
+        state.db.save_prompt(app.as_str(), &prompt)?;
+        write_apps(state, &prompt.apps(app.as_str()))
+    }
+
+    /// AG-13: order of the composed prompts (ids first to last).
+    pub fn reorder(state: &AppState, app: AppType, ids: &[String]) -> Result<(), AppError> {
+        let prompts = state.db.get_prompts(app.as_str())?;
+        for (i, id) in ids.iter().enumerate() {
+            if let Some(p) = prompts.get(id) {
+                let mut p = p.clone();
+                p.sort_index = Some(i as i64);
+                state.db.save_prompt(app.as_str(), &p)?;
+            }
+        }
+        write_apps(state, &[app.as_str().to_string()])
+    }
+
+    /// AG-13: turn composition on (several prompts, user text kept) or off
+    /// (one prompt owns the whole file, as before). Turning it off keeps the
+    /// first enabled prompt; text outside the markers is saved as a prompt.
+    pub fn set_compose(state: &AppState, app: AppType, on: bool) -> Result<(), AppError> {
+        if on {
+            if !compose_active(state, &app)? {
+                prepare_compose(state, &app)?;
+            }
+            set_compose_flag(state, &app, true)?;
+            return write_apps(state, &[app.as_str().to_string()]);
+        }
+        if shared_from_others(state, &app)?
+            .iter()
+            .any(|(_, p)| p.enabled)
+        {
+            return Err(AppError::localized(
+                "prompt.compose_required",
+                "有其他应用共享的提示词已启用，需要保持组合模式",
+                "A prompt shared from another app is enabled; composition must stay on",
+            ));
+        }
+        let path = prompt_file_path(&app)?;
+        let current = read_file(&path);
+        let mut prompts = state.db.get_prompts(app.as_str())?;
+        let user = prompt_compose::user_text(current.as_deref().unwrap_or_default());
+        if !user.trim().is_empty() {
+            let ts = get_unix_timestamp()?;
+            let backup = Prompt {
+                id: format!("outside-{ts}"),
+                name: format!(
+                    "Text outside CC Switch blocks {}",
+                    chrono::Local::now().format("%Y-%m-%d %H:%M")
+                ),
+                content: user,
+                enabled: false,
+                created_at: Some(ts),
+                updated_at: Some(ts),
+                ..Default::default()
+            };
+            state.db.save_prompt(app.as_str(), &backup)?;
+        }
+        let mut first = true;
+        for p in sorted(prompts.values_mut().collect()) {
+            if p.enabled && (!first || p.is_shared()) {
+                p.enabled = false;
+                state.db.save_prompt(app.as_str(), p)?;
+            } else if p.enabled {
+                first = false;
+            }
+        }
+        set_compose_flag(state, &app, false)?;
+        // Without markers the file is written in the single-prompt form.
+        if let Some(text) = &current {
+            if prompt_compose::has_markers(text) {
+                let enabled = state.db.get_prompts(app.as_str())?;
+                let content = match enabled.values().find(|p| p.enabled) {
+                    Some(p) => render_for(state, app.as_str(), p)?,
+                    None => String::new(),
+                };
+                write_text_file(&path, &content)?;
+            }
+        }
         Ok(())
+    }
+
+    pub fn settings(state: &AppState, app: AppType) -> Result<PromptSettings, AppError> {
+        Ok(PromptSettings {
+            compose: compose_active(state, &app)?,
+            variables: prompt_vars::global_variables(&state.db),
+            project: prompt_vars::project_context(&state.db),
+        })
+    }
+
+    /// CA-13: global variables; every app's file is re-rendered.
+    pub fn set_variables(
+        state: &AppState,
+        variables: BTreeMap<String, String>,
+    ) -> Result<(), AppError> {
+        prompt_vars::set_global_variables(&state.db, &variables)?;
+        let apps: Vec<String> = PROMPT_APPS.iter().map(|a| a.to_string()).collect();
+        write_templated_apps(state, &apps)
+    }
+
+    /// CA-13: remember the active project (profile activation) and re-render
+    /// templated prompts with its variables.
+    pub fn set_project_context(
+        state: &AppState,
+        context: &prompt_vars::ProjectContext,
+    ) -> Result<(), AppError> {
+        if prompt_vars::project_context(&state.db).as_ref() == Some(context) {
+            return Ok(());
+        }
+        prompt_vars::set_project_context(&state.db, context)?;
+        let apps: Vec<String> = PROMPT_APPS.iter().map(|a| a.to_string()).collect();
+        write_templated_apps(state, &apps)
     }
 
     /// PL-14: saved versions of a prompt, newest first.
@@ -194,11 +374,15 @@ impl PromptService {
         prompt.name = version.name;
         prompt.content = version.content;
         prompt.updated_at = Some(get_unix_timestamp()?);
-        if prompt.enabled {
-            // Live file first: if it cannot be written the database is untouched.
-            write_text_file(&prompt_file_path(&app)?, &prompt.content)?;
+        if prompt.enabled && prompt.templated {
+            for a in prompt.apps(app.as_str()) {
+                prompt_vars::render(&state.db, &a, &prompt.content)?;
+            }
         }
         state.db.save_prompt(app.as_str(), &prompt)?;
+        if prompt.enabled {
+            write_apps(state, &prompt.apps(app.as_str()))?;
+        }
         state.db.add_prompt_version(
             app.as_str(),
             &prompt.id,
@@ -232,6 +416,7 @@ impl PromptService {
             enabled: false,
             created_at: Some(timestamp),
             updated_at: Some(timestamp),
+            ..Default::default()
         };
 
         Self::upsert_prompt(state, app, &id, prompt)?;
@@ -297,6 +482,7 @@ impl PromptService {
             enabled: true, // 首次导入时自动启用
             created_at: Some(timestamp),
             updated_at: Some(timestamp),
+            ..Default::default()
         };
 
         // 保存到数据库
@@ -305,6 +491,225 @@ impl PromptService {
         log::info!("自动导入完成: {}", app.as_str());
         Ok(1)
     }
+}
+
+/// Apps with a prompt file (Claude Desktop has none).
+const PROMPT_APPS: &[&str] = &[
+    "claude",
+    "codex",
+    "gemini",
+    "grokbuild",
+    "opencode",
+    "openclaw",
+    "hermes",
+];
+
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptSettings {
+    /// AG-13: several prompts between markers; user text kept.
+    pub compose: bool,
+    /// CA-13: global variables.
+    pub variables: BTreeMap<String, String>,
+    #[cfg_attr(test, ts(optional))]
+    pub project: Option<prompt_vars::ProjectContext>,
+}
+
+fn compose_key(app: &AppType) -> String {
+    format!("prompt_compose.{}", app.as_str())
+}
+
+fn set_compose_flag(state: &AppState, app: &AppType, on: bool) -> Result<(), AppError> {
+    state
+        .db
+        .set_setting(&compose_key(app), if on { "true" } else { "false" })
+}
+
+fn read_file(path: &std::path::Path) -> Option<String> {
+    if crate::config::overlay_exists(path) {
+        crate::config::read_to_string_overlaid(path).ok()
+    } else {
+        None
+    }
+}
+
+fn normalize_targets(
+    own: &AppType,
+    targets: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, AppError> {
+    let mut out: Vec<String> = Vec::new();
+    for t in targets.into_iter().flatten() {
+        let app = AppType::from_str(&t)?;
+        prompt_file_path(&app)?;
+        let id = app.as_str().to_string();
+        if &app != own && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(if out.is_empty() { None } else { Some(out) })
+}
+
+/// Prompts of other apps that target `app` (AG-14).
+fn shared_from_others(state: &AppState, app: &AppType) -> Result<Vec<(String, Prompt)>, AppError> {
+    let mut out = Vec::new();
+    for owner in PROMPT_APPS.iter().filter(|a| **a != app.as_str()) {
+        for p in state.db.get_prompts(owner)?.into_values() {
+            if p.target_apps.iter().flatten().any(|t| t == app.as_str()) {
+                out.push((owner.to_string(), p));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn sorted(mut prompts: Vec<&mut Prompt>) -> Vec<&mut Prompt> {
+    prompts.sort_by_key(|p| (p.sort_index.unwrap_or(i64::MAX), p.created_at.unwrap_or(0)));
+    prompts
+}
+
+/// Enabled prompts written to `app`'s file, in order: (owner app, prompt).
+fn enabled_for(state: &AppState, app: &AppType) -> Result<Vec<(String, Prompt)>, AppError> {
+    let mut list: Vec<(String, Prompt)> = state
+        .db
+        .get_prompts(app.as_str())?
+        .into_values()
+        .filter(|p| p.enabled)
+        .map(|p| (app.as_str().to_string(), p))
+        .collect();
+    list.extend(
+        shared_from_others(state, app)?
+            .into_iter()
+            .filter(|(_, p)| p.enabled),
+    );
+    list.sort_by_key(|(_, p)| (p.sort_index.unwrap_or(i64::MAX), p.created_at.unwrap_or(0)));
+    Ok(list)
+}
+
+/// Composition is on when chosen, when the file already has markers, or when
+/// a shared prompt is enabled for the app.
+fn compose_active(state: &AppState, app: &AppType) -> Result<bool, AppError> {
+    if state.db.get_setting(&compose_key(app))?.as_deref() == Some("true") {
+        return Ok(true);
+    }
+    if enabled_for(state, app)?
+        .iter()
+        .any(|(owner, p)| owner != app.as_str() || p.is_shared())
+    {
+        return Ok(true);
+    }
+    let path = prompt_file_path(app)?;
+    Ok(read_file(&path).is_some_and(|t| prompt_compose::has_markers(&t)))
+}
+
+/// Switching a single-prompt file to composition: keep live edits in the
+/// enabled prompt (as the legacy enable does) so the file's text is not
+/// mistaken for user text.
+fn prepare_compose(state: &AppState, app: &AppType) -> Result<(), AppError> {
+    let path = prompt_file_path(app)?;
+    let Some(text) = read_file(&path) else {
+        return Ok(());
+    };
+    if prompt_compose::has_markers(&text) {
+        return Ok(());
+    }
+    let mut prompts = state.db.get_prompts(app.as_str())?;
+    let Some(current) = prompts.values_mut().find(|p| p.enabled) else {
+        return Ok(());
+    };
+    let rendered = render_for(state, app.as_str(), current).unwrap_or_default();
+    if text.trim() == rendered.trim() {
+        // The file is exactly the prompt: start from an empty user text.
+        write_text_file(&path, "")?;
+        return Ok(());
+    }
+    if !current.templated && !text.trim().is_empty() {
+        current.content = text;
+        current.updated_at = Some(get_unix_timestamp()?);
+        state.db.save_prompt(app.as_str(), current)?;
+        state.db.add_prompt_version(
+            app.as_str(),
+            &current.id,
+            &current.name,
+            &current.content,
+            "live",
+        )?;
+        write_text_file(&path, "")?;
+    }
+    Ok(())
+}
+
+fn render_for(state: &AppState, app: &str, prompt: &Prompt) -> Result<String, AppError> {
+    if prompt.templated {
+        prompt_vars::render(&state.db, app, &prompt.content)
+    } else {
+        Ok(prompt.content.clone())
+    }
+}
+
+/// The content `app`'s prompt file should have (`None`: leave it alone).
+fn desired_file(state: &AppState, app: &AppType) -> Result<Option<String>, AppError> {
+    let path = prompt_file_path(app)?;
+    let current = read_file(&path);
+    let enabled = enabled_for(state, app)?;
+    if compose_active(state, app)? {
+        let mut blocks = Vec::new();
+        for (_, p) in &enabled {
+            blocks.push((p.id.clone(), render_for(state, app.as_str(), p)?));
+        }
+        let next = prompt_compose::compose(current.as_deref().unwrap_or_default(), &blocks);
+        if current.is_none() && next.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(next));
+    }
+    // Single-prompt (legacy) form: the enabled prompt is the whole file.
+    match enabled.first() {
+        Some((_, p)) => Ok(Some(render_for(state, app.as_str(), p)?)),
+        None if current.is_some() => Ok(Some(String::new())),
+        None => Ok(None),
+    }
+}
+
+/// Rewrite the prompt files of `apps` in one staged apply (AG-14).
+fn write_apps(state: &AppState, apps: &[String]) -> Result<(), AppError> {
+    let mut targets = Vec::new();
+    for a in apps {
+        let app = AppType::from_str(a)?;
+        if prompt_file_path(&app).is_err() {
+            continue;
+        }
+        if let Some(content) = desired_file(state, &app)? {
+            targets.push((prompt_file_path(&app)?, content));
+        }
+    }
+    crate::config::apply_staged(
+        || {
+            for (path, content) in &targets {
+                if read_file(path).as_deref() != Some(content.as_str()) {
+                    write_text_file(path, content)?;
+                }
+            }
+            Ok(())
+        },
+        |_| {},
+    )
+}
+
+/// Re-render the files of apps that have an enabled templated prompt.
+fn write_templated_apps(state: &AppState, apps: &[String]) -> Result<(), AppError> {
+    let mut affected = Vec::new();
+    for a in apps {
+        let app = AppType::from_str(a)?;
+        if enabled_for(state, &app)?.iter().any(|(_, p)| p.templated) {
+            affected.push(a.clone());
+        }
+    }
+    write_apps(state, &affected)
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@
 //! | `providers.list` | `app` | read |
 //! | `providers.switch` | `app`, `provider` (id or name) | mutation |
 //! | `profiles.list` | – | read |
-//! | `profiles.activate` | `profile` (id or name), `scope`? | mutation |
+//! | `profiles.activate` | `profile` (id or name), `scope`?, `cwd`? | mutation |
 //! | `proxy.status` | – | read |
 //! | `usage.today` | `app`? | read |
 
@@ -191,6 +191,15 @@ async fn activate_profile(ctx: &ApiContext, params: Value) -> Result<Value, AppE
             None => crate::services::profile_link::find_by_name(&c.state, &key)?
                 .ok_or_else(|| AppError::InvalidInput(format!("no project named '{key}'")))?,
         };
+        // CA-13: activation from a project folder brings its variables.
+        if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
+            if let Some(ctx) = crate::services::profile_link::project_context_for(
+                std::path::Path::new(cwd),
+                &profile.name,
+            ) {
+                crate::services::PromptService::set_project_context(&c.state, &ctx)?;
+            }
+        }
         let (warnings, stop) = ProfileService::apply(&c.state, &profile.id, scope)?;
         Ok((profile.id, profile.name, scope, warnings, stop))
     })

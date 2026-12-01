@@ -288,6 +288,11 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         ),
         cmd("import_prompt_from_file", vec![("app", s())], s()),
         cmd("upsert_prompt", vec![("app", s()), ("id", s()), ("prompt", unknown())], void()),
+        cmd("set_prompt_enabled", vec![("app", s()), ("id", s()), ("enabled", boolean())], void()),
+        cmd("reorder_prompts", vec![("app", s()), ("ids", array(s()))], void()),
+        cmd("set_prompt_compose", vec![("app", s()), ("enabled", boolean())], void()),
+        cmd("get_prompt_settings", vec![("app", s())], ty::<crate::services::prompt::PromptSettings>()),
+        cmd("set_prompt_variables", vec![("variables", record(s()))], void()),
         // commands/provider.rs
         cmd("add_custom_endpoint", vec![("app", s()), ("providerId", s()), ("url", s())], void()),
         cmd("delete_universal_provider", vec![("id", s())], boolean()),
@@ -338,12 +343,25 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         // commands/secure_storage.rs
         cmd_untyped("get_secure_storage_status", vec![]),
         cmd_untyped("set_secure_storage", vec![("enabled", boolean())]),
+        // commands/agent_config.rs (AG-04, AG-05, AG-08)
+        cmd("get_claude_hooks", vec![], ty::<crate::services::claude_hooks::HooksOverview>()),
+        cmd("upsert_claude_hook", vec![("hook", ty::<crate::services::live_overlay::ManagedHook>())], ty::<crate::services::live_overlay::ManagedHook>()),
+        cmd("set_claude_hook_enabled", vec![("id", s()), ("enabled", boolean())], void()),
+        cmd("delete_claude_hook", vec![("id", s())], void()),
+        cmd("adopt_claude_hook", vec![("hook", ty::<crate::services::claude_hooks::LiveHook>())], ty::<crate::services::live_overlay::ManagedHook>()),
+        cmd("test_claude_hook", vec![("event", s()), ("matcher?", opt(s())), ("command", s()), ("timeout?", opt(num()))], ty::<crate::services::claude_hooks::HookRunResult>()),
+        cmd("get_permission_presets", vec![], ty::<crate::services::permission_presets::PresetStatus>()),
+        cmd("preview_permission_preset", vec![("app", s()), ("presetId?", opt(s())), ("projectDir?", opt(s()))], ty::<crate::services::provider::LiveChangePreview>()),
+        cmd("set_permission_preset", vec![("app", s()), ("presetId?", opt(s())), ("projectDir?", opt(s()))], void()),
+        cmd("list_codex_profiles", vec![], array(ty::<crate::services::codex_profiles::CodexProfileEntry>())),
+        cmd("set_codex_profile_exposed", vec![("providerId", s()), ("exposed", boolean())], void()),
         // commands/session_manager.rs
         cmd("delete_session", vec![("providerId", s()), ("sessionId", s()), ("sourcePath", s())], boolean()),
         cmd_untyped("delete_sessions", vec![("items", array(unknown()))]),
         cmd("export_session", vec![("providerId", s()), ("sessionId", s()), ("sourcePath", s()), ("title?", opt(s())), ("projectDir?", opt(s())), ("format", r#""markdown" | "html""#.into()), ("mask", boolean())], opt(s())),
         cmd_untyped("get_session_messages", vec![("providerId", s()), ("sourcePath", s())]),
         cmd("launch_session_terminal", vec![("command", s()), ("cwd?", opt(s())), ("customConfig?", opt(s()))], boolean()),
+        cmd("launch_session_with_provider", vec![("app", s()), ("providerId", s()), ("command", s()), ("cwd?", opt(s()))], boolean()),
         cmd_untyped("list_sessions", vec![]),
         // commands/settings.rs
         cmd_untyped("check_app_update", vec![("locale?", opt(s()))]),

@@ -23,6 +23,8 @@ mod ipc_bindings;
 #[cfg(test)]
 mod test_alloc;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 #[global_allocator]
 static TEST_ALLOC: test_alloc::TrackingAlloc = test_alloc::TrackingAlloc;
 pub mod cli;
@@ -413,6 +415,11 @@ pub fn run() {
             commands::import_mcp_from_apps,
             // Prompt management
             commands::get_prompts,
+            commands::set_prompt_enabled,
+            commands::reorder_prompts,
+            commands::set_prompt_compose,
+            commands::get_prompt_settings,
+            commands::set_prompt_variables,
             commands::upsert_prompt,
             commands::delete_prompt,
             commands::enable_prompt,
@@ -688,11 +695,24 @@ pub fn run() {
             commands::get_session_search_status,
             commands::set_session_search_enabled,
             commands::launch_session_terminal,
+            commands::launch_session_with_provider,
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,
             commands::probe_tool_installations,
             // Provider terminal
             commands::open_provider_terminal,
+            // Agent config (AG-04, AG-05, AG-08)
+            commands::get_claude_hooks,
+            commands::upsert_claude_hook,
+            commands::set_claude_hook_enabled,
+            commands::delete_claude_hook,
+            commands::adopt_claude_hook,
+            commands::test_claude_hook,
+            commands::get_permission_presets,
+            commands::preview_permission_preset,
+            commands::set_permission_preset,
+            commands::list_codex_profiles,
+            commands::set_codex_profile_exposed,
             // Universal Provider management
             commands::get_universal_providers,
             commands::get_universal_provider,

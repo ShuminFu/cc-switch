@@ -1099,7 +1099,13 @@
       }
     },
     "contentSearchOff": "メッセージ検索がオフのため、タイトルとディレクトリのみ検索しています。",
-    "contentSearchEnable": "オンにする"
+    "contentSearchEnable": "オンにする",
+    "resumeWithProvider": {
+      "title": "プロバイダーを選んで再開…",
+      "launched": "{{name}} で再開しています（有効なプロバイダーは変わりません）",
+      "failed": "再開できませんでした: {{error}}",
+      "none": "このアプリのプロバイダーがありません"
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -2282,6 +2288,34 @@
         "restore": "復元",
         "initial": "履歴を有効にする前の内容"
       }
+    },
+    "compose": {
+      "label": "複数のプロンプトを組み合わせる",
+      "hint": "有効なプロンプトはマーカーの間に書き込まれ、ファイル内の自分で書いたテキストは保持されます。",
+      "enabledCount": "{{count}} 件のプロンプトが有効",
+      "failed": "プロンプトの組み合わせを更新できませんでした",
+      "moveUp": "上へ移動",
+      "moveDown": "下へ移動"
+    },
+    "variables": {
+      "open": "変数",
+      "title": "プロンプト変数",
+      "description": "テンプレートとして指定したプロンプト内の {{placeholder}} プレースホルダーの値です。プロンプトファイルの書き込み時に展開され、ライブラリにはテンプレートが残ります。",
+      "global": "グローバル変数（1 行に 1 つ、名前 = 値）",
+      "builtins": "組み込み: {{builtins}}。既定値: {{withDefault}}。",
+      "project": "有効なプロジェクト: {{name}}（.cc-switch.toml の [variables] が優先）",
+      "noProject": "有効なプロジェクトがありません: {{projectName}} には既定値かプロジェクトの有効化が必要です。",
+      "saved": "変数を保存しました",
+      "failed": "変数を保存できませんでした",
+      "badge": "テンプレート",
+      "useInPrompt": "このプロンプトで変数を使う",
+      "syntax": "{{plain}} または {{withDefault}} と書きます。{{escape}} で波括弧をそのまま残せます。未定義の変数があると書き込みは止まります。"
+    },
+    "shared": {
+      "from": "{{app}} から共有",
+      "to": "{{apps}} にも書き込み",
+      "label": "次にも書き込む",
+      "hint": "選択したアプリのプロンプトファイルにも（CC Switch のマーカーの間に）書き込まれます。"
     }
   },
   "profiles": {
@@ -3948,6 +3982,66 @@
       "import": "アプリから取り込む",
       "imported": "{{count}} 個のサーバーを取り込みました",
       "synced": "MCP サーバーを更新しました"
+    }
+  },
+  "agentConfig": {
+    "title": "フックと権限",
+    "description": "プロバイダーと同じく CLI 自身の設定に保存される項目です。プロバイダーの切り替えやプロキシ使用時も CC Switch が保持します。",
+    "unsupported": "このアプリには管理する項目がありません。",
+    "hooks": {
+      "title": "Claude Code フック",
+      "description": "イベント時に Claude Code が実行するコマンドで、{{path}} の hooks に書き込まれます。",
+      "add": "フックを追加",
+      "saved": "フックを保存しました",
+      "deleted": "フックを削除しました",
+      "empty": "CC Switch が管理するフックはまだありません。",
+      "enabled": "有効",
+      "test": "サンプルデータでテスト",
+      "timedOut": "タイムアウトしました",
+      "exitCode": "終了コード {{code}}（{{ms}} ms）",
+      "blocking": "操作をブロック（終了コード 2）",
+      "unmanaged": "手動で書かれたフック",
+      "unmanagedHint": "これらはそのまま残ります。取り込むとここで有効化・無効化・テストできます。",
+      "adopt": "取り込む",
+      "adopted": "フックを取り込みました",
+      "event": "イベント",
+      "matcher": "ツールのマッチャー",
+      "timeout": "タイムアウト（秒）",
+      "command": "コマンド"
+    },
+    "presets": {
+      "title": "権限プリセット",
+      "claudeHint": "Claude Code の permissions に allow / deny / ask ルールを追加します。グローバルまたはプロジェクト単位（.claude/settings.local.json）。削除するとファイルは元に戻ります。",
+      "codexHint": "config.toml の Codex approval_policy と sandbox_mode を設定します。削除すると以前の値に戻ります。",
+      "active": "適用中",
+      "remove": "削除",
+      "applyGlobal": "グローバルに適用",
+      "applyProject": "プロジェクトに適用…",
+      "projects": "プリセットを適用したプロジェクト",
+      "reviewTitle": "権限の変更を確認",
+      "applied": "プリセットを適用しました",
+      "removed": "プリセットを削除しました",
+      "items": {
+        "read-only-review": {
+          "name": "読み取り専用レビュー",
+          "description": "読み取りと検索は自由、編集は拒否、シェルと Web アクセスは事前に確認します。"
+        },
+        "trusted-repo": {
+          "name": "信頼できるリポジトリ",
+          "description": "編集と一般的な git コマンドを許可。.env と rm -rf は拒否、push は確認します。"
+        },
+        "ci": {
+          "name": "CI",
+          "description": "ワークスペース内で確認なしに実行。ネットワーク取得と git push は拒否します。"
+        }
+      }
+    },
+    "codexProfiles": {
+      "title": "Codex プロファイル",
+      "description": "プロバイダーを codex --profile cc-<名前> として公開します。既定のプロバイダーは変わらず、API キーは表示された環境変数から読み込まれます。",
+      "empty": "Codex のプロバイダーはまだありません。",
+      "expose": "{{name}} を Codex プロファイルとして公開",
+      "envKey": "API キーは ${{name}} から"
     }
   }
 }

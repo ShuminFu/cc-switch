@@ -72,8 +72,9 @@ interface LiveChangeReviewDialogProps {
   open: boolean;
   title: string;
   preview: LiveChangePreview | null;
-  alwaysReview: boolean;
-  onAlwaysReviewChange: (value: boolean) => void;
+  /** Omit both to hide the "always review" checkbox. */
+  alwaysReview?: boolean;
+  onAlwaysReviewChange?: (value: boolean) => void;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -107,16 +108,20 @@ export function LiveChangeReviewDialog({
           ))}
         </div>
         <DialogFooter className="flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2">
-            <Checkbox
-              id="ux-always-review"
-              checked={alwaysReview}
-              onCheckedChange={(v) => onAlwaysReviewChange(v === true)}
-            />
-            <Label htmlFor="ux-always-review" className="text-sm">
-              {t("ux.review.alwaysReview")}
-            </Label>
-          </div>
+          {onAlwaysReviewChange ? (
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="ux-always-review"
+                checked={alwaysReview === true}
+                onCheckedChange={(v) => onAlwaysReviewChange(v === true)}
+              />
+              <Label htmlFor="ux-always-review" className="text-sm">
+                {t("ux.review.alwaysReview")}
+              </Label>
+            </div>
+          ) : (
+            <span />
+          )}
           <div className="flex gap-2">
             <Button variant="outline" onClick={onCancel}>
               {t("common.cancel")}

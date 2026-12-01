@@ -85,6 +85,26 @@ impl ProviderService {
         original_id: Option<&str>,
         provider: Provider,
     ) -> Result<bool, AppError> {
+        let new_id = provider.id.clone();
+        let old_id = original_id.unwrap_or(new_id.as_str()).to_string();
+        let is_codex = matches!(app_type, AppType::Codex);
+        let saved = Self::update_inner(state, app_type, original_id, provider)?;
+        // AG-04: exposed Codex profiles follow the provider's settings.
+        if is_codex {
+            if old_id != new_id {
+                crate::services::codex_profiles::on_provider_deleted(&old_id);
+            }
+            crate::services::codex_profiles::on_provider_updated(state, &new_id);
+        }
+        Ok(saved)
+    }
+
+    fn update_inner(
+        state: &AppState,
+        app_type: AppType,
+        original_id: Option<&str>,
+        provider: Provider,
+    ) -> Result<bool, AppError> {
         let mut provider = provider;
         let original_id = original_id.unwrap_or(provider.id.as_str()).to_string();
         let provider_id_changed = original_id != provider.id;
@@ -313,6 +333,10 @@ impl ProviderService {
         // FEAT-16: keep a restorable snapshot in the trash.
         let snapshot = state.db.get_provider_by_id(id, app_type.as_str())?;
         Self::delete_inner(state, app_type.clone(), id)?;
+        // AG-04: removing the provider removes its Codex profile.
+        if matches!(app_type, AppType::Codex) {
+            crate::services::codex_profiles::on_provider_deleted(id);
+        }
         if let Some(provider) = snapshot {
             crate::services::trash::trash_provider(&app_type, &provider);
         }

@@ -8,6 +8,7 @@
 
 mod completions;
 mod format;
+mod run;
 #[cfg(test)]
 mod tests;
 
@@ -46,6 +47,9 @@ COMMANDS:
     profile activate <PROJECT>     Activate a project (id or name)
     proxy status                   Show the local proxy status
     usage today [APP]              Show today's usage
+    run [--app APP] --provider <PROVIDER> [--cwd DIR] [-- ARGS...]
+                                   Start APP's CLI once with PROVIDER (no switch;
+                                   claude, codex, gemini, grokbuild; default claude)
     hook <SHELL>                   Print the project hook for bash|zsh|fish|pwsh
     completions <SHELL>            Print shell completions for bash|zsh|fish|pwsh
 
@@ -98,6 +102,13 @@ pub enum Command {
     Completions {
         shell: String,
     },
+    /// AG-02: start a CLI once with a provider, without switching.
+    Run {
+        app: String,
+        provider: String,
+        cwd: Option<String>,
+        args: Vec<String>,
+    },
     /// Hidden: names for shell completion (`providers <app>` / `profiles`).
     Complete {
         what: String,
@@ -119,6 +130,14 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
     let mut help = false;
     let mut version = false;
     while let Some(arg) = it.next() {
+        // AG-02: everything after `run` belongs to `run` and the CLI it starts.
+        if arg == "run" && pos.is_empty() && !help && !version {
+            let rest: Vec<String> = it.by_ref().cloned().collect();
+            if opts.direct && opts.remote {
+                return Err("--direct and --remote cannot be combined".into());
+            }
+            return Ok((run::parse_run(&rest)?, opts));
+        }
         match arg.as_str() {
             "--json" => opts.json = true,
             "-y" | "--yes" => opts.yes = true,
@@ -238,6 +257,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             };
         }
         _ => {}
+    }
+    if matches!(cmd, Command::Run { .. }) {
+        return run::execute(&cmd, &opts, err);
     }
     if cmd.is_mutation() && !opts.yes && !confirm(&cmd, &opts, err) {
         return exit::USAGE;
@@ -452,7 +474,11 @@ async fn run_command(
             backend
                 .call(
                     "profiles.activate",
-                    json!({ "profile": profile, "scope": opts.scope }),
+                    json!({
+                        "profile": profile,
+                        "scope": opts.scope,
+                        "cwd": std::env::current_dir().ok().map(|d| d.display().to_string()),
+                    }),
                 )
                 .await
         }
@@ -480,8 +506,10 @@ async fn run_command(
                     .collect(),
             ))
         }
-        Command::Help | Command::Version | Command::Hook { .. } | Command::Completions { .. } => {
-            Ok(Value::Null)
-        }
+        Command::Help
+        | Command::Version
+        | Command::Hook { .. }
+        | Command::Completions { .. }
+        | Command::Run { .. } => Ok(Value::Null),
     }
 }

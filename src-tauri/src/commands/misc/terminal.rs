@@ -4,56 +4,6 @@ use super::*;
 #[allow(unused_imports)]
 use crate::error::AppError;
 
-/// 从提供商配置中提取环境变量
-pub(super) fn extract_env_vars_from_config(
-    config: &serde_json::Value,
-    app_type: &AppType,
-) -> Vec<(String, String)> {
-    let mut env_vars = Vec::new();
-
-    let Some(obj) = config.as_object() else {
-        return env_vars;
-    };
-
-    // 处理 env 字段（Claude/Gemini 通用）
-    if let Some(env) = obj.get("env").and_then(|v| v.as_object()) {
-        for (key, value) in env {
-            if let Some(str_val) = value.as_str() {
-                env_vars.push((key.clone(), str_val.to_string()));
-            }
-        }
-
-        // 处理 base_url: 根据应用类型添加对应的环境变量
-        let base_url_key = match app_type {
-            AppType::Claude | AppType::ClaudeDesktop => Some("ANTHROPIC_BASE_URL"),
-            AppType::Gemini => Some("GOOGLE_GEMINI_BASE_URL"),
-            _ => None,
-        };
-
-        if let Some(key) = base_url_key {
-            if let Some(url_str) = env.get(key).and_then(|v| v.as_str()) {
-                env_vars.push((key.to_string(), url_str.to_string()));
-            }
-        }
-    }
-
-    // Codex 使用 auth 字段转换为 OPENAI_API_KEY
-    if *app_type == AppType::Codex {
-        if let Some(auth) = obj.get("auth").and_then(|v| v.as_str()) {
-            env_vars.push(("OPENAI_API_KEY".to_string(), auth.to_string()));
-        }
-    }
-
-    // Gemini 使用 api_key 字段转换为 GEMINI_API_KEY
-    if *app_type == AppType::Gemini {
-        if let Some(api_key) = obj.get("api_key").and_then(|v| v.as_str()) {
-            env_vars.push(("GEMINI_API_KEY".to_string(), api_key.to_string()));
-        }
-    }
-
-    env_vars
-}
-
 pub(super) fn resolve_launch_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
     let Some(raw_path) = cwd.filter(|value| !value.trim().is_empty()) else {
         return Ok(None);
@@ -91,39 +41,32 @@ pub(super) fn resolve_launch_cwd(cwd: Option<String>) -> Result<Option<PathBuf>,
     Ok(Some(resolved))
 }
 
-/// 创建临时配置文件并启动 claude 终端
-/// 使用 --settings 参数传入提供商特定的 API 配置
-pub(super) fn launch_terminal_with_env(
-    env_vars: Vec<(String, String)>,
-    provider_id: &str,
+/// AG-03: open the preferred terminal running the app's CLI with the
+/// provider of `plan` (see `services::launch`), without switching.
+pub(super) fn launch_terminal_with_plan(
+    plan: &crate::services::launch::LaunchPlan,
     cwd: Option<&Path>,
 ) -> Result<(), AppError> {
-    let temp_dir = std::env::temp_dir();
-
-    // 创建并写入配置文件（随机文件名 + 0600 权限，避免可预测路径与其他用户读取密钥）
-    let env_vars = dedupe_env_vars(env_vars);
-    let config_file = write_claude_config(&temp_dir, provider_id, &env_vars)?;
-
     #[cfg(target_os = "macos")]
     {
-        launch_macos_terminal(&config_file, cwd)?;
-        Ok(())
+        launch_macos_terminal(plan, cwd)
     }
 
     #[cfg(target_os = "linux")]
     {
-        launch_linux_terminal(&config_file, cwd)?;
-        Ok(())
+        launch_linux_terminal(plan, cwd)
     }
 
     #[cfg(target_os = "windows")]
     {
-        launch_windows_terminal(&temp_dir, &config_file, cwd)?;
-        Ok(())
+        launch_windows_terminal(&std::env::temp_dir(), plan, cwd)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    Err("不支持的操作系统".into())
+    {
+        let _ = (plan, cwd);
+        Err("不支持的操作系统".into())
+    }
 }
 
 /// Write a temporary launcher script / batch file (crash-safe; new files are
@@ -135,76 +78,47 @@ pub(super) fn write_launcher_file(
     crate::config::atomic_write(path.as_ref(), contents.as_ref())
 }
 
-/// Keep the first occurrence of each env var key (provider config may list
-/// a key in more than one place).
-pub(super) fn dedupe_env_vars(env_vars: Vec<(String, String)>) -> Vec<(String, String)> {
-    let mut seen = std::collections::HashSet::new();
-    env_vars
-        .into_iter()
-        .filter(|(key, _)| seen.insert(key.clone()))
-        .collect()
+/// The POSIX launcher script for `plan` (macOS / Linux): exports the
+/// provider env, runs the CLI through the user's shell, unsets the env and
+/// removes the temp files and the script on exit.
+#[cfg_attr(windows, allow(dead_code))]
+pub(super) fn build_posix_launcher_script(
+    plan: &crate::services::launch::LaunchPlan,
+    shell: &str,
+    cwd: Option<&Path>,
+    script_file: &Path,
+) -> String {
+    use crate::services::launch::render;
+    let body = render::posix_lines(plan, |command| {
+        build_provider_command_line(shell, command, cwd)
+    });
+    format!(
+        "#!/usr/bin/env sh\ntrap {cleanup} EXIT\necho \"Using provider-specific {program} config\"\n{body}{final_cd}{exec_line}\n",
+        cleanup = shell_single_quote(&render::posix_cleanup(plan, script_file)),
+        program = plan.program,
+        body = body,
+        final_cd = build_final_shell_cd_command(shell, cwd),
+        exec_line = build_exec_line(shell, cwd),
+    )
 }
 
-/// Restrict a provider id to characters that are safe inside a file name.
-pub(super) fn sanitize_file_component(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(48)
-        .collect();
-    if cleaned.is_empty() {
-        "provider".to_string()
-    } else {
-        cleaned
-    }
+/// The Windows batch launcher for `plan`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(super) fn build_windows_launcher_batch(
+    plan: &crate::services::launch::LaunchPlan,
+    cwd: Option<&Path>,
+) -> String {
+    let cwd_command = cwd
+        .map(|dir| build_windows_cwd_command_str(&dir.to_string_lossy()))
+        .unwrap_or_default();
+    format!(
+        "@echo off\r\n{cwd_command}echo Using provider-specific {program} config\r\n{lines}del \"%~f0\" >nul 2>&1\r\n",
+        program = plan.program,
+        lines = crate::services::launch::render::windows_lines(plan),
+    )
 }
 
-/// Prefix used for temporary per-launch Claude settings files.
-pub(super) const LAUNCH_CONFIG_PREFIX: &str = "claude_";
-
-/// 写入 claude 配置文件：随机文件名，仅当前用户可读（unix 0600）。
-pub(super) fn write_claude_config(
-    temp_dir: &std::path::Path,
-    provider_id: &str,
-    env_vars: &[(String, String)],
-) -> Result<PathBuf, AppError> {
-    use std::io::Write;
-
-    let mut config_obj = serde_json::Map::new();
-    let mut env_obj = serde_json::Map::new();
-
-    for (key, value) in env_vars {
-        env_obj.insert(key.clone(), serde_json::Value::String(value.clone()));
-    }
-
-    config_obj.insert("env".to_string(), serde_json::Value::Object(env_obj));
-
-    let config_json =
-        serde_json::to_string_pretty(&config_obj).map_err(|e| format!("序列化配置失败: {e}"))?;
-
-    // tempfile creates the file with O_EXCL and mode 0600 on unix, so a
-    // pre-planted symlink cannot redirect the write.
-    let mut file = tempfile::Builder::new()
-        .prefix(&format!(
-            "{LAUNCH_CONFIG_PREFIX}{}_",
-            sanitize_file_component(provider_id)
-        ))
-        .suffix(".json")
-        .tempfile_in(temp_dir)
-        .map_err(|e| format!("创建配置文件失败: {e}"))?;
-    file.write_all(config_json.as_bytes())
-        .map_err(|e| format!("写入配置文件失败: {e}"))?;
-    let (_file, path) = file.keep().map_err(|e| format!("保存配置文件失败: {e}"))?;
-    Ok(path)
-}
-
-/// Remove stale per-launch settings files (containing API keys) left behind
+/// Remove stale per-launch temp files (containing API keys) left behind
 /// when a terminal was closed before the launcher could clean up.
 pub fn cleanup_stale_launch_files() {
     let temp_dir = std::env::temp_dir();
@@ -215,22 +129,28 @@ pub fn cleanup_stale_launch_files() {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let is_launch_file = (name.starts_with(LAUNCH_CONFIG_PREFIX) && name.ends_with(".json"))
-            || name.starts_with("cc_switch_launcher_");
+        let is_claude_settings = name.starts_with("claude_") && name.ends_with(".json");
+        let is_launch_file = is_claude_settings
+            || name.starts_with("cc_switch_launcher_")
+            || crate::services::launch::TEMP_PREFIXES[1..]
+                .iter()
+                .any(|p| name.starts_with(p));
         if !is_launch_file {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() {
-            continue;
-        }
         let old_enough = meta
             .modified()
             .ok()
             .and_then(|m| m.elapsed().ok())
             .map(|age| age > max_age)
             .unwrap_or(false);
-        if old_enough {
+        if !old_enough {
+            continue;
+        }
+        if meta.is_dir() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        } else if meta.is_file() {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -239,7 +159,7 @@ pub fn cleanup_stale_launch_files() {
 /// macOS: 根据用户首选终端启动
 #[cfg(target_os = "macos")]
 pub(super) fn launch_macos_terminal(
-    config_file: &std::path::Path,
+    plan: &crate::services::launch::LaunchPlan,
     cwd: Option<&Path>,
 ) -> Result<(), AppError> {
     use std::os::unix::fs::PermissionsExt;
@@ -248,31 +168,9 @@ pub(super) fn launch_macos_terminal(
     let terminal = preferred.as_deref().unwrap_or("terminal");
 
     let shell = get_user_shell();
-    let exec_line = build_exec_line(&shell, cwd);
-    let final_cd_command = build_final_shell_cd_command(&shell, cwd);
-
     let temp_dir = std::env::temp_dir();
     let script_file = temp_dir.join(format!("cc_switch_launcher_{}.sh", std::process::id()));
-    let config_path = config_file.to_string_lossy();
-    let provider_command = build_provider_command_line(&shell, &config_path, cwd);
-
-    // Write the shell script to a temp file
-    // 脚本使用 POSIX sh 语法确保可移植性，exec 行切换到用户交互式 shell
-    let script_content = format!(
-        r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_file}"' EXIT
-echo "Using provider-specific claude config:"
-echo "{config_path}"
-{provider_command}
-{final_cd_command}
-{exec_line}
-"#,
-        config_path = config_path,
-        script_file = script_file.display(),
-        provider_command = provider_command,
-        final_cd_command = final_cd_command,
-        exec_line = exec_line,
-    );
+    let script_content = build_posix_launcher_script(plan, &shell, cwd, &script_file);
 
     write_launcher_file(&script_file, &script_content)
         .map_err(|e| format!("写入启动脚本失败: {e}"))?;
@@ -566,17 +464,14 @@ pub(super) fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), App
 /// Linux: 根据用户首选终端启动
 #[cfg(target_os = "linux")]
 pub(super) fn launch_linux_terminal(
-    config_file: &std::path::Path,
+    plan: &crate::services::launch::LaunchPlan,
     cwd: Option<&Path>,
 ) -> Result<(), AppError> {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
     let preferred = crate::settings::get_preferred_terminal();
-
     let shell = get_user_shell();
-    let exec_line = build_exec_line(&shell, cwd);
-    let final_cd_command = build_final_shell_cd_command(&shell, cwd);
 
     // Default terminal list with their arguments
     let default_terminals = [
@@ -593,24 +488,7 @@ pub(super) fn launch_linux_terminal(
     // Create temp script file
     let temp_dir = std::env::temp_dir();
     let script_file = temp_dir.join(format!("cc_switch_launcher_{}.sh", std::process::id()));
-    let config_path = config_file.to_string_lossy();
-    let provider_command = build_provider_command_line(&shell, &config_path, cwd);
-
-    let script_content = format!(
-        r#"#!/usr/bin/env sh
-trap 'rm -f "{config_path}" "{script_file}"' EXIT
-echo "Using provider-specific claude config:"
-echo "{config_path}"
-{provider_command}
-{final_cd_command}
-{exec_line}
-"#,
-        config_path = config_path,
-        script_file = script_file.display(),
-        provider_command = provider_command,
-        final_cd_command = final_cd_command,
-        exec_line = exec_line,
-    );
+    let script_content = build_posix_launcher_script(plan, &shell, cwd, &script_file);
 
     write_launcher_file(&script_file, &script_content)
         .map_err(|e| format!("写入启动脚本失败: {e}"))?;
@@ -669,7 +547,7 @@ echo "{config_path}"
 
     // Clean up on failure
     let _ = std::fs::remove_file(&script_file);
-    let _ = std::fs::remove_file(config_file);
+    plan.cleanup();
     Err(AppError::from(last_error))
 }
 
@@ -688,30 +566,18 @@ pub(super) fn which_command(cmd: &str) -> bool {
 #[cfg(target_os = "windows")]
 pub(super) fn launch_windows_terminal(
     temp_dir: &std::path::Path,
-    config_file: &std::path::Path,
+    plan: &crate::services::launch::LaunchPlan,
     cwd: Option<&Path>,
 ) -> Result<(), AppError> {
     let preferred = crate::settings::get_preferred_terminal();
     let terminal = preferred.as_deref().unwrap_or("cmd");
 
-    let bat_file = temp_dir.join(format!("cc_switch_claude_{}.bat", std::process::id()));
-    let config_path_for_batch = escape_windows_batch_value(&config_file.to_string_lossy());
-    let cwd_command = build_windows_cwd_command(cwd);
-
-    let content = format!(
-        "@echo off
-{cwd_command}
-echo Using provider-specific claude config:
-echo {}
-claude --settings \"{}\"
-del \"{}\" >nul 2>&1
-del \"%~f0\" >nul 2>&1
-",
-        config_path_for_batch,
-        config_path_for_batch,
-        config_path_for_batch,
-        cwd_command = cwd_command,
-    );
+    let bat_file = temp_dir.join(format!(
+        "cc_switch_{}_{}.bat",
+        plan.program,
+        std::process::id()
+    ));
+    let content = build_windows_launcher_batch(plan, cwd);
 
     write_launcher_file(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
@@ -764,6 +630,7 @@ pub(super) fn build_windows_cwd_command_str(path: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 pub(super) fn build_windows_cwd_command(cwd: Option<&Path>) -> String {
     cwd.map(|dir| build_windows_cwd_command_str(&dir.to_string_lossy()))
         .unwrap_or_default()
