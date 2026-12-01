@@ -1,4 +1,5 @@
 use super::env_checker::EnvConflict;
+use crate::services::error::{EnvError, EnvErrorKind};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -18,7 +19,7 @@ pub struct BackupInfo {
 }
 
 /// Delete environment variables with automatic backup
-pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String> {
+pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, EnvError> {
     // Step 1: Create backup
     let backup_info = create_backup(&conflicts)?;
 
@@ -28,7 +29,8 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
             Ok(_) => {}
             Err(e) => {
                 // If deletion fails, we keep the backup but return error
-                return Err(crate::tr!(
+                return Err(crate::domain_err!(
+                    EnvErrorKind::File,
                     "env.deleteFailed",
                     e,
                     backup_path = backup_info.backup_path
@@ -41,10 +43,11 @@ pub fn delete_env_vars(conflicts: Vec<EnvConflict>) -> Result<BackupInfo, String
 }
 
 /// Create backup file before deletion
-fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
+fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, EnvError> {
     // Get backup directory
     let backup_dir = get_backup_dir()?;
-    fs::create_dir_all(&backup_dir).map_err(|e| crate::tr!("env.createBackupDirFailed", e))?;
+    fs::create_dir_all(&backup_dir)
+        .map_err(|e| crate::domain_err!(EnvErrorKind::Backup, "env.createBackupDirFailed", e))?;
 
     // Generate backup file name with timestamp
     let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
@@ -59,47 +62,66 @@ fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
 
     // Write backup file
     let json = serde_json::to_string_pretty(&backup_info)
-        .map_err(|e| crate::tr!("env.serializeBackupFailed", e))?;
+        .map_err(|e| crate::domain_err!(EnvErrorKind::Backup, "env.serializeBackupFailed", e))?;
 
     crate::config::atomic_write(&backup_file, json.as_bytes())
-        .map_err(|e| crate::tr!("env.writeBackupFailed", e))?;
+        .map_err(|e| crate::domain_err!(EnvErrorKind::Backup, "env.writeBackupFailed", e))?;
 
     Ok(backup_info)
 }
 
 /// Get backup directory path
-fn get_backup_dir() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or_else(|| crate::tr!("common.homeDirUnavailable"))?;
+fn get_backup_dir() -> Result<PathBuf, EnvError> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| crate::domain_err!(EnvErrorKind::Backup, "common.homeDirUnavailable"))?;
     Ok(home.join(".cc-switch").join("backups"))
 }
 
 /// Delete a single environment variable
 #[cfg(target_os = "windows")]
-fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
+fn delete_single_env(conflict: &EnvConflict) -> Result<(), EnvError> {
     match conflict.source_type.as_str() {
         "system" => {
             if conflict.source_path.contains("HKEY_CURRENT_USER") {
                 let hkcu = RegKey::predef(HKEY_CURRENT_USER)
                     .open_subkey_with_flags("Environment", KEY_ALL_ACCESS)
-                    .map_err(|e| crate::tr!("env.openRegistryFailed", e))?;
+                    .map_err(|e| {
+                        crate::domain_err!(EnvErrorKind::Registry, "env.openRegistryFailed", e)
+                    })?;
 
-                hkcu.delete_value(&conflict.var_name)
-                    .map_err(|e| crate::tr!("env.deleteRegistryValueFailed", e))?;
+                hkcu.delete_value(&conflict.var_name).map_err(|e| {
+                    crate::domain_err!(EnvErrorKind::Registry, "env.deleteRegistryValueFailed", e)
+                })?;
             } else if conflict.source_path.contains("HKEY_LOCAL_MACHINE") {
                 let hklm = RegKey::predef(HKEY_LOCAL_MACHINE)
                     .open_subkey_with_flags(
                         "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
                         KEY_ALL_ACCESS,
                     )
-                    .map_err(|e| crate::tr!("env.openSystemRegistryFailed", e))?;
+                    .map_err(|e| {
+                        crate::domain_err!(
+                            EnvErrorKind::Registry,
+                            "env.openSystemRegistryFailed",
+                            e
+                        )
+                    })?;
 
-                hklm.delete_value(&conflict.var_name)
-                    .map_err(|e| crate::tr!("env.deleteSystemRegistryValueFailed", e))?;
+                hklm.delete_value(&conflict.var_name).map_err(|e| {
+                    crate::domain_err!(
+                        EnvErrorKind::Registry,
+                        "env.deleteSystemRegistryValueFailed",
+                        e
+                    )
+                })?;
             }
             Ok(())
         }
-        "file" => Err(crate::tr!("env.fileSourceOnWindows")),
-        _ => Err(crate::tr!(
+        "file" => Err(crate::domain_err!(
+            EnvErrorKind::InvalidInput,
+            "env.fileSourceOnWindows"
+        )),
+        _ => Err(crate::domain_err!(
+            EnvErrorKind::InvalidInput,
             "env.unknownSourceType",
             source_type = conflict.source_type
         )),
@@ -107,20 +129,24 @@ fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
+fn delete_single_env(conflict: &EnvConflict) -> Result<(), EnvError> {
     match conflict.source_type.as_str() {
         "file" => {
             // Parse file path and line number from source_path (format: "path:line")
             let parts: Vec<&str> = conflict.source_path.split(':').collect();
             if parts.len() < 2 {
-                return Err(crate::tr!("env.invalidFilePath"));
+                return Err(crate::domain_err!(
+                    EnvErrorKind::InvalidInput,
+                    "env.invalidFilePath"
+                ));
             }
 
             let file_path = parts[0];
 
             // Read file content
-            let content = fs::read_to_string(file_path)
-                .map_err(|e| crate::tr!("env.readFileFailed", file_path, e))?;
+            let content = fs::read_to_string(file_path).map_err(|e| {
+                crate::domain_err!(EnvErrorKind::File, "env.readFileFailed", file_path, e)
+            })?;
 
             // Filter out the line containing the environment variable
             let new_content: Vec<String> = content
@@ -153,7 +179,8 @@ fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
             // On Unix, we can't directly delete process environment variables
             Ok(())
         }
-        _ => Err(crate::tr!(
+        _ => Err(crate::domain_err!(
+            EnvErrorKind::InvalidInput,
             "env.unknownSourceType",
             source_type = conflict.source_type
         )),
@@ -161,13 +188,13 @@ fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
 }
 
 /// Restore environment variables from backup
-pub fn restore_from_backup(backup_path: String) -> Result<(), String> {
+pub fn restore_from_backup(backup_path: String) -> Result<(), EnvError> {
     // Read backup file
-    let content =
-        fs::read_to_string(&backup_path).map_err(|e| crate::tr!("env.readBackupFailed", e))?;
+    let content = fs::read_to_string(&backup_path)
+        .map_err(|e| crate::domain_err!(EnvErrorKind::Backup, "env.readBackupFailed", e))?;
 
-    let backup_info: BackupInfo =
-        serde_json::from_str(&content).map_err(|e| crate::tr!("env.parseBackupFailed", e))?;
+    let backup_info: BackupInfo = serde_json::from_str(&content)
+        .map_err(|e| crate::domain_err!(EnvErrorKind::Backup, "env.parseBackupFailed", e))?;
 
     // Restore each variable
     for conflict in &backup_info.conflicts {
@@ -179,29 +206,50 @@ pub fn restore_from_backup(backup_path: String) -> Result<(), String> {
 
 /// Restore a single environment variable
 #[cfg(target_os = "windows")]
-fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
+fn restore_single_env(conflict: &EnvConflict) -> Result<(), EnvError> {
     match conflict.source_type.as_str() {
         "system" => {
             if conflict.source_path.contains("HKEY_CURRENT_USER") {
                 let (hkcu, _) = RegKey::predef(HKEY_CURRENT_USER)
                     .create_subkey("Environment")
-                    .map_err(|e| crate::tr!("env.openRegistryFailed", e))?;
+                    .map_err(|e| {
+                        crate::domain_err!(EnvErrorKind::Registry, "env.openRegistryFailed", e)
+                    })?;
 
                 hkcu.set_value(&conflict.var_name, &conflict.var_value)
-                    .map_err(|e| crate::tr!("env.restoreRegistryValueFailed", e))?;
+                    .map_err(|e| {
+                        crate::domain_err!(
+                            EnvErrorKind::Registry,
+                            "env.restoreRegistryValueFailed",
+                            e
+                        )
+                    })?;
             } else if conflict.source_path.contains("HKEY_LOCAL_MACHINE") {
                 let (hklm, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
                     .create_subkey(
                         "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
                     )
-                    .map_err(|e| crate::tr!("env.openSystemRegistryFailed", e))?;
+                    .map_err(|e| {
+                        crate::domain_err!(
+                            EnvErrorKind::Registry,
+                            "env.openSystemRegistryFailed",
+                            e
+                        )
+                    })?;
 
                 hklm.set_value(&conflict.var_name, &conflict.var_value)
-                    .map_err(|e| crate::tr!("env.restoreSystemRegistryValueFailed", e))?;
+                    .map_err(|e| {
+                        crate::domain_err!(
+                            EnvErrorKind::Registry,
+                            "env.restoreSystemRegistryValueFailed",
+                            e
+                        )
+                    })?;
             }
             Ok(())
         }
-        _ => Err(crate::tr!(
+        _ => Err(crate::domain_err!(
+            EnvErrorKind::InvalidInput,
             "env.cannotRestoreType",
             source_type = conflict.source_type
         )),
@@ -209,23 +257,31 @@ fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
+fn restore_single_env(conflict: &EnvConflict) -> Result<(), EnvError> {
     match conflict.source_type.as_str() {
         "file" => {
             // Parse file path from source_path
             let parts: Vec<&str> = conflict.source_path.split(':').collect();
             if parts.is_empty() {
-                return Err(crate::tr!("env.invalidFilePath"));
+                return Err(crate::domain_err!(
+                    EnvErrorKind::InvalidInput,
+                    "env.invalidFilePath"
+                ));
             }
 
             let file_path = parts[0];
 
             // Read file content
-            let mut content = fs::read_to_string(file_path)
-                .map_err(|e| crate::tr!("env.readFileFailed", file_path, e))?;
+            let mut content = fs::read_to_string(file_path).map_err(|e| {
+                crate::domain_err!(EnvErrorKind::File, "env.readFileFailed", file_path, e)
+            })?;
 
             if !is_valid_env_var_name(&conflict.var_name) {
-                return Err(crate::tr!("env.invalidName", var_name = conflict.var_name));
+                return Err(crate::domain_err!(
+                    EnvErrorKind::InvalidInput,
+                    "env.invalidName",
+                    var_name = conflict.var_name
+                ));
             }
             let original = content.clone();
 
@@ -243,7 +299,8 @@ fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
 
             Ok(())
         }
-        _ => Err(crate::tr!(
+        _ => Err(crate::domain_err!(
+            EnvErrorKind::InvalidInput,
             "env.cannotRestoreType",
             source_type = conflict.source_type
         )),
@@ -280,13 +337,23 @@ fn shell_single_quote(value: &str) -> String {
 
 /// 写 shell rc 文件：先写 `<file>.cc-switch.bak` 备份原内容，再原子替换
 #[cfg(any(not(target_os = "windows"), test))]
-fn write_rc_file_safely(file_path: &str, original: &str, new_content: &str) -> Result<(), String> {
+fn write_rc_file_safely(
+    file_path: &str,
+    original: &str,
+    new_content: &str,
+) -> Result<(), EnvError> {
     let path = std::path::Path::new(file_path);
     let backup = std::path::PathBuf::from(format!("{file_path}.cc-switch.bak"));
-    crate::config::atomic_write(&backup, original.as_bytes())
-        .map_err(|e| crate::tr!("env.backupFileFailed", backup = backup.display(), e))?;
+    crate::config::atomic_write(&backup, original.as_bytes()).map_err(|e| {
+        crate::domain_err!(
+            EnvErrorKind::File,
+            "env.backupFileFailed",
+            backup = backup.display(),
+            e
+        )
+    })?;
     crate::config::atomic_write(path, new_content.as_bytes())
-        .map_err(|e| crate::tr!("env.writeFileFailed", file_path, e))
+        .map_err(|e| crate::domain_err!(EnvErrorKind::File, "env.writeFileFailed", file_path, e))
 }
 
 #[cfg(test)]

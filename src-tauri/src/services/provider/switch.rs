@@ -126,9 +126,13 @@ impl ProviderService {
 
         // Check if provider exists (read under the lock)
         let providers = state.db.get_all_providers(app_type.as_str())?;
-        let _provider = providers
-            .get(id)
-            .ok_or_else(|| AppError::Message(crate::tr!("provider.notFoundId", id)))?;
+        let _provider = providers.get(id).ok_or_else(|| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::NotFound,
+                "provider.notFoundId",
+                id
+            ))
+        })?;
         ensure_switchable(_provider)?;
 
         // Claude Desktop profiles and OpenCode's OMO / OMO Slim providers are
@@ -177,7 +181,13 @@ impl ProviderService {
                 .proxy_service
                 .hot_switch_provider_inner(app_type.as_str(), id)
                 .await
-                .map_err(|e| AppError::Message(crate::tr!("provider.hotSwitchFailed", e)))?;
+                .map_err(|e| {
+                    AppError::from(crate::domain_err!(
+                        crate::services::error::ProviderErrorKind::LiveSync,
+                        "provider.hotSwitchFailed",
+                        e
+                    ))
+                })?;
 
             // The proxy server will route requests to the new provider via is_current.
             // MCP sync is intentionally skipped while Live config is owned by takeover.
@@ -195,9 +205,13 @@ impl ProviderService {
         id: &str,
         providers: &indexmap::IndexMap<String, Provider>,
     ) -> Result<SwitchResult, AppError> {
-        let provider = providers
-            .get(id)
-            .ok_or_else(|| AppError::Message(crate::tr!("provider.notFoundId", id)))?;
+        let provider = providers.get(id).ok_or_else(|| {
+            AppError::from(crate::domain_err!(
+                crate::services::error::ProviderErrorKind::NotFound,
+                "provider.notFoundId",
+                id
+            ))
+        })?;
 
         let live = crate::services::app_registry::get(&app_type).live();
 
@@ -312,15 +326,20 @@ impl ProviderService {
 
                 match rollback_result {
                     Ok(()) => {
-                        return Err(AppError::Message(format!(
-                            "Failed to persist live_config_managed for '{}' after writing live config; live changes were rolled back: {e}",
-                            provider.id
+                        return Err(AppError::from(crate::domain_err!(
+                            crate::services::error::ProviderErrorKind::LiveSync,
+                            "provider.persistManagedRolledBack",
+                            id = provider.id,
+                            e
                         )));
                     }
                     Err(rollback_err) => {
-                        return Err(AppError::Message(format!(
-                            "Failed to persist live_config_managed for '{}' after writing live config: {e}; additionally failed to roll back live config: {rollback_err}",
-                            provider.id
+                        return Err(AppError::from(crate::domain_err!(
+                            crate::services::error::ProviderErrorKind::LiveSync,
+                            "provider.persistManagedRollbackFailed",
+                            id = provider.id,
+                            e,
+                            rollback_err
                         )));
                     }
                 }
@@ -389,7 +408,13 @@ impl ProviderService {
                 .proxy_service
                 .update_live_backup_from_provider(app_type.as_str(), provider)
                 .await
-                .map_err(|e| AppError::Message(crate::tr!("provider.updateLiveBackupFailed", e)))?;
+                .map_err(|e| {
+                    AppError::from(crate::domain_err!(
+                        crate::services::error::ProviderErrorKind::LiveSync,
+                        "provider.updateLiveBackupFailed",
+                        e
+                    ))
+                })?;
             return Ok(());
         }
 

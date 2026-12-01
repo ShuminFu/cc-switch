@@ -7,6 +7,7 @@ pub mod config;
 pub mod diagnostics;
 pub mod env_checker;
 pub mod env_manager;
+pub(crate) mod error;
 pub mod health_check;
 pub mod mcp;
 pub mod model_fetch;

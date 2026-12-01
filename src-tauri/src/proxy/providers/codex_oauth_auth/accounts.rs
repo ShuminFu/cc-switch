@@ -31,10 +31,7 @@ impl CodexOAuthManager {
             let mut tokens = self.access_tokens.write().await;
             tokens.remove(account_id);
         }
-        {
-            let mut locks = self.refresh_locks.write().await;
-            locks.remove(account_id);
-        }
+        self.refresh_locks.remove(account_id).await;
 
         {
             let accounts = self.accounts.read().await;
@@ -80,10 +77,7 @@ impl CodexOAuthManager {
             let mut tokens = self.access_tokens.write().await;
             tokens.clear();
         }
-        {
-            let mut locks = self.refresh_locks.write().await;
-            locks.clear();
-        }
+        self.refresh_locks.clear().await;
         {
             let mut pending = self.pending_device_codes.write().await;
             pending.clear();
@@ -196,22 +190,6 @@ impl CodexOAuthManager {
         }
 
         Self::fallback_default_account_id(&accounts)
-    }
-
-    pub(super) async fn get_refresh_lock(&self, account_id: &str) -> Arc<Mutex<()>> {
-        {
-            let locks = self.refresh_locks.read().await;
-            if let Some(lock) = locks.get(account_id) {
-                return Arc::clone(lock);
-            }
-        }
-
-        let mut locks = self.refresh_locks.write().await;
-        Arc::clone(
-            locks
-                .entry(account_id.to_string())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
     }
 
     pub(super) fn write_store_atomic(&self, content: &str) -> Result<(), CodexOAuthError> {

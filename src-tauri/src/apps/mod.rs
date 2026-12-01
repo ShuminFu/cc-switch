@@ -388,6 +388,50 @@ pub(crate) struct AppEntry {
     pub tray: Option<&'static crate::tray::TrayAppSection>,
     /// How the health check (FEAT-08) reads this app's live files.
     pub doctor: DoctorProfile,
+    /// REF-21: session browser hooks; `None` = sessions are not listed.
+    pub sessions: Option<SessionHooks>,
+    /// REF-21: official subscription quota query; `None` = not supported.
+    pub subscription_quota: Option<SubscriptionQuotaFn>,
+    /// REF-21: environment variable name fragments that conflict with the
+    /// app's provider settings (`ANTHROPIC`, `OPENAI`, ...).
+    pub env_conflict_keywords: &'static [&'static str],
+    /// REF-21: deep-link import merges a `config` file payload into the request.
+    pub deeplink_merge: Option<DeepLinkMergeFn>,
+}
+
+/// Merges a deep-link `config` payload into the request (REF-21).
+pub(crate) type DeepLinkMergeFn =
+    fn(&mut crate::deeplink::DeepLinkImportRequest, &Value) -> Result<(), AppError>;
+
+/// Queries the app's official subscription quota (REF-21).
+pub(crate) type SubscriptionQuotaFn = fn() -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<crate::services::subscription::SubscriptionQuota, String>,
+            > + Send,
+    >,
+>;
+
+/// Where an app keeps its sessions and how they are read and deleted (REF-21).
+#[derive(Clone, Copy)]
+pub(crate) struct SessionHooks {
+    pub scan: fn() -> Vec<crate::session_manager::SessionMeta>,
+    /// Directories a deletable session file must live under.
+    pub roots: fn() -> Vec<PathBuf>,
+    pub load_messages:
+        fn(&std::path::Path) -> Result<Vec<crate::session_manager::SessionMessage>, String>,
+    /// `(validated root, validated source, session id)`.
+    pub delete: fn(&std::path::Path, &std::path::Path, &str) -> Result<bool, String>,
+    /// Sessions stored in SQLite (`sqlite:` source paths).
+    pub sqlite: Option<SqliteSessionHooks>,
+}
+
+/// SQLite-backed session store hooks; the source path starts with `sqlite:`.
+#[derive(Clone, Copy)]
+pub(crate) struct SqliteSessionHooks {
+    pub load_messages: fn(&str) -> Result<Vec<crate::session_manager::SessionMessage>, String>,
+    /// `(session id, source path)`.
+    pub delete: fn(&str, &str) -> Result<bool, String>,
 }
 
 /// An extra file the health check parses: `(check id, path)`.

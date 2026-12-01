@@ -789,7 +789,7 @@ fn c(apps: &McpApps) {
             "ProfileScope ↔ AppType table: profiles exist for Claude, Claude Desktop and Codex only",
         )];
         /// REF-21: modules allowed to compare / match app id strings.
-        const STRING_ID_EXEMPT: [(&str, &str); 12] = [
+        const STRING_ID_EXEMPT: [(&str, &str); 8] = [
             (
                 "deeplink/parser.rs",
                 "the deep-link wire format accepts a fixed set of app ids",
@@ -821,22 +821,6 @@ fn c(apps: &McpApps) {
             (
                 "database/dao/proxy.rs",
                 "per-app proxy_config seed defaults, kept in step with the schema.rs seed",
-            ),
-            (
-                "session_manager/mod.rs",
-                "match arms on app ids: batch R2 is moving these onto the registry",
-            ),
-            (
-                "services/subscription.rs",
-                "match arms on app ids: batch R2 is moving these onto the registry",
-            ),
-            (
-                "services/env_checker.rs",
-                "match arms on app ids: batch R2 is moving these onto the registry",
-            ),
-            (
-                "deeplink/provider.rs",
-                "match arms on app ids: batch R2 is moving these onto the registry",
             ),
         ];
         let ids: Vec<&str> = AppType::all().map(|a| a.entry().id).collect();

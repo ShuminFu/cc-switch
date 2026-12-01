@@ -187,7 +187,9 @@ mod handler_tests {
         // batch C: export_diagnostics (FEAT-12), preview_tool_lifecycle_command (SEC-11).
         // batch G: get_proxy_lan_tls_info, set_proxy_lan_tls_enabled (SEC-09).
         // batch E added 4 (310 before G).
-        assert_eq!(seen.len(), 312);
+        // REF-24 removed the 4 v3.6 MCP commands (get_mcp_config, set_mcp_enabled,
+        // upsert_mcp_server_in_config, delete_mcp_server_in_config).
+        assert_eq!(seen.len(), 308);
         for name in [
             "switch_provider",
             "get_settings",

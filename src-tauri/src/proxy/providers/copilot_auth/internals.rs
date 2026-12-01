@@ -59,22 +59,6 @@ impl CopilotAuthManager {
             .unwrap_or_else(|| DEFAULT_GITHUB_DOMAIN.to_string())
     }
 
-    pub(super) async fn get_refresh_lock(&self, account_id: &str) -> Arc<Mutex<()>> {
-        {
-            let refresh_locks = self.refresh_locks.read().await;
-            if let Some(lock) = refresh_locks.get(account_id) {
-                return Arc::clone(lock);
-            }
-        }
-
-        let mut refresh_locks = self.refresh_locks.write().await;
-        Arc::clone(
-            refresh_locks
-                .entry(account_id.to_string())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
-    }
-
     pub(super) async fn set_migration_error(&self, message: Option<String>) {
         let mut migration_error = self.migration_error.write().await;
         *migration_error = message;

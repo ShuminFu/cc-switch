@@ -202,7 +202,7 @@ impl CopilotAuthManager {
         }
 
         // 用锁串行化同一账号的并发拉取，避免对 GitHub API 的重复请求
-        let lock = self.get_endpoint_lock(account_id).await;
+        let lock = self.endpoint_locks.get(account_id).await;
         let _guard = lock.lock().await;
 
         // 持锁后二次检查：可能已由其他请求填充
@@ -290,21 +290,5 @@ impl CopilotAuthManager {
         log::debug!("[CopilotAuth] 账号 {account_id} 已缓存 API 端点");
 
         Ok(endpoint)
-    }
-
-    pub(super) async fn get_endpoint_lock(&self, account_id: &str) -> Arc<Mutex<()>> {
-        {
-            let locks = self.endpoint_locks.read().await;
-            if let Some(lock) = locks.get(account_id) {
-                return Arc::clone(lock);
-            }
-        }
-
-        let mut locks = self.endpoint_locks.write().await;
-        Arc::clone(
-            locks
-                .entry(account_id.to_string())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
     }
 }

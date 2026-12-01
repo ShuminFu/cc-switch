@@ -337,35 +337,123 @@ pub(crate) fn build_claude_settings(request: &DeepLinkImportRequest) -> serde_js
 fn extract_claude_config_env(
     request: &DeepLinkImportRequest,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    // Only the inline base64 config carries an env block. Remote config_url
-    // is not implemented yet (see parse_and_merge_config), so nothing else to
-    // try here.
-    let config_b64 = request.config.as_ref()?;
+    // Pull out the env object — same shape as Claude's own settings.json.
+    inline_json_config(request)?
+        .get("env")
+        .and_then(|v| v.as_object())
+        .cloned()
+}
 
+/// The inline base64 JSON `config` payload of the request, decoded.
+///
+/// Best effort: `None` when no config is attached, when it is not JSON, or
+/// when it cannot be decoded (`parse_and_merge_config` has already validated
+/// it, so a failure here just means "fall back to URL-param-only behavior").
+/// Remote `config_url` is not implemented yet (see `parse_and_merge_config`).
+fn inline_json_config(request: &DeepLinkImportRequest) -> Option<serde_json::Value> {
+    let config_b64 = request.config.as_ref()?;
     // Honor the declared format; default to JSON like parse_and_merge_config does.
-    let format = request.config_format.as_deref().unwrap_or("json");
-    if format != "json" {
-        // Claude config is always JSON in practice. TOML/other formats aren't
-        // expected on this app path, so don't try to handle them — safer to
-        // fall back than to risk silently producing the wrong shape.
+    if request.config_format.as_deref().unwrap_or("json") != "json" {
         return None;
     }
-
-    // Decode the base64 payload. We re-decode here rather than threading the
-    // already-decoded value through every build_* function, because the call
-    // graph (parse_and_merge_config is pub and called separately for preview)
-    // makes signature changes invasive. Decode cost is negligible on this
-    // one-shot import path.
     let decoded = decode_base64_param("config", config_b64).ok()?;
     let json_str = std::str::from_utf8(&decoded).ok()?;
-    let value: serde_json::Value = serde_json::from_str(json_str).ok()?;
+    serde_json::from_str(json_str).ok()
+}
 
-    // Pull out the env object — same shape as Claude's own settings.json.
-    value.get("env").and_then(|v| v.as_object()).cloned()
+/// FEAT-13: `value` unless it is empty or equals `current` (so a config
+/// carried in the link is kept byte-for-byte when the URL repeats it).
+fn changed_value<'a>(value: Option<&'a str>, current: Option<&str>) -> Option<&'a str> {
+    value.filter(|v| !v.is_empty() && Some(*v) != current)
+}
+
+/// FEAT-13: Codex settings from a link that carries a full Codex
+/// `settingsConfig` (`auth` + `config` TOML), e.g. a shared provider. The
+/// TOML is kept as written; URL params that differ from it are applied on top.
+fn codex_settings_from_shared_config(request: &DeepLinkImportRequest) -> Option<serde_json::Value> {
+    let shared = inline_json_config(request)?;
+    let text = shared.get("config")?.as_str()?;
+    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+    doc.get("model_providers")?;
+
+    let current_model = doc
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if let Some(model) = changed_value(request.model.as_deref(), current_model.as_deref()) {
+        doc["model"] = toml_edit::value(model);
+    }
+    let endpoint = get_primary_endpoint(request);
+    let endpoint = endpoint.trim().trim_end_matches('/');
+    let provider_id = doc
+        .get("model_provider")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if let Some(table) = provider_id.and_then(|id| {
+        doc.get_mut("model_providers")?
+            .as_table_like_mut()?
+            .get_mut(&id)?
+            .as_table_like_mut()
+    }) {
+        let current = table
+            .get("base_url")
+            .and_then(|v| v.as_str())
+            .map(|v| v.trim_end_matches('/').to_string());
+        if let Some(endpoint) = changed_value(Some(endpoint), current.as_deref()) {
+            table.insert("base_url", toml_edit::value(endpoint));
+        }
+    }
+
+    let mut auth = shared
+        .get("auth")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let derived = crate::codex_config::extract_codex_api_key(shared.get("auth"), Some(text));
+    if let Some(api_key) = changed_value(request.api_key.as_deref(), derived.as_deref()) {
+        auth.insert("OPENAI_API_KEY".to_string(), json!(api_key));
+    }
+
+    let mut settings = shared.as_object().cloned().unwrap_or_default();
+    settings.insert("auth".to_string(), serde_json::Value::Object(auth));
+    settings.insert("config".to_string(), json!(doc.to_string()));
+    Some(serde_json::Value::Object(settings))
+}
+
+/// FEAT-13: Gemini settings from a link that carries a full Gemini
+/// `settingsConfig` (`env`, optional `config`), e.g. a shared provider.
+fn gemini_settings_from_shared_config(
+    request: &DeepLinkImportRequest,
+) -> Option<serde_json::Value> {
+    let mut settings = inline_json_config(request)?.as_object()?.clone();
+    let mut env = settings.get("env")?.as_object()?.clone();
+    let current = |env: &serde_json::Map<String, serde_json::Value>, key: &str| {
+        env.get(key).and_then(|v| v.as_str()).map(str::to_string)
+    };
+
+    let api_key = current(&env, "GEMINI_API_KEY");
+    if let Some(v) = changed_value(request.api_key.as_deref(), api_key.as_deref()) {
+        env.insert("GEMINI_API_KEY".to_string(), json!(v));
+    }
+    let base_url =
+        current(&env, "GOOGLE_GEMINI_BASE_URL").or_else(|| current(&env, "GEMINI_BASE_URL"));
+    let endpoint = get_primary_endpoint(request);
+    if let Some(v) = changed_value(Some(endpoint.as_str()), base_url.as_deref()) {
+        env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(v));
+    }
+    let model = current(&env, "GEMINI_MODEL");
+    if let Some(v) = changed_value(request.model.as_deref(), model.as_deref()) {
+        env.insert("GEMINI_MODEL".to_string(), json!(v));
+    }
+    settings.insert("env".to_string(), serde_json::Value::Object(env));
+    Some(serde_json::Value::Object(settings))
 }
 
 /// Build Codex settings configuration
 pub(crate) fn build_codex_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
+    if let Some(settings) = codex_settings_from_shared_config(request) {
+        return settings;
+    }
     let provider_display_name = request
         .name
         .as_deref()
@@ -423,6 +511,9 @@ requires_openai_auth = true
 
 /// Build Gemini settings configuration
 pub(crate) fn build_gemini_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
+    if let Some(settings) = gemini_settings_from_shared_config(request) {
+        return settings;
+    }
     let mut env = serde_json::Map::new();
     env.insert("GEMINI_API_KEY".to_string(), json!(request.api_key));
     env.insert(
@@ -621,32 +712,23 @@ pub fn parse_and_merge_config(
         return Ok(merged);
     }
 
-    match request.app.as_deref().unwrap_or("") {
-        "claude" => merge_claude_config(&mut merged, &config_value)?,
-        "codex" => merge_codex_config(&mut merged, &config_value)?,
-        "gemini" => merge_gemini_config(&mut merged, &config_value)?,
-        "grokbuild" => merge_grokbuild_config(&mut merged, &config_value)?,
-        // Additive mode apps use JSON config directly; pass through as-is
-        "openclaw" | "opencode" | "hermes" => {
-            merge_additive_config(&mut merged, &config_value)?;
-        }
-        "" => {
-            // No app specified, skip merging
-            return Ok(merged);
-        }
-        _ => {
-            return Err(AppError::InvalidInput(format!(
-                "Invalid app type: {:?}",
-                request.app
-            )))
-        }
+    // REF-21: how a config payload is merged comes from the app's registry entry.
+    let app_id = request.app.as_deref().unwrap_or("");
+    if app_id.is_empty() {
+        // No app specified, skip merging
+        return Ok(merged);
     }
+    let merge = crate::app_config::AppType::all()
+        .find(|app| app.as_str() == app_id)
+        .and_then(|app| app.entry().deeplink_merge)
+        .ok_or_else(|| AppError::InvalidInput(format!("Invalid app type: {:?}", request.app)))?;
+    merge(&mut merged, &config_value)?;
 
     Ok(merged)
 }
 
 /// Merge Claude configuration from config file
-fn merge_claude_config(
+pub(crate) fn merge_claude_config(
     request: &mut DeepLinkImportRequest,
     config: &serde_json::Value,
 ) -> Result<(), AppError> {
@@ -711,7 +793,7 @@ fn merge_claude_config(
 }
 
 /// Merge Codex configuration from config file
-fn merge_codex_config(
+pub(crate) fn merge_codex_config(
     request: &mut DeepLinkImportRequest,
     config: &serde_json::Value,
 ) -> Result<(), AppError> {
@@ -759,11 +841,16 @@ fn merge_codex_config(
 }
 
 /// Merge Gemini configuration from config file
-fn merge_gemini_config(
+pub(crate) fn merge_gemini_config(
     request: &mut DeepLinkImportRequest,
     config: &serde_json::Value,
 ) -> Result<(), AppError> {
-    // Gemini uses flat env structure
+    // Gemini uses a flat env structure; a shared provider (FEAT-13) carries
+    // its whole settingsConfig, where the same keys sit under `env`.
+    let config = config
+        .get("env")
+        .filter(|env| env.is_object())
+        .unwrap_or(config);
     if request.api_key.as_ref().is_none_or(|s| s.is_empty()) {
         if let Some(api_key) = config.get("GEMINI_API_KEY").and_then(|v| v.as_str()) {
             request.api_key = Some(api_key.to_string());
@@ -800,7 +887,7 @@ fn merge_gemini_config(
     Ok(())
 }
 
-fn merge_grokbuild_config(
+pub(crate) fn merge_grokbuild_config(
     request: &mut DeepLinkImportRequest,
     config: &serde_json::Value,
 ) -> Result<(), AppError> {
@@ -854,7 +941,7 @@ fn merge_grokbuild_config(
 ///
 /// These apps use JSON config directly, so we only extract common fields
 /// (api_key, endpoint, model) from the config if not already set in URL params.
-fn merge_additive_config(
+pub(crate) fn merge_additive_config(
     request: &mut DeepLinkImportRequest,
     config: &serde_json::Value,
 ) -> Result<(), AppError> {
@@ -893,9 +980,14 @@ fn merge_additive_config(
 
 /// Extract base_url from Codex TOML config
 fn extract_codex_base_url(toml_value: &toml::Value) -> Option<String> {
-    // Try to find base_url in model_providers section
+    // Try to find base_url in model_providers section: the active provider
+    // first (FEAT-13), then any provider.
     if let Some(providers) = toml_value.get("model_providers").and_then(|v| v.as_table()) {
-        for (_key, provider) in providers.iter() {
+        let active = toml_value
+            .get("model_provider")
+            .and_then(|v| v.as_str())
+            .and_then(|id| providers.get(id));
+        for provider in active.into_iter().chain(providers.values()) {
             if let Some(base_url) = provider.get("base_url").and_then(|v| v.as_str()) {
                 return Some(base_url.to_string());
             }

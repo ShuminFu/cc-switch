@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{home, skills_dir_with_override, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv, DoctorProfile};
+use super::{SessionHooks, home, skills_dir_with_override, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv, DoctorProfile};
 use crate::services::app_registry::{LivePaths, McpProjection};
 use crate::services::provider::live::registry::CodexApp;
 use crate::services::proxy::apps::CodexLive;
@@ -79,6 +79,16 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         file_id_suffixes: &[("auth.json", "Auth")],
         ..DoctorProfile::DEFAULT
     },
+    sessions: Some(SessionHooks {
+        scan: crate::session_manager::providers::codex::scan_sessions,
+        roots: crate::session_manager::providers::codex::session_roots,
+        load_messages: crate::session_manager::providers::codex::load_messages,
+        delete: crate::session_manager::providers::codex::delete_session,
+        sqlite: None,
+    }),
+    subscription_quota: Some(crate::services::subscription::codex_quota),
+    env_conflict_keywords: &["OPENAI"],
+    deeplink_merge: Some(crate::deeplink::provider::merge_codex_config),
 };
 
 /// Codex keeps its key in `auth.OPENAI_API_KEY` and its base URL inside a

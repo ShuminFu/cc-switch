@@ -124,10 +124,18 @@ pub(crate) fn spawn_startup_proxy_recovery(app_handle: tauri::AppHandle) {
 /// 按表独立判断：默认 Skills 仓库、Skills SSOT 迁移、live 配置导入与官方预设、
 /// OpenCode/OpenClaw/Hermes live 同步、OMO 配置、MCP 服务器与提示词文件。
 pub(crate) fn run_startup_imports(app_state: &AppState) {
-    // ============================================================
     // 按表独立判断的导入逻辑（各类数据独立检查，互不影响）
-    // ============================================================
+    init_default_skill_repos(app_state);
+    run_pending_skills_ssot_migration(app_state);
+    import_live_configs_and_seed_presets(app_state);
+    spawn_codex_history_migrations(app_state);
+    sync_additive_live_providers(app_state);
+    import_omo_configs(app_state);
+    import_mcp_on_first_launch(app_state);
+    import_prompts_on_first_launch(app_state);
+}
 
+fn init_default_skill_repos(app_state: &AppState) {
     // 1. 初始化默认 Skills 仓库（已有内置检查：表非空则跳过）
     match app_state.db.init_default_skill_repos() {
         Ok(count) if count > 0 => {
@@ -136,7 +144,9 @@ pub(crate) fn run_startup_imports(app_state: &AppState) {
         Ok(_) => {} // 表非空，静默跳过
         Err(e) => log::warn!("✗ Failed to initialize default skill repos: {e}"),
     }
+}
 
+fn run_pending_skills_ssot_migration(app_state: &AppState) {
     // 1.1. Skills 统一管理迁移：当数据库迁移到 v3 结构后，自动从各应用目录导入到 SSOT
     // 触发条件由 schema 迁移设置 settings.skills_ssot_migration_pending = true 控制。
     match app_state.db.get_setting("skills_ssot_migration_pending") {
@@ -177,7 +187,9 @@ pub(crate) fn run_startup_imports(app_state: &AppState) {
         Ok(_) => {} // 未开启迁移标志，静默跳过
         Err(e) => log::warn!("✗ Failed to read skills migration flag: {e}"),
     }
+}
 
+fn import_live_configs_and_seed_presets(app_state: &AppState) {
     // 1.5. 自动导入 live 配置 + seed 官方预设供应商（Claude / Codex / Gemini）
     //
     // 先 import 后 seed 是有意为之：先把用户手动配置的 settings.json / auth.json / .env
@@ -223,74 +235,78 @@ pub(crate) fn run_startup_imports(app_state: &AppState) {
         Err(e) => log::warn!("✗ Failed to seed official providers: {e}"),
     }
 
-    {
-        let db_for_codex_history_migration = app_state.db.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            match crate::codex_history_migration::maybe_migrate_codex_third_party_history_provider_bucket(
-                &db_for_codex_history_migration,
-            ) {
-                Ok(outcome) => {
-                    if let Some(reason) = outcome.skipped_reason {
-                        log::debug!("○ Codex history provider bucket migration skipped: {reason}");
-                    } else {
-                        log::info!(
-                            "✓ Codex history provider bucket migration completed: sources={}, jsonl_files={}, state_rows={}",
-                            outcome.source_provider_ids.len(),
-                            outcome.migrated_jsonl_files,
-                            outcome.migrated_state_rows
-                        );
-                    }
-                }
-                Err(e) => {
-                    log::warn!("✗ Codex history provider bucket migration failed: {e}");
-                }
-            }
-
-            match crate::codex_history_migration::maybe_migrate_codex_provider_template_bucket(
-                &db_for_codex_history_migration,
-            ) {
-                Ok(outcome) => {
-                    if let Some(reason) = outcome.skipped_reason {
-                        log::debug!("○ Codex provider template bucket migration skipped: {reason}");
-                    } else if !outcome.migrated_provider_ids.is_empty() {
-                        log::info!(
-                            "✓ Codex provider template bucket migration completed: providers={}",
-                            outcome.migrated_provider_ids.len()
-                        );
-                    }
-                }
-                Err(e) => {
-                    log::warn!("✗ Codex provider template bucket migration failed: {e}");
-                }
-            }
-
-            // 统一会话开关的官方历史迁移：开关开启但上次未完成（如文件被占用
-            // 中途失败）时在启动期重试；函数内部自门控，开关关闭时直接跳过。
-            match crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket() {
-                Ok(outcome) => {
-                    if let Some(reason) = outcome.skipped_reason {
-                        log::debug!("○ Codex official history unify migration skipped: {reason}");
-                    } else {
-                        log::info!(
-                            "✓ Codex official history unify migration completed: jsonl_files={}, state_rows={}",
-                            outcome.migrated_jsonl_files,
-                            outcome.migrated_state_rows
-                        );
-                    }
-                }
-                Err(e) => {
-                    log::warn!("✗ Codex official history unify migration failed: {e}");
-                }
-            }
-        });
-    }
-
     // 老用户 / 已确认的路径由 `fresh_install_at_startup` 自行拦截，这里不做写入。
     // 字段只由前端在用户点击"我知道了"时 save_settings 回写，语义是"用户显式确认过"。
     if !first_run_already_confirmed && fresh_install_at_startup {
         log::info!("✓ First-run welcome notice pending");
     }
+}
 
+/// Codex history bucket migrations run off the startup path.
+fn spawn_codex_history_migrations(app_state: &AppState) {
+    let db_for_codex_history_migration = app_state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        match crate::codex_history_migration::maybe_migrate_codex_third_party_history_provider_bucket(
+            &db_for_codex_history_migration,
+        ) {
+            Ok(outcome) => {
+                if let Some(reason) = outcome.skipped_reason {
+                    log::debug!("○ Codex history provider bucket migration skipped: {reason}");
+                } else {
+                    log::info!(
+                        "✓ Codex history provider bucket migration completed: sources={}, jsonl_files={}, state_rows={}",
+                        outcome.source_provider_ids.len(),
+                        outcome.migrated_jsonl_files,
+                        outcome.migrated_state_rows
+                    );
+                }
+            }
+            Err(e) => {
+                log::warn!("✗ Codex history provider bucket migration failed: {e}");
+            }
+        }
+
+        match crate::codex_history_migration::maybe_migrate_codex_provider_template_bucket(
+            &db_for_codex_history_migration,
+        ) {
+            Ok(outcome) => {
+                if let Some(reason) = outcome.skipped_reason {
+                    log::debug!("○ Codex provider template bucket migration skipped: {reason}");
+                } else if !outcome.migrated_provider_ids.is_empty() {
+                    log::info!(
+                        "✓ Codex provider template bucket migration completed: providers={}",
+                        outcome.migrated_provider_ids.len()
+                    );
+                }
+            }
+            Err(e) => {
+                log::warn!("✗ Codex provider template bucket migration failed: {e}");
+            }
+        }
+
+        // 统一会话开关的官方历史迁移：开关开启但上次未完成（如文件被占用
+        // 中途失败）时在启动期重试；函数内部自门控，开关关闭时直接跳过。
+        match crate::codex_history_migration::maybe_migrate_codex_official_history_to_unified_bucket(
+        ) {
+            Ok(outcome) => {
+                if let Some(reason) = outcome.skipped_reason {
+                    log::debug!("○ Codex official history unify migration skipped: {reason}");
+                } else {
+                    log::info!(
+                        "✓ Codex official history unify migration completed: jsonl_files={}, state_rows={}",
+                        outcome.migrated_jsonl_files,
+                        outcome.migrated_state_rows
+                    );
+                }
+            }
+            Err(e) => {
+                log::warn!("✗ Codex official history unify migration failed: {e}");
+            }
+        }
+    });
+}
+
+fn sync_additive_live_providers(app_state: &AppState) {
     // 1.6. 自动同步 OpenCode / OpenClaw 的 live providers 到数据库
     //
     // additive 模式（OpenCode / OpenClaw）的 import 函数按 id 幂等——
@@ -322,71 +338,44 @@ pub(crate) fn run_startup_imports(app_state: &AppState) {
         Ok(_) => log::debug!("○ No Hermes provider changes from live config"),
         Err(e) => log::warn!("✗ Failed to import Hermes providers: {e}"),
     }
+}
 
-    // 2. OMO 配置导入（当数据库中无 OMO provider 时，从本地文件导入）
-    {
-        let has_omo = app_state
+/// 2. OMO / OMO Slim 配置导入（当数据库中无对应 provider 时，从本地文件导入）
+fn import_omo_configs(app_state: &AppState) {
+    for (variant, label) in [
+        (&crate::services::omo::STANDARD, "OMO"),
+        (&crate::services::omo::SLIM, "OMO Slim"),
+    ] {
+        let has_variant = app_state
             .db
             .get_all_providers("opencode")
             .map(|providers| {
                 providers
                     .values()
-                    .any(|p| p.category.as_deref() == Some("omo"))
+                    .any(|p| p.category.as_deref() == Some(variant.category))
             })
             .unwrap_or(false);
-        if !has_omo {
-            match crate::services::OmoService::import_from_local(
-                app_state,
-                &crate::services::omo::STANDARD,
-            ) {
-                Ok(provider) => {
-                    log::info!(
-                        "✓ Imported OMO config from local as provider '{}'",
-                        provider.name
-                    );
-                }
-                Err(AppError::OmoConfigNotFound) => {
-                    log::debug!("○ No OMO config to import");
-                }
-                Err(e) => {
-                    log::warn!("✗ Failed to import OMO config from local: {e}");
-                }
+        if has_variant {
+            continue;
+        }
+        match crate::services::OmoService::import_from_local(app_state, variant) {
+            Ok(provider) => {
+                log::info!(
+                    "✓ Imported {label} config from local as provider '{}'",
+                    provider.name
+                );
+            }
+            Err(AppError::OmoConfigNotFound) => {
+                log::debug!("○ No {label} config to import");
+            }
+            Err(e) => {
+                log::warn!("✗ Failed to import {label} config from local: {e}");
             }
         }
     }
+}
 
-    // 2.3 OMO Slim config import (when no omo-slim provider in DB, import from local)
-    {
-        let has_omo_slim = app_state
-            .db
-            .get_all_providers("opencode")
-            .map(|providers| {
-                providers
-                    .values()
-                    .any(|p| p.category.as_deref() == Some("omo-slim"))
-            })
-            .unwrap_or(false);
-        if !has_omo_slim {
-            match crate::services::OmoService::import_from_local(
-                app_state,
-                &crate::services::omo::SLIM,
-            ) {
-                Ok(provider) => {
-                    log::info!(
-                        "✓ Imported OMO Slim config from local as provider '{}'",
-                        provider.name
-                    );
-                }
-                Err(AppError::OmoConfigNotFound) => {
-                    log::debug!("○ No OMO Slim config to import");
-                }
-                Err(e) => {
-                    log::warn!("✗ Failed to import OMO Slim config from local: {e}");
-                }
-            }
-        }
-    }
-
+fn import_mcp_on_first_launch(app_state: &AppState) {
     // 3. 导入 MCP 服务器配置（表空时触发）
     if app_state.db.is_mcp_table_empty().unwrap_or(false) {
         log::info!("MCP table empty, importing from live configurations...");
@@ -404,7 +393,9 @@ pub(crate) fn run_startup_imports(app_state: &AppState) {
             }
         }
     }
+}
 
+fn import_prompts_on_first_launch(app_state: &AppState) {
     // 4. 导入提示词文件（表空时触发）
     if app_state.db.is_prompts_table_empty().unwrap_or(false) {
         log::info!("Prompts table empty, importing from live configurations...");

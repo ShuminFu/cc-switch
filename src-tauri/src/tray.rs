@@ -643,6 +643,240 @@ fn matched_rule_menu_label(
     Some(format!("{prefix}: {} → {}", m.rule_path, profile.name))
 }
 
+/// One app's entry in the tray menu (REF-23: split out of `create_tray_menu`).
+enum SectionMenuItem {
+    /// Disabled "no providers" hint.
+    Empty(MenuItem<tauri::Wry>),
+    /// Submenu with one check item per provider.
+    Providers(Submenu<tauri::Wry>),
+}
+
+fn app_section_menu_item(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    section: &TrayAppSection,
+    tray_texts: &TrayTexts,
+    is_proxy_running: bool,
+) -> Result<SectionMenuItem, AppError> {
+    let app_type_str = section.app_type.as_str();
+    let providers = app_state.db.get_all_providers(app_type_str)?;
+    let current_id =
+        crate::settings::get_effective_current_provider(&app_state.db, &section.app_type)?
+            .unwrap_or_default();
+
+    if providers.is_empty() {
+        // 空供应商：显示禁用的菜单项
+        let label = format!("{} {}", section.header_label, tray_texts.no_providers_label);
+        let empty_item = MenuItem::with_id(app, section.empty_id, &label, false, None::<&str>)
+            .map_err(|e| {
+                AppError::Message(crate::tr!(
+                    "tray.menuEmptyHintFailed",
+                    log_name = section.log_name,
+                    e
+                ))
+            })?;
+        return Ok(SectionMenuItem::Empty(empty_item));
+    }
+
+    let submenu_label = match providers.get(&current_id) {
+        Some(p) => {
+            let suffix = format_usage_suffix(app_state, &section.app_type, p, &current_id)
+                .unwrap_or_default();
+            format!("{} · {}{}", section.header_label, p.name, suffix)
+        }
+        None => section.header_label.to_string(),
+    };
+    let submenu_id = format!("submenu_{}", app_type_str);
+
+    // Check if this app is under proxy takeover (for disabling official providers)
+    let is_app_taken_over = is_proxy_running
+        && (app_state
+            .db
+            .get_live_backup_sync(app_type_str)
+            .ok()
+            .flatten()
+            .is_some()
+            || app_state
+                .proxy_service
+                .detect_takeover_in_live_config_for_app(&section.app_type));
+
+    let mut submenu_builder = SubmenuBuilder::with_id(app, &submenu_id, &submenu_label);
+    for (id, provider) in sort_providers(&providers) {
+        let is_official_blocked = is_app_taken_over
+            && provider.category.as_deref() == Some("official")
+            && !crate::services::provider::official_provider_supports_proxy_takeover(
+                &section.app_type,
+                provider,
+            );
+        let label = provider_menu_label(
+            app_state,
+            provider,
+            app_type_str,
+            tray_texts,
+            is_official_blocked,
+        );
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("{}{}", section.prefix, id),
+            &label,
+            !is_official_blocked, // disabled when blocked
+            current_id == *id,
+            None::<&str>,
+        )
+        .map_err(|e| {
+            AppError::Message(crate::tr!(
+                "tray.menuItemFailed",
+                log_name = section.log_name,
+                e
+            ))
+        })?;
+        submenu_builder = submenu_builder.item(&item);
+    }
+
+    let submenu = submenu_builder.build().map_err(|e| {
+        AppError::Message(crate::tr!(
+            "tray.submenuFailed",
+            log_name = section.log_name,
+            e
+        ))
+    })?;
+    Ok(SectionMenuItem::Providers(submenu))
+}
+
+fn provider_menu_label(
+    app_state: &AppState,
+    provider: &crate::provider::Provider,
+    app_type_str: &str,
+    tray_texts: &TrayTexts,
+    is_official_blocked: bool,
+) -> String {
+    let mut label = if is_official_blocked {
+        format!("{} \u{26D4}", &provider.name) // ⛔ emoji
+    } else {
+        provider.name.clone()
+    };
+    // FEAT-11: providers over a spend limit (no DB access for
+    // providers without limits; spend is cached).
+    if matches!(
+        app_state.db.provider_limit_reached(provider, app_type_str),
+        Ok(Some(_))
+    ) {
+        label = format!("{label} · {}", tray_texts.limit_reached_label);
+    }
+    label
+}
+
+/// The "Projects" submenu, or `None` when no group has a visible app and a
+/// project (REF-23: split out of `create_tray_menu`).
+fn profiles_submenu(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    visible_apps: &crate::settings::VisibleApps,
+    tray_texts: &TrayTexts,
+) -> Result<Option<Submenu<tauri::Wry>>, AppError> {
+    use crate::services::profile::ProfileScope;
+
+    let scope_visible = |scope: &ProfileScope| {
+        scope
+            .apps()
+            .iter()
+            .any(|app_type| visible_apps.is_visible(app_type))
+    };
+    if !ProfileScope::ALL.iter().any(scope_visible) {
+        return Ok(None);
+    }
+    let profiles = app_state.db.get_all_profiles()?;
+    if profiles.is_empty() {
+        return Ok(None);
+    }
+
+    let mut scope_submenus = Vec::new();
+    for scope in ProfileScope::ALL
+        .iter()
+        .filter(|scope| scope_visible(scope))
+    {
+        scope_submenus.push(profile_scope_submenu(
+            app, app_state, *scope, &profiles, tray_texts,
+        )?);
+    }
+
+    // FEAT-10: the directory rule that matched most recently (session
+    // resume or `cc-switch profile apply`), shown read-only in the menu.
+    let last_match = crate::services::profile::last_directory_rule_match(&app_state.db);
+
+    let mut profiles_builder =
+        SubmenuBuilder::with_id(app, "submenu_profiles", tray_texts.projects_label);
+    for scope_submenu in &scope_submenus {
+        profiles_builder = profiles_builder.item(scope_submenu);
+    }
+    if let Some(label) = last_match
+        .as_ref()
+        .and_then(|m| matched_rule_menu_label(tray_texts.matched_rule_label, m, &profiles))
+    {
+        let matched_item = MenuItem::with_id(app, "matched_rule_info", &label, false, None::<&str>)
+            .map_err(|e| AppError::Message(crate::tr!("tray.menuDirRuleFailed", e)))?;
+        profiles_builder = profiles_builder.separator().item(&matched_item);
+    }
+    let profiles_submenu = profiles_builder
+        .build()
+        .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectsFailed", e)))?;
+    Ok(Some(profiles_submenu))
+}
+
+fn profile_scope_submenu(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    scope: crate::services::profile::ProfileScope,
+    profiles: &[crate::database::Profile],
+    tray_texts: &TrayTexts,
+) -> Result<Submenu<tauri::Wry>, AppError> {
+    use crate::services::profile::ProfileScope;
+
+    let current_profile_id = app_state
+        .db
+        .get_current_profile_id(scope.as_str())?
+        .unwrap_or_default();
+    // 分组标签用产品名，不进 i18n
+    let scope_name = match scope {
+        ProfileScope::Claude => "Claude Code",
+        ProfileScope::ClaudeDesktop => "Claude Desktop",
+        ProfileScope::Codex => "Codex",
+    };
+    // FEAT-10: show the active project next to the group name.
+    let scope_label = profile_scope_label(scope_name, profiles, &current_profile_id);
+    let mut scope_builder = SubmenuBuilder::with_id(
+        app,
+        format!("submenu_profiles_{}", scope.as_str()),
+        &scope_label,
+    );
+    for profile in profiles {
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("profile_{}_{}", scope.as_str(), profile.id),
+            &profile.name,
+            true,
+            current_profile_id == profile.id,
+            None::<&str>,
+        )
+        .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectItemFailed", e)))?;
+        scope_builder = scope_builder.item(&item);
+    }
+    let none_item = CheckMenuItem::with_id(
+        app,
+        format!("profile_none_{}", scope.as_str()),
+        tray_texts.no_project_label,
+        true,
+        current_profile_id.is_empty(),
+        None::<&str>,
+    )
+    .map_err(|e| AppError::Message(crate::tr!("tray.menuNoProjectFailed", e)))?;
+    scope_builder
+        .separator()
+        .item(&none_item)
+        .build()
+        .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectGroupFailed", e)))
+}
+
 /// 创建动态托盘菜单
 pub fn create_tray_menu(
     app: &tauri::AppHandle,
@@ -689,206 +923,20 @@ pub fn create_tray_menu(
         if !visible_apps.is_visible(&section.app_type) {
             continue;
         }
-
-        let app_type_str = section.app_type.as_str();
-        let providers = app_state.db.get_all_providers(app_type_str)?;
-
-        let current_id =
-            crate::settings::get_effective_current_provider(&app_state.db, &section.app_type)?
-                .unwrap_or_default();
-
-        if providers.is_empty() {
-            // 空供应商：显示禁用的菜单项
-            let label = format!("{} {}", section.header_label, tray_texts.no_providers_label);
-            let empty_item = MenuItem::with_id(app, section.empty_id, &label, false, None::<&str>)
-                .map_err(|e| {
-                    AppError::Message(crate::tr!(
-                        "tray.menuEmptyHintFailed",
-                        log_name = section.log_name,
-                        e
-                    ))
-                })?;
-            menu_builder = menu_builder.item(&empty_item);
-        } else {
-            let current_provider = providers.get(&current_id);
-            let submenu_label = match current_provider {
-                Some(p) => {
-                    let suffix = format_usage_suffix(app_state, &section.app_type, p, &current_id)
-                        .unwrap_or_default();
-                    format!("{} · {}{}", section.header_label, p.name, suffix)
-                }
-                None => section.header_label.to_string(),
-            };
-            let submenu_id = format!("submenu_{}", app_type_str);
-
-            // Check if this app is under proxy takeover (for disabling official providers)
-            let is_app_taken_over = is_proxy_running
-                && (app_state
-                    .db
-                    .get_live_backup_sync(app_type_str)
-                    .ok()
-                    .flatten()
-                    .is_some()
-                    || app_state
-                        .proxy_service
-                        .detect_takeover_in_live_config_for_app(&section.app_type));
-
-            let mut submenu_builder = SubmenuBuilder::with_id(app, &submenu_id, &submenu_label);
-
-            for (id, provider) in sort_providers(&providers) {
-                let is_current = current_id == *id;
-                let is_official_blocked = is_app_taken_over
-                    && provider.category.as_deref() == Some("official")
-                    && !crate::services::provider::official_provider_supports_proxy_takeover(
-                        &section.app_type,
-                        provider,
-                    );
-                let mut label = if is_official_blocked {
-                    format!("{} \u{26D4}", &provider.name) // ⛔ emoji
-                } else {
-                    provider.name.clone()
-                };
-                // FEAT-11: providers over a spend limit (no DB access for
-                // providers without limits; spend is cached).
-                if matches!(
-                    app_state.db.provider_limit_reached(provider, app_type_str),
-                    Ok(Some(_))
-                ) {
-                    label = format!("{label} · {}", tray_texts.limit_reached_label);
-                }
-                let item = CheckMenuItem::with_id(
-                    app,
-                    format!("{}{}", section.prefix, id),
-                    &label,
-                    !is_official_blocked, // disabled when blocked
-                    is_current,
-                    None::<&str>,
-                )
-                .map_err(|e| {
-                    AppError::Message(crate::tr!(
-                        "tray.menuItemFailed",
-                        log_name = section.log_name,
-                        e
-                    ))
-                })?;
-                submenu_builder = submenu_builder.item(&item);
+        match app_section_menu_item(app, app_state, section, &tray_texts, is_proxy_running)? {
+            SectionMenuItem::Empty(item) => menu_builder = menu_builder.item(&item),
+            SectionMenuItem::Providers(submenu) => {
+                section_handles.insert(section.app_type.clone(), submenu.clone());
+                menu_builder = menu_builder.item(&submenu);
             }
-
-            let submenu = submenu_builder.build().map_err(|e| {
-                AppError::Message(crate::tr!(
-                    "tray.submenuFailed",
-                    log_name = section.log_name,
-                    e
-                ))
-            })?;
-            section_handles.insert(section.app_type.clone(), submenu.clone());
-            menu_builder = menu_builder.item(&submenu);
         }
-
         menu_builder = menu_builder.separator();
     }
 
     // 项目 Profile 子菜单：项目列表全应用共享，按分组嵌套子菜单各自勾选/应用
     // （组内应用可见且存在项目时才显示该组）
-    {
-        use crate::services::profile::ProfileScope;
-
-        let any_scope_visible = ProfileScope::ALL.iter().any(|scope| {
-            scope
-                .apps()
-                .iter()
-                .any(|app_type| visible_apps.is_visible(app_type))
-        });
-        let profiles = if any_scope_visible {
-            app_state.db.get_all_profiles()?
-        } else {
-            Vec::new()
-        };
-
-        // FEAT-10: the directory rule that matched most recently (session
-        // resume or `cc-switch profile apply`), shown read-only in the menu.
-        let last_match = if profiles.is_empty() {
-            None
-        } else {
-            crate::services::profile::last_directory_rule_match(&app_state.db)
-        };
-
-        let mut scope_submenus = Vec::new();
-        for scope in ProfileScope::ALL {
-            if profiles.is_empty()
-                || !scope
-                    .apps()
-                    .iter()
-                    .any(|app_type| visible_apps.is_visible(app_type))
-            {
-                continue;
-            }
-            let current_profile_id = app_state
-                .db
-                .get_current_profile_id(scope.as_str())?
-                .unwrap_or_default();
-            // 分组标签用产品名，不进 i18n
-            let scope_name = match scope {
-                ProfileScope::Claude => "Claude Code",
-                ProfileScope::ClaudeDesktop => "Claude Desktop",
-                ProfileScope::Codex => "Codex",
-            };
-            // FEAT-10: show the active project next to the group name.
-            let scope_label = profile_scope_label(scope_name, &profiles, &current_profile_id);
-            let mut scope_builder = SubmenuBuilder::with_id(
-                app,
-                format!("submenu_profiles_{}", scope.as_str()),
-                &scope_label,
-            );
-            for profile in &profiles {
-                let item = CheckMenuItem::with_id(
-                    app,
-                    format!("profile_{}_{}", scope.as_str(), profile.id),
-                    &profile.name,
-                    true,
-                    current_profile_id == profile.id,
-                    None::<&str>,
-                )
-                .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectItemFailed", e)))?;
-                scope_builder = scope_builder.item(&item);
-            }
-            let none_item = CheckMenuItem::with_id(
-                app,
-                format!("profile_none_{}", scope.as_str()),
-                tray_texts.no_project_label,
-                true,
-                current_profile_id.is_empty(),
-                None::<&str>,
-            )
-            .map_err(|e| AppError::Message(crate::tr!("tray.menuNoProjectFailed", e)))?;
-            let scope_submenu = scope_builder
-                .separator()
-                .item(&none_item)
-                .build()
-                .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectGroupFailed", e)))?;
-            scope_submenus.push(scope_submenu);
-        }
-
-        if !scope_submenus.is_empty() {
-            let mut profiles_builder =
-                SubmenuBuilder::with_id(app, "submenu_profiles", tray_texts.projects_label);
-            for scope_submenu in &scope_submenus {
-                profiles_builder = profiles_builder.item(scope_submenu);
-            }
-            if let Some(label) = last_match
-                .as_ref()
-                .and_then(|m| matched_rule_menu_label(tray_texts.matched_rule_label, m, &profiles))
-            {
-                let matched_item =
-                    MenuItem::with_id(app, "matched_rule_info", &label, false, None::<&str>)
-                        .map_err(|e| AppError::Message(crate::tr!("tray.menuDirRuleFailed", e)))?;
-                profiles_builder = profiles_builder.separator().item(&matched_item);
-            }
-            let profiles_submenu = profiles_builder
-                .build()
-                .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectsFailed", e)))?;
-            menu_builder = menu_builder.item(&profiles_submenu).separator();
-        }
+    if let Some(profiles_submenu) = profiles_submenu(app, app_state, &visible_apps, &tray_texts)? {
+        menu_builder = menu_builder.item(&profiles_submenu).separator();
     }
 
     let lightweight_item = CheckMenuItem::with_id(
@@ -1170,459 +1218,4 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{format_script_summary, format_subscription_summary, tray_sections, TRAY_ID};
-    use crate::app_config::AppType;
-    use crate::provider::{UsageData, UsageResult};
-    use crate::services::subscription::{
-        CredentialStatus, QuotaTier, SubscriptionQuota, TIER_FIVE_HOUR, TIER_GEMINI_FLASH,
-        TIER_GEMINI_FLASH_LITE, TIER_GEMINI_PRO, TIER_MONTHLY, TIER_SEVEN_DAY, TIER_SEVEN_DAY_OPUS,
-        TIER_SEVEN_DAY_SONNET, TIER_THIRTY_DAY, TIER_WEEKLY_LIMIT,
-    };
-
-    #[test]
-    fn tray_id_is_unique_to_app() {
-        assert_eq!(TRAY_ID, "cc-switch");
-        assert_ne!(TRAY_ID, "main");
-    }
-
-    #[test]
-    fn locale_maps_traditional_chinese_variants_to_zh_tw() {
-        use super::map_locale_to_tray_language;
-        for locale in [
-            "zh-TW",
-            "zh-HK",
-            "zh-MO",
-            "zh-Hant",
-            "zh-Hant-TW",
-            "zh-hant-hk",
-        ] {
-            assert_eq!(
-                map_locale_to_tray_language(locale),
-                "zh-TW",
-                "expected {locale} -> zh-TW"
-            );
-        }
-    }
-
-    #[test]
-    fn locale_maps_simplified_chinese_variants_to_zh() {
-        use super::map_locale_to_tray_language;
-        for locale in ["zh", "zh-CN", "zh-SG", "zh-Hans", "zh-Hans-CN"] {
-            assert_eq!(
-                map_locale_to_tray_language(locale),
-                "zh",
-                "expected {locale} -> zh"
-            );
-        }
-    }
-
-    #[test]
-    fn locale_maps_japanese_and_english() {
-        use super::map_locale_to_tray_language;
-        assert_eq!(map_locale_to_tray_language("ja-JP"), "ja");
-        assert_eq!(map_locale_to_tray_language("ja"), "ja");
-        assert_eq!(map_locale_to_tray_language("en-US"), "en");
-        assert_eq!(map_locale_to_tray_language("en"), "en");
-    }
-
-    #[test]
-    fn locale_unknown_falls_back_to_zh() {
-        use super::map_locale_to_tray_language;
-        // 与前端 getInitialLanguage 的默认值保持一致。
-        for locale in ["de-DE", "fr", "ko-KR", ""] {
-            assert_eq!(
-                map_locale_to_tray_language(locale),
-                "zh",
-                "expected {locale} -> zh (default)"
-            );
-        }
-    }
-
-    #[test]
-    fn tray_sections_include_grokbuild_provider_switching() {
-        let section = tray_sections()
-            .find(|section| section.app_type == AppType::GrokBuild)
-            .expect("Grok Build tray section should exist");
-
-        assert_eq!(section.prefix, "grokbuild_");
-        assert_eq!(section.empty_id, "grokbuild_empty");
-        assert_eq!(section.header_label, "Grok Build");
-    }
-
-    fn make_quota(tool: &str, success: bool, tiers: Vec<QuotaTier>) -> SubscriptionQuota {
-        SubscriptionQuota {
-            tool: tool.to_string(),
-            credential_status: CredentialStatus::Valid,
-            credential_message: None,
-            success,
-            tiers,
-            extra_usage: None,
-            error: None,
-            queried_at: Some(0),
-            error_code: None,
-        }
-    }
-
-    fn tier(name: &str, utilization: f64) -> QuotaTier {
-        QuotaTier {
-            name: name.to_string(),
-            utilization,
-            resets_at: None,
-            used_value_usd: None,
-            max_value_usd: None,
-        }
-    }
-
-    #[test]
-    fn claude_summary_uses_h_and_w_labels() {
-        let quota = make_quota(
-            "claude",
-            true,
-            vec![tier("five_hour", 9.0), tier("seven_day", 27.0)],
-        );
-        let s = format_subscription_summary(&quota).expect("should format");
-        assert!(s.contains("h9%"), "expected h9% in {s}");
-        assert!(s.contains("w27%"), "expected w27% in {s}");
-    }
-
-    #[test]
-    fn gemini_summary_uses_p_and_f_labels() {
-        let quota = make_quota(
-            "gemini",
-            true,
-            vec![tier("gemini_pro", 15.0), tier("gemini_flash", 42.0)],
-        );
-        let s = format_subscription_summary(&quota).expect("should format");
-        assert!(s.contains("p15%"), "expected p15% in {s}");
-        assert!(s.contains("f42%"), "expected f42% in {s}");
-    }
-
-    #[test]
-    fn gemini_summary_includes_all_three_tiers() {
-        let quota = make_quota(
-            "gemini",
-            true,
-            vec![
-                tier("gemini_pro", 5.0),
-                tier("gemini_flash", 42.0),
-                tier("gemini_flash_lite", 80.0),
-            ],
-        );
-        let s = format_subscription_summary(&quota).expect("should format");
-        assert!(s.contains("p5%"), "expected p5% in {s}");
-        assert!(s.contains("f42%"), "expected f42% in {s}");
-        assert!(s.contains("l80%"), "expected l80% in {s}");
-    }
-
-    #[test]
-    fn gemini_summary_lite_only_still_renders() {
-        // flash_lite 如果是 API 返回的唯一 tier，仍应显示（避免前端 footer 能看到、
-        // 托盘空白的不对称）。
-        let quota = make_quota("gemini", true, vec![tier("gemini_flash_lite", 80.0)]);
-        let s = format_subscription_summary(&quota).expect("should format");
-        assert!(s.contains("l80%"), "expected l80% in {s}");
-    }
-
-    #[test]
-    fn codex_summary_thirty_day_only_still_renders() {
-        // Codex 免费方案的唯一 tier 是 30 天窗口。前端 footer 已能显示（TIER_I18N_KEYS
-        // 有 "30_day"），托盘也必须能显示——否则就是这条不变量要防的非对称：footer
-        // 能看到、托盘却空白。30_day 归入 "m" 月分组。见 #3651。
-        let quota = make_quota("codex", true, vec![tier(TIER_THIRTY_DAY, 85.0)]);
-        let s = format_subscription_summary(&quota).expect("should format");
-        assert!(s.contains("m85%"), "expected m85% in {s}");
-    }
-
-    #[test]
-    fn gemini_summary_emoji_reflects_highest_tier_including_lite() {
-        // lite 是利用率最高的那条 → emoji 必须是红色，不能被 pro/flash 掩盖。
-        let quota = make_quota(
-            "gemini",
-            true,
-            vec![
-                tier("gemini_pro", 10.0),
-                tier("gemini_flash", 20.0),
-                tier("gemini_flash_lite", 95.0),
-            ],
-        );
-        let s = format_subscription_summary(&quota).unwrap();
-        assert!(
-            s.starts_with("\u{1F534}"),
-            "expected red emoji (lite worst) in {s}"
-        );
-    }
-
-    #[test]
-    fn worst_emoji_reflects_highest_utilization() {
-        // 🔴 = \u{1F534}; 任一 tier ≥ 90% 时预期显示红色。
-        let quota = make_quota(
-            "claude",
-            true,
-            vec![tier("five_hour", 10.0), tier("seven_day", 95.0)],
-        );
-        let s = format_subscription_summary(&quota).unwrap();
-        assert!(s.starts_with("\u{1F534}"), "expected red emoji in {s}");
-    }
-
-    #[test]
-    fn subscription_summary_week_aliases_use_highest_utilization() {
-        let quota = make_quota(
-            "claude",
-            true,
-            vec![
-                tier(TIER_FIVE_HOUR, 10.0),
-                tier(TIER_SEVEN_DAY_OPUS, 20.0),
-                tier(TIER_SEVEN_DAY_SONNET, 95.0),
-            ],
-        );
-        let s = format_subscription_summary(&quota).unwrap();
-        assert!(s.contains("w95%"), "expected w95% in {s}");
-        assert!(s.starts_with("\u{1F534}"), "expected red emoji in {s}");
-    }
-
-    #[test]
-    fn failure_quota_returns_none() {
-        let quota = make_quota("claude", false, vec![tier("five_hour", 50.0)]);
-        assert!(format_subscription_summary(&quota).is_none());
-    }
-
-    #[test]
-    fn unknown_tiers_return_none() {
-        let quota = make_quota("claude", true, vec![tier("one_hour", 80.0)]);
-        assert!(format_subscription_summary(&quota).is_none());
-    }
-
-    #[test]
-    fn gemini_without_any_known_tiers_returns_none() {
-        // 完全没有 pro/flash/flash_lite 三种 tier 的退化响应 → None。
-        let quota = make_quota("gemini", true, vec![tier("some_future_tier", 80.0)]);
-        assert!(format_subscription_summary(&quota).is_none());
-    }
-
-    fn usage_data(plan_name: Option<&str>, utilization: f64) -> UsageData {
-        UsageData {
-            plan_name: plan_name.map(String::from),
-            extra: None,
-            is_valid: Some(true),
-            invalid_message: None,
-            total: Some(100.0),
-            used: Some(utilization),
-            remaining: Some(100.0 - utilization),
-            unit: Some("%".to_string()),
-        }
-    }
-
-    fn usage_result(success: bool, data: Vec<UsageData>) -> UsageResult {
-        UsageResult {
-            success,
-            data: if data.is_empty() { None } else { Some(data) },
-            error: None,
-            error_code: None,
-        }
-    }
-
-    #[test]
-    fn script_summary_token_plan_two_tiers() {
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_FIVE_HOUR), 12.0),
-                usage_data(Some(TIER_WEEKLY_LIMIT), 80.0),
-            ],
-        );
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("h12%"), "expected h12% in {s}");
-        assert!(s.contains("w80%"), "expected w80% in {s}");
-        assert!(s.starts_with("\u{1F7E0}"), "expected orange emoji in {s}");
-    }
-
-    #[test]
-    fn script_summary_token_plan_worst_drives_emoji() {
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_FIVE_HOUR), 20.0),
-                usage_data(Some(TIER_WEEKLY_LIMIT), 95.0),
-            ],
-        );
-        let s = format_script_summary(&r).unwrap();
-        assert!(s.starts_with("\u{1F534}"), "expected red emoji in {s}");
-    }
-
-    #[test]
-    fn script_summary_token_plan_five_hour_only() {
-        let r = usage_result(true, vec![usage_data(Some(TIER_FIVE_HOUR), 8.0)]);
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("h8%"), "expected h8% in {s}");
-        assert!(
-            !s.contains("plan_name"),
-            "plan_name should not leak into label: {s}"
-        );
-    }
-
-    #[test]
-    fn script_summary_token_plan_weekly_only() {
-        let r = usage_result(true, vec![usage_data(Some(TIER_WEEKLY_LIMIT), 50.0)]);
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("w50%"), "expected w50% in {s}");
-    }
-
-    #[test]
-    fn script_summary_token_plan_volcengine_three_tiers_with_monthly() {
-        // 火山方舟 Agent Plan 回 5h/周/月三档，托盘应包含 m（月）窗口，
-        // 不再静默丢弃。
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_FIVE_HOUR), 25.0),
-                usage_data(Some(TIER_WEEKLY_LIMIT), 30.0),
-                usage_data(Some(TIER_MONTHLY), 42.0),
-            ],
-        );
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("h25%"), "expected h25% in {s}");
-        assert!(s.contains("w30%"), "expected w30% in {s}");
-        assert!(s.contains("m42%"), "expected m42% in {s}");
-    }
-
-    #[test]
-    fn script_summary_token_plan_monthly_only_renders_label_not_raw_name() {
-        // 仅月窗口激活时不应回落到原始 "monthly" 机器名，而是走 m 标签。
-        let r = usage_result(true, vec![usage_data(Some(TIER_MONTHLY), 60.0)]);
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("m60%"), "expected m60% in {s}");
-        assert!(
-            !s.contains("monthly"),
-            "raw tier name should not leak into label: {s}"
-        );
-    }
-
-    #[test]
-    fn script_summary_official_subscription_claude_uses_h_and_w_labels() {
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_FIVE_HOUR), 12.0),
-                usage_data(Some(TIER_SEVEN_DAY), 80.0),
-            ],
-        );
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("h12%"), "expected h12% in {s}");
-        assert!(s.contains("w80%"), "expected w80% in {s}");
-        assert!(
-            !s.contains(TIER_SEVEN_DAY),
-            "tier machine name should not leak into label: {s}"
-        );
-    }
-
-    #[test]
-    fn script_summary_week_aliases_use_highest_utilization() {
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_FIVE_HOUR), 10.0),
-                usage_data(Some(TIER_SEVEN_DAY_OPUS), 20.0),
-                usage_data(Some(TIER_SEVEN_DAY_SONNET), 95.0),
-            ],
-        );
-        let s = format_script_summary(&r).unwrap();
-        assert!(s.contains("w95%"), "expected w95% in {s}");
-        assert!(s.starts_with("\u{1F534}"), "expected red emoji in {s}");
-    }
-
-    #[test]
-    fn script_summary_official_subscription_gemini_uses_short_labels() {
-        let r = usage_result(
-            true,
-            vec![
-                usage_data(Some(TIER_GEMINI_PRO), 15.0),
-                usage_data(Some(TIER_GEMINI_FLASH), 42.0),
-                usage_data(Some(TIER_GEMINI_FLASH_LITE), 80.0),
-            ],
-        );
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("p15%"), "expected p15% in {s}");
-        assert!(s.contains("f42%"), "expected f42% in {s}");
-        assert!(s.contains("l80%"), "expected l80% in {s}");
-        assert!(
-            !s.contains("gemini_"),
-            "Gemini tier machine names should not leak into label: {s}"
-        );
-    }
-
-    #[test]
-    fn script_summary_single_bucket_fallback_with_plan_name() {
-        let r = usage_result(true, vec![usage_data(Some("Copilot Pro"), 40.0)]);
-        let s = format_script_summary(&r).expect("should format");
-        assert!(s.contains("Copilot Pro"), "expected plan name in {s}");
-        assert!(s.contains("40%"), "expected 40% in {s}");
-        assert!(
-            !s.contains("h40%"),
-            "must not relabel non-token-plan data as h: {s}"
-        );
-    }
-
-    #[test]
-    fn script_summary_single_bucket_fallback_without_plan_name() {
-        let r = usage_result(true, vec![usage_data(None, 15.0)]);
-        let s = format_script_summary(&r).expect("should format");
-        assert_eq!(s, "\u{1F7E2} 15%", "expected emoji + pct only, got {s}");
-    }
-
-    #[test]
-    fn script_summary_failure_returns_none() {
-        let r = usage_result(false, vec![usage_data(Some(TIER_FIVE_HOUR), 12.0)]);
-        assert!(format_script_summary(&r).is_none());
-    }
-
-    #[test]
-    fn script_summary_empty_data_returns_none() {
-        let r = usage_result(true, vec![]);
-        assert!(format_script_summary(&r).is_none());
-    }
-
-    fn profile(id: &str, name: &str) -> crate::database::Profile {
-        crate::database::Profile {
-            id: id.into(),
-            name: name.into(),
-            payload: "{}".into(),
-            sort_order: None,
-            created_at: None,
-            updated_at: None,
-        }
-    }
-
-    #[test]
-    fn profile_group_label_shows_the_active_project() {
-        let profiles = vec![profile("p1", "Work"), profile("p2", "Home")];
-        assert_eq!(
-            super::profile_scope_label("Claude Code", &profiles, "p2"),
-            "Claude Code · Home"
-        );
-        assert_eq!(super::profile_scope_label("Codex", &profiles, ""), "Codex");
-        assert_eq!(
-            super::profile_scope_label("Codex", &profiles, "gone"),
-            "Codex"
-        );
-    }
-
-    #[test]
-    fn matched_rule_label_names_rule_and_project() {
-        let profiles = vec![profile("p1", "Work")];
-        let m = crate::services::profile::DirectoryRuleMatch {
-            rule_path: "~/work/*".into(),
-            profile_id: "p1".into(),
-            cwd: "/home/me/work/a".into(),
-        };
-        assert_eq!(
-            super::matched_rule_menu_label("Matched rule", &m, &profiles).as_deref(),
-            Some("Matched rule: ~/work/* → Work")
-        );
-        let orphan = crate::services::profile::DirectoryRuleMatch {
-            profile_id: "deleted".into(),
-            ..m
-        };
-        assert!(super::matched_rule_menu_label("Matched rule", &orphan, &profiles).is_none());
-    }
-}
+mod tests;

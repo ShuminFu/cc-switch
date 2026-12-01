@@ -2767,14 +2767,13 @@ fn provider_service_switch_missing_provider_returns_error() {
     let err =
         tauri::async_runtime::block_on(ProviderService::switch(&state, AppType::Claude, "missing"))
             .expect_err("switching missing provider should fail");
+    // REF-22: typed service error, matched by its catalog key.
     match err {
-        AppError::Message(msg) => {
-            assert!(
-                msg.contains("不存在") || msg.contains("not found"),
-                "expected provider not found message, got {msg}"
-            );
+        AppError::Localized { key, message } => {
+            assert_eq!(key, "provider.notFoundId");
+            assert!(message.contains("missing"), "{message}");
         }
-        other => panic!("expected Message error for provider not found, got {other:?}"),
+        other => panic!("expected provider.notFoundId, got {other:?}"),
     }
 }
 

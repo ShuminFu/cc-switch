@@ -15,11 +15,12 @@
 //! - Provider 通过 meta.authBinding 关联账号
 //! - 自动迁移 v1 单账号格式到 v3 多账号 + 默认账号格式
 
+use crate::keyed_mutex::KeyedMutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 
 mod models_and_usage;
 
@@ -416,7 +417,7 @@ pub struct CopilotAuthManager {
     /// 默认账号 ID
     default_account_id: Arc<RwLock<Option<String>>>,
     /// 每个账号的刷新锁，避免并发刷新重复打 GitHub API
-    refresh_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    refresh_locks: KeyedMutex,
     /// Copilot Token 缓存（key = GitHub user ID，内存缓存，自动刷新）
     copilot_tokens: Arc<RwLock<HashMap<String, CopilotToken>>>,
     /// Copilot Models 缓存（key = GitHub user ID，仅进程内复用）
@@ -424,7 +425,7 @@ pub struct CopilotAuthManager {
     /// Copilot API 端点缓存（key = GitHub user ID，从 /copilot_internal/user 获取）
     api_endpoints: Arc<RwLock<HashMap<String, String>>>,
     /// 每个账号的端点拉取锁，避免并发拉取重复打 GitHub API
-    endpoint_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    endpoint_locks: KeyedMutex,
     /// 存储路径
     storage_path: PathBuf,
     /// 待迁移的旧格式 token
@@ -441,11 +442,11 @@ impl CopilotAuthManager {
         let manager = Self {
             accounts: Arc::new(RwLock::new(HashMap::new())),
             default_account_id: Arc::new(RwLock::new(None)),
-            refresh_locks: Arc::new(RwLock::new(HashMap::new())),
+            refresh_locks: KeyedMutex::new(),
             copilot_tokens: Arc::new(RwLock::new(HashMap::new())),
             copilot_models: Arc::new(RwLock::new(HashMap::new())),
             api_endpoints: Arc::new(RwLock::new(HashMap::new())),
-            endpoint_locks: Arc::new(RwLock::new(HashMap::new())),
+            endpoint_locks: KeyedMutex::new(),
             storage_path,
             pending_migration: Arc::new(RwLock::new(None)),
             migration_error: Arc::new(RwLock::new(None)),
@@ -494,19 +495,13 @@ impl CopilotAuthManager {
             let mut models = self.copilot_models.write().await;
             models.remove(account_id);
         }
-        {
-            let mut refresh_locks = self.refresh_locks.write().await;
-            refresh_locks.remove(account_id);
-        }
+        self.refresh_locks.remove(account_id).await;
         // 清理 API 端点缓存
         {
             let mut api_endpoints = self.api_endpoints.write().await;
             api_endpoints.remove(account_id);
         }
-        {
-            let mut endpoint_locks = self.endpoint_locks.write().await;
-            endpoint_locks.remove(account_id);
-        }
+        self.endpoint_locks.remove(account_id).await;
 
         {
             let accounts = self.accounts.read().await;
@@ -620,7 +615,7 @@ impl CopilotAuthManager {
         // 需要刷新
         log::info!("[CopilotAuth] 账号 {account_id} 的 Copilot Token 需要刷新");
 
-        let refresh_lock = self.get_refresh_lock(account_id).await;
+        let refresh_lock = self.refresh_locks.get(account_id).await;
         let _refresh_guard = refresh_lock.lock().await;
 
         // double-check：等待锁期间可能已由其他请求刷新完成
@@ -726,19 +721,13 @@ impl CopilotAuthManager {
             let mut models = self.copilot_models.write().await;
             models.clear();
         }
-        {
-            let mut refresh_locks = self.refresh_locks.write().await;
-            refresh_locks.clear();
-        }
+        self.refresh_locks.clear().await;
         // 清理 API 端点缓存
         {
             let mut api_endpoints = self.api_endpoints.write().await;
             api_endpoints.clear();
         }
-        {
-            let mut endpoint_locks = self.endpoint_locks.write().await;
-            endpoint_locks.clear();
-        }
+        self.endpoint_locks.clear().await;
 
         // 最后删除存储文件
         if self.storage_path.exists() {
