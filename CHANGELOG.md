@@ -70,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Usage cost totals are exact**: costs are now also stored as integer nano-dollars and summed as integers, so totals over many tiny requests no longer drift from floating-point addition (database schema v18; existing rows are converted on upgrade) (REF-05).
 - **Daily memory files can be deleted from the keyboard** (OpenClaw workspace): the delete control is now a real button that appears on keyboard focus as well as hover, and the memory-folder path is a focusable link.
 - Linux terminal detection for "Open terminal" no longer spawns `which` for every candidate; it scans `PATH` directly, the same way session resume does.
 - **Proxy (Claude → Gemini):** non-streaming replies with tool calls and an unrecognised Gemini `finishReason` (e.g. `MALFORMED_FUNCTION_CALL`) now report `stop_reason: tool_use`, matching streaming, instead of `end_turn`, which made clients skip the tool calls. All bridges now share one stop-reason mapping (REF-13).

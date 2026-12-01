@@ -426,6 +426,62 @@ impl Database {
             [],
         );
 
+        // REF-05：整数纳美元成本列与维护它的触发器（升级前的旧表也在此补齐）
+        Self::ensure_cost_nanos(conn)?;
+
+        Ok(())
+    }
+
+    /// 需要整数成本列的表
+    const COST_NANOS_TABLES: [&'static str; 2] = ["proxy_request_logs", "usage_daily_rollups"];
+
+    /// REF-05：为成本表补 `total_cost_nanos INTEGER`（1 USD = 1e9），并用触发器在每次
+    /// 写入 / 更新 `total_cost_usd` 时同步换算。文本列仍是权威值（保留一个版本）；整数列
+    /// 用于精确求和与排序。用纳美元而非微美元：单次请求成本常低于 1 µUSD，微美元会把
+    /// 它们舍入为 0。触发器覆盖所有写入方（代理、会话导入、回填、同步导入），无需逐处双写。
+    pub(crate) fn ensure_cost_nanos(conn: &Connection) -> Result<(), AppError> {
+        for table in Self::COST_NANOS_TABLES {
+            if !Self::table_exists(conn, table)?
+                || !Self::has_column(conn, table, "total_cost_usd")?
+            {
+                continue;
+            }
+            Self::add_column_if_missing(
+                conn,
+                table,
+                "total_cost_nanos",
+                "INTEGER NOT NULL DEFAULT 0",
+            )?;
+            let to_nanos = "CAST(ROUND(CAST(NEW.total_cost_usd AS REAL) * 1000000000) AS INTEGER)";
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER IF NOT EXISTS trg_{table}_cost_nanos_ins
+                 AFTER INSERT ON {table}
+                 BEGIN UPDATE {table} SET total_cost_nanos = {to_nanos} WHERE rowid = NEW.rowid; END;
+                 CREATE TRIGGER IF NOT EXISTS trg_{table}_cost_nanos_upd
+                 AFTER UPDATE OF total_cost_usd ON {table}
+                 BEGIN UPDATE {table} SET total_cost_nanos = {to_nanos} WHERE rowid = NEW.rowid; END;"
+            ))
+            .map_err(|e| AppError::Database(format!("创建成本触发器失败: {e}")))?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v17_to_v18(conn: &Connection) -> Result<(), AppError> {
+        Self::ensure_cost_nanos(conn)?;
+        for table in Self::COST_NANOS_TABLES {
+            if Self::table_exists(conn, table)?
+                && Self::has_column(conn, table, "total_cost_nanos")?
+            {
+                conn.execute(
+                    &format!(
+                        "UPDATE {table} SET total_cost_nanos =
+                         CAST(ROUND(CAST(total_cost_usd AS REAL) * 1000000000) AS INTEGER)"
+                    ),
+                    [],
+                )
+                .map_err(|e| AppError::Database(format!("回填 {table} 成本列失败: {e}")))?;
+            }
+        }
         Ok(())
     }
 
@@ -547,6 +603,11 @@ impl Database {
                         log::info!("迁移数据库从 v16 到 v17（请求日志 cost_status）");
                         Self::migrate_v16_to_v17(conn)?;
                         Self::set_user_version(conn, 17)?;
+                    }
+                    17 => {
+                        log::info!("迁移数据库从 v17 到 v18（整数纳美元成本列）");
+                        Self::migrate_v17_to_v18(conn)?;
+                        Self::set_user_version(conn, 18)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(

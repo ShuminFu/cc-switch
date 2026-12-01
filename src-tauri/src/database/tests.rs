@@ -1135,3 +1135,100 @@ fn upgrades_from_intermediate_versions_match_fresh_install() {
         assert!(drift.is_empty(), "v{start}: schema drift in {drift:?}");
     }
 }
+
+/// REF-05: `total_cost_nanos` is backfilled by the v18 migration, kept in sync by
+/// triggers on insert / update / replace, and keeps sub-micro-dollar costs that
+/// micro-dollars would round to zero.
+#[test]
+fn cost_nanos_backfill_triggers_and_precision() {
+    let conn = Connection::open_in_memory().unwrap();
+    Database::create_tables_on_conn(&conn).unwrap();
+    Database::apply_schema_migrations_on_conn(&conn).unwrap();
+
+    let insert = |id: &str, cost: &str| {
+        conn.execute(
+            "INSERT OR REPLACE INTO proxy_request_logs
+             (request_id, provider_id, app_type, model, total_cost_usd, latency_ms, status_code, created_at)
+             VALUES (?1, 'p', 'claude', 'm', ?2, 1, 200, 1)",
+            params![id, cost],
+        )
+        .unwrap();
+    };
+    let nanos = |id: &str| -> i64 {
+        conn.query_row(
+            "SELECT total_cost_nanos FROM proxy_request_logs WHERE request_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+
+    insert("tiny", "0.0000003"); // 0.3 µUSD: micro-dollars would store 0
+    assert_eq!(nanos("tiny"), 300);
+    insert("big", "12345.678901234");
+    assert_eq!(nanos("big"), 12_345_678_901_234);
+
+    conn.execute(
+        "UPDATE proxy_request_logs SET total_cost_usd = '0.5' WHERE request_id = 'tiny'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(nanos("tiny"), 500_000_000, "update trigger");
+    insert("tiny", "0.000000001");
+    assert_eq!(nanos("tiny"), 1, "INSERT OR REPLACE");
+
+    // 10,000 × 0.0000001 sums exactly to 0.001 in integer nanos
+    for i in 0..10_000 {
+        insert(&format!("r{i}"), "0.0000001");
+    }
+    let sum: i64 = conn
+        .query_row(
+            "SELECT SUM(total_cost_nanos) FROM proxy_request_logs WHERE request_id LIKE 'r%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sum, 1_000_000);
+
+    // rollups are maintained the same way
+    conn.execute(
+        "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, total_cost_usd)
+         VALUES ('2026-12-01', 'claude', 'p', 'm', '0.25')",
+        [],
+    )
+    .unwrap();
+    let r: i64 = conn
+        .query_row(
+            "SELECT total_cost_nanos FROM usage_daily_rollups",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(r, 250_000_000);
+}
+
+/// REF-05: rows written before v18 get their nanos backfilled by the migration.
+#[test]
+fn v17_to_v18_backfills_existing_costs() {
+    let conn = Connection::open_in_memory().unwrap();
+    Database::create_tables_on_conn(&conn).unwrap();
+    Database::apply_schema_migrations_on_conn(&conn).unwrap();
+    // simulate a v17 row: value present in text, nanos still 0 (no trigger at the time)
+    conn.execute_batch(
+        "DROP TRIGGER trg_proxy_request_logs_cost_nanos_ins;
+         INSERT INTO proxy_request_logs
+         (request_id, provider_id, app_type, model, total_cost_usd, latency_ms, status_code, created_at)
+         VALUES ('old', 'p', 'claude', 'm', '0.042', 1, 200, 1);",
+    )
+    .unwrap();
+    Database::set_user_version(&conn, 17).unwrap();
+    Database::apply_schema_migrations_on_conn(&conn).unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT total_cost_nanos FROM proxy_request_logs WHERE request_id = 'old'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 42_000_000);
+}

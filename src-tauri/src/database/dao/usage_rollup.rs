@@ -172,7 +172,7 @@ impl Database {
                     COALESCE(SUM(l.output_tokens), 0) as new_out,
                     COALESCE(SUM(l.cache_read_tokens), 0) as new_cr,
                     COALESCE(SUM(l.cache_creation_tokens), 0) as new_cc,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as new_cost,
+                    (COALESCE(SUM(l.total_cost_nanos), 0) / 1000000000.0) as new_cost,
                     COALESCE(AVG(l.latency_ms), 0) as new_lat,
                     -- 分桶所用的本地时区偏移（分钟，USE-22）
                     MAX((CAST(strftime('%s', l.created_at, 'unixepoch', 'localtime') AS INTEGER)
