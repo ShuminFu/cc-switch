@@ -3653,6 +3653,41 @@
     "exportFailed": "Could not copy the providers",
     "partialFailure": "{{count}} provider(s) failed: {{names}}"
   },
+  "bulkList": {
+    "select": "Select",
+    "selectItem": "Select {{name}}",
+    "toolbarLabel": "Bulk actions",
+    "selectedCount": "{{count}} selected",
+    "selectAll": "Select all",
+    "clearSelection": "Clear selection",
+    "exit": "Exit selection",
+    "appLabel": "App",
+    "enable": "Enable",
+    "disable": "Disable",
+    "enabledFor_one": "Enabled {{count}} item in {{app}}",
+    "enabledFor_other": "Enabled {{count}} items in {{app}}",
+    "disabledFor_one": "Disabled {{count}} item in {{app}}",
+    "disabledFor_other": "Disabled {{count}} items in {{app}}",
+    "alreadyEnabled": "All selected items are already enabled in {{app}}",
+    "alreadyDisabled": "All selected items are already disabled in {{app}}",
+    "partialFailure": "{{count}} item(s) failed: {{names}}",
+    "mcp": {
+      "delete": "Delete",
+      "confirmDeleteTitle_one": "Delete {{count}} MCP server?",
+      "confirmDeleteTitle_other": "Delete {{count}} MCP servers?",
+      "confirmDeleteMessage": "These MCP servers will be deleted and removed from every app: {{names}}. You can undo right after.",
+      "deleted_one": "Deleted {{count}} MCP server",
+      "deleted_other": "Deleted {{count}} MCP servers"
+    },
+    "skills": {
+      "delete": "Uninstall",
+      "confirmDeleteTitle_one": "Uninstall {{count}} skill?",
+      "confirmDeleteTitle_other": "Uninstall {{count}} skills?",
+      "confirmDeleteMessage": "These skills will be removed from every app: {{names}}. A backup of each is kept; use \"Restore From Backup\" to bring one back.",
+      "deleted_one": "Uninstalled {{count}} skill (backup kept)",
+      "deleted_other": "Uninstalled {{count}} skills (backups kept)"
+    }
+  },
   "commandPalette": {
     "title": "Command palette",
     "description": "Type to search views, apps, providers and actions. Use the arrow keys and Enter to run one.",

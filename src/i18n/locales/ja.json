@@ -3653,6 +3653,41 @@
     "exportFailed": "プロバイダーをコピーできませんでした",
     "partialFailure": "{{count}} 件が失敗しました：{{names}}"
   },
+  "bulkList": {
+    "select": "選択",
+    "selectItem": "{{name}} を選択",
+    "toolbarLabel": "一括操作",
+    "selectedCount": "{{count}} 件選択中",
+    "selectAll": "すべて選択",
+    "clearSelection": "選択を解除",
+    "exit": "選択モードを終了",
+    "appLabel": "アプリ",
+    "enable": "有効化",
+    "disable": "無効化",
+    "enabledFor_one": "{{app}} で {{count}} 件を有効化しました",
+    "enabledFor_other": "{{app}} で {{count}} 件を有効化しました",
+    "disabledFor_one": "{{app}} で {{count}} 件を無効化しました",
+    "disabledFor_other": "{{app}} で {{count}} 件を無効化しました",
+    "alreadyEnabled": "選択した項目はすべて {{app}} で有効です",
+    "alreadyDisabled": "選択した項目はすべて {{app}} で無効です",
+    "partialFailure": "{{count}} 件の操作に失敗しました: {{names}}",
+    "mcp": {
+      "delete": "削除",
+      "confirmDeleteTitle_one": "{{count}} 件の MCP サーバーを削除しますか？",
+      "confirmDeleteTitle_other": "{{count}} 件の MCP サーバーを削除しますか？",
+      "confirmDeleteMessage": "次の MCP サーバーを削除し、すべてのアプリから外します: {{names}}。削除直後なら元に戻せます。",
+      "deleted_one": "{{count}} 件の MCP サーバーを削除しました",
+      "deleted_other": "{{count}} 件の MCP サーバーを削除しました"
+    },
+    "skills": {
+      "delete": "アンインストール",
+      "confirmDeleteTitle_one": "{{count}} 件のスキルをアンインストールしますか？",
+      "confirmDeleteTitle_other": "{{count}} 件のスキルをアンインストールしますか？",
+      "confirmDeleteMessage": "次のスキルをすべてのアプリから削除します: {{names}}。それぞれバックアップが残り、「バックアップから復元」で戻せます。",
+      "deleted_one": "{{count}} 件のスキルをアンインストールしました（バックアップあり）",
+      "deleted_other": "{{count}} 件のスキルをアンインストールしました（バックアップあり）"
+    }
+  },
   "commandPalette": {
     "title": "コマンドパレット",
     "description": "ビュー、アプリ、プロバイダー、操作を検索します。矢印キーで選択し Enter で実行します。",

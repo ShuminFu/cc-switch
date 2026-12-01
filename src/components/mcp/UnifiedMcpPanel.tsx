@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Server } from "lucide-react";
+import { ListChecks, Server } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { BulkListActionBar } from "@/components/common/BulkListActionBar";
+import {
+  useBulkListActions,
+  useBulkSelection,
+} from "@/hooks/useBulkListActions";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -71,6 +77,23 @@ const UnifiedMcpPanel = React.forwardRef<
     if (!serversMap) return [];
     return Object.entries(serversMap);
   }, [serversMap]);
+
+  // 批量操作（UX-F4）：按应用启用/停用、删除（8 秒内可撤销）
+  const serverIds = useMemo(
+    () => serverEntries.map(([id]) => id),
+    [serverEntries],
+  );
+  const selection = useBulkSelection(serverIds);
+  const bulk = useBulkListActions<McpServer>({
+    kind: "mcp",
+    setApp: (server, app, enabled) =>
+      toggleAppMutation.mutateAsync({ serverId: server.id, app, enabled }),
+    remove: (server) => deleteServerMutation.mutateAsync(server.id),
+    restore: (server) => upsertMutation.mutateAsync(server),
+  });
+  const selectedServers = serverEntries
+    .filter(([id]) => selection.isSelected(id))
+    .map(([id, server]) => ({ ...server, id }));
 
   const enabledCounts = useMemo(() => {
     const counts = {
@@ -207,11 +230,44 @@ const UnifiedMcpPanel = React.forwardRef<
 
   return (
     <div className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden">
-      <AppCountBar
-        totalLabel={t("mcp.serverCount", { count: serverEntries.length })}
-        counts={enabledCounts}
-        appIds={MCP_APP_IDS}
-      />
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <AppCountBar
+            totalLabel={t("mcp.serverCount", { count: serverEntries.length })}
+            counts={enabledCounts}
+            appIds={MCP_APP_IDS}
+          />
+        </div>
+        {serverEntries.length > 0 && (
+          <Button
+            type="button"
+            variant={selection.active ? "secondary" : "outline"}
+            size="sm"
+            className="mt-4 h-7 gap-1 text-xs"
+            aria-pressed={selection.active}
+            onClick={() => selection.setActive(!selection.active)}
+          >
+            <ListChecks size={12} aria-hidden />
+            {t("bulkList.select")}
+          </Button>
+        )}
+      </div>
+
+      {selection.active && serverEntries.length > 0 && (
+        <BulkListActionBar
+          kind="mcp"
+          selectedNames={selectedServers.map((s) => s.name || s.id)}
+          appIds={MCP_APP_IDS}
+          allSelected={selection.allSelected}
+          pending={bulk.pending}
+          onToggleSelectAll={selection.toggleAll}
+          onExit={() => selection.setActive(false)}
+          onSetApp={(app, enabled) =>
+            bulk.setAppForMany(selectedServers, app, enabled)
+          }
+          onDelete={() => bulk.deleteMany(selectedServers)}
+        />
+      )}
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-24">
         {isLoading ? (
@@ -241,6 +297,9 @@ const UnifiedMcpPanel = React.forwardRef<
                   onToggleApp={handleToggleApp}
                   onEdit={handleEdit}
                   onDelete={handleDelete}
+                  selectable={selection.active}
+                  selected={selection.isSelected(id)}
+                  onSelectedChange={(checked) => selection.toggle(id, checked)}
                   isLast={index === serverEntries.length - 1}
                 />
               ))}
@@ -307,6 +366,9 @@ interface UnifiedMcpListItemProps {
   onToggleApp: (serverId: string, app: AppId, enabled: boolean) => void;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
+  selectable?: boolean;
+  selected?: boolean;
+  onSelectedChange?: (checked: boolean) => void;
   isLast?: boolean;
 }
 
@@ -316,6 +378,9 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
   onToggleApp,
   onEdit,
   onDelete,
+  selectable,
+  selected,
+  onSelectedChange,
   isLast,
 }) => {
   const { t } = useTranslation();
@@ -339,6 +404,13 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
 
   return (
     <ListItemRow isLast={isLast}>
+      {selectable && (
+        <Checkbox
+          checked={!!selected}
+          onCheckedChange={(checked) => onSelectedChange?.(checked === true)}
+          aria-label={t("bulkList.selectItem", { name })}
+        />
+      )}
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5">
           <span className="font-medium text-sm text-foreground truncate">

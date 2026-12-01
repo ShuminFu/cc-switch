@@ -3653,6 +3653,41 @@
     "exportFailed": "复制供应商失败",
     "partialFailure": "{{count}} 个供应商操作失败：{{names}}"
   },
+  "bulkList": {
+    "select": "多选",
+    "selectItem": "选择 {{name}}",
+    "toolbarLabel": "批量操作",
+    "selectedCount": "已选 {{count}} 项",
+    "selectAll": "全选",
+    "clearSelection": "清除选择",
+    "exit": "退出多选",
+    "appLabel": "应用",
+    "enable": "启用",
+    "disable": "停用",
+    "enabledFor_one": "已在 {{app}} 中启用 {{count}} 项",
+    "enabledFor_other": "已在 {{app}} 中启用 {{count}} 项",
+    "disabledFor_one": "已在 {{app}} 中停用 {{count}} 项",
+    "disabledFor_other": "已在 {{app}} 中停用 {{count}} 项",
+    "alreadyEnabled": "所选项目在 {{app}} 中均已启用",
+    "alreadyDisabled": "所选项目在 {{app}} 中均已停用",
+    "partialFailure": "{{count}} 项操作失败：{{names}}",
+    "mcp": {
+      "delete": "删除",
+      "confirmDeleteTitle_one": "删除 {{count}} 个 MCP 服务器？",
+      "confirmDeleteTitle_other": "删除 {{count}} 个 MCP 服务器？",
+      "confirmDeleteMessage": "以下 MCP 服务器将被删除，并从所有应用中移除：{{names}}。删除后可立即撤销。",
+      "deleted_one": "已删除 {{count}} 个 MCP 服务器",
+      "deleted_other": "已删除 {{count}} 个 MCP 服务器"
+    },
+    "skills": {
+      "delete": "卸载",
+      "confirmDeleteTitle_one": "卸载 {{count}} 个技能？",
+      "confirmDeleteTitle_other": "卸载 {{count}} 个技能？",
+      "confirmDeleteMessage": "以下技能将从所有应用中移除：{{names}}。每个技能都会保留备份，可通过「从备份中恢复」找回。",
+      "deleted_one": "已卸载 {{count}} 个技能（已保留备份）",
+      "deleted_other": "已卸载 {{count}} 个技能（已保留备份）"
+    }
+  },
   "commandPalette": {
     "title": "命令面板",
     "description": "输入以搜索视图、应用、供应商与操作，方向键选择、回车执行。",

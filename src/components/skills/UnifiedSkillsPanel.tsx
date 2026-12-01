@@ -8,7 +8,14 @@ import {
   Loader2,
   GitCommitHorizontal,
   Pin,
+  ListChecks,
 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { BulkListActionBar } from "@/components/common/BulkListActionBar";
+import {
+  useBulkListActions,
+  useBulkSelection,
+} from "@/hooks/useBulkListActions";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -63,6 +70,14 @@ export interface UnifiedSkillsPanelHandle {
   checkUpdates: () => void;
 }
 
+/** Key used to mark the skill as not installed in the discovery cache. */
+function skillKeyOf(skill: InstalledSkill): string {
+  const installName =
+    skill.directory.split(/[/\\]/).pop()?.toLowerCase() ||
+    skill.directory.toLowerCase();
+  return `${installName}:${skill.repoOwner?.toLowerCase() || ""}:${skill.repoName?.toLowerCase() || ""}`;
+}
+
 function formatSkillBackupDate(unixSeconds: number): string {
   const date = new Date(unixSeconds * 1000);
   return Number.isNaN(date.getTime())
@@ -113,6 +128,23 @@ const UnifiedSkillsPanel = React.forwardRef<
   const { data: autoCheckUpdates } = useSkillAutoCheckUpdates();
   const setAutoCheckMutation = useSetSkillAutoCheckUpdates();
 
+  // 批量操作（UX-F4）：按应用启用/停用、卸载（每个技能都会留下备份）
+  const skillIds = useMemo(() => (skills ?? []).map((s) => s.id), [skills]);
+  const selection = useBulkSelection(skillIds);
+  const bulk = useBulkListActions<InstalledSkill>({
+    kind: "skills",
+    setApp: (skill, app, enabled) =>
+      toggleAppMutation.mutateAsync({ id: skill.id, app, enabled }),
+    remove: (skill) =>
+      uninstallMutation.mutateAsync({
+        id: skill.id,
+        skillKey: skillKeyOf(skill),
+      }),
+  });
+  const selectedSkills = (skills ?? []).filter((s) =>
+    selection.isSelected(s.id),
+  );
+
   const updatesMap = useMemo(() => {
     const map: Record<string, SkillUpdateInfo> = {};
     if (skillUpdates) {
@@ -158,15 +190,10 @@ const UnifiedSkillsPanel = React.forwardRef<
       message: t("skills.uninstallConfirm", { name: skill.name }),
       onConfirm: async () => {
         try {
-          // 构建 skillKey 用于更新 discoverable 缓存
-          const installName =
-            skill.directory.split(/[/\\]/).pop()?.toLowerCase() ||
-            skill.directory.toLowerCase();
-          const skillKey = `${installName}:${skill.repoOwner?.toLowerCase() || ""}:${skill.repoName?.toLowerCase() || ""}`;
-
           const result = await uninstallMutation.mutateAsync({
             id: skill.id,
-            skillKey,
+            // 用于更新 discoverable 缓存
+            skillKey: skillKeyOf(skill),
           });
           setConfirmDialog(null);
           toast.success(t("skills.uninstallSuccess", { name: skill.name }), {
@@ -449,6 +476,19 @@ const UnifiedSkillsPanel = React.forwardRef<
             />
             {t("skills.autoCheck.label")}
           </label>
+          {skills && skills.length > 0 && (
+            <Button
+              type="button"
+              variant={selection.active ? "secondary" : "ghost"}
+              size="sm"
+              className="h-7 text-xs gap-1"
+              aria-pressed={selection.active}
+              onClick={() => selection.setActive(!selection.active)}
+            >
+              <ListChecks size={12} aria-hidden />
+              {t("bulkList.select")}
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"
@@ -468,6 +508,22 @@ const UnifiedSkillsPanel = React.forwardRef<
           </Button>
         </div>
       </div>
+
+      {selection.active && skills && skills.length > 0 && (
+        <BulkListActionBar
+          kind="skills"
+          selectedNames={selectedSkills.map((s) => s.name)}
+          appIds={SKILLS_APP_IDS}
+          allSelected={selection.allSelected}
+          pending={bulk.pending}
+          onToggleSelectAll={selection.toggleAll}
+          onExit={() => selection.setActive(false)}
+          onSetApp={(app, enabled) =>
+            bulk.setAppForMany(selectedSkills, app, enabled)
+          }
+          onDelete={() => bulk.deleteMany(selectedSkills)}
+        />
+      )}
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-24">
         {isLoading ? (
@@ -503,6 +559,11 @@ const UnifiedSkillsPanel = React.forwardRef<
                   onUninstall={() => handleUninstall(skill)}
                   onUpdate={() => handleUpdateSkill(skill)}
                   onShowVersion={() => setVersionSkillId(skill.id)}
+                  selectable={selection.active}
+                  selected={selection.isSelected(skill.id)}
+                  onSelectedChange={(checked) =>
+                    selection.toggle(skill.id, checked)
+                  }
                   isLast={index === skills.length - 1}
                 />
               ))}
@@ -566,6 +627,9 @@ interface InstalledSkillListItemProps {
   onUninstall: () => void;
   onUpdate?: () => void;
   onShowVersion?: () => void;
+  selectable?: boolean;
+  selected?: boolean;
+  onSelectedChange?: (checked: boolean) => void;
   isLast?: boolean;
 }
 
@@ -578,6 +642,9 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
   onUninstall,
   onUpdate,
   onShowVersion,
+  selectable,
+  selected,
+  onSelectedChange,
   isLast,
 }) => {
   const { t } = useTranslation();
@@ -600,6 +667,13 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
 
   return (
     <ListItemRow isLast={isLast}>
+      {selectable && (
+        <Checkbox
+          checked={!!selected}
+          onCheckedChange={(checked) => onSelectedChange?.(checked === true)}
+          aria-label={t("bulkList.selectItem", { name: skill.name })}
+        />
+      )}
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5">
           <span className="font-medium text-sm text-foreground truncate">

@@ -215,3 +215,74 @@ describe("UnifiedMcpPanel (UX-26)", () => {
     expect(screen.getByText("mcp.unifiedPanel.noServers")).toBeInTheDocument();
   });
 });
+
+describe("UnifiedMcpPanel bulk operations (UX-F4)", () => {
+  const gitServer = {
+    id: "git",
+    name: "Git",
+    server: { type: "stdio", command: "uvx" },
+    apps: { claude: true, codex: true },
+  };
+
+  beforeEach(() => {
+    m.servers = { fetch: fetchServer, git: gitServer };
+    for (const fn of Object.values(m)) {
+      if (typeof fn === "function")
+        (fn as ReturnType<typeof vi.fn>).mockReset();
+    }
+    m.conflicts.mockResolvedValue([]);
+  });
+
+  const enterSelection = () => {
+    render(<UnifiedMcpPanel onOpenChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /bulkList.select/ }));
+  };
+
+  it("shows checkboxes only in selection mode and selects all", () => {
+    render(<UnifiedMcpPanel onOpenChange={vi.fn()} />);
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: /bulkList.select/ }));
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    fireEvent.click(screen.getByText("bulkList.selectAll"));
+    for (const box of screen.getAllByRole("checkbox")) {
+      expect(box).toHaveAttribute("data-state", "checked");
+    }
+    fireEvent.click(screen.getByLabelText("bulkList.exit"));
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+  });
+
+  it("disables the selection in one app, skipping servers already off", async () => {
+    m.toggle.mockResolvedValue(undefined);
+    enterSelection();
+    fireEvent.click(screen.getByText("bulkList.selectAll"));
+    fireEvent.change(screen.getByLabelText("bulkList.appLabel"), {
+      target: { value: "codex" },
+    });
+    fireEvent.click(screen.getByText("bulkList.disable"));
+    await waitFor(() => expect(m.toastSuccess).toHaveBeenCalled());
+    expect(m.toggle).toHaveBeenCalledTimes(1);
+    expect(m.toggle).toHaveBeenCalledWith({
+      serverId: "git",
+      app: "codex",
+      enabled: false,
+    });
+  });
+
+  it("deletes the selection after confirming and undoes all of it", async () => {
+    m.remove.mockResolvedValue(true);
+    m.upsert.mockResolvedValue(undefined);
+    enterSelection();
+    for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
+    expect(screen.getByText("bulkList.clearSelection")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("bulkList.mcp.delete"));
+    expect(m.remove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("confirm"));
+    await waitFor(() => expect(m.remove).toHaveBeenCalledTimes(2));
+
+    const [, opts] = m.toastSuccess.mock.calls[0];
+    opts.action.onClick();
+    await waitFor(() => expect(m.upsert).toHaveBeenCalledTimes(2));
+    expect(m.upsert).toHaveBeenCalledWith(fetchServer);
+    expect(m.upsert).toHaveBeenCalledWith(gitServer);
+  });
+});
