@@ -1,3 +1,5 @@
+import type { ProviderSettingsJson } from "./types/providerSettings";
+
 export type ProviderCategory =
   | "official" // 官方
   | "cn_official" // 开源官方（原"国产官方"）
@@ -11,7 +13,12 @@ export type ProviderCategory =
 export interface Provider {
   id: string;
   name: string;
-  settingsConfig: Record<string, any>; // 应用配置对象：Claude 为 settings.json；Codex 为 { auth, config }
+  /**
+   * 应用配置对象：Claude 为 settings.json；Codex 为 { auth, config }。
+   * 形状取决于所属应用，而 Provider 不携带应用 id，因此这里是不透明的 JSON 对象；
+   * 读取字段请用 `settingsOf(config, app)`（REF-24）。
+   */
+  settingsConfig: ProviderSettingsJson;
   websiteUrl?: string;
   // 新增：供应商分类（用于差异化提示/能力开关）
   category?: ProviderCategory;

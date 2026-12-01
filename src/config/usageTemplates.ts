@@ -2,6 +2,7 @@
  * 用量查询脚本模板与相关检测（REF-23：自 UsageScriptModal 拆出）。
  */
 import type { Provider } from "@/types";
+import { jsonField, settingsOf } from "@/types/providerSettings";
 import type { AppId } from "@/lib/api";
 import { TEMPLATE_TYPES } from "@/config/constants";
 import { extractCodexExperimentalBearerToken } from "@/utils/providerConfigUtils";
@@ -121,15 +122,16 @@ export function isOfficialSubscriptionProvider(
   if (!["claude", "codex", "gemini"].includes(appId)) return false;
   if (provider.category === "official") return true;
 
-  const config = provider.settingsConfig as Record<string, any>;
   if (appId === "claude") {
-    const baseUrl = config?.env?.ANTHROPIC_BASE_URL;
+    const baseUrl = settingsOf(provider.settingsConfig, "claude").env
+      ?.ANTHROPIC_BASE_URL;
     return !baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === "");
   }
   if (appId === "codex") {
-    const apiKey = config?.auth?.OPENAI_API_KEY;
+    const config = settingsOf(provider.settingsConfig, "codex");
+    const apiKey = jsonField(config.auth, "OPENAI_API_KEY");
     const bearerToken =
-      typeof config?.config === "string"
+      typeof config.config === "string"
         ? extractCodexExperimentalBearerToken(config.config)
         : undefined;
     return (
@@ -138,7 +140,7 @@ export function isOfficialSubscriptionProvider(
     );
   }
   if (appId === "gemini") {
-    const env = config?.env || {};
+    const env = settingsOf(provider.settingsConfig, "gemini").env || {};
     const apiKey = env.GEMINI_API_KEY;
     const baseUrl = env.GOOGLE_GEMINI_BASE_URL;
     return (

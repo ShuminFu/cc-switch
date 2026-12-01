@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { settingsOf } from "@/types/providerSettings";
 import { providerPresets } from "@/config/claudeProviderPresets";
 import { codexProviderPresets } from "@/config/codexProviderPresets";
 import { geminiProviderPresets } from "@/config/geminiProviderPresets";
@@ -13,7 +14,7 @@ describe("TheRouter provider presets", () => {
     expect(preset?.category).toBe("aggregator");
     expect(preset?.endpointCandidates).toEqual(["https://api.therouter.ai"]);
 
-    const env = (preset?.settingsConfig as { env: Record<string, string> }).env;
+    const env = settingsOf(preset?.settingsConfig, "claude").env ?? {};
     expect(env.ANTHROPIC_BASE_URL).toBe("https://api.therouter.ai");
     expect(env.ANTHROPIC_AUTH_TOKEN).toBe("");
     expect(env.ANTHROPIC_API_KEY).toBe("");
@@ -62,7 +63,7 @@ describe("TheRouter provider presets", () => {
     expect(preset?.baseURL).toBe("https://api.therouter.ai");
     expect(preset?.model).toBe("gemini-3.5-flash");
 
-    const env = (preset?.settingsConfig as { env: Record<string, string> }).env;
+    const env = settingsOf(preset?.settingsConfig, "gemini").env ?? {};
     expect(env.GOOGLE_GEMINI_BASE_URL).toBe("https://api.therouter.ai");
     expect(env.GEMINI_MODEL).toBe("gemini-3.5-flash");
   });

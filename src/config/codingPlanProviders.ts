@@ -7,6 +7,7 @@
  * 新建自动注入 + 托盘识别全部复用）。
  */
 import { createUsageScript } from "@/types";
+import { settingsOf } from "@/types/providerSettings";
 import { TEMPLATE_TYPES } from "@/config/constants";
 
 export interface CodingPlanProviderEntry {
@@ -77,14 +78,15 @@ export function detectCodingPlanProvider(
  */
 export function injectCodingPlanUsageScript<
   T extends {
-    settingsConfig?: Record<string, any>;
-    meta?: Record<string, any>;
+    settingsConfig?: unknown;
+    meta?: { usage_script?: unknown } | null;
   },
 >(appId: string, provider: T): T {
   if (appId !== "claude") return provider;
   if (provider.meta?.usage_script) return provider;
 
-  const baseUrl = provider.settingsConfig?.env?.ANTHROPIC_BASE_URL;
+  const baseUrl = settingsOf(provider.settingsConfig, "claude").env
+    ?.ANTHROPIC_BASE_URL;
   const codingPlanProvider = detectCodingPlanProvider(
     typeof baseUrl === "string" ? baseUrl : null,
   );

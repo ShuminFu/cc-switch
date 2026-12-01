@@ -363,8 +363,7 @@ function ProviderFormFull({
       if (appId !== "claude") return "ANTHROPIC_AUTH_TOKEN";
       if (initialData?.meta?.apiKeyField) return initialData.meta.apiKeyField;
       // Infer from existing config env
-      const env = (initialData?.settingsConfig as Record<string, unknown>)
-        ?.env as Record<string, unknown> | undefined;
+      const env = settingsOf(initialData?.settingsConfig, "claude").env;
       if (env?.ANTHROPIC_API_KEY !== undefined) return "ANTHROPIC_API_KEY";
       return "ANTHROPIC_AUTH_TOKEN";
     },
@@ -814,7 +813,7 @@ function ProviderFormFull({
   const initialOmoSettings =
     appId === "opencode" &&
     (initialData?.category === "omo" || initialData?.category === "omo-slim")
-      ? (initialData.settingsConfig as Record<string, unknown> | undefined)
+      ? initialData.settingsConfig
       : undefined;
 
   const omoDraft = useOmoDraftState({

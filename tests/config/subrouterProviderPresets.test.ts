@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { settingsOf } from "@/types/providerSettings";
 import { claudeDesktopProviderPresets } from "@/config/claudeDesktopProviderPresets";
 import { providerPresets } from "@/config/claudeProviderPresets";
 import { codexProviderPresets } from "@/config/codexProviderPresets";
@@ -23,7 +24,7 @@ describe("SubRouter provider presets", () => {
     expect(preset?.partnerPromotionKey).toBe("subrouter");
     expect(preset?.icon).toBe("subrouter");
 
-    const env = (preset?.settingsConfig as { env: Record<string, string> }).env;
+    const env = settingsOf(preset?.settingsConfig, "claude").env ?? {};
     expect(env.ANTHROPIC_BASE_URL).toBe("https://subrouter.ai");
     expect(env.ANTHROPIC_AUTH_TOKEN).toBe("");
   });
@@ -55,7 +56,7 @@ describe("SubRouter provider presets", () => {
     expect(preset?.endpointCandidates).toEqual(["https://subrouter.ai/v1beta"]);
     expect(preset?.model).toBe("gemini-3.5-flash");
 
-    const env = (preset?.settingsConfig as { env: Record<string, string> }).env;
+    const env = settingsOf(preset?.settingsConfig, "gemini").env ?? {};
     expect(env.GOOGLE_GEMINI_BASE_URL).toBe("https://subrouter.ai/v1beta");
     expect(env.GEMINI_MODEL).toBe("gemini-3.5-flash");
   });

@@ -3,12 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { providersApi, settingsApi, openclawApi, type AppId } from "@/lib/api";
-import type {
-  Provider,
-  UsageScript,
-  OpenClawProviderConfig,
-  OpenClawDefaultModel,
-} from "@/types";
+import type { Provider, UsageScript, OpenClawDefaultModel } from "@/types";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import { injectCodingPlanUsageScript } from "@/config/codingPlanProviders";
 import {
@@ -368,7 +363,7 @@ export function useProviderActions(
   // Set provider as default model (OpenClaw only)
   const setAsDefaultModel = useCallback(
     async (provider: Provider) => {
-      const config = provider.settingsConfig as OpenClawProviderConfig;
+      const config = settingsOf(provider.settingsConfig, "openclaw");
       if (!config.models || config.models.length === 0) {
         toast.error(
           t("notifications.openclawNoModels", {

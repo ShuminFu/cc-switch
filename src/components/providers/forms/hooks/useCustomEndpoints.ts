@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { AppId } from "@/lib/api";
 import type { CustomEndpoint } from "@/types";
+import { jsonField } from "@/types/providerSettings";
 import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
 
@@ -50,9 +51,11 @@ export function useCustomEndpoints({
     if (selectedPresetId && selectedPresetId !== "custom") {
       const entry = presetEntries.find((item) => item.id === selectedPresetId);
       if (entry) {
-        const preset = entry.preset as any;
-        if (Array.isArray(preset?.endpointCandidates)) {
-          for (const u of preset.endpointCandidates as string[]) push(u);
+        const candidates = jsonField(entry.preset, "endpointCandidates");
+        if (Array.isArray(candidates)) {
+          for (const u of candidates) {
+            if (typeof u === "string") push(u);
+          }
         }
       }
     }

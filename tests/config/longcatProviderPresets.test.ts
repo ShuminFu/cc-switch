@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { settingsOf } from "@/types/providerSettings";
 import { claudeDesktopProviderPresets } from "@/config/claudeDesktopProviderPresets";
 import { providerPresets } from "@/config/claudeProviderPresets";
 import { codexProviderPresets } from "@/config/codexProviderPresets";
@@ -29,7 +30,7 @@ function findLongcatPreset<T extends { name: string }>(presets: T[]): T {
 describe("Longcat provider presets", () => {
   it("uses the official LongCat 2.0 model for Claude Code", () => {
     const preset = findLongcatPreset(providerPresets);
-    const env = (preset.settingsConfig as { env: Record<string, unknown> }).env;
+    const env = settingsOf(preset.settingsConfig, "claude").env;
 
     expect(env).toMatchObject({
       ANTHROPIC_MODEL: LONGCAT_MODEL,

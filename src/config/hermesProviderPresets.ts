@@ -3,6 +3,7 @@
  * Hermes uses custom_providers array in config.yaml
  */
 import type { ProviderCategory } from "../types";
+import { jsonField } from "../types/providerSettings";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
 import { vendorMeta } from "./vendors/registry";
 import { apiKeyTemplate } from "./presetTemplates";
@@ -21,13 +22,10 @@ export const HERMES_PROVIDER_SOURCE_DICT = "providers_dict";
  * CC Switch renders those read-only and routes edits to Hermes Web UI.
  */
 export function isHermesReadOnlyProvider(settingsConfig: unknown): boolean {
-  if (!settingsConfig || typeof settingsConfig !== "object") {
-    return false;
-  }
-  const marker = (settingsConfig as Record<string, unknown>)[
-    HERMES_PROVIDER_SOURCE_FIELD
-  ];
-  return marker === HERMES_PROVIDER_SOURCE_DICT;
+  return (
+    jsonField(settingsConfig, HERMES_PROVIDER_SOURCE_FIELD) ===
+    HERMES_PROVIDER_SOURCE_DICT
+  );
 }
 
 /**

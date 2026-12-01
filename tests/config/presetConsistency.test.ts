@@ -12,7 +12,7 @@ import { hermesProviderPresets } from "@/config/hermesProviderPresets";
  * /coding/v1) silently sends users to the wrong endpoint.
  */
 
-const normalize = (url: string | undefined) =>
+const normalize = (url: string | null | undefined) =>
   (url ?? "").trim().replace(/\/+$/, "").toLowerCase();
 
 /** Known, intentional differences: "<vendor name>" */
@@ -22,10 +22,7 @@ describe("preset consistency across apps", () => {
   it("OpenAI-compatible endpoints match between OpenClaw and OpenCode", () => {
     const opencode = new Map<string, string>();
     for (const p of opencodeProviderPresets) {
-      const cfg = p.settingsConfig as {
-        npm?: string;
-        options?: { baseURL?: string };
-      };
+      const cfg = p.settingsConfig;
       if (cfg.npm === "@ai-sdk/openai-compatible" && cfg.options?.baseURL) {
         opencode.set(p.name, normalize(cfg.options.baseURL));
       }
@@ -33,7 +30,7 @@ describe("preset consistency across apps", () => {
 
     const mismatches: string[] = [];
     for (const p of openclawProviderPresets) {
-      const cfg = p.settingsConfig as { api?: string; baseUrl?: string };
+      const cfg = p.settingsConfig;
       if (cfg.api !== "openai-completions" || !cfg.baseUrl) continue;
       const other = opencode.get(p.name);
       if (!other || ALLOWED_DIFFERENCES.has(p.name)) continue;
@@ -49,7 +46,7 @@ describe("preset consistency across apps", () => {
       (p) => p.name === "Kimi For Coding",
     );
     expect(
-      normalize((openclaw?.settingsConfig as { baseUrl?: string }).baseUrl),
+      normalize(openclaw?.settingsConfig.baseUrl),
     ).toBe("https://api.kimi.com/coding/v1");
 
     const hermes = hermesProviderPresets.find(

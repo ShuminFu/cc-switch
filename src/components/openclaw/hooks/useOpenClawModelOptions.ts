@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useProvidersQuery } from "@/lib/query/queries";
 import type { OpenClawProviderConfig } from "@/types";
+import { settingsOf } from "@/types/providerSettings";
 
 export interface ModelOption {
   value: string; // "providerId/modelId"
@@ -22,10 +23,11 @@ export function useOpenClawModelOptions(): {
     for (const [providerKey, provider] of Object.entries(allProviders)) {
       let config: OpenClawProviderConfig;
       try {
-        config =
-          typeof provider.settingsConfig === "string"
-            ? (JSON.parse(provider.settingsConfig) as OpenClawProviderConfig)
-            : (provider.settingsConfig as OpenClawProviderConfig);
+        const raw: unknown = provider.settingsConfig;
+        config = settingsOf(
+          typeof raw === "string" ? JSON.parse(raw) : raw,
+          "openclaw",
+        );
       } catch {
         continue;
       }

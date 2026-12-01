@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { providerPresets } from "@/config/claudeProviderPresets";
+import { settingsOf } from "@/types/providerSettings";
 
 describe("Kimi For Coding Provider Preset", () => {
   const kimiForCoding = providerPresets.find(
@@ -13,7 +14,7 @@ describe("Kimi For Coding Provider Preset", () => {
   // CLAUDE_CODE_MAX_CONTEXT_TOKENS is ignored for claude-* model ids, so the
   // preset must route the endpoint's own alias for the context envs to bite
   it("should route the kimi-for-coding model id on every tier", () => {
-    const env = (kimiForCoding!.settingsConfig as any).env;
+    const env = settingsOf(kimiForCoding!.settingsConfig, "claude").env!;
     expect(env).toMatchObject({
       ANTHROPIC_MODEL: "kimi-for-coding",
       ANTHROPIC_DEFAULT_HAIKU_MODEL: "kimi-for-coding",
@@ -24,7 +25,7 @@ describe("Kimi For Coding Provider Preset", () => {
 
   // 预设直接钉值，不再暴露表单输入框；要调整的用户直接改 JSON 编辑框
   it("should pin the 256K context envs without exposing form fields", () => {
-    const env = (kimiForCoding!.settingsConfig as any).env;
+    const env = settingsOf(kimiForCoding!.settingsConfig, "claude").env!;
     expect(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe("262144");
     expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("262144");
     expect(kimiForCoding!.templateValues).toBeUndefined();
@@ -40,7 +41,7 @@ describe("Codex Provider Preset", () => {
 
   // 预设直接钉 Codex 目录的 372K 窗口（openai/codex#31860），不暴露表单输入框
   it("should pin the Codex-catalog 372K window without exposing form fields", () => {
-    const env = (codex!.settingsConfig as any).env;
+    const env = settingsOf(codex!.settingsConfig, "claude").env!;
     expect(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe("372000");
     expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("372000");
     expect(codex!.templateValues).toBeUndefined();
@@ -57,7 +58,7 @@ describe("AWS Bedrock Provider Presets", () => {
   });
 
   it("AKSK preset should have required AWS env variables", () => {
-    const env = (bedrockAksk!.settingsConfig as any).env;
+    const env = settingsOf(bedrockAksk!.settingsConfig, "claude").env!;
     expect(env).toHaveProperty("AWS_ACCESS_KEY_ID");
     expect(env).toHaveProperty("AWS_SECRET_ACCESS_KEY");
     expect(env).toHaveProperty("AWS_REGION");
@@ -75,7 +76,7 @@ describe("AWS Bedrock Provider Presets", () => {
   });
 
   it("AKSK preset should have correct base URL template", () => {
-    const env = (bedrockAksk!.settingsConfig as any).env;
+    const env = settingsOf(bedrockAksk!.settingsConfig, "claude").env!;
     expect(env.ANTHROPIC_BASE_URL).toContain("bedrock-runtime");
     expect(env.ANTHROPIC_BASE_URL).toContain("${AWS_REGION}");
   });
@@ -85,7 +86,7 @@ describe("AWS Bedrock Provider Presets", () => {
   });
 
   it("AKSK preset should have Bedrock model as default", () => {
-    const env = (bedrockAksk!.settingsConfig as any).env;
+    const env = settingsOf(bedrockAksk!.settingsConfig, "claude").env!;
     expect(env.ANTHROPIC_MODEL).toContain("anthropic.claude");
   });
 
@@ -98,14 +99,14 @@ describe("AWS Bedrock Provider Presets", () => {
   });
 
   it("API Key preset should have apiKey field and AWS env variables", () => {
-    const config = bedrockApiKey!.settingsConfig as any;
+    const config = settingsOf(bedrockApiKey!.settingsConfig, "claude");
     expect(config).toHaveProperty("apiKey", "");
     expect(config.env).toHaveProperty("AWS_REGION");
     expect(config.env).toHaveProperty("CLAUDE_CODE_USE_BEDROCK", "1");
   });
 
   it("API Key preset should NOT have AKSK env variables", () => {
-    const env = (bedrockApiKey!.settingsConfig as any).env;
+    const env = settingsOf(bedrockApiKey!.settingsConfig, "claude").env!;
     expect(env).not.toHaveProperty("AWS_ACCESS_KEY_ID");
     expect(env).not.toHaveProperty("AWS_SECRET_ACCESS_KEY");
   });

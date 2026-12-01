@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { configApi } from "@/lib/api";
+import { settingsOf, toRecord } from "@/types/providerSettings";
 
 const LEGACY_STORAGE_KEY = "cc-switch:gemini-common-config-snippet";
 const DEFAULT_GEMINI_COMMON_CONFIG_SNIPPET = "{}";
@@ -227,10 +228,10 @@ export function useGeminiCommonConfig({
     hasInitializedEditMode.current = true;
 
     try {
+      const initialEnv = settingsOf(initialData.settingsConfig, "gemini").env;
       const env =
-        isPlainObject(initialData.settingsConfig.env) &&
-        Object.keys(initialData.settingsConfig.env).length > 0
-          ? (initialData.settingsConfig.env as Record<string, string>)
+        isPlainObject(initialEnv) && Object.keys(initialEnv).length > 0
+          ? toRecord(initialEnv)
           : {};
       const parsed = parseSnippetEnv(commonConfigSnippet);
       if (parsed.error) {

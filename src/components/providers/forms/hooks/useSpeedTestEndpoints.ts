@@ -3,6 +3,7 @@ import type { AppId } from "@/lib/api";
 import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
 import type { ProviderMeta, EndpointCandidate } from "@/types";
+import { settingsOf } from "@/types/providerSettings";
 import { extractCodexBaseUrl } from "@/utils/providerConfigUtils";
 
 type PresetEntry = {
@@ -62,12 +63,10 @@ export function useSpeedTestEndpoints({
 
     // 2. 编辑模式：初始数据中的 URL
     if (initialData && typeof initialData.settingsConfig === "object") {
-      const configEnv = initialData.settingsConfig as {
-        env?: { ANTHROPIC_BASE_URL?: string; GOOGLE_GEMINI_BASE_URL?: string };
-      };
+      const configEnv = settingsOf(initialData.settingsConfig, "claude").env;
       const envUrls = [
-        configEnv.env?.ANTHROPIC_BASE_URL,
-        configEnv.env?.GOOGLE_GEMINI_BASE_URL,
+        configEnv?.ANTHROPIC_BASE_URL,
+        configEnv?.GOOGLE_GEMINI_BASE_URL,
       ];
       envUrls.forEach((u) => {
         if (typeof u === "string") add(u);
@@ -83,15 +82,10 @@ export function useSpeedTestEndpoints({
           endpointCandidates?: string[];
         };
         // 添加预设自己的 baseUrl（兼容 Claude/Gemini）
-        const presetEnv = preset.settingsConfig as {
-          env?: {
-            ANTHROPIC_BASE_URL?: string;
-            GOOGLE_GEMINI_BASE_URL?: string;
-          };
-        };
+        const presetEnv = settingsOf(preset.settingsConfig, "claude").env;
         const presetUrls = [
-          presetEnv?.env?.ANTHROPIC_BASE_URL,
-          presetEnv?.env?.GOOGLE_GEMINI_BASE_URL,
+          presetEnv?.ANTHROPIC_BASE_URL,
+          presetEnv?.GOOGLE_GEMINI_BASE_URL,
         ];
         presetUrls.forEach((u) => add(u));
         // 添加预设的候选端点

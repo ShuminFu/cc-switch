@@ -5,6 +5,7 @@ import {
   sortIndexShiftForCopy,
 } from "@/app/providerDuplication";
 import type { Provider } from "@/types";
+import { settingsOf } from "@/types/providerSettings";
 
 const p = (id: string, sortIndex?: number): Provider => ({
   id,
@@ -28,8 +29,9 @@ describe("provider duplication (REF-20)", () => {
     expect(copy).not.toHaveProperty("createdAt");
     expect(copy.settingsConfig).toEqual(original.settingsConfig);
     expect(copy.settingsConfig).not.toBe(original.settingsConfig);
-    (copy.settingsConfig.env as Record<string, string>).KEY = "changed";
-    expect(original.settingsConfig.env.KEY).toBe("a");
+    const copyEnv = settingsOf(copy.settingsConfig, "claude").env;
+    if (copyEnv) copyEnv.KEY = "changed";
+    expect(settingsOf(original.settingsConfig, "claude").env?.KEY).toBe("a");
     expect(copy.meta).not.toBe(original.meta);
     expect(buildDuplicateProvider(p("b")).sortIndex).toBeUndefined();
   });
