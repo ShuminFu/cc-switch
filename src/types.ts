@@ -238,6 +238,10 @@ export interface ProviderMeta {
   providerType?: string;
   // GitHub Copilot 关联账号 ID（旧字段，保留兼容读取）
   githubAccountId?: string;
+  // FIX-21: set by the backend when the stored row could not be parsed (read-only)
+  loadError?: "settings_config" | "meta";
+  // FIX-27: set by the backend when a vault reference cannot be resolved here
+  keyUnavailable?: boolean;
 }
 
 // Skill 同步方式

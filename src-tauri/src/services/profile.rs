@@ -58,8 +58,9 @@ impl ProfileScope {
             "claude" => Ok(ProfileScope::Claude),
             "claude-desktop" => Ok(ProfileScope::ClaudeDesktop),
             "codex" => Ok(ProfileScope::Codex),
-            other => Err(AppError::InvalidInput(format!(
-                "Unknown profile scope: {other}"
+            other => Err(AppError::InvalidInput(crate::tr!(
+                "profile.unknownScope",
+                other
             ))),
         }
     }
@@ -245,7 +246,7 @@ impl ProfileService {
     pub fn create(state: &AppState, name: &str, scope: ProfileScope) -> Result<Profile, AppError> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(AppError::InvalidInput("Profile name is empty".to_string()));
+            return Err(AppError::InvalidInput(crate::tr!("profile.nameEmpty")));
         }
         let payload = Self::snapshot_current(state, scope)?;
         let now = chrono::Utc::now().timestamp();
@@ -275,18 +276,18 @@ impl ProfileService {
         let mut profile = state
             .db
             .get_profile(id)?
-            .ok_or_else(|| AppError::InvalidInput(format!("Profile not found: {id}")))?;
+            .ok_or_else(|| AppError::InvalidInput(crate::tr!("profile.notFound", id)))?;
 
         if let Some(name) = name {
             let name = name.trim().to_string();
             if name.is_empty() {
-                return Err(AppError::InvalidInput("Profile name is empty".to_string()));
+                return Err(AppError::InvalidInput(crate::tr!("profile.nameEmpty")));
             }
             profile.name = name;
         }
         if resnapshot {
             let scope = scope.ok_or_else(|| {
-                AppError::InvalidInput("Resnapshot requires a profile scope".to_string())
+                AppError::InvalidInput(crate::tr!("profile.resnapshotNeedsScope"))
             })?;
             let mut payload: ProfilePayload = serde_json::from_str(&profile.payload)
                 .map_err(|e| AppError::Config(crate::tr!("profile.parseFailed", e)))?;
@@ -337,24 +338,21 @@ impl ProfileService {
         if let Some(current_id) = state.db.get_current_profile_id(scope.as_str())? {
             if current_id != profile_id {
                 if let Err(e) = Self::update(state, &current_id, None, true, Some(scope)) {
-                    warnings.push(format!(
-                        "autosave profile '{current_id}' before switch failed: {e}"
-                    ));
+                    warnings.push(crate::tr!("profile.warn.autosaveFailed", current_id, e));
                 }
             }
         }
 
-        let profile = state
-            .db
-            .get_profile(profile_id)?
-            .ok_or_else(|| AppError::InvalidInput(format!("Profile not found: {profile_id}")))?;
+        let profile = state.db.get_profile(profile_id)?.ok_or_else(|| {
+            AppError::InvalidInput(crate::tr!("profile.notFound", id = profile_id))
+        })?;
         let payload: ProfilePayload = serde_json::from_str(&profile.payload)
             .map_err(|e| AppError::Config(crate::tr!("profile.parseFailed", e)))?;
 
         if !payload.scope_captured(scope) {
-            warnings.push(format!(
-                "no {} configuration captured in this project yet; marked as current without changes (it will be saved automatically when you switch away)",
-                scope.as_str()
+            warnings.push(crate::tr!(
+                "profile.warn.notCaptured",
+                scope = scope.as_str()
             ));
         }
 
@@ -365,8 +363,10 @@ impl ProfileService {
             // 接管态下 live 文件属于代理；用户希望切换工作目录时总是退出当前
             // 代理环境，再按快照写入真实供应商配置。
             if let Err(e) = state.proxy_service.disable_takeover_for_app_sync(app) {
-                warnings.push(format!(
-                    "[{app_str}] auto-disable proxy takeover before profile switch failed: {e}"
+                warnings.push(crate::tr!(
+                    "profile.warn.disableTakeoverFailed",
+                    app = app_str,
+                    e
                 ));
             }
 
@@ -374,16 +374,21 @@ impl ProfileService {
             if let Some(Some(target_pid)) = payload.providers.get(app) {
                 let providers = state.db.get_all_providers(app_str)?;
                 if !providers.contains_key(target_pid) {
-                    warnings.push(format!(
-                        "[{app_str}] provider '{target_pid}' no longer exists, skipped"
+                    warnings.push(crate::tr!(
+                        "profile.warn.providerMissing",
+                        app = app_str,
+                        id = target_pid
                     ));
                 } else {
                     let current = crate::settings::get_effective_current_provider(&state.db, app)?;
                     if current.as_deref() != Some(target_pid.as_str()) {
                         match ProviderService::switch(state, app.clone(), target_pid).await {
                             Ok(result) => warnings.extend(result.warnings),
-                            Err(e) => warnings.push(format!(
-                                "[{app_str}] switch provider '{target_pid}' failed: {e}"
+                            Err(e) => warnings.push(crate::tr!(
+                                "profile.warn.switchProviderFailed",
+                                app = app_str,
+                                id = target_pid,
+                                e
                             )),
                         }
                     }
@@ -399,13 +404,15 @@ impl ProfileService {
                     .collect();
                 let (toggles, dangling) = plan_toggles(&current, target_ids);
                 for id in dangling {
-                    warnings.push(format!("[{app_str}] MCP '{id}' no longer exists, skipped"));
+                    warnings.push(crate::tr!("profile.warn.mcpMissing", app = app_str, id));
                 }
                 for (id, enabled) in toggles {
                     if let Err(e) = McpService::toggle_app(state, &id, app.clone(), enabled) {
-                        warnings.push(format!(
-                            "[{app_str}] toggle MCP '{id}' -> {enabled} failed: {e}"
-                        ));
+                        warnings.push(if enabled {
+                            crate::tr!("profile.warn.enableMcpFailed", app = app_str, id, e)
+                        } else {
+                            crate::tr!("profile.warn.disableMcpFailed", app = app_str, id, e)
+                        });
                     }
                 }
             }
@@ -419,15 +426,15 @@ impl ProfileService {
                     .collect();
                 let (toggles, dangling) = plan_toggles(&current, target_ids);
                 for id in dangling {
-                    warnings.push(format!(
-                        "[{app_str}] skill '{id}' no longer exists, skipped"
-                    ));
+                    warnings.push(crate::tr!("profile.warn.skillMissing", app = app_str, id));
                 }
                 for (id, enabled) in toggles {
                     if let Err(e) = SkillService::toggle_app(&state.db, &id, app, enabled) {
-                        warnings.push(format!(
-                            "[{app_str}] toggle skill '{id}' -> {enabled} failed: {e}"
-                        ));
+                        warnings.push(if enabled {
+                            crate::tr!("profile.warn.enableSkillFailed", app = app_str, id, e)
+                        } else {
+                            crate::tr!("profile.warn.disableSkillFailed", app = app_str, id, e)
+                        });
                     }
                 }
             }
@@ -436,16 +443,21 @@ impl ProfileService {
             if let Some(Some(target_prompt)) = payload.prompts.get(app) {
                 let prompts = state.db.get_prompts(app_str)?;
                 match prompts.get(target_prompt) {
-                    None => warnings.push(format!(
-                        "[{app_str}] prompt '{target_prompt}' no longer exists, skipped"
+                    None => warnings.push(crate::tr!(
+                        "profile.warn.promptMissing",
+                        app = app_str,
+                        id = target_prompt
                     )),
                     Some(p) if p.enabled => {}
                     Some(_) => {
                         if let Err(e) =
                             PromptService::enable_prompt(state, app.clone(), target_prompt)
                         {
-                            warnings.push(format!(
-                                "[{app_str}] enable prompt '{target_prompt}' failed: {e}"
+                            warnings.push(crate::tr!(
+                                "profile.warn.enablePromptFailed",
+                                app = app_str,
+                                id = target_prompt,
+                                e
                             ));
                         }
                     }
@@ -467,6 +479,27 @@ impl ProfileService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// I18N-04: profile errors and warnings are rendered in the UI language.
+    #[test]
+    fn profile_messages_follow_the_ui_language() {
+        use crate::i18n::{with_lang, Lang};
+        let en = with_lang(Lang::En, || {
+            ProfileScope::parse("bogus").unwrap_err().to_string()
+        });
+        let ja = with_lang(Lang::Ja, || {
+            ProfileScope::parse("bogus").unwrap_err().to_string()
+        });
+        assert!(en.contains("Unknown project group: bogus"), "{en}");
+        assert!(ja.contains("不明なプロジェクトグループ"), "{ja}");
+        let warning = with_lang(Lang::Ja, || {
+            crate::tr!("profile.warn.mcpMissing", app = "claude", id = "fs")
+        });
+        assert_eq!(
+            warning,
+            "[claude] MCP サーバー「fs」は存在しないため、スキップしました"
+        );
+    }
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

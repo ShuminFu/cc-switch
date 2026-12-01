@@ -189,6 +189,12 @@
       "reached": "上限に到達",
       "dailyTooltip": "本日の利用額 ${{usage}} / ${{limit}}：翌日までプロキシはこのプロバイダーをスキップします（または 429 を返します）",
       "monthlyTooltip": "今月の利用額 ${{usage}} / ${{limit}}：翌月までプロキシはこのプロバイダーをスキップします（または 429 を返します）"
+    },
+    "dataState": {
+      "corrupt": "破損 · 読み取り専用",
+      "corruptHint": "このプロバイダーの保存済み {{what}} を読み込めないため、読み取り専用で切り替えできません。バックアップを復元するか、削除して追加し直してください。",
+      "keyUnavailable": "キー利用不可",
+      "keyUnavailableHint": "このプロバイダーの API キーは、このマシンで利用できないシークレット保管庫に保存されています。プロバイダーを編集してキーを再入力してください。"
     }
   },
   "claudeCode": {
@@ -855,6 +861,18 @@
     "installCommandsCopyFailed": "コピーに失敗しました。手動でコピーしてください。",
     "importFailedError": "設定のインポートに失敗しました: {{message}}",
     "exportFailedError": "設定のエクスポートに失敗しました: {{message}}",
+    "exportEncryption": {
+      "toggle": "エクスポートをパスフレーズで保護する",
+      "hint": "エクスポートには API キーが含まれます。パスフレーズを設定すると暗号化され、同じパスフレーズでのみインポートできます。パスフレーズを忘れると復元できません。",
+      "passphrase": "パスフレーズ",
+      "confirm": "パスフレーズの確認",
+      "tooShort": "{{min}} 文字以上にしてください",
+      "mismatch": "パスフレーズが一致しません",
+      "importTitle": "暗号化されたエクスポート",
+      "importDescription": "このファイルは暗号化されています。エクスポート時に設定したパスフレーズを入力してください。",
+      "wrong": "パスフレーズが違うか、ファイルが破損しています。何もインポートされていません。",
+      "submit": "復号してインポート"
+    },
     "restartRequired": "再起動が必要です",
     "restartRequiredMessage": "CC Switch の設定ディレクトリを変更すると再起動が必要です。今すぐ再起動しますか？",
     "restartNow": "今すぐ再起動",
@@ -987,7 +1005,15 @@
           "ccSwitchSettings": "CC Switch 設定ファイルの権限",
           "claudeSettings": "Claude 設定ファイルの権限",
           "codexAuth": "Codex 認証ファイルの権限",
-          "geminiEnv": "Gemini .env ファイルの権限"
+          "geminiEnv": "Gemini .env ファイルの権限",
+          "appConfigDir": "CC Switch データフォルダーの権限",
+          "database": "データベースファイルの権限",
+          "databaseWal": "データベース WAL ファイルの権限",
+          "databaseShm": "データベース共有メモリファイルの権限",
+          "secretVault": "シークレット保管庫ファイルの権限",
+          "backups": "バックアップフォルダーの権限",
+          "logs": "ログフォルダーの権限",
+          "crashLog": "クラッシュログの権限"
         },
         "cli": {
           "claude": "Claude Code CLI のバージョン",

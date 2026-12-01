@@ -5,22 +5,44 @@
 use super::*;
 
 impl ProxyService {
+    /// FIX-19: one restore path. Kept as a name for the takeover call sites; it is
+    /// the backup → SSOT → placeholder-cleanup restore with the release merge.
     pub(super) async fn restore_live_config_for_app_inner(
         &self,
         app_type: &AppType,
     ) -> Result<(), String> {
         // Non-takeover apps have no live backup to restore.
-        let Some(live) = crate::services::app_registry::get(app_type).takeover() else {
+        if crate::services::app_registry::get(app_type)
+            .takeover()
+            .is_none()
+        {
             return Ok(());
-        };
-        if let Ok(Some(backup)) = self.db.get_live_backup(app_type.as_str()).await {
-            let config: Value = serde_json::from_str(&backup.original_config)
-                .map_err(|e| crate::tr!("takeover.parseBackupFailed", app = live.label(), e))?;
-            live.write(self, &config)?;
-            log::info!("{} Live 配置已恢复", live.label());
         }
+        self.restore_live_config_for_app_with_fallback_inner(app_type)
+            .await
+    }
 
-        Ok(())
+    /// FIX-19: the config to write back on release: the backup merged with the
+    /// edits made to the live config while takeover owned it. Without a
+    /// snapshot of what takeover wrote (older takeover, unreadable live) this
+    /// is the backup itself.
+    fn release_config(&self, app_type: &AppType, backup: &Value) -> Value {
+        let Some(taken) = super::release_merge::load_snapshot(app_type) else {
+            return backup.clone();
+        };
+        let Some(live) = crate::services::app_registry::get(app_type).takeover() else {
+            return backup.clone();
+        };
+        match live.read(self) {
+            Ok(current) => super::release_merge::merge_release(backup, &taken, &current),
+            Err(e) => {
+                log::warn!(
+                    "{}: live config unreadable on release ({e}); restoring the backup",
+                    app_type.as_str()
+                );
+                backup.clone()
+            }
+        }
     }
 
     /// 恢复原始 Live 配置
@@ -76,7 +98,9 @@ impl ProxyService {
                     "{app_type_str} 备份本身已是代理占位符（异常历史状态），跳过备份，改走 SSOT 重建 Live"
                 );
             } else {
-                self.write_live_config_for_app(app_type, &config)?;
+                let merged = self.release_config(app_type, &config);
+                self.write_live_config_for_app(app_type, &merged)?;
+                super::release_merge::clear_snapshot(app_type);
                 log::info!("{app_type_str} Live 配置已从备份恢复");
                 return Ok(());
             }

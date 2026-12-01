@@ -48,6 +48,7 @@ mod secret_vault;
 mod services;
 mod session_manager;
 mod settings;
+mod shutdown;
 mod store;
 
 mod tray;
@@ -146,6 +147,8 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
             //     与所有 Tauri 应用默认重启路径的行为一致，无需额外等待
             ExitRequestAction::DeferToTauriRestart => {
                 log::info!("收到重启请求 (code={code:?})，交由 Tauri 默认重启流程 re-exec");
+                // FIX-37: the new instance takes over again; RunEvent::Exit must not restore.
+                shutdown::mark_restarting();
                 flush_pending_db_writes(app_handle);
                 return;
             }
@@ -176,6 +179,12 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
             std::process::exit(0);
         });
         return;
+    }
+
+    // FIX-37: the event loop ends without a tray quit (Windows WM_ENDSESSION,
+    // macOS applicationWillTerminate): restore live configs before the process goes.
+    if matches!(event, RunEvent::Exit) {
+        shutdown::cleanup_on_loop_exit(app_handle);
     }
 
     #[cfg(target_os = "macos")]
@@ -239,38 +248,8 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
 /// 使用 stop_with_restore_keep_state 保留 settings 表中的代理状态，下次启动时自动恢复。
 pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
     if let Some(state) = app_handle.try_state::<store::AppState>() {
-        let proxy_service = &state.proxy_service;
-
-        // 退出时也需要兜底：代理可能已崩溃/未运行，但 Live 接管残留仍在（占位符/备份）。
-        let has_backups = match state.db.has_any_live_backup() {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!("退出时检查 Live 备份失败: {e}");
-                false
-            }
-        };
-        let live_taken_over = proxy_service.detect_takeover_in_live_configs();
-        let needs_restore = has_backups || live_taken_over;
-
-        if needs_restore {
-            log::info!("检测到接管残留，开始恢复 Live 配置（保留代理状态）...");
-            // 使用 keep_state 版本，保留 settings 表中的代理状态
-            if let Err(e) = proxy_service.stop_with_restore_keep_state().await {
-                log::error!("退出时恢复 Live 配置失败: {e}");
-            } else {
-                log::info!("已恢复 Live 配置（代理状态已保留，下次启动将自动恢复）");
-            }
-            return;
-        }
-
-        // 非接管模式：代理在运行则仅停止代理
-        if proxy_service.is_running().await {
-            log::info!("检测到代理服务器正在运行，开始停止...");
-            if let Err(e) = proxy_service.stop().await {
-                log::error!("退出时停止代理失败: {e}");
-            }
-            log::info!("代理服务器清理完成");
-        }
+        // FIX-37: shared with the OS-shutdown / signal paths.
+        shutdown::cleanup_state(state.inner()).await;
     }
 }
 

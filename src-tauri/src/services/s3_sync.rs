@@ -17,11 +17,13 @@ use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 use crate::services::webdav::{PutOutcome, PutPrecondition};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, conflict_json, is_upload_conflict, localized,
-    mark_conflict, persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SnapshotOutcome,
-    SyncManifest, UploadGuard, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_snapshot, artifact_content_type, artifact_location, build_local_snapshot, conflict_json,
+    is_upload_conflict, localized, mark_conflict, objects_to_upload,
+    persist_sync_success_best_effort, sha256_hex, snapshot_manifest, stale_objects,
+    unreferenced_objects, validate_artifact_size_limit, validate_manifest_compat, verify_artifact,
+    ArtifactMeta, RemoteLayout, SnapshotOutcome, SyncManifest, UploadGuard, DB_COMPAT_VERSION,
+    MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
+    REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -52,7 +54,9 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
 ///
 /// FIX-24: refused (status `conflict`) when the remote manifest is not one
 /// `guard` allows overwriting; the manifest PUT carries an ETag precondition
-/// for providers that honour it.
+/// for providers that honour it. Artifacts go to content-addressed keys
+/// first, so a refused upload has replaced nothing the remote uses (see
+/// "Content-addressed artifacts" in `sync_protocol`).
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
@@ -83,18 +87,23 @@ pub async fn upload(
     };
 
     let snapshot = build_local_snapshot(db)?;
+    let new_manifest = snapshot_manifest(&snapshot)?;
+    let replaced = remote.as_ref().map(|(_, m, _)| m);
 
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_key = s3_key(settings, REMOTE_DB_SQL);
-    s3::put_object(&creds, &db_key, snapshot.db_sql, "application/sql").await?;
+    // FIX-24 (1): artifacts under content-addressed keys first.
+    let remote_unchanged = matches!(precondition, PutPrecondition::IfMatch(_));
+    let mut written = Vec::new();
+    for (_, object, bytes) in objects_to_upload(&snapshot, replaced, remote_unchanged) {
+        let key = s3_key(settings, &object);
+        s3::put_object(&creds, &key, bytes.to_vec(), artifact_content_type(&object)).await?;
+        written.push(object);
+    }
 
-    let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
-    s3::put_object(&creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
-
+    // (2) The manifest, conditionally.
     let outcome = s3::put_object_if(
         &creds,
         &manifest_key,
-        snapshot.manifest_bytes,
+        snapshot.manifest_bytes.clone(),
         "application/json",
         &precondition,
     )
@@ -104,10 +113,36 @@ pub async fn upload(
             .await
             .ok()
             .flatten();
+        if let Some((_, latest_manifest, _)) = &latest {
+            delete_objects(
+                settings,
+                &creds,
+                unreferenced_objects(&written, latest_manifest),
+            )
+            .await;
+        }
         return Ok(record_conflict(
             settings,
             latest.as_ref().map(|(_, m, _)| m),
         ));
+    }
+
+    // (3) Legacy keys for older clients (dual-write, after the manifest).
+    for (name, bytes) in [
+        (REMOTE_DB_SQL, &snapshot.db_sql),
+        (REMOTE_SKILLS_ZIP, &snapshot.skills_zip),
+    ] {
+        let key = s3_key(settings, name);
+        if let Err(e) =
+            s3::put_object(&creds, &key, bytes.clone(), artifact_content_type(name)).await
+        {
+            log::warn!("[S3] legacy copy {name} for older clients failed: {e}");
+        }
+    }
+
+    // (4) Collect the objects only the replaced manifest used.
+    if let Some(old) = replaced {
+        delete_objects(settings, &creds, stale_objects(old, &new_manifest)).await;
     }
 
     // Fetch etag (best-effort, don't fail the upload)
@@ -200,6 +235,15 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
     Ok(Some(payload))
 }
 
+/// FIX-24: best-effort removal of content-addressed objects.
+async fn delete_objects(settings: &S3SyncSettings, creds: &S3Credentials, objects: Vec<String>) {
+    for object in objects {
+        if let Err(e) = s3::delete_object(creds, &s3_key(settings, &object)).await {
+            log::warn!("[S3] failed to delete unused sync object {object}: {e}");
+        }
+    }
+}
+
 // ─── Sync status persistence ─────────────────────────────────
 
 type RemoteManifest = (Vec<u8>, SyncManifest, Option<String>);
@@ -267,7 +311,7 @@ async fn download_and_verify(
     })?;
     validate_artifact_size_limit(artifact_name, meta.size)?;
 
-    let key = s3_key(settings, artifact_name);
+    let key = s3_key(settings, &artifact_location(artifact_name, meta)?);
     let (bytes, _) = s3::get_object(creds, &key, MAX_SYNC_ARTIFACT_BYTES as usize)
         .await?
         .ok_or_else(|| {
@@ -395,19 +439,32 @@ mod tests {
         format!("\"{}\"", &sha256_hex(bytes)[..16])
     }
 
+    /// Runs once, on the store, at the first PUT of a non-manifest object: a
+    /// concurrent writer landing between the check and the manifest PUT.
+    type Hook = Box<dyn FnOnce(&mut HashMap<String, Vec<u8>>) + Send>;
+    type HookSlot = Arc<Mutex<Option<Hook>>>;
+
+    async fn mock_s3() -> (String, Store) {
+        let (endpoint, store, _) = mock_s3_hooked().await;
+        (endpoint, store)
+    }
+
     /// Path-style S3: HEAD bucket succeeds; PUT stores (412 when an
     /// `If-Match` / `If-None-Match: *` precondition fails); GET/HEAD object
-    /// serve what was stored. Signatures are not checked.
-    async fn mock_s3() -> (String, Store) {
+    /// serve what was stored; DELETE removes. Signatures are not checked.
+    async fn mock_s3_hooked() -> (String, Store, HookSlot) {
         use axum::body::Bytes;
         use axum::http::{HeaderMap, Method, StatusCode, Uri};
         use axum::response::IntoResponse;
 
         let store: Store = Arc::new(Mutex::new(HashMap::new()));
+        let hook: HookSlot = Arc::new(Mutex::new(None));
         let handler_store = store.clone();
+        let handler_hook = hook.clone();
         let app = axum::Router::new().fallback(
             move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
                 let store = handler_store.clone();
+                let hook = handler_hook.clone();
                 async move {
                     let path = uri.path().to_string();
                     let header = |name: &str| {
@@ -419,6 +476,11 @@ mod tests {
                     match method.as_str() {
                         "PUT" => {
                             let mut store = store.lock().unwrap();
+                            if !path.ends_with(REMOTE_MANIFEST) {
+                                if let Some(hook) = hook.lock().unwrap().take() {
+                                    hook(&mut store);
+                                }
+                            }
                             let current = store.get(&path).map(|b| mock_etag(b));
                             if let Some(expected) = header("if-match") {
                                 if current.as_deref() != Some(expected.as_str()) {
@@ -448,6 +510,10 @@ mod tests {
                             }
                             None => StatusCode::NOT_FOUND.into_response(),
                         },
+                        "DELETE" => {
+                            store.lock().unwrap().remove(&path);
+                            StatusCode::NO_CONTENT.into_response()
+                        }
                         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
                     }
                 }
@@ -458,7 +524,7 @@ mod tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        (format!("http://{addr}"), store)
+        (format!("http://{addr}"), store, hook)
     }
 
     struct TestHome {
@@ -567,6 +633,156 @@ mod tests {
             .unwrap();
         assert_eq!(forced["status"], "uploaded");
         assert_ne!(remote_manifest(&store).snapshot_id, b_snapshot);
+    }
+
+    fn stored(store: &Store, name: &str) -> Option<Vec<u8>> {
+        let store = store.lock().unwrap();
+        store
+            .iter()
+            .find(|(k, _)| k.ends_with(&format!("/default/{name}")))
+            .map(|(_, v)| v.clone())
+    }
+
+    fn file_names(store: &Store, prefix: &str) -> Vec<String> {
+        let mut names: Vec<String> = store
+            .lock()
+            .unwrap()
+            .keys()
+            .filter_map(|k| k.rsplit('/').next())
+            .filter(|f| f.starts_with(prefix))
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// FIX-24 (S3): content-addressed objects referenced by the manifest,
+    /// legacy keys dual-written for older clients, old objects collected,
+    /// and a manifest from an older client (no `object`) still downloads.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn upload_writes_content_addressed_objects_and_collects_old_ones() {
+        let _home = TestHome::new();
+        let (endpoint, store) = mock_s3().await;
+        let mut settings = mock_settings(&endpoint);
+        let db = db_with_provider("p1");
+
+        upload(&db, &mut settings, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        let first = remote_manifest(&store);
+        for (name, meta) in &first.artifacts {
+            let object = meta.object.clone().expect("object name");
+            verify_artifact(&stored(&store, &object).expect("object"), name, meta).unwrap();
+            verify_artifact(&stored(&store, name).expect("legacy"), name, meta).unwrap();
+        }
+
+        db.set_setting("rectifier_config", "{}").unwrap();
+        upload(&db, &mut settings, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        let second = remote_manifest(&store);
+        let new_db = second.artifacts[REMOTE_DB_SQL].object.clone().unwrap();
+        assert_ne!(
+            first.artifacts[REMOTE_DB_SQL].object.as_ref(),
+            Some(&new_db)
+        );
+        assert_eq!(
+            file_names(&store, "db-"),
+            vec![new_db],
+            "old object not collected"
+        );
+        assert_eq!(file_names(&store, "skills-").len(), 1);
+
+        // Older-client manifest: no `object`, artifacts under the fixed keys.
+        {
+            let mut store = store.lock().unwrap();
+            let key = store
+                .keys()
+                .find(|k| k.ends_with(REMOTE_MANIFEST))
+                .cloned()
+                .unwrap();
+            let mut manifest: serde_json::Value = serde_json::from_slice(&store[&key]).unwrap();
+            for meta in manifest["artifacts"].as_object_mut().unwrap().values_mut() {
+                meta.as_object_mut().unwrap().remove("object");
+            }
+            store.insert(key, serde_json::to_vec(&manifest).unwrap());
+            store.retain(|k, _| {
+                let file = k.rsplit('/').next().unwrap_or_default();
+                !(file.starts_with("db-") || file.starts_with("skills-"))
+            });
+        }
+        let target = db_with_provider("p1");
+        let pulled = download(&target, &mut mock_settings(&endpoint), None)
+            .await
+            .unwrap();
+        assert_eq!(pulled["status"], "downloaded", "{pulled}");
+    }
+
+    /// FIX-24 (S3): a writer caught only at the manifest PUT keeps its
+    /// artifacts; the refused upload's own object is removed again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn writer_caught_at_manifest_put_keeps_its_artifacts() {
+        let _home = TestHome::new();
+        let (endpoint, store, hook) = mock_s3_hooked().await;
+        let mut device_a = mock_settings(&endpoint);
+        let db_a = db_with_provider("p1");
+        upload(&db_a, &mut device_a, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        let s0 = remote_manifest(&store);
+
+        let b_db = b"-- device B database".to_vec();
+        let b_skills = b"device B skills".to_vec();
+        let mut b_artifacts = BTreeMap::new();
+        for (name, bytes) in [(REMOTE_DB_SQL, &b_db), (REMOTE_SKILLS_ZIP, &b_skills)] {
+            b_artifacts.insert(
+                name.to_string(),
+                ArtifactMeta {
+                    sha256: sha256_hex(bytes),
+                    size: bytes.len() as u64,
+                    object: None,
+                },
+            );
+        }
+        let b_manifest = SyncManifest {
+            snapshot_id: super::super::sync_protocol::compute_snapshot_id(&b_artifacts),
+            artifacts: b_artifacts,
+            device_name: "device-b".into(),
+            ..s0.clone()
+        };
+        let b_manifest_bytes = serde_json::to_vec(&b_manifest).unwrap();
+        let (b_db2, b_skills2, b_bytes2) =
+            (b_db.clone(), b_skills.clone(), b_manifest_bytes.clone());
+        *hook.lock().unwrap() = Some(Box::new(move |store| {
+            let dir = store
+                .keys()
+                .find(|k| k.ends_with(REMOTE_MANIFEST))
+                .map(|k| k.trim_end_matches(REMOTE_MANIFEST).to_string())
+                .unwrap();
+            store.insert(format!("{dir}{REMOTE_DB_SQL}"), b_db2);
+            store.insert(format!("{dir}{REMOTE_SKILLS_ZIP}"), b_skills2);
+            store.insert(format!("{dir}{REMOTE_MANIFEST}"), b_bytes2);
+        }));
+
+        db_a.set_setting("rectifier_config", "{}").unwrap();
+        let result = upload(&db_a, &mut device_a, &UploadGuard::LastSynced)
+            .await
+            .unwrap();
+        assert!(
+            hook.lock().unwrap().is_none(),
+            "the concurrent write did not happen"
+        );
+        assert_eq!(result["status"], "conflict", "{result}");
+        assert_eq!(stored(&store, REMOTE_MANIFEST).unwrap(), b_manifest_bytes);
+        assert_eq!(stored(&store, REMOTE_DB_SQL).unwrap(), b_db);
+        assert_eq!(stored(&store, REMOTE_SKILLS_ZIP).unwrap(), b_skills);
+        assert_eq!(
+            file_names(&store, "db-"),
+            vec![s0.artifacts[REMOTE_DB_SQL].object.clone().unwrap()],
+            "only S0's object is left: A's refused object was removed"
+        );
     }
 
     /// FIX-24 (S3): the manifest PUT carries the ETag precondition, so a

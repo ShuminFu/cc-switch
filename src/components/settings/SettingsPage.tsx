@@ -111,8 +111,11 @@ export function SettingsPage({
     errorMessage,
     backupId,
     isImporting,
+    passphrasePrompt,
     selectImportFile,
     importConfig,
+    submitImportPassphrase,
+    cancelImportPassphrase,
     exportConfig,
     clearSelection,
     resetStatus,
@@ -398,6 +401,9 @@ export function SettingsPage({
                             onImport={importConfig}
                             onExport={exportConfig}
                             onClear={clearSelection}
+                            passphrasePrompt={passphrasePrompt}
+                            onSubmitPassphrase={submitImportPassphrase}
+                            onCancelPassphrase={cancelImportPassphrase}
                           />
                         </AccordionContent>
                       </AccordionItem>

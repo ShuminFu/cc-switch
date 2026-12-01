@@ -308,12 +308,15 @@ impl Database {
         .map_err(|e| AppError::Database(e.to_string()))?;
 
         // 18. Session Log Sync 表 (会话日志同步状态)
+        //     last_byte_offset (v18, FIX-26): where the next incremental read
+        //     starts; NULL for rows that only recorded a line number.
         conn.execute(
             "CREATE TABLE IF NOT EXISTS session_log_sync (
                 file_path TEXT PRIMARY KEY,
                 last_modified INTEGER NOT NULL,
                 last_line_offset INTEGER NOT NULL DEFAULT 0,
-                last_synced_at INTEGER NOT NULL
+                last_synced_at INTEGER NOT NULL,
+                last_byte_offset INTEGER
             )",
             [],
         )
@@ -499,6 +502,11 @@ impl Database {
                         log::info!("迁移数据库从 v16 到 v17（REF-07：成本改为整数微美元）");
                         Self::migrate_v16_to_v17(conn)?;
                         Self::set_user_version(conn, 17)?;
+                    }
+                    17 => {
+                        log::info!("迁移数据库从 v17 到 v18（FIX-26：会话日志按字节偏移增量读取）");
+                        Self::migrate_v17_to_v18(conn)?;
+                        Self::set_user_version(conn, 18)?;
                     }
                     _ => {
                         return Err(AppError::Database(crate::tr!(
@@ -1794,6 +1802,17 @@ impl Database {
                     })?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// v17 -> v18 (FIX-26): session-log imports resume at a byte offset
+    /// instead of re-reading every file from the start. Existing rows keep
+    /// their line offset and get `NULL` here; their next import skips that
+    /// many lines once and records the byte offset.
+    fn migrate_v17_to_v18(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "session_log_sync")? {
+            Self::add_column_if_missing(conn, "session_log_sync", "last_byte_offset", "INTEGER")?;
         }
         Ok(())
     }

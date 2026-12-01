@@ -594,6 +594,27 @@ impl ProviderRouter {
         Some(breaker.stats().await)
     }
 
+    /// Drop the in-memory breaker of a deleted provider (FIX-38). Returns whether
+    /// one existed.
+    pub async fn remove_provider_breaker(&self, provider_id: &str, app_type: &str) -> bool {
+        let circuit_key = format!("{app_type}:{provider_id}");
+        self.circuit_breakers
+            .write()
+            .await
+            .remove(&circuit_key)
+            .is_some()
+    }
+
+    /// Whether a breaker exists for `provider_id` (tests / diagnostics).
+    #[cfg(test)]
+    pub async fn has_provider_breaker(&self, provider_id: &str, app_type: &str) -> bool {
+        let circuit_key = format!("{app_type}:{provider_id}");
+        self.circuit_breakers
+            .read()
+            .await
+            .contains_key(&circuit_key)
+    }
+
     /// 仅释放 HalfOpen permit，不影响健康统计（neutral 接口）
     ///
     /// 用于整流器等场景：请求结果不应计入 Provider 健康度，

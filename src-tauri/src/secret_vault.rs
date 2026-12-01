@@ -57,6 +57,12 @@ enum KeyState {
 }
 
 static KEY: Mutex<KeyState> = Mutex::new(KeyState::Unknown);
+/// Serializes the first keychain read / key creation (FIX-27) so `KEY` is never held
+/// while the OS may show a keychain prompt.
+static KEY_INIT: Mutex<()> = Mutex::new(());
+/// References sealed by this process. The startup orphan sweep never removes these:
+/// their row may not be committed yet (FIX-27).
+static SEALED_THIS_RUN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 static VAULT: Mutex<Option<(PathBuf, BTreeMap<String, String>)>> = Mutex::new(None);
 
 thread_local! {
@@ -81,11 +87,14 @@ fn master_key() -> Option<[u8; 32]> {
     if let Some(key) = TEST_KEY.with(|k| k.get()) {
         return Some(key);
     }
-    let mut state = KEY.lock().ok()?;
-    match *state {
-        KeyState::Available(k) => return Some(k),
-        KeyState::Unavailable => return None,
-        KeyState::Unknown => {}
+    if let Some(known) = cached_key_state() {
+        return known;
+    }
+    // FIX-27: the keychain read below can block on an OS prompt. Hold only the
+    // init lock for it, never `KEY`, so other threads' cached lookups stay fast.
+    let _init = KEY_INIT.lock().ok()?;
+    if let Some(known) = cached_key_state() {
+        return known;
     }
     let loaded = crate::secret_store::load(crate::secret_store::PROVIDER_VAULT_KEY)
         .and_then(|hex_key| decode_key(&hex_key));
@@ -102,7 +111,7 @@ fn master_key() -> Option<[u8; 32]> {
             }
         }
     };
-    *state = match key {
+    let next = match key {
         Some(k) => KeyState::Available(k),
         None => {
             log::warn!(
@@ -111,7 +120,18 @@ fn master_key() -> Option<[u8; 32]> {
             KeyState::Unavailable
         }
     };
+    *KEY.lock().ok()? = next;
     key
+}
+
+/// `Some(result)` when the key state is already known.
+fn cached_key_state() -> Option<Option<[u8; 32]>> {
+    let state = KEY.lock().ok()?;
+    match *state {
+        KeyState::Available(k) => Some(Some(k)),
+        KeyState::Unavailable => Some(None),
+        KeyState::Unknown => None,
+    }
 }
 
 fn encode_key(k: &[u8; 32]) -> String {
@@ -512,10 +532,9 @@ impl Visitor for OpenVisitor<'_> {
         if value.starts_with(REF_PREFIX) {
             match self.map.get(value.as_str()) {
                 Some(secret) => *value = secret.clone(),
-                None => {
-                    self.missing += 1;
-                    value.clear();
-                }
+                // FIX-27: keep the reference; blanking it would let a later save
+                // persist an empty key. The caller marks the provider instead.
+                None => self.missing += 1,
             }
         }
     }
@@ -555,6 +574,12 @@ pub fn seal(value: &Value) -> Value {
     if pending.is_empty() {
         return out;
     }
+    if let Ok(mut set) = SEALED_THIS_RUN.lock() {
+        let set = set.get_or_insert_with(Default::default);
+        for (r, _) in &pending {
+            set.insert(base_reference(r).to_string());
+        }
+    }
     let stored = with_vault(&key, |map| {
         let mut dirty = false;
         for (r, secret) in pending {
@@ -576,8 +601,14 @@ pub fn seal(value: &Value) -> Value {
 }
 
 /// Resolve vault references in `value`. Unresolvable references (vault from
-/// another machine, key lost) become empty strings, with a warning.
+/// another machine, key lost) are kept as-is, with a warning (FIX-27).
+#[cfg(test)]
 pub fn open(value: &Value) -> Value {
+    open_checked(value).0
+}
+
+/// [`open`], also reporting whether some reference stayed unresolved (FIX-27).
+pub fn open_checked(value: &Value) -> (Value, bool) {
     let mut out = value.clone();
     let mut has_refs = false;
     walk(
@@ -590,11 +621,11 @@ pub fn open(value: &Value) -> Value {
         }),
     );
     if !has_refs {
-        return out;
+        return (out, false);
     }
     let Some(key) = master_key() else {
         log::warn!("[SecretVault] 无法解析密钥引用：系统凭据存储不可用");
-        return out;
+        return (out, true);
     };
     let resolved = with_vault(&key, |map| {
         let mut visitor = OpenVisitor {
@@ -604,12 +635,98 @@ pub fn open(value: &Value) -> Value {
         walk(&mut out, None, &mut visitor);
         (visitor.missing, false)
     });
-    match resolved {
-        Ok(0) => {}
-        Ok(n) => log::warn!("[SecretVault] {n} 个密钥引用在本机密钥库中不存在"),
-        Err(e) => log::warn!("[SecretVault] 读取密钥库失败: {e}"),
+    let unresolved = match resolved {
+        Ok(0) => false,
+        Ok(n) => {
+            log::warn!("[SecretVault] {n} 个密钥引用在本机密钥库中不存在");
+            true
+        }
+        Err(e) => {
+            log::warn!("[SecretVault] 读取密钥库失败: {e}");
+            true
+        }
+    };
+    (out, unresolved)
+}
+
+/// The reference a vault entry belongs to (`ccs-secret://<id>#toml-…` → `ccs-secret://<id>`).
+fn base_reference(entry: &str) -> &str {
+    entry.split('#').next().unwrap_or(entry)
+}
+
+/// Every `ccs-secret://<id>` reference found anywhere in `text` (FIX-27).
+pub fn references_in(text: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find(REF_PREFIX) {
+        let after = &rest[pos + REF_PREFIX.len()..];
+        let id_len = after.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
+        if id_len > 0 {
+            out.insert(format!("{REF_PREFIX}{}", &after[..id_len]));
+        }
+        rest = &after[id_len..];
     }
     out
+}
+
+/// Remove vault entries no longer referenced by the database (FIX-27).
+///
+/// `referenced` is every reference the database still holds. With `candidates`, only
+/// those references are considered (a provider was just deleted); without, every entry
+/// is, except references sealed by this process (startup sweep: their rows may not be
+/// committed yet). Returns the number of references removed. No-op without a vault key.
+pub fn forget_unreferenced(
+    referenced: &std::collections::HashSet<String>,
+    candidates: Option<&std::collections::HashSet<String>>,
+) -> Result<usize, AppError> {
+    if candidates.is_some_and(|c| c.is_empty()) {
+        return Ok(0);
+    }
+    if TEST_KEY.with(|k| k.get()).is_none() && !setting_enabled() {
+        return Ok(0);
+    }
+    let Some(key) = master_key() else {
+        return Ok(0);
+    };
+    let protected: std::collections::HashSet<String> = if candidates.is_none() {
+        SEALED_THIS_RUN
+            .lock()
+            .ok()
+            .and_then(|s| s.clone())
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    with_vault(&key, |map| {
+        let doomed: std::collections::HashSet<String> = map
+            .keys()
+            .map(|entry| base_reference(entry).to_string())
+            .filter(|r| !referenced.contains(r))
+            .filter(|r| candidates.is_none_or(|c| c.contains(r)))
+            .filter(|r| !protected.contains(r))
+            .collect();
+        if doomed.is_empty() {
+            return (0, false);
+        }
+        map.retain(|entry, _| !doomed.contains(base_reference(entry)));
+        (doomed.len(), true)
+    })
+}
+
+/// Whether the vault currently holds `reference` (tests / diagnostics).
+/// Drop the cached vault map and the "sealed by this process" set (tests only).
+#[cfg(test)]
+pub fn reset_caches_for_tests() {
+    *VAULT.lock().unwrap() = None;
+    *SEALED_THIS_RUN.lock().unwrap() = None;
+}
+
+#[cfg(test)]
+pub fn contains_reference(reference: &str) -> bool {
+    let Some(key) = master_key() else {
+        return false;
+    };
+    with_vault(&key, |map| (map.contains_key(reference), false)).unwrap_or(false)
 }
 
 /// [`seal`] for a JSON document stored as text; non-JSON text is unchanged.
@@ -622,12 +739,23 @@ pub fn seal_json_str(text: &str) -> String {
 
 /// [`open`] for a JSON document stored as text; non-JSON text is unchanged.
 pub fn open_json_str(text: &str) -> String {
+    open_json_str_checked(text).0
+}
+
+/// [`open_json_str`], also reporting whether some reference stayed unresolved (FIX-27).
+pub fn open_json_str_checked(text: &str) -> (String, bool) {
     if !text.contains(REF_PREFIX) {
-        return text.to_string();
+        return (text.to_string(), false);
     }
     match serde_json::from_str::<Value>(text) {
-        Ok(v) => serde_json::to_string(&open(&v)).unwrap_or_else(|_| text.into()),
-        Err(_) => text.to_string(),
+        Ok(v) => {
+            let (opened, unresolved) = open_checked(&v);
+            (
+                serde_json::to_string(&opened).unwrap_or_else(|_| text.into()),
+                unresolved,
+            )
+        }
+        Err(_) => (text.to_string(), false),
     }
 }
 

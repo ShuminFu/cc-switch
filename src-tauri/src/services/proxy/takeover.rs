@@ -403,6 +403,7 @@ impl ProxyService {
         let urls = self.takeover_urls().await?;
         for live in app_live::takeover_apps() {
             live.apply_takeover(self, &urls, app_live::TakeoverMode::IfPresent)?;
+            self.record_takeover_snapshot(&live.app(), true);
         }
         Ok(())
     }
@@ -417,7 +418,9 @@ impl ProxyService {
             self,
             &urls,
             app_live::TakeoverMode::Strict,
-        )
+        )?;
+        self.record_takeover_snapshot(app_type, true);
+        Ok(())
     }
 
     /// 接管指定应用的 Live 配置（尽力而为：配置不存在/读取失败则跳过）
@@ -427,7 +430,11 @@ impl ProxyService {
     ) -> Result<(), String> {
         let urls = self.takeover_urls().await?;
         match crate::services::app_registry::get(app_type).takeover() {
-            Some(live) => live.apply_takeover(self, &urls, app_live::TakeoverMode::BestEffort),
+            Some(live) => {
+                live.apply_takeover(self, &urls, app_live::TakeoverMode::BestEffort)?;
+                self.record_takeover_snapshot(app_type, true);
+                Ok(())
+            }
             None => Ok(()),
         }
     }

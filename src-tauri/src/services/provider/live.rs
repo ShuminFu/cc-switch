@@ -1059,11 +1059,8 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
     if let Some(config_value) = provider.settings_config.get("config") {
         if config_value.is_object() {
             // Merge with existing settings to preserve mcpServers and other fields
-            let mut merged = if settings_path.exists() {
-                read_json_file::<Value>(&settings_path).unwrap_or_else(|_| json!({}))
-            } else {
-                json!({})
-            };
+            // FIX-22: an unparseable file is an error, never replaced by `{}`
+            let mut merged = crate::gemini_config::read_gemini_settings_for_update(&settings_path)?;
 
             // Merge provider config into existing settings
             if let (Some(merged_obj), Some(config_obj)) =
@@ -1083,9 +1080,10 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
         // config is null: don't modify existing settings.json (preserve mcpServers etc.)
     }
 
-    // If no config specified or config is null, preserve existing file
-    if config_to_write.is_none() && settings_path.exists() {
-        config_to_write = Some(read_json_file(&settings_path)?);
+    // If no config specified or config is null, leave the existing file untouched, but
+    // fail before writing `.env` when it cannot be parsed (FIX-22).
+    if config_to_write.is_none() {
+        crate::gemini_config::read_gemini_settings_value(&settings_path)?;
     }
 
     match auth_type {

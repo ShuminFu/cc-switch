@@ -15,9 +15,7 @@ fn read_json_value(path: &Path) -> Result<Value, AppError> {
     if !path.exists() {
         return Ok(serde_json::json!({}));
     }
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
-    let value: Value = serde_json::from_str(&content).map_err(|e| AppError::json(path, e))?;
-    Ok(value)
+    crate::gemini_config::read_gemini_settings_value(path)
 }
 
 fn write_json_value(path: &Path, value: &Value) -> Result<(), AppError> {
@@ -77,11 +75,8 @@ pub fn set_mcp_servers_map(
     servers: &std::collections::HashMap<String, Value>,
 ) -> Result<(), AppError> {
     let path = user_config_path();
-    let mut root = if path.exists() {
-        read_json_value(&path)?
-    } else {
-        serde_json::json!({})
-    };
+    // FIX-22: comments / trailing commas are accepted (original kept as `.bak`)
+    let mut root = crate::gemini_config::read_gemini_settings_for_update(&path)?;
 
     // 构建 mcpServers 对象：移除 UI 辅助字段（enabled/source），仅保留实际 MCP 规范
     let mut out: Map<String, Value> = Map::new();
@@ -256,7 +251,10 @@ mod tests {
         write_settings("{ not json");
         assert!(matches!(
             read_mcp_servers_map().expect_err("invalid JSON"),
-            AppError::Json { .. }
+            AppError::Localized {
+                key: "gemini.settingsUnparseable",
+                ..
+            }
         ));
         assert!(set_mcp_servers_map(&HashMap::new()).is_err());
         assert_eq!(
@@ -264,6 +262,71 @@ mod tests {
             "{ not json",
             "a file we cannot parse must be left untouched"
         );
+    }
+
+    /// FIX-22: comments / trailing commas never turn the file into `{}`.
+    #[test]
+    #[serial_test::serial]
+    fn fix22_jsonc_settings_are_kept_on_every_write_path() {
+        let _home = TestHome::new();
+        let jsonc = "{\n  // my theme\n  \"theme\": \"dark\",\n  \"mcpServers\": {},\n}\n";
+
+        write_settings(jsonc);
+        assert!(read_mcp_servers_map().unwrap().is_empty());
+        set_mcp_servers_map(&HashMap::new()).unwrap();
+        let root: Value =
+            serde_json::from_str(&fs::read_to_string(user_config_path()).unwrap()).unwrap();
+        assert_eq!(root["theme"], "dark");
+        let mut bak = user_config_path().into_os_string();
+        bak.push(".bak");
+        assert_eq!(fs::read_to_string(&bak).unwrap(), jsonc, "original kept");
+
+        write_settings(jsonc);
+        crate::gemini_config::write_packycode_settings().unwrap();
+        let root: Value =
+            serde_json::from_str(&fs::read_to_string(user_config_path()).unwrap()).unwrap();
+        assert_eq!(root["theme"], "dark");
+        assert_eq!(root["security"]["auth"]["selectedType"], "gemini-api-key");
+
+        let provider = crate::provider::Provider::with_id(
+            "g".into(),
+            "G".into(),
+            json!({"env": {"GEMINI_API_KEY": "k", "GOOGLE_GEMINI_BASE_URL": "https://x"},
+                   "config": {"model": "m"}}),
+            None,
+        );
+        write_settings(jsonc);
+        crate::services::provider::ProviderService::write_gemini_live(&provider).unwrap();
+        let root: Value =
+            serde_json::from_str(&fs::read_to_string(user_config_path()).unwrap()).unwrap();
+        assert_eq!(root["theme"], "dark");
+        assert_eq!(root["model"], "m");
+    }
+
+    /// FIX-22: a file no parser accepts fails every write path and stays byte-identical.
+    #[test]
+    #[serial_test::serial]
+    fn fix22_unparseable_settings_are_never_replaced() {
+        let _home = TestHome::new();
+        let broken = "{ \"theme\": \"dark\", oops";
+        let provider = crate::provider::Provider::with_id(
+            "g".into(),
+            "G".into(),
+            json!({"env": {"GEMINI_API_KEY": "k"}, "config": {"model": "m"}}),
+            None,
+        );
+        let null_cfg = crate::provider::Provider::with_id(
+            "g".into(),
+            "G".into(),
+            json!({"env": {"GEMINI_API_KEY": "k"}}),
+            None,
+        );
+        write_settings(broken);
+        assert!(crate::gemini_config::write_packycode_settings().is_err());
+        assert!(crate::gemini_config::write_google_oauth_settings().is_err());
+        assert!(crate::services::provider::ProviderService::write_gemini_live(&provider).is_err());
+        assert!(crate::services::provider::ProviderService::write_gemini_live(&null_cfg).is_err());
+        assert_eq!(fs::read_to_string(user_config_path()).unwrap(), broken);
     }
 
     #[test]

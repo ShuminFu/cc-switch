@@ -54,7 +54,32 @@ impl ProxyService {
 
         let json_str = serde_json::to_string(config)
             .map_err(|e| crate::tr!("takeover.serializeNamedConfigFailed", name, e))?;
+        // FIX-19: a new backup starts a new takeover; a snapshot from an
+        // earlier one must not be merged against it.
+        super::release_merge::clear_snapshot(&app);
         crate::commands::run_blocking(|| self.db.save_live_backup(app_type_str, &json_str))
             .map_err(|e| crate::tr!("takeover.backupNamedConfigFailed", name, e))
+    }
+
+    /// FIX-19: remember what takeover just wrote to `app`'s live config, so the
+    /// release can tell takeover's values from edits made while it was active.
+    /// With `only_if_taken_over`, a live config that does not point at the proxy
+    /// (takeover skipped it) is not recorded.
+    pub(super) fn record_takeover_snapshot(&self, app: &AppType, only_if_taken_over: bool) {
+        let Some(live) = crate::services::app_registry::get(app).takeover() else {
+            return;
+        };
+        let Ok(config) = live.read(self) else {
+            return;
+        };
+        if only_if_taken_over && !live.has_proxy_placeholder(&config) {
+            return;
+        }
+        if let Err(e) = super::release_merge::save_snapshot(app, &config) {
+            log::warn!(
+                "{}: could not record the takeover snapshot: {e}",
+                app.as_str()
+            );
+        }
     }
 }

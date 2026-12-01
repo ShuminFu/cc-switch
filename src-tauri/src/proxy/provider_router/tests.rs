@@ -63,6 +63,23 @@ async fn test_provider_router_creation() {
     assert!(breaker.allow_request().await.allowed);
 }
 
+/// FIX-38: a deleted provider's breaker can be dropped.
+#[tokio::test]
+#[serial]
+async fn fix38_remove_provider_breaker_drops_in_memory_state() {
+    let _home = TempHome::new();
+    let db = Arc::new(Database::memory().unwrap());
+    let router = ProviderRouter::new(db);
+    router.get_or_create_circuit_breaker("claude:gone").await;
+    router.get_or_create_circuit_breaker("claude:kept").await;
+    assert!(router.has_provider_breaker("gone", "claude").await);
+
+    assert!(router.remove_provider_breaker("gone", "claude").await);
+    assert!(!router.has_provider_breaker("gone", "claude").await);
+    assert!(router.has_provider_breaker("kept", "claude").await);
+    assert!(!router.remove_provider_breaker("gone", "claude").await);
+}
+
 #[tokio::test]
 #[serial]
 async fn test_failover_disabled_uses_current_provider() {

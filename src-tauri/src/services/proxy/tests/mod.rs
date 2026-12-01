@@ -96,4 +96,5 @@ mod codex;
 mod hot_switch;
 mod lifecycle;
 mod recovery;
+mod release;
 mod takeover;

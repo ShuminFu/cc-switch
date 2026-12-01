@@ -430,6 +430,16 @@ impl ProxyService {
         Ok(())
     }
 
+    /// Forget the in-memory breaker of a deleted provider (FIX-38). The DB health
+    /// row is removed by `Database::delete_provider`.
+    pub async fn forget_provider_breaker(&self, provider_id: &str, app_type: &str) {
+        if let Some(server) = self.server.read().await.as_ref() {
+            server
+                .remove_provider_circuit_breaker(provider_id, app_type)
+                .await;
+        }
+    }
+
     /// 重置指定 Provider 的熔断器
     ///
     /// 如果代理服务器正在运行，立即重置内存中的熔断器状态

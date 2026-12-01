@@ -15,31 +15,39 @@ impl McpService {
     }
 
     /// 添加或更新 MCP 服务器
+    ///
+    /// FIX-34: the DB row is written first and then projected into the live
+    /// files; when a projection fails the DB change is rolled back (and the
+    /// live files are put back best-effort), so DB and live never disagree.
     pub fn upsert_server(state: &AppState, server: McpServer) -> Result<(), AppError> {
         // 读取旧状态：用于处理“编辑时取消勾选某个应用”的场景（需要从对应 live 配置中移除）
-        let prev_apps = state
-            .db
-            .get_all_mcp_servers()?
-            .get(&server.id)
-            .map(|s| s.apps.clone())
-            .unwrap_or_default();
+        let prev = state.db.get_all_mcp_servers()?.get(&server.id).cloned();
+        let prev_apps = prev.as_ref().map(|s| s.apps.clone()).unwrap_or_default();
 
         state.db.save_mcp_server(&server)?;
 
-        // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
-        for app in AppType::all() {
-            if prev_apps.is_enabled_for(&app) && !server.apps.is_enabled_for(&app) {
-                Self::remove_server_from_app(state, &server.id, &app)?;
+        let projected = (|| {
+            // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
+            for app in AppType::all() {
+                if prev_apps.is_enabled_for(&app) && !server.apps.is_enabled_for(&app) {
+                    Self::remove_server_from_app(state, &server.id, &app)?;
+                }
             }
+            // 同步到各个启用的应用
+            Self::sync_server_to_apps(state, &server)
+        })();
+        if let Err(err) = projected {
+            Self::rollback(state, &server.id, prev.as_ref(), Some(&server));
+            return Err(err);
         }
-
-        // 同步到各个启用的应用
-        Self::sync_server_to_apps(state, &server)?;
 
         Ok(())
     }
 
     /// 删除 MCP 服务器
+    ///
+    /// FIX-34: when removing it from a live file fails, the DB row is
+    /// restored so the server stays visible (and deletable) in the UI.
     pub fn delete_server(state: &AppState, id: &str) -> Result<bool, AppError> {
         let server = state.db.get_all_mcp_servers()?.shift_remove(id);
 
@@ -47,7 +55,10 @@ impl McpService {
             state.db.delete_mcp_server(id)?;
 
             // 从所有应用的 live 配置中移除
-            Self::remove_server_from_all_apps(state, id, &server)?;
+            if let Err(err) = Self::remove_server_from_all_apps(state, id, &server) {
+                Self::rollback(state, id, Some(&server), None);
+                return Err(err);
+            }
             Ok(true)
         } else {
             Ok(false)
@@ -64,18 +75,59 @@ impl McpService {
         let mut servers = state.db.get_all_mcp_servers()?;
 
         if let Some(server) = servers.get_mut(server_id) {
+            let prev = server.clone();
             server.apps.set_enabled_for(&app, enabled);
             state.db.save_mcp_server(server)?;
 
             // 同步到对应应用
-            if enabled {
-                Self::sync_server_to_app(state, server, &app)?;
+            let projected = if enabled {
+                Self::sync_server_to_app(state, server, &app)
             } else {
-                Self::remove_server_from_app(state, server_id, &app)?;
+                Self::remove_server_from_app(state, server_id, &app)
+            };
+            if let Err(err) = projected {
+                Self::rollback(state, server_id, Some(&prev), Some(server));
+                return Err(err);
             }
         }
 
         Ok(())
+    }
+
+    /// FIX-34: undo a DB write whose live projection failed.
+    ///
+    /// Restores the previous row (`prev`, or deletes the row when there was
+    /// none), then puts the previous state back into the live files of every
+    /// app either version was enabled for. Live restoration is best-effort:
+    /// the app whose file failed usually fails again, and the DB already
+    /// matches what that file still holds.
+    fn rollback(
+        state: &AppState,
+        id: &str,
+        prev: Option<&McpServer>,
+        attempted: Option<&McpServer>,
+    ) {
+        let restored = match prev {
+            Some(prev) => state.db.save_mcp_server(prev),
+            None => state.db.delete_mcp_server(id),
+        };
+        if let Err(e) = restored {
+            log::error!("[MCP] 回滚数据库中的 MCP 服务器 {id} 失败: {e}");
+        }
+        for app in AppType::all() {
+            let was = prev.is_some_and(|s| s.apps.is_enabled_for(&app));
+            let tried = attempted.is_some_and(|s| s.apps.is_enabled_for(&app));
+            if !was && !tried {
+                continue;
+            }
+            let result = match prev {
+                Some(prev) if was => Self::sync_server_to_app(state, prev, &app),
+                _ => Self::remove_server_from_app(state, id, &app),
+            };
+            if let Err(e) = result {
+                log::warn!("[MCP] 回滚 {id} 在 {} 的 live 配置失败: {e}", app.as_str());
+            }
+        }
     }
 
     /// 将 MCP 服务器同步到所有启用的应用
@@ -531,6 +583,76 @@ mod tests {
         assert!(matches!(err, AppError::McpValidation(_)), "{err:?}");
         // The broken live file is left untouched.
         assert_eq!(fx.codex_config(), "not = = toml");
+        // FIX-34: and the DB write is rolled back, so DB and live agree.
+        assert!(McpService::get_all_servers(&fx.state).unwrap().is_empty());
+    }
+
+    /// FIX-34: an edit whose projection fails leaves the previous DB row.
+    #[test]
+    #[serial]
+    fn failed_projection_rolls_back_edit_toggle_and_delete() {
+        let fx = Fixture::new();
+        McpService::upsert_server(&fx.state, codex_server("fs", true)).unwrap();
+        let good = fx.codex_config();
+        assert!(good.contains("[mcp_servers.fs]"));
+
+        std::fs::write(fx.codex_config_path(), "not = = toml").unwrap();
+
+        // Edit: the args change is not kept.
+        let mut edited = codex_server("fs", true);
+        edited.server = json!({"type": "stdio", "command": "npx", "args": ["changed"]});
+        assert!(McpService::upsert_server(&fx.state, edited).is_err());
+        let stored = &McpService::get_all_servers(&fx.state).unwrap()["fs"];
+        assert_eq!(stored.server["args"], json!(["fs"]));
+        assert!(stored.apps.codex);
+
+        // Removing tolerates a broken TOML (nothing to remove), so make the
+        // file unreadable instead: a directory in its place.
+        std::fs::remove_file(fx.codex_config_path()).unwrap();
+        std::fs::create_dir(fx.codex_config_path()).unwrap();
+
+        // Toggle off: the flag is not kept.
+        assert!(McpService::toggle_app(&fx.state, "fs", AppType::Codex, false).is_err());
+        assert!(
+            McpService::get_all_servers(&fx.state).unwrap()["fs"]
+                .apps
+                .codex
+        );
+
+        // Delete: the row comes back.
+        assert!(McpService::delete_server(&fx.state, "fs").is_err());
+        assert!(McpService::get_all_servers(&fx.state)
+            .unwrap()
+            .contains_key("fs"));
+
+        // Once the file is fixed, the same operations go through.
+        std::fs::remove_dir(fx.codex_config_path()).unwrap();
+        std::fs::write(fx.codex_config_path(), &good).unwrap();
+        assert!(McpService::delete_server(&fx.state, "fs").unwrap());
+        assert!(!fx.codex_config().contains("[mcp_servers.fs]"));
+    }
+
+    /// FIX-34: a failing app does not leave the apps that succeeded ahead of
+    /// the DB: their live files are put back to the previous state.
+    #[test]
+    #[serial]
+    fn rollback_restores_live_files_of_other_apps() {
+        let fx = Fixture::new();
+        std::fs::create_dir_all(fx.dir.path().join(".claude")).unwrap();
+        let claude_json = crate::config::get_claude_mcp_path();
+        std::fs::write(&claude_json, r#"{"mcpServers": {}}"#).unwrap();
+        std::fs::write(fx.codex_config_path(), "not = = toml").unwrap();
+
+        let mut server = codex_server("fs", true);
+        server.apps.claude = true;
+        assert!(McpService::upsert_server(&fx.state, server).is_err());
+        assert!(McpService::get_all_servers(&fx.state).unwrap().is_empty());
+        let root: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&claude_json).unwrap()).unwrap();
+        assert!(
+            root["mcpServers"].get("fs").is_none(),
+            "claude kept a server the DB does not have: {root}"
+        );
     }
 
     #[test]

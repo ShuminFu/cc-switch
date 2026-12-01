@@ -69,6 +69,7 @@ mod backup;
 mod hot_switch;
 mod lifecycle;
 mod recovery;
+mod release_merge;
 mod takeover;
 
 #[derive(Clone)]

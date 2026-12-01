@@ -424,14 +424,16 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     let mut line_offset: i64 = 0;
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
+    // FIX-26: rows are collected and written in one transaction per file.
+    let mut pending: Vec<PendingCodexRow> = Vec::new();
 
-    for line_result in reader.lines() {
+    for (line, complete) in crate::services::session_usage::JsonlLines::new(reader) {
+        // FIX-26: a trailing line without '\n' is still being written; stop before
+        // it so the stored offset never skips it.
+        if !complete {
+            break;
+        }
         line_offset += 1;
-
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
 
         if line.trim().is_empty() {
             continue;
@@ -571,43 +573,75 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
 
-                match insert_codex_session_entry(
-                    db,
-                    &request_id,
-                    &delta,
-                    &state.current_model,
-                    state.thread_id.as_deref(),
-                    timestamp.as_deref(),
-                ) {
-                    Ok(true) => imported += 1,
-                    Ok(false) => skipped += 1,
-                    Err(e) => {
-                        log::warn!("[CODEX-SYNC] 插入失败 ({}): {e}", request_id);
-                        skipped += 1;
-                    }
-                }
+                pending.push(PendingCodexRow {
+                    request_id,
+                    delta,
+                    model: state.current_model.clone(),
+                    session_id: state.thread_id.clone(),
+                    timestamp,
+                });
             }
             _ => {}
         }
     }
 
-    // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    let mut conn = lock_conn!(db.conn);
+    let tx = conn
+        .transaction()
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    for row in &pending {
+        match insert_codex_session_entry(
+            &tx,
+            &row.request_id,
+            &row.delta,
+            &row.model,
+            row.session_id.as_deref(),
+            row.timestamp.as_deref(),
+        ) {
+            Ok(true) => imported += 1,
+            Ok(false) => skipped += 1,
+            Err(e) => {
+                log::warn!("[CODEX-SYNC] 插入失败 ({}): {e}", row.request_id);
+                skipped += 1;
+            }
+        }
+    }
+
+    // 更新同步状态（同一事务）
+    crate::services::session_usage::update_sync_state_on(
+        &tx,
+        &file_path_str,
+        file_modified,
+        line_offset,
+    )?;
+    tx.commit()
+        .map_err(|e| AppError::Database(crate::tr!("sessionUsage.updateSyncStateFailed", e)))?;
+    drop(conn);
+    if imported > 0 {
+        crate::usage_events::notify_log_recorded();
+    }
 
     Ok((imported, skipped))
 }
 
+/// A Codex usage row parsed from a file, written after parsing (FIX-26).
+struct PendingCodexRow {
+    request_id: String,
+    delta: DeltaTokens,
+    model: String,
+    session_id: Option<String>,
+    timestamp: Option<String>,
+}
+
 /// 插入单条 Codex 会话记录到 proxy_request_logs
 fn insert_codex_session_entry(
-    db: &Database,
+    conn: &rusqlite::Connection,
     request_id: &str,
     delta: &DeltaTokens,
     model: &str,
     session_id: Option<&str>,
     timestamp: Option<&str>,
 ) -> Result<bool, AppError> {
-    let conn = lock_conn!(db.conn);
-
     let created_at = timestamp
         .and_then(|ts| {
             chrono::DateTime::parse_from_rfc3339(ts)
@@ -630,7 +664,7 @@ fn insert_codex_session_entry(
         cache_creation_tokens: 0,
         created_at,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
+    if should_skip_session_insert(conn, request_id, &dedup_key)? {
         return Ok(false);
     }
 
@@ -644,7 +678,7 @@ fn insert_codex_session_entry(
         message_id: None,
     };
 
-    let pricing = find_codex_pricing(&conn, model);
+    let pricing = find_codex_pricing(conn, model);
     let multiplier = Decimal::from(1);
     let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
     {
@@ -699,11 +733,7 @@ fn insert_codex_session_entry(
         )
         .map_err(|e| AppError::Database(crate::tr!("sessionUsage.codexInsertFailed", e)))?;
 
-    if inserted_rows > 0 {
-        crate::usage_events::notify_log_recorded();
-    }
-
-    Ok(true)
+    Ok(inserted_rows > 0)
 }
 
 /// 查找 Codex 模型定价（带归一化）
@@ -884,6 +914,49 @@ mod tests {
         assert!(identity.carries_history_snapshot);
     }
 
+    /// FIX-26: a file synced while a token_count line is half written imports that
+    /// event once the line is complete, and every event exactly once.
+    #[test]
+    fn fix26_file_written_in_two_halves_imports_every_event_once() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("rollout-split.jsonl");
+        let lines = [
+            session_meta("split", "split").to_string(),
+            turn_context().to_string(),
+            token_count(100, 50, 10).to_string(),
+            token_count(300, 120, 40).to_string(),
+        ];
+        let full = lines.join("\n") + "\n";
+        // cut in the middle of the last token_count line
+        let cut = full.len() - lines[3].len() / 2;
+        fs::write(&file, &full[..cut]).unwrap();
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+
+        fs::write(&file, &full).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(
+            sync_single_codex_file(&db, &file)?,
+            (1, 0),
+            "second half imported"
+        );
+
+        let conn = lock_conn!(db.conn);
+        let (rows, input, output): (i64, i64, i64) = conn.query_row(
+            "SELECT COUNT(*), SUM(input_tokens), SUM(output_tokens) FROM proxy_request_logs",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!((rows, input, output), (2, 300, 40), "each delta once");
+        Ok(())
+    }
+
     #[test]
     fn test_subagent_replay_only_establishes_token_baseline() -> Result<(), AppError> {
         let db = Database::memory()?;
@@ -1062,8 +1135,9 @@ mod tests {
             cached_input: 1,
             output: 2,
         };
+        let guard = db.conn.lock().expect("conn");
         let inserted = insert_codex_session_entry(
-            &db,
+            &guard,
             "codex-session-dup",
             &delta,
             "gpt-5.4",
@@ -1071,6 +1145,7 @@ mod tests {
             Some("1970-01-01T00:16:45Z"),
         )?;
         assert!(!inserted);
+        drop(guard);
 
         let conn = lock_conn!(db.conn);
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {

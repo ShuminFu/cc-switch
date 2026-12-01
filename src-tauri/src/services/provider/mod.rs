@@ -117,6 +117,8 @@ pub struct SwitchResult {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_data_safety;
 
 impl ProviderService {
     /// Import default configuration from live files (re-export)
@@ -183,15 +185,11 @@ impl ProviderService {
         app_type: AppType,
         updates: Vec<ProviderSortUpdate>,
     ) -> Result<bool, AppError> {
-        let mut providers = state.db.get_all_providers(app_type.as_str())?;
-
-        for update in updates {
-            if let Some(provider) = providers.get_mut(&update.id) {
-                provider.sort_index = Some(update.sort_index);
-                state.db.save_provider(app_type.as_str(), provider)?;
-            }
-        }
-
+        // FIX-38: one transaction touching only sort_index (no per-provider
+        // save_provider, which re-sealed secrets and rewrote every column).
+        let updates: Vec<(String, usize)> =
+            updates.into_iter().map(|u| (u.id, u.sort_index)).collect();
+        state.db.update_sort_indices(app_type.as_str(), &updates)?;
         Ok(true)
     }
 

@@ -189,6 +189,12 @@
       "reached": "已達上限",
       "dailyTooltip": "今日消費 ${{usage}} / ${{limit}}：代理將略過此供應商（或回傳 429），直到明天",
       "monthlyTooltip": "本月消費 ${{usage}} / ${{limit}}：代理將略過此供應商（或回傳 429），直到下個月"
+    },
+    "dataState": {
+      "corrupt": "已損壞 · 唯讀",
+      "corruptHint": "此供應商儲存的 {{what}} 無法讀取，因此為唯讀且無法切換。請還原備份，或刪除後重新新增。",
+      "keyUnavailable": "金鑰無法使用",
+      "keyUnavailableHint": "此供應商的 API 金鑰儲存在本機無法使用的金鑰庫中。請編輯此供應商並重新輸入金鑰。"
     }
   },
   "claudeCode": {
@@ -825,6 +831,18 @@
     "installCommandsCopyFailed": "複製失敗，請手動複製。",
     "importFailedError": "匯入設定失敗：{{message}}",
     "exportFailedError": "匯出設定失敗：{{message}}",
+    "exportEncryption": {
+      "toggle": "使用密碼保護匯出檔案",
+      "hint": "匯出檔案包含你的 API Key。設定密碼後檔案會被加密，匯入時需要輸入相同的密碼；密碼遺失後無法找回。",
+      "passphrase": "密碼",
+      "confirm": "確認密碼",
+      "tooShort": "至少需要 {{min}} 個字元",
+      "mismatch": "兩次輸入的密碼不一致",
+      "importTitle": "加密的匯出檔案",
+      "importDescription": "此檔案已加密，請輸入匯出時設定的密碼。",
+      "wrong": "密碼錯誤或檔案已損毀，未匯入任何內容。",
+      "submit": "解密並匯入"
+    },
     "restartRequired": "需要重新啟動應用程式",
     "restartRequiredMessage": "修改 CC Switch 設定目錄後需要重新啟動應用程式才能生效，是否立即重新啟動？",
     "restartNow": "立即重新啟動",
@@ -987,7 +1005,15 @@
           "ccSwitchSettings": "CC Switch 設定檔權限",
           "claudeSettings": "Claude 設定檔權限",
           "codexAuth": "Codex 認證檔案權限",
-          "geminiEnv": "Gemini .env 檔案權限"
+          "geminiEnv": "Gemini .env 檔案權限",
+          "appConfigDir": "CC Switch 資料資料夾權限",
+          "database": "資料庫檔案權限",
+          "databaseWal": "資料庫 WAL 檔案權限",
+          "databaseShm": "資料庫共用記憶體檔案權限",
+          "secretVault": "金鑰庫檔案權限",
+          "backups": "備份資料夾權限",
+          "logs": "日誌資料夾權限",
+          "crashLog": "當機日誌權限"
         },
         "cli": {
           "claude": "Claude Code CLI 版本",

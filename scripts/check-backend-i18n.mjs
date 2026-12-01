@@ -17,6 +17,9 @@
 //    It also flags any hard-coded string (Chinese or not) passed as the message of
 //    a `localized(…)` call: messages there must come from `crate::tr!`, so a new
 //    zh/en two-language message cannot slip back in.
+//    I18N-04: in the known user-facing files (ENGLISH_CHECKED_FILES) English-only
+//    prose literals (`format!("Profile not found: {id}")`, `"Name is empty".into()`)
+//    are flagged the same way, since the CJK test cannot see them.
 // 2. checkCatalogs(): every catalog has en's keys and placeholders; en has no CJK.
 //
 // `node scripts/check-backend-i18n.mjs --list [kind]` prints the literals of one
@@ -43,12 +46,28 @@ export const ALLOWED_FILES = new Map([
   ["test_log_capture.rs", "test-only helper"],
 ]);
 
+// I18N-04: files whose non-log string literals reach the UI, so English-only
+// prose there must go through `crate::tr!` too. Add a file here once it is clean.
+export const ENGLISH_CHECKED_FILES = new Map([
+  ["services/profile.rs", "project switch errors and warnings (shown in a toast)"],
+  ["services/balance.rs", "balance query errors (shown in the usage footer)"],
+  ["services/provider/usage.rs", "usage-script query errors (shown in the usage footer)"],
+  ["commands/import_export.rs", "import / export results and errors"],
+]);
+
+// Two words of prose, e.g. "Profile not found" (not keys like "profile.notFound",
+// identifiers, paths, MIME types or format-only strings like "{home}/{rest}").
+const ENGLISH_PROSE = /[A-Za-z]{2,}[,'’:]?[ ]+[A-Za-z]{2,}/;
+
 function isTestFile(rel) {
   return /(^|\/)tests?\.rs$/.test(rel) || /(^|\/)tests\//.test(rel) || /_tests?\.rs$/.test(rel);
 }
 
-/** Tokenize Rust source; return Han string literals with their context. */
-export function scanSource(src) {
+/**
+ * Tokenize Rust source; return Han string literals with their context. With
+ * `{ english: true }` English prose literals are returned too (`english: true`).
+ */
+export function scanSource(src, { english = false } = {}) {
   const out = [];
   const lines = src.split("\n");
   const allowLines = new Set();
@@ -149,6 +168,8 @@ export function scanSource(src) {
       }
       if (HAN.test(lit)) {
         out.push({ line: litLine, lit, ctx: ctxNames(), test: inTest() || pendingTest, allowed: allowLines.has(litLine) });
+      } else if (english && !inLocalizedMsg && ENGLISH_PROSE.test(lit) && !ctxNames().includes("tr")) {
+        out.push({ line: litLine, lit, ctx: ctxNames(), test: inTest() || pendingTest, allowed: allowLines.has(litLine), english: true });
       }
       i = raw ? j + 1 + hashes : j + 1;
       lastIdent = "";
@@ -212,6 +233,7 @@ export function classify(hit) {
   if (hit.test) return "test";
   if (hit.allowed) return "allowed";
   if (hit.hardcoded) return "flagged";
+  if (hit.english) return hit.ctx.some((n) => LOG_CALLS.has(n)) ? "log" : "flagged";
   if (BILINGUAL.test(hit.lit)) return "bilingual";
   if (hit.ctx.some((n) => LOG_CALLS.has(n))) return "log";
   return "flagged";
@@ -220,7 +242,8 @@ export function classify(hit) {
 /** Classify every Han literal of one file (`rel` is relative to src-tauri/src). */
 export function scanFile(rel, src) {
   const fileAllowed = ALLOWED_FILES.has(rel) || isTestFile(rel);
-  return scanSource(src).map((hit) => ({ ...hit, rel, kind: fileAllowed ? "allowed" : classify(hit) }));
+  const english = ENGLISH_CHECKED_FILES.has(rel);
+  return scanSource(src, { english }).map((hit) => ({ ...hit, rel, kind: fileAllowed ? "allowed" : classify(hit) }));
 }
 
 export function scanTree() {
@@ -239,7 +262,8 @@ export function check() {
     .map(
       (h) =>
         `src-tauri/src/${h.rel}:${h.line}: "${h.lit.slice(0, 80)}"  [${h.ctx.slice(-3).join(" > ")}]` +
-        (h.hardcoded ? " (hard-coded message in localized(); use crate::tr!)" : ""),
+        (h.hardcoded ? " (hard-coded message in localized(); use crate::tr!)" : "") +
+        (h.english ? " (English-only user-facing text; use crate::tr!)" : ""),
     );
 }
 
