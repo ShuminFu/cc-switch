@@ -74,8 +74,8 @@ pub async fn get_status(State(state): State<ProxyState>) -> Result<Json<ProxySta
 
 /// GET /metrics — Prometheus exposition (CCS-707).
 ///
-/// Opt-in (`proxyMetricsEnabled`, 404 otherwise) and answered only over a
-/// loopback connection, whatever address the proxy listens on.
+/// Opt-in (`proxyMetricsEnabled`, 404 otherwise) and answered over a
+/// loopback connection, or to a caller with a valid inbound key (CCS-911).
 pub async fn handle_metrics(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
@@ -86,7 +86,11 @@ pub async fn handle_metrics(
     if !crate::settings::get_settings().proxy_metrics_enabled {
         return (StatusCode::NOT_FOUND, "metrics endpoint is disabled").into_response();
     }
-    if !super::ingress::peer_is_loopback(&request) {
+    let keyed = request
+        .extensions()
+        .get::<super::inbound_keys::InboundIdentity>()
+        .is_some();
+    if !keyed && !super::ingress::peer_is_loopback(&request) {
         return (
             StatusCode::FORBIDDEN,
             "metrics are only served to loopback callers",
@@ -138,7 +142,11 @@ pub async fn handle_metrics(
     .await
     .unwrap_or_default();
 
-    let body = prometheus::render(metrics, &breakers, &cooldowns, &providers);
+    let mut body = prometheus::render(metrics, &breakers, &cooldowns, &providers);
+    // CCS-913: dropped OTLP spans.
+    body.push_str(&super::otel::render_prometheus());
+    // CCS-1309: requests and cost per inbound key.
+    body.push_str(&super::inbound_keys::render_prometheus());
     (
         [(axum::http::header::CONTENT_TYPE, prometheus::CONTENT_TYPE)],
         body,
@@ -345,9 +353,14 @@ async fn run_pipeline<T>(
     if spec.model_from_uri {
         ctx = ctx.with_model_from_uri(&uri);
     }
-    if let Some(identity) = extensions.get::<super::inbound_keys::InboundIdentity>() {
-        if method == axum::http::Method::POST && !identity.allows_model(&ctx.request_model) {
-            return Ok(Pipeline::Done(model_not_allowed(spec, &ctx.request_model)));
+    let identity = extensions.get::<super::inbound_keys::InboundIdentity>();
+    if let Some(identity) = identity {
+        // CCS-917: the allowlist covers the model the request ends up
+        // with (alias and rule override), not only the one it named.
+        if method == axum::http::Method::POST {
+            if let Some(model) = identity.disallowed_model(effective_models(&ctx)) {
+                return Ok(Pipeline::Done(model_not_allowed(spec, model)));
+            }
         }
         ctx.inbound_key_id = Some(identity.id.clone());
         // CCS-1007: reserve the estimated cost against the key's budget.
@@ -383,8 +396,14 @@ async fn run_pipeline<T>(
 
     // CCS-712: a sampled share of non-streaming requests is mirrored to a
     // candidate in the background once the client's response arrived.
-    let shadow =
-        super::forwarder::shadow::plan(state, &ctx, &method, &body, &headers, is_stream).await;
+    // CCS-917: a key limited to some models is never mirrored to a shadow
+    // candidate, whose model and provider the key may not be meant to use.
+    let restricted = identity.is_some_and(|i| !i.allowed_models.is_empty());
+    let shadow = if restricted {
+        None
+    } else {
+        super::forwarder::shadow::plan(state, &ctx, &method, &body, &headers, is_stream).await
+    };
 
     let forwarder = ctx.create_forwarder(state);
     let mut result = match forwarder
@@ -542,8 +561,6 @@ fn validate_claude_desktop_gateway_auth(
     state: &ProxyState,
     headers: &axum::http::HeaderMap,
 ) -> Result<(), ProxyError> {
-    let expected = crate::claude_desktop_config::get_or_create_gateway_token(state.db.as_ref())
-        .map_err(|e| ProxyError::AuthError(e.to_string()))?;
     let Some(value) = headers.get(axum::http::header::AUTHORIZATION) else {
         return Err(ProxyError::AuthError(
             "Claude Desktop gateway 缺少 Authorization 头".to_string(),
@@ -557,7 +574,10 @@ fn validate_claude_desktop_gateway_auth(
         .or_else(|| value.strip_prefix("bearer "))
         .unwrap_or("")
         .trim();
-    if token != expected {
+    // CCS-910: constant-time compare against the cached token.
+    let matches = super::gateway_auth::token_matches(state.db.as_ref(), token)
+        .map_err(|e| ProxyError::AuthError(e.to_string()))?;
+    if !matches {
         return Err(ProxyError::AuthError(
             "Claude Desktop gateway token 无效".to_string(),
         ));
@@ -631,8 +651,8 @@ async fn run_count_tokens(
         .extensions
         .get::<super::inbound_keys::InboundIdentity>()
     {
-        if !identity.allows_model(&ctx.request_model) {
-            return Ok(model_not_allowed(spec, &ctx.request_model));
+        if let Some(model) = identity.disallowed_model(effective_models(&ctx)) {
+            return Ok(model_not_allowed(spec, model));
         }
     }
     let provider = ctx.provider.clone();
@@ -823,6 +843,14 @@ async fn run_responses(
     .await
 }
 
+/// The models a request is served as: the client model, an alias target
+/// and a routing-rule override (CCS-917).
+fn effective_models(ctx: &RequestContext) -> impl Iterator<Item = &str> {
+    std::iter::once(ctx.request_model.as_str())
+        .chain(ctx.route_overrides.alias_model.as_deref())
+        .chain(ctx.route_overrides.model.as_deref())
+}
+
 /// 403 for a model outside the inbound key's allowlist (CCS-711).
 fn model_not_allowed(spec: &RouteSpec, model: &str) -> axum::response::Response {
     log::info!(
@@ -985,13 +1013,9 @@ fn log_forward_error(
         provider_type: None,
         is_streaming,
         cost_multiplier: "1.0".to_string(),
+        inbound_key_id: ctx.inbound_key_id.clone(),
     };
-    drop(
-        state
-            .provider_router
-            .writer()
-            .log(row, ctx.inbound_key_id.clone()),
-    );
+    drop(state.provider_router.writer().log(row));
 }
 
 #[cfg(test)]

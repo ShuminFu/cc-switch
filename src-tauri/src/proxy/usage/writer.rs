@@ -126,7 +126,6 @@ enum Op {
     Log {
         row: Box<RequestLog>,
         trace_id: Option<String>,
-        inbound_key_id: Option<String>,
         ack: Option<oneshot::Sender<()>>,
     },
     Health {
@@ -247,19 +246,13 @@ impl DbWriter {
         done.await
     }
 
-    /// Queues an already-built row (error rows) of a request made with
-    /// `inbound_key_id` (CCS-711), if any. While the queue is full the row
-    /// waits on a task of its own.
-    pub(crate) fn log(
-        &self,
-        row: RequestLog,
-        inbound_key_id: Option<String>,
-    ) -> oneshot::Receiver<()> {
+    /// Queues an already-built row (error rows); the row carries its own
+    /// inbound key id (CCS-1212).
+    pub(crate) fn log(&self, row: RequestLog) -> oneshot::Receiver<()> {
         let (ack, done) = oneshot::channel();
         let op = Op::Log {
             row: Box::new(row),
             trace_id: crate::proxy::trace::current(),
-            inbound_key_id,
             ack: Some(ack),
         };
         match self.try_enqueue(op) {
@@ -340,7 +333,6 @@ fn run(
 struct Pending {
     log: RequestLog,
     trace_id: Option<String>,
-    inbound_key_id: Option<String>,
     on_written: Option<OnWritten>,
     persist: bool,
     data_source: &'static str,
@@ -386,28 +378,25 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                     )
                 });
                 match priced {
-                    Ok(log) => rows.push(Pending {
-                        log,
-                        trace_id,
-                        inbound_key_id,
-                        on_written,
-                        persist,
-                        data_source,
-                    }),
+                    Ok(mut log) => {
+                        // CCS-1212: the key id is a field of the row.
+                        log.inbound_key_id = inbound_key_id;
+                        rows.push(Pending {
+                            log,
+                            trace_id,
+                            on_written,
+                            persist,
+                            data_source,
+                        })
+                    }
                     Err(e) => log::warn!("[USG-001] 记录使用量失败: {e}"),
                 }
                 acks.extend(ack);
             }
-            Op::Log {
-                row,
-                trace_id,
-                inbound_key_id,
-                ack,
-            } => {
+            Op::Log { row, trace_id, ack } => {
                 rows.push(Pending {
                     log: *row,
                     trace_id,
-                    inbound_key_id,
                     on_written: None,
                     persist: true,
                     data_source: DATA_SOURCE_PROXY,
@@ -435,17 +424,7 @@ fn write_batch(db: &Database, batch: Vec<Op>) -> u64 {
                         }
                         let result =
                             crate::proxy::trace::sync_scope(pending.trace_id.clone(), || {
-                                // CCS-711: the row carries the request's inbound key.
-                                crate::proxy::inbound_keys::sync_scope(
-                                    pending.inbound_key_id.clone(),
-                                    || {
-                                        insert_request_log_from(
-                                            &tx,
-                                            &pending.log,
-                                            pending.data_source,
-                                        )
-                                    },
-                                )
+                                insert_request_log_from(&tx, &pending.log, pending.data_source)
                             });
                         match result {
                             Ok(()) => stored[i] = true,

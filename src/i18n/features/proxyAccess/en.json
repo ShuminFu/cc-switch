@@ -5,7 +5,9 @@
       "otelDescription": "Send one span per request and per upstream attempt, with GenAI attributes (model, token usage) and failover events, to an OTLP/HTTP collector.",
       "otelEndpointDescription": "Base URL of an OTLP/HTTP collector such as Jaeger or the OpenTelemetry Collector; /v1/traces is added.",
       "otelEndpointInvalid": "Enter an http:// or https:// URL",
-      "otelCaptureContentDescription": "Adds the request messages and system prompt to exported spans. Prompts are never exported while this is off."
+      "otelCaptureContentDescription": "Adds the request messages and system prompt to exported spans. Prompts are never exported while this is off.",
+      "otelHeaders": "Collector headers",
+      "otelHeadersDescription": "Authentication headers for hosted collectors, as name=value pairs separated by commas (for example Authorization=Bearer …). Stored in the system keychain when available."
     },
     "inboundKeys": {
       "hint": "Give each tool or device its own key and use it as that client's API key (or send it in x-cc-switch-key). Keys are required from other machines when the server listens on a network address; usage is attributed per key.",
@@ -25,7 +27,32 @@
       "enabled": "Enable key {{name}}",
       "delete": "Delete key {{name}}",
       "deleteTitle": "Delete inbound key",
-      "deleteMessage": "Clients using \"{{name}}\" will be rejected. Its past usage stays in the logs."
+      "deleteMessage": "Clients using \"{{name}}\" will be rejected. Its past usage stays in the logs.",
+      "rpm": "Requests per minute (optional)",
+      "tpm": "Tokens per minute (optional)",
+      "concurrency": "Concurrent requests (optional)",
+      "expires": "Expires",
+      "apps": "Allowed apps (none selected = all)",
+      "rpmValue": "{{value}} requests/min",
+      "tpmValue": "{{value}} tokens/min",
+      "concurrencyValue": "{{value}} at once",
+      "expired": "Expired",
+      "lastUsed": "Last used {{value}}",
+      "neverUsed": "Never used",
+      "expiresValue": "Expires {{value}}",
+      "appsValue": "Apps: {{apps}}",
+      "graceValue": "The previous key still works until {{value}}",
+      "rotate": "Rotate key {{name}}",
+      "rotateTitle": "Rotate inbound key",
+      "rotateMessage": "\"{{name}}\" gets a new key, shown once. Update the clients that use it.",
+      "rotateConfirm": "Rotate",
+      "rotateGrace": "Keep the previous key working for 1 hour",
+      "gatewayTitle": "Claude Desktop gateway token",
+      "gatewayHint": "The token Claude Desktop uses for the local gateway. On a network address, other computers also need an inbound key.",
+      "gatewayRotate": "Rotate token",
+      "gatewayConfirm": "Replace the gateway token? CC Switch rewrites the Claude Desktop profile when it uses the local gateway; restart Claude Desktop afterwards.",
+      "gatewayRotated": "Gateway token replaced",
+      "gatewayRotatedApplied": "Gateway token replaced and the Claude Desktop profile updated; restart Claude Desktop"
     }
   },
   "providerForm": {

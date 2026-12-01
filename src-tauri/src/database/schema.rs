@@ -571,9 +571,14 @@ impl Database {
                         Self::set_user_version(conn, 20)?;
                     }
                     20 => {
-                        log::info!("Migrating database v20 -> v21 (per-key daily rollups)");
+                        log::info!("迁移数据库从 v20 到 v21（入站密钥限流、过期、应用范围与轮换）");
                         Self::migrate_v20_to_v21(conn)?;
                         Self::set_user_version(conn, 21)?;
+                    }
+                    21 => {
+                        log::info!("Migrating database v21 -> v22 (per-key daily rollups)");
+                        Self::migrate_v21_to_v22(conn)?;
+                        Self::set_user_version(conn, 22)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(

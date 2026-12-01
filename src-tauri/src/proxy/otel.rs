@@ -16,6 +16,13 @@
 //! The encoder is written by hand on `serde_json` + `reqwest` (already
 //! dependencies) instead of the OpenTelemetry SDK crates: the proxy needs a
 //! fixed span shape and the OTLP/JSON mapping is small.
+//!
+//! Export is bounded (CCS-913): finished requests go through a queue of
+//! [`QUEUE_CAPACITY`] batches; when it is full (a slow or dead collector)
+//! new spans are dropped and counted ([`dropped_spans`], exported on
+//! `/metrics`). The HTTP client is cached per endpoint, bodies are gzipped,
+//! a failed send is retried once, and `proxyOtelHeaders` adds collector
+//! authentication headers.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -31,6 +38,10 @@ const BATCH_WINDOW: Duration = Duration::from_millis(500);
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Requests tracked at once; older ones are dropped (a leak guard).
 const MAX_PENDING: usize = 4096;
+/// Finished requests waiting for export; beyond this they are dropped.
+const QUEUE_CAPACITY: usize = 1024;
+/// Pause before the one retry of a failed export.
+const RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// Export settings, read from the device settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +49,27 @@ pub struct OtelConfig {
     /// Full OTLP/HTTP traces URL (`…/v1/traces`).
     pub traces_url: String,
     pub capture_content: bool,
+    /// Extra request headers (collector authentication), CCS-913.
+    pub headers: Vec<(String, String)>,
+}
+
+/// Parses `proxyOtelHeaders`: `name=value` pairs separated by commas or
+/// newlines (the `OTEL_EXPORTER_OTLP_HEADERS` format; values may be
+/// percent-encoded). Invalid pairs are skipped.
+pub fn parse_headers(raw: &str) -> Vec<(String, String)> {
+    raw.split([',', '\n'])
+        .filter_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            let name = name.trim();
+            let value = url::form_urlencoded::parse(format!("v={}", value.trim()).as_bytes())
+                .next()
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            let valid = http::HeaderName::from_bytes(name.as_bytes()).is_ok()
+                && http::HeaderValue::from_str(&value).is_ok();
+            (valid && !value.is_empty()).then(|| (name.to_string(), value))
+        })
+        .collect()
 }
 
 /// The OTLP traces URL for a configured endpoint: a base URL gets
@@ -59,7 +91,25 @@ pub fn traces_url(endpoint: &str) -> Option<String> {
 }
 
 /// The active export configuration, if export is enabled and configured.
+/// Cached per settings generation (CCS-1107): the request path no longer
+/// clones the whole settings on every request.
 pub fn config() -> Option<OtelConfig> {
+    type Cached = Option<(u64, Option<OtelConfig>)>;
+    static CACHE: std::sync::RwLock<Cached> = std::sync::RwLock::new(None);
+    let generation = crate::settings::settings_generation();
+    if let Some((cached_at, config)) = CACHE.read().ok().as_deref().and_then(Option::as_ref) {
+        if *cached_at == generation {
+            return config.clone();
+        }
+    }
+    let config = load_config();
+    if let Ok(mut cache) = CACHE.write() {
+        *cache = Some((generation, config.clone()));
+    }
+    config
+}
+
+fn load_config() -> Option<OtelConfig> {
     let settings = crate::settings::get_settings();
     if !settings.proxy_otel_enabled {
         return None;
@@ -68,6 +118,7 @@ pub fn config() -> Option<OtelConfig> {
     Some(OtelConfig {
         traces_url,
         capture_content: settings.proxy_otel_capture_content,
+        headers: parse_headers(settings.proxy_otel_headers.as_deref().unwrap_or("")),
     })
 }
 
@@ -480,28 +531,58 @@ fn end_request(id: &str, status: u16) {
     let Some(pending) = pending else {
         return;
     };
-    let url = pending.config.traces_url.clone();
+    let target = Target {
+        url: pending.config.traces_url.clone(),
+        headers: pending.config.headers.clone(),
+    };
     let spans = build_spans(pending, status);
-    enqueue(url, spans);
+    enqueue(target, spans);
 }
 
-type Batch = (String, Vec<Value>);
+/// Where a batch goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Target {
+    url: String,
+    headers: Vec<(String, String)>,
+}
 
-fn enqueue(url: String, spans: Vec<Value>) {
-    static SENDER: OnceLock<tokio::sync::mpsc::UnboundedSender<Batch>> = OnceLock::new();
+type Batch = (Target, Vec<Value>);
+
+static DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Spans dropped because the export queue was full (CCS-913).
+pub fn dropped_spans() -> u64 {
+    DROPPED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Queues a batch without waiting; a full queue drops it and counts its
+/// spans.
+fn push(tx: &tokio::sync::mpsc::Sender<Batch>, batch: Batch) -> bool {
+    let spans = batch.1.len() as u64;
+    match tx.try_send(batch) {
+        Ok(()) => true,
+        Err(_) => {
+            DROPPED.fetch_add(spans, std::sync::atomic::Ordering::Relaxed);
+            false
+        }
+    }
+}
+
+fn enqueue(target: Target, spans: Vec<Value>) {
+    static SENDER: OnceLock<tokio::sync::mpsc::Sender<Batch>> = OnceLock::new();
     if tokio::runtime::Handle::try_current().is_err() {
         return;
     }
     let sender = SENDER.get_or_init(|| {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = tokio::sync::mpsc::channel(QUEUE_CAPACITY);
         tokio::spawn(export_loop(rx));
         tx
     });
-    let _ = sender.send((url, spans));
+    push(sender, (target, spans));
 }
 
-fn export_client(url: &str) -> reqwest::Client {
-    let loopback = url::Url::parse(url)
+fn is_loopback_url(url: &str) -> bool {
+    url::Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
         .is_some_and(|h| {
@@ -510,42 +591,123 @@ fn export_client(url: &str) -> reqwest::Client {
                     .trim_end_matches(']')
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|ip| ip.is_loopback())
-        });
+        })
+}
+
+/// The HTTP client for `url` (CCS-913): built once and reused, rebuilt only
+/// when the endpoint moves between a loopback and a remote host.
+fn export_client(url: &str) -> reqwest::Client {
+    static CLIENT: OnceLock<Mutex<Option<(bool, reqwest::Client)>>> = OnceLock::new();
+    let loopback = is_loopback_url(url);
+    let cache = CLIENT.get_or_init(Default::default);
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_loopback, client)) = guard.as_ref() {
+            if *cached_loopback == loopback {
+                return client.clone();
+            }
+        }
+    }
     let builder = reqwest::Client::builder().timeout(EXPORT_TIMEOUT);
     let builder = if loopback {
         builder.no_proxy()
     } else {
         builder
     };
-    builder.build().unwrap_or_default()
+    let client = builder.build().unwrap_or_default();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((loopback, client.clone()));
+    }
+    client
 }
 
-async fn export_loop(mut rx: tokio::sync::mpsc::UnboundedReceiver<Batch>) {
-    while let Some((url, mut spans)) = rx.recv().await {
-        // Gather what arrives within the batch window for the same URL.
+async fn export_loop(mut rx: tokio::sync::mpsc::Receiver<Batch>) {
+    while let Some((target, mut spans)) = rx.recv().await {
+        // Gather what arrives within the batch window for the same target.
         let deadline = tokio::time::Instant::now() + BATCH_WINDOW;
         let mut later = Vec::new();
         while spans.len() < MAX_BATCH {
             match tokio::time::timeout_at(deadline, rx.recv()).await {
-                Ok(Some((u, s))) if u == url => spans.extend(s),
+                Ok(Some((t, s))) if t == target => spans.extend(s),
                 Ok(Some(other)) => later.push(other),
                 _ => break,
             }
         }
-        send(&url, spans).await;
-        for (u, s) in later {
-            send(&u, s).await;
+        send(&target, spans).await;
+        for (t, s) in later {
+            send(&t, s).await;
         }
     }
 }
 
-async fn send(url: &str, spans: Vec<Value>) {
-    let body = export_request(spans);
-    match export_client(url).post(url).json(&body).send().await {
-        Ok(resp) if resp.status().is_success() => {}
-        Ok(resp) => log::debug!("[OTel] export to {url} failed: HTTP {}", resp.status()),
-        Err(e) => log::debug!("[OTel] export to {url} failed: {e}"),
+fn gzip(bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(bytes).ok()?;
+    encoder.finish().ok()
+}
+
+/// One export attempt; `Ok(false)` is a failure worth one retry.
+async fn send_once(target: &Target, body: &[u8], gzipped: bool) -> Result<bool, String> {
+    let mut request = export_client(&target.url)
+        .post(&target.url)
+        .header(http::header::CONTENT_TYPE, "application/json");
+    if gzipped {
+        request = request.header(http::header::CONTENT_ENCODING, "gzip");
     }
+    for (name, value) in &target.headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    match request.body(body.to_vec()).send().await {
+        Ok(resp) if resp.status().is_success() => Ok(true),
+        Ok(resp) => {
+            let status = resp.status();
+            if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                Ok(false)
+            } else {
+                Err(format!("HTTP {status}"))
+            }
+        }
+        Err(e) => {
+            log::debug!("[OTel] export to {} failed: {e}", target.url);
+            Ok(false)
+        }
+    }
+}
+
+/// Sends spans to `target`, gzipped, with one retry. Returns whether the
+/// collector accepted them.
+async fn send(target: &Target, spans: Vec<Value>) -> bool {
+    let Ok(json) = serde_json::to_vec(&export_request(spans)) else {
+        return false;
+    };
+    let (body, gzipped) = match gzip(&json) {
+        Some(compressed) => (compressed, true),
+        None => (json, false),
+    };
+    for attempt in 0..2 {
+        if attempt > 0 {
+            tokio::time::sleep(RETRY_DELAY).await;
+        }
+        match send_once(target, &body, gzipped).await {
+            Ok(true) => return true,
+            Ok(false) => continue,
+            Err(e) => {
+                log::debug!("[OTel] export to {} failed: {e}", target.url);
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// Exposition lines of the exporter's own counters, appended to `/metrics`.
+pub fn render_prometheus() -> String {
+    format!(
+        "# HELP ccswitch_otel_spans_dropped_total Spans dropped because the OTLP export queue was full.\n\
+         # TYPE ccswitch_otel_spans_dropped_total counter\n\
+         ccswitch_otel_spans_dropped_total {}\n",
+        dropped_spans()
+    )
 }
 
 #[cfg(test)]
@@ -592,6 +754,7 @@ mod tests {
             config: OtelConfig {
                 traces_url: "http://localhost:4318/v1/traces".into(),
                 capture_content: capture,
+                headers: Vec::new(),
             },
             trace_id: random_hex(16),
             span_id: random_hex(8),
@@ -646,10 +809,143 @@ mod tests {
     }
 
     #[test]
+    fn header_parsing() {
+        assert_eq!(
+            parse_headers("Authorization=Bearer%20abc, x-team = ops\nbad header=x,empty="),
+            vec![
+                ("Authorization".to_string(), "Bearer abc".to_string()),
+                ("x-team".to_string(), "ops".to_string()),
+            ]
+        );
+        assert!(parse_headers("").is_empty());
+    }
+
+    /// CCS-913: with nothing draining the queue (a collector that never
+    /// answers), memory stays bounded by the queue and every dropped span is
+    /// counted.
+    #[tokio::test]
+    async fn full_queue_drops_and_counts() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Batch>(8);
+        let target = Target {
+            url: "http://127.0.0.1:9/v1/traces".into(),
+            headers: Vec::new(),
+        };
+        let before = dropped_spans();
+        let mut accepted = 0;
+        for _ in 0..100_000 {
+            if push(&tx, (target.clone(), vec![json!({})])) {
+                accepted += 1;
+            }
+        }
+        assert_eq!(accepted, 8);
+        assert_eq!(rx.len(), 8);
+        assert!(dropped_spans() - before >= 100_000 - 8);
+        assert!(render_prometheus().contains("ccswitch_otel_spans_dropped_total"));
+    }
+
+    /// CCS-913: export carries the configured auth header, gzipped, and is
+    /// retried once after a server error.
+    #[tokio::test]
+    async fn export_sends_auth_headers_gzipped_with_one_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let received: Arc<Mutex<Vec<Value>>> = Default::default();
+        let (seen_calls, sink) = (calls.clone(), received.clone());
+        let app = axum::Router::new().route(
+            "/v1/traces",
+            axum::routing::post(move |headers: http::HeaderMap, body: bytes::Bytes| {
+                let (calls, sink) = (seen_calls.clone(), sink.clone());
+                async move {
+                    if headers.get("authorization").and_then(|v| v.to_str().ok())
+                        != Some("Bearer collector-token")
+                    {
+                        return http::StatusCode::UNAUTHORIZED;
+                    }
+                    // The first authorised call fails, to exercise the retry.
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return http::StatusCode::SERVICE_UNAVAILABLE;
+                    }
+                    assert_eq!(
+                        headers
+                            .get("content-encoding")
+                            .and_then(|v| v.to_str().ok()),
+                        Some("gzip")
+                    );
+                    let mut json = Vec::new();
+                    std::io::Read::read_to_end(
+                        &mut flate2::read::GzDecoder::new(&body[..]),
+                        &mut json,
+                    )
+                    .unwrap();
+                    sink.lock()
+                        .unwrap()
+                        .push(serde_json::from_slice(&json).unwrap());
+                    http::StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let url = format!("http://{addr}/v1/traces");
+
+        let without = Target {
+            url: url.clone(),
+            headers: Vec::new(),
+        };
+        assert!(!send(&without, vec![json!({"name": "s"})]).await);
+
+        let with = Target {
+            url,
+            headers: parse_headers("Authorization=Bearer collector-token"),
+        };
+        assert!(send(&with, vec![json!({"name": "s"})]).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let got = received.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["name"],
+            "s"
+        );
+    }
+
+    #[test]
     fn attribute_encoding() {
         assert_eq!(attr_value(&json!(5)), json!({"intValue": "5"}));
         assert_eq!(attr_value(&json!(true)), json!({"boolValue": true}));
         assert_eq!(attr_value(&json!(0.5)), json!({"doubleValue": 0.5}));
         assert_eq!(attr_value(&json!("x")), json!({"stringValue": "x"}));
+    }
+
+    /// CCS-1107: the export config is cached until the settings change.
+    #[test]
+    #[serial_test::serial]
+    fn config_is_cached_per_settings_generation() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        crate::settings::reload_settings().unwrap();
+        assert_eq!(config(), None);
+        let generation = crate::settings::settings_generation();
+        assert_eq!(config(), None);
+        assert_eq!(crate::settings::settings_generation(), generation);
+
+        crate::settings::update_settings(crate::settings::AppSettings {
+            proxy_otel_enabled: true,
+            proxy_otel_endpoint: Some("http://127.0.0.1:4318".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(crate::settings::settings_generation() > generation);
+        assert_eq!(
+            config().map(|c| c.traces_url),
+            Some("http://127.0.0.1:4318/v1/traces".to_string())
+        );
+
+        crate::settings::update_settings(crate::settings::AppSettings::default()).unwrap();
+        assert_eq!(config(), None);
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 }

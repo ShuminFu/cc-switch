@@ -980,6 +980,7 @@ fn prop_backfill_cost_equals_live_cost() -> Result<(), AppError> {
             provider_type: None,
             is_streaming: false,
             cost_multiplier: multiplier.to_string(),
+            inbound_key_id: None,
         })?;
 
         let conn = lock_conn!(db.conn);

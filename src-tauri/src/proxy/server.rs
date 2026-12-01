@@ -72,6 +72,8 @@ pub struct ProxyServer {
     shutdown_tx: Arc<RwLock<Option<oneshot::Sender<()>>>>,
     /// 服务器任务句柄，用于等待服务器实际关闭
     server_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
+    /// Connection caps of the accept loop (CCS-912).
+    connection_limits: Arc<super::conn_limit::ConnectionLimiter>,
 }
 
 impl ProxyServer {
@@ -108,7 +110,15 @@ impl ProxyServer {
             state,
             shutdown_tx: Arc::new(RwLock::new(None)),
             server_handle: Arc::new(RwLock::new(None)),
+            connection_limits: Arc::new(Default::default()),
         }
+    }
+
+    /// Replaces the connection caps (tests use small ones).
+    #[cfg(test)]
+    pub(crate) fn set_connection_limits(&mut self, global: usize, per_peer: usize) {
+        self.connection_limits =
+            Arc::new(super::conn_limit::ConnectionLimiter::new(global, per_peer));
     }
 
     pub async fn start(&self) -> Result<ProxyServerInfo, ProxyError> {
@@ -171,6 +181,7 @@ impl ProxyServer {
         // 启动服务器 — 使用手动 hyper HTTP/1.1 accept loop
         // 开启 preserve_header_case 以捕获客户端请求头的原始大小写
         let state = self.state.clone();
+        let limits = self.connection_limits.clone();
         let handle = tokio::spawn(async move {
             let mut shutdown_rx = shutdown_rx;
             // 跟踪所有活动连接，停止时优雅排空（等待 in-flight 请求完成）
@@ -191,9 +202,25 @@ impl ProxyServer {
                             }
                         };
 
+                        // CCS-912: global and per-peer connection caps.
+                        let permit = match limits.try_acquire(remote_addr.ip()) {
+                            Ok(permit) => permit,
+                            Err(refused) => {
+                                if super::conn_limit::should_log_refusal() {
+                                    log::warn!(
+                                        "[{SRV}] refused a connection from {}: {refused:?} connection cap reached",
+                                        remote_addr.ip(),
+                                        SRV = log_srv::ACCEPT_ERR
+                                    );
+                                }
+                                drop(stream);
+                                continue;
+                            }
+                        };
                         let app = app.clone();
                         let watcher = graceful.watcher();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             // 按请求捕获客户端请求头的原始大小写（keep-alive 下每个请求各自独立）
                             let case_queue: super::header_case_tap::CaseQueue = Default::default();
                             let stream = super::header_case_tap::HeaderCaseTap::new(stream, case_queue.clone());
@@ -354,11 +381,15 @@ impl ProxyServer {
     }
 
     fn build_router(&self, ip: std::net::IpAddr, port: u16) -> Router {
-        let access_policy = Arc::new(super::ingress::AccessPolicy::for_bind(
-            ip,
-            port,
-            self.state.max_request_body_bytes,
-        ));
+        let ingress = Arc::new(super::ingress::Ingress {
+            policy: super::ingress::AccessPolicy::for_bind(
+                ip,
+                port,
+                self.state.max_request_body_bytes,
+            ),
+            // CCS-1308: inbound keys' own limits live in the shared registry.
+            limits: self.state.provider_router.limits().clone(),
+        });
         Router::new()
             // 健康检查
             .route("/health", get(handlers::health_check))
@@ -455,7 +486,7 @@ impl ProxyServer {
             // CCS-401: runs before tracing/inspection so rejected requests are
             // never buffered or recorded.
             .layer(axum::middleware::from_fn_with_state(
-                access_policy,
+                ingress,
                 super::ingress::middleware,
             ))
             .with_state(self.state.clone())
@@ -601,6 +632,61 @@ mod tests {
             }
             assert!(matches!(server.stop().await, Err(ProxyError::NotRunning)));
         }
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    /// CCS-912: a connection beyond the cap is closed right after accept,
+    /// and a slot frees up when an open connection closes.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn connections_beyond_the_cap_are_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let mut server = server("127.0.0.1");
+        server.set_connection_limits(2, 2);
+        let info = server.start().await.expect("start");
+        let addr = format!("127.0.0.1:{}", info.port);
+
+        let first = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let second = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        // Give the accept loop time to take both slots.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let mut third = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let _ = third
+            .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await;
+        let mut buf = [0u8; 64];
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), third.read(&mut buf))
+            .await
+            .expect("the refused connection is closed, not left hanging");
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+
+        drop(first);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let mut fourth = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        fourth
+            .write_all(
+                format!(
+                    "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+                    info.port
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            fourth.read_to_end(&mut response),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 200"));
+
+        drop(second);
+        server.stop().await.expect("stop");
         std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 

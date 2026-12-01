@@ -989,11 +989,38 @@ impl Database {
                 daily_budget_usd REAL,
                 monthly_budget_usd REAL,
                 allowed_models TEXT NOT NULL DEFAULT '[]',
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                rpm INTEGER,
+                tpm INTEGER,
+                max_concurrency INTEGER,
+                expires_at INTEGER,
+                allowed_apps TEXT NOT NULL DEFAULT '[]',
+                last_used_at INTEGER,
+                previous_key_hash TEXT,
+                previous_valid_until INTEGER
             )",
             [],
         )
         .map_err(|e| AppError::Database(format!("创建 inbound_api_keys 表失败: {e}")))?;
+        Ok(())
+    }
+
+    /// v20 → v21: per-key limits, expiry, app scoping, last use and rotation
+    /// of inbound API keys (CCS-1308).
+    pub(super) fn migrate_v20_to_v21(conn: &Connection) -> Result<(), AppError> {
+        Self::create_inbound_keys_table(conn)?;
+        for (column, ty) in [
+            ("rpm", "INTEGER"),
+            ("tpm", "INTEGER"),
+            ("max_concurrency", "INTEGER"),
+            ("expires_at", "INTEGER"),
+            ("allowed_apps", "TEXT NOT NULL DEFAULT '[]'"),
+            ("last_used_at", "INTEGER"),
+            ("previous_key_hash", "TEXT"),
+            ("previous_valid_until", "INTEGER"),
+        ] {
+            Self::add_column_if_missing(conn, "inbound_api_keys", column, ty)?;
+        }
         Ok(())
     }
 
@@ -1015,10 +1042,10 @@ impl Database {
         Ok(())
     }
 
-    /// v20 → v21: `usage_daily_rollups` keeps the inbound key (CCS-1012), so a
+    /// v21 → v22: `usage_daily_rollups` keeps the inbound key (CCS-1012), so a
     /// key's spend and history survive the 30-day rollup. The key joins the
     /// primary key; existing rollups belong to no key (`''`).
-    pub(super) fn migrate_v20_to_v21(conn: &Connection) -> Result<(), AppError> {
+    pub(super) fn migrate_v21_to_v22(conn: &Connection) -> Result<(), AppError> {
         if !Self::table_exists(conn, "usage_daily_rollups")? {
             return Ok(());
         }
@@ -1063,7 +1090,7 @@ impl Database {
         )
         .map_err(|e| {
             AppError::Database(format!(
-                "v20 -> v21 rebuild of usage_daily_rollups failed: {e}"
+                "v21 -> v22 rebuild of usage_daily_rollups failed: {e}"
             ))
         })?;
         // Copy the columns the old table has (hand-made or very old tables
@@ -1097,7 +1124,7 @@ impl Database {
         conn.execute_batch(&format!("{copy} DROP TABLE usage_daily_rollups_v20;"))
             .map_err(|e| {
                 AppError::Database(format!(
-                    "v20 -> v21 copy of usage_daily_rollups failed: {e}"
+                    "v21 -> v22 copy of usage_daily_rollups failed: {e}"
                 ))
             })?;
         Ok(())

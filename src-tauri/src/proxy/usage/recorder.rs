@@ -249,7 +249,7 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         status_code,
         session_id,
         is_streaming,
-        inbound_key_id: inbound_key_id.clone(),
+        inbound_key_id,
         persist,
         data_source: super::writer::DATA_SOURCE_PROXY,
     };
@@ -278,7 +278,7 @@ async fn write(state: &ProxyState, record: UsageRecord) {
                 &metrics_model,
                 cost,
             );
-            if let Some(key_id) = &inbound_key_id {
+            if let Some(key_id) = &log.inbound_key_id {
                 crate::proxy::inbound_keys::add_spend(key_id, cost);
             }
         }));

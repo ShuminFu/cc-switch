@@ -2120,6 +2120,7 @@ mod tests {
             provider_type: None,
             is_streaming: false,
             cost_multiplier: "1".into(),
+            inbound_key_id: None,
         });
         match router.select("claude", &RouteRequest::default()).await {
             Err(SelectError::Unavailable {
@@ -2396,6 +2397,7 @@ mod tests {
                 provider_type: None,
                 is_streaming: false,
                 cost_multiplier: "1".into(),
+                inbound_key_id: None,
             });
         }
         assert_eq!(first_pick(&router, "").await, "a");

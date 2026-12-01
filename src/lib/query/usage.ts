@@ -32,6 +32,7 @@ type RequestLogsKey = {
   providerName?: string | null;
   model?: string | null;
   statusCode?: number | null;
+  inboundKeyId?: string | null;
 };
 
 // Query keys
@@ -127,6 +128,22 @@ export const usageKeys = {
       filters?.providerName ?? null,
       filters?.model ?? null,
     ] as const,
+  inboundKeyStats: (
+    preset: UsageRangeSelection["preset"],
+    customStartDate: number | undefined,
+    customEndDate: number | undefined,
+    appType: string | undefined,
+    liveEndTime?: boolean,
+  ) =>
+    [
+      ...usageKeys.all,
+      "inbound-key-stats",
+      preset,
+      customStartDate ?? 0,
+      customEndDate ?? 0,
+      liveEndTime ?? false,
+      appType ?? null,
+    ] as const,
   logs: (key: RequestLogsKey, page: number, pageSize: number) =>
     [
       ...usageKeys.all,
@@ -139,6 +156,7 @@ export const usageKeys = {
       key.providerName ?? "",
       key.model ?? "",
       key.statusCode ?? -1,
+      key.inboundKeyId ?? "",
       page,
       pageSize,
     ] as const,
@@ -304,6 +322,30 @@ export function useModelStats(
   });
 }
 
+/** Usage per inbound API key (CCS-1309). */
+export function useInboundKeyStats(
+  range: UsageRangeSelection,
+  filters?: UsageScopeFilters,
+  options?: UsageQueryOptions,
+) {
+  const effective = normalizeScopeFilters(filters);
+  return useQuery({
+    queryKey: usageKeys.inboundKeyStats(
+      range.preset,
+      range.customStartDate,
+      range.customEndDate,
+      effective.appType,
+      range.liveEndTime,
+    ),
+    queryFn: () => {
+      const { startDate, endDate } = resolveUsageRange(range);
+      return usageApi.getInboundKeyStats(startDate, endDate, effective.appType);
+    },
+    refetchInterval: options?.refetchInterval ?? DEFAULT_REFETCH_INTERVAL_MS,
+    refetchIntervalInBackground: options?.refetchIntervalInBackground ?? false,
+  });
+}
+
 export function useRequestLogs({
   filters,
   range,
@@ -320,6 +362,7 @@ export function useRequestLogs({
     providerName: filters.providerName,
     model: filters.model,
     statusCode: filters.statusCode,
+    inboundKeyId: filters.inboundKeyId,
   };
 
   return useQuery({

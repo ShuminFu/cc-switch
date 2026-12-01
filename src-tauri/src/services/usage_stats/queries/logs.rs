@@ -43,6 +43,10 @@ impl Database {
             conditions.push("l.created_at <= ?".to_string());
             params.push(Box::new(end));
         }
+        if let Some(key) = &filters.inbound_key_id {
+            conditions.push("l.inbound_key_id = ?".to_string());
+            params.push(Box::new(key.clone()));
+        }
 
         let where_clause = if conditions.is_empty() {
             String::new()
@@ -74,7 +78,7 @@ impl Database {
                     l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
                     l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
                     l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
-                    l.input_token_semantics, l.trace_id
+                    l.input_token_semantics, l.trace_id, l.inbound_key_id
              FROM proxy_request_logs l
              LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
              {where_clause}
@@ -118,7 +122,7 @@ impl Database {
                     input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                     is_streaming, latency_ms, first_token_ms, duration_ms,
                     status_code, error_message, created_at, l.data_source, l.pricing_model,
-                    l.input_token_semantics, l.trace_id
+                    l.input_token_semantics, l.trace_id, l.inbound_key_id
              FROM proxy_request_logs l
              LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
              WHERE l.request_id = ?"
@@ -134,5 +138,58 @@ impl Database {
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AppError::Database(e.to_string())),
         }
+    }
+
+    /// Usage per inbound API key (CCS-1309), most expensive first. Only
+    /// requests made with a key are counted.
+    pub fn get_inbound_key_stats(
+        &self,
+        start_date: Option<i64>,
+        end_date: Option<i64>,
+        app_type: Option<&str>,
+    ) -> Result<Vec<InboundKeyStats>, AppError> {
+        let conn = self.read_conn()?;
+        let mut conditions = vec![
+            effective_usage_log_filter("l"),
+            "l.inbound_key_id IS NOT NULL".to_string(),
+        ];
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        if let Some(start) = start_date {
+            conditions.push("l.created_at >= ?".to_string());
+            params.push(Box::new(start));
+        }
+        if let Some(end) = end_date {
+            conditions.push("l.created_at <= ?".to_string());
+            params.push(Box::new(end));
+        }
+        if let Some(app) = app_type {
+            conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
+            params.push(Box::new(app.to_string()));
+        }
+        let sql = format!(
+            "SELECT l.inbound_key_id, k.name, COUNT(*),
+                    COALESCE(SUM({input} + l.output_tokens + l.cache_read_tokens
+                        + l.cache_creation_tokens), 0),
+                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0)
+             FROM proxy_request_logs l
+             LEFT JOIN inbound_api_keys k ON k.id = l.inbound_key_id
+             WHERE {conditions}
+             GROUP BY l.inbound_key_id
+             ORDER BY 5 DESC, 3 DESC",
+            input = fresh_input_sql("l"),
+            conditions = conditions.join(" AND "),
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let params: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        let rows = stmt.query_map(params.as_slice(), |row| {
+            Ok(InboundKeyStats {
+                key_id: row.get(0)?,
+                key_name: row.get(1)?,
+                request_count: row.get::<_, i64>(2)?.max(0) as u64,
+                total_tokens: row.get::<_, i64>(3)?.max(0) as u64,
+                total_cost: format!("{:.6}", row.get::<_, f64>(4)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 }

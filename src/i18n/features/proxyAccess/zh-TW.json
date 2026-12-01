@@ -5,7 +5,9 @@
       "otelDescription": "每個請求與每次上游嘗試各產生一個 Span（含模型、Token 用量等 GenAI 屬性與故障轉移事件），傳送到 OTLP/HTTP 收集器。",
       "otelEndpointDescription": "OTLP/HTTP 收集器（如 Jaeger、OpenTelemetry Collector）的基礎位址，會自動附加 /v1/traces。",
       "otelEndpointInvalid": "請輸入 http:// 或 https:// 位址",
-      "otelCaptureContentDescription": "在匯出的 Span 中加入請求訊息與系統提示詞。關閉時絕不匯出提示詞。"
+      "otelCaptureContentDescription": "在匯出的 Span 中加入請求訊息與系統提示詞。關閉時絕不匯出提示詞。",
+      "otelHeaders": "Collector 請求標頭",
+      "otelHeadersDescription": "託管 Collector 的驗證請求標頭，格式為以逗號分隔的 name=value（例如 Authorization=Bearer …）。系統鑰匙圈可用時儲存在其中。"
     },
     "inboundKeys": {
       "hint": "為每個工具或裝置分配獨立金鑰，並將其作為該用戶端的 API 金鑰使用（或透過 x-cc-switch-key 傳送）。路由服務監聽網路位址時，其他機器必須攜帶金鑰；用量依金鑰歸因。",
@@ -25,7 +27,32 @@
       "enabled": "啟用金鑰 {{name}}",
       "delete": "刪除金鑰 {{name}}",
       "deleteTitle": "刪除入站金鑰",
-      "deleteMessage": "使用「{{name}}」的用戶端將被拒絕，其歷史用量仍保留在日誌中。"
+      "deleteMessage": "使用「{{name}}」的用戶端將被拒絕，其歷史用量仍保留在日誌中。",
+      "rpm": "每分鐘請求數（選填）",
+      "tpm": "每分鐘 Token 數（選填）",
+      "concurrency": "並行請求數（選填）",
+      "expires": "到期日期",
+      "apps": "允許的應用程式（未選 = 全部）",
+      "rpmValue": "每分鐘 {{value}} 次請求",
+      "tpmValue": "每分鐘 {{value}} 個 Token",
+      "concurrencyValue": "同時 {{value}} 個",
+      "expired": "已到期",
+      "lastUsed": "最近使用：{{value}}",
+      "neverUsed": "從未使用",
+      "expiresValue": "{{value}} 到期",
+      "appsValue": "應用程式：{{apps}}",
+      "graceValue": "舊金鑰在 {{value}} 前仍可使用",
+      "rotate": "輪替金鑰 {{name}}",
+      "rotateTitle": "輪替入站金鑰",
+      "rotateMessage": "「{{name}}」將取得新金鑰（僅顯示一次），請更新使用它的用戶端。",
+      "rotateConfirm": "輪替",
+      "rotateGrace": "舊金鑰繼續有效 1 小時",
+      "gatewayTitle": "Claude Desktop 閘道權杖",
+      "gatewayHint": "Claude Desktop 存取本機閘道所用的權杖。監聽網路位址時，其他電腦還需要提供入站金鑰。",
+      "gatewayRotate": "輪替權杖",
+      "gatewayConfirm": "要替換閘道權杖嗎？若 Claude Desktop 使用本機閘道，CC Switch 會重寫其設定；之後請重新啟動 Claude Desktop。",
+      "gatewayRotated": "閘道權杖已替換",
+      "gatewayRotatedApplied": "閘道權杖已替換，Claude Desktop 設定已更新；請重新啟動 Claude Desktop"
     }
   },
   "providerForm": {

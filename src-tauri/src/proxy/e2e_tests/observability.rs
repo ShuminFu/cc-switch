@@ -167,12 +167,25 @@ async fn spawn_collector() -> (String, Arc<Mutex<Vec<Value>>>) {
     let sink = received.clone();
     let app = axum::Router::new().route(
         "/v1/traces",
-        axum::routing::post(move |body: axum::body::Bytes| {
+        axum::routing::post(move |headers: http::HeaderMap, body: axum::body::Bytes| {
             let sink = sink.clone();
             async move {
+                // CCS-913: the exporter gzips its bodies.
+                let gzipped = headers
+                    .get("content-encoding")
+                    .is_some_and(|v| v.as_bytes() == b"gzip");
+                let mut json = Vec::new();
+                if gzipped {
+                    let _ = std::io::Read::read_to_end(
+                        &mut flate2::read::GzDecoder::new(&body[..]),
+                        &mut json,
+                    );
+                } else {
+                    json = body.to_vec();
+                }
                 sink.lock()
                     .unwrap()
-                    .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                    .push(serde_json::from_slice(&json).unwrap_or(Value::Null));
                 axum::Json(json!({}))
             }
         }),

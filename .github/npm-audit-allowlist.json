@@ -1,0 +1,14 @@
+[
+  {
+    "id": "GHSA-7w5x-hrqm-74c2",
+    "package": "smol-toml",
+    "reason": "DoS on malformed TOML; the app only parses the user's own local config files. Upgrade to >=1.7.1 is pending.",
+    "expires": "2027-01-31"
+  },
+  {
+    "id": "GHSA-mrhx-c7xc-m3w5",
+    "package": "zod",
+    "reason": "Memory exhaustion on oversized constrained collections; schemas validate local form input only. Upgrade to >=4.6.6 is pending.",
+    "expires": "2027-01-31"
+  }
+]
