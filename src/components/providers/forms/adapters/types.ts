@@ -216,10 +216,4 @@ export interface PresetApplyContext {
     setPromptCacheRouting: (value: PromptCacheRoutingMode) => void;
     setApiFormat: (format: CodexApiFormat) => void;
   };
-  gemini: {
-    resetConfig: (
-      env: Record<string, unknown>,
-      config: Record<string, unknown>,
-    ) => void;
-  };
 }

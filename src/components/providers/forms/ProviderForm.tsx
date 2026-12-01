@@ -52,14 +52,12 @@ import {
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
 import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
-import GeminiConfigEditor from "./GeminiConfigEditor";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { BasicFormFields } from "./BasicFormFields";
 import { ClaudeFormFields } from "./ClaudeFormFields";
 import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
 import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
 import { CodexFormFields } from "./CodexFormFields";
-import { GeminiFormFields } from "./GeminiFormFields";
 import {
   ProviderAdvancedConfig,
   type PricingModelSourceOption,
@@ -77,8 +75,6 @@ import {
   useCodexCommonConfig,
   useSpeedTestEndpoints,
   useCodexTomlValidation,
-  useGeminiConfigState,
-  useGeminiCommonConfig,
   useCopilotAuth,
   useCodexOauth,
 } from "./hooks";
@@ -601,94 +597,6 @@ function ProviderFormFull({
     selectedPresetId: selectedPresetId ?? undefined,
   });
 
-  const {
-    geminiEnv,
-    geminiConfig,
-    geminiApiKey,
-    geminiBaseUrl,
-    geminiModel,
-    envError,
-    configError: geminiConfigError,
-    handleGeminiApiKeyChange: originalHandleGeminiApiKeyChange,
-    handleGeminiBaseUrlChange: originalHandleGeminiBaseUrlChange,
-    handleGeminiModelChange: originalHandleGeminiModelChange,
-    handleGeminiEnvChange,
-    handleGeminiConfigChange,
-    resetGeminiConfig,
-    envStringToObj,
-    envObjToString,
-  } = useGeminiConfigState({
-    initialData: appId === "gemini" ? initialData : undefined,
-  });
-
-  const updateGeminiEnvField = useCallback(
-    (
-      key: "GEMINI_API_KEY" | "GOOGLE_GEMINI_BASE_URL" | "GEMINI_MODEL",
-      value: string,
-    ) => {
-      try {
-        const config = JSON.parse(form.getValues("settingsConfig") || "{}") as {
-          env?: Record<string, unknown>;
-        };
-        if (!config.env || typeof config.env !== "object") {
-          config.env = {};
-        }
-        config.env[key] = value;
-        form.setValue("settingsConfig", JSON.stringify(config, null, 2));
-      } catch {
-        // 有意忽略
-      }
-    },
-    [form],
-  );
-
-  const handleGeminiApiKeyChange = useCallback(
-    (key: string) => {
-      originalHandleGeminiApiKeyChange(key);
-      updateGeminiEnvField("GEMINI_API_KEY", key.trim());
-    },
-    [originalHandleGeminiApiKeyChange, updateGeminiEnvField],
-  );
-
-  const handleGeminiBaseUrlChange = useCallback(
-    (url: string) => {
-      originalHandleGeminiBaseUrlChange(url);
-      updateGeminiEnvField(
-        "GOOGLE_GEMINI_BASE_URL",
-        url.trim().replace(/\/+$/, ""),
-      );
-    },
-    [originalHandleGeminiBaseUrlChange, updateGeminiEnvField],
-  );
-
-  const handleGeminiModelChange = useCallback(
-    (model: string) => {
-      originalHandleGeminiModelChange(model);
-      updateGeminiEnvField("GEMINI_MODEL", model.trim());
-    },
-    [originalHandleGeminiModelChange, updateGeminiEnvField],
-  );
-
-  const {
-    useCommonConfig: useGeminiCommonConfigFlag,
-    commonConfigSnippet: geminiCommonConfigSnippet,
-    commonConfigError: geminiCommonConfigError,
-    handleCommonConfigToggle: handleGeminiCommonConfigToggle,
-    handleCommonConfigSnippetChange: handleGeminiCommonConfigSnippetChange,
-    isExtracting: isGeminiExtracting,
-    handleExtract: handleGeminiExtract,
-    clearCommonConfigError: clearGeminiCommonConfigError,
-  } = useGeminiCommonConfig({
-    envValue: geminiEnv,
-    onEnvChange: handleGeminiEnvChange,
-    envStringToObj,
-    envObjToString,
-    initialData: appId === "gemini" ? initialData : undefined,
-    initialEnabled:
-      appId === "gemini" ? initialData?.meta?.commonConfigEnabled : undefined,
-    selectedPresetId: selectedPresetId ?? undefined,
-  });
-
   const apiKeyLink = useApiKeyLink({
     appId,
     category,
@@ -795,7 +703,6 @@ function ProviderFormFull({
       setPromptCacheRouting,
       setApiFormat: setLocalCodexApiFormat,
     },
-    gemini: { resetConfig: resetGeminiConfig },
   });
 
   // 各应用专属字段（REF-19：按应用查表，只渲染当前应用的那一项）
@@ -929,34 +836,6 @@ function ProviderFormFull({
         onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
       />
     ),
-    gemini: () => (
-      <GeminiFormFields
-        providerId={providerId}
-        shouldShowApiKey={shouldShowApiKey(
-          form.getValues("settingsConfig"),
-          isEditMode,
-        )}
-        apiKey={geminiApiKey}
-        onApiKeyChange={handleGeminiApiKeyChange}
-        category={category}
-        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
-        websiteUrl={apiKeyLink.websiteUrl}
-        isPartner={apiKeyLink.isPartner}
-        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
-        shouldShowSpeedTest={shouldShowSpeedTest}
-        baseUrl={geminiBaseUrl}
-        onBaseUrlChange={handleGeminiBaseUrlChange}
-        isEndpointModalOpen={isEndpointModalOpen}
-        onEndpointModalToggle={setIsEndpointModalOpen}
-        onCustomEndpointsChange={setDraftCustomEndpoints}
-        autoSelect={endpointAutoSelect}
-        onAutoSelectChange={setEndpointAutoSelect}
-        shouldShowModelField={true}
-        model={geminiModel}
-        onModelChange={handleGeminiModelChange}
-        speedTestEndpoints={speedTestEndpoints}
-      />
-    ),
   };
 
   // 配置编辑器：各应用使用不同的编辑器（REF-19：按应用查表）
@@ -981,27 +860,6 @@ function ProviderFormFull({
           configError={codexConfigError}
           onExtract={handleCodexExtract}
           isExtracting={isCodexExtracting}
-        />
-        {settingsConfigErrorField}
-      </>
-    ),
-    gemini: () => (
-      <>
-        <GeminiConfigEditor
-          envValue={geminiEnv}
-          configValue={geminiConfig}
-          onEnvChange={handleGeminiEnvChange}
-          onConfigChange={handleGeminiConfigChange}
-          useCommonConfig={useGeminiCommonConfigFlag}
-          onCommonConfigToggle={handleGeminiCommonConfigToggle}
-          commonConfigSnippet={geminiCommonConfigSnippet}
-          onCommonConfigSnippetChange={handleGeminiCommonConfigSnippetChange}
-          onCommonConfigErrorClear={clearGeminiCommonConfigError}
-          commonConfigError={geminiCommonConfigError}
-          envError={envError}
-          configError={geminiConfigError}
-          onExtract={handleGeminiExtract}
-          isExtracting={isGeminiExtracting}
         />
         {settingsConfigErrorField}
       </>
@@ -1084,26 +942,6 @@ function ProviderFormFull({
         maxOutputTokens: localCodexMaxOutputTokens,
         customUserAgent,
       },
-    }),
-    gemini: () => ({
-      checks: {
-        credentials: {
-          endpoint: geminiBaseUrl,
-          apiKey: geminiApiKey,
-          managedAuthExempt: false,
-        },
-      },
-      managedAuth: {
-        presetProviderType: templatePreset?.providerType,
-        baseUrl,
-      },
-      settingsConfig: {
-        kind: "gemini",
-        env: geminiEnv,
-        config: geminiConfig,
-        parseEnv: envStringToObj,
-      },
-      meta: { kind: "gemini", commonConfigEnabled: useGeminiCommonConfigFlag },
     }),
   };
 
