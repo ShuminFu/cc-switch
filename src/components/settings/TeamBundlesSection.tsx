@@ -3,7 +3,7 @@
  * servers, prompts and routing rules (CCS-702) signed with this device's minisign key; import with
  * signature verification and the deep-link review (CCS-407).
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Upload } from "lucide-react";
@@ -12,6 +12,11 @@ import { Label } from "@/components/ui/label";
 import { settingsApi } from "@/lib/api";
 import { teamBundlesApi, type TeamBundlePreview } from "@/lib/api/teamBundles";
 import { useAppMutation } from "@/lib/query/useAppMutation";
+import {
+  subscribeBundleSelectionRequests,
+  takeBundleSelectionRequest,
+  type BundleSelectionRequest,
+} from "@/lib/bundleSelectionRequest";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   BundleExportPanel,
@@ -22,6 +27,19 @@ import { TrustedKeysList } from "./TrustedKeysList";
 
 export function TeamBundlesSection(props: BundleExportPanelProps = {}) {
   const { t } = useTranslation();
+  // CCS-1320: providers picked in the provider list pre-fill the export.
+  const [request, setRequest] = useState<{
+    seq: number;
+    value: BundleSelectionRequest;
+  } | null>(null);
+  useEffect(() => {
+    const take = () => {
+      const value = takeBundleSelectionRequest();
+      if (value) setRequest((prev) => ({ seq: (prev?.seq ?? 0) + 1, value }));
+    };
+    take();
+    return subscribeBundleSelectionRequests(take);
+  }, []);
   const [review, setReview] = useState<{
     path: string;
     preview: TeamBundlePreview;
@@ -57,7 +75,16 @@ export function TeamBundlesSection(props: BundleExportPanelProps = {}) {
         </Button>
       </div>
 
-      <BundleExportPanel {...props} />
+      <BundleExportPanel
+        key={request?.seq ?? 0}
+        {...props}
+        {...(request
+          ? {
+              initialSelection: request.value.selection,
+              initialApp: request.value.app,
+            }
+          : {})}
+      />
       <TrustedKeysList />
 
       {review && (

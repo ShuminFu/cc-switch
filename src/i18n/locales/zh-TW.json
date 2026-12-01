@@ -183,7 +183,9 @@
       }
     },
     "loadLiveConfigFailed": "讀取目前生效設定失敗，已顯示已儲存的設定",
-    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別碼失敗，請先修復設定後再試"
+    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別碼失敗，請先修復設定後再試",
+    "selectMode": "多選",
+    "selectProvider": "選取 {{name}}"
   },
   "claudeCode": {
     "needsRouting": "需要路由",

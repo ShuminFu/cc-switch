@@ -183,7 +183,9 @@
       }
     },
     "loadLiveConfigFailed": "读取当前生效配置失败，已显示已保存的配置",
-    "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试"
+    "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试",
+    "selectMode": "多选",
+    "selectProvider": "选择 {{name}}"
   },
   "claudeCode": {
     "needsRouting": "需要路由",

@@ -348,6 +348,7 @@ function App() {
       onOpenTerminal={handleOpenTerminal}
       onCreate={() => setIsAddOpen(true)}
       onSetAsDefaultModel={setAsDefaultModel}
+      onAddToBundle={() => openSettings("advanced", "teamBundles")}
     />
   );
 

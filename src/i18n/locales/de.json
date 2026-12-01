@@ -183,7 +183,9 @@
       }
     },
     "loadLiveConfigFailed": "Die aktive Konfiguration konnte nicht geladen werden; stattdessen wird die gespeicherte angezeigt",
-    "duplicateLiveIdsLoadFailed": "Anbieter-IDs konnten nicht aus der Konfiguration gelesen werden. Bitte korrigiere die Konfiguration und versuche es erneut"
+    "duplicateLiveIdsLoadFailed": "Anbieter-IDs konnten nicht aus der Konfiguration gelesen werden. Bitte korrigiere die Konfiguration und versuche es erneut",
+    "selectMode": "Auswählen",
+    "selectProvider": "{{name}} auswählen"
   },
   "claudeCode": {
     "needsRouting": "Benötigt Routing",

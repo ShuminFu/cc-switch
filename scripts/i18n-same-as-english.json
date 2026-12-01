@@ -50,7 +50,8 @@
       "usageScript.templateTokenPlan",
       "codexConfig.anthropicAuthFieldAuthToken",
       "codexConfig.anthropicAuthFieldApiKey",
-      "healthDashboard.colTtft"
+      "healthDashboard.colTtft",
+      "providerBatch.latency"
     ],
     "de": [
       "common.version",

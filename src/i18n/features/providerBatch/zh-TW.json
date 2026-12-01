@@ -1,0 +1,20 @@
+{
+  "providerBatch": {
+    "toolbar": "批次操作",
+    "selected": "已選取 {{count}} / {{total}}",
+    "selectAll": "全選",
+    "clear": "清除",
+    "test": "測試端點",
+    "addToBundle": "加入團隊設定包",
+    "delete": "刪除",
+    "exit": "結束多選",
+    "deleteTitle": "刪除 {{count}} 個供應商？",
+    "deleteMessage": "將刪除以下供應商：{{names}}。它們的專案綁定也會一併移除。",
+    "deleted": "已刪除 {{count}} 個供應商",
+    "deleteFailed": "有 {{count}} 個供應商無法刪除",
+    "testFailed": "端點測試失敗：{{error}}",
+    "noEndpoint": "無端點",
+    "latency": "{{ms}} 毫秒",
+    "unreachable": "無法連線"
+  }
+}

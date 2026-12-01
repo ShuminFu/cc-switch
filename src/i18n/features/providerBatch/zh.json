@@ -1,0 +1,20 @@
+{
+  "providerBatch": {
+    "toolbar": "批量操作",
+    "selected": "已选择 {{count}} / {{total}}",
+    "selectAll": "全选",
+    "clear": "清除",
+    "test": "测试端点",
+    "addToBundle": "加入团队配置包",
+    "delete": "删除",
+    "exit": "退出多选",
+    "deleteTitle": "删除 {{count}} 个供应商？",
+    "deleteMessage": "将删除以下供应商：{{names}}。它们的项目绑定也会一并移除。",
+    "deleted": "已删除 {{count}} 个供应商",
+    "deleteFailed": "有 {{count}} 个供应商未能删除",
+    "testFailed": "端点测试失败：{{error}}",
+    "noEndpoint": "无端点",
+    "latency": "{{ms}} 毫秒",
+    "unreachable": "无法连接"
+  }
+}

@@ -7,6 +7,8 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -14,7 +16,7 @@ import {
   type CSSProperties,
 } from "react";
 import { AnimatePresence, m } from "framer-motion";
-import { AlertTriangle, Search, X } from "lucide-react";
+import { AlertTriangle, ListChecks, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAppMutation } from "@/lib/query/useAppMutation";
@@ -48,6 +50,7 @@ import {
 import { useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { matchesShortcut } from "@/lib/shortcuts";
 import { queryKeys } from "@/lib/query/keys";
@@ -77,7 +80,19 @@ interface ProviderListProps {
   isProxyTakeover?: boolean; // 代理接管模式（Live配置已被接管）
   activeProviderId?: string; // 代理当前实际使用的供应商 ID（用于故障转移模式下标注绿色边框）
   onSetAsDefault?: (provider: Provider) => void; // OpenClaw: set as default model
+  /** Opens the team bundles settings (CCS-1320 "Add to team bundle"). */
+  onAddToBundle?: () => void;
 }
+
+// CCS-1320: the batch bar and its copy load when selection mode starts.
+const ProviderBatchBar = lazy(() =>
+  import("@/i18n/featureLocales").then(({ withFeatureLocale }) =>
+    withFeatureLocale(
+      "providerBatch",
+      () => import("@/components/providers/ProviderBatchBar"),
+    )(),
+  ),
+);
 
 export function ProviderList({
   providers,
@@ -99,8 +114,24 @@ export function ProviderList({
   isProxyTakeover = false,
   activeProviderId,
   onSetAsDefault,
+  onAddToBundle,
 }: ProviderListProps) {
   const { t } = useTranslation();
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const exitSelection = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds((current) => (current.size === 0 ? current : new Set()));
+  }, []);
+  // Selections of providers that disappeared are dropped; another app
+  // starts without a selection.
+  useEffect(() => {
+    setSelectedIds((current) => {
+      const next = new Set([...current].filter((id) => id in providers));
+      return next.size === current.size ? current : next;
+    });
+  }, [providers]);
+  useEffect(() => exitSelection(), [appId, exitSelection]);
   const { checkProvider, isChecking } = useStreamCheck(appId);
   const { sortedProviders, sensors, handleDragEnd } = useDragSort(
     providers,
@@ -393,7 +424,7 @@ export function ProviderList({
               isOmoSlim && provider.id === (currentOmoSlimId || "");
             const isHermesCurrent =
               appId === "hermes" && hermesCurrentProviderId === provider.id;
-            return (
+            const card = (
               <SortableProviderCard
                 key={provider.id}
                 provider={provider}
@@ -441,6 +472,27 @@ export function ProviderList({
                   onSetAsDefault ? () => onSetAsDefault(provider) : undefined
                 }
               />
+            );
+            if (!selectionMode) return card;
+            return (
+              <div key={provider.id} className="flex items-start gap-2">
+                <Checkbox
+                  className="mt-5"
+                  checked={selectedIds.has(provider.id)}
+                  aria-label={t("provider.selectProvider", {
+                    name: provider.name,
+                  })}
+                  onCheckedChange={(checked) =>
+                    setSelectedIds((current) => {
+                      const next = new Set(current);
+                      if (checked === true) next.add(provider.id);
+                      else next.delete(provider.id);
+                      return next;
+                    })
+                  }
+                />
+                <div className="min-w-0 flex-1">{card}</div>
+              </div>
             );
           })}
         </div>
@@ -513,6 +565,41 @@ export function ProviderList({
           </m.div>
         )}
       </AnimatePresence>
+
+      {selectionMode ? (
+        <Suspense fallback={null}>
+          <ProviderBatchBar
+            appId={appId}
+            selected={sortedProviders.filter((p) => selectedIds.has(p.id))}
+            totalCount={filteredProviders.length}
+            onSelectAll={() =>
+              setSelectedIds(new Set(filteredProviders.map((p) => p.id)))
+            }
+            onClear={() => setSelectedIds(new Set())}
+            onExit={exitSelection}
+            onAddToBundle={
+              onAddToBundle
+                ? () => {
+                    exitSelection();
+                    onAddToBundle();
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
+      ) : (
+        <div className="flex justify-end">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 gap-1 text-xs text-muted-foreground"
+            onClick={() => setSelectionMode(true)}
+          >
+            <ListChecks className="h-3.5 w-3.5" />
+            {t("provider.selectMode")}
+          </Button>
+        </div>
+      )}
 
       {filteredProviders.length === 0 ? (
         <div className="px-6 py-8 text-sm text-center border border-dashed rounded-lg border-border text-muted-foreground">

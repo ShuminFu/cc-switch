@@ -1,0 +1,20 @@
+{
+  "providerBatch": {
+    "toolbar": "一括操作",
+    "selected": "{{total}} 件中 {{count}} 件を選択",
+    "selectAll": "すべて選択",
+    "clear": "クリア",
+    "test": "エンドポイントをテスト",
+    "addToBundle": "チームバンドルに追加",
+    "delete": "削除",
+    "exit": "選択モードを終了",
+    "deleteTitle": "{{count}} 件のプロバイダーを削除しますか？",
+    "deleteMessage": "次のプロバイダーが削除されます：{{names}}。プロジェクトのバインドも削除されます。",
+    "deleted": "{{count}} 件のプロバイダーを削除しました",
+    "deleteFailed": "{{count}} 件のプロバイダーを削除できませんでした",
+    "testFailed": "エンドポイントのテストに失敗しました：{{error}}",
+    "noEndpoint": "エンドポイントなし",
+    "latency": "{{ms}} ms",
+    "unreachable": "到達不能"
+  }
+}

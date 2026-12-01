@@ -1,0 +1,20 @@
+{
+  "providerBatch": {
+    "toolbar": "Batch actions",
+    "selected": "{{count}} of {{total}} selected",
+    "selectAll": "Select all",
+    "clear": "Clear",
+    "test": "Test endpoints",
+    "addToBundle": "Add to team bundle",
+    "delete": "Delete",
+    "exit": "Leave selection mode",
+    "deleteTitle": "Delete {{count}} providers?",
+    "deleteMessage": "These providers will be deleted: {{names}}. Their project bindings are removed too.",
+    "deleted": "Deleted {{count}} providers",
+    "deleteFailed": "{{count}} providers could not be deleted",
+    "testFailed": "Endpoint test failed: {{error}}",
+    "noEndpoint": "no endpoint",
+    "latency": "{{ms}} ms",
+    "unreachable": "unreachable"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "providerBatch": {
+    "toolbar": "Sammelaktionen",
+    "selected": "{{count}} von {{total}} ausgewählt",
+    "selectAll": "Alle auswählen",
+    "clear": "Leeren",
+    "test": "Endpunkte testen",
+    "addToBundle": "Zum Team-Paket hinzufügen",
+    "delete": "Löschen",
+    "exit": "Auswahlmodus beenden",
+    "deleteTitle": "{{count}} Anbieter löschen?",
+    "deleteMessage": "Diese Anbieter werden gelöscht: {{names}}. Ihre Projektbindungen werden ebenfalls entfernt.",
+    "deleted": "{{count}} Anbieter gelöscht",
+    "deleteFailed": "{{count}} Anbieter konnten nicht gelöscht werden",
+    "testFailed": "Endpunkttest fehlgeschlagen: {{error}}",
+    "noEndpoint": "kein Endpunkt",
+    "latency": "{{ms}} ms",
+    "unreachable": "nicht erreichbar"
+  }
+}

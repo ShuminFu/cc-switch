@@ -183,7 +183,9 @@
       }
     },
     "loadLiveConfigFailed": "Failed to load the current live config; showing the saved config instead",
-    "duplicateLiveIdsLoadFailed": "Failed to read provider IDs from the config. Please fix the config and try again"
+    "duplicateLiveIdsLoadFailed": "Failed to read provider IDs from the config. Please fix the config and try again",
+    "selectMode": "Select",
+    "selectProvider": "Select {{name}}"
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",

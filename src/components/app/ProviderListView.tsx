@@ -23,6 +23,7 @@ export interface ProviderListViewProps {
   onOpenTerminal: (provider: Provider) => void;
   onCreate: () => void;
   onSetAsDefaultModel: (provider: Provider) => void;
+  onAddToBundle?: () => void;
 }
 
 /**

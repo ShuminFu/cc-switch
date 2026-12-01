@@ -183,7 +183,9 @@
       }
     },
     "loadLiveConfigFailed": "現在の有効な設定の読み込みに失敗したため、保存済みの設定を表示しています",
-    "duplicateLiveIdsLoadFailed": "設定からプロバイダー ID を読み取れませんでした。設定を修正してから再試行してください"
+    "duplicateLiveIdsLoadFailed": "設定からプロバイダー ID を読み取れませんでした。設定を修正してから再試行してください",
+    "selectMode": "選択",
+    "selectProvider": "{{name}} を選択"
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
