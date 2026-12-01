@@ -24,6 +24,9 @@ default = []
 test-hooks = []
 # CCS-1409: exposes `fuzz_api` to the cargo-fuzz crate in fuzz/.
 fuzzing = []
+# CCS-1107: exposes `bench_api` to the criterion benchmarks in benches/
+# (`cargo bench --features bench`).
+bench = []
 
 [build-dependencies]
 tauri-build = { version = "2.4.0", features = [] }
@@ -138,6 +141,8 @@ panic = "unwind"
 strip = "debuginfo"
 
 [dev-dependencies]
+# CCS-1107: request-path benchmarks (benches/request_path.rs).
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 # CCS-1404: tray tests dispatch menu events in a mock Tauri runtime.
 tauri = { version = "2.8.2", features = ["test", "tray-icon", "protocol-asset", "image-png"] }
@@ -145,3 +150,9 @@ serial_test = "3"
 tempfile = "3"
 # CCS-616: TypeScript bindings for IPC types, derived only under cfg(test).
 ts-rs = { version = "12", features = ["serde-json-impl", "chrono-impl", "indexmap-impl", "no-serde-warnings"] }
+
+# CCS-1107: criterion benchmark of the request path on a 1 MB body.
+[[bench]]
+name = "request_path"
+harness = false
+required-features = ["bench"]

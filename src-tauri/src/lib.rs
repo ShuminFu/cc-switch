@@ -3,6 +3,10 @@ mod app_store;
 mod auth;
 mod auto_launch;
 pub mod backup_store;
+// CCS-1107: entry points of the criterion benchmarks in benches/.
+#[cfg(any(test, feature = "bench"))]
+#[doc(hidden)]
+pub mod bench_api;
 mod bootstrap;
 mod claude_desktop_config;
 mod claude_mcp;
