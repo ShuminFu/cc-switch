@@ -119,6 +119,8 @@ pub struct SwitchResult {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_data_safety;
 
 impl ProviderService {
     /// Import default configuration from live files (re-export)

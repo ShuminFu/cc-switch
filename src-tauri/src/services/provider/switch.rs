@@ -4,6 +4,21 @@
 
 use super::*;
 
+/// A provider whose row is corrupt (FIX-21) or whose key cannot be resolved on this
+/// machine (FIX-27) must not be written to live configs.
+pub(super) fn ensure_switchable(provider: &Provider) -> Result<(), AppError> {
+    if let Some(what) = provider.load_error() {
+        return Err(crate::database::corrupt_provider_error(&provider.id, what));
+    }
+    if provider.key_unavailable() {
+        return Err(AppError::localized(
+            "provider.keyUnavailable",
+            crate::tr!("provider.keyUnavailable", id = provider.id),
+        ));
+    }
+    Ok(())
+}
+
 impl ProviderService {
     /// Switch to a provider
     ///
@@ -27,6 +42,7 @@ impl ProviderService {
         let _provider = providers
             .get(id)
             .ok_or_else(|| AppError::Message(crate::tr!("provider.notFoundId", id)))?;
+        ensure_switchable(_provider)?;
 
         // Claude Desktop profiles and OpenCode's OMO / OMO Slim providers are
         // switched through their own exclusive path (see `AppLive::switches_directly`).
@@ -140,7 +156,12 @@ impl ProviderService {
                 if !app_type.is_additive_mode() {
                     // Only backfill when switching to a different provider
                     if let Ok(live_config) = read_live_settings(app_type.clone()) {
-                        if let Some(mut current_provider) = providers.get(&current_id).cloned() {
+                        // FIX-21: a corrupt row is read-only; never backfill into it.
+                        if let Some(mut current_provider) = providers
+                            .get(&current_id)
+                            .filter(|p| p.load_error().is_none())
+                            .cloned()
+                        {
                             // 切走前先把 live 里的可共享改动（含用户直接在应用内
                             // 装插件/加 hook/改偏好）同步进通用配置片段，再做剥离回填。
                             // 详见 sync_common_config_snippet_from_live 的文档。

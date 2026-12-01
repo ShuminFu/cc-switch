@@ -43,12 +43,8 @@ impl Database {
                 let meta_str: String = row.get(10)?;
                 let in_failover_queue: bool = row.get(11)?;
 
-                let settings_config = crate::secret_vault::open(
-                    &serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null),
-                );
-                let meta: ProviderMeta =
-                    serde_json::from_str(&crate::secret_vault::open_json_str(&meta_str))
-                        .unwrap_or_default();
+                let (settings_config, meta) =
+                    decode_provider_columns(&settings_config_str, &meta_str);
 
                 Ok((
                     id,
@@ -153,12 +149,8 @@ impl Database {
                 let meta_str: String = row.get(9)?;
                 let in_failover_queue: bool = row.get(10)?;
 
-                let settings_config = crate::secret_vault::open(
-                    &serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null),
-                );
-                let meta: ProviderMeta =
-                    serde_json::from_str(&crate::secret_vault::open_json_str(&meta_str))
-                        .unwrap_or_default();
+                let (settings_config, meta) =
+                    decode_provider_columns(&settings_config_str, &meta_str);
 
                 Ok(Provider {
                     id: id.to_string(),
@@ -185,7 +177,14 @@ impl Database {
     }
 
     pub fn save_provider(&self, app_type: &str, provider: &Provider) -> Result<(), AppError> {
+        // FIX-21: a provider whose row could not be parsed carries parse-fallback values
+        // (null settings / default meta); writing them back would destroy the row.
+        if let Some(what) = provider.load_error() {
+            return Err(corrupt_provider_error(&provider.id, what));
+        }
         let mut meta_clone = provider.meta.clone().unwrap_or_default();
+        // FIX-27: computed on read, never stored.
+        meta_clone.key_unavailable = None;
         let endpoints = std::mem::take(&mut meta_clone.custom_endpoints);
         // FEAT-01: credentials go to the vault; the row keeps references.
         // Sealed before taking the DB lock (the vault may touch the keychain).
@@ -287,12 +286,31 @@ impl Database {
     }
 
     pub fn delete_provider(&self, app_type: &str, id: &str) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        conn.execute(
-            "DELETE FROM providers WHERE id = ?1 AND app_type = ?2",
-            params![id, app_type],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+        let refs = {
+            let conn = lock_conn!(self.conn);
+            // FIX-27: remember the row's vault references before it goes away.
+            let stored: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT settings_config, meta FROM providers WHERE id = ?1 AND app_type = ?2",
+                    params![id, app_type],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok();
+            conn.execute(
+                "DELETE FROM providers WHERE id = ?1 AND app_type = ?2",
+                params![id, app_type],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+            stored
+                .map(|(settings, meta)| {
+                    let mut refs = crate::secret_vault::references_in(&settings);
+                    refs.extend(crate::secret_vault::references_in(&meta));
+                    refs
+                })
+                .unwrap_or_default()
+        };
+        // Vault work happens outside the DB lock (it may touch the keychain).
+        self.forget_secrets_if_unreferenced(&refs);
         Ok(())
     }
 
@@ -714,6 +732,51 @@ impl Database {
 }
 
 /// FEAT-01: serialize a JSON value with credentials replaced by vault refs.
+/// Decode the `settings_config` / `meta` columns of a provider row (FIX-21, FIX-27).
+///
+/// Unparseable columns do not silently become `null` / default: the returned meta carries
+/// `load_error` so the provider is read-only and is never saved back. Unresolvable vault
+/// references stay in place and set `key_unavailable`.
+pub(crate) fn decode_provider_columns(
+    settings_config_str: &str,
+    meta_str: &str,
+) -> (serde_json::Value, ProviderMeta) {
+    let mut load_error = None;
+    let (settings_config, settings_unresolved) =
+        match serde_json::from_str::<serde_json::Value>(settings_config_str) {
+            Ok(v) => crate::secret_vault::open_checked(&v),
+            Err(e) => {
+                log::warn!("provider settings_config is not valid JSON: {e}");
+                load_error = Some("settings_config");
+                (serde_json::Value::Null, false)
+            }
+        };
+    let (meta_text, meta_unresolved) = crate::secret_vault::open_json_str_checked(meta_str);
+    let mut meta: ProviderMeta = if meta_text.trim().is_empty() {
+        ProviderMeta::default()
+    } else {
+        match serde_json::from_str(&meta_text) {
+            Ok(m) => m,
+            Err(e) => {
+                log::warn!("provider meta is not valid: {e}");
+                load_error.get_or_insert("meta");
+                ProviderMeta::default()
+            }
+        }
+    };
+    meta.load_error = load_error.map(str::to_string);
+    meta.key_unavailable = (settings_unresolved || meta_unresolved).then_some(true);
+    (settings_config, meta)
+}
+
+/// Localized "this provider row is corrupt and read-only" error (FIX-21).
+pub(crate) fn corrupt_provider_error(id: &str, what: &str) -> AppError {
+    AppError::localized(
+        "provider.corruptReadOnly",
+        crate::tr!("provider.corruptReadOnly", id = id, what = what),
+    )
+}
+
 fn sealed_json(value: &serde_json::Value, what: &str) -> Result<String, AppError> {
     serde_json::to_string(&crate::secret_vault::seal(value))
         .map_err(|e| AppError::Database(format!("Failed to serialize {what}: {e}")))

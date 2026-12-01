@@ -175,7 +175,13 @@
       }
     },
     "duplicateName": "{{name}} copy",
-    "duplicateLiveIdsLoadFailed": "Failed to read provider keys from the app config. Fix the config and try again."
+    "duplicateLiveIdsLoadFailed": "Failed to read provider keys from the app config. Fix the config and try again.",
+    "dataState": {
+      "corrupt": "Corrupt · read-only",
+      "corruptHint": "The stored {{what}} of this provider could not be read, so it is read-only and cannot be switched to. Restore a backup, or delete it and add it again.",
+      "keyUnavailable": "Key unavailable",
+      "keyUnavailableHint": "This provider's API key is stored in a secret vault that is not available on this machine. Edit the provider and enter the key again."
+    }
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",

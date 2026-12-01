@@ -175,7 +175,13 @@
       }
     },
     "duplicateName": "{{name}} 副本",
-    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別碼失敗，請先修復設定後再試"
+    "duplicateLiveIdsLoadFailed": "讀取設定中的供應商識別碼失敗，請先修復設定後再試",
+    "dataState": {
+      "corrupt": "已損壞 · 唯讀",
+      "corruptHint": "此供應商儲存的 {{what}} 無法讀取，因此為唯讀且無法切換。請還原備份，或刪除後重新新增。",
+      "keyUnavailable": "金鑰無法使用",
+      "keyUnavailableHint": "此供應商的 API 金鑰儲存在本機無法使用的金鑰庫中。請編輯此供應商並重新輸入金鑰。"
+    }
   },
   "claudeCode": {
     "needsRouting": "需要路由",

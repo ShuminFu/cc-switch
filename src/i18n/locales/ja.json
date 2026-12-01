@@ -175,7 +175,13 @@
       }
     },
     "duplicateName": "{{name}} のコピー",
-    "duplicateLiveIdsLoadFailed": "設定ファイルからプロバイダーキーを読み取れませんでした。設定を修正してから再試行してください。"
+    "duplicateLiveIdsLoadFailed": "設定ファイルからプロバイダーキーを読み取れませんでした。設定を修正してから再試行してください。",
+    "dataState": {
+      "corrupt": "破損 · 読み取り専用",
+      "corruptHint": "このプロバイダーの保存済み {{what}} を読み込めないため、読み取り専用で切り替えできません。バックアップを復元するか、削除して追加し直してください。",
+      "keyUnavailable": "キー利用不可",
+      "keyUnavailableHint": "このプロバイダーの API キーは、このマシンで利用できないシークレット保管庫に保存されています。プロバイダーを編集してキーを再入力してください。"
+    }
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",

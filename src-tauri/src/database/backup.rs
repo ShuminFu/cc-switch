@@ -9,6 +9,7 @@ use chrono::{Local, Utc};
 use rusqlite::backup::Backup;
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
@@ -1213,5 +1214,62 @@ impl Database {
     /// Write every credential back inline (user turned the vault off).
     pub fn unseal_all_secrets(&self) -> Result<usize, AppError> {
         self.transform_secret_columns(crate::secret_vault::open_json_str)
+    }
+
+    /// Every vault reference the database still holds (FIX-27). Fails rather than
+    /// returning a partial set, so a read error never makes live entries look orphaned.
+    pub(crate) fn collect_vault_references(&self) -> Result<HashSet<String>, AppError> {
+        let mut refs = HashSet::new();
+        {
+            let conn = lock_conn!(self.conn);
+            for (table, _, column) in SECRET_JSON_COLUMNS {
+                if !Self::table_exists(&conn, table)? {
+                    continue;
+                }
+                let mut stmt = conn
+                    .prepare(&format!(
+                        "SELECT \"{column}\" FROM \"{table}\" WHERE instr(\"{column}\", ?1) > 0"
+                    ))
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                let rows = stmt
+                    .query_map([crate::secret_vault::REF_PREFIX], |r| {
+                        r.get::<_, Option<String>>(0)
+                    })
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                for row in rows {
+                    let text = row.map_err(|e| AppError::Database(e.to_string()))?;
+                    refs.extend(crate::secret_vault::references_in(
+                        &text.unwrap_or_default(),
+                    ));
+                }
+            }
+        }
+        if let Some(raw) = self.get_setting("universal_providers")? {
+            refs.extend(crate::secret_vault::references_in(&raw));
+        }
+        Ok(refs)
+    }
+
+    /// Remove `candidates` from the vault unless the database still references them
+    /// (FIX-27: a deleted provider's keys are forgotten). Errors are logged, not returned:
+    /// the delete itself already succeeded.
+    pub(crate) fn forget_secrets_if_unreferenced(&self, candidates: &HashSet<String>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let result = self.collect_vault_references().and_then(|referenced| {
+            crate::secret_vault::forget_unreferenced(&referenced, Some(candidates))
+        });
+        match result {
+            Ok(0) => {}
+            Ok(n) => log::info!("[SecretVault] removed {n} unreferenced secret(s)"),
+            Err(e) => log::warn!("[SecretVault] could not remove unreferenced secrets: {e}"),
+        }
+    }
+
+    /// Startup sweep: drop vault entries no row references any more (FIX-27).
+    pub fn gc_orphan_secrets(&self) -> Result<usize, AppError> {
+        let referenced = self.collect_vault_references()?;
+        crate::secret_vault::forget_unreferenced(&referenced, None)
     }
 }
