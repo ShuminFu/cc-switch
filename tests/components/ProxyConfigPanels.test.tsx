@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AutoFailoverConfigPanel } from "@/components/proxy/AutoFailoverConfigPanel";
 import { FailoverQueueManager } from "@/components/proxy/FailoverQueueManager";
@@ -96,14 +102,21 @@ describe("AutoFailoverConfigPanel", () => {
     expect(input("errorRateThreshold-claude").value).toBe("50");
   });
 
-  it("saves the whole config for the app, keeping its enabled flag", async () => {
-    render(<AutoFailoverConfigPanel appType="claude" />);
-    change("maxRetries-claude", "4");
-    change("errorRateThreshold-claude", "25");
+  it("auto-saves the whole config for the app after edits settle (UX-08)", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<AutoFailoverConfigPanel appType="claude" />);
+      expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+      change("maxRetries-claude", "4");
+      change("errorRateThreshold-claude", "25");
+      // debounced: nothing saved while editing
+      expect(proxyState.mutateAsync).not.toHaveBeenCalled();
+      expect(screen.getByRole("status")).toHaveTextContent("保存中");
 
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-
-    await waitFor(() =>
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(proxyState.mutateAsync).toHaveBeenCalledTimes(1);
       expect(proxyState.mutateAsync).toHaveBeenCalledWith({
         appType: "claude",
         enabled: true,
@@ -117,20 +130,63 @@ describe("AutoFailoverConfigPanel", () => {
         circuitTimeoutSeconds: 60,
         circuitErrorRateThreshold: 0.25,
         circuitMinRequests: 10,
-      }),
-    );
-    expect(toastMock.success).toHaveBeenCalled();
+      });
+      expect(screen.getByRole("status")).toHaveTextContent("已保存");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("validates ranges before saving", async () => {
-    render(<AutoFailoverConfigPanel appType="claude" />);
-    change("nonStreaming-claude", "30"); // below the 60s minimum
-    change("maxRetries-claude", "");
-
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-
-    await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
+  it("flushes a pending save on unmount (UX-08)", () => {
+    const { unmount } = render(<AutoFailoverConfigPanel appType="claude" />);
+    change("maxRetries-claude", "6");
     expect(proxyState.mutateAsync).not.toHaveBeenCalled();
+    unmount();
+    expect(proxyState.mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ maxRetries: 6 }),
+    );
+  });
+
+  it("marks out-of-range values and does not save them (UX-08)", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<AutoFailoverConfigPanel appType="claude" />);
+      change("nonStreaming-claude", "30"); // below the 60s minimum
+      change("maxRetries-claude", "");
+
+      expect(input("nonStreaming-claude")).toHaveAttribute(
+        "aria-invalid",
+        "true",
+      );
+      expect(input("nonStreaming-claude")).toHaveAccessibleDescription(
+        "请输入 60 到 1200 之间的整数",
+      );
+      expect(input("maxRetries-claude")).toHaveAttribute(
+        "aria-invalid",
+        "true",
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(proxyState.mutateAsync).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a failed save inline (UX-08)", async () => {
+    proxyState.mutateAsync = vi.fn().mockRejectedValue(new Error("db locked"));
+    vi.useFakeTimers();
+    try {
+      render(<AutoFailoverConfigPanel appType="claude" />);
+      change("maxRetries-claude", "5");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(screen.getByRole("status")).toHaveTextContent("db locked");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("disables the inputs and shows a load error", () => {
@@ -138,7 +194,7 @@ describe("AutoFailoverConfigPanel", () => {
     render(<AutoFailoverConfigPanel appType="codex" disabled />);
     expect(screen.getByText("load failed")).toBeInTheDocument();
     expect(input("maxRetries-codex")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "重置" })).toBeDisabled();
   });
 
   it("resets edits back to the loaded config", () => {

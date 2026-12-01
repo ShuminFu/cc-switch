@@ -193,4 +193,39 @@ describe("undoable deletes (UX-05)", () => {
     expect(commit).toHaveBeenCalledTimes(1);
     expect(result.current.has("fetch")).toBe(false);
   });
+
+  it("bulk provider delete (UX-07): one undo toast, Undo restores all of them", async () => {
+    const deleteProvider = vi.fn(() => Promise.resolve());
+    const { result } = renderProviderPage(deleteProvider);
+    const second: Provider = { id: "p2", name: "Second", settingsConfig: {} };
+    act(() => result.current.actions.handleBulkDelete([provider, second]));
+
+    expect(result.current.pending.has("p1")).toBe(true);
+    expect(result.current.pending.has("p2")).toBe(true);
+    expect(toastMock).toHaveBeenCalledTimes(1);
+    expect(toastMock).toHaveBeenCalledWith(
+      "common.deletedManyWithUndo",
+      expect.objectContaining({ duration: UNDO_WINDOW_MS }),
+    );
+
+    act(() => lastUndoAction().onClick());
+    expect(result.current.pending.size).toBe(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UNDO_WINDOW_MS + 100);
+    });
+    expect(deleteProvider).not.toHaveBeenCalled();
+  });
+
+  it("bulk provider delete (UX-07): each one is committed after the window", async () => {
+    const deleteProvider = vi.fn(() => Promise.resolve());
+    const { result } = renderProviderPage(deleteProvider);
+    const second: Provider = { id: "p2", name: "Second", settingsConfig: {} };
+    act(() => result.current.actions.handleBulkDelete([provider, second]));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UNDO_WINDOW_MS + 1);
+    });
+    expect(deleteProvider).toHaveBeenCalledWith("p1");
+    expect(deleteProvider).toHaveBeenCalledWith("p2");
+    expect(result.current.pending.size).toBe(0);
+  });
 });

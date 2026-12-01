@@ -279,6 +279,7 @@ function App() {
       onSwitch={switchProvider}
       onEdit={setEditingProvider}
       onConfirmAction={pageActions.setConfirmAction}
+      onBulkDelete={pageActions.handleBulkDelete}
       onDisableOmo={pageActions.handleDisableOmo}
       onDisableOmoSlim={pageActions.handleDisableOmoSlim}
       onDuplicate={pageActions.handleDuplicateProvider}

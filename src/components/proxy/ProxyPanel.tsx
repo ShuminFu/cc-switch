@@ -4,8 +4,6 @@ import {
   TrendingUp,
   Server,
   ListOrdered,
-  Save,
-  Loader2,
   Zap,
   Power,
 } from "lucide-react";
@@ -20,6 +18,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ProxyAccessTokens } from "@/components/proxy/ProxyAccessTokens";
 import { appLabel } from "@/config/appLabels";
+import { AutoSaveStatus, FieldError } from "@/components/common/AutoSaveStatus";
 import { StatCard, ProviderQueueGroup } from "./ProxyPanelParts";
 import { TAKEOVER_APPS, useProxyPanelState } from "./useProxyPanelState";
 
@@ -47,18 +46,24 @@ export function ProxyPanel({
     listenAddress,
     setListenAddress,
     pendingExposedSave,
-    setPendingExposedSave,
     listenPort,
     setListenPort,
     queues,
     hasAnyQueue,
     handleTakeoverChange,
     handleLoggingChange,
-    handleSaveBasicConfig,
-    persistBasicConfig,
+    addressError,
+    portError,
+    basicAutoSave,
+    confirmExposedSave,
+    cancelExposedSave,
     formatUptime,
     formatAddressForUrl,
   } = useProxyPanelState();
+  const commitOnBlur = () => void basicAutoSave.commit();
+  const commitOnEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") void basicAutoSave.commit();
+  };
 
   return (
     <>
@@ -311,11 +316,26 @@ export function ProxyPanel({
                     id="listen-address"
                     value={listenAddress}
                     onChange={(e) => setListenAddress(e.target.value)}
+                    onBlur={commitOnBlur}
+                    onKeyDown={commitOnEnter}
+                    aria-invalid={Boolean(addressError)}
+                    aria-describedby={
+                      addressError
+                        ? "listen-address-error listen-address-hint"
+                        : "listen-address-hint"
+                    }
                     placeholder={t(
                       "proxy.settings.fields.listenAddress.placeholder",
                     )}
                   />
-                  <p className="text-xs text-muted-foreground">
+                  <FieldError
+                    id="listen-address-error"
+                    message={addressError}
+                  />
+                  <p
+                    id="listen-address-hint"
+                    className="text-xs text-muted-foreground"
+                  >
                     {t("proxy.settings.fields.listenAddress.description")}
                   </p>
                 </div>
@@ -329,37 +349,39 @@ export function ProxyPanel({
                     type="number"
                     value={listenPort}
                     onChange={(e) => setListenPort(e.target.value)}
+                    onBlur={commitOnBlur}
+                    onKeyDown={commitOnEnter}
+                    aria-invalid={Boolean(portError)}
+                    aria-describedby={
+                      portError
+                        ? "listen-port-error listen-port-hint"
+                        : "listen-port-hint"
+                    }
                     placeholder={t(
                       "proxy.settings.fields.listenPort.placeholder",
                     )}
                   />
-                  <p className="text-xs text-muted-foreground">
+                  <FieldError id="listen-port-error" message={portError} />
+                  <p
+                    id="listen-port-hint"
+                    className="text-xs text-muted-foreground"
+                  >
                     {t("proxy.settings.fields.listenPort.description")}
                   </p>
                 </div>
               </div>
 
-              <ProxyAccessTokens />
-
-              <div className="flex justify-end">
-                <Button
-                  size="sm"
-                  onClick={handleSaveBasicConfig}
-                  disabled={updateGlobalConfig.isPending}
-                >
-                  {updateGlobalConfig.isPending ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      {t("common.saving")}
-                    </>
-                  ) : (
-                    <>
-                      <Save className="mr-2 h-4 w-4" />
-                      {t("common.save")}
-                    </>
-                  )}
-                </Button>
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs text-muted-foreground">
+                  {t("common.autoSave.onBlurHint")}
+                </p>
+                <AutoSaveStatus
+                  status={basicAutoSave.status}
+                  error={basicAutoSave.error}
+                />
               </div>
+
+              <ProxyAccessTokens />
             </div>
 
             {/* Stopped hint */}
@@ -385,12 +407,8 @@ export function ProxyPanel({
           address: pendingExposedSave?.address ?? "",
         })}
         confirmText={t("proxy.settings.exposeConfirm.confirm")}
-        onConfirm={() => {
-          const pending = pendingExposedSave;
-          setPendingExposedSave(null);
-          if (pending) void persistBasicConfig(pending.address, pending.port);
-        }}
-        onCancel={() => setPendingExposedSave(null)}
+        onConfirm={confirmExposedSave}
+        onCancel={cancelExposedSave}
       />
     </>
   );

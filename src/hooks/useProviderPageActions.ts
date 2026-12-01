@@ -16,6 +16,7 @@ import { deepClone } from "@/utils/deepClone";
 import { logger } from "@/lib/log";
 import {
   providerDeleteScope,
+  scheduleUndoableBulkDelete,
   scheduleUndoableDelete,
 } from "@/lib/undoableDelete";
 
@@ -162,6 +163,16 @@ export function useProviderPageActions({
     }
   };
 
+  /** UX-07: the list's bulk delete — one undo toast for all of them. */
+  const handleBulkDelete = (selected: Provider[]) =>
+    scheduleUndoableBulkDelete({
+      scope: providerDeleteScope(activeApp),
+      items: selected.map((provider) => ({
+        id: provider.id,
+        commit: () => deleteProvider(provider.id),
+      })),
+    });
+
   const loadLiveProviderIds = (): Promise<string[]> => {
     if (activeApp === "opencode") {
       return queryClient.ensureQueryData({
@@ -300,6 +311,7 @@ export function useProviderPageActions({
     confirmAction,
     setConfirmAction,
     handleConfirmAction,
+    handleBulkDelete,
     handleDisableOmo,
     handleDisableOmoSlim,
     handleOpenWebsite,

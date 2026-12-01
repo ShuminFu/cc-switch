@@ -101,6 +101,44 @@ export function scheduleUndoableDelete({
   });
 }
 
+/**
+ * UX-07: soft-delete several items of one scope behind a single "Undo" toast;
+ * undo brings all of them back. Each item commits on its own (a failed
+ * commit makes only that item reappear).
+ */
+export function scheduleUndoableBulkDelete({
+  scope,
+  items,
+}: {
+  scope: string;
+  items: ReadonlyArray<{ id: string; commit: () => Promise<unknown> }>;
+}) {
+  const fresh = items.filter((item) => !pending.has(keyOf(scope, item.id)));
+  if (fresh.length === 0) return;
+  const toastId = `undo-bulk-delete:${scope}:${fresh
+    .map((item) => item.id)
+    .join(",")}`;
+  for (const item of fresh) {
+    const key = keyOf(scope, item.id);
+    const timer = setTimeout(() => {
+      void commitNow(key);
+    }, UNDO_WINDOW_MS);
+    pending.set(key, { timer, commit: item.commit, toastId });
+  }
+  emit();
+
+  toast(i18n.t("common.deletedManyWithUndo", { count: fresh.length }), {
+    id: toastId,
+    duration: UNDO_WINDOW_MS,
+    action: {
+      label: i18n.t("common.undo"),
+      onClick: () => {
+        for (const item of fresh) undoDelete(scope, item.id);
+      },
+    },
+  });
+}
+
 /** Cancel a pending delete; the item reappears. Returns false if too late. */
 export function undoDelete(scope: string, id: string): boolean {
   const key = keyOf(scope, id);

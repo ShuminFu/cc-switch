@@ -1,4 +1,5 @@
 import {
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -329,23 +330,30 @@ describe("ProxyPanel (QA-09)", () => {
     });
   });
 
-  describe("listen address / port (stopped)", () => {
+  describe("listen address / port (stopped, UX-08 auto-save)", () => {
     const address = () =>
       screen.getByLabelText("proxy.settings.fields.listenAddress.label");
     const port = () =>
       screen.getByLabelText("proxy.settings.fields.listenPort.label");
-    const save = () => screen.getByRole("button", { name: "common.save" });
 
     async function ready() {
-      renderPanel();
+      const view = renderPanel();
       await waitFor(() => expect(port()).toHaveValue(15800));
+      return view;
     }
 
-    it("saves a valid loopback address and port", async () => {
+    it("has no Save button", async () => {
+      await ready();
+      expect(screen.queryByRole("button", { name: "common.save" })).toBe(null);
+    });
+
+    it("commits a valid loopback address and port on blur, not while typing", async () => {
       await ready();
       fireEvent.change(address(), { target: { value: "localhost" } });
       fireEvent.change(port(), { target: { value: "18080" } });
-      fireEvent.click(save());
+      // a new port means a new listener: nothing is saved mid-typing
+      expect(proxyApiMock.updateGlobalProxyConfig).not.toHaveBeenCalled();
+      fireEvent.blur(port());
       await waitFor(() =>
         expect(proxyApiMock.updateGlobalProxyConfig).toHaveBeenCalledWith({
           ...baseConfig,
@@ -354,17 +362,17 @@ describe("ProxyPanel (QA-09)", () => {
         }),
       );
       await waitFor(() =>
-        expect(toastMock.success).toHaveBeenCalledWith(
-          "proxy.settings.configSaved",
-          { closeButton: true },
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "common.autoSave.saved",
         ),
       );
+      expect(toastMock.success).not.toHaveBeenCalled();
     });
 
-    it("accepts an IPv6 loopback literal", async () => {
+    it("commits on Enter", async () => {
       await ready();
       fireEvent.change(address(), { target: { value: "::1" } });
-      fireEvent.click(save());
+      fireEvent.keyDown(address(), { key: "Enter" });
       await waitFor(() =>
         expect(proxyApiMock.updateGlobalProxyConfig).toHaveBeenCalledWith(
           expect.objectContaining({ listenAddress: "::1" }),
@@ -372,28 +380,36 @@ describe("ProxyPanel (QA-09)", () => {
       );
     });
 
+    it("does not save on blur when nothing changed", async () => {
+      await ready();
+      fireEvent.blur(address());
+      fireEvent.blur(port());
+      await Promise.resolve();
+      expect(proxyApiMock.updateGlobalProxyConfig).not.toHaveBeenCalled();
+    });
+
     it.each(["300.1.1.1", "not-an-ip", "1.2.3"])(
-      "rejects the invalid address %s",
+      "marks the invalid address %s and does not save it",
       async (value) => {
         await ready();
         fireEvent.change(address(), { target: { value } });
-        fireEvent.click(save());
-        expect(toastMock.error).toHaveBeenCalledWith(
-          "proxy.settings.invalidAddress",
-        );
+        expect(address()).toHaveAttribute("aria-invalid", "true");
+        expect(screen.getByText("proxy.settings.invalidAddress")).toBeVisible();
+        fireEvent.blur(address());
+        await Promise.resolve();
         expect(proxyApiMock.updateGlobalProxyConfig).not.toHaveBeenCalled();
       },
     );
 
     it.each(["", "80", "70000"])(
-      "rejects the invalid port '%s'",
+      "marks the invalid port '%s' and does not save it",
       async (value) => {
         await ready();
         fireEvent.change(port(), { target: { value } });
-        fireEvent.click(save());
-        expect(toastMock.error).toHaveBeenCalledWith(
-          "proxy.settings.invalidPort",
-        );
+        expect(port()).toHaveAttribute("aria-invalid", "true");
+        expect(screen.getByText("proxy.settings.invalidPort")).toBeVisible();
+        fireEvent.blur(port());
+        await Promise.resolve();
         expect(proxyApiMock.updateGlobalProxyConfig).not.toHaveBeenCalled();
       },
     );
@@ -401,7 +417,7 @@ describe("ProxyPanel (QA-09)", () => {
     it("asks before exposing the proxy beyond this machine (SEC-03)", async () => {
       await ready();
       fireEvent.change(address(), { target: { value: "0.0.0.0" } });
-      fireEvent.click(save());
+      fireEvent.blur(address());
 
       const dialog = await screen.findByRole("dialog");
       expect(
@@ -421,10 +437,10 @@ describe("ProxyPanel (QA-09)", () => {
       );
     });
 
-    it("does not save when the exposure is cancelled", async () => {
+    it("cancelling the exposure saves nothing and restores the field", async () => {
       await ready();
       fireEvent.change(address(), { target: { value: "192.168.1.5" } });
-      fireEvent.click(save());
+      fireEvent.blur(address());
       const dialog = await screen.findByRole("dialog");
       fireEvent.click(
         within(dialog).getByRole("button", { name: "common.cancel" }),
@@ -435,6 +451,7 @@ describe("ProxyPanel (QA-09)", () => {
         ).not.toBeInTheDocument(),
       );
       expect(proxyApiMock.updateGlobalProxyConfig).not.toHaveBeenCalled();
+      expect(address()).toHaveValue("127.0.0.1");
     });
 
     it("does not re-confirm when the proxy is already exposed", async () => {
@@ -446,7 +463,7 @@ describe("ProxyPanel (QA-09)", () => {
       await waitFor(() => expect(port()).toHaveValue(15800));
       expect(address()).toHaveValue("0.0.0.0");
       fireEvent.change(address(), { target: { value: "10.0.0.2" } });
-      fireEvent.click(save());
+      fireEvent.blur(address());
       await waitFor(() =>
         expect(proxyApiMock.updateGlobalProxyConfig).toHaveBeenCalledWith(
           expect.objectContaining({ listenAddress: "10.0.0.2" }),
@@ -454,13 +471,33 @@ describe("ProxyPanel (QA-09)", () => {
       );
     });
 
-    it("reports a failed save", async () => {
+    it("flushes a valid edit on unmount, but never exposes silently", async () => {
+      const first = await ready();
+      void first;
+      fireEvent.change(port(), { target: { value: "16000" } });
+      cleanup();
+      await waitFor(() =>
+        expect(proxyApiMock.updateGlobalProxyConfig).toHaveBeenCalledWith(
+          expect.objectContaining({ listenPort: 16000 }),
+        ),
+      );
+
+      proxyApiMock.updateGlobalProxyConfig.mockClear();
+      await ready();
+      fireEvent.change(address(), { target: { value: "0.0.0.0" } });
+      cleanup();
+      await Promise.resolve();
+      expect(proxyApiMock.updateGlobalProxyConfig).not.toHaveBeenCalled();
+    });
+
+    it("shows a failed save inline", async () => {
       proxyApiMock.updateGlobalProxyConfig.mockRejectedValue(new Error("busy"));
       await ready();
-      fireEvent.click(save());
+      fireEvent.change(port(), { target: { value: "18081" } });
+      fireEvent.blur(port());
       await waitFor(() =>
-        expect(toastMock.error).toHaveBeenCalledWith(
-          "proxy.settings.configSaveFailed",
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "common.autoSave.failed",
         ),
       );
     });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -26,7 +26,10 @@ import {
   useCurrentOmoSlimProviderId,
 } from "@/lib/query/omo";
 import { isTextEditableTarget } from "@/utils/domUtils";
-import { matchesSearch, providerConfigSearchFields } from "@/lib/listSearch";
+import { providerConfigSearchFields } from "@/lib/listSearch";
+import { useListControls } from "@/hooks/useListControls";
+import { getAppCapabilities } from "@/config/appCapabilities";
+import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { queryKeys } from "@/lib/query/keys";
 import { getAppTraits, type AppTraits } from "@/config/appTraits";
 import { providerDeleteScope, usePendingDeletes } from "@/lib/undoableDelete";
@@ -69,11 +72,24 @@ export interface ProviderListProps {
   isProxyTakeover?: boolean; // 代理接管模式（Live配置已被接管）
   activeProviderId?: string; // 代理当前实际使用的供应商 ID（用于故障转移模式下标注绿色边框）
   onSetAsDefault?: (provider: Provider) => void; // OpenClaw: set as default model
+  /** UX-07: soft-deletes several providers at once (one undo toast). */
+  onBulkDelete?: (providers: Provider[]) => void;
 }
+
+const providerId = (provider: Provider) => provider.id;
+/** UX-07: name, notes, website, base URLs and model ids. */
+const providerSearchFields = (provider: Provider) => [
+  provider.name,
+  provider.notes,
+  provider.websiteUrl,
+  ...providerConfigSearchFields(provider.settingsConfig),
+];
 
 /** REF-26: state and handlers of `ProviderList`. */
 export function useProviderListState({
   providers,
+  currentProviderId,
+  activeProviderId,
   appId,
   onSwitch,
   onEdit,
@@ -219,8 +235,6 @@ export function useProviderListState({
     [appId, addToQueue, removeFromQueue],
   );
 
-  const [searchTerm, setSearchTerm] = useState("");
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const { data: claudeDesktopStatus } = useQuery({
     queryKey: queryKeys.claudeDesktopStatus,
@@ -268,19 +282,14 @@ export function useProviderListState({
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
-
       const key = event.key.toLowerCase();
       if ((event.metaKey || event.ctrlKey) && key === "f") {
         // 正在输入框/可编辑区域中时不抢占 Ctrl+F（例如添加供应商表单里
         // ProviderPresetSelector 的搜索框），避免与其同名快捷键冲突。
         if (isTextEditableTarget(document.activeElement)) return;
         event.preventDefault();
-        setIsSearchOpen(true);
-        return;
-      }
-
-      if (key === "escape") {
-        setIsSearchOpen(false);
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
       }
     };
 
@@ -288,35 +297,68 @@ export function useProviderListState({
     return () => globalThis.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  useEffect(() => {
-    if (isSearchOpen) {
-      const frame = requestAnimationFrame(() => {
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      });
-      return () => cancelAnimationFrame(frame);
-    }
-  }, [isSearchOpen]);
-
-  // UX-07: also matches base URLs and model ids from the provider's config
-  const filteredProviders = useMemo(() => {
-    if (!searchTerm.trim()) return sortedProviders;
-    return sortedProviders.filter((provider) =>
-      matchesSearch(
-        [
-          provider.name,
-          provider.notes,
-          provider.websiteUrl,
-          ...providerConfigSearchFields(provider.settingsConfig),
-        ],
-        searchTerm,
-      ),
-    );
-  }, [searchTerm, sortedProviders]);
+  // UX-07: shared list toolbar — search (also base URLs and model ids from
+  // the provider's config) and multi-select for bulk actions
+  const list = useListControls(
+    sortedProviders,
+    providerId,
+    providerSearchFields,
+  );
+  const filteredProviders = list.visible;
   // PERF-11: a new items array re-renders every useSortable consumer
   const sortableIds = useMemo(
     () => filteredProviders.map((provider) => provider.id),
     [filteredProviders],
+  );
+
+  /** The card's "current" marker, per the app's notion of active provider. */
+  const isProviderCurrent = useCallback(
+    (provider: Provider): boolean => {
+      if (provider.category === "omo") return provider.id === currentOmoId;
+      if (provider.category === "omo-slim") {
+        return provider.id === currentOmoSlimId;
+      }
+      if (usesModelProvider) return provider.id === hermesCurrentProviderId;
+      return provider.id === currentProviderId;
+    },
+    [
+      currentOmoId,
+      currentOmoSlimId,
+      usesModelProvider,
+      hermesCurrentProviderId,
+      currentProviderId,
+    ],
+  );
+
+  /**
+   * UX-07: bulk delete never touches the provider in use — current, default
+   * model, the one the proxy is routing to — nor read-only entries.
+   */
+  const isBulkDeletable = useCallback(
+    (provider: Provider): boolean => {
+      if (
+        traits.readOnlyEntries === "hermesProvidersDict" &&
+        isHermesReadOnlyProvider(provider.settingsConfig)
+      ) {
+        return false;
+      }
+      if (isProviderCurrent(provider)) return false;
+      if (activeProviderId && provider.id === activeProviderId) return false;
+      if (
+        getAppCapabilities(appId).additiveMode &&
+        isProviderDefaultModel(provider.id)
+      ) {
+        return false;
+      }
+      return true;
+    },
+    [
+      traits.readOnlyEntries,
+      isProviderCurrent,
+      activeProviderId,
+      appId,
+      isProviderDefaultModel,
+    ],
   );
 
   const claudeDesktopStatusMessages = useMemo(() => {
@@ -382,11 +424,12 @@ export function useProviderListState({
     currentOmoSlimId,
     getFailoverPriority,
     isInFailoverQueue,
-    searchTerm,
-    setSearchTerm,
-    isSearchOpen,
-    setIsSearchOpen,
+    list,
     searchInputRef,
+    isProviderCurrent,
+    isBulkDeletable,
+    addToQueue,
+    removeFromQueue,
     stableOnToggleFailover,
     stableOnTest,
     importMutation,

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -24,6 +24,10 @@ interface ListToolbarProps {
   selection?: ListSelection;
   /** Shown while at least one row is selected. */
   bulkActions?: ReactNode;
+  /** Lets a list focus its search box (e.g. on Ctrl/Cmd+F). */
+  inputRef?: Ref<HTMLInputElement>;
+  /** Extra hint for the search box, e.g. the shortcut that focuses it. */
+  keyShortcuts?: string;
 }
 
 /**
@@ -37,6 +41,8 @@ export function ListToolbar({
   searchLabel,
   selection,
   bulkActions,
+  inputRef,
+  keyShortcuts,
 }: ListToolbarProps) {
   const { t } = useTranslation();
   return (
@@ -60,7 +66,9 @@ export function ListToolbar({
           aria-hidden="true"
         />
         <Input
+          ref={inputRef}
           type="search"
+          aria-keyshortcuts={keyShortcuts}
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           onKeyDown={(e) => {
