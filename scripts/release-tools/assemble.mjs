@@ -18,6 +18,7 @@ import url from "node:url";
 
 /** Which updater platform keys an asset file serves. */
 export function platformsFor(fileName) {
+  if (fileName.endsWith("-debug.tar.gz")) return []; // REL-04 symbols
   if (fileName.endsWith(".tar.gz")) return ["darwin-aarch64", "darwin-x86_64"]; // universal
   if (/-Windows-arm64\.msi$/.test(fileName)) return ["windows-aarch64"];
   if (/-Windows\.msi$/.test(fileName)) return ["windows-x86_64"];
@@ -109,7 +110,7 @@ export function releaseBody({ notesMarkdown, tag, repo }) {
 - **Windows (ARM64)**: \`CC-Switch-${tag}-Windows-arm64.msi\` or \`CC-Switch-${tag}-Windows-arm64-Portable.zip\`
 - **Linux (x86_64 / ARM64)**: \`CC-Switch-${tag}-Linux-<arch>.AppImage\` / \`.deb\` / \`.rpm\`
 
-\`.tar.gz\` / \`.sig\` / \`latest.json\` are for the in-app updater. \`*-dSYM.zip\` / \`*-pdb.zip\` are debug symbols for crash reports.
+\`.tar.gz\` / \`.sig\` / \`latest.json\` are for the in-app updater. \`*-dSYM.zip\` / \`*-pdb.zip\` / \`*-Linux-<arch>-debug.tar.gz\` are debug symbols for crash reports.
 
 ## Verify your download
 

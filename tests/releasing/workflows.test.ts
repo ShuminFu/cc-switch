@@ -131,6 +131,38 @@ describe("REL-02: release workflow secret handling", () => {
   });
 });
 
+describe("DOC-04: check:all mirrors CI", () => {
+  it("runs the frontend tests the way CI does (with coverage)", () => {
+    const checkAll = fs.readFileSync("scripts/check-all.mjs", "utf8");
+    expect(workflows["ci.yml"]).toMatch(/pnpm test:coverage/);
+    expect(checkAll).toMatch(/"test:coverage"/);
+    expect(checkAll).not.toMatch(/"test:unit"/);
+  });
+});
+
+describe("REL-04: debug symbols", () => {
+  const release = workflows["release.yml"];
+
+  it("publishes split Linux debug info and bundles the stripped binary", () => {
+    expect(release).toMatch(/pnpm tauri build --no-bundle/);
+    expect(release).toMatch(/objcopy --only-keep-debug/);
+    expect(release).toMatch(/objcopy --add-gnu-debuglink=cc-switch\.debug/);
+    expect(release).toMatch(/pnpm tauri bundle --bundles appimage,deb,rpm/);
+    expect(release).toMatch(/-Linux-\$\{ARCH\}-debug\.tar\.gz/);
+    // the split happens before bundling
+    expect(release.indexOf("--only-keep-debug")).toBeLessThan(
+      release.indexOf("pnpm tauri bundle"),
+    );
+  });
+
+  it("documents every symbol asset", () => {
+    const doc = fs.readFileSync("docs/releasing.md", "utf8");
+    for (const asset of ["-pdb.zip", "-macOS-dSYM.zip", "-debug.tar.gz"]) {
+      expect(doc).toContain(asset);
+    }
+  });
+});
+
 describe("REL-06: supply-chain checks", () => {
   it("cargo deny checks sources and npm audit runs in CI", () => {
     expect(workflows["ci.yml"]).toMatch(/check advisories licenses bans sources/);

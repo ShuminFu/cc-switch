@@ -49,7 +49,7 @@ pnpm check:all
 |---------|-------------|
 | `pnpm dev` | Start dev server (hot reload) |
 | `pnpm build` | Production build |
-| `pnpm check:all` | Everything CI's checks run, in CI's order (`--frontend` / `--backend` for one side) |
+| `pnpm check:all` | Everything CI's checks run, in CI's order, including `test:coverage` with its thresholds (`--frontend` / `--backend` for one side) |
 | `pnpm typecheck` | TypeScript type checking |
 | `pnpm lint` | ESLint; per-rule warnings may not exceed `.eslint-baseline.json` |
 | `pnpm format` / `pnpm format:check` | Format / check formatting (Prettier) |
@@ -306,7 +306,7 @@ pnpm check:all
 |------|------|
 | `pnpm dev` | 启动开发服务器（热重载） |
 | `pnpm build` | 构建生产版本 |
-| `pnpm check:all` | 按 CI 的顺序运行 CI 的全部检查（`--frontend` / `--backend` 只跑一侧） |
+| `pnpm check:all` | 按 CI 的顺序运行 CI 的全部检查，前端测试与 CI 一样跑 `test:coverage`（含覆盖率阈值）（`--frontend` / `--backend` 只跑一侧） |
 | `pnpm typecheck` | TypeScript 类型检查 |
 | `pnpm lint` | ESLint；各规则的警告数不得超过 `.eslint-baseline.json` |
 | `pnpm format` / `pnpm format:check` | 格式化 / 检查格式（Prettier） |

@@ -121,12 +121,19 @@ Each release attaches symbols for crash reports:
   in WinDbg / Visual Studio with the folder holding the `.pdb` on the symbol path.
 - `CC-Switch-<tag>-macOS-dSYM.zip` — one `.dSYM` per architecture. Symbolicate
   with `atos -o cc-switch-aarch64-apple-darwin.dSYM/Contents/Resources/DWARF/cc-switch -arch arm64 -l <load address> <addresses>`.
-- Linux binaries are stripped and no separate debug info is published yet.
+- `CC-Switch-<tag>-Linux-<arch>-debug.tar.gz` — `cc-switch.debug`, the split
+  DWARF of the binary inside the AppImage / `.deb` / `.rpm`. The shipped binary
+  carries a `.gnu_debuglink` to it, so `gdb` finds it when the file sits next
+  to the binary or under `/usr/lib/debug`; for a single address use
+  `addr2line -e cc-switch.debug -f -C <address>`.
 
 The shipped binaries stay stripped: the workflow sets
 `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` (plus `split-debuginfo=packed` on
 macOS and `strip=none` on Windows, where MSVC keeps debug info in the `.pdb`
-anyway) only for the release build.
+anyway) only for the release build. On Linux it builds with `strip=none`
+(`tauri build --no-bundle`), copies the debug sections out with
+`objcopy --only-keep-debug`, strips the binary with `objcopy --strip-all`, adds
+the `--add-gnu-debuglink`, and only then bundles it (`tauri bundle`).
 
 ## 4. Key custody
 

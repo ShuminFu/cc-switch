@@ -41,7 +41,8 @@ const frontend = [
   ["pnpm", ["-s", "check:i18n"]],
   ["pnpm", ["-s", "check:test-sleeps"]],
   ["pnpm", ["-s", "check:knip"]],
-  ["pnpm", ["-s", "test:unit"]],
+  // the same command as CI, so coverage thresholds fail locally too
+  ["pnpm", ["-s", "test:coverage"]],
 ];
 
 const backend = () => [

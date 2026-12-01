@@ -93,7 +93,7 @@ Add the vendor once to `VENDORS` in `src/config/vendors.ts` (metadata, sponsor f
 
 ## Quality gates
 
-What `.github/workflows/ci.yml` runs on every PR (`pnpm check:all` runs the same frontend and backend steps locally):
+What `.github/workflows/ci.yml` runs on every PR (`pnpm check:all` runs the same frontend and backend steps locally, including `pnpm test:coverage` with its thresholds; the bundle budget needs `pnpm build` first):
 
 - Frontend: `pnpm typecheck`, `pnpm format:check`, `pnpm lint` (ESLint incl. jsx-a11y; per-rule warning counts may not exceed `.eslint-baseline.json`), `pnpm check:a11y` (icon-only buttons need a name, every dialog a description), `pnpm check:i18n`, `pnpm check:test-sleeps` (no test sleeps over 100 ms), `pnpm check:knip` (no unused files, exports or dependencies; config in `knip.jsonc`), `pnpm test:coverage` with a JUnit timing summary, initial-bundle budget.
 - Backend on Linux and Windows: `cargo fmt --check`, `cargo clippy --lib --bins --tests -- -D warnings` (`clippy::await_holding_lock` is denied crate-wide, `clippy.toml` bans a few APIs), the unwrap/expect ratchet (`scripts/check-rust-unwraps.sh`), `cargo nextest run --profile ci` (retries; flaky tests and the slowest tests in the job summary). macOS runs the same in `ci-macos.yml` on `main`, nightly, or with the `ci:macos` PR label; it is not a required PR check.

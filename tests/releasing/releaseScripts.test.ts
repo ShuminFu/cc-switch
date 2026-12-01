@@ -69,6 +69,7 @@ describe("REL-03 / REL-05: release assembly", () => {
       "linux-aarch64",
     ]);
     expect(platformsFor("CC-Switch-v1-Linux-x86_64.deb")).toEqual([]);
+    expect(platformsFor("CC-Switch-v1-Linux-x86_64-debug.tar.gz")).toEqual([]);
   });
 
   it("builds latest.json from the signatures with real notes", () => {

@@ -8,7 +8,8 @@ name: Release
 # REL-03  SHA256SUMS, CycloneDX SBOMs (cargo + npm) and a build-provenance
 #         attestation over every published file.
 # REL-04  Windows Authenticode signing (when its secrets are configured) with
-#         verification; Windows .pdb and macOS .dSYM uploaded as assets.
+#         verification; Windows .pdb, macOS .dSYM and Linux split debug
+#         info (objcopy --only-keep-debug + gnu-debuglink) uploaded as assets.
 # REL-05  preflight gate (versions match the tag, release notes present, CI
 #         green on the commit); real updater notes; published as a
 #         pre-release and promoted to "latest" by release-promote.yml.
@@ -356,11 +357,21 @@ jobs:
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # REL-04: build with line tables, split them off, then bundle the
+          # stripped binary (it keeps a .gnu_debuglink to cc-switch.debug)
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: none
         run: |
           set -euo pipefail
           extra=()
           if [ -n "${TAURI_EXTRA_CONFIG:-}" ]; then extra+=(--config "$TAURI_EXTRA_CONFIG"); fi
-          pnpm tauri build --bundles appimage,deb,rpm ${extra[@]+"${extra[@]}"}
+          pnpm tauri build --no-bundle ${extra[@]+"${extra[@]}"}
+          BIN=src-tauri/target/release/cc-switch
+          objcopy --only-keep-debug --compress-debug-sections=zlib "$BIN" "$BIN.debug"
+          objcopy --strip-all "$BIN"
+          (cd "$(dirname "$BIN")" && objcopy --add-gnu-debuglink=cc-switch.debug cc-switch)
+          readelf --string-dump=.gnu_debuglink "$BIN" | grep -q cc-switch.debug
+          pnpm tauri bundle --bundles appimage,deb,rpm ${extra[@]+"${extra[@]}"}
 
       - name: Prepare macOS Assets
         if: runner.os == 'macOS'
@@ -581,6 +592,13 @@ jobs:
           if [ -n "$DEB" ]; then cp "$DEB" "release-assets/CC-Switch-${VERSION}-Linux-${ARCH}.deb"; fi
           RPM=$(find src-tauri/target/release/bundle -name "*.rpm" | head -1 || true)
           if [ -n "$RPM" ]; then cp "$RPM" "release-assets/CC-Switch-${VERSION}-Linux-${ARCH}.rpm"; fi
+          # REL-04: split debug info for the shipped binary
+          DEBUG=src-tauri/target/release/cc-switch.debug
+          if [ ! -f "$DEBUG" ]; then
+            echo "::error::Debug info not found: $DEBUG" >&2
+            exit 1
+          fi
+          tar -C "$(dirname "$DEBUG")" -czf "release-assets/CC-Switch-${VERSION}-Linux-${ARCH}-debug.tar.gz" cc-switch.debug
 
       - name: List prepared assets
         shell: bash
