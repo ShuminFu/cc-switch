@@ -185,7 +185,9 @@ enum Op {
 pub(crate) struct DbWriter {
     tx: mpsc::SyncSender<Op>,
     rows_written: Arc<AtomicU64>,
-    /// Operations queued for this writer.
+    /// Operations queued for this writer: slots reserved before sending
+    /// and freed as the writer thread receives each one. It is the
+    /// admission bound itself, so it never exceeds `capacity`.
     depth: Arc<AtomicUsize>,
     capacity: usize,
 }
@@ -229,12 +231,29 @@ impl DbWriter {
     }
 
     fn try_enqueue(&self, op: Op) -> Result<(), Enqueue> {
-        self.depth.fetch_add(1, Ordering::Relaxed);
+        // Reserve a slot first (CCS-1013). Every operation in the channel
+        // holds a reservation, so a successful reservation always finds
+        // room, and the depth never reads above the capacity (counting
+        // first and uncounting on `Full` let concurrent senders push the
+        // gauge past it).
+        // The global gauge goes up first and down last, so it never reads
+        // below this writer's depth.
         QUEUE_DEPTH.fetch_add(1, Ordering::Relaxed);
+        let capacity = self.capacity;
+        if self
+            .depth
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |d| {
+                (d < capacity).then_some(d + 1)
+            })
+            .is_err()
+        {
+            QUEUE_DEPTH.fetch_sub(1, Ordering::Relaxed);
+            return Err(Enqueue::Full(op));
+        }
         match self.tx.try_send(op) {
             Ok(()) => Ok(()),
             Err(e) => {
-                self.depth.fetch_sub(1, Ordering::Relaxed);
+                self.depth.fetch_sub(1, Ordering::AcqRel);
                 QUEUE_DEPTH.fetch_sub(1, Ordering::Relaxed);
                 match e {
                     mpsc::TrySendError::Full(op) => Err(Enqueue::Full(op)),
@@ -427,19 +446,24 @@ fn run(
     depth: Arc<AtomicUsize>,
 ) {
     crate::database::mark_thread_uncounted();
-    let dequeued = |n: usize| {
-        depth.fetch_sub(n, Ordering::Relaxed);
-        QUEUE_DEPTH.fetch_sub(n, Ordering::Relaxed);
+    // Each received operation frees its slot at once, so senders refill
+    // the queue while this batch is assembled and written.
+    let dequeued = || {
+        depth.fetch_sub(1, Ordering::AcqRel);
+        QUEUE_DEPTH.fetch_sub(1, Ordering::Relaxed);
     };
     while let Ok(first) = rx.recv() {
+        dequeued();
         let mut batch = vec![first];
         while batch.len() < MAX_BATCH {
             match rx.try_recv() {
-                Ok(op) => batch.push(op),
+                Ok(op) => {
+                    dequeued();
+                    batch.push(op);
+                }
                 Err(_) => break,
             }
         }
-        dequeued(batch.len());
         let stored = write_batch(&db, batch);
         rows_written.fetch_add(stored, Ordering::AcqRel);
     }
@@ -758,9 +782,6 @@ mod tests {
         assert_eq!(db.conn.calls(), before);
     }
 
-    /// Runtime threads of the backpressure tests.
-    const WORKER_THREADS: usize = 4;
-
     /// Holds the database connection for `hold` while `writes` usage rows
     /// arrive at an even pace over the hold, sampling the queue depth every
     /// 10 ms; then checks the bound, the dropped health update, the gauge,
@@ -809,15 +830,9 @@ mod tests {
             assert!(queue_depth() >= writer.depth().min(1));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // One batch is in the writer's hands, the rest wait in the queue.
-        // A writer counts itself before `try_send` and uncounts itself when
-        // the queue is full, so the gauge can briefly read one over the
-        // capacity per runtime thread trying at that instant.
-        let slack = WORKER_THREADS;
-        assert!(
-            max_depth <= capacity + slack,
-            "depth {max_depth} > {capacity} + {slack}"
-        );
+        // The depth is the reservation count: never above the capacity,
+        // however many writers race for a slot.
+        assert!(max_depth <= capacity, "depth {max_depth} > {capacity}");
         assert!(max_depth >= capacity - 1, "the queue filled up");
         // A health update is dropped (and acknowledged) instead of queued.
         writer
