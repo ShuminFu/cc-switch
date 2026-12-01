@@ -279,7 +279,7 @@ function App() {
     isProxyRunning && isCurrentAppTakeoverActive,
   );
 
-  useAppEventBridge({ activeApp, refetchProviders: refetch });
+  useAppEventBridge();
 
   const { envConflicts, showEnvBanner, dismissEnvBanner, recheckEnvConflicts } =
     useStartupChecks(activeApp);
