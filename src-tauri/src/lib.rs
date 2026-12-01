@@ -721,6 +721,8 @@ pub fn run() {
             commands::preview_pack_url,
             commands::preview_pack_file,
             commands::install_staged_pack,
+            commands::list_outdated_pack_scripts,
+            commands::update_pack_attached_scripts,
             commands::uninstall_pack,
             commands::apply_pack_usage_script,
             commands::get_managed_settings_overview,

@@ -89,7 +89,7 @@
     "providers": "供應商",
     "prompts": "提示詞",
     "mcpServers": "MCP 伺服器",
-    "includeSecrets": "包含 API Key 與 MCP 環境變數值（取得檔案的人都能讀取）",
+    "includeSecrets": "包含 API Key 與 MCP 環境變數值（檔案會用密語加密）",
     "export_one": "匯出 {{count}} 項",
     "export_other": "匯出 {{count}} 項",
     "exported": "已儲存簽章設定包",
@@ -106,7 +106,12 @@
     "routingExport": "此應用程式的路由規則和別名",
     "routingSummary": "{{rules}} 條規則，{{aliases}} 個別名",
     "routingReplaces": "匯入會取代該應用程式的路由規則和別名；預算和限額保持不變。預設不勾選。",
-    "routingAnyProvider": "一般供應商"
+    "routingAnyProvider": "一般供應商",
+    "passphrase": "設定包密語",
+    "passphraseHint": "至少 {{min}} 個字元。請另行告知接收者；沒有密語無法開啟設定包。",
+    "exportedEncrypted": "已儲存簽章並加密的設定包",
+    "encryptedBundle": "此設定包已加密，請輸入密語：",
+    "unlock": "開啟"
   },
   "secretReveal": {
     "reveal": "顯示金鑰",

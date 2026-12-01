@@ -228,6 +228,8 @@ ipc_types! {
     crate::openclaw_config::OpenClawWriteOutcome,
     crate::packs::PackPreset,
     crate::packs::PackSummary,
+    crate::packs::attached::OutdatedPackScript,
+    crate::packs::attached::PackScriptUpdateReport,
     crate::prompt::Prompt,
     crate::provider::AuthBinding,
     crate::provider::AuthBindingSource,

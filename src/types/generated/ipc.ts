@@ -777,6 +777,16 @@ export type OptimizerConfig = {
   thinkingOptimizer: boolean,
   cacheInjection: boolean,
 };
+export type OutdatedPackScript = {
+  app: string,
+  providerId: string,
+  providerName: string,
+  packId: string,
+  scriptId: string,
+  attachedVersion: string,
+  installedVersion: string,
+  modified: boolean,
+};
 export type PackPreset = {
   packId: string,
   packName: string,
@@ -789,6 +799,16 @@ export type PackScriptDecl = {
   name: string,
   file: string,
   hosts: Array<string>,
+};
+export type PackScriptSource = {
+  packId: string,
+  version: string,
+  scriptId: string,
+  codeSha256: string,
+};
+export type PackScriptUpdateReport = {
+  updated: number,
+  skippedModified: number,
 };
 export type PackSummary = {
   id: string,
@@ -803,6 +823,7 @@ export type PackSummary = {
   presets: { [key in string]: Array<string> },
   usageScripts: Array<PackScriptDecl>,
   installedVersion?: string,
+  downgrade?: boolean,
 };
 export type PaginatedLogs = {
   data: Array<RequestLog>,
@@ -1681,6 +1702,7 @@ export type UsageScript = {
   teamProjectId?: string,
   origin?: string,
   approvedPrivateHosts?: Array<string>,
+  packSource?: PackScriptSource,
 };
 export type UsageSummary = {
   totalRequests: number,

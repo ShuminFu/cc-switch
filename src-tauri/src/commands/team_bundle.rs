@@ -25,15 +25,26 @@ pub fn export_team_bundle(
     name: String,
     selection: BundleSelection,
     include_secrets: bool,
+    passphrase: Option<String>,
 ) -> Result<SigningKeyInfo, String> {
-    team_bundle::export_to_file(&state, &path, &name, &selection, include_secrets)
-        .map_err(|e| e.to_string())
+    team_bundle::export_to_file(
+        &state,
+        &path,
+        &name,
+        &selection,
+        include_secrets,
+        passphrase.as_deref(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Verifies the bundle at `path` and describes it for review.
 #[tauri::command]
-pub fn preview_team_bundle(path: String) -> Result<TeamBundlePreview, String> {
-    team_bundle::read_file(&path)
+pub fn preview_team_bundle(
+    path: String,
+    passphrase: Option<String>,
+) -> Result<TeamBundlePreview, String> {
+    team_bundle::read_file(&path, passphrase.as_deref())
         .and_then(|signed| team_bundle::preview(&signed))
         .map_err(|e| e.to_string())
 }
@@ -46,8 +57,9 @@ pub fn import_team_bundle(
     selection: BundleSelection,
     trust_signer: bool,
     allow_unusual_env: bool,
+    passphrase: Option<String>,
 ) -> Result<TeamBundleImportResult, String> {
-    team_bundle::read_file(&path)
+    team_bundle::read_file(&path, passphrase.as_deref())
         .and_then(|signed| {
             team_bundle::import(&state, &signed, &selection, trust_signer, allow_unusual_env)
         })

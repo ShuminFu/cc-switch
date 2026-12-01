@@ -3566,7 +3566,12 @@
     "provider": "Provider",
     "attachScript": "Use for provider",
     "scriptAttached": "Usage script attached",
-    "trustedKeysMoved": "Signing keys for packs are managed in Settings → Configuration lifecycle → Trusted signing keys."
+    "trustedKeysMoved": "Signing keys for packs are managed in Settings → Configuration lifecycle → Trusted signing keys.",
+    "downgradeWarning": "The installed version {{installed}} is newer than {{version}}. Installing replaces it with the older version.",
+    "confirmDowngrade": "Install the older version anyway",
+    "scriptsOutdated": "{{count}} attached usage script(s) come from an older version of this pack ({{providers}}).",
+    "updateScripts": "Update attached scripts ({{count}})",
+    "scriptsUpdated": "Updated {{updated}} attached script(s); {{skipped}} edited script(s) left unchanged"
   },
   "routing": {
     "inspectorLabel": "Routing:",

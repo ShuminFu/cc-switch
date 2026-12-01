@@ -74,9 +74,34 @@ pub async fn preview_pack_file<R: tauri::Runtime>(
 }
 
 /// Install the previewed pack (exactly the bytes that were reviewed).
+/// A pack that would replace a newer installed version is refused unless
+/// `allowDowngrade` confirms it (CCS-1317).
 #[tauri::command]
-pub async fn install_staged_pack(sha256: String) -> Result<PackSummary, String> {
-    blocking(move || packs::install_staged(&sha256)).await
+pub async fn install_staged_pack(
+    sha256: String,
+    allowDowngrade: Option<bool>,
+) -> Result<PackSummary, String> {
+    blocking(move || packs::install_staged(&sha256, allowDowngrade.unwrap_or(false))).await
+}
+
+/// Usage scripts attached from a pack whose installed version changed.
+#[tauri::command]
+pub async fn list_outdated_pack_scripts(
+    state: State<'_, AppState>,
+) -> Result<Vec<packs::attached::OutdatedPackScript>, String> {
+    let db = state.db.clone();
+    blocking(move || packs::attached::outdated(&db, &packs::installed())).await
+}
+
+/// "Update attached scripts": the installed version's code replaces every
+/// unmodified attached script of `packId` (all packs when omitted).
+#[tauri::command]
+pub async fn update_pack_attached_scripts(
+    state: State<'_, AppState>,
+    packId: Option<String>,
+) -> Result<packs::attached::PackScriptUpdateReport, String> {
+    let db = state.db.clone();
+    blocking(move || packs::attached::update(&db, &packs::installed(), packId.as_deref())).await
 }
 
 #[tauri::command]
@@ -97,8 +122,8 @@ pub async fn apply_pack_usage_script(
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     let db = state.db.clone();
     blocking(move || {
-        let code = packs::script_code(&packId, &scriptId)?;
-        packs::attach_usage_script(&db, &app_type, &providerId, code)
+        let (code, source) = packs::script_code(&packId, &scriptId)?;
+        packs::attach_usage_script(&db, &app_type, &providerId, code, Some(source))
     })
     .await
 }

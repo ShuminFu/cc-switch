@@ -176,3 +176,77 @@ describe("pack gallery (CCS-735)", () => {
     expect(screen.getByText("packs.trustedKeysMoved")).toBeInTheDocument();
   });
 });
+
+describe("pack updates (CCS-1317)", () => {
+  it("asks before installing an older version", async () => {
+    const install = vi.fn(async ({ request }: { request: Request }) => {
+      body = await request.json();
+      return HttpResponse.json(summary);
+    });
+    let body: unknown = null;
+    server.use(
+      http.post(`${TAURI}/preview_pack_url`, () =>
+        HttpResponse.json({
+          ...summary,
+          installedVersion: "2.0.0",
+          downgrade: true,
+        }),
+      ),
+      http.post(`${TAURI}/install_staged_pack`, install),
+    );
+    wrap(
+      <Dialog open>
+        <DialogContent>
+          <PackImportPanel
+            url="https://packs.example/acme.ccspack"
+            onClose={vi.fn()}
+          />
+        </DialogContent>
+      </Dialog>,
+    );
+    expect(await screen.findByTestId("pack-downgrade")).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "packs.install" });
+    expect(button).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(button).not.toBeDisabled();
+    fireEvent.click(button);
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
+    expect(body).toMatchObject({ sha256: "abc123", allowDowngrade: true });
+  });
+
+  it("offers to update scripts attached from an older pack version", async () => {
+    let body: unknown = null;
+    const update = vi.fn(async ({ request }: { request: Request }) => {
+      body = await request.json();
+      return HttpResponse.json({ updated: 1, skippedModified: 0 });
+    });
+    server.use(
+      http.post(`${TAURI}/list_packs`, () => HttpResponse.json([summary])),
+      http.post(`${TAURI}/get_providers`, () => HttpResponse.json({})),
+      http.post(`${TAURI}/list_outdated_pack_scripts`, () =>
+        HttpResponse.json([
+          {
+            app: "claude",
+            providerId: "p1",
+            providerName: "Relay",
+            packId: "acme-relay",
+            scriptId: "balance",
+            attachedVersion: "0.9.0",
+            installedVersion: "1.0.0",
+            modified: false,
+          },
+        ]),
+      ),
+      http.post(`${TAURI}/update_pack_attached_scripts`, update),
+    );
+    wrap(<PackGallerySection />);
+    expect(
+      await screen.findByTestId("pack-outdated-scripts"),
+    ).toHaveTextContent("packs.scriptsOutdated");
+    fireEvent.click(
+      screen.getByRole("button", { name: "packs.updateScripts" }),
+    );
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(body).toMatchObject({ packId: "acme-relay" });
+  });
+});

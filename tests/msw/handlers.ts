@@ -453,6 +453,7 @@ export const handlers = [
       ["list_switch_history", []],
       ["list_project_bindings", []],
       ["list_packs", []],
+      ["list_outdated_pack_scripts", []],
       ["list_inbound_keys", []],
       ["list_db_backups", []],
       ["get_tool_versions", []],

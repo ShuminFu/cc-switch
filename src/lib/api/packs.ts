@@ -3,10 +3,19 @@
  */
 import { typedInvoke } from "./commands";
 import type * as G from "@/types/generated/ipc";
-import type { PackSummary } from "@/types/generated/ipc";
+import type {
+  OutdatedPackScript,
+  PackScriptUpdateReport,
+  PackSummary,
+} from "@/types/generated/ipc";
 import type { Refine } from "@/types/refine";
 
-export type { PackScriptDecl, PackSummary } from "@/types/generated/ipc";
+export type {
+  OutdatedPackScript,
+  PackScriptDecl,
+  PackScriptUpdateReport,
+  PackSummary,
+} from "@/types/generated/ipc";
 
 /** A provider preset shipped by a pack. */
 export type PackPreset = Refine<
@@ -28,8 +37,20 @@ export const packsApi = {
   async previewFile(): Promise<PackSummary | null> {
     return await typedInvoke("preview_pack_file");
   },
-  async install(sha256: string): Promise<PackSummary> {
-    return await typedInvoke("install_staged_pack", { sha256 });
+  /** `allowDowngrade` confirms replacing a newer installed version. */
+  async install(sha256: string, allowDowngrade = false): Promise<PackSummary> {
+    return await typedInvoke("install_staged_pack", {
+      sha256,
+      allowDowngrade,
+    });
+  },
+  /** Attached usage scripts whose pack has a different installed version. */
+  async outdatedScripts(): Promise<OutdatedPackScript[]> {
+    return await typedInvoke("list_outdated_pack_scripts");
+  },
+  /** "Update attached scripts" of one pack (CCS-1317). */
+  async updateAttachedScripts(packId: string): Promise<PackScriptUpdateReport> {
+    return await typedInvoke("update_pack_attached_scripts", { packId });
   },
   async uninstall(id: string): Promise<void> {
     return await typedInvoke("uninstall_pack", { id });

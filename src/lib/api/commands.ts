@@ -50,7 +50,12 @@ import type {
 } from "./migration";
 import type { ManagedOverview } from "./managedSettings";
 import type { BackupScheduleStatus } from "./backupSchedule";
-import type { PackPreset, PackSummary } from "./packs";
+import type {
+  OutdatedPackScript,
+  PackPreset,
+  PackScriptUpdateReport,
+  PackSummary,
+} from "./packs";
 import type { SessionExportFormat, SessionTrashEntry } from "./sessionTrash";
 import type { FetchedModel } from "./model-fetch";
 import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
@@ -661,8 +666,16 @@ export interface Commands {
     result: PackSummary | null;
   };
   install_staged_pack: {
-    args: { sha256: string };
+    args: { sha256: string; allowDowngrade?: boolean };
     result: PackSummary;
+  };
+  list_outdated_pack_scripts: {
+    args: void;
+    result: OutdatedPackScript[];
+  };
+  update_pack_attached_scripts: {
+    args: { packId?: string };
+    result: PackScriptUpdateReport;
   };
   uninstall_pack: {
     args: { id: string };
@@ -1605,11 +1618,12 @@ export interface Commands {
       name: string;
       selection: BundleSelection;
       includeSecrets: boolean;
+      passphrase?: string;
     };
     result: SigningKeyInfo;
   };
   preview_team_bundle: {
-    args: { path: string };
+    args: { path: string; passphrase?: string };
     result: TeamBundlePreview;
   };
   import_team_bundle: {
@@ -1618,6 +1632,7 @@ export interface Commands {
       selection: BundleSelection;
       trustSigner: boolean;
       allowUnusualEnv: boolean;
+      passphrase?: string;
     };
     result: TeamBundleImportResult;
   };
@@ -1953,6 +1968,8 @@ export const COMMAND_NAMES = [
   "preview_pack_url",
   "preview_pack_file",
   "install_staged_pack",
+  "list_outdated_pack_scripts",
+  "update_pack_attached_scripts",
   "uninstall_pack",
   "apply_pack_usage_script",
   "get_mcp_config",

@@ -84,6 +84,7 @@ export const queryKeys = {
   packs: {
     all: ["packs"] as const,
     installed: ["packs", "installed"] as const,
+    outdatedScripts: ["packs", "outdatedScripts"] as const,
     presets: ["packs", "presets"] as const,
     preview: (url: string) => ["packs", "preview", url] as const,
   },

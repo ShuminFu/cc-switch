@@ -3566,7 +3566,12 @@
     "provider": "供應商",
     "attachScript": "用於此供應商",
     "scriptAttached": "已設定用量腳本",
-    "trustedKeysMoved": "預設包的簽章金鑰在「設定 → 設定生命週期 → 受信任的簽章金鑰」中管理。"
+    "trustedKeysMoved": "預設包的簽章金鑰在「設定 → 設定生命週期 → 受信任的簽章金鑰」中管理。",
+    "downgradeWarning": "已安裝的版本 {{installed}} 比 {{version}} 新。安裝會以較舊的版本取代它。",
+    "confirmDowngrade": "仍然安裝較舊的版本",
+    "scriptsOutdated": "{{count}} 個已關聯的用量腳本來自此預設包的舊版本（{{providers}}）。",
+    "updateScripts": "更新已關聯的腳本（{{count}}）",
+    "scriptsUpdated": "已更新 {{updated}} 個關聯腳本；{{skipped}} 個已修改的腳本保持不變"
   },
   "routing": {
     "inspectorLabel": "路由：",

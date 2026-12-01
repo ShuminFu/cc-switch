@@ -89,7 +89,7 @@
     "providers": "Providers",
     "prompts": "Prompts",
     "mcpServers": "MCP servers",
-    "includeSecrets": "Include API keys and MCP environment values (anyone with the file can read them)",
+    "includeSecrets": "Include API keys and MCP environment values (the file is encrypted with a passphrase)",
     "export_one": "Export {{count}} item",
     "export_other": "Export {{count}} items",
     "exported": "Signed bundle saved",
@@ -106,7 +106,12 @@
     "routingExport": "Routing rules and aliases of this app",
     "routingSummary": "{{rules}} rule(s), {{aliases}} alias(es)",
     "routingReplaces": "Importing replaces this app's routing rules and aliases; budgets and limits stay as they are. Not selected by default.",
-    "routingAnyProvider": "usual providers"
+    "routingAnyProvider": "usual providers",
+    "passphrase": "Bundle passphrase",
+    "passphraseHint": "At least {{min}} characters. Share it with the recipients separately; without it the bundle cannot be opened.",
+    "exportedEncrypted": "Signed and encrypted bundle saved",
+    "encryptedBundle": "This bundle is encrypted. Enter its passphrase:",
+    "unlock": "Open"
   },
   "secretReveal": {
     "reveal": "Reveal secrets",

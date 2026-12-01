@@ -41,7 +41,7 @@ import {
 import type { DeepLinkImportRequest } from "@/lib/api/deeplink";
 import { queryKeys } from "@/lib/query/keys";
 import { providersListOptions } from "@/lib/query/queries";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { extractErrorCode, extractErrorMessage } from "@/utils/errorUtils";
 
 const APPS: AppId[] = ["claude", "codex", "gemini", "opencode"];
 
@@ -60,13 +60,18 @@ function encodeBase64Utf8(text: string): string {
   return btoa(binary);
 }
 
+/** Shortest passphrase the backend accepts for an encrypted bundle. */
+const MIN_PASSPHRASE = 8;
+
 function ImportReview({
   path,
   preview,
+  passphrase,
   onClose,
 }: {
   path: string;
   preview: TeamBundlePreview;
+  passphrase?: string;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -108,7 +113,13 @@ function ImportReview({
 
   const importBundle = useAppMutation({
     mutationFn: () =>
-      teamBundlesApi.import(path, selection, trustSigner, allowUnusual),
+      teamBundlesApi.import(
+        path,
+        selection,
+        trustSigner,
+        allowUnusual,
+        passphrase,
+      ),
     onSuccess: async (result) => {
       toast.success(
         t("teamBundles.imported", {
@@ -369,6 +380,11 @@ export function TeamBundlesSection() {
   const [app, setApp] = useState<AppId>("claude");
   const [name, setName] = useState("");
   const [includeSecrets, setIncludeSecrets] = useState(false);
+  // CCS-1317: a bundle with secrets is encrypted with this passphrase.
+  const [exportPassphrase, setExportPassphrase] = useState("");
+  // An encrypted bundle that was opened and waits for its passphrase.
+  const [locked, setLocked] = useState<string | null>(null);
+  const [importPassphrase, setImportPassphrase] = useState("");
   const [selection, setSelection] = useState<BundleSelection>({
     providers: [],
     mcpServers: [],
@@ -378,6 +394,7 @@ export function TeamBundlesSection() {
   const [review, setReview] = useState<{
     path: string;
     preview: TeamBundlePreview;
+    passphrase?: string;
   } | null>(null);
 
   const key = useQuery({
@@ -413,10 +430,18 @@ export function TeamBundlesSection() {
         name.trim() || "team",
         selection,
         includeSecrets,
+        includeSecrets ? exportPassphrase : undefined,
       );
     },
     onSuccess: (result) => {
-      if (result) toast.success(t("teamBundles.exported"));
+      if (result) {
+        toast.success(
+          includeSecrets
+            ? t("teamBundles.exportedEncrypted")
+            : t("teamBundles.exported"),
+        );
+        setExportPassphrase("");
+      }
     },
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
@@ -424,9 +449,30 @@ export function TeamBundlesSection() {
     mutationFn: async () => {
       const path = await settingsApi.openFileDialog();
       if (!path) return null;
-      return { path, preview: await teamBundlesApi.preview(path) };
+      try {
+        return { path, preview: await teamBundlesApi.preview(path) };
+      } catch (error) {
+        if (extractErrorCode(error) === "team_bundle.passphrase_required") {
+          setImportPassphrase("");
+          setLocked(path);
+          return null;
+        }
+        throw error;
+      }
     },
     onSuccess: (result) => result && setReview(result),
+    onError: (error) => toast.error(extractErrorMessage(error)),
+  });
+  const unlockBundle = useAppMutation({
+    mutationFn: async (path: string) => ({
+      path,
+      passphrase: importPassphrase,
+      preview: await teamBundlesApi.preview(path, importPassphrase),
+    }),
+    onSuccess: (result) => {
+      setLocked(null);
+      setReview(result);
+    },
     onError: (error) => toast.error(extractErrorMessage(error)),
   });
 
@@ -614,9 +660,29 @@ export function TeamBundlesSection() {
             />
             {t("teamBundles.includeSecrets")}
           </label>
+          {includeSecrets && (
+            <div className="space-y-1">
+              <Input
+                type="password"
+                className="h-8 w-64"
+                value={exportPassphrase}
+                onChange={(e) => setExportPassphrase(e.target.value)}
+                placeholder={t("teamBundles.passphrase")}
+                aria-label={t("teamBundles.passphrase")}
+                autoComplete="new-password"
+              />
+              <p className="text-xs text-muted-foreground">
+                {t("teamBundles.passphraseHint", { min: MIN_PASSPHRASE })}
+              </p>
+            </div>
+          )}
           <Button
             size="sm"
-            disabled={count === 0 || exportBundle.isPending}
+            disabled={
+              count === 0 ||
+              exportBundle.isPending ||
+              (includeSecrets && exportPassphrase.length < MIN_PASSPHRASE)
+            }
             onClick={() => exportBundle.mutate()}
           >
             <Download className="mr-1 h-3.5 w-3.5" />
@@ -625,10 +691,48 @@ export function TeamBundlesSection() {
         </div>
       )}
 
+      {locked && (
+        <form
+          className="flex flex-wrap items-center gap-2 rounded-md border border-border p-3 text-xs"
+          data-testid="bundle-passphrase"
+          onSubmit={(e) => {
+            e.preventDefault();
+            unlockBundle.mutate(locked);
+          }}
+        >
+          <span>{t("teamBundles.encryptedBundle")}</span>
+          <Input
+            type="password"
+            className="h-8 w-56"
+            value={importPassphrase}
+            onChange={(e) => setImportPassphrase(e.target.value)}
+            placeholder={t("teamBundles.passphrase")}
+            aria-label={t("teamBundles.passphrase")}
+            autoComplete="off"
+          />
+          <Button
+            type="submit"
+            size="sm"
+            disabled={!importPassphrase || unlockBundle.isPending}
+          >
+            {t("teamBundles.unlock")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => setLocked(null)}
+          >
+            {t("common.cancel")}
+          </Button>
+        </form>
+      )}
+
       {review && (
         <ImportReview
           path={review.path}
           preview={review.preview}
+          passphrase={review.passphrase}
           onClose={() => setReview(null)}
         />
       )}

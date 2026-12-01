@@ -18,24 +18,30 @@ export const teamBundlesApi = {
     name: string,
     selection: BundleSelection,
     includeSecrets: boolean,
+    passphrase?: string,
   ) =>
     typedInvoke("export_team_bundle", {
       path,
       name,
       selection,
       includeSecrets,
+      passphrase,
     }),
-  preview: (path: string) => typedInvoke("preview_team_bundle", { path }),
+  /** An encrypted bundle (CCS-1317) needs its passphrase. */
+  preview: (path: string, passphrase?: string) =>
+    typedInvoke("preview_team_bundle", { path, passphrase }),
   import: (
     path: string,
     selection: BundleSelection,
     trustSigner: boolean,
     allowUnusualEnv: boolean,
+    passphrase?: string,
   ) =>
     typedInvoke("import_team_bundle", {
       path,
       selection,
       trustSigner,
       allowUnusualEnv,
+      passphrase,
     }),
 };

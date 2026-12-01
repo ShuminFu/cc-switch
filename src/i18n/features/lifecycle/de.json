@@ -89,7 +89,7 @@
     "providers": "Anbieter",
     "prompts": "Eingabeaufforderungen",
     "mcpServers": "MCP-Server",
-    "includeSecrets": "API-Schlüssel und MCP-Umgebungswerte einschließen (jeder mit der Datei kann sie lesen)",
+    "includeSecrets": "API-Schlüssel und MCP-Umgebungswerte einschließen (die Datei wird mit einer Passphrase verschlüsselt)",
     "export_one": "{{count}} Eintrag exportieren",
     "export_other": "{{count}} Einträge exportieren",
     "exported": "Signiertes Paket gespeichert",
@@ -106,7 +106,12 @@
     "routingExport": "Routing-Regeln und Aliasse dieser App",
     "routingSummary": "{{rules}} Regel(n), {{aliases}} Alias(se)",
     "routingReplaces": "Der Import ersetzt die Routing-Regeln und Aliasse dieser App; Budgets und Limits bleiben unverändert. Standardmäßig nicht ausgewählt.",
-    "routingAnyProvider": "übliche Anbieter"
+    "routingAnyProvider": "übliche Anbieter",
+    "passphrase": "Paket-Passphrase",
+    "passphraseHint": "Mindestens {{min}} Zeichen. Teile sie den Empfängern getrennt mit; ohne sie lässt sich das Paket nicht öffnen.",
+    "exportedEncrypted": "Signiertes und verschlüsseltes Paket gespeichert",
+    "encryptedBundle": "Dieses Paket ist verschlüsselt. Gib seine Passphrase ein:",
+    "unlock": "Öffnen"
   },
   "secretReveal": {
     "reveal": "Geheimnisse anzeigen",

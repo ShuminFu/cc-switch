@@ -3566,7 +3566,12 @@
     "provider": "供应商",
     "attachScript": "用于此供应商",
     "scriptAttached": "已设置用量脚本",
-    "trustedKeysMoved": "预设包的签名密钥在“设置 → 配置生命周期 → 受信任的签名密钥”中管理。"
+    "trustedKeysMoved": "预设包的签名密钥在“设置 → 配置生命周期 → 受信任的签名密钥”中管理。",
+    "downgradeWarning": "已安装的版本 {{installed}} 比 {{version}} 新。安装会用较旧的版本替换它。",
+    "confirmDowngrade": "仍然安装较旧的版本",
+    "scriptsOutdated": "{{count}} 个已关联的用量脚本来自此预设包的旧版本（{{providers}}）。",
+    "updateScripts": "更新已关联的脚本（{{count}}）",
+    "scriptsUpdated": "已更新 {{updated}} 个关联脚本；{{skipped}} 个已修改的脚本保持不变"
   },
   "routing": {
     "inspectorLabel": "路由：",

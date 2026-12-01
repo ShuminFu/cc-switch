@@ -89,7 +89,7 @@
     "providers": "プロバイダー",
     "prompts": "プロンプト",
     "mcpServers": "MCP サーバー",
-    "includeSecrets": "API キーと MCP の環境変数の値を含める（ファイルを入手した人は誰でも読めます）",
+    "includeSecrets": "API キーと MCP の環境変数の値を含める（ファイルはパスフレーズで暗号化されます）",
     "export_one": "{{count}} 件をエクスポート",
     "export_other": "{{count}} 件をエクスポート",
     "exported": "署名付きバンドルを保存しました",
@@ -106,7 +106,12 @@
     "routingExport": "このアプリのルーティングルールとエイリアス",
     "routingSummary": "ルール {{rules}} 件、エイリアス {{aliases}} 件",
     "routingReplaces": "インポートすると、このアプリのルーティングルールとエイリアスが置き換えられます。予算と制限はそのままです。既定では選択されていません。",
-    "routingAnyProvider": "通常のプロバイダー"
+    "routingAnyProvider": "通常のプロバイダー",
+    "passphrase": "バンドルのパスフレーズ",
+    "passphraseHint": "{{min}} 文字以上。受信者には別の経路で伝えてください。パスフレーズがないとバンドルは開けません。",
+    "exportedEncrypted": "署名・暗号化したバンドルを保存しました",
+    "encryptedBundle": "このバンドルは暗号化されています。パスフレーズを入力してください：",
+    "unlock": "開く"
   },
   "secretReveal": {
     "reveal": "シークレットを表示",

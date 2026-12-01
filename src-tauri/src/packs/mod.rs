@@ -26,6 +26,7 @@
 //! local addresses unless the user approves the host. Declared hosts that
 //! are private/loopback literals are rejected at install.
 
+pub mod attached;
 pub mod fetch;
 
 use std::collections::{BTreeMap, HashMap};
@@ -502,6 +503,11 @@ pub struct PackSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub installed_version: Option<String>,
+    /// Installing would replace a newer installed version (preview only,
+    /// CCS-1317): the install has to be confirmed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub downgrade: Option<bool>,
 }
 
 pub fn summary(pack: &VerifiedPack) -> PackSummary {
@@ -525,6 +531,7 @@ pub fn summary(pack: &VerifiedPack) -> PackSummary {
         presets,
         usage_scripts: pack.manifest.usage_scripts.clone(),
         installed_version: None,
+        downgrade: None,
     }
 }
 
@@ -597,6 +604,10 @@ pub fn stage(archive: Vec<u8>) -> Result<PackSummary, AppError> {
         .into_iter()
         .find(|p| p.manifest.id == pack.manifest.id)
         .map(|p| p.manifest.version);
+    preview.downgrade = preview
+        .installed_version
+        .as_deref()
+        .map(|installed| is_downgrade(installed, &pack.manifest.version));
     let mut staged = STAGED.lock().unwrap_or_else(|e| e.into_inner());
     let map = staged.get_or_insert_with(HashMap::new);
     if map.len() >= MAX_STAGED {
@@ -606,43 +617,89 @@ pub fn stage(archive: Vec<u8>) -> Result<PackSummary, AppError> {
     Ok(preview)
 }
 
-pub fn install_staged(sha256: &str) -> Result<PackSummary, AppError> {
+/// Whether installing `new` over `installed` goes back to an older version
+/// (semantic versions; a leading `v` is ignored). Unparseable versions are
+/// not treated as a downgrade.
+pub fn is_downgrade(installed: &str, new: &str) -> bool {
+    let parse = |v: &str| semver::Version::parse(v.trim().trim_start_matches('v')).ok();
+    matches!((parse(installed), parse(new)), (Some(old), Some(new)) if new < old)
+}
+
+/// Installs `archive` into `dir` unless it would replace a newer installed
+/// version and the user has not confirmed the downgrade (CCS-1317).
+pub fn install_checked(
+    dir: &Path,
+    archive: &[u8],
+    keys: &[VendorKey],
+    allow_downgrade: bool,
+) -> Result<PackSummary, AppError> {
+    let pack = verify(archive, keys)?;
+    if !allow_downgrade {
+        if let Some(installed) = installed_in(dir, keys)
+            .into_iter()
+            .find(|p| p.manifest.id == pack.manifest.id)
+        {
+            if is_downgrade(&installed.manifest.version, &pack.manifest.version) {
+                return Err(AppError::localized(
+                    "packs.downgrade",
+                    format!(
+                        "将用较旧的版本 {} 替换已安装的 {}，请先确认",
+                        pack.manifest.version, installed.manifest.version
+                    ),
+                    format!(
+                        "Installing {} would replace the newer installed version {}; confirm the downgrade first",
+                        pack.manifest.version, installed.manifest.version
+                    ),
+                ));
+            }
+        }
+    }
+    install_into(dir, archive, keys)
+}
+
+pub fn install_staged(sha256: &str, allow_downgrade: bool) -> Result<PackSummary, AppError> {
     let archive = STAGED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .as_mut()
-        .and_then(|m| m.remove(sha256))
+        .as_ref()
+        .and_then(|m| m.get(sha256).cloned())
         .ok_or_else(|| pack_error("The pack to install was not found; preview it again"))?;
-    install_into(&packs_dir(), &archive, &configured_vendor_keys())
+    // A refused downgrade keeps the pack staged so it can be confirmed.
+    let summary = install_checked(
+        &packs_dir(),
+        &archive,
+        &configured_vendor_keys(),
+        allow_downgrade,
+    )?;
+    if let Some(map) = STAGED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.remove(sha256);
+    }
+    Ok(summary)
 }
 
-/// Code of usage script `script_id` of installed pack `pack_id`.
-pub fn script_code(pack_id: &str, script_id: &str) -> Result<String, AppError> {
+/// Code and provenance of usage script `script_id` of installed pack
+/// `pack_id`.
+pub fn script_code(
+    pack_id: &str,
+    script_id: &str,
+) -> Result<(String, crate::provider::PackScriptSource), AppError> {
     let pack = installed()
         .into_iter()
         .find(|p| p.manifest.id == pack_id)
         .ok_or_else(|| pack_error(format!("Pack not installed: {pack_id}")))?;
-    let decl = pack
-        .manifest
-        .usage_scripts
-        .iter()
-        .find(|s| s.id == script_id)
-        .ok_or_else(|| pack_error(format!("No usage script {script_id} in {pack_id}")))?;
-    let bytes = pack
-        .files
-        .get(&decl.file)
-        .ok_or_else(|| pack_error("Usage script file missing"))?;
-    String::from_utf8(bytes.clone()).map_err(|_| pack_error("Usage script is not UTF-8"))
+    attached::script_of(&pack, script_id)
 }
 
 /// Set `code` as the provider's usage script (enabled, deep-link origin so
 /// the CCS-525 private-network guard applies). Credentials and template
-/// fields of an existing script are kept.
+/// fields of an existing script are kept; `source` records the pack it came
+/// from (CCS-1317).
 pub fn attach_usage_script(
     db: &crate::database::Database,
     app: &crate::app_config::AppType,
     provider_id: &str,
     code: String,
+    source: Option<crate::provider::PackScriptSource>,
 ) -> Result<(), AppError> {
     let mut provider = db
         .get_provider_by_id(provider_id, app.as_str())?
@@ -662,6 +719,17 @@ pub fn attach_usage_script(
         // A pack script is a fresh script: no template, no approvals.
         obj.remove("templateType");
         obj.remove("approvedPrivateHosts");
+        match source {
+            Some(source) => {
+                obj.insert(
+                    "packSource".into(),
+                    serde_json::to_value(source).map_err(|e| AppError::Message(e.to_string()))?,
+                );
+            }
+            None => {
+                obj.remove("packSource");
+            }
+        }
     }
     meta.usage_script =
         Some(serde_json::from_value(script).map_err(|e| AppError::Message(e.to_string()))?);
