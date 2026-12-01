@@ -629,6 +629,12 @@ impl LocalSnapshot {
         }
         history.truncate(keep);
 
+        // 已由还原点保留的文件不再写进 `retained_paths`（SYNC-F3）：不认识 `history`
+        // 的旧版客户端上传时会删除 `retained_paths` 中自己不用的文件，那正是最新还原点
+        // 的内容。还原点自己的文件旧版客户端不知道，也就不会删除。
+        let in_history = |p: &String| history.iter().any(|h| h.artifact_paths.contains(p));
+        self.manifest.retained_paths.retain(|p| !in_history(p));
+
         // 重新计算清理列表：上一份 manifest 知道的文件中，新 manifest 不再引用的
         let mut kept: Vec<String> = self
             .manifest
@@ -1686,6 +1692,39 @@ mod atomic_upload_tests {
         let skills = content_addressed_name(REMOTE_SKILLS_ZIP, &sha256_hex(b"skills"));
         assert!(remote.files.contains_key(&skills));
         assert_eq!(remote.download().unwrap().0, b"db-4");
+    }
+
+    /// SYNC-F3: an older client (no `history`) uploading on top of a history-aware
+    /// manifest must not delete the files of the newest restore point.
+    #[test]
+    fn older_client_upload_keeps_restore_point_files() {
+        let mut remote = Remote {
+            keep: 2,
+            ..Remote::default()
+        };
+        for i in 1..=3 {
+            let db = format!("db-{i}");
+            assert!(remote.upload(snap(db.as_bytes(), b"skills"), None));
+        }
+        let head = remote.manifest().unwrap();
+        assert!(
+            head.retained_paths.is_empty(),
+            "files kept by restore points are not listed as retained"
+        );
+        let restore_points: Vec<String> = head
+            .history
+            .iter()
+            .map(|h| h.manifest_path.clone())
+            .collect();
+
+        // Pre-history client: keep = 0 → plain one-generation GC, no history.
+        remote.keep = 0;
+        assert!(remote.upload(snap(b"db-4", b"skills"), None));
+        for manifest in &restore_points {
+            remote
+                .download_from(manifest)
+                .unwrap_or_else(|e| panic!("{manifest} broken by an old client: {e}"));
+        }
     }
 
     /// SYNC-F4: usage.json rides along as its own artifact, is not part of the
