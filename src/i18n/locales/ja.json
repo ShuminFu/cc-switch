@@ -1079,6 +1079,8 @@
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
     "scanIssues": "一部のソースのスキャンに失敗したため、一覧が不完全な可能性があります：{{providers}}",
+    "scanSkipped": "読み取れないセッションファイルをスキップしました：{{details}}",
+    "scanSkippedItem": "{{provider}}（{{count}} 件）",
     "loadFullMessage": "メッセージ全体を読み込む（{{size}} KB）",
     "export": {
       "button": "エクスポート",

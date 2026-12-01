@@ -28,7 +28,51 @@ type ParseCacheEntry = (
     std::time::SystemTime,
     u64,
     Option<crate::session_manager::SessionMeta>,
+    // The parser reported the file as corrupt (SESS-07).
+    bool,
 );
+
+thread_local! {
+    /// Files skipped as corrupt on this thread since [`take_skipped_files`]
+    /// (SESS-07). Each provider scanner runs on its own thread.
+    static SKIPPED_FILES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Record that a session file could not be read or parsed at all (SESS-07).
+///
+/// Parsers call this only for files that look like a session file but are
+/// unreadable or not valid JSON / JSONL; a well-formed file that simply is not
+/// a session (sub-agent transcript, missing id, …) is not counted.
+pub fn mark_corrupt(path: &Path) {
+    log::debug!("[Sessions] 跳过损坏的会话文件: {}", path.display());
+    SKIPPED_FILES.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Number of corrupt files recorded on this thread; resets the counter.
+pub fn take_skipped_files() -> u32 {
+    SKIPPED_FILES.with(|c| c.replace(0))
+}
+
+fn skipped_files_now() -> u32 {
+    SKIPPED_FILES.with(|c| c.get())
+}
+
+/// JSONL head/tail lines where no non-empty line is valid JSON: the file is
+/// corrupt rather than a non-session file.
+pub fn jsonl_lines_unparseable(head: &[String], tail: &[String]) -> bool {
+    let mut any = false;
+    for line in head.iter().chain(tail) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        any = true;
+        if serde_json::from_str::<serde::de::IgnoredAny>(line).is_ok() {
+            return false;
+        }
+    }
+    any
+}
 
 fn parse_cache(
 ) -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ParseCacheEntry>> {
@@ -50,15 +94,20 @@ pub fn cached_session_parse(
         return parse(path);
     };
     if let Ok(cache) = parse_cache().lock() {
-        if let Some((m, s, value)) = cache.get(path) {
+        if let Some((m, s, value, corrupt)) = cache.get(path) {
             if *m == mtime && *s == size {
+                if *corrupt {
+                    mark_corrupt(path);
+                }
                 return value.clone();
             }
         }
     }
+    let before = skipped_files_now();
     let value = parse(path);
+    let corrupt = skipped_files_now() > before;
     if let Ok(mut cache) = parse_cache().lock() {
-        cache.insert(path.to_path_buf(), (mtime, size, value.clone()));
+        cache.insert(path.to_path_buf(), (mtime, size, value.clone(), corrupt));
     }
     value
 }
@@ -311,6 +360,31 @@ mod tail_tests {
             p.extension().and_then(|e| e.to_str()) == Some("jsonl")
         });
         assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn corrupt_files_are_counted_even_from_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("bad.jsonl");
+        std::fs::write(&p, "not json\n{also not\n").unwrap();
+        take_skipped_files();
+        let parse = |path: &Path| {
+            let (head, tail) = read_head_tail_lines(path, 10, 30).ok()?;
+            if jsonl_lines_unparseable(&head, &tail) {
+                mark_corrupt(path);
+            }
+            None
+        };
+        cached_session_parse(&p, parse);
+        assert_eq!(take_skipped_files(), 1);
+        // Second scan hits the cache but still reports the skip.
+        cached_session_parse(&p, parse);
+        assert_eq!(take_skipped_files(), 1);
+        assert!(!jsonl_lines_unparseable(
+            &["{\"type\":\"x\"}".to_string()],
+            &[]
+        ));
+        assert!(!jsonl_lines_unparseable(&[String::new()], &[]));
     }
 
     #[test]

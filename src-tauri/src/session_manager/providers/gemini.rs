@@ -197,8 +197,17 @@ impl<'de> serde::Deserialize<'de> for FirstUserMessage {
 }
 
 fn parse_session(path: &Path) -> Option<SessionMeta> {
-    let file = std::fs::File::open(path).ok()?;
-    let head: GeminiSessionHead = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
+    let head: GeminiSessionHead = match std::fs::File::open(path)
+        .map_err(|e| e.to_string())
+        .and_then(|file| {
+            serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| e.to_string())
+        }) {
+        Ok(head) => head,
+        Err(_) => {
+            super::utils::mark_corrupt(path);
+            return None;
+        }
+    };
 
     let session_id = head.session_id?;
     let created_at = head.start_time.as_ref().and_then(parse_timestamp_to_ms);

@@ -189,7 +189,17 @@ fn parse_session(
     path: &Path,
     display_names: Option<&HashMap<String, String>>,
 ) -> Option<SessionMeta> {
-    let (head, tail) = read_head_tail_lines(path, 10, 30).ok()?;
+    let (head, tail) = match read_head_tail_lines(path, 10, 30) {
+        Ok(lines) => lines,
+        Err(_) => {
+            super::utils::mark_corrupt(path);
+            return None;
+        }
+    };
+    if super::utils::jsonl_lines_unparseable(&head, &tail) {
+        super::utils::mark_corrupt(path);
+        return None;
+    }
 
     let mut session_id: Option<String> = None;
     let mut cwd: Option<String> = None;

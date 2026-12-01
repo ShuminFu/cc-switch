@@ -337,7 +337,17 @@ fn scan_sessions_jsonl() -> Vec<SessionMeta> {
 
 fn parse_jsonl_session(path: &Path) -> Option<SessionMeta> {
     // Read head (metadata + first user message) and tail (last timestamp)
-    let (head, tail) = read_head_tail_lines(path, 30, 10).ok()?;
+    let (head, tail) = match read_head_tail_lines(path, 30, 10) {
+        Ok(lines) => lines,
+        Err(_) => {
+            super::utils::mark_corrupt(path);
+            return None;
+        }
+    };
+    if super::utils::jsonl_lines_unparseable(&head, &tail) {
+        super::utils::mark_corrupt(path);
+        return None;
+    }
 
     let mut first_user_msg: Option<String> = None;
     let mut first_ts: Option<i64> = None;

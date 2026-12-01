@@ -82,7 +82,10 @@ pub struct DeleteSessionOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct ProviderScanIssue {
     pub provider_id: String,
-    pub error: String,
+    /// The scanner itself failed (panicked); its sessions are missing.
+    pub error: Option<String>,
+    /// Session files that could not be read or parsed and were skipped.
+    pub skipped_files: u32,
 }
 
 /// 最近一次扫描的失败来源，供前端展示提示条。
@@ -158,18 +161,39 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     std::thread::scope(|s| {
         let handles: Vec<_> = SCANNERS
             .iter()
-            .map(|(id, scan)| (*id, s.spawn(*scan)))
+            .map(|(id, scan)| {
+                let scan = *scan;
+                (
+                    *id,
+                    s.spawn(move || {
+                        providers::utils::take_skipped_files();
+                        let found = scan();
+                        (found, providers::utils::take_skipped_files())
+                    }),
+                )
+            })
             .collect();
         for (id, handle) in handles {
             match handle.join() {
-                Ok(found) => sessions.extend(found),
+                Ok((found, skipped_files)) => {
+                    sessions.extend(found);
+                    if skipped_files > 0 {
+                        log::warn!("[Sessions] {id}: 跳过 {skipped_files} 个无法解析的会话文件");
+                        issues.push(ProviderScanIssue {
+                            provider_id: id.to_string(),
+                            error: None,
+                            skipped_files,
+                        });
+                    }
+                }
                 Err(payload) => {
                     // 以前这里 unwrap_or_default 静默吞掉，用户只会看到该来源"没有会话"
                     let error = panic_message(payload);
                     log::warn!("[Sessions] 扫描 {id} 会话失败: {error}");
                     issues.push(ProviderScanIssue {
                         provider_id: id.to_string(),
-                        error,
+                        error: Some(error),
+                        skipped_files: 0,
                     });
                 }
             }
@@ -418,6 +442,54 @@ mod tests {
             ),
         )
         .expect("write source");
+    }
+
+    /// SESS-07: a corrupt session file is reported as "1 file skipped" for its
+    /// provider; a valid session next to it is still listed.
+    #[test]
+    #[serial_test::serial]
+    fn corrupt_session_file_is_reported_as_skipped() {
+        let home = tempdir().expect("home");
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        let prev_cfg = std::env::var_os("CLAUDE_CONFIG_DIR");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+
+        let project = crate::config::get_claude_config_dir()
+            .join("projects")
+            .join("-tmp-p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("good.jsonl"),
+            "{\"type\":\"user\",\"sessionId\":\"good\",\"cwd\":\"/tmp/p\",\"timestamp\":\"2026-03-06T21:50:12Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("bad.jsonl"),
+            "\u{0}\u{1}garbage\nnot json either\n",
+        )
+        .unwrap();
+
+        let sessions = scan_sessions();
+        let issues = last_scan_issues();
+
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        if let Some(v) = prev_cfg {
+            std::env::set_var("CLAUDE_CONFIG_DIR", v);
+        }
+
+        assert!(sessions
+            .iter()
+            .any(|s| s.provider_id == "claude" && s.session_id == "good"));
+        let claude = issues
+            .iter()
+            .find(|i| i.provider_id == "claude")
+            .expect("claude issue");
+        assert_eq!(claude.skipped_files, 1);
+        assert!(claude.error.is_none());
     }
 
     #[test]

@@ -1079,6 +1079,8 @@
     "expandContent": "Expand full content",
     "collapseContent": "Collapse",
     "scanIssues": "Some sources failed to scan, so the list may be incomplete: {{providers}}",
+    "scanSkipped": "Unreadable session files were skipped: {{details}}",
+    "scanSkippedItem": "{{provider}} ({{count}})",
     "loadFullMessage": "Load full message ({{size}} KB)",
     "export": {
       "button": "Export",

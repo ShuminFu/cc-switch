@@ -411,7 +411,13 @@ pub fn collect_runtime_checks(inputs: &RuntimeInputs) -> Vec<DoctorCheck> {
                 "sessionScanFailed",
             )
             .app(issue.provider_id.clone())
-            .detail(&issue.error),
+            .detail(match &issue.error {
+                Some(error) => error.clone(),
+                None => format!(
+                    "{} session file(s) could not be parsed and were skipped",
+                    issue.skipped_files
+                ),
+            }),
         );
     }
 
@@ -583,7 +589,8 @@ mod tests {
             .session_scan_issues
             .push(crate::session_manager::ProviderScanIssue {
                 provider_id: "codex".into(),
-                error: "token=supersecretvalue123 failed".into(),
+                error: Some("token=supersecretvalue123 failed".into()),
+                skipped_files: 0,
             });
         let checks = collect_runtime_checks(&inputs);
         let joined: String = checks.iter().filter_map(|c| c.detail.clone()).collect();

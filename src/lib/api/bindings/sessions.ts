@@ -165,7 +165,15 @@ export type ExportSessionItem = { providerId: string; sessionId: string; sourceP
 /**
  * 某个会话来源扫描失败（SESS-07）。
  */
-export type ProviderScanIssue = { providerId: string; error: string }
+export type ProviderScanIssue = { providerId: string; 
+/**
+ * The scanner itself failed (panicked); its sessions are missing.
+ */
+error: string | null; 
+/**
+ * Session files that could not be read or parsed and were skipped.
+ */
+skippedFiles: number }
 export type SessionAnnotation = { providerId: string; sourcePath: string; pinned: boolean; tags: string[]; updatedAt: number }
 /**
  * 每个来源的会话磁盘占用（FEAT-04）

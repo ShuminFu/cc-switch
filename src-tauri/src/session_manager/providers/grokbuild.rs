@@ -149,7 +149,13 @@ fn read_summary(path: &Path) -> Result<GrokSessionSummary, String> {
 }
 
 fn parse_summary(path: &Path) -> Option<SessionMeta> {
-    let summary = read_summary(path).ok()?;
+    let summary = match read_summary(path) {
+        Ok(summary) => summary,
+        Err(_) => {
+            super::utils::mark_corrupt(path);
+            return None;
+        }
+    };
     let session_id = summary.info.id;
     let title = summary
         .generated_title

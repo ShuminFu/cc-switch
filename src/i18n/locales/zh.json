@@ -1079,6 +1079,8 @@
     "expandContent": "展开完整内容",
     "collapseContent": "收起",
     "scanIssues": "部分来源扫描失败，会话可能不完整：{{providers}}",
+    "scanSkipped": "已跳过无法解析的会话文件：{{details}}",
+    "scanSkippedItem": "{{provider}}（{{count}} 个）",
     "loadFullMessage": "加载完整消息（{{size}} KB）",
     "export": {
       "button": "导出",

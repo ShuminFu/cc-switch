@@ -1196,20 +1196,40 @@ export function SessionManagerPage({ appId }: { appId: string }) {
               <CardContent className="flex-1 min-h-0 p-0">
                 <ScrollArea className="h-full">
                   <div className="p-2">
-                    {scanIssues.length > 0 && (
+                    {scanIssues.some((i) => i.error) && (
                       <div
                         role="status"
                         className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
                         title={scanIssues
+                          .filter((i) => i.error)
                           .map((i) => `${i.providerId}: ${i.error}`)
                           .join("\n")}
                       >
                         {t("sessionManager.scanIssues", {
                           providers: scanIssues
+                            .filter((i) => i.error)
                             .map((i) => i.providerId)
                             .join(", "),
                           defaultValue:
                             "部分来源扫描失败，会话可能不完整：{{providers}}",
+                        })}
+                      </div>
+                    )}
+                    {scanIssues.some((i) => i.skippedFiles > 0) && (
+                      <div
+                        role="status"
+                        className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+                      >
+                        {t("sessionManager.scanSkipped", {
+                          details: scanIssues
+                            .filter((i) => i.skippedFiles > 0)
+                            .map((i) =>
+                              t("sessionManager.scanSkippedItem", {
+                                provider: i.providerId,
+                                count: i.skippedFiles,
+                              }),
+                            )
+                            .join(", "),
                         })}
                       </div>
                     )}

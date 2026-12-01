@@ -450,8 +450,13 @@ pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, Str
 }
 
 fn parse_session(storage: &Path, path: &Path) -> Option<SessionMeta> {
-    let data = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&data).ok()?;
+    let Some(value) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|data| serde_json::from_str::<Value>(&data).ok())
+    else {
+        super::utils::mark_corrupt(path);
+        return None;
+    };
 
     let session_id = value.get("id").and_then(Value::as_str)?.to_string();
     let title = value

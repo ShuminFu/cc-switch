@@ -1079,6 +1079,8 @@
     "expandContent": "展開完整內容",
     "collapseContent": "收起",
     "scanIssues": "部分來源掃描失敗，工作階段可能不完整：{{providers}}",
+    "scanSkipped": "已略過無法解析的工作階段檔案：{{details}}",
+    "scanSkippedItem": "{{provider}}（{{count}} 個）",
     "loadFullMessage": "載入完整訊息（{{size}} KB）",
     "export": {
       "button": "匯出",

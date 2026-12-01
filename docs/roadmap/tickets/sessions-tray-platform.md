@@ -50,8 +50,8 @@ Line references are against `613fef7`.
 - **Steps:** use `walkdir` with `follow_links(false)` and a `max_depth`.
 - **AC:** a symlink-loop fixture terminates.
 
-### SESS-07 · Per-provider scan failures are silent · 🟡 Provider-level done
-> A panicking provider scanner used to be swallowed by `unwrap_or_default`. It is now recorded as a `ProviderScanIssue`, logged at warn, and returned by the new `get_session_scan_issues` command. SessionManagerPage shows a banner listing the failing sources. Still open: per-file skip counts, which need each parser to tell a corrupt file apart from a legitimate non-session file.
+### SESS-07 · Per-provider scan failures are silent · ✅ Done
+> A panicking provider scanner used to be swallowed by `unwrap_or_default`. It is now recorded as a `ProviderScanIssue`, logged at warn, and returned by the new `get_session_scan_issues` command. SessionManagerPage shows a banner listing the failing sources. Per-file skip counts are done too: parsers call `utils::mark_corrupt(path)` only for files that cannot be read or are not valid JSON / JSONL at all (JSONL: no non-empty line in the head/tail window parses; Gemini / OpenCode / Grok Build: the JSON file fails to parse), never for well-formed files that just aren't sessions (sub-agent transcripts, missing ids). The count is a thread-local per scanner thread, so concurrent scans don't mix; the SESS-02 parse cache remembers the corrupt flag so a cached corrupt file is still counted on later scans. `ProviderScanIssue` is now `{ providerId, error: string | null, skippedFiles }`; providers with skipped files get an entry (logged at warn) and the session page shows a second banner, e.g. "Unreadable session files were skipped: claude (1)"; the Doctor check reports the count. Test `corrupt_session_file_is_reported_as_skipped` (a valid and a garbage Claude JSONL: the valid one is listed, the issue says 1 skipped file) plus a cache test.
 
 **Type** ux/observability · **P2** · **S** · `mod.rs:~69–75`
 - **Steps:**
