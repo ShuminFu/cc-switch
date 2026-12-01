@@ -336,6 +336,111 @@ impl RequestForwarder {
         });
     }
 
+    /// GitHub Copilot：按供应商关联的账号（无则默认账号）取有效 token
+    async fn copilot_auth(&self, provider: &Provider) -> Result<AuthInfo, ProxyError> {
+        if let Some(app_handle) = &self.app_handle {
+            let copilot_state = app_handle.state::<CopilotAuthState>();
+            let copilot_auth: tokio::sync::RwLockReadGuard<'_, CopilotAuthManager> =
+                copilot_state.0.read().await;
+
+            // 从 provider.meta 获取关联的 GitHub 账号 ID（多账号支持）
+            let account_id = provider
+                .meta
+                .as_ref()
+                .and_then(|m| m.managed_account_id_for("github_copilot"));
+
+            // 根据账号 ID 获取对应 token（向后兼容：无账号 ID 时使用第一个账号）
+            let token_result = match &account_id {
+                Some(id) => {
+                    log::debug!("[Copilot] 使用指定账号 {id} 获取 token");
+                    copilot_auth.get_valid_token_for_account(id).await
+                }
+                None => {
+                    log::debug!("[Copilot] 使用默认账号获取 token");
+                    copilot_auth.get_valid_token().await
+                }
+            };
+
+            match token_result {
+                Ok(token) => {
+                    log::debug!(
+                        "[Copilot] 成功获取 Copilot token (account={})",
+                        account_id.as_deref().unwrap_or("default")
+                    );
+                    Ok(AuthInfo::new(token, AuthStrategy::GitHubCopilot))
+                }
+                Err(e) => {
+                    log::error!(
+                        "[Copilot] 获取 Copilot token 失败 (account={}): {e}",
+                        account_id.as_deref().unwrap_or("default")
+                    );
+                    Err(ProxyError::AuthError(format!(
+                        "GitHub Copilot 认证失败: {e}"
+                    )))
+                }
+            }
+        } else {
+            log::error!("[Copilot] AppHandle 不可用");
+            Err(ProxyError::AuthError(
+                "GitHub Copilot 认证不可用（无 AppHandle）".to_string(),
+            ))
+        }
+    }
+
+    /// Codex OAuth：按供应商关联的 ChatGPT 账号取 access_token，并返回实际使用的账号 id
+    /// （用于 `ChatGPT-Account-Id` 头）
+    async fn codex_oauth_auth(
+        &self,
+        provider: &Provider,
+    ) -> Result<(AuthInfo, Option<String>), ProxyError> {
+        if let Some(app_handle) = &self.app_handle {
+            let codex_state = app_handle.state::<CodexOAuthState>();
+            let codex_auth: tokio::sync::RwLockReadGuard<'_, CodexOAuthManager> =
+                codex_state.0.read().await;
+
+            // 从 provider.meta 获取关联的 ChatGPT 账号 ID
+            let account_id = provider
+                .meta
+                .as_ref()
+                .and_then(|m| m.managed_account_id_for("codex_oauth"));
+
+            let token_result = match &account_id {
+                Some(id) => {
+                    log::debug!("[CodexOAuth] 使用指定账号 {id} 获取 token");
+                    codex_auth.get_valid_token_for_account(id).await
+                }
+                None => {
+                    log::debug!("[CodexOAuth] 使用默认账号获取 token");
+                    codex_auth.get_valid_token().await
+                }
+            };
+
+            match token_result {
+                Ok(token) => {
+                    // 解析使用的 account_id（用于注入 ChatGPT-Account-Id header）
+                    let account_id = match account_id {
+                        Some(id) => Some(id),
+                        None => codex_auth.default_account_id().await,
+                    };
+                    log::debug!(
+                        "[CodexOAuth] 成功获取 access_token (account={})",
+                        account_id.as_deref().unwrap_or("default")
+                    );
+                    Ok((AuthInfo::new(token, AuthStrategy::CodexOAuth), account_id))
+                }
+                Err(e) => {
+                    log::error!("[CodexOAuth] 获取 access_token 失败: {e}");
+                    Err(ProxyError::AuthError(format!("Codex OAuth 认证失败: {e}")))
+                }
+            }
+        } else {
+            log::error!("[CodexOAuth] AppHandle 不可用");
+            Err(ProxyError::AuthError(
+                "Codex OAuth 认证不可用（无 AppHandle）".to_string(),
+            ))
+        }
+    }
+
     /// Codex Responses → Chat Completions 请求体（REF-12：自 `forward` 拆出）：恢复缓存的
     /// function call、应用上游模型与推理配置、注入 prompt cache key。
     async fn build_codex_chat_body(
@@ -1579,108 +1684,15 @@ impl RequestForwarder {
 
         // 获取认证头（提前准备，用于内联替换）
         let mut auth_headers = if let Some(mut auth) = adapter.extract_auth(provider) {
-            // GitHub Copilot 特殊处理：从 CopilotAuthManager 获取真实 token
+            // 托管账号：从各自的 AuthManager 取真实 token（REF-12：拆为独立方法）
             if auth.strategy == AuthStrategy::GitHubCopilot {
-                if let Some(app_handle) = &self.app_handle {
-                    let copilot_state = app_handle.state::<CopilotAuthState>();
-                    let copilot_auth: tokio::sync::RwLockReadGuard<'_, CopilotAuthManager> =
-                        copilot_state.0.read().await;
-
-                    // 从 provider.meta 获取关联的 GitHub 账号 ID（多账号支持）
-                    let account_id = provider
-                        .meta
-                        .as_ref()
-                        .and_then(|m| m.managed_account_id_for("github_copilot"));
-
-                    // 根据账号 ID 获取对应 token（向后兼容：无账号 ID 时使用第一个账号）
-                    let token_result = match &account_id {
-                        Some(id) => {
-                            log::debug!("[Copilot] 使用指定账号 {id} 获取 token");
-                            copilot_auth.get_valid_token_for_account(id).await
-                        }
-                        None => {
-                            log::debug!("[Copilot] 使用默认账号获取 token");
-                            copilot_auth.get_valid_token().await
-                        }
-                    };
-
-                    match token_result {
-                        Ok(token) => {
-                            auth = AuthInfo::new(token, AuthStrategy::GitHubCopilot);
-                            log::debug!(
-                                "[Copilot] 成功获取 Copilot token (account={})",
-                                account_id.as_deref().unwrap_or("default")
-                            );
-                        }
-                        Err(e) => {
-                            log::error!(
-                                "[Copilot] 获取 Copilot token 失败 (account={}): {e}",
-                                account_id.as_deref().unwrap_or("default")
-                            );
-                            return Err(ProxyError::AuthError(format!(
-                                "GitHub Copilot 认证失败: {e}"
-                            )));
-                        }
-                    }
-                } else {
-                    log::error!("[Copilot] AppHandle 不可用");
-                    return Err(ProxyError::AuthError(
-                        "GitHub Copilot 认证不可用（无 AppHandle）".to_string(),
-                    ));
-                }
+                auth = self.copilot_auth(provider).await?;
             }
-
-            // Codex OAuth 特殊处理：从 CodexOAuthManager 获取真实 access_token
             if auth.strategy == AuthStrategy::CodexOAuth {
-                if let Some(app_handle) = &self.app_handle {
-                    let codex_state = app_handle.state::<CodexOAuthState>();
-                    let codex_auth: tokio::sync::RwLockReadGuard<'_, CodexOAuthManager> =
-                        codex_state.0.read().await;
-
-                    // 从 provider.meta 获取关联的 ChatGPT 账号 ID
-                    let account_id = provider
-                        .meta
-                        .as_ref()
-                        .and_then(|m| m.managed_account_id_for("codex_oauth"));
-
-                    let token_result = match &account_id {
-                        Some(id) => {
-                            log::debug!("[CodexOAuth] 使用指定账号 {id} 获取 token");
-                            codex_auth.get_valid_token_for_account(id).await
-                        }
-                        None => {
-                            log::debug!("[CodexOAuth] 使用默认账号获取 token");
-                            codex_auth.get_valid_token().await
-                        }
-                    };
-
-                    match token_result {
-                        Ok(token) => {
-                            auth = AuthInfo::new(token, AuthStrategy::CodexOAuth);
-                            should_send_codex_oauth_session_headers = true;
-                            // 解析使用的 account_id（用于注入 ChatGPT-Account-Id header）
-                            codex_oauth_account_id = match account_id {
-                                Some(id) => Some(id),
-                                None => codex_auth.default_account_id().await,
-                            };
-                            log::debug!(
-                                "[CodexOAuth] 成功获取 access_token (account={})",
-                                codex_oauth_account_id.as_deref().unwrap_or("default")
-                            );
-                        }
-                        Err(e) => {
-                            log::error!("[CodexOAuth] 获取 access_token 失败: {e}");
-                            return Err(ProxyError::AuthError(format!(
-                                "Codex OAuth 认证失败: {e}"
-                            )));
-                        }
-                    }
-                } else {
-                    log::error!("[CodexOAuth] AppHandle 不可用");
-                    return Err(ProxyError::AuthError(
-                        "Codex OAuth 认证不可用（无 AppHandle）".to_string(),
-                    ));
-                }
+                let (codex_auth, account_id) = self.codex_oauth_auth(provider).await?;
+                auth = codex_auth;
+                should_send_codex_oauth_session_headers = true;
+                codex_oauth_account_id = account_id;
             }
 
             adapter.get_auth_headers(&auth)?
