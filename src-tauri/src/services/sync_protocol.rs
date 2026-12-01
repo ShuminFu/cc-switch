@@ -27,6 +27,9 @@ pub(crate) const PROTOCOL_VERSION: u32 = 2;
 pub(crate) const PROTOCOL_VERSION_SECRETS_STRIPPED: u32 = PROTOCOL_VERSION + 1;
 /// manifest.secrets 的取值：密钥已剥离
 pub(crate) const SECRETS_STRIPPED: &str = "stripped";
+/// 选择性同步（SYNC-F2）的部分快照声明的协议版本。不认识 `categories` 的旧版客户端
+/// 只接受 v2 / v3，会拒绝部分快照，而不是把缺失的类别当作“已删除”清空本机数据。
+pub(crate) const PROTOCOL_VERSION_PARTIAL: u32 = PROTOCOL_VERSION + 2;
 pub(crate) const DB_COMPAT_VERSION: u32 = 6;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
@@ -62,7 +65,7 @@ pub(crate) fn io_context_localized(
 
 // ─── Types ───────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SyncManifest {
     pub format: String,
@@ -89,9 +92,12 @@ pub(crate) struct SyncManifest {
     /// 密钥处理方式（FEAT-12）：`stripped` = 未加密上传，密钥已替换为占位符
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<String>,
+    /// 部分快照包含的类别（SYNC-F2）；None = 完整快照
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct ArtifactMeta {
     pub sha256: String,
     pub size: u64,
@@ -133,11 +139,21 @@ pub(crate) fn build_local_snapshot(
     db: &crate::database::Database,
     strip_secrets: bool,
 ) -> Result<LocalSnapshot, AppError> {
-    // Export database to SQL string
+    let categories = crate::settings::effective_sync_categories();
+    build_local_snapshot_with(db, strip_secrets, &categories)
+}
+
+pub(crate) fn build_local_snapshot_with(
+    db: &crate::database::Database,
+    strip_secrets: bool,
+    categories: &crate::services::sync_categories::SyncCategories,
+) -> Result<LocalSnapshot, AppError> {
+    // 关闭的类别不导出（SYNC-F2）
+    let extra_skip = categories.export_skip_tables();
     let sql_string = if strip_secrets {
-        db.export_sql_string_for_sync_stripped()?
+        db.export_sql_string_for_sync_stripped_with(&extra_skip)?
     } else {
-        db.export_sql_string_for_sync()?
+        db.export_sql_string_for_sync_with(&extra_skip)?
     };
     let db_sql = sql_string.into_bytes();
 
@@ -152,7 +168,12 @@ pub(crate) fn build_local_snapshot(
             )
         })?
         .into_temp_path();
-    zip_skills_ssot(&skills_zip)?;
+    if categories.skills {
+        zip_skills_ssot(&skills_zip)?;
+    } else {
+        // 不同步技能：上传空压缩包（manifest 结构不变），接收方按 categories 忽略它
+        super::webdav_sync::archive::write_empty_zip(&skills_zip)?;
+    }
     let (skills_sha, skills_size) = crate::services::sync_stream::sha256_file(&skills_zip)?;
 
     // Build artifact map and compute hashes
@@ -176,9 +197,12 @@ pub(crate) fn build_local_snapshot(
 
     let snapshot_id = compute_snapshot_id(&artifacts);
     let local_snapshot_id = snapshot_id.clone();
+    let manifest_categories = categories.manifest_value();
     let manifest = SyncManifest {
         format: PROTOCOL_FORMAT.to_string(),
-        version: if strip_secrets {
+        version: if manifest_categories.is_some() {
+            PROTOCOL_VERSION_PARTIAL
+        } else if strip_secrets {
             PROTOCOL_VERSION_SECRETS_STRIPPED
         } else {
             PROTOCOL_VERSION
@@ -193,6 +217,7 @@ pub(crate) fn build_local_snapshot(
         retained_paths: Vec::new(),
         encryption: None,
         secrets: strip_secrets.then(|| SECRETS_STRIPPED.to_string()),
+        categories: manifest_categories,
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -445,7 +470,9 @@ pub(crate) fn validate_manifest_compat(
             ),
         ));
     }
-    if manifest.version != PROTOCOL_VERSION && manifest.version != PROTOCOL_VERSION_SECRETS_STRIPPED
+    if manifest.version != PROTOCOL_VERSION
+        && manifest.version != PROTOCOL_VERSION_SECRETS_STRIPPED
+        && manifest.version != PROTOCOL_VERSION_PARTIAL
     {
         return Err(localized(
             "sync.manifest_version_incompatible",
@@ -601,11 +628,19 @@ pub(crate) fn verify_artifact(
 
 // ─── Snapshot application ────────────────────────────────────
 
+/// 应用下载的快照，返回导入前创建的安全备份 ID（SYNC-F1 展示给用户）。
+///
+/// `remote_categories` 是快照的 `manifest.categories`（SYNC-F2）：只有本机开启且
+/// 快照包含的类别会被覆盖，其余类别保留本机数据，技能目录也只在技能类别生效时替换。
 pub(crate) fn apply_snapshot(
     db: &crate::database::Database,
     db_sql: &[u8],
     skills_zip: &std::path::Path,
-) -> Result<(), AppError> {
+    remote_categories: Option<&[String]>,
+) -> Result<String, AppError> {
+    use crate::services::sync_categories::{
+        applied_categories, import_preserve_tables, CATEGORY_SKILLS,
+    };
     let sql_str = std::str::from_utf8(db_sql).map_err(|e| {
         localized(
             "sync.sql_not_utf8",
@@ -613,12 +648,21 @@ pub(crate) fn apply_snapshot(
             format!("SQL is not valid UTF-8: {e}"),
         )
     })?;
+    let local = crate::settings::effective_sync_categories();
+    let applied = applied_categories(&local, remote_categories);
+    let preserve = import_preserve_tables(&applied);
+    let replace_skills = applied.contains(&CATEGORY_SKILLS);
+    if !replace_skills {
+        let db_result = db.import_sql_string_for_sync_with(sql_str, &preserve);
+        return db_result;
+    }
     let skills_backup = backup_current_skills()?;
 
     // Replace skills first, then import database; roll back skills on DB failure.
     restore_skills_zip_file(skills_zip)?;
 
-    if let Err(db_err) = db.import_sql_string_for_sync(sql_str) {
+    let imported = db.import_sql_string_for_sync_with(sql_str, &preserve);
+    if let Err(db_err) = imported {
         if let Err(rollback_err) = restore_skills_from_backup(&skills_backup) {
             return Err(localized(
                 "sync.db_import_and_rollback_failed",
@@ -631,7 +675,7 @@ pub(crate) fn apply_snapshot(
         return Err(db_err);
     }
 
-    Ok(())
+    imported
 }
 
 // ─── Utilities ───────────────────────────────────────────────
@@ -813,6 +857,7 @@ mod tests {
             retained_paths: Vec::new(),
             encryption: None,
             secrets: None,
+            ..SyncManifest::default()
         }
     }
 
@@ -844,10 +889,18 @@ mod tests {
     fn validate_manifest_compat_rejects_wrong_version() {
         let manifest = manifest_with(
             PROTOCOL_FORMAT,
-            PROTOCOL_VERSION_SECRETS_STRIPPED + 1,
+            PROTOCOL_VERSION_PARTIAL + 1,
             Some(DB_COMPAT_VERSION),
         );
         assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_err());
+        // SYNC-F2: partial snapshots use PROTOCOL_VERSION + 2 (accepted here,
+        // refused by clients that only know v2/v3)
+        let partial = manifest_with(
+            PROTOCOL_FORMAT,
+            PROTOCOL_VERSION_PARTIAL,
+            Some(DB_COMPAT_VERSION),
+        );
+        assert!(validate_manifest_compat(&partial, RemoteLayout::Current).is_ok());
         // FEAT-12: secrets-stripped snapshots use PROTOCOL_VERSION + 1, which this
         // version accepts (and older clients refuse)
         let stripped = manifest_with(
@@ -856,6 +909,35 @@ mod tests {
             Some(DB_COMPAT_VERSION),
         );
         assert!(validate_manifest_compat(&stripped, RemoteLayout::Current).is_ok());
+    }
+
+    /// SYNC-F2: a snapshot that leaves categories out is marked partial (v4) and
+    /// lists the categories it contains; a full one keeps the old format.
+    #[test]
+    fn partial_snapshot_declares_categories_and_version() {
+        use crate::services::sync_categories::SyncCategories;
+        let db = crate::database::Database::memory().unwrap();
+        let partial = SyncCategories {
+            skills: false,
+            proxy: false,
+            ..SyncCategories::default()
+        };
+        let snap = build_local_snapshot_with(&db, true, &partial).unwrap();
+        assert_eq!(snap.manifest.version, PROTOCOL_VERSION_PARTIAL);
+        assert_eq!(
+            snap.manifest.categories.as_deref(),
+            Some(
+                &[
+                    "providers".to_string(),
+                    "mcp".into(),
+                    "prompts".into(),
+                    "profiles".into()
+                ][..]
+            )
+        );
+        let parsed: SyncManifest = serde_json::from_slice(&snap.manifest_bytes).unwrap();
+        assert!(parsed.categories.is_some());
+        assert!(validate_manifest_compat(&parsed, RemoteLayout::Current).is_ok());
     }
 
     #[test]
@@ -1088,6 +1170,7 @@ mod atomic_upload_tests {
             retained_paths: Vec::new(),
             encryption: None,
             secrets: None,
+            ..SyncManifest::default()
         };
         LocalSnapshot {
             manifest_bytes: serde_json::to_vec(&manifest).unwrap(),

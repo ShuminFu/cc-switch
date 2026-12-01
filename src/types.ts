@@ -438,6 +438,8 @@ export interface Settings {
   updateChannel?: "stable" | "beta";
   /** WebDAV / S3 同步加密口令（FEAT-12）；仅保存在本机 settings.json */
   syncEncryptionPassphrase?: string;
+  /** 选择性同步（SYNC-F2） */
+  syncCategories?: import("@/lib/api/bindings/settings").SyncCategories;
   // 在 debug 日志中记录代理请求体 / SSE 内容（默认关闭，PRX-07）
   logProxyBodies?: boolean;
   // 切换供应商前预览 live 配置改动（LIVE-F1，默认关闭）

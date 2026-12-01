@@ -83,6 +83,17 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "usage_daily_rollups",
 ];
 
+/// 同步导出跳过的表：固定列表 + 选择性同步关闭的类别（SYNC-F2）
+fn sync_skip_tables_with<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    let mut skip: Vec<&str> = SYNC_SKIP_TABLES.to_vec();
+    for table in extra {
+        if !skip.contains(table) {
+            skip.push(table);
+        }
+    }
+    skip
+}
+
 /// 同步导入时保留本机值的 settings 键前缀：这些是设备本地运行状态，
 /// 被远端覆盖会导致“接管标记为开但 live 文件未接管”、当前项目标记错乱等问题（SYNC-05）
 const SYNC_DEVICE_LOCAL_SETTING_PREFIXES: &[&str] = &[
@@ -208,24 +219,41 @@ impl Database {
     /// 统一供应商）存放在本机钥匙串中，则在内存副本里把 `secret://` 引用解析为真实值
     /// 后再导出，否则其他设备只会拿到无法解析的引用。
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
+        self.export_sql_string_for_sync_with(&[])
+    }
+
+    /// 同步导出，另外跳过 `extra_skip` 中的表（选择性同步 SYNC-F2：关闭的类别不上传）
+    pub(crate) fn export_sql_string_for_sync_with(
+        &self,
+        extra_skip: &[&str],
+    ) -> Result<String, AppError> {
+        let skip = sync_skip_tables_with(extra_skip);
         if self.has_secret_refs()? {
             let copy = self.snapshot_to_memory()?;
             let unresolved = self.resolve_secrets_on_conn(&copy)?;
             if unresolved > 0 {
                 log::warn!("同步导出：{unresolved} 个钥匙串引用无法解析，已原样导出");
             }
-            return Self::dump_sql(&copy, SYNC_SKIP_TABLES);
+            return Self::dump_sql(&copy, &skip);
         }
         let conn = lock_conn!(self.conn);
         conn.execute_batch("BEGIN DEFERRED;")
             .map_err(|e| AppError::Database(e.to_string()))?;
-        let result = Self::dump_sql(&conn, SYNC_SKIP_TABLES);
+        let result = Self::dump_sql(&conn, &skip);
         let _ = conn.execute_batch("COMMIT;");
         result
     }
 
     /// 同步导出，但先在内存副本中把密钥替换为占位符（FEAT-12：未设置同步口令时使用）
     pub(crate) fn export_sql_string_for_sync_stripped(&self) -> Result<String, AppError> {
+        self.export_sql_string_for_sync_stripped_with(&[])
+    }
+
+    /// 剥离密钥的同步导出，另外跳过 `extra_skip` 中的表（SYNC-F2）
+    pub(crate) fn export_sql_string_for_sync_stripped_with(
+        &self,
+        extra_skip: &[&str],
+    ) -> Result<String, AppError> {
         let copy = self.snapshot_to_memory()?;
         // 钥匙串引用先解析：整字段引用随后被替换为占位符；嵌在配置文本（如 Grok
         // config.toml）里的密钥与未开启钥匙串时一样按原文导出，而不是变成其他设备
@@ -236,7 +264,7 @@ impl Database {
         let stripped = crate::services::sync_secrets::strip_secrets(&copy)
             .map_err(|e| AppError::Database(format!("剥离同步密钥失败: {e}")))?;
         log::info!("同步上传未加密：已剥离 {stripped} 个密钥字段");
-        Self::dump_sql(&copy, SYNC_SKIP_TABLES)
+        Self::dump_sql(&copy, &sync_skip_tables_with(extra_skip))
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
@@ -273,6 +301,22 @@ impl Database {
     /// current device snapshot before replacing the main database.
     pub(crate) fn import_sql_string_for_sync(&self, sql_raw: &str) -> Result<String, AppError> {
         self.import_sql_string_inner(sql_raw, SYNC_PRESERVE_TABLES)
+    }
+
+    /// 同步导入，另外保留本机 `extra_preserve` 中的表（SYNC-F2：本机关闭或远端快照
+    /// 未包含的类别保持本机数据）
+    pub(crate) fn import_sql_string_for_sync_with(
+        &self,
+        sql_raw: &str,
+        extra_preserve: &[&str],
+    ) -> Result<String, AppError> {
+        let mut preserve: Vec<&str> = SYNC_PRESERVE_TABLES.to_vec();
+        for table in extra_preserve {
+            if !preserve.contains(table) {
+                preserve.push(table);
+            }
+        }
+        self.import_sql_string_inner(sql_raw, &preserve)
     }
 
     fn import_sql_string_inner(
@@ -318,7 +362,6 @@ impl Database {
         // 补齐缺失表/索引并进行基础校验
         Self::create_tables_on_conn(&temp_conn)?;
         Self::apply_schema_migrations_on_conn(&temp_conn)?;
-        Self::validate_basic_state(&temp_conn)?;
         if let Some(local_snapshot) = local_snapshot.as_ref() {
             Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
             // 仅同步导入（携带保留表）时恢复设备本地 settings / proxy_config 运行时状态
@@ -327,6 +370,9 @@ impl Database {
             crate::services::sync_secrets::restore_secrets(&temp_conn, local_snapshot)
                 .map_err(|e| AppError::Database(format!("回填同步密钥失败: {e}")))?;
         }
+        // 在恢复保留表之后校验：选择性同步（SYNC-F2）的快照可以不含供应商 / MCP，
+        // 此时由本机保留的数据满足校验
+        Self::validate_basic_state(&temp_conn)?;
 
         // 使用 Backup 将临时库原子写回主库
         {
@@ -1421,6 +1467,63 @@ mod tests {
         let remote_only = get("remote-only");
         assert!(!remote_only.contains(crate::services::sync_secrets::MARKER));
         assert!(remote_only.contains("\"ANTHROPIC_AUTH_TOKEN\":\"\""));
+        Ok(())
+    }
+
+    /// SYNC-F2: a category left out on export is not uploaded, and on import the
+    /// local rows of a preserved category survive while the others come from remote.
+    #[test]
+    fn selective_sync_skips_and_preserves_categories() -> Result<(), AppError> {
+        use crate::services::sync_categories::{import_preserve_tables, SyncCategories};
+        let remote_db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(remote_db.conn);
+            conn.execute_batch(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta) VALUES
+                 ('remote-p', 'claude', 'Remote', '{}', '{}');
+                 INSERT INTO mcp_servers (id, name, server_config) VALUES ('remote-mcp', 'R', '{}');",
+            )?;
+        }
+        let no_mcp = SyncCategories {
+            mcp: false,
+            ..SyncCategories::default()
+        };
+        let sql = remote_db.export_sql_string_for_sync_with(&no_mcp.export_skip_tables())?;
+        assert!(sql.contains("remote-p"));
+        assert!(!sql.contains("remote-mcp"), "MCP rows are not uploaded");
+
+        let local_db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(local_db.conn);
+            conn.execute_batch(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta) VALUES
+                 ('local-p', 'claude', 'Local', '{}', '{}');
+                 INSERT INTO mcp_servers (id, name, server_config) VALUES ('local-mcp', 'L', '{}');",
+            )?;
+        }
+        // The snapshot has no MCP category → keep the local MCP servers
+        let applied = crate::services::sync_categories::applied_categories(
+            &SyncCategories::default(),
+            no_mcp.manifest_value().as_deref(),
+        );
+        local_db.import_sql_string_for_sync_with(&sql, &import_preserve_tables(&applied))?;
+
+        let conn = crate::database::lock_conn!(local_db.conn);
+        let ids = |table: &str| -> Vec<String> {
+            let mut stmt = conn
+                .prepare(&format!("SELECT id FROM {table} ORDER BY id"))
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(
+            ids("providers"),
+            vec!["remote-p"],
+            "providers come from remote"
+        );
+        assert_eq!(ids("mcp_servers"), vec!["local-mcp"], "local MCP kept");
         Ok(())
     }
 

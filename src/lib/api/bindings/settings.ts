@@ -414,6 +414,10 @@ updateChannel?: string | null;
  */
 syncEncryptionPassphrase?: string | null; 
 /**
+ * 选择性同步（SYNC-F2）：WebDAV / S3 同步哪些类别；None = 全部（不含用量）
+ */
+syncCategories?: SyncCategories | null; 
+/**
  * 周期备份总大小上限（MB，DB-02）；None / 0 = 不限
  */
 backupMaxTotalMb?: number | null; 
@@ -604,6 +608,15 @@ export type SkillStorageLocation =
  * Agent Skills 统一标准目录 (~/.agents/skills/)
  */
 "unified"
+/**
+ * Which categories this device uploads and accepts (device-local setting).
+ */
+export type SyncCategories = { providers?: boolean; mcp?: boolean; prompts?: boolean; skills?: boolean; profiles?: boolean; proxy?: boolean; 
+/**
+ * Share this device's daily usage totals with other devices (SYNC-F4).
+ * Off by default; independent of the config categories above.
+ */
+usage?: boolean }
 /**
  * Skill 同步方式
  */

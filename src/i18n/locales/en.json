@@ -962,6 +962,17 @@
       "partial": "{{count}} item(s) were left unchanged: {{names}}",
       "migrateFailed": "Could not move keys into the system keychain",
       "restoreFailed": "Could not move keys back into the database"
+    },
+    "syncCategories": {
+      "label": "What to sync",
+      "providers": "Providers",
+      "mcp": "MCP servers",
+      "prompts": "Prompts",
+      "skills": "Skills",
+      "profiles": "Projects",
+      "proxy": "Proxy settings",
+      "hint": "Categories that are off are not uploaded from this device and are never overwritten here by a download.",
+      "partialHint": "Uploads from this device are partial snapshots. Devices running an older CC Switch can't download them until they update."
     }
   },
   "apps": {

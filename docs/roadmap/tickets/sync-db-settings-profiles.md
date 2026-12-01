@@ -228,8 +228,9 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 ### SYNC-F1 · Sync conflict UI
 **P1 · M · depends on SYNC-01/02/06.** When local and remote have both changed, show the device, time, schema version, and the provider and MCP count deltas. Offer Keep local / Take remote (with an automatic backup) / Cancel.
 
-### SYNC-F2 · Selective sync
+### SYNC-F2 · ✅ Done · Selective sync
 **P2 · M.** Per-category toggles (providers, MCP, prompts, skills, profiles, proxy settings), built by extending the skip/preserve lists (`backup.rs:~19–34`).
+> New device-local setting `syncCategories` (Settings → Cloud sync → "What to sync"); `services/sync_categories.rs` maps each category to its tables (providers + provider_endpoints, mcp_servers, prompts, skills + skill_repos + the skills folder, profiles, proxy_config). Turned-off categories are added to the export skip list, and a skills-off upload carries an empty `skills.zip`. A snapshot that leaves categories out records the ones it contains in `manifest.categories` and is written as protocol v4 (`PROTOCOL_VERSION_PARTIAL`), which clients that only know v2/v3 refuse instead of treating the missing categories as deleted. On download only categories that are on here *and* present in the snapshot are applied; the others are added to the preserve list (local rows kept), and the skills folder is replaced only when skills are applied. `validate_basic_state` now runs after the preserved tables are restored, so a snapshot without providers/MCP still imports. Secret stripping is unchanged (it runs on the exported copy). Tests: `sync_categories` unit tests, `selective_sync_skips_and_preserves_categories`, `partial_snapshot_declares_categories_and_version`, the manifest version test, and `tests/components/SyncCategoriesField.test.tsx`. Not covered: settings keys owned by a category (e.g. universal providers stored in `settings`) still follow the normal settings sync.
 
 ### SYNC-F3 · Remote snapshot history and restore points
 **P2 · M · depends on SYNC-04.** Keep the last N content-addressed manifests and add a "Restore from remote snapshot" browser.

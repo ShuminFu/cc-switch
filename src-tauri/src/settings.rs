@@ -498,6 +498,9 @@ pub struct AppSettings {
     /// WebDAV / S3 同步加密口令（FEAT-12）；设置后上传内容用 XChaCha20-Poly1305 加密
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_encryption_passphrase: Option<String>,
+    /// 选择性同步（SYNC-F2）：WebDAV / S3 同步哪些类别；None = 全部（不含用量）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_categories: Option<crate::services::sync_categories::SyncCategories>,
     /// 周期备份总大小上限（MB，DB-02）；None / 0 = 不限
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_max_total_mb: Option<u32>,
@@ -592,6 +595,7 @@ impl Default for AppSettings {
             backup_exclude_logs: None,
             update_channel: None,
             sync_encryption_passphrase: None,
+            sync_categories: None,
             backup_max_total_mb: None,
             preferred_terminal: None,
             session_resume_templates: None,
@@ -1205,6 +1209,15 @@ pub fn backup_max_total_bytes() -> Option<u64> {
         .and_then(|s| s.backup_max_total_mb)
         .filter(|mb| *mb > 0)
         .map(|mb| u64::from(mb) * 1024 * 1024)
+}
+
+/// 本机的选择性同步设置（SYNC-F2）
+pub fn effective_sync_categories() -> crate::services::sync_categories::SyncCategories {
+    settings_store()
+        .read()
+        .ok()
+        .and_then(|s| s.sync_categories.clone())
+        .unwrap_or_default()
 }
 
 /// 周期备份是否排除日志表（DB-05）

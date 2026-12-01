@@ -192,7 +192,7 @@ pub async fn download(
 
     // Apply snapshot（其写入不是用户修改，不触发自动上传，SYNC-09）
     crate::services::webdav_auto_sync::as_sync_own_writes(|| {
-        apply_snapshot(db, &db_sql, &skills_zip)
+        apply_snapshot(db, &db_sql, &skills_zip, manifest.categories.as_deref())
     })?;
 
     let manifest_hash = sha256_hex(&manifest_bytes);

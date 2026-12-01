@@ -962,6 +962,17 @@
       "partial": "{{count}} 项未改动：{{names}}",
       "migrateFailed": "无法将密钥移入系统钥匙串",
       "restoreFailed": "无法将密钥移回数据库"
+    },
+    "syncCategories": {
+      "label": "同步内容",
+      "providers": "供应商",
+      "mcp": "MCP 服务器",
+      "prompts": "提示词",
+      "skills": "技能",
+      "profiles": "项目",
+      "proxy": "代理设置",
+      "hint": "关闭的类别不会从本设备上传，下载时也不会覆盖本设备的数据。",
+      "partialHint": "本设备上传的是部分快照，旧版本 CC Switch 的设备需要升级后才能下载。"
     }
   },
   "apps": {

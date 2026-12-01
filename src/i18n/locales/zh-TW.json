@@ -962,6 +962,17 @@
       "partial": "{{count}} 項未變更：{{names}}",
       "migrateFailed": "無法將金鑰移入系統鑰匙圈",
       "restoreFailed": "無法將金鑰移回資料庫"
+    },
+    "syncCategories": {
+      "label": "同步內容",
+      "providers": "供應商",
+      "mcp": "MCP 伺服器",
+      "prompts": "提示詞",
+      "skills": "技能",
+      "profiles": "專案",
+      "proxy": "代理設定",
+      "hint": "關閉的類別不會從本裝置上傳，下載時也不會覆寫本裝置的資料。",
+      "partialHint": "本裝置上傳的是部分快照，舊版 CC Switch 的裝置需要升級後才能下載。"
     }
   },
   "apps": {

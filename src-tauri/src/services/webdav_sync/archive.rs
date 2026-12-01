@@ -63,6 +63,19 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 写入一个不含任何条目的 zip（选择性同步关闭技能时的占位 artifact，SYNC-F2）
+pub(crate) fn write_empty_zip(dest_path: &Path) -> Result<(), AppError> {
+    let file = fs::File::create(dest_path).map_err(|e| AppError::io(dest_path, e))?;
+    zip::ZipWriter::new(file).finish().map_err(|e| {
+        localized(
+            "webdav.sync.skills_zip_write_failed",
+            format!("写入 skills.zip 失败: {e}"),
+            format!("Failed to write skills.zip: {e}"),
+        )
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     let file = tempfile::NamedTempFile::new().map_err(|e| AppError::Message(e.to_string()))?;

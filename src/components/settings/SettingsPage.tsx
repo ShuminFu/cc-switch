@@ -47,6 +47,7 @@ import { BackupListSection } from "@/components/settings/BackupListSection";
 import { StorageSection } from "@/components/settings/StorageSection";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { SyncPassphraseField } from "@/components/settings/SyncPassphraseField";
+import { SyncCategoriesField } from "@/components/settings/SyncCategoriesField";
 import { KeychainSecretsField } from "@/components/settings/KeychainSecretsField";
 import { AboutSection } from "@/components/settings/AboutSection";
 import { DoctorPanel } from "@/components/doctor/DoctorPanel";
@@ -495,6 +496,12 @@ export function SettingsPage({
                               void handleAutoSave({
                                 syncEncryptionPassphrase: value,
                               })
+                            }
+                          />
+                          <SyncCategoriesField
+                            value={settings?.syncCategories}
+                            onSave={(value) =>
+                              void handleAutoSave({ syncCategories: value })
                             }
                           />
                           <KeychainSecretsField />
