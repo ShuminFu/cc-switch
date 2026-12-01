@@ -27,25 +27,25 @@ export default defineConfig({
       // drops below these. They are the achieved numbers, rounded down; raise
       // them when coverage goes up, never lower them to land a change.
       thresholds: {
-        lines: 79,
-        statements: 79,
-        branches: 80,
-        functions: 64,
+        lines: 80,
+        statements: 80,
+        branches: 81,
+        functions: 65,
         // The riskiest UI (QA-09 list): per-file line floors.
         "src/components/providers/ProviderCard.tsx": { lines: 97 },
         // REF-26: the parts split out of ProviderCard / ProxyPanel / SessionList
         // keep the floors of the file they came from (achieved, rounded down).
         "src/components/providers/ProviderCardBadges.tsx": { lines: 94 },
-        "src/components/proxy/ProxyPanelParts.tsx": { lines: 99 },
-        "src/components/proxy/useProxyPanelState.ts": { lines: 98 },
-        "src/components/sessions/SessionListHeader.tsx": { lines: 97 },
+        "src/components/proxy/ProxyPanelParts.tsx": { lines: 100 },
+        "src/components/proxy/useProxyPanelState.ts": { lines: 99 },
+        "src/components/sessions/SessionListHeader.tsx": { lines: 99 },
         "src/components/sessions/useSessionListView.ts": { lines: 99 },
         "src/components/providers/ProviderActions.tsx": { lines: 100 },
         "src/components/mcp/McpWizardModal.tsx": { lines: 99 },
         "src/components/DatabaseUpgrade.tsx": { lines: 100 },
         "src/components/usage/UsageHero.tsx": { lines: 69 },
         "src/components/usage/UsageTrendChart.tsx": { lines: 76 },
-        "src/components/usage/PricingConfigPanel.tsx": { lines: 97 },
+        "src/components/usage/PricingConfigPanel.tsx": { lines: 98 },
         "src/components/usage/UsageDateRangePicker.tsx": { lines: 98 },
         "src/components/settings/BackupListSection.tsx": { lines: 97 },
         "src/components/settings/HealthCheckPanel.tsx": { lines: 75 },
@@ -80,6 +80,18 @@ export default defineConfig({
         },
         "src/components/providers/forms/useClaudeDesktopFormState.ts": {
           lines: 82,
+        },
+        // UX-07 / UX-08 / I18N-05: new files and rewritten panels (achieved).
+        "src/components/providers/ProviderBulkActions.tsx": { lines: 100 },
+        "src/components/providers/ProviderList.tsx": { lines: 93 },
+        "src/components/common/AutoSaveStatus.tsx": { lines: 100 },
+        "src/hooks/useAutoSave.ts": { lines: 100 },
+        "src/utils/parseIntInRange.ts": { lines: 100 },
+        "src/components/usage/ConnectivityCheckConfigPanel.tsx": { lines: 100 },
+        "src/components/proxy/AutoFailoverConfigPanel.tsx": { lines: 100 },
+        "src/components/settings/GlobalProxySettings.tsx": { lines: 79 },
+        "src/components/providers/forms/groupModelsByVendor.ts": {
+          lines: 100,
         },
       },
     },

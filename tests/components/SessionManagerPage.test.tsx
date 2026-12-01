@@ -225,6 +225,25 @@ describe("SessionManagerPage", () => {
     setSessionFixtures(sessions, messages);
   });
 
+  it("search box: Esc clears and closes it; blur closes it only when empty", async () => {
+    renderPage();
+    await screen.findAllByText("Alpha Session");
+    const searchBox = () =>
+      screen.queryByRole("textbox", { name: /搜索|search/i });
+
+    openSearch();
+    fireEvent.change(searchBox()!, { target: { value: "Alpha" } });
+    fireEvent.blur(searchBox()!);
+    expect(searchBox()).not.toBeNull(); // a query keeps it open
+    fireEvent.keyDown(searchBox()!, { key: "Escape" });
+    expect(searchBox()).toBeNull();
+
+    openSearch();
+    expect(searchBox()).toHaveValue("");
+    fireEvent.blur(searchBox()!);
+    expect(searchBox()).toBeNull();
+  });
+
   it("lists the app filter from the app registry (REF-27)", async () => {
     renderPage();
     await userEvent.click(
