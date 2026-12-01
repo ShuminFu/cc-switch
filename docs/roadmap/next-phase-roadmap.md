@@ -86,7 +86,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | INFRA-02 ✅ | i18n key-parity + used-key check in CI | infra | P1 | S | 1 |
 | INFRA-03 ✅ | Coverage reporting (vitest + cargo-llvm-cov) | infra | P2 | S | 1 |
 | INFRA-04 ✅ | Supply chain: cargo-deny/audit, SBOM, attestations | infra | P1 | S | 1 |
-| INFRA-05 | Windows Authenticode signing | infra | P2 | M | 1 |
+| INFRA-05 ✅ | Windows Authenticode signing (CI side done; first signed release pending secrets) | infra | P2 | M | 1 |
 | INFRA-06 ✅ | Bundle-size budget + visualizer | infra | P2 | S | 1 |
 | INFRA-07 ✅ | CHANGELOG / docs gate for user-facing PRs | infra | P3 | S | 1 |
 | INFRA-08 ✅ | Proxy end-to-end test harness (axum router + mock upstream) | test | P1 | M | 1 |
@@ -420,7 +420,8 @@ Run `vitest --coverage` (already configured in `vitest.config.ts`) and `cargo ll
 - [ ] `actions/attest-build-provenance` for every release artifact.
 - [ ] Pin third-party actions to commit SHAs (extends the CODEOWNERS hardening done in 3.17.0).
 
-### INFRA-05 · Windows Authenticode signing
+### INFRA-05 · ✅ Done (code) — first signed release pending secrets · Windows Authenticode signing
+> `release.yml` now signs Windows artifacts with Azure Artifact Signing (formerly Trusted Signing). A "Detect Windows Authenticode signing" step checks six secrets (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_ARTIFACT_SIGNING_ENDPOINT`, `AZURE_ARTIFACT_SIGNING_ACCOUNT`, `AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE`). With none set (forks, unsigned builds) it warns and the build is unchanged; with only some set the Windows job fails, so a half-configured setup cannot ship unsigned installers silently. With all of them, `artifact-signing-cli` 0.12.0 is installed (`cargo install --locked`), and a temporary Tauri config passed with `tauri build --config` sets `bundle.windows.signCommand` (object form, `%1` = file), so Tauri signs the app exe, bundled binaries and every installer (MSI on x64 and ARM64, NSIS on x64) before writing the updater `.sig`. `tauri.windows.conf.json` and local builds are untouched. `cc-switch-cli.exe` is signed with the same CLI before it is zipped. A "Verify Windows Authenticode signatures" step runs `Get-AuthenticodeSignature` on the release MSI, the bundle installers, `cc-switch.exe` (which is also the portable zip) and `cc-switch-cli.exe`, and fails the job if any is not `Valid` while signing is on (it only prints the statuses otherwise). Required secrets, the needed Azure role and a manual check are documented in `docs/release-signing.md`. Validated with `@action-validator/cli` (schema) and actionlint 1.7.7 (no new findings; it only flags the pre-existing `windows-11-arm` runner label as unknown to that version). **Remaining:** add the secrets to the `release` environment and cut a release; the acceptance check (`Valid` on the release artifacts) then runs in CI. Not verified here: an actual signing run (no Windows runner or Azure account in this environment), and whether the `windows-11-arm` image ships Azure CLI, .NET and `signtool` (needed by `artifact-signing-cli`).
 **Type** infra · **Priority** P2 · **Size** M
 `release.yml` has no Authenticode step, so the MSI/NSIS installers ship unsigned and trigger SmartScreen warnings. Use Azure Trusted Signing or an EV certificate through `signCommand` in `tauri.windows.conf.json`, for both x64 and ARM64.
 **Acceptance criteria**: `Get-AuthenticodeSignature` reports `Valid` on the release artifacts.
