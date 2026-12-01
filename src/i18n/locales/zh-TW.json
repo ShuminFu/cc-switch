@@ -963,7 +963,7 @@
     },
     "keychainSecrets": {
       "label": "將 API Key 與權杖存入系統鑰匙圈",
-      "hint": "把 API Key 與權杖（供應商、統一供應商、MCP 伺服器的環境變數與請求標頭，以及路由接管期間保存的原始 live 設定）從本機資料庫移到 macOS 鑰匙圈、Windows 認證管理員或 Secret Service（Linux），資料庫中只保留 secret:// 參照；關閉後會把金鑰移回資料庫。本機 SQL 匯出與備份保留參照，只能在本機還原；如需把金鑰帶到其他裝置，請使用設定了密語的同步。",
+      "hint": "把 API Key 與權杖（供應商、統一供應商、MCP 伺服器的環境變數與請求標頭，以及路由接管期間保存的原始 live 設定）從本機資料庫移到 macOS 鑰匙圈、Windows 認證管理員或 Secret Service（Linux），資料庫中只保留 secret:// 參照；關閉後會把金鑰移回資料庫。本機 SQL 匯出與備份保留參照，只能在本機還原；如需把金鑰帶到其他裝置，請使用設定了密語的同步。沒有可用鑰匙圈時（例如無介面 Linux），改用設定資料夾中的加密檔案。",
       "status": "鑰匙圈中 {{keychain}} 個金鑰，資料庫中 {{database}} 個",
       "migrated": "已將 {{count}} 個金鑰移入系統鑰匙圈",
       "restored": "已將 {{count}} 個金鑰移回資料庫",
@@ -974,7 +974,11 @@
       "scrubHint": "開啟鑰匙圈儲存之前產生的備份（以及舊版 config.json.migrated）可能仍含明文金鑰。此操作會把它們替換為鑰匙圈參照，備份在本機仍可還原。開啟後也會自動執行一次。",
       "scrubbed": "已替換 {{files}} 個備份檔案中的 {{count}} 個明文金鑰",
       "scrubPartial": "{{count}} 個檔案仍含明文金鑰：{{names}}",
-      "scrubFailed": "清理舊備份失敗"
+      "scrubFailed": "清理舊備份失敗",
+      "backendKeychain": "儲存位置：系統鑰匙圈",
+      "backendFile": "沒有可用的系統鑰匙圈，金鑰保存在 CC Switch 設定資料夾中的加密檔案裡。這樣資料庫、備份與同步上傳中都不含金鑰，但以你的使用者身分執行的程式仍可讀取它們。",
+      "fileEntries": "加密檔案中有 {{count}} 個值（超過 1 KiB 的值一律存放在這裡）",
+      "fileError": "無法讀取加密金鑰檔案：{{error}}"
     },
     "syncCategories": {
       "label": "同步內容",
@@ -3562,7 +3566,9 @@
       "autoLaunchUnknown": "無法檢查開機自動啟動的註冊狀態",
       "singleInstanceNoBus": "沒有 D-Bus 工作階段匯流排：再次開啟 CC Switch 會啟動第二個執行個體",
       "windowOffscreen": "視窗不在任何已連接的螢幕上",
-      "backupPlaintextSecrets": "已開啟鑰匙圈儲存，但舊備份中仍有明文 API 金鑰：{{detail}}"
+      "backupPlaintextSecrets": "已開啟鑰匙圈儲存，但舊備份中仍有明文 API 金鑰：{{detail}}",
+      "secretStorageFileFallback": "沒有可用的系統鑰匙圈：{{detail}} 個 API 金鑰保存在加密金鑰檔案中",
+      "secretVaultUnreadable": "無法讀取加密金鑰檔案，其中保存的金鑰無法使用"
     },
     "fixes": {
       "chmod600": "收緊權限（chmod 600）",

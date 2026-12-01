@@ -71,6 +71,17 @@ pub(crate) async fn build_report(app: &AppHandle, state: &AppState) -> DoctorRep
                 .into_iter()
                 .map(|a| (a.file, a.secrets))
                 .collect(),
+            secret_storage: {
+                let keychain_mode = db.secrets_in_keychain_enabled();
+                let info = db.secrets.backend_info(keychain_mode);
+                doctor::SecretStorageInputs {
+                    keychain_mode,
+                    backend: info.active,
+                    file_path: info.file_path.map(|p| p.display().to_string()),
+                    file_entries: info.file_entries,
+                    file_error: info.file_error,
+                }
+            },
         };
         checks.extend(doctor::collect_runtime_checks(&inputs));
 

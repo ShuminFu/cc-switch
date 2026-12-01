@@ -17,7 +17,8 @@ const STATUS_KEY = ["secretStorageStatus"] as const;
 
 /**
  * 供应商 API Key 存入系统钥匙串（FEAT-12）：开启时把数据库中的密钥迁移到
- * macOS 钥匙串 / Windows 凭据管理器 / Secret Service，关闭时移回数据库。
+ * macOS 钥匙串 / Windows 凭据管理器 / Secret Service（都不可用时改用配置目录中的
+ * 加密文件，超过 1 KiB 的值也总是放在那里），关闭时移回数据库。
  */
 export function KeychainSecretsField() {
   const { t } = useTranslation();
@@ -125,6 +126,35 @@ export function KeychainSecretsField() {
           {t("settings.keychainSecrets.status", {
             keychain: status.keychainSecrets,
             database: status.databaseSecrets,
+          })}
+        </p>
+      ) : null}
+      {status?.enabled && status.backend ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="secret-storage-backend"
+        >
+          {status.backend === "encryptedFile"
+            ? t("settings.keychainSecrets.backendFile")
+            : t("settings.keychainSecrets.backendKeychain")}
+        </p>
+      ) : null}
+      {status && status.fileSecrets > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {t("settings.keychainSecrets.fileEntries", {
+            count: status.fileSecrets,
+          })}
+          {status.filePath ? (
+            <span className="block break-all font-mono">
+              {status.filePath}
+            </span>
+          ) : null}
+        </p>
+      ) : null}
+      {status?.fileError ? (
+        <p className="break-all text-xs text-destructive">
+          {t("settings.keychainSecrets.fileError", {
+            error: status.fileError,
           })}
         </p>
       ) : null}

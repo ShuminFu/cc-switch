@@ -963,7 +963,7 @@
     },
     "keychainSecrets": {
       "label": "Store API keys and tokens in the system keychain",
-      "hint": "Moves API keys and tokens (providers, universal providers, MCP server env values and headers, and the original live configs saved while routing takeover is on) out of the local database into macOS Keychain, Windows Credential Manager or the Secret Service (Linux). The database then only holds secret:// references. Turning it off moves the keys back. Local SQL exports and backups keep the references, so they only restore on this device; use sync with a passphrase to move keys to another device.",
+      "hint": "Moves API keys and tokens (providers, universal providers, MCP server env values and headers, and the original live configs saved while routing takeover is on) out of the local database into macOS Keychain, Windows Credential Manager or the Secret Service (Linux). The database then only holds secret:// references. Turning it off moves the keys back. Local SQL exports and backups keep the references, so they only restore on this device; use sync with a passphrase to move keys to another device. Without a usable keychain (for example headless Linux), an encrypted file in the config folder is used instead.",
       "status": "{{keychain}} key(s) in the keychain, {{database}} in the database",
       "migrated": "Moved {{count}} key(s) into the system keychain",
       "restored": "Moved {{count}} key(s) back into the database",
@@ -974,7 +974,11 @@
       "scrubHint": "Backups made before keychain storage was turned on (and the legacy config.json.migrated) can still contain plaintext keys. This replaces them with keychain references; the backups stay restorable on this device. It also runs once automatically.",
       "scrubbed": "Replaced {{count}} plaintext key(s) in {{files}} backup file(s)",
       "scrubPartial": "{{count}} file(s) still contain plaintext keys: {{names}}",
-      "scrubFailed": "Could not scrub old backups"
+      "scrubFailed": "Could not scrub old backups",
+      "backendKeychain": "Stored in the system keychain",
+      "backendFile": "No system keychain is available, so keys are kept in an encrypted file in the CC Switch config folder. That keeps them out of the database, backups and sync uploads, but programs running under your user account can still read them.",
+      "fileEntries": "{{count}} value(s) in the encrypted file (values over 1 KiB always go there)",
+      "fileError": "The encrypted secrets file cannot be read: {{error}}"
     },
     "syncCategories": {
       "label": "What to sync",
@@ -3562,7 +3566,9 @@
       "autoLaunchUnknown": "Could not check the launch-at-login registration",
       "singleInstanceNoBus": "No D-Bus session bus: opening CC Switch twice starts a second copy",
       "windowOffscreen": "The window is outside every connected monitor",
-      "backupPlaintextSecrets": "{{detail}} plaintext API key(s) remain in old backups while keychain storage is on"
+      "backupPlaintextSecrets": "{{detail}} plaintext API key(s) remain in old backups while keychain storage is on",
+      "secretStorageFileFallback": "No system keychain is available: {{detail}} API key(s) are kept in the encrypted secrets file",
+      "secretVaultUnreadable": "The encrypted secrets file cannot be read; keys stored in it cannot be used"
     },
     "fixes": {
       "chmod600": "Restrict (chmod 600)",

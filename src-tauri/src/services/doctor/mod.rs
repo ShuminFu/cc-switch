@@ -245,6 +245,22 @@ pub struct RuntimeInputs {
     /// Old backups / `config.json.migrated` that still hold plaintext keys
     /// while keychain mode is on: (file, secret count). FEAT-12.
     pub archived_plaintext_secrets: Vec<(String, usize)>,
+    /// Where the secret vault keeps values (FEAT-12).
+    pub secret_storage: SecretStorageInputs,
+}
+
+/// Secret vault state for the Doctor (FEAT-12).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SecretStorageInputs {
+    /// "Store API keys in the system keychain" is on.
+    pub keychain_mode: bool,
+    pub backend: Option<crate::services::secret_backends::SecretBackend>,
+    /// The encrypted file.
+    pub file_path: Option<String>,
+    /// Values in the encrypted file.
+    pub file_entries: usize,
+    /// Why the encrypted file cannot be read.
+    pub file_error: Option<String>,
 }
 
 /// A provider whose circuit breaker considers it unhealthy.
@@ -431,6 +447,35 @@ pub fn collect_runtime_checks(inputs: &RuntimeInputs) -> Vec<DoctorCheck> {
         );
     }
 
+    let vault = &inputs.secret_storage;
+    if let Some(error) = &vault.file_error {
+        let mut check = DoctorCheck::new(
+            "config.secrets.vaultUnreadable",
+            C::Config,
+            S::Error,
+            "secretVaultUnreadable",
+        )
+        .detail(error);
+        if let Some(path) = &vault.file_path {
+            check = check.target(path.clone()).fixes(&[DoctorFix::OpenFolder]);
+        }
+        checks.push(check);
+    } else if vault.keychain_mode
+        && vault.backend == Some(crate::services::secret_backends::SecretBackend::EncryptedFile)
+    {
+        let mut check = DoctorCheck::new(
+            "config.secrets.fileFallback",
+            C::Config,
+            S::Info,
+            "secretStorageFileFallback",
+        )
+        .detail(vault.file_entries.to_string());
+        if let Some(path) = &vault.file_path {
+            check = check.target(path.clone()).fixes(&[DoctorFix::OpenFolder]);
+        }
+        checks.push(check);
+    }
+
     for issue in &inputs.session_scan_issues {
         checks.push(
             DoctorCheck::new(
@@ -512,7 +557,44 @@ mod tests {
             unhealthy_providers: Vec::new(),
             session_scan_issues: Vec::new(),
             archived_plaintext_secrets: Vec::new(),
+            secret_storage: SecretStorageInputs::default(),
         }
+    }
+
+    #[test]
+    fn secret_storage_backend_is_reported() {
+        use crate::services::secret_backends::SecretBackend;
+        let mut inputs = empty_inputs();
+        inputs.secret_storage = SecretStorageInputs {
+            keychain_mode: true,
+            backend: Some(SecretBackend::Keychain),
+            file_path: None,
+            file_entries: 0,
+            file_error: None,
+        };
+        assert!(collect_runtime_checks(&inputs).is_empty());
+
+        inputs.secret_storage.backend = Some(SecretBackend::EncryptedFile);
+        inputs.secret_storage.file_path = Some("/home/u/.cc-switch/secret-vault.bin".into());
+        inputs.secret_storage.file_entries = 4;
+        let checks = collect_runtime_checks(&inputs);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].code, "secretStorageFileFallback");
+        assert_eq!(checks[0].severity, DoctorSeverity::Info);
+        assert_eq!(checks[0].detail.as_deref(), Some("4"));
+        assert_eq!(
+            checks[0].target.as_deref(),
+            Some("/home/u/.cc-switch/secret-vault.bin")
+        );
+
+        // Mode off: the fallback is not news, but a broken file always is.
+        inputs.secret_storage.keychain_mode = false;
+        assert!(collect_runtime_checks(&inputs).is_empty());
+        inputs.secret_storage.file_error = Some("corrupted".into());
+        let checks = collect_runtime_checks(&inputs);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].code, "secretVaultUnreadable");
+        assert_eq!(checks[0].severity, DoctorSeverity::Error);
     }
 
     #[test]

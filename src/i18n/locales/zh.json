@@ -963,7 +963,7 @@
     },
     "keychainSecrets": {
       "label": "将 API Key 与令牌存入系统钥匙串",
-      "hint": "把 API Key 与令牌（供应商、统一供应商、MCP 服务器的环境变量和请求头，以及路由接管期间保存的原始 live 配置）从本地数据库移到 macOS 钥匙串、Windows 凭据管理器或 Secret Service（Linux），数据库中只保留 secret:// 引用；关闭后会把密钥移回数据库。本地 SQL 导出和备份保留引用，只能在本机恢复；如需把密钥带到其他设备，请使用设置了口令的同步。",
+      "hint": "把 API Key 与令牌（供应商、统一供应商、MCP 服务器的环境变量和请求头，以及路由接管期间保存的原始 live 配置）从本地数据库移到 macOS 钥匙串、Windows 凭据管理器或 Secret Service（Linux），数据库中只保留 secret:// 引用；关闭后会把密钥移回数据库。本地 SQL 导出和备份保留引用，只能在本机恢复；如需把密钥带到其他设备，请使用设置了口令的同步。没有可用钥匙串时（例如无界面 Linux），改用配置目录中的加密文件。",
       "status": "钥匙串中 {{keychain}} 个密钥，数据库中 {{database}} 个",
       "migrated": "已将 {{count}} 个密钥移入系统钥匙串",
       "restored": "已将 {{count}} 个密钥移回数据库",
@@ -974,7 +974,11 @@
       "scrubHint": "开启钥匙串存储之前生成的备份（以及旧版 config.json.migrated）可能仍含明文密钥。此操作把它们替换为钥匙串引用，备份在本机仍可恢复。开启后也会自动执行一次。",
       "scrubbed": "已替换 {{files}} 个备份文件中的 {{count}} 个明文密钥",
       "scrubPartial": "{{count}} 个文件仍含明文密钥：{{names}}",
-      "scrubFailed": "清理旧备份失败"
+      "scrubFailed": "清理旧备份失败",
+      "backendKeychain": "存储位置：系统钥匙串",
+      "backendFile": "没有可用的系统钥匙串，密钥保存在 CC Switch 配置目录中的加密文件里。这样数据库、备份和同步上传中都不含密钥，但以你的用户身份运行的程序仍可读取它们。",
+      "fileEntries": "加密文件中有 {{count}} 个值（超过 1 KiB 的值总是存放在这里）",
+      "fileError": "无法读取加密密钥文件：{{error}}"
     },
     "syncCategories": {
       "label": "同步内容",
@@ -3562,7 +3566,9 @@
       "autoLaunchUnknown": "无法检查开机自启注册状态",
       "singleInstanceNoBus": "没有 D-Bus 会话总线：再次打开 CC Switch 会启动第二个实例",
       "windowOffscreen": "窗口不在任何已连接的显示器上",
-      "backupPlaintextSecrets": "已开启钥匙串存储，但旧备份中仍有明文 API 密钥：{{detail}}"
+      "backupPlaintextSecrets": "已开启钥匙串存储，但旧备份中仍有明文 API 密钥：{{detail}}",
+      "secretStorageFileFallback": "没有可用的系统钥匙串：{{detail}} 个 API 密钥保存在加密密钥文件中",
+      "secretVaultUnreadable": "无法读取加密密钥文件，其中保存的密钥无法使用"
     },
     "fixes": {
       "chmod600": "收紧权限（chmod 600）",
