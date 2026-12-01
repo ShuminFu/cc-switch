@@ -432,6 +432,8 @@ pub(crate) struct SqliteSessionHooks {
     pub load_messages: fn(&str) -> Result<Vec<crate::session_manager::SessionMessage>, String>,
     /// `(session id, source path)`.
     pub delete: fn(&str, &str) -> Result<bool, String>,
+    /// The database a `sqlite:` source must point into (FEAT-16 export).
+    pub db_path: fn() -> PathBuf,
 }
 
 /// An extra file the health check parses: `(check id, path)`.

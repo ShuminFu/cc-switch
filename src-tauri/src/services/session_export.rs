@@ -115,6 +115,20 @@ pub fn render(
     }
 }
 
+/// Writes an export file readable only by the user: 0600, also when it
+/// replaces an existing file (session content can hold secrets the redaction
+/// did not recognise).
+pub fn write_export_file(path: &std::path::Path, text: &str) -> Result<(), crate::error::AppError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| crate::error::AppError::io(parent, e))?;
+    }
+    crate::config::atomic_write_with(
+        path,
+        text.as_bytes(),
+        crate::config::NewFileMode::AlwaysPrivate,
+    )
+}
+
 /// A file name for the save dialog: the title's safe characters, else the id.
 pub fn default_file_name(meta: &SessionExportMeta, format: SessionExportFormat) -> String {
     let base: String = meta
@@ -203,5 +217,23 @@ mod tests {
             default_file_name(&untitled, SessionExportFormat::Json),
             "session.json"
         );
+    }
+
+    /// FEAT-16: exports are written owner-only, also over an existing file.
+    #[cfg(unix)]
+    #[test]
+    fn export_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("out").join("session.md");
+        write_export_file(&path, "hello").expect("write");
+        let mode = std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        write_export_file(&path, "again").expect("rewrite");
+        let mode = std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "again");
     }
 }

@@ -14,7 +14,7 @@ use super::utils::{
 
 const PROVIDER_ID: &str = "hermes";
 
-fn get_hermes_db_path() -> PathBuf {
+pub(crate) fn get_hermes_db_path() -> PathBuf {
     get_hermes_dir().join("state.db")
 }
 

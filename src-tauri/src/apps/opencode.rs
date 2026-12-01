@@ -62,6 +62,7 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         sqlite: Some(SqliteSessionHooks {
             load_messages: crate::session_manager::providers::opencode::load_messages_sqlite,
             delete: crate::session_manager::providers::opencode::delete_session_sqlite,
+            db_path: crate::session_manager::providers::opencode::get_opencode_db_path,
         }),
     }),
     subscription_quota: None,

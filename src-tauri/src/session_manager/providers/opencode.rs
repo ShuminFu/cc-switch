@@ -29,7 +29,7 @@ pub(crate) fn get_opencode_data_dir() -> PathBuf {
     get_opencode_base_dir().join("storage")
 }
 
-fn get_opencode_db_path() -> PathBuf {
+pub(crate) fn get_opencode_db_path() -> PathBuf {
     get_opencode_base_dir().join("opencode.db")
 }
 

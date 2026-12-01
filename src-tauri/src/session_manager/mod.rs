@@ -135,6 +135,17 @@ fn delete_session_with_roots(
     source_path: &Path,
     roots: &[PathBuf],
 ) -> Result<bool, String> {
+    let (root, source) = resolve_under_roots(provider_id, source_path, roots)?;
+    (hooks.delete)(&root, &source, session_id)
+}
+
+/// The canonical `(root, source)` when `source_path` lives under one of the
+/// app's session `roots`; an error otherwise.
+fn resolve_under_roots(
+    provider_id: &str,
+    source_path: &Path,
+    roots: &[PathBuf],
+) -> Result<(PathBuf, PathBuf), String> {
     let validated_source = canonicalize_existing_path(source_path, "session source")?;
 
     let mut saw_existing_root = false;
@@ -146,7 +157,7 @@ fn delete_session_with_roots(
         saw_existing_root = true;
         let validated_root = canonicalize_existing_path(root, "session root")?;
         if validated_source.starts_with(&validated_root) {
-            return (hooks.delete)(&validated_root, &validated_source, session_id);
+            return Ok((validated_root, validated_source));
         }
     }
 
@@ -164,6 +175,44 @@ fn delete_session_with_roots(
         "Session source path is outside provider roots: {}",
         source_path.display()
     ))
+}
+
+/// FEAT-16: the messages of a session that is about to be exported. Like
+/// delete, the source must be one of the app's own sessions: a file under
+/// its session roots, or a reference into its own session database.
+pub fn load_messages_for_export(
+    provider_id: &str,
+    source_path: &str,
+) -> Result<Vec<SessionMessage>, String> {
+    let hooks = session_hooks(provider_id)?;
+    let roots = (hooks.roots)();
+    load_messages_for_export_with_roots(&hooks, provider_id, source_path, &roots)
+}
+
+fn load_messages_for_export_with_roots(
+    hooks: &SessionHooks,
+    provider_id: &str,
+    source_path: &str,
+    roots: &[PathBuf],
+) -> Result<Vec<SessionMessage>, String> {
+    if let Some(rest) = source_path.strip_prefix("sqlite:") {
+        let sqlite = hooks
+            .sqlite
+            .ok_or_else(|| format!("Provider {provider_id} has no session database"))?;
+        let db = (sqlite.db_path)();
+        let db = db.to_string_lossy();
+        let in_own_db = rest
+            .strip_prefix(db.as_ref())
+            .is_some_and(|tail| tail.starts_with(':') || tail.starts_with('#'));
+        if !in_own_db {
+            return Err(format!(
+                "Session source is not in the {provider_id} session database"
+            ));
+        }
+        return (sqlite.load_messages)(source_path);
+    }
+    let (_, source) = resolve_under_roots(provider_id, Path::new(source_path), roots)?;
+    (hooks.load_messages)(&source)
 }
 
 fn canonicalize_existing_path(path: &Path, label: &str) -> Result<PathBuf, String> {
@@ -280,6 +329,58 @@ mod tests {
 
         assert!(deleted);
         assert!(!source.exists());
+    }
+
+    /// FEAT-16: export reads only sessions under the app's roots.
+    #[test]
+    fn export_rejects_source_outside_provider_roots() {
+        let base = tempdir().expect("base");
+        let root = base.path().join("sessions");
+        let outside = base.path().join("elsewhere");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::create_dir_all(&outside).expect("outside");
+        let inside = root.join("session.jsonl");
+        write_codex_session(&inside, "inside");
+        let foreign = outside.join("secrets.jsonl");
+        write_codex_session(&foreign, "foreign");
+        let roots = [root.clone()];
+        let load = |source: &Path| {
+            load_messages_for_export_with_roots(
+                &codex_hooks(),
+                "codex",
+                &source.to_string_lossy(),
+                &roots,
+            )
+        };
+
+        assert!(!load(&inside).expect("inside root").is_empty());
+        let err = load(&foreign).expect_err("outside root");
+        assert!(err.contains("outside provider roots"), "{err}");
+        // `..` cannot climb out of the root either.
+        let climbing = root.join("..").join("elsewhere").join("secrets.jsonl");
+        assert!(load(&climbing).is_err());
+    }
+
+    /// FEAT-16: a `sqlite:` source must point into the app's own database.
+    #[test]
+    fn export_rejects_foreign_sqlite_database() {
+        let hooks = session_hooks("opencode").expect("opencode");
+        let err = load_messages_for_export_with_roots(
+            &hooks,
+            "opencode",
+            "sqlite:/tmp/elsewhere/other.db:ses_1",
+            &[],
+        )
+        .expect_err("foreign db");
+        assert!(err.contains("session database"), "{err}");
+        let err = load_messages_for_export_with_roots(
+            &codex_hooks(),
+            "codex",
+            "sqlite:/tmp/x.db:ses_1",
+            &[],
+        )
+        .expect_err("codex has no db");
+        assert!(err.contains("no session database"), "{err}");
     }
 
     #[test]

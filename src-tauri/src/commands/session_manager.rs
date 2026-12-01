@@ -71,9 +71,10 @@ pub async fn export_session_to_file<R: tauri::Runtime>(
     let path = path.to_string();
     let out_path = path.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let messages = session_manager::load_messages(&meta.provider_id, &sourcePath)?;
+        // Same root check as delete: only the app's own sessions.
+        let messages = session_manager::load_messages_for_export(&meta.provider_id, &sourcePath)?;
         let text = session_export::render(&meta, &messages, format);
-        crate::config::write_text_file(std::path::Path::new(&out_path), &text)
+        session_export::write_export_file(std::path::Path::new(&out_path), &text)
             .map_err(|e| e.to_string())
     })
     .await
