@@ -1046,6 +1046,11 @@
       "sources": "下载来源",
       "run": "运行",
       "previewFailed": "无法生成安装命令"
+    },
+    "search": {
+      "label": "搜索设置",
+      "placeholder": "搜索设置…",
+      "noResults": "没有匹配的设置"
     }
   },
   "apps": {
@@ -1779,7 +1784,10 @@
     "exportAs": "将筛选后的日志导出为 {{format}}",
     "exportDone": "已导出 {{count}} 条请求日志",
     "exportFailed": "导出失败",
-    "openRequestDetail": "查看 {{model}} 请求的详情"
+    "openRequestDetail": "查看 {{model}} 请求的详情",
+    "viewAsTable": "以表格查看",
+    "viewAsChart": "以图表查看",
+    "trendsChartSummary_other": "{{range}} 的用量趋势图，共 {{count}} 个数据点。可通过“以表格查看”读取数值。"
   },
   "usageScript": {
     "title": "配置用量查询",
@@ -3244,7 +3252,13 @@
     "copy": "复制",
     "showSecret": "显示",
     "hideSecret": "隐藏",
-    "fullScreenPanelDescription": "按 Esc 或返回按钮即可返回。"
+    "fullScreenPanelDescription": "按 Esc 或返回按钮即可返回。",
+    "fallbackModel": "备用模型 {{index}}",
+    "modelVariant": "模型变体",
+    "claudeDesktopRoute": "Claude Desktop 本地路由",
+    "failoverToggle": "自动故障转移",
+    "proxyTakeover": "此应用的代理接管",
+    "appSwitcher": "应用"
   },
   "validation": {
     "commandRequired": "stdio 类型需填写 command",

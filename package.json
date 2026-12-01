@@ -18,7 +18,7 @@
     "lint": "node scripts/eslint-baseline.mjs",
     "lint:baseline": "node scripts/eslint-baseline.mjs --update",
     "test:coverage": "vitest run --coverage",
-    "check:a11y": "node scripts/check-icon-buttons.mjs && node scripts/check-dialog-descriptions.mjs",
+    "check:a11y": "node scripts/check-icon-buttons.mjs && node scripts/check-dialog-descriptions.mjs && node scripts/check-form-control-labels.mjs",
     "check:test-sleeps": "node scripts/check-test-sleeps.mjs",
     "check:all": "node scripts/check-all.mjs",
     "test:e2e:smoke": "node tests/e2e/smoke.mjs",

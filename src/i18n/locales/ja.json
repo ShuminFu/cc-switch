@@ -1046,6 +1046,11 @@
       "sources": "ダウンロード元",
       "run": "実行",
       "previewFailed": "インストールコマンドを準備できませんでした"
+    },
+    "search": {
+      "label": "設定を検索",
+      "placeholder": "設定を検索…",
+      "noResults": "一致する設定はありません"
     }
   },
   "apps": {
@@ -1779,7 +1784,10 @@
     "exportAs": "絞り込んだログを {{format}} でエクスポート",
     "exportDone": "{{count}} 件のリクエストログをエクスポートしました",
     "exportFailed": "エクスポートに失敗しました",
-    "openRequestDetail": "{{model}} リクエストの詳細を表示"
+    "openRequestDetail": "{{model}} リクエストの詳細を表示",
+    "viewAsTable": "表で表示",
+    "viewAsChart": "グラフで表示",
+    "trendsChartSummary_other": "{{range}} の使用量推移グラフ（{{count}} 件のデータ）。値は「表で表示」で確認できます。"
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -3244,7 +3252,13 @@
     "copy": "コピー",
     "showSecret": "表示",
     "hideSecret": "非表示",
-    "fullScreenPanelDescription": "Esc キーまたは戻るボタンで戻ります。"
+    "fullScreenPanelDescription": "Esc キーまたは戻るボタンで戻ります。",
+    "fallbackModel": "フォールバックモデル {{index}}",
+    "modelVariant": "モデルバリアント",
+    "claudeDesktopRoute": "Claude Desktop ローカルルート",
+    "failoverToggle": "自動フェイルオーバー",
+    "proxyTakeover": "このアプリのプロキシ引き継ぎ",
+    "appSwitcher": "アプリ"
   },
   "validation": {
     "commandRequired": "stdio タイプには command が必要です",

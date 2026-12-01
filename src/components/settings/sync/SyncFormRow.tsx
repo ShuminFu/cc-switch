@@ -21,7 +21,7 @@ export function SyncFormRow({
       <label className="w-40 text-xs font-medium text-foreground shrink-0">
         {label}
         {hint && (
-          <span className="block text-[10px] font-normal text-muted-foreground">
+          <span className="block text-[11px] font-normal text-muted-foreground">
             {hint}
           </span>
         )}

@@ -104,7 +104,7 @@ export const SessionMessageItem = memo(function SessionMessageItem({
             <>
               <ChevronDown className="size-3" />
               {t("sessionManager.expandContent")}
-              <span className="text-muted-foreground/60">
+              <span className="text-muted-foreground/70">
                 ({Math.round(message.content.length / 1000)}k)
               </span>
             </>

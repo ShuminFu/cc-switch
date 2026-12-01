@@ -74,6 +74,7 @@ export function RectifierConfigPanel() {
           </p>
         </div>
         <Switch
+          aria-label={t("settings.advanced.rectifier.enabled")}
           checked={config.enabled}
           onCheckedChange={(checked) => handleChange({ enabled: checked })}
         />
@@ -91,6 +92,7 @@ export function RectifierConfigPanel() {
             </p>
           </div>
           <Switch
+            aria-label={t("settings.advanced.rectifier.thinkingSignature")}
             checked={config.requestThinkingSignature}
             disabled={!config.enabled}
             onCheckedChange={(checked) =>
@@ -106,6 +108,7 @@ export function RectifierConfigPanel() {
             </p>
           </div>
           <Switch
+            aria-label={t("settings.advanced.rectifier.thinkingBudget")}
             checked={config.requestThinkingBudget}
             disabled={!config.enabled}
             onCheckedChange={(checked) =>
@@ -121,6 +124,7 @@ export function RectifierConfigPanel() {
             </p>
           </div>
           <Switch
+            aria-label={t("settings.advanced.rectifier.mediaFallback")}
             checked={config.requestMediaFallback}
             disabled={!config.enabled}
             onCheckedChange={(checked) =>
@@ -136,6 +140,7 @@ export function RectifierConfigPanel() {
             </p>
           </div>
           <Switch
+            aria-label={t("settings.advanced.rectifier.mediaHeuristic")}
             checked={config.requestMediaHeuristic}
             disabled={!config.enabled || !config.requestMediaFallback}
             onCheckedChange={(checked) =>
@@ -161,6 +166,7 @@ export function RectifierConfigPanel() {
               <Label>{t("settings.advanced.optimizer.enabled")}</Label>
             </div>
             <Switch
+              aria-label={t("settings.advanced.optimizer.enabled")}
               checked={optimizerConfig.enabled}
               onCheckedChange={(checked) =>
                 handleOptimizerChange({ enabled: checked })
@@ -181,6 +187,7 @@ export function RectifierConfigPanel() {
                 </p>
               </div>
               <Switch
+                aria-label={t("settings.advanced.optimizer.thinkingOptimizer")}
                 checked={optimizerConfig.thinkingOptimizer}
                 disabled={!optimizerConfig.enabled}
                 onCheckedChange={(checked) =>
@@ -197,6 +204,7 @@ export function RectifierConfigPanel() {
                 </p>
               </div>
               <Switch
+                aria-label={t("settings.advanced.optimizer.cacheInjection")}
                 checked={optimizerConfig.cacheInjection}
                 disabled={!optimizerConfig.enabled}
                 onCheckedChange={(checked) =>

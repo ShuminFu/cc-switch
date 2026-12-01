@@ -402,7 +402,7 @@ export function RequestLogTable({
                           })()}
                           {(log.cacheReadTokens > 0 ||
                             log.cacheCreationTokens > 0) && (
-                            <div className="text-[10px] text-muted-foreground whitespace-nowrap">
+                            <div className="text-[11px] text-muted-foreground whitespace-nowrap">
                               {[
                                 log.cacheReadTokens > 0 &&
                                   `R${fmtInt(log.cacheReadTokens, locale)}`,

@@ -9,6 +9,7 @@ import i18n, { i18nReady } from "./i18n";
 import { reportError } from "@/lib/log";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/components/theme-provider";
+import { AppMotionConfig } from "@/components/app/AppMotionConfig";
 import { queryClient } from "@/lib/query";
 import { Toaster } from "@/components/ui/sonner";
 import { listen } from "@tauri-apps/api/event";
@@ -110,7 +111,9 @@ async function bootstrap() {
       <QueryClientProvider client={queryClient}>
         <ThemeProvider defaultTheme="system" storageKey="cc-switch-theme">
           <UpdateProvider>
-            <App />
+            <AppMotionConfig>
+              <App />
+            </AppMotionConfig>
             <Toaster />
           </UpdateProvider>
         </ThemeProvider>

@@ -650,7 +650,9 @@ function CodexFormFieldsImpl({
                       )
                     }
                   >
-                    <SelectTrigger>
+                    <SelectTrigger
+                      aria-label={t("codexConfig.promptCacheRoutingLabel")}
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

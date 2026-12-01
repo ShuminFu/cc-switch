@@ -319,7 +319,7 @@ export function HermesFormFields({
                 {/* Role badge — first entry is the default written to model.default on switch */}
                 <div className="flex items-center">
                   <span
-                    className={`text-[10px] font-medium px-1.5 py-0.5 rounded-sm ${
+                    className={`text-[11px] font-medium px-1.5 py-0.5 rounded-sm ${
                       index === 0
                         ? "bg-blue-500/15 text-blue-600 dark:text-blue-400"
                         : "bg-muted text-muted-foreground"

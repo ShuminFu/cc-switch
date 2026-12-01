@@ -29,7 +29,10 @@ export function WebdavForm({ state }: { state: WebdavSyncState }) {
             onValueChange={state.handlePresetChange}
             disabled={isLoading}
           >
-            <SelectTrigger className="text-xs flex-1">
+            <SelectTrigger
+              aria-label={t("settings.webdavSync.presets.label")}
+              className="text-xs flex-1"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

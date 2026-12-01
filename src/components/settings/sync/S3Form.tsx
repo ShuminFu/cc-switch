@@ -28,7 +28,10 @@ export function S3Form({ state }: { state: S3SyncState }) {
             onValueChange={state.handlePresetChange}
             disabled={isLoading}
           >
-            <SelectTrigger className="text-xs flex-1">
+            <SelectTrigger
+              aria-label={t("settings.s3Sync.presets.label")}
+              className="text-xs flex-1"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

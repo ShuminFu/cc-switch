@@ -55,6 +55,7 @@ export function LogConfigPanel() {
           </p>
         </div>
         <Switch
+          aria-label={t("settings.advanced.logConfig.enabled")}
           checked={config.enabled}
           onCheckedChange={(checked) => handleChange({ enabled: checked })}
         />
@@ -74,7 +75,10 @@ export function LogConfigPanel() {
             handleChange({ level: value as LogConfig["level"] })
           }
         >
-          <SelectTrigger className="w-[120px]">
+          <SelectTrigger
+            aria-label={t("settings.advanced.logConfig.level")}
+            className="w-[120px]"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

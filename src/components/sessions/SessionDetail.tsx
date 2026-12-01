@@ -360,7 +360,7 @@ export function SessionDetail({
                     </div>
                   ) : messages.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
-                      <MessageSquare className="size-8 text-muted-foreground/50 mb-2" />
+                      <MessageSquare className="size-8 text-muted-foreground/70 mb-2" />
                       <p className="text-sm text-muted-foreground">
                         {t("sessionManager.emptySession")}
                       </p>

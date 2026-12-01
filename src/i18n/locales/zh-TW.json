@@ -1046,6 +1046,11 @@
       "sources": "下載來源",
       "run": "執行",
       "previewFailed": "無法產生安裝命令"
+    },
+    "search": {
+      "label": "搜尋設定",
+      "placeholder": "搜尋設定…",
+      "noResults": "沒有符合的設定"
     }
   },
   "apps": {
@@ -1779,7 +1784,10 @@
     "exportAs": "將篩選後的記錄匯出為 {{format}}",
     "exportDone": "已匯出 {{count}} 筆請求記錄",
     "exportFailed": "匯出失敗",
-    "openRequestDetail": "檢視 {{model}} 請求的詳細資料"
+    "openRequestDetail": "檢視 {{model}} 請求的詳細資料",
+    "viewAsTable": "以表格檢視",
+    "viewAsChart": "以圖表檢視",
+    "trendsChartSummary_other": "{{range}} 的用量趨勢圖，共 {{count}} 個資料點。可透過「以表格檢視」讀取數值。"
   },
   "usageScript": {
     "title": "設定用量查詢",
@@ -3244,7 +3252,13 @@
     "copy": "複製",
     "showSecret": "顯示",
     "hideSecret": "隱藏",
-    "fullScreenPanelDescription": "按 Esc 或返回按鈕即可返回。"
+    "fullScreenPanelDescription": "按 Esc 或返回按鈕即可返回。",
+    "fallbackModel": "備用模型 {{index}}",
+    "modelVariant": "模型變體",
+    "claudeDesktopRoute": "Claude Desktop 本機路由",
+    "failoverToggle": "自動故障轉移",
+    "proxyTakeover": "此應用程式的代理接管",
+    "appSwitcher": "應用程式"
   },
   "validation": {
     "commandRequired": "stdio 類型需填寫 command",

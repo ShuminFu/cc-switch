@@ -71,7 +71,24 @@ const localeSelectors = [
   },
 ];
 
-const baseSyntaxSelectors = [...queryKeySelectors, ...localeSelectors];
+// A11Y-05: an 11 px text floor, and no muted text fainter than /70
+const textStylePattern =
+  "/text-\\[(?:[0-9]|10)(?:\\.\\d+)?px\\]|text-muted-foreground.(?:[0-6]?[0-9])(?![0-9])/";
+const textStyleMessage =
+  "A11Y-05: use at least text-[11px], and no text-muted-foreground opacity below /70.";
+const textStyleSelectors = [
+  { selector: `Literal[value=${textStylePattern}]`, message: textStyleMessage },
+  {
+    selector: `TemplateElement[value.raw=${textStylePattern}]`,
+    message: textStyleMessage,
+  },
+];
+
+const baseSyntaxSelectors = [
+  ...queryKeySelectors,
+  ...localeSelectors,
+  ...textStyleSelectors,
+];
 
 export default tseslint.config(
   {

@@ -95,7 +95,10 @@ export function TerminalSettings({ value, onChange }: TerminalSettingsProps) {
         </p>
       </header>
       <Select value={currentValue} onValueChange={onChange}>
-        <SelectTrigger className="w-[200px]">
+        <SelectTrigger
+          aria-label={t("settings.terminal.title")}
+          className="w-[200px]"
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

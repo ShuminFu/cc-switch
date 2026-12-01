@@ -71,6 +71,7 @@ export function ProxyToggle({ className, activeApp }: ProxyToggleProps) {
         />
       )}
       <Switch
+        aria-label={t("a11y.proxyTakeover")}
         checked={takeoverEnabled}
         onCheckedChange={handleToggle}
         disabled={isPending}
@@ -81,7 +82,7 @@ export function ProxyToggle({ className, activeApp }: ProxyToggleProps) {
           role="status"
           data-testid="proxy-capture-indicator"
           title={t("proxy.captureActive.tooltip")}
-          className="ml-1 rounded-sm bg-red-500/15 px-1 text-[10px] font-semibold text-red-600 dark:text-red-400"
+          className="ml-1 rounded-sm bg-red-500/15 px-1 text-[11px] font-semibold text-red-600 dark:text-red-400"
         >
           {t("proxy.captureActive.badge")}
         </span>

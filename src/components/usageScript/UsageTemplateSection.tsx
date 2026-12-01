@@ -96,13 +96,13 @@ export function UsageTemplateSection({
               <code className="text-emerald-500 dark:text-emerald-400 font-mono shrink-0">
                 {"{{baseUrl}}"}
               </code>
-              <span className="text-muted-foreground/50">=</span>
+              <span className="text-muted-foreground/70">=</span>
               {effectiveScriptCredentials.baseUrl ? (
                 <code className="text-foreground/70 break-all font-mono">
                   {effectiveScriptCredentials.baseUrl}
                 </code>
               ) : (
-                <span className="text-muted-foreground/50 italic">
+                <span className="text-muted-foreground/70 italic">
                   {t("common.notSet")}
                 </span>
               )}
@@ -113,7 +113,7 @@ export function UsageTemplateSection({
               <code className="text-emerald-500 dark:text-emerald-400 font-mono shrink-0">
                 {"{{apiKey}}"}
               </code>
-              <span className="text-muted-foreground/50">=</span>
+              <span className="text-muted-foreground/70">=</span>
               {effectiveScriptCredentials.apiKey ? (
                 <>
                   {showApiKey ? (
@@ -137,7 +137,7 @@ export function UsageTemplateSection({
                   </button>
                 </>
               ) : (
-                <span className="text-muted-foreground/50 italic">
+                <span className="text-muted-foreground/70 italic">
                   {t("common.notSet")}
                 </span>
               )}

@@ -272,12 +272,12 @@ export function SyncEndpointReviewDialog({
                 {c.providerName}{" "}
                 <span className="text-muted-foreground">({c.appType})</span>
                 {c.kind === "added" && (
-                  <span className="rounded-sm bg-amber-500/15 px-1 text-[10px] text-amber-700 dark:text-amber-300">
+                  <span className="rounded-sm bg-amber-500/15 px-1 text-[11px] text-amber-700 dark:text-amber-300">
                     {t("settings.syncEndpointChanges.added")}
                   </span>
                 )}
                 {c.isCurrent && (
-                  <span className="rounded-sm bg-destructive/15 px-1 text-[10px] text-destructive">
+                  <span className="rounded-sm bg-destructive/15 px-1 text-[11px] text-destructive">
                     {t("settings.syncEndpointChanges.current")}
                   </span>
                 )}
@@ -321,7 +321,7 @@ export function SyncEndpointReviewDialog({
                 >
                   <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
                     {m.name}
-                    <span className="rounded-sm bg-amber-500/15 px-1 text-[10px] text-amber-700 dark:text-amber-300">
+                    <span className="rounded-sm bg-amber-500/15 px-1 text-[11px] text-amber-700 dark:text-amber-300">
                       {m.kind === "added"
                         ? t("settings.syncMcpChanges.added")
                         : t("settings.syncMcpChanges.changed")}

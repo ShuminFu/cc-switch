@@ -306,7 +306,10 @@ export function ModelsDevPickerDialog({
                   value={providerFilter}
                   onValueChange={setProviderFilter}
                 >
-                  <SelectTrigger className="w-44 shrink-0">
+                  <SelectTrigger
+                    aria-label={t("sessionManager.providerFilterTooltip")}
+                    className="w-44 shrink-0"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="z-[120] max-h-[min(24rem,var(--radix-select-content-available-height))]">
@@ -366,7 +369,7 @@ export function ModelsDevPickerDialog({
                               {entry.providerName}
                             </span>
                             {entry.releaseDate && (
-                              <span className="shrink-0 text-[10px] text-muted-foreground/70">
+                              <span className="shrink-0 text-[11px] text-muted-foreground/70">
                                 {entry.releaseDate}
                               </span>
                             )}
@@ -381,7 +384,7 @@ export function ModelsDevPickerDialog({
                         <div className="flex shrink-0 gap-3 text-right">
                           {priceColumns(entry).map((column) => (
                             <div key={column.label} className="w-16">
-                              <div className="text-[10px] text-muted-foreground">
+                              <div className="text-[11px] text-muted-foreground">
                                 {column.label}
                               </div>
                               <div className="font-mono text-xs">

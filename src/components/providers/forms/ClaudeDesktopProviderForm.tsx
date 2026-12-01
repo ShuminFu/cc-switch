@@ -800,7 +800,10 @@ export function ClaudeDesktopProviderForm({
                       setApiFormat(value as ClaudeApiFormat)
                     }
                   >
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger
+                      aria-label={t("providerForm.apiFormat")}
+                      className="w-full"
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

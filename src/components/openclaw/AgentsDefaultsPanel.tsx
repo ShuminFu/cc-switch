@@ -233,7 +233,10 @@ const AgentsDefaultsPanel: React.FC = () => {
                   setPrimaryModel(v === UNSET_SENTINEL ? "" : v)
                 }
               >
-                <SelectTrigger className="font-mono text-xs">
+                <SelectTrigger
+                  aria-label={t("openclaw.agents.primaryModel")}
+                  className="font-mono text-xs"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -279,7 +282,12 @@ const AgentsDefaultsPanel: React.FC = () => {
                         )
                       }
                     >
-                      <SelectTrigger className="font-mono text-xs flex-1">
+                      <SelectTrigger
+                        aria-label={t("a11y.fallbackModel", {
+                          index: index + 1,
+                        })}
+                        className="font-mono text-xs flex-1"
+                      >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>

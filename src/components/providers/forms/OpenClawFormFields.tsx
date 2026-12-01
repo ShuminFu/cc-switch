@@ -192,7 +192,11 @@ export function OpenClawFormFields({
             {t("openclaw.userAgentHint")}
           </p>
         </div>
-        <Switch checked={userAgent} onCheckedChange={onUserAgentChange} />
+        <Switch
+          aria-label={t("openclaw.userAgent")}
+          checked={userAgent}
+          onCheckedChange={onUserAgentChange}
+        />
       </div>
 
       {/* Models Editor */}
@@ -242,7 +246,7 @@ export function OpenClawFormFields({
                 {/* Role badge */}
                 <div className="flex items-center">
                   <span
-                    className={`text-[10px] font-medium px-1.5 py-0.5 rounded-sm ${
+                    className={`text-[11px] font-medium px-1.5 py-0.5 rounded-sm ${
                       index === 0
                         ? "bg-blue-500/15 text-blue-600 dark:text-blue-400"
                         : "bg-muted text-muted-foreground"
@@ -372,6 +376,7 @@ export function OpenClawFormFields({
                         </label>
                         <div className="flex items-center h-9 gap-2">
                           <Switch
+                            aria-label={t("openclaw.reasoning")}
                             checked={model.reasoning ?? false}
                             onCheckedChange={(checked) =>
                               handleModelChange(index, "reasoning", checked)

@@ -257,6 +257,7 @@ export function ProxyPanel({
             </div>
           </div>
           <Switch
+            aria-label={t("proxyConfig.proxyEnabled")}
             checked={isRunning}
             onCheckedChange={onToggleProxy}
             disabled={isProxyPending}
@@ -292,6 +293,7 @@ export function ProxyPanel({
                           {appLabel(appType)}
                         </span>
                         <Switch
+                          aria-label={appLabel(appType)}
                           checked={isEnabled}
                           onCheckedChange={(checked) =>
                             handleTakeoverChange(appType, checked)
@@ -392,6 +394,7 @@ export function ProxyPanel({
                     </p>
                   </div>
                   <Switch
+                    aria-label={t("proxy.settings.fields.enableLogging.label")}
                     checked={globalConfig?.enableLogging ?? true}
                     onCheckedChange={handleLoggingChange}
                     disabled={updateGlobalConfig.isPending}

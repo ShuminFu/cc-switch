@@ -205,7 +205,7 @@ export function UniversalProviderPanel() {
         </div>
       ) : providerList.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed py-12 text-center">
-          <Layers className="mb-3 h-10 w-10 text-muted-foreground/50" />
+          <Layers className="mb-3 h-10 w-10 text-muted-foreground/70" />
           <p className="text-sm text-muted-foreground">
             {t("universalProvider.empty")}
           </p>

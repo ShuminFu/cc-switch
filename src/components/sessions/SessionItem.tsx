@@ -88,7 +88,7 @@ export function SessionItem({
           </span>
           <ChevronRight
             className={cn(
-              "size-4 text-muted-foreground/50 shrink-0 transition-transform",
+              "size-4 text-muted-foreground/70 shrink-0 transition-transform",
               isSelected && "text-primary rotate-90",
             )}
           />

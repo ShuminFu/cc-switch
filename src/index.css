@@ -43,7 +43,7 @@
     --secondary-foreground: 240 5.9% 10%;
 
     --muted: 240 4.8% 95.9%;
-    --muted-foreground: 240 3.8% 46.1%;
+    --muted-foreground: 240 3.8% 43%;
     --accent: 240 4.8% 95.9%;
     --accent-foreground: 240 5.9% 10%;
 
@@ -247,5 +247,19 @@ input[type="password"]::-ms-clear {
   .usage-range-calendar {
     min-width: 0;
     flex: 1 1 0%;
+  }
+}
+
+/* A11Y-05: honour the OS "reduce motion" setting for CSS animations and
+   transitions (spinners, pulses, Tailwind transitions). framer-motion is
+   covered by <MotionConfig reducedMotion="user"> in AppMotionConfig. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

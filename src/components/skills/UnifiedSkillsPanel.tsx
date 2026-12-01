@@ -559,18 +559,18 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
               aria-label={t("a11y.openDocs")}
               type="button"
               onClick={openDocs}
-              className="text-muted-foreground/60 hover:text-foreground shrink-0"
+              className="text-muted-foreground/70 hover:text-foreground shrink-0"
             >
               <ExternalLink size={12} />
             </button>
           )}
-          <span className="text-xs text-muted-foreground/50 shrink-0">
+          <span className="text-xs text-muted-foreground/70 shrink-0">
             {sourceLabel}
           </span>
           {hasUpdate && (
             <Badge
               variant="outline"
-              className="shrink-0 text-[10px] px-1.5 py-0 h-4 border-amber-500 text-amber-600 dark:text-amber-400"
+              className="shrink-0 text-[11px] px-1.5 py-0 h-4 border-amber-500 text-amber-600 dark:text-amber-400"
             >
               {t("skills.updateAvailable")}
             </Badge>
@@ -877,7 +877,7 @@ const ImportSkillsDialog: React.FC<ImportSkillsDialogProps> = ({
                     />
                   </div>
                   <div
-                    className="text-xs text-muted-foreground/50 mt-1 truncate"
+                    className="text-xs text-muted-foreground/70 mt-1 truncate"
                     title={skill.path}
                   >
                     {skill.path}

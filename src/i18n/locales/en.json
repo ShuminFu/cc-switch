@@ -1057,6 +1057,11 @@
       "sources": "Downloads from",
       "run": "Run",
       "previewFailed": "Could not prepare the install command"
+    },
+    "search": {
+      "label": "Search settings",
+      "placeholder": "Search settings…",
+      "noResults": "No matching settings"
     }
   },
   "apps": {
@@ -1792,7 +1797,11 @@
     "exportAs": "Export filtered logs as {{format}}",
     "exportDone": "Exported {{count}} request logs",
     "exportFailed": "Export failed",
-    "openRequestDetail": "Show details of the {{model}} request"
+    "openRequestDetail": "Show details of the {{model}} request",
+    "viewAsTable": "View as table",
+    "viewAsChart": "View as chart",
+    "trendsChartSummary_one": "Usage trend chart for {{range}}, {{count}} data point. Use “View as table” to read the values.",
+    "trendsChartSummary_other": "Usage trend chart for {{range}}, {{count}} data points. Use “View as table” to read the values."
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -3269,7 +3278,13 @@
     "copy": "Copy",
     "showSecret": "Show",
     "hideSecret": "Hide",
-    "fullScreenPanelDescription": "Press Escape or the Back button to return."
+    "fullScreenPanelDescription": "Press Escape or the Back button to return.",
+    "fallbackModel": "Fallback model {{index}}",
+    "modelVariant": "Model variant",
+    "claudeDesktopRoute": "Claude Desktop local route",
+    "failoverToggle": "Automatic failover",
+    "proxyTakeover": "Proxy takeover for this app",
+    "appSwitcher": "Apps"
   },
   "validation": {
     "commandRequired": "A stdio server needs a command",
