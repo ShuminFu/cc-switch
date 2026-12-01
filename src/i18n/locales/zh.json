@@ -491,7 +491,19 @@
       "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。",
       "safetyTag": "恢复前安全备份",
       "maxTotalLabel": "备份总大小上限",
-      "maxTotalUnlimited": "不限"
+      "maxTotalUnlimited": "不限",
+      "pinnedTag": "已固定",
+      "logsTag": "含日志",
+      "schemaVersion": "数据库 v{{version}}",
+      "counts": "{{providers}} 个供应商，{{mcp}} 个 MCP",
+      "pin": "固定（不参与自动清理）",
+      "unpin": "取消固定",
+      "editNote": "编辑备注",
+      "notePlaceholder": "例如：升级到 3.18 之前",
+      "metaFailed": "保存备份信息失败",
+      "diffCurrent": "当前",
+      "diffBackup": "备份",
+      "restoreLosesItems": "备份中的条目比当前少，恢复后这些条目会被移除（恢复前会先创建安全备份）。"
     },
     "webdavSync": {
       "title": "WebDAV 云同步",
@@ -907,7 +919,18 @@
       "rollupRetain": "日用量汇总保留",
       "forever": "永久",
       "months": "{{count}} 个月",
-      "backupExcludeLogs": "自动备份不包含请求日志（备份更小）"
+      "backupExcludeLogs": "自动备份不包含请求日志（备份更小）",
+      "wal": "预写日志（WAL）",
+      "streamChecks": "连通性检查记录",
+      "rollups": "日用量汇总行数",
+      "oldestLog": "最早的请求明细",
+      "backupCount": "备份文件数",
+      "none": "无",
+      "runNow": "立即清理",
+      "runNowSuccess": "清理完成：删除 {{count}} 行",
+      "runNowNothing": "按当前保留期设置没有需要清理的数据",
+      "runNowFailed": "清理失败",
+      "refresh": "刷新"
     },
     "toolLifecycle": {
       "liveOutput": "安装输出",
@@ -3982,5 +4005,13 @@
     "recheck": "重新核对",
     "restoreAll": "全部恢复",
     "stepFailed": "该步骤失败"
+  },
+  "contentSummary": {
+    "delta": "变化",
+    "providers": "供应商",
+    "mcpServers": "MCP 服务器",
+    "prompts": "提示词",
+    "skills": "技能",
+    "profiles": "项目"
   }
 }

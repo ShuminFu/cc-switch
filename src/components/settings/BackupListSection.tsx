@@ -1,7 +1,18 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Pencil, RotateCcw, Check, X, Download, Trash2 } from "lucide-react";
+import {
+  Pencil,
+  RotateCcw,
+  Check,
+  X,
+  Download,
+  Trash2,
+  Pin,
+  PinOff,
+  StickyNote,
+} from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import {
   Dialog,
   DialogContent,
@@ -21,6 +32,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useBackupManager } from "@/hooks/useBackupManager";
+import { backupsApi, type BackupEntry } from "@/lib/api/settings";
+import { ContentSummaryDiff } from "./ContentSummaryDiff";
+import { diffContentSummary, summaryLosesItems } from "@/utils/contentSummary";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 interface BackupListSectionProps {
@@ -86,11 +100,62 @@ export function BackupListSection({
     isRenaming,
     remove,
     isDeleting,
+    setMeta,
+    isSavingMeta,
   } = useBackupManager();
   const [confirmFilename, setConfirmFilename] = useState<string | null>(null);
   const [deleteFilename, setDeleteFilename] = useState<string | null>(null);
   const [editingFilename, setEditingFilename] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
+  const [noteFilename, setNoteFilename] = useState<string | null>(null);
+  const [noteValue, setNoteValue] = useState("");
+  const confirmBackup: BackupEntry | undefined = backups.find(
+    (b) => b.filename === confirmFilename,
+  );
+  // 恢复前对比当前数据与备份中的数量（DB-F1）
+  const { data: currentSummary } = useQuery({
+    queryKey: ["content-summary"],
+    queryFn: () => backupsApi.getContentSummary(),
+    enabled: !!confirmFilename,
+    staleTime: 0,
+  });
+  const restoreLoses =
+    !!confirmBackup?.summary &&
+    !!currentSummary &&
+    summaryLosesItems(
+      diffContentSummary(currentSummary, confirmBackup.summary),
+    );
+
+  const handleTogglePin = async (backup: BackupEntry) => {
+    try {
+      await setMeta({
+        filename: backup.filename,
+        pinned: !backup.pinned,
+        note: backup.note,
+      });
+    } catch (error) {
+      toast.error(
+        extractErrorMessage(error) || t("settings.backupManager.metaFailed"),
+      );
+    }
+  };
+
+  const handleSaveNote = async () => {
+    if (!noteFilename) return;
+    const backup = backups.find((b) => b.filename === noteFilename);
+    try {
+      await setMeta({
+        filename: noteFilename,
+        pinned: backup?.pinned ?? false,
+        note: noteValue.trim() ? noteValue.trim() : null,
+      });
+      setNoteFilename(null);
+    } catch (error) {
+      toast.error(
+        extractErrorMessage(error) || t("settings.backupManager.metaFailed"),
+      );
+    }
+  };
 
   const handleRestore = async () => {
     if (!confirmFilename) return;
@@ -389,16 +454,87 @@ export function BackupListSection({
                             {t("settings.backupManager.safetyTag")}
                           </span>
                         )}
+                        {backup.pinned && (
+                          <span className="ml-2 rounded bg-primary/10 px-1.5 py-0.5 font-sans text-[10px] text-primary">
+                            {t("settings.backupManager.pinnedTag")}
+                          </span>
+                        )}
+                        {backup.containsLogs && (
+                          <span className="ml-2 rounded bg-muted px-1.5 py-0.5 font-sans text-[10px] text-muted-foreground">
+                            {t("settings.backupManager.logsTag")}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-muted-foreground">
                         {formatBackupDate(backup.createdAt)} &middot;{" "}
                         {formatBytes(backup.sizeBytes)}
+                        {backup.schemaVersion != null && (
+                          <>
+                            {" "}
+                            &middot;{" "}
+                            {t("settings.backupManager.schemaVersion", {
+                              version: backup.schemaVersion,
+                            })}
+                          </>
+                        )}
+                        {backup.summary && (
+                          <>
+                            {" "}
+                            &middot;{" "}
+                            {t("settings.backupManager.counts", {
+                              providers: backup.summary.providers,
+                              mcp: backup.summary.mcpServers,
+                            })}
+                          </>
+                        )}
                       </div>
+                      {backup.note && (
+                        <div className="truncate text-xs italic text-muted-foreground">
+                          {backup.note}
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
                 {editingFilename !== backup.filename && (
                   <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
+                      onClick={() => void handleTogglePin(backup)}
+                      disabled={isSavingMeta || isRestoring}
+                      aria-label={
+                        backup.pinned
+                          ? t("settings.backupManager.unpin")
+                          : t("settings.backupManager.pin")
+                      }
+                      title={
+                        backup.pinned
+                          ? t("settings.backupManager.unpin")
+                          : t("settings.backupManager.pin")
+                      }
+                    >
+                      {backup.pinned ? (
+                        <PinOff className="h-3 w-3" />
+                      ) : (
+                        <Pin className="h-3 w-3" />
+                      )}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
+                      onClick={() => {
+                        setNoteFilename(backup.filename);
+                        setNoteValue(backup.note ?? "");
+                      }}
+                      disabled={isSavingMeta || isRestoring}
+                      aria-label={t("settings.backupManager.editNote")}
+                      title={t("settings.backupManager.editNote")}
+                    >
+                      <StickyNote className="h-3 w-3" />
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon"
@@ -466,6 +602,21 @@ export function BackupListSection({
               })}
             </DialogDescription>
           </DialogHeader>
+          {confirmBackup?.summary && (
+            <div className="space-y-2 px-1">
+              <ContentSummaryDiff
+                current={currentSummary}
+                incoming={confirmBackup.summary}
+                currentLabel={t("settings.backupManager.diffCurrent")}
+                incomingLabel={t("settings.backupManager.diffBackup")}
+              />
+              {restoreLoses && (
+                <p className="text-xs font-medium text-destructive">
+                  {t("settings.backupManager.restoreLosesItems")}
+                </p>
+              )}
+            </div>
+          )}
           <DialogFooter>
             <Button
               variant="outline"
@@ -482,6 +633,49 @@ export function BackupListSection({
                 : t("settings.backupManager.restore", {
                     defaultValue: "Restore",
                   })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Note Dialog (DB-F1) */}
+      <Dialog
+        open={!!noteFilename}
+        onOpenChange={(open) => !open && setNoteFilename(null)}
+      >
+        <DialogContent className="max-w-md" zIndex="alert">
+          <DialogHeader>
+            <DialogTitle>{t("settings.backupManager.editNote")}</DialogTitle>
+            <DialogDescription>
+              {noteFilename ? getDisplayName(noteFilename) : null}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="px-1">
+            <Input
+              value={noteValue}
+              maxLength={500}
+              onChange={(e) => setNoteValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleSaveNote();
+              }}
+              placeholder={t("settings.backupManager.notePlaceholder")}
+              aria-label={t("settings.backupManager.editNote")}
+              autoFocus
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setNoteFilename(null)}
+              disabled={isSavingMeta}
+            >
+              {t("common.cancel", { defaultValue: "Cancel" })}
+            </Button>
+            <Button
+              onClick={() => void handleSaveNote()}
+              disabled={isSavingMeta}
+            >
+              {t("common.save")}
             </Button>
           </DialogFooter>
         </DialogContent>

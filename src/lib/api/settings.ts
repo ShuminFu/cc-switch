@@ -24,13 +24,12 @@ export type CodexUnifyHistoryRestoreResult =
 export type WebDavSyncResult =
   import("./bindings/webdav_sync").SyncTransferResult;
 
-export interface StorageStats {
-  dbBytes: number;
-  walBytes: number;
-  backupsBytes: number;
-  requestLogRows: number;
-  streamCheckRows: number;
-}
+/** 由 Rust 生成（DB-05 / DB-F2） */
+export type StorageStats = import("./bindings/import_export").StorageStats;
+
+/** 由 Rust 生成（DB-F2） */
+export type MaintenanceReport =
+  import("./bindings/import_export").MaintenanceReport;
 
 /** 由 Rust 生成（FEAT-12） */
 export type SecretStorageStatus =
@@ -151,6 +150,11 @@ export const settingsApi = {
   /** VACUUM 数据库并截断 WAL，返回压缩后的占用（DB-05） */
   async compactDatabase(): Promise<StorageStats> {
     return await unwrap(importexportCommands.compactDatabase());
+  },
+
+  /** 立即按保留期设置清理日志与汇总（DB-F2） */
+  async runStorageMaintenance(): Promise<MaintenanceReport> {
+    return await unwrap(importexportCommands.runStorageMaintenance());
   },
 
   /** 供应商密钥存放位置：系统钥匙串 / 数据库（FEAT-12） */
@@ -444,11 +448,9 @@ export type LogConfig = Omit<
   level: LogLevel;
 };
 
-export interface BackupEntry {
-  filename: string;
-  sizeBytes: number;
-  createdAt: string;
-}
+/** 由 Rust 生成（DB-F1：含固定、备注、schema 版本、日志标记与数量） */
+export type BackupEntry = import("./bindings/import_export").BackupEntry;
+export type ContentSummary = import("./bindings/import_export").ContentSummary;
 
 export const backupsApi = {
   async createDbBackup(): Promise<string> {
@@ -471,5 +473,19 @@ export const backupsApi = {
 
   async deleteDbBackup(filename: string): Promise<void> {
     await unwrap(importexportCommands.deleteDbBackup(filename));
+  },
+
+  /** 固定备份（不参与轮转）/ 设置备注（DB-F1） */
+  async setDbBackupMeta(
+    filename: string,
+    pinned: boolean,
+    note: string | null,
+  ): Promise<void> {
+    await unwrap(importexportCommands.setDbBackupMeta(filename, pinned, note));
+  },
+
+  /** 当前数据库的供应商 / MCP 等数量，用于恢复前对比（DB-F1） */
+  async getContentSummary(): Promise<ContentSummary> {
+    return await unwrap(importexportCommands.getContentSummary());
   },
 };

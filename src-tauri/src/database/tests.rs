@@ -1067,6 +1067,25 @@ fn storage_stats_and_compact_database() {
     let after = db.compact_database().expect("compact");
     assert!(after.db_bytes > 0);
     assert_eq!(after.wal_bytes, 0, "WAL is truncated by the checkpoint");
+
+    // DB-F2: an old request log is rolled up and removed by an on-demand run
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, latency_ms, status_code, created_at)
+             VALUES ('old-1', 'p1', 'claude', 'm', 10, 200, 1000)",
+            [],
+        )
+        .unwrap();
+    }
+    let with_log = db.storage_stats().expect("stats");
+    assert_eq!(with_log.request_log_rows, 1);
+    assert_eq!(with_log.oldest_request_log_at, Some(1000));
+    let report = db.run_maintenance_now().expect("maintenance");
+    assert!(report.reclaimed_rows >= 1, "{report:?}");
+    assert_eq!(report.stats.request_log_rows, 0);
+    assert_eq!(report.stats.oldest_request_log_at, None);
+    assert!(report.stats.rollup_rows >= 1, "rolled up before deletion");
     drop(db);
 
     match prev {

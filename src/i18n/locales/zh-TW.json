@@ -491,7 +491,19 @@
       "deleteConfirmMessage": "此備份將被永久刪除，此操作無法復原。",
       "safetyTag": "還原前安全備份",
       "maxTotalLabel": "備份總大小上限",
-      "maxTotalUnlimited": "不限"
+      "maxTotalUnlimited": "不限",
+      "pinnedTag": "已釘選",
+      "logsTag": "含日誌",
+      "schemaVersion": "資料庫 v{{version}}",
+      "counts": "{{providers}} 個供應商，{{mcp}} 個 MCP",
+      "pin": "釘選（不參與自動清理）",
+      "unpin": "取消釘選",
+      "editNote": "編輯備註",
+      "notePlaceholder": "例如：升級到 3.18 之前",
+      "metaFailed": "儲存備份資訊失敗",
+      "diffCurrent": "目前",
+      "diffBackup": "備份",
+      "restoreLosesItems": "備份中的項目比目前少，還原後這些項目會被移除（還原前會先建立安全備份）。"
     },
     "webdavSync": {
       "title": "WebDAV 雲端同步",
@@ -907,7 +919,18 @@
       "rollupRetain": "每日用量彙總保留",
       "forever": "永久",
       "months": "{{count}} 個月",
-      "backupExcludeLogs": "自動備份不包含請求日誌（備份更小）"
+      "backupExcludeLogs": "自動備份不包含請求日誌（備份更小）",
+      "wal": "預寫日誌（WAL）",
+      "streamChecks": "連通性檢查記錄",
+      "rollups": "每日用量彙總列數",
+      "oldestLog": "最早的請求明細",
+      "backupCount": "備份檔案數",
+      "none": "無",
+      "runNow": "立即清理",
+      "runNowSuccess": "清理完成：刪除 {{count}} 列",
+      "runNowNothing": "依目前的保留期設定沒有需要清理的資料",
+      "runNowFailed": "清理失敗",
+      "refresh": "重新整理"
     },
     "toolLifecycle": {
       "liveOutput": "安裝輸出",
@@ -3982,5 +4005,13 @@
     "recheck": "重新核對",
     "restoreAll": "全部還原",
     "stepFailed": "此步驟失敗"
+  },
+  "contentSummary": {
+    "delta": "變化",
+    "providers": "供應商",
+    "mcpServers": "MCP 伺服器",
+    "prompts": "提示詞",
+    "skills": "技能",
+    "profiles": "專案"
   }
 }

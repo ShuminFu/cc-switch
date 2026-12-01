@@ -22,6 +22,21 @@ pub struct StorageStats {
     pub backups_bytes: u64,
     pub request_log_rows: i64,
     pub stream_check_rows: i64,
+    /// 日用量汇总行数（DB-F2）
+    pub rollup_rows: i64,
+    /// 最早一条请求明细的时间（Unix 秒）；没有明细时为 None（DB-F2）
+    pub oldest_request_log_at: Option<i64>,
+    /// 备份目录中的数据库备份数量（DB-F2）
+    pub backup_count: u32,
+}
+
+/// 手动执行一次维护的结果（DB-F2）
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MaintenanceReport {
+    /// 被清理（或汇总后删除）的行数
+    pub reclaimed_rows: u64,
+    pub stats: StorageStats,
 }
 
 fn dir_size(path: &Path) -> u64 {
@@ -91,6 +106,32 @@ pub struct BackupEntry {
     pub filename: String,
     pub size_bytes: u64,
     pub created_at: String, // ISO 8601
+    /// 用户固定：不参与自动轮转（DB-F1）
+    pub pinned: bool,
+    /// 用户备注（DB-F1）
+    pub note: Option<String>,
+    /// 会被自动轮转删除（周期 / 安全备份且未固定）；重命名过的备份不会（DB-02）
+    pub rotates: bool,
+    /// 备份的数据库 schema 版本（DB-F1）；无法读取时为 None
+    pub schema_version: Option<i32>,
+    /// 备份包含请求日志 / 连通性检查记录（DB-F1）
+    pub contains_logs: bool,
+    /// 备份中的供应商 / MCP 等数量（DB-F1）；无法读取时为 None
+    pub summary: Option<super::content_summary::ContentSummary>,
+}
+
+/// 校验备份文件名（防路径穿越，只允许 `.db`）
+fn validate_backup_filename(filename: &str) -> Result<(), AppError> {
+    if filename.contains("..")
+        || filename.contains('/')
+        || filename.contains('\\')
+        || !filename.ends_with(".db")
+    {
+        return Err(AppError::InvalidInput(
+            "Invalid backup filename".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// 为执行不可信 SQL 的连接安装授权器
@@ -533,6 +574,13 @@ impl Database {
         }
 
         // Periodic maintenance is always enabled, regardless of auto-backup settings.
+        self.run_retention_maintenance();
+        Ok(())
+    }
+
+    /// 按当前保留期设置清理日志与汇总（DB-05），返回清理的行数。
+    /// 周期维护与“立即清理”（DB-F2）共用；单项失败只记录日志。
+    pub(crate) fn run_retention_maintenance(&self) -> u64 {
         let mut reclaimed_rows = 0u64;
         // 保留期可在设置中调整（DB-05），下次维护时生效
         match self
@@ -560,13 +608,22 @@ impl Database {
             }
         }
         if reclaimed_rows > 0 {
-            let conn = lock_conn!(self.conn);
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
                 log::warn!("Periodic incremental vacuum failed: {e}");
             }
         }
 
-        Ok(())
+        reclaimed_rows
+    }
+
+    /// 立即按保留期设置执行维护并返回最新占用（DB-F2）
+    pub fn run_maintenance_now(&self) -> Result<MaintenanceReport, AppError> {
+        let reclaimed_rows = self.run_retention_maintenance();
+        Ok(MaintenanceReport {
+            reclaimed_rows,
+            stats: self.storage_stats()?,
+        })
     }
 
     /// 数据库与备份占用的磁盘空间（DB-05）。
@@ -577,20 +634,37 @@ impl Database {
         let wal = dir.join("cc-switch.db-wal");
         let backups = dir.join("backups");
         let backups_bytes = dir_size(&backups);
-        let (request_logs, stream_checks) = {
+        let (request_logs, stream_checks, rollups, oldest) = {
             let conn = lock_conn!(self.conn);
             let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+            let oldest: Option<i64> = conn
+                .query_row("SELECT MIN(created_at) FROM proxy_request_logs", [], |r| {
+                    r.get(0)
+                })
+                .unwrap_or(None);
             (
                 count("SELECT COUNT(*) FROM proxy_request_logs"),
                 count("SELECT COUNT(*) FROM stream_check_logs"),
+                count("SELECT COUNT(*) FROM usage_daily_rollups"),
+                oldest,
             )
         };
+        let backup_count = fs::read_dir(&backups)
+            .map(|it| {
+                it.filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "db"))
+                    .count() as u32
+            })
+            .unwrap_or(0);
         Ok(StorageStats {
             db_bytes: file_size(db),
             wal_bytes: file_size(wal),
             backups_bytes,
             request_log_rows: request_logs,
             stream_check_rows: stream_checks,
+            rollup_rows: rollups,
+            oldest_request_log_at: oldest,
+            backup_count,
         })
     }
 
@@ -713,13 +787,15 @@ impl Database {
         retain: usize,
         max_total_bytes: Option<u64>,
     ) -> Result<(), AppError> {
+        // 用户固定的备份不参与轮转（DB-F1）
+        let pinned = super::backup_meta::BackupMetaStore::load(dir).pinned();
         let entries = match fs::read_dir(dir) {
             Ok(iter) => iter
                 .filter_map(|entry| entry.ok())
                 .filter(|entry| {
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
-                    name.starts_with(prefix) && name.ends_with(".db")
+                    name.starts_with(prefix) && name.ends_with(".db") && !pinned.contains(&*name)
                 })
                 .collect::<Vec<_>>(),
             Err(_) => return Ok(()),
@@ -919,6 +995,7 @@ impl Database {
             return Ok(vec![]);
         }
 
+        let meta = super::backup_meta::BackupMetaStore::load(&backup_dir);
         let mut entries: Vec<BackupEntry> = fs::read_dir(&backup_dir)
             .map_err(|e| AppError::io(&backup_dir, e))?
             .filter_map(|e| e.ok())
@@ -935,10 +1012,21 @@ impl Database {
                         dt.to_rfc3339()
                     })
                     .unwrap_or_default();
+                let entry_meta = meta.get(&filename);
+                let info = super::backup_meta::inspect_backup(&e.path());
+                let rotates = !entry_meta.pinned
+                    && (filename.starts_with(PERIODIC_BACKUP_PREFIX)
+                        || filename.starts_with(SAFETY_BACKUP_PREFIX));
                 Some(BackupEntry {
                     filename,
                     size_bytes,
                     created_at,
+                    pinned: entry_meta.pinned,
+                    note: entry_meta.note,
+                    rotates,
+                    schema_version: info.schema_version,
+                    contains_logs: info.contains_logs,
+                    summary: info.summary,
                 })
             })
             .collect();
@@ -1102,6 +1190,13 @@ impl Database {
         }
 
         fs::rename(&old_path, &new_path).map_err(|e| AppError::io(&old_path, e))?;
+        let mut meta = super::backup_meta::BackupMetaStore::load(&backup_dir);
+        if meta.entries.contains_key(old_filename) {
+            meta.rename(old_filename, &new_filename);
+            if let Err(e) = meta.save(&backup_dir) {
+                log::warn!("Failed to move backup metadata to {new_filename}: {e}");
+            }
+        }
         log::info!("Renamed backup: {old_filename} -> {new_filename}");
         Ok(new_filename)
     }
@@ -1127,8 +1222,35 @@ impl Database {
         }
 
         fs::remove_file(&backup_path).map_err(|e| AppError::io(&backup_path, e))?;
+        if let Some(dir) = backup_path.parent() {
+            let mut meta = super::backup_meta::BackupMetaStore::load(dir);
+            if meta.entries.contains_key(filename) {
+                meta.remove(filename);
+                if let Err(e) = meta.save(dir) {
+                    log::warn!("Failed to drop backup metadata for {filename}: {e}");
+                }
+            }
+        }
         log::info!("Deleted backup: {filename}");
         Ok(())
+    }
+
+    /// 设置备份的固定状态与备注（DB-F1）。固定的备份不参与自动轮转。
+    pub fn set_backup_meta(
+        filename: &str,
+        pinned: bool,
+        note: Option<String>,
+    ) -> Result<(), AppError> {
+        validate_backup_filename(filename)?;
+        let backup_dir = get_app_config_dir().join("backups");
+        if !backup_dir.join(filename).exists() {
+            return Err(AppError::InvalidInput(format!(
+                "Backup file not found: {filename}"
+            )));
+        }
+        let mut meta = super::backup_meta::BackupMetaStore::load(&backup_dir);
+        meta.set(filename, pinned, note);
+        meta.save(&backup_dir)
     }
 }
 

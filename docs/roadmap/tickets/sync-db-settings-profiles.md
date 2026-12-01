@@ -234,11 +234,13 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 ### SYNC-F3 · Remote snapshot history and restore points
 **P2 · M · depends on SYNC-04.** Keep the last N content-addressed manifests and add a "Restore from remote snapshot" browser.
 
-### DB-F1 · Backup browser upgrades
+### DB-F1 · ✅ Done · Backup browser upgrades
 **P3 · S.** Pins, notes, size, schema version, a "contains logs" badge, and a diff of provider/MCP counts before restoring.
+> Pins and notes are stored in a sidecar `backups/backup-meta.json` (no migration; survives a restore, follows renames, dropped on delete); `set_db_backup_meta` writes them. Pinned backups are skipped by count- and size-based rotation. `list_db_backups` now also returns `pinned`, `note`, `rotates`, `schemaVersion`, `containsLogs` and a `summary` (providers / MCP servers / prompts / skills / projects) read from each backup file opened read-only. The restore dialog compares that summary with the current database (`get_content_summary`) per category and warns when the restore would remove items. Tests: `backup_meta` unit tests (sidecar round-trip, rename, inspection), `content_summary`, `tests/utils/contentSummary.test.ts`, `tests/components/BackupListSection.test.tsx`.
 
-### DB-F2 · Retention and storage panel
+### DB-F2 · ✅ Done · Retention and storage panel
 **P2 · S · DB-05 UI.**
+> Settings → Backup → Storage now shows the database and WAL sizes separately, backup size and file count, request-log / connectivity-check / daily-rollup row counts and the date of the oldest request log, next to the retention selectors, "exclude logs from backups" and Compact. A new "Clean up now" button (`run_storage_maintenance`) applies the retention settings immediately instead of at the next maintenance run (the maintenance body was split out as `run_retention_maintenance`, shared with the periodic run) and reports how many rows it removed. Tested in `storage_stats_and_compact_database` and `tests/components/StorageSection.test.tsx`.
 
 ### SYNC-F4 · Cross-device usage dashboard
 **P3 · M.** Sync only `usage_daily_rollups`, tagged with a device id, so totals cover every machine.

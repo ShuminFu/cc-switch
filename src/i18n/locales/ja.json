@@ -491,7 +491,19 @@
       "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。",
       "safetyTag": "復元前の安全バックアップ",
       "maxTotalLabel": "バックアップ合計サイズの上限",
-      "maxTotalUnlimited": "無制限"
+      "maxTotalUnlimited": "無制限",
+      "pinnedTag": "固定",
+      "logsTag": "ログを含む",
+      "schemaVersion": "スキーマ v{{version}}",
+      "counts": "プロバイダー {{providers}} 件、MCP {{mcp}} 件",
+      "pin": "固定（自動クリーンアップの対象外）",
+      "unpin": "固定を解除",
+      "editNote": "メモを編集",
+      "notePlaceholder": "例：3.18 へのアップグレード前",
+      "metaFailed": "バックアップ情報を保存できませんでした",
+      "diffCurrent": "現在",
+      "diffBackup": "バックアップ",
+      "restoreLosesItems": "バックアップの項目数が現在より少ないため、復元するとそれらは削除されます（復元前に安全バックアップを作成します）。"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
@@ -907,7 +919,18 @@
       "rollupRetain": "日次使用量サマリーの保持期間",
       "forever": "無期限",
       "months": "{{count}} か月",
-      "backupExcludeLogs": "自動バックアップにリクエストログを含めない（バックアップを小さく）"
+      "backupExcludeLogs": "自動バックアップにリクエストログを含めない（バックアップを小さく）",
+      "wal": "先行書き込みログ（WAL）",
+      "streamChecks": "接続チェック記録",
+      "rollups": "日次使用量サマリーの行数",
+      "oldestLog": "最も古いリクエストログ",
+      "backupCount": "バックアップファイル数",
+      "none": "なし",
+      "runNow": "今すぐクリーンアップ",
+      "runNowSuccess": "クリーンアップ完了：{{count}} 行を削除しました",
+      "runNowNothing": "現在の保持期間設定では削除するデータはありません",
+      "runNowFailed": "クリーンアップに失敗しました",
+      "refresh": "更新"
     },
     "toolLifecycle": {
       "liveOutput": "インストーラーの出力",
@@ -3982,5 +4005,13 @@
     "recheck": "再確認",
     "restoreAll": "すべて元に戻す",
     "stepFailed": "このステップに失敗しました"
+  },
+  "contentSummary": {
+    "delta": "変化",
+    "providers": "プロバイダー",
+    "mcpServers": "MCP サーバー",
+    "prompts": "プロンプト",
+    "skills": "スキル",
+    "profiles": "プロジェクト"
   }
 }

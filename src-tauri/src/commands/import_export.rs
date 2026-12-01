@@ -199,6 +199,18 @@ pub async fn compact_database(
     .map_err(AppError::from)
 }
 
+/// Apply the log / rollup retention settings right now instead of waiting for the next maintenance run (DB-F2)
+#[tauri::command]
+#[specta::specta]
+pub async fn run_storage_maintenance(
+    state: State<'_, AppState>,
+) -> Result<crate::database::backup::MaintenanceReport, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.run_maintenance_now())
+        .await
+        .map_err(|e| AppError::Message(format!("Maintenance failed: {e}")))?
+}
+
 // ─── API keys and tokens in the OS keychain (FEAT-12) ──────────────
 
 /// Where API keys and tokens are stored on this device
@@ -296,6 +308,29 @@ pub fn rename_db_backup(
 ) -> Result<String, AppError> {
     (Database::rename_backup(&oldFilename, &newName).map_err(|e| e.to_string()))
         .map_err(AppError::from)
+}
+
+/// Pin a backup (exempt from automatic rotation) and/or attach a note to it (DB-F1)
+#[tauri::command]
+#[specta::specta]
+pub fn set_db_backup_meta(
+    filename: String,
+    pinned: bool,
+    note: Option<String>,
+) -> Result<(), AppError> {
+    Database::set_backup_meta(&filename, pinned, note)
+}
+
+/// Provider / MCP / prompt / skill / profile counts of the current database, for comparing with a backup before restoring (DB-F1)
+#[tauri::command]
+#[specta::specta]
+pub async fn get_content_summary(
+    state: State<'_, AppState>,
+) -> Result<crate::database::content_summary::ContentSummary, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.content_summary())
+        .await
+        .map_err(|e| AppError::Message(format!("Content summary failed: {e}")))?
 }
 
 /// Delete a database backup file

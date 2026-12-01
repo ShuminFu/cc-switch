@@ -39,6 +39,19 @@ export function useBackupManager() {
     onSuccess: () => refetch(),
   });
 
+  const metaMutation = useMutation({
+    mutationFn: ({
+      filename,
+      pinned,
+      note,
+    }: {
+      filename: string;
+      pinned: boolean;
+      note: string | null;
+    }) => backupsApi.setDbBackupMeta(filename, pinned, note),
+    onSuccess: () => refetch(),
+  });
+
   const deleteMutation = useMutation({
     mutationFn: (filename: string) => backupsApi.deleteDbBackup(filename),
     onSuccess: () => refetch(),
@@ -54,6 +67,8 @@ export function useBackupManager() {
     rename: renameMutation.mutateAsync,
     isRenaming: renameMutation.isPending,
     remove: deleteMutation.mutateAsync,
+    setMeta: metaMutation.mutateAsync,
+    isSavingMeta: metaMutation.isPending,
     isDeleting: deleteMutation.isPending,
   };
 }

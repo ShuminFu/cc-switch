@@ -24,6 +24,8 @@
 //! ```
 
 pub mod backup;
+pub(crate) mod backup_meta;
+pub mod content_summary;
 mod dao;
 mod migration;
 mod schema;

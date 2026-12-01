@@ -393,6 +393,7 @@ mod tests {
                 crate::commands::import_export::open_file_dialog,
                 crate::commands::import_export::open_zip_file_dialog,
                 crate::commands::import_export::get_storage_stats,
+                crate::commands::import_export::run_storage_maintenance,
                 crate::commands::import_export::compact_database,
                 crate::commands::import_export::get_secret_storage_status,
                 crate::commands::import_export::migrate_secrets_to_keychain,
@@ -402,6 +403,8 @@ mod tests {
                 crate::commands::import_export::restore_db_backup,
                 crate::commands::import_export::rename_db_backup,
                 crate::commands::import_export::delete_db_backup,
+                crate::commands::import_export::set_db_backup_meta,
+                crate::commands::import_export::get_content_summary,
             ]),
             "import_export.ts",
         );

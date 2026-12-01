@@ -163,6 +163,7 @@ pub(crate) fn invoke_handler(
         crate::commands::open_zip_file_dialog,
         crate::commands::create_db_backup,
         crate::commands::get_storage_stats,
+        crate::commands::run_storage_maintenance,
         crate::commands::compact_database,
         crate::commands::get_secret_storage_status,
         crate::commands::migrate_secrets_to_keychain,
@@ -171,6 +172,8 @@ pub(crate) fn invoke_handler(
         crate::commands::restore_db_backup,
         crate::commands::rename_db_backup,
         crate::commands::delete_db_backup,
+        crate::commands::set_db_backup_meta,
+        crate::commands::get_content_summary,
         crate::commands::sync_current_providers_live,
         // Deep link import
         crate::commands::parse_deeplink,

@@ -81,6 +81,17 @@ async getStorageStats() : Promise<Result<StorageStats, CommandErrorPayload>> {
 }
 },
 /**
+ * Apply the log / rollup retention settings right now instead of waiting for the next maintenance run (DB-F2)
+ */
+async runStorageMaintenance() : Promise<Result<MaintenanceReport, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("run_storage_maintenance") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Checkpoint the WAL and VACUUM the database (DB-05)
  */
 async compactDatabase() : Promise<Result<StorageStats, CommandErrorPayload>> {
@@ -178,6 +189,28 @@ async deleteDbBackup(filename: string) : Promise<Result<null, CommandErrorPayloa
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Pin a backup (exempt from automatic rotation) and/or attach a note to it (DB-F1)
+ */
+async setDbBackupMeta(filename: string, pinned: boolean, note: string | null) : Promise<Result<null, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_db_backup_meta", { filename, pinned, note }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Provider / MCP / prompt / skill / profile counts of the current database, for comparing with a backup before restoring (DB-F1)
+ */
+async getContentSummary() : Promise<Result<ContentSummary, CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_content_summary") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -194,7 +227,31 @@ async deleteDbBackup(filename: string) : Promise<Result<null, CommandErrorPayloa
 /**
  * A database backup entry for the UI
  */
-export type BackupEntry = { filename: string; sizeBytes: number; createdAt: string }
+export type BackupEntry = { filename: string; sizeBytes: number; createdAt: string; 
+/**
+ * 用户固定：不参与自动轮转（DB-F1）
+ */
+pinned: boolean; 
+/**
+ * 用户备注（DB-F1）
+ */
+note: string | null; 
+/**
+ * 会被自动轮转删除（周期 / 安全备份且未固定）；重命名过的备份不会（DB-02）
+ */
+rotates: boolean; 
+/**
+ * 备份的数据库 schema 版本（DB-F1）；无法读取时为 None
+ */
+schemaVersion: number | null; 
+/**
+ * 备份包含请求日志 / 连通性检查记录（DB-F1）
+ */
+containsLogs: boolean; 
+/**
+ * 备份中的供应商 / MCP 等数量（DB-F1）；无法读取时为 None
+ */
+summary: ContentSummary | null }
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
@@ -203,7 +260,20 @@ export type CommandErrorPayload = { code: string; message: string; key: string |
  * Result of exporting / importing the config database
  */
 export type ConfigTransferResult = { success: boolean; message: string; filePath?: string | null; backupId?: string | null; warning?: string | null }
+/**
+ * Row counts of the main content tables. Missing tables count as 0, so the
+ * summary of an old backup or snapshot is still readable.
+ */
+export type ContentSummary = { providers?: number; mcpServers?: number; prompts?: number; skills?: number; profiles?: number }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+/**
+ * 手动执行一次维护的结果（DB-F2）
+ */
+export type MaintenanceReport = { 
+/**
+ * 被清理（或汇总后删除）的行数
+ */
+reclaimedRows: number; stats: StorageStats }
 /**
  * Which kind of row a secret belongs to.
  */
@@ -293,7 +363,19 @@ databaseSecrets: number }
 /**
  * 数据库存储占用（DB-05）
  */
-export type StorageStats = { dbBytes: number; walBytes: number; backupsBytes: number; requestLogRows: number; streamCheckRows: number }
+export type StorageStats = { dbBytes: number; walBytes: number; backupsBytes: number; requestLogRows: number; streamCheckRows: number; 
+/**
+ * 日用量汇总行数（DB-F2）
+ */
+rollupRows: number; 
+/**
+ * 最早一条请求明细的时间（Unix 秒）；没有明细时为 None（DB-F2）
+ */
+oldestRequestLogAt: number | null; 
+/**
+ * 备份目录中的数据库备份数量（DB-F2）
+ */
+backupCount: number }
 
 /** tauri-specta globals **/
 

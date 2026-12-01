@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -16,7 +16,7 @@ import {
 import { settingsApi, type StorageStats } from "@/lib/api/settings";
 import { notifyError } from "@/lib/errors/notify";
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024)
@@ -50,7 +50,8 @@ export function StorageSection({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [compacting, setCompacting] = useState(false);
-  const { data: stats } = useQuery<StorageStats>({
+  const [cleaning, setCleaning] = useState(false);
+  const { data: stats, refetch } = useQuery<StorageStats>({
     queryKey: STORAGE_KEY,
     queryFn: () => settingsApi.getStorageStats(),
     staleTime: 30_000,
@@ -75,36 +76,101 @@ export function StorageSection({
     }
   };
 
+  const handleCleanup = async () => {
+    setCleaning(true);
+    try {
+      const report = await settingsApi.runStorageMaintenance();
+      queryClient.setQueryData(STORAGE_KEY, report.stats);
+      if (report.reclaimedRows > 0) {
+        toast.success(
+          t("settings.storage.runNowSuccess", {
+            count: report.reclaimedRows,
+          }),
+          { closeButton: true },
+        );
+      } else {
+        toast.info(t("settings.storage.runNowNothing"));
+      }
+    } catch (error) {
+      notifyError(t("settings.storage.runNowFailed"), error);
+    } finally {
+      setCleaning(false);
+    }
+  };
+
+  const busy = compacting || cleaning;
+
   return (
     <div className="space-y-3 rounded-lg border border-border/60 p-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-sm font-medium">{t("settings.storage.title")}</h4>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-7 px-2 text-xs"
-          disabled={compacting}
-          onClick={() => void handleCompact()}
-        >
-          {compacting ? (
-            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-          ) : null}
-          {t("settings.storage.compact")}
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7"
+            aria-label={t("settings.storage.refresh")}
+            title={t("settings.storage.refresh")}
+            disabled={busy}
+            onClick={() => void refetch()}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            disabled={busy}
+            onClick={() => void handleCleanup()}
+          >
+            {cleaning ? (
+              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+            ) : null}
+            {t("settings.storage.runNow")}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            disabled={busy}
+            onClick={() => void handleCompact()}
+          >
+            {compacting ? (
+              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+            ) : null}
+            {t("settings.storage.compact")}
+          </Button>
+        </div>
       </div>
       {stats ? (
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <dt>{t("settings.storage.database")}</dt>
+          <dd className="text-right font-mono">{formatBytes(stats.dbBytes)}</dd>
+          <dt>{t("settings.storage.wal")}</dt>
           <dd className="text-right font-mono">
-            {formatBytes(stats.dbBytes + stats.walBytes)}
+            {formatBytes(stats.walBytes)}
           </dd>
           <dt>{t("settings.storage.backups")}</dt>
           <dd className="text-right font-mono">
-            {formatBytes(stats.backupsBytes)}
+            {formatBytes(stats.backupsBytes)} ({stats.backupCount})
           </dd>
           <dt>{t("settings.storage.requestLogs")}</dt>
           <dd className="text-right font-mono">
             {stats.requestLogRows.toLocaleString()}
+          </dd>
+          <dt>{t("settings.storage.oldestLog")}</dt>
+          <dd className="text-right font-mono">
+            {stats.oldestRequestLogAt
+              ? new Date(stats.oldestRequestLogAt * 1000).toLocaleDateString()
+              : t("settings.storage.none")}
+          </dd>
+          <dt>{t("settings.storage.streamChecks")}</dt>
+          <dd className="text-right font-mono">
+            {stats.streamCheckRows.toLocaleString()}
+          </dd>
+          <dt>{t("settings.storage.rollups")}</dt>
+          <dd className="text-right font-mono">
+            {stats.rollupRows.toLocaleString()}
           </dd>
         </dl>
       ) : null}

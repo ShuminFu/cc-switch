@@ -491,7 +491,19 @@
       "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone.",
       "safetyTag": "Safety backup",
       "maxTotalLabel": "Max total backup size",
-      "maxTotalUnlimited": "Unlimited"
+      "maxTotalUnlimited": "Unlimited",
+      "pinnedTag": "Pinned",
+      "logsTag": "Contains logs",
+      "schemaVersion": "schema v{{version}}",
+      "counts": "{{providers}} providers, {{mcp}} MCP",
+      "pin": "Pin (keep out of automatic cleanup)",
+      "unpin": "Unpin",
+      "editNote": "Edit note",
+      "notePlaceholder": "e.g. before upgrading to 3.18",
+      "metaFailed": "Couldn't save the backup details",
+      "diffCurrent": "Now",
+      "diffBackup": "Backup",
+      "restoreLosesItems": "The backup has fewer items than you have now; those will be removed (a safety backup is made first)."
     },
     "webdavSync": {
       "title": "WebDAV Cloud Sync",
@@ -907,7 +919,18 @@
       "rollupRetain": "Keep daily usage summaries",
       "forever": "Forever",
       "months": "{{count}} months",
-      "backupExcludeLogs": "Leave request logs out of automatic backups (smaller backups)"
+      "backupExcludeLogs": "Leave request logs out of automatic backups (smaller backups)",
+      "wal": "Write-ahead log",
+      "streamChecks": "Connectivity check rows",
+      "rollups": "Daily usage summary rows",
+      "oldestLog": "Oldest request log",
+      "backupCount": "Backup files",
+      "none": "None",
+      "runNow": "Clean up now",
+      "runNowSuccess": "Cleanup finished: {{count}} rows removed",
+      "runNowNothing": "Nothing to clean up with the current retention settings",
+      "runNowFailed": "Cleanup failed",
+      "refresh": "Refresh"
     },
     "toolLifecycle": {
       "liveOutput": "Installer output",
@@ -3982,5 +4005,13 @@
     "recheck": "Check again",
     "restoreAll": "Restore everything",
     "stepFailed": "This step failed"
+  },
+  "contentSummary": {
+    "delta": "Change",
+    "providers": "Providers",
+    "mcpServers": "MCP servers",
+    "prompts": "Prompts",
+    "skills": "Skills",
+    "profiles": "Projects"
   }
 }
