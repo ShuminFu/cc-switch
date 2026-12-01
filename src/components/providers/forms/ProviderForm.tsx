@@ -34,7 +34,6 @@ import {
 } from "@/config/openclawProviderPresets";
 import { OpenCodeFormFields } from "./OpenCodeFormFields";
 import { OpenClawFormFields } from "./OpenClawFormFields";
-import { HermesFormFields } from "./HermesFormFields";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import { hasApiKeyField } from "@/utils/providerConfigUtils";
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
@@ -66,11 +65,7 @@ import JsonEditor from "@/components/JsonEditor";
 import { Label } from "@/components/ui/label";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { BasicFormFields } from "./BasicFormFields";
-import {
-  AdditiveProviderKeyField,
-  additiveKeyMessagePrefix,
-  type AdditiveKeyApp,
-} from "./AdditiveProviderKeyField";
+import { type AdditiveKeyApp } from "./AdditiveProviderKeyField";
 import { ClaudeFormFields } from "./ClaudeFormFields";
 import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
 import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
@@ -100,7 +95,6 @@ import {
   useOpencodeFormState,
   useOmoDraftState,
   useOpenclawFormState,
-  useHermesFormState,
   useCopilotAuth,
   useCodexOauth,
 } from "./hooks";
@@ -121,10 +115,9 @@ import {
 } from "./adapters";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
-import { useHermesLiveProviderIds } from "@/hooks/useHermes";
 import { queryKeys } from "@/lib/query/keys";
 import { settingsOf } from "@/types/providerSettings";
-import { useProviderKeyLock } from "./hooks/useProviderKeyLock";
+import { useAdditiveProviderKey } from "./hooks/useAdditiveProviderKey";
 
 export { normalizeCodexCatalogModelsForSave } from "./helpers/buildSettingsConfig";
 
@@ -768,18 +761,6 @@ function ProviderFormFull({
     isLoading: isOpenclawLiveProviderIdsLoading,
   } = useOpenClawLiveProviderIds(appId === "openclaw");
 
-  const hermesForm = useHermesFormState({
-    initialData,
-    appId,
-    providerId,
-    onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
-  });
-  const {
-    data: hermesLiveProviderIds = [],
-    isLoading: isHermesLiveProviderIdsLoading,
-  } = useHermesLiveProviderIds(appId === "hermes");
-
   const apiKeyLink = useApiKeyLink({
     appId,
     category,
@@ -842,69 +823,18 @@ function ProviderFormFull({
   };
   const migratedAppState = adapter.useAppState?.(appStateContext);
 
-  const additiveExistingProviderKeys = useMemo(() => {
-    // 各追加式应用已占用的供应商标识（REF-19：按应用查表）
-    const takenKeys: Partial<Record<FullFormAppId, string[]>> = {
-      opencode: isAnyOmoCategory
-        ? undefined
-        : [...existingOpencodeKeys, ...opencodeLiveProviderIds],
-      openclaw: [
-        ...openclawForm.existingOpenclawKeys,
-        ...openclawLiveProviderIds,
-      ],
-      hermes: [...hermesForm.existingHermesKeys, ...hermesLiveProviderIds],
-    };
-    const keys = takenKeys[appId];
-    return keys
-      ? Array.from(new Set(keys.filter((key) => key !== providerId)))
-      : [];
-  }, [
-    appId,
-    existingOpencodeKeys,
-    hermesForm.existingHermesKeys,
-    hermesLiveProviderIds,
-    isAnyOmoCategory,
-    openclawForm.existingOpenclawKeys,
-    openclawLiveProviderIds,
-    opencodeLiveProviderIds,
-    providerId,
-  ]);
-
-  // 已写入 live 配置的供应商 key 不可改名（REF-19：规则见 useProviderKeyLock）
-  const providerKeyLock = useProviderKeyLock({
-    appId,
-    isEditMode,
-    providerId,
-    isAnyOmoCategory,
-    liveProviderIds: useMemo(
-      () => ({
-        opencode: opencodeLiveProviderIds,
-        openclaw: openclawLiveProviderIds,
-        hermes: hermesLiveProviderIds,
-      }),
-      [opencodeLiveProviderIds, openclawLiveProviderIds, hermesLiveProviderIds],
-    ),
-    liveIdsLoading: useMemo(
-      () => ({
-        opencode: isOpencodeLiveProviderIdsLoading,
-        openclaw: isOpenclawLiveProviderIdsLoading,
-        hermes: isHermesLiveProviderIdsLoading,
-      }),
-      [
-        isOpencodeLiveProviderIdsLoading,
-        isOpenclawLiveProviderIdsLoading,
-        isHermesLiveProviderIdsLoading,
-      ],
-    ),
-  });
-  const isProviderKeyLocked = providerKeyLock.locked;
-  const isProviderKeyLockStateLoading = providerKeyLock.loading;
-
-  // OpenCode / OpenClaw / Hermes 的供应商标识输入（REF-19：一个组件 + 每应用绑定）
-  const additiveKeyBindings: Partial<
+  // LEGACY (REF-19 migration): OpenCode / OpenClaw provider keys
+  const legacyKeyBindings: Partial<
     Record<
-      AppId,
-      { app: AdditiveKeyApp; value: string; onChange: (key: string) => void }
+      FullFormAppId,
+      {
+        app: AdditiveKeyApp;
+        value: string;
+        onChange: (key: string) => void;
+        takenKeys: string[];
+        liveIds: string[];
+        liveIdsLoading: boolean;
+      }
     >
   > = {
     opencode: isAnyOmoCategory
@@ -913,19 +843,32 @@ function ProviderFormFull({
           app: "opencode",
           value: opencodeForm.opencodeProviderKey,
           onChange: opencodeForm.setOpencodeProviderKey,
+          takenKeys: existingOpencodeKeys,
+          liveIds: opencodeLiveProviderIds,
+          liveIdsLoading: isOpencodeLiveProviderIdsLoading,
         },
     openclaw: {
       app: "openclaw",
       value: openclawForm.openclawProviderKey,
       onChange: openclawForm.setOpenclawProviderKey,
-    },
-    hermes: {
-      app: "hermes",
-      value: hermesForm.hermesProviderKey,
-      onChange: hermesForm.setHermesProviderKey,
+      takenKeys: openclawForm.existingOpenclawKeys,
+      liveIds: openclawLiveProviderIds,
+      liveIdsLoading: isOpenclawLiveProviderIdsLoading,
     },
   };
-  const additiveKeyBinding = additiveKeyBindings[appId];
+  const additiveKeyBinding = legacyKeyBindings[appId];
+  const legacyProviderKey = useAdditiveProviderKey({
+    isEditMode,
+    providerId,
+    ...(additiveKeyBinding ?? {
+      app: "openclaw",
+      value: "",
+      onChange: () => {},
+      takenKeys: [],
+      liveIds: [],
+      liveIdsLoading: false,
+    }),
+  });
 
   const [isCommonConfigModalOpen, setIsCommonConfigModalOpen] = useState(false);
 
@@ -980,11 +923,10 @@ function ProviderFormFull({
       resetState: openclawForm.resetOpenclawState,
       setActivePreset,
     },
-    hermes: { resetState: hermesForm.resetHermesState },
   });
 
   // 各应用专属字段（REF-19：按应用查表，只渲染当前应用的那一项）
-  const appFields: Record<FullFormAppId, () => ReactNode> = {
+  const appFields: Partial<Record<FullFormAppId, () => ReactNode>> = {
     claude: () => (
       <ClaudeFormFields
         providerId={providerId}
@@ -1198,25 +1140,6 @@ function ProviderFormFull({
         onUserAgentChange={openclawForm.handleOpenclawUserAgentChange}
       />
     ),
-    hermes: () => (
-      <HermesFormFields
-        baseUrl={hermesForm.hermesBaseUrl}
-        onBaseUrlChange={hermesForm.handleHermesBaseUrlChange}
-        apiKey={hermesForm.hermesApiKey}
-        onApiKeyChange={hermesForm.handleHermesApiKeyChange}
-        category={category}
-        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
-        websiteUrl={apiKeyLink.websiteUrl}
-        isPartner={apiKeyLink.isPartner}
-        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
-        apiMode={hermesForm.hermesApiMode}
-        onApiModeChange={hermesForm.handleHermesApiModeChange}
-        models={hermesForm.hermesModels}
-        onModelsChange={hermesForm.handleHermesModelsChange}
-        rateLimitDelay={hermesForm.hermesRateLimitDelay}
-        onRateLimitDelayChange={hermesForm.handleHermesRateLimitDelayChange}
-      />
-    ),
   };
 
   // 配置编辑器：各应用使用不同的编辑器（REF-19：按应用查表）
@@ -1237,7 +1160,7 @@ function ProviderFormFull({
       {settingsConfigErrorField}
     </>
   );
-  const configEditors: Record<FullFormAppId, () => ReactNode> = {
+  const configEditors: Partial<Record<FullFormAppId, () => ReactNode>> = {
     codex: () => (
       <>
         <CodexConfigEditor
@@ -1327,12 +1250,6 @@ function ProviderFormFull({
   "api": "openai-completions",
   "models": []
 }`),
-    hermes: () =>
-      additiveJsonEditor(`{
-  "name": "my-provider",
-  "base_url": "https://api.example.com/v1",
-  "api_key": ""
-}`),
     claude: () => (
       <>
         <CommonConfigEditor
@@ -1357,17 +1274,8 @@ function ProviderFormFull({
   const additiveKeyChecks = (
     modelCount?: number,
   ): AppSubmit["checks"]["providerKey"] =>
-    additiveKeyBinding
-      ? {
-          value: additiveKeyBinding.value,
-          messagePrefix: additiveKeyMessagePrefix(additiveKeyBinding.app),
-          lockStateLoading: isProviderKeyLockStateLoading,
-          locked: isProviderKeyLocked,
-          existingKeys: additiveExistingProviderKeys,
-          modelCount,
-        }
-      : undefined;
-  const legacySubmit: Record<FullFormAppId, () => AppSubmit> = {
+    additiveKeyBinding ? legacyProviderKey.check(modelCount) : undefined;
+  const legacySubmit: Partial<Record<FullFormAppId, () => AppSubmit>> = {
     claude: () => {
       const templateValidation =
         templateValueEntries.length > 0 ? validateTemplateValues() : undefined;
@@ -1486,35 +1394,16 @@ function ProviderFormFull({
       meta: { kind: "plain" },
       rebaseSuggestedDefaults: rebaseOpenClawSuggestedDefaults,
     }),
-    hermes: () => ({
-      checks: { providerKey: additiveKeyChecks() },
-      managedAuth: {
-        presetProviderType: templatePreset?.providerType,
-        baseUrl,
-      },
-      settingsConfig: { kind: "editor" },
-      providerKey: () => hermesForm.hermesProviderKey,
-      meta: { kind: "plain" },
-    }),
   };
 
   const legacyAppState = (): AppFormState => ({
-    fields: appFields[appId](),
-    configEditor: configEditors[appId](),
-    keyField: additiveKeyBinding ? (
-      <AdditiveProviderKeyField
-        app={additiveKeyBinding.app}
-        value={additiveKeyBinding.value}
-        onChange={additiveKeyBinding.onChange}
-        existingKeys={additiveExistingProviderKeys}
-        locked={isProviderKeyLocked}
-        lockStateLoading={isProviderKeyLockStateLoading}
-      />
-    ) : undefined,
+    fields: appFields[appId]!(),
+    configEditor: configEditors[appId]!(),
+    keyField: additiveKeyBinding ? legacyProviderKey.field : undefined,
     hidesSharedSections: isAnyOmoCategory,
     applyPreset: (entry) => adapter.applyPreset!(entry, presetApplyContext()),
     resetForCustom: () => adapter.resetForCustom?.(presetApplyContext()),
-    submit: legacySubmit[appId],
+    submit: legacySubmit[appId]!,
   });
   const appState = migratedAppState ?? legacyAppState();
   const hidesSharedSections = appState.hidesSharedSections === true;

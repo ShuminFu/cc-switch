@@ -9,10 +9,7 @@ import type {
   OpenClawProviderPreset,
   OpenClawSuggestedDefaults,
 } from "@/config/openclawProviderPresets";
-import type {
-  HermesProviderPreset,
-  HermesProviderSettingsConfig,
-} from "@/config/hermesProviderPresets";
+import type { HermesProviderPreset } from "@/config/hermesProviderPresets";
 import type { ProviderFormData } from "@/lib/schemas/provider";
 import type {
   ClaudeApiFormat,
@@ -234,8 +231,5 @@ export interface PresetApplyContext {
   openclaw: {
     resetState: (config?: OpenClawProviderConfig) => void;
     setActivePreset: (preset: ActivePreset) => void;
-  };
-  hermes: {
-    resetState: (config?: Partial<HermesProviderSettingsConfig>) => void;
   };
 }
