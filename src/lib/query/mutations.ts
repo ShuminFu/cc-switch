@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { providersApi, sessionsApi, settingsApi, type AppId } from "@/lib/api";
 import type { DeleteSessionOptions } from "@/lib/api/sessions";
+import type { SettingsPatch } from "@/lib/api/settings";
 import type { SwitchResult } from "@/lib/api/providers";
 import type { Provider, SessionMeta, Settings } from "@/types";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -363,9 +364,10 @@ export const useDeleteSessionMutation = () => {
         queryKey: queryKeys.sessionMessages(input.providerId, input.sourcePath),
       });
 
-      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
-
+      // The session is gone once the call succeeds; the refetch only
+      // refreshes the rest of the list (CCS-1401).
       toast.success(t("sessionManager.sessionDeleted"));
+      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
     },
     onError: (error: Error) => {
       const detail = extractErrorMessage(error) || t("common.unknown");
@@ -374,6 +376,19 @@ export const useDeleteSessionMutation = () => {
           error: detail,
         }),
       );
+    },
+  });
+};
+
+/** Key-level settings update (CCS-1028); the caller reports failures. */
+export const usePatchSettingsMutation = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    meta: SILENT_MUTATION,
+    mutationFn: (patch: SettingsPatch) => settingsApi.patch(patch),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
     },
   });
 };

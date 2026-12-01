@@ -1098,7 +1098,8 @@
     "contextWindowInvalid": "Context window must be a positive integer",
     "profile": "Client model profile",
     "rawConfig": "config.toml",
-    "invalidToml": "Invalid config.toml: {{error}}"
+    "invalidToml": "Invalid config.toml: {{error}}",
+    "fixRawConfigFirst": "Fix config.toml below first; the fields above stay locked while it does not parse."
   },
   "sessionManager": {
     "title": "Session Manager",
@@ -1718,6 +1719,7 @@
     "requestLogs": "Request Logs",
     "providerStats": "Provider Stats",
     "modelStats": "Model Stats",
+    "keyStats": "Keys",
     "time": "Time",
     "provider": "Provider",
     "billingModel": "Billing Model",

@@ -1098,7 +1098,8 @@
     "contextWindowInvalid": "上下文視窗必須是正整數",
     "profile": "用戶端模型檔位",
     "rawConfig": "config.toml",
-    "invalidToml": "config.toml 格式錯誤：{{error}}"
+    "invalidToml": "config.toml 格式錯誤：{{error}}",
+    "fixRawConfigFirst": "請先修正下方的 config.toml；解析失敗期間上方欄位保持鎖定。"
   },
   "sessionManager": {
     "title": "工作階段管理",
@@ -1718,6 +1719,7 @@
     "requestLogs": "請求日誌",
     "providerStats": "Provider 統計",
     "modelStats": "模型統計",
+    "keyStats": "金鑰",
     "time": "時間",
     "provider": "供應商",
     "billingModel": "計費模型",

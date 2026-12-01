@@ -989,11 +989,38 @@ impl Database {
                 daily_budget_usd REAL,
                 monthly_budget_usd REAL,
                 allowed_models TEXT NOT NULL DEFAULT '[]',
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                rpm INTEGER,
+                tpm INTEGER,
+                max_concurrency INTEGER,
+                expires_at INTEGER,
+                allowed_apps TEXT NOT NULL DEFAULT '[]',
+                last_used_at INTEGER,
+                previous_key_hash TEXT,
+                previous_valid_until INTEGER
             )",
             [],
         )
         .map_err(|e| AppError::Database(format!("创建 inbound_api_keys 表失败: {e}")))?;
+        Ok(())
+    }
+
+    /// v20 → v21: per-key limits, expiry, app scoping, last use and rotation
+    /// of inbound API keys (CCS-1308).
+    pub(super) fn migrate_v20_to_v21(conn: &Connection) -> Result<(), AppError> {
+        Self::create_inbound_keys_table(conn)?;
+        for (column, ty) in [
+            ("rpm", "INTEGER"),
+            ("tpm", "INTEGER"),
+            ("max_concurrency", "INTEGER"),
+            ("expires_at", "INTEGER"),
+            ("allowed_apps", "TEXT NOT NULL DEFAULT '[]'"),
+            ("last_used_at", "INTEGER"),
+            ("previous_key_hash", "TEXT"),
+            ("previous_valid_until", "INTEGER"),
+        ] {
+            Self::add_column_if_missing(conn, "inbound_api_keys", column, ty)?;
+        }
         Ok(())
     }
 

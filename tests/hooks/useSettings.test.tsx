@@ -5,6 +5,7 @@ import type { Settings } from "@/types";
 import { useZhLocale } from "../utils/zhLocale";
 
 const mutateAsyncMock = vi.fn();
+const patchMutateAsyncMock = vi.fn();
 const useSettingsQueryMock = vi.fn();
 const setAppConfigDirOverrideMock = vi.fn();
 const applyClaudePluginConfigMock = vi.fn();
@@ -34,7 +35,8 @@ vi.mock("@/hooks/useSettingsForm", () => ({
   useSettingsForm: () => settingsFormMock,
 }));
 
-vi.mock("@/hooks/useDirectorySettings", () => ({
+vi.mock("@/hooks/useDirectorySettings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useDirectorySettings")>()),
   useDirectorySettings: () => directorySettingsMock,
 }));
 
@@ -46,6 +48,10 @@ vi.mock("@/lib/query", () => ({
   useSettingsQuery: (...args: unknown[]) => useSettingsQueryMock(...args),
   useSaveSettingsMutation: () => ({
     mutateAsync: mutateAsyncMock,
+    isPending: false,
+  }),
+  usePatchSettingsMutation: () => ({
+    mutateAsync: patchMutateAsyncMock,
     isPending: false,
   }),
 }));
@@ -141,6 +147,8 @@ describe("useSettings hook", () => {
 
   beforeEach(() => {
     mutateAsyncMock.mockReset();
+    patchMutateAsyncMock.mockReset();
+    patchMutateAsyncMock.mockResolvedValue(true);
     useSettingsQueryMock.mockReset();
     setAppConfigDirOverrideMock.mockReset();
     applyClaudePluginConfigMock.mockReset();
@@ -507,5 +515,70 @@ describe("useSettings hook", () => {
 
     expect(setAppConfigDirOverrideMock).not.toHaveBeenCalled();
     expect(metadataMock.setRequiresRestart).not.toHaveBeenCalledWith(true);
+  });
+
+  it("sanitizes the Hermes directory and re-syncs live config when it changes (CCS-1027)", async () => {
+    serverSettings = { ...serverSettings, hermesConfigDir: "/server/hermes" };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: { ...serverSettings, hermesConfigDir: "  /new/hermes  " },
+    });
+
+    const { result } = renderHook(() => useSettings());
+    await act(async () => {
+      await result.current.saveSettings();
+    });
+
+    const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
+    expect(payload.hermesConfigDir).toBe("/new/hermes");
+    expect(syncCurrentProvidersLiveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves a whitespace-only Hermes directory as unset (CCS-1027)", async () => {
+    serverSettings = { ...serverSettings, hermesConfigDir: "/server/hermes" };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: { ...serverSettings, hermesConfigDir: "   " },
+    });
+
+    const { result } = renderHook(() => useSettings());
+    await act(async () => {
+      await result.current.saveSettings();
+    });
+
+    const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
+    expect(payload.hermesConfigDir).toBeUndefined();
+    expect(syncCurrentProvidersLiveMock).toHaveBeenCalledTimes(1);
+
+    // The autosave patch unsets it explicitly.
+    await act(async () => {
+      await result.current.autoSaveSettings({ hermesConfigDir: "   " });
+    });
+    expect(patchMutateAsyncMock).toHaveBeenCalledWith({
+      hermesConfigDir: null,
+    });
+  });
+
+  it("does not re-sync live config when no directory changed", async () => {
+    serverSettings = { ...serverSettings, hermesConfigDir: "/server/hermes" };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    settingsFormMock = createSettingsFormMock({
+      settings: { ...serverSettings, hermesConfigDir: " /server/hermes " },
+    });
+
+    const { result } = renderHook(() => useSettings());
+    await act(async () => {
+      await result.current.saveSettings();
+    });
+    expect(syncCurrentProvidersLiveMock).not.toHaveBeenCalled();
   });
 });

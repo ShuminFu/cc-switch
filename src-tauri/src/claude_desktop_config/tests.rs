@@ -893,3 +893,19 @@ fn claude_desktop_compatibility_filters_non_direct_providers() {
     );
     assert!(!is_compatible_direct_provider(&missing_bearer));
 }
+
+/// CCS-910: rotating the gateway token replaces it and the proxy's cached
+/// copy at once.
+#[test]
+#[serial_test::serial]
+fn rotating_the_gateway_token_invalidates_the_cache() {
+    let db = test_db();
+    let old = crate::proxy::gateway_auth::expected_token(&db).unwrap();
+    rotate_gateway_token(&db).unwrap();
+    let new = get_or_create_gateway_token(&db).unwrap();
+    assert_ne!(old, new);
+    assert!(new.starts_with("ccs-"));
+    assert!(crate::proxy::gateway_auth::token_matches(&db, &new).unwrap());
+    assert!(!crate::proxy::gateway_auth::token_matches(&db, &old).unwrap());
+    crate::proxy::gateway_auth::invalidate();
+}

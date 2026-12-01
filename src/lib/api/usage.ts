@@ -5,6 +5,7 @@ import type {
   DailyStats,
   ProviderStats,
   ModelStats,
+  InboundKeyStats,
   RequestLog,
   LogFilters,
   ModelPricing,
@@ -126,6 +127,19 @@ export const usageApi = {
       appType,
       providerName,
       model,
+    });
+  },
+
+  /** Usage per inbound API key (CCS-1309). */
+  getInboundKeyStats: async (
+    startDate?: number,
+    endDate?: number,
+    appType?: string,
+  ): Promise<InboundKeyStats[]> => {
+    return typedInvoke("get_inbound_key_stats", {
+      startDate,
+      endDate,
+      appType,
     });
   },
 

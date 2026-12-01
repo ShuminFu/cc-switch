@@ -1,0 +1,13 @@
+{
+  "usage": {
+    "keyUsage": {
+      "title": "Usage per inbound API key in the selected period.",
+      "key": "Key",
+      "deletedKey": "Deleted key {{id}}",
+      "empty": "No requests were made with an inbound key in this period.",
+      "showRequests": "Show requests of {{name}}",
+      "requestsFor": "Requests made with {{name}}",
+      "clear": "Show all keys"
+    }
+  }
+}

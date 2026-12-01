@@ -24,6 +24,8 @@ interface UsageExportMenuProps {
   appType: AppTypeFilter;
   providerName?: string;
   model?: string;
+  /** Only requests made with this inbound API key (CCS-1309). */
+  inboundKeyId?: string;
 }
 
 const OPTIONS: {
@@ -55,6 +57,7 @@ export function UsageExportMenu({
   appType,
   providerName,
   model,
+  inboundKeyId,
 }: UsageExportMenuProps) {
   const { t } = useTranslation();
   const [exporting, setExporting] = useState(false);
@@ -74,6 +77,7 @@ export function UsageExportMenu({
         model,
         startDate,
         endDate,
+        inboundKeyId,
       });
       if (result) {
         toast.success(

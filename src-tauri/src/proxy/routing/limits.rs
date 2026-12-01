@@ -462,6 +462,32 @@ pub fn estimate_request_tokens(body: &serde_json::Value) -> u64 {
         .max(1)
 }
 
+/// Registry entry of an inbound API key's own limits (CCS-1308): `key:<id>`,
+/// apart from every app's provider entries.
+pub fn inbound_key_slot(key_id: &str) -> BreakerKey {
+    BreakerKey::new("key", key_id)
+}
+
+impl LimitRegistry {
+    /// Takes a slot of inbound key `key_id`'s limits without waiting
+    /// (CCS-1308). The permit holds a concurrency slot until dropped.
+    pub fn try_acquire_for_key(
+        self: &Arc<Self>,
+        key_id: &str,
+        limits: &ProviderLimits,
+        raw_estimate: u64,
+    ) -> Result<LimitPermit, Blocked> {
+        let slot = inbound_key_slot(key_id);
+        let result = self.try_acquire(&slot, limits, raw_estimate, None);
+        if result.is_err() {
+            if let Some(state) = self.lock().get_mut(&slot) {
+                state.rejected += 1;
+            }
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

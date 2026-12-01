@@ -461,6 +461,13 @@ export type InboundKey = {
   monthlyBudgetUsd: number | null,
   allowedModels: Array<string>,
   createdAt: number,
+  rpm: number | null,
+  tpm: number | null,
+  maxConcurrency: number | null,
+  expiresAt: number | null,
+  allowedApps: Array<string>,
+  lastUsedAt: number | null,
+  previousValidUntil: number | null,
 };
 export type InboundKeyInput = {
   name: string,
@@ -468,6 +475,18 @@ export type InboundKeyInput = {
   monthlyBudgetUsd?: number | null,
   allowedModels?: Array<string>,
   enabled?: boolean | null,
+  rpm?: number | null,
+  tpm?: number | null,
+  maxConcurrency?: number | null,
+  expiresAt?: number | null,
+  allowedApps?: Array<string>,
+};
+export type InboundKeyStats = {
+  keyId: string,
+  keyName: string | null,
+  requestCount: number,
+  totalTokens: number,
+  totalCost: string,
 };
 export type InboundKeyUsage = {
   requestsToday: number,
@@ -559,6 +578,7 @@ export type LogFilters = {
   statusCode?: number | null,
   startDate?: number | null,
   endDate?: number | null,
+  inboundKeyId?: string | null,
 };
 export type ManagedAuthAccount = {
   id: string,
@@ -1107,6 +1127,7 @@ export type RequestLog = {
   dataSource?: string,
   pricingModel?: string,
   traceId?: string,
+  inboundKeyId?: string,
 };
 export type RetryKind = "connect_error" | "timeout";
 export type RetryOn = number | RetryKind;
@@ -1261,6 +1282,7 @@ export type Settings = {
   proxyOtelEnabled?: boolean,
   proxyOtelEndpoint?: string,
   proxyOtelCaptureContent?: boolean,
+  proxyOtelHeaders?: string,
   enableClaudePluginIntegration?: boolean,
   skipClaudeOnboarding?: boolean,
   launchOnStartup?: boolean,

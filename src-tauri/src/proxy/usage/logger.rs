@@ -36,6 +36,9 @@ pub struct RequestLog {
     pub is_streaming: bool,
     /// 成本倍数
     pub cost_multiplier: String,
+    /// Inbound API key of the request (CCS-711), bound explicitly on every
+    /// write path (CCS-1212).
+    pub inbound_key_id: Option<String>,
 }
 
 /// 使用量记录器
@@ -137,7 +140,7 @@ pub(crate) fn insert_request_log(
                 created_at,
                 crate::proxy::trace::current(),
                 usage_missing as i64,
-                crate::proxy::inbound_keys::current_key_id(),
+                log.inbound_key_id,
             ],
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
@@ -179,6 +182,7 @@ impl<'a> UsageLogger<'a> {
             provider_type: None,
             is_streaming: false,
             cost_multiplier: "1.0".to_string(),
+            inbound_key_id: None,
         };
 
         self.log_request(&log)
@@ -220,6 +224,7 @@ impl<'a> UsageLogger<'a> {
             provider_type,
             is_streaming,
             cost_multiplier: "1.0".to_string(),
+            inbound_key_id: None,
         };
 
         self.log_request(&log)
@@ -461,6 +466,7 @@ impl<'a> UsageLogger<'a> {
             provider_type,
             is_streaming,
             cost_multiplier: cost_multiplier.to_string(),
+            inbound_key_id: None,
         })
     }
 }
@@ -661,6 +667,7 @@ mod tests {
             provider_type: Some("grokbuild".to_string()),
             is_streaming: false,
             cost_multiplier: "1".to_string(),
+            inbound_key_id: None,
         };
 
         logger.log_request(&log)?;
@@ -672,6 +679,41 @@ mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(semantics, INPUT_TOKEN_SEMANTICS_TOTAL);
+        Ok(())
+    }
+
+    /// CCS-1212: the inbound key id is a field of the row, so a direct
+    /// `insert_request_log` call (backfill, replay) keeps its attribution.
+    #[test]
+    fn direct_insert_keeps_the_inbound_key() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let log = RequestLog {
+            request_id: "direct-key".to_string(),
+            provider_id: "p".to_string(),
+            app_type: "claude".to_string(),
+            model: "m".to_string(),
+            request_model: "m".to_string(),
+            pricing_model: String::new(),
+            usage: TokenUsage::default(),
+            cost: None,
+            latency_ms: 1,
+            first_token_ms: None,
+            status_code: 200,
+            error_message: None,
+            session_id: None,
+            provider_type: None,
+            is_streaming: false,
+            cost_multiplier: "1".to_string(),
+            inbound_key_id: Some("key-direct".to_string()),
+        };
+        let conn = crate::database::lock_conn!(db.conn);
+        insert_request_log(&conn, &log)?;
+        let key: Option<String> = conn.query_row(
+            "SELECT inbound_key_id FROM proxy_request_logs WHERE request_id = 'direct-key'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(key.as_deref(), Some("key-direct"));
         Ok(())
     }
 

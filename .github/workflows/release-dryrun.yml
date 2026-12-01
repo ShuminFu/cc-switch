@@ -1,0 +1,272 @@
+name: Release dry run
+
+# CCS-926: exercises the release machinery without a tag or real keys, so
+# changes to it meet reality before a public release:
+#
+# - one unsigned build per OS with the release's bundle flags, signed with a
+#   throw-away updater key through the same wrapper the release uses;
+# - updater-manifest.mjs over synthetic .sig files with --expect (and a
+#   check that a missing platform fails), release-notes.mjs, the version
+#   check and a parse of windows-sign.ps1;
+# - both SBOM steps and their component check (shared composite action);
+# - SHA256SUMS + `sha256sum -c`, an attestation of the dry-run files and
+#   `gh attestation verify`;
+# - a draft `dryrun-*` release with those files, deleted again.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/workflows/release-dryrun.yml"
+      - ".github/actions/**"
+      - "scripts/updater-manifest.mjs"
+      - "scripts/release-notes.mjs"
+      - "scripts/release-preflight.mjs"
+      - "scripts/tauri-signing-key.mjs"
+      - "scripts/windows-sign.ps1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-dryrun-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UPDATER_PLATFORMS: darwin-aarch64,darwin-x86_64,windows-x86_64,windows-aarch64,linux-x86_64,linux-aarch64
+  DRYRUN_TAG: v99.0.0-dryrun.${{ github.run_id }}
+
+jobs:
+  scripts:
+    name: Release scripts
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout (full history and tags)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Updater manifests over synthetic signatures
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          for name in macOS.tar.gz Windows.msi Windows-arm64.msi Linux-x86_64.AppImage Linux-arm64.AppImage; do
+            printf 'dry-run signature\n' > "dl/CC-Switch-${DRYRUN_TAG}-${name}.sig"
+          done
+          node scripts/updater-manifest.mjs --assets dl --repo "$GITHUB_REPOSITORY" \
+            --tag "$DRYRUN_TAG" --expect "$UPDATER_PLATFORMS" --out manifests
+          n=$(jq '.platforms | length' manifests/release.json)
+          echo "release.json serves $n platforms"
+          [ "$n" -eq 6 ] || { echo "::error::expected 6 platforms, got $n" >&2; exit 1; }
+          # A missing platform must fail the run (CCS-924).
+          rm "dl/CC-Switch-${DRYRUN_TAG}-Linux-arm64.AppImage.sig"
+          if node scripts/updater-manifest.mjs --assets dl --repo "$GITHUB_REPOSITORY" \
+            --tag "$DRYRUN_TAG" --expect "$UPDATER_PLATFORMS" --out manifests-missing; then
+            echo "::error::updater-manifest.mjs accepted a release without linux-aarch64" >&2
+            exit 1
+          fi
+
+      - name: Release notes
+        run: |
+          set -euo pipefail
+          git tag "$DRYRUN_TAG"
+          node scripts/release-notes.mjs --tag "$DRYRUN_TAG" \
+            --repo "$GITHUB_REPOSITORY" --out release-body.md
+          test -s release-body.md
+
+      - name: Version check (current version) and a deliberate mismatch
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          node scripts/release-preflight.mjs verify-version --tag "v$version"
+          if node scripts/release-preflight.mjs verify-version --tag v9.9.9; then
+            echo "::error::verify-version accepted v9.9.9" >&2
+            exit 1
+          fi
+
+      - name: windows-sign.ps1 parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path scripts/windows-sign.ps1), [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
+          'windows-sign.ps1 parses'
+
+      - name: Upload the dry-run manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dryrun-manifests
+          path: manifests/
+          if-no-files-found: error
+
+  build:
+    name: Unsigned build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            bundles: appimage
+          - os: windows-2022
+            bundles: msi
+          - os: macos-14
+            bundles: app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc -V
+
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev file patchelf \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Get pnpm store directory
+        id: pnpm-store
+        shell: bash
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-
+
+      - name: Install frontend deps
+        run: pnpm install --frozen-lockfile
+
+      - name: Build with a throw-away updater key
+        # Same wrapper and bundle flags as the release; no OS code signing.
+        shell: bash
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/dryrun-updater.key"
+          pnpm tauri signer generate --ci -p "" -w "$key"
+          TAURI_SIGNING_PRIVATE_KEY="$(cat "$key")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
+            node scripts/tauri-signing-key.mjs exec -- pnpm tauri build --bundles "$BUNDLES"
+          rm -f "$key" "$key.pub"
+
+      - name: The updater artifact is signed
+        shell: bash
+        run: |
+          set -euo pipefail
+          sig=$(find src-tauri/target/release/bundle -name '*.sig' -size +0 | head -1)
+          if [ -z "$sig" ]; then
+            echo "::error::no updater signature under src-tauri/target/release/bundle" >&2
+            exit 1
+          fi
+          echo "updater signature: $sig"
+
+  publish:
+    name: SBOM, checksums, attestation, draft release
+    needs: [scripts, build]
+    # Fork PRs get a read-only token: they stop after the builds.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # draft release
+      id-token: write # attestation
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: SBOMs
+        uses: ./.github/actions/sbom # zizmor: ignore[self-repository]
+        with:
+          name: ${{ env.DRYRUN_TAG }}
+          output-dir: sbom
+
+      - name: Download the dry-run manifests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dryrun-manifests
+          path: manifests
+
+      - name: Collect files and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          cp sbom/*.cdx.json assets/
+          cp manifests/release.json assets/latest.json
+          printf 'CC Switch release dry run %s\n' "$GITHUB_RUN_ID" > assets/dryrun-subject.txt
+          (cd assets && sha256sum -- * | LC_ALL=C sort -k2 > ../SHA256SUMS)
+          mv SHA256SUMS assets/SHA256SUMS
+          (cd assets && sha256sum -c SHA256SUMS)
+          jq -e '.platforms | length == 6' assets/latest.json >/dev/null
+
+      - name: Attest the dry-run files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: assets/*
+
+      - name: Verify the attestations
+        run: |
+          set -euo pipefail
+          for f in assets/*; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" >/dev/null
+            echo "attested: $(basename "$f")"
+          done
+
+      - name: Publish to a draft release and read it back
+        run: |
+          set -euo pipefail
+          gh release create "$DRYRUN_TAG" assets/* --repo "$GITHUB_REPOSITORY" \
+            --draft --prerelease --target "$TARGET_SHA" \
+            --title "Release dry run $GITHUB_RUN_ID" --notes "Deleted at the end of the dry run."
+          want=$(cd assets && find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          got=$(gh release view "$DRYRUN_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | LC_ALL=C sort)
+          if [ "$want" != "$got" ]; then
+            echo "::error::draft release assets differ" >&2
+            diff <(echo "$want") <(echo "$got") || true
+            exit 1
+          fi
+
+      - name: Delete the draft release
+        if: always()
+        run: |
+          gh release delete "$DRYRUN_TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null \
+            || echo "no draft release to delete"

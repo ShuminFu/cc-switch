@@ -136,8 +136,10 @@ describe("session resume (CCS-809)", () => {
         cwd: "/mock/codex-beta",
       }),
     );
-    expect(toastMock.success).toHaveBeenCalledWith(
-      "sessionManager.terminalLaunched",
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "sessionManager.terminalLaunched",
+      ),
     );
     expect(copyTextMock).not.toHaveBeenCalled();
   });
@@ -154,10 +156,14 @@ describe("session resume (CCS-809)", () => {
     await waitFor(() =>
       expect(copyTextMock).toHaveBeenCalledWith("codex resume codex-session-1"),
     );
-    expect(toastMock.success).toHaveBeenCalledWith(
-      "sessionManager.resumeFallbackCopied",
+    await waitFor(() =>
+      expect(toastMock.success).toHaveBeenCalledWith(
+        "sessionManager.resumeFallbackCopied",
+      ),
     );
-    expect(toastMock.error).toHaveBeenCalledWith("no terminal");
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith("no terminal"),
+    );
   });
 });
 

@@ -1818,5 +1818,7 @@ async fn shared_prepared_body_equals_a_fresh_preparation() {
     assert_eq!(via_cache, fresh);
     assert_eq!(failing.requests.lock().unwrap()[0].1, fresh);
 }
+/// CCS-917 / CCS-1308: inbound key enforcement.
+mod inbound_keys;
 /// CCS-707–711: metrics, tracing, count_tokens, prompt caching, inbound keys.
 mod observability;

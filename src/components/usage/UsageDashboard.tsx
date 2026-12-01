@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { UsageHero } from "./UsageHero";
 import { UsageTrendChart } from "./UsageTrendChart";
@@ -19,6 +19,7 @@ import {
   RefreshCw,
   Coins,
   LayoutGrid,
+  KeyRound,
 } from "lucide-react";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import {
@@ -47,6 +48,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { logError } from "@/lib/log";
 
 const APP_FILTER_OPTIONS: AppTypeFilter[] = ["all", ...KNOWN_APP_TYPES];
+
+// Usage per inbound key (CCS-1309) and its copy load when the tab opens.
+const InboundKeyUsagePanel = lazy(() =>
+  import("@/i18n/featureLocales").then(({ withFeatureLocale }) =>
+    withFeatureLocale("keyUsage", () => import("./InboundKeyUsagePanel"))(),
+  ),
+);
 
 const DEFAULT_REFRESH_INTERVAL_MS = 30000;
 const REFRESH_INTERVAL_OPTIONS_MS = [0, 5000, 10000, 30000, 60000] as const;
@@ -370,6 +378,10 @@ export function UsageDashboard({
                 <BarChart3 className="h-4 w-4" />
                 {t("usage.modelStats")}
               </TabsTrigger>
+              <TabsTrigger value="keys" className="gap-2">
+                <KeyRound className="h-4 w-4" />
+                {t("usage.keyStats")}
+              </TabsTrigger>
             </TabsList>
           </div>
 
@@ -408,6 +420,17 @@ export function UsageDashboard({
                 model={model}
                 refreshIntervalMs={refreshIntervalMs}
               />
+            </TabsContent>
+
+            <TabsContent value="keys" className="mt-0">
+              <Suspense fallback={null}>
+                <InboundKeyUsagePanel
+                  range={range}
+                  rangeLabel={rangeLabel}
+                  appType={appType}
+                  refreshIntervalMs={refreshIntervalMs}
+                />
+              </Suspense>
             </TabsContent>
           </motion.div>
         </Tabs>

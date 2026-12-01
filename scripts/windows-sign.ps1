@@ -35,8 +35,10 @@ if (-not (Test-Path -LiteralPath $File)) {
   throw "windows-sign: $File does not exist"
 }
 
-# Pinned signing client; the dlib's own Microsoft signature is checked below.
+# Pinned signing client: version and SHA-256 of the package (CCS-921); the
+# dlib's own Microsoft signature is checked below as well.
 $clientVersion = '1.0.128'
+$clientSha256 = '74bd7d27e6ce1051409c38d9b46bc8df0400ecd643d51ffbf2ac00869061e40b'
 $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
 $cache = Join-Path $tempRoot "artifact-signing-client-$clientVersion"
 # The x64 dlib + x64 signtool also run on Windows ARM64 (emulation).
@@ -46,7 +48,12 @@ if (-not (Test-Path -LiteralPath $dlib)) {
   New-Item -ItemType Directory -Force -Path $cache | Out-Null
   $pkg = Join-Path $tempRoot "artifact-signing-client-$clientVersion.zip"
   Invoke-WebRequest -UseBasicParsing -OutFile $pkg `
-    -Uri "https://www.nuget.org/api/v2/package/Microsoft.ArtifactSigning.Client/$clientVersion"
+    -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/$clientVersion/microsoft.artifactsigning.client.$clientVersion.nupkg"
+  $actual = (Get-FileHash -LiteralPath $pkg -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actual -ne $clientSha256) {
+    Remove-Item -LiteralPath $pkg -Force
+    throw "windows-sign: Microsoft.ArtifactSigning.Client $clientVersion has SHA-256 $actual, expected $clientSha256"
+  }
   Expand-Archive -LiteralPath $pkg -DestinationPath $cache -Force
   if (-not (Test-Path -LiteralPath $dlib)) {
     throw "windows-sign: $dlib not found in Microsoft.ArtifactSigning.Client $clientVersion"
