@@ -526,6 +526,7 @@ pub(crate) fn parse_gemini_settings(source: &str) -> Result<Value, AppError> {
 /// State of `~/.gemini/settings.json` for the "fix or reset" dialog shown
 /// when a switch stops with `gemini.settings.invalid` (CCS-411).
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct GeminiSettingsDiagnosis {
     pub path: String,

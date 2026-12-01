@@ -66,6 +66,7 @@ fn merge_settings_for_save(
 
 /// Provider API key storage state (CCS-304).
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderKeyStorageStatus {
     /// The "store provider keys in the keychain" setting.
@@ -222,16 +223,19 @@ pub async fn save_settings(
 }
 
 #[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CodexUnifyHistoryRestoreResult {
     pub restored_jsonl_files: usize,
     pub restored_state_rows: usize,
     /// 还原被跳过的原因（如当前目录没有账本），前端据此提示而非报"成功 0 项"。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub skipped_reason: Option<String>,
     /// Files / state DBs that were left untouched (in use, invalid UTF-8,
     /// unknown schema), so the UI can say the restore was partial.
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub warnings: Vec<String>,
 }
 
@@ -383,6 +387,7 @@ pub async fn check_app_update_available(app: AppHandle) -> Result<Option<String>
 
 /// Update offered by the configured channel (CCS-801).
 #[derive(Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateInfo {
     current_version: String,

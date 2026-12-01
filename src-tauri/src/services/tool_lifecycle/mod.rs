@@ -29,6 +29,7 @@ use crate::services::terminal::shell::*;
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ToolVersion {
     pub(crate) name: String,
     pub(crate) version: Option<String>,
@@ -200,6 +201,7 @@ pub(crate) fn tool_display_name(tool: &str) -> &'static str {
 /// 路径——诊断展示（`is_conflict`）与升级确认（`needs_confirmation`/`command`/`anchored`）。
 /// 字段保持 snake_case（与 `ToolInstallation` 一致），前端按同名读取。
 #[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ToolInstallationReport {
     pub(crate) tool: String,
     /// 该工具枚举到的所有安装。

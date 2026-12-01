@@ -1,29 +1,14 @@
 /**
- * 环境变量冲突检测相关类型定义
+ * Environment variable conflict types, generated from
+ * src-tauri/src/services/env_checker.rs and env_manager.rs (CCS-616).
  */
+import type { EnvConflict as GeneratedEnvConflict } from "./generated/ipc";
+import type { Refine } from "./refine";
 
-/**
- * 环境变量冲突信息
- */
-export interface EnvConflict {
-  /** 环境变量名称 */
-  varName: string;
-  /** 环境变量的值 */
-  varValue: string;
-  /** 来源类型: "system" 表示系统环境变量, "file" 表示配置文件 */
-  sourceType: "system" | "file";
-  /** 来源路径 (注册表路径或文件路径:行号) */
-  sourcePath: string;
-}
+export type { BackupInfo } from "./generated/ipc";
 
-/**
- * 备份信息
- */
-export interface BackupInfo {
-  /** 备份文件路径 */
-  backupPath: string;
-  /** 备份时间戳 */
-  timestamp: string;
-  /** 被备份的环境变量冲突列表 */
-  conflicts: EnvConflict[];
-}
+/** A conflicting variable; `sourceType` is "system" or "file". */
+export type EnvConflict = Refine<
+  GeneratedEnvConflict,
+  { sourceType: "system" | "file" }
+>;

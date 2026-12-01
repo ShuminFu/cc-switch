@@ -13,6 +13,7 @@ use super::SkillService;
 
 /// How one file differs between the installed copy and the update.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SkillFileChange {
     /// Only in the installed copy (the update would remove it).
@@ -23,6 +24,7 @@ pub enum SkillFileChange {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SkillFileDiff {
     /// Path relative to the skill directory, `/`-separated.

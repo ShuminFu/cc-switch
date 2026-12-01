@@ -68,7 +68,8 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
     gemini: boolean;
     grokbuild: boolean;
     opencode: boolean;
-    openclaw: boolean;
+    // Not stored by the backend (`McpApps` has no openclaw flag).
+    openclaw?: boolean;
     hermes: boolean;
   }>(() => {
     if (initialData?.apps) {

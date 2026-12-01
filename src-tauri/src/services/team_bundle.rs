@@ -34,6 +34,7 @@ pub const VERSION: u32 = 1;
 pub const MAX_BUNDLE_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BundleProvider {
     pub app: String,
@@ -41,6 +42,7 @@ pub struct BundleProvider {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BundlePrompt {
     pub app: String,
@@ -49,6 +51,7 @@ pub struct BundlePrompt {
 
 /// The signed content.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TeamBundle {
     pub format: String,
@@ -78,6 +81,7 @@ pub struct SignedTeamBundle {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EntityRef {
     pub app: String,
@@ -86,6 +90,7 @@ pub struct EntityRef {
 
 /// What to put in (or take from) a bundle.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BundleSelection {
     #[serde(default)]
@@ -97,6 +102,7 @@ pub struct BundleSelection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SigningKeyInfo {
     pub public_key: String,
@@ -104,6 +110,7 @@ pub struct SigningKeyInfo {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TeamBundlePreview {
     pub key_id: String,
@@ -118,6 +125,7 @@ pub struct TeamBundlePreview {
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TeamBundleImportResult {
     pub providers: usize,

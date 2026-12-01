@@ -3,6 +3,7 @@
 use crate::services::sync_crypto;
 
 #[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SyncEncryptionStatus {
     /// A passphrase is configured: new uploads are encrypted.

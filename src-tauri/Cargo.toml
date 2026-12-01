@@ -128,3 +128,5 @@ strip = "symbols"
 [dev-dependencies]
 serial_test = "3"
 tempfile = "3"
+# CCS-616: TypeScript bindings for IPC types, derived only under cfg(test).
+ts-rs = { version = "12", features = ["serde-json-impl", "chrono-impl", "indexmap-impl", "no-serde-warnings"] }

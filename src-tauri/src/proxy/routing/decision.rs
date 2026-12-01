@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 /// What the router did with one provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum NoteAction {
     Skipped,
@@ -22,6 +23,7 @@ pub enum NoteAction {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CandidateNote {
     pub provider_id: String,
@@ -31,6 +33,7 @@ pub struct CandidateNote {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingDecision {
     pub app: String,
@@ -105,6 +108,8 @@ impl RoutingDecision {
 
 /// A rendered decision kept for the UI.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "RoutingJournalEntry"))]
 #[serde(rename_all = "camelCase")]
 pub struct JournalEntry {
     pub trace_id: Option<String>,

@@ -16,6 +16,8 @@ use super::*;
 
 /// How a switch would be carried out.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "SwitchPreviewWriteMode"))]
 #[serde(rename_all = "camelCase")]
 pub enum SwitchPreviewMode {
     /// The live files are rewritten.
@@ -26,6 +28,7 @@ pub enum SwitchPreviewMode {
 
 /// One file the switch writes.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchPreviewFile {
     pub path: String,
@@ -46,6 +49,7 @@ pub struct SwitchPreviewFile {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchPreview {
     pub app: String,

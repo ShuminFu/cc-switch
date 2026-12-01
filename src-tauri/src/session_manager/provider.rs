@@ -98,6 +98,8 @@ pub fn provider(provider_id: &str) -> Result<&'static dyn SessionProvider, Strin
 /// Per-provider outcome of a scan (PRD §8.2: one broken data source must not
 /// hide the others, and its error must be visible).
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "SessionProviderScanStatus"))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderScanResult {
     pub provider_id: String,
@@ -105,6 +107,7 @@ pub struct ProviderScanResult {
     pub sessions: Vec<SessionMeta>,
     pub session_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub error: Option<String>,
     pub duration_ms: u64,
 }

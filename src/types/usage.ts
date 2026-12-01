@@ -1,142 +1,22 @@
 // 使用统计相关类型定义
-
-export interface TokenUsage {
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-}
-
-export interface RequestLog {
-  requestId: string;
-  providerId: string;
-  providerName?: string;
-  appType: string;
-  model: string;
-  requestModel?: string;
-  /** 写入时实际用于计价的模型名；路由接管 + request 计价模式下可能与 model 不同 */
-  pricingModel?: string;
-  costMultiplier: string;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-  inputCostUsd: string;
-  outputCostUsd: string;
-  cacheReadCostUsd: string;
-  cacheCreationCostUsd: string;
-  totalCostUsd: string;
-  isStreaming: boolean;
-  latencyMs: number;
-  firstTokenMs?: number;
-  durationMs?: number;
-  statusCode: number;
-  errorMessage?: string;
-  createdAt: number;
-  dataSource?: string;
-  /**
-   * Proxy trace ID (CCS-308): matches the `x-cc-switch-request-id` response
-   * header and `[req:<id>]` log lines. Absent for older rows.
-   */
-  traceId?: string;
-}
-
-export interface SessionSyncResult {
-  imported: number;
-  skipped: number;
-  filesScanned: number;
-  errors: string[];
-}
-
-export interface DataSourceSummary {
-  dataSource: string;
-  requestCount: number;
-  totalCostUsd: string;
-}
-
-export interface PaginatedLogs {
-  data: RequestLog[];
-  total: number;
-  page: number;
-  pageSize: number;
-}
-
-export interface ModelPricing {
-  modelId: string;
-  displayName: string;
-  inputCostPerMillion: string;
-  outputCostPerMillion: string;
-  cacheReadCostPerMillion: string;
-  cacheCreationCostPerMillion: string;
-}
-
-export interface UsageSummary {
-  totalRequests: number;
-  totalCost: string;
-  totalInputTokens: number;
-  totalOutputTokens: number;
-  totalCacheCreationTokens: number;
-  totalCacheReadTokens: number;
-  successRate: number;
-  /** input + output + cache_creation + cache_read, all cache-normalized */
-  realTotalTokens: number;
-  /** cache_read / (input + cache_creation + cache_read), range 0–1 */
-  cacheHitRate: number;
-}
-
-export interface UsageSummaryByApp {
-  appType: string;
-  summary: UsageSummary;
-}
-
-export interface DailyStats {
-  date: string;
-  requestCount: number;
-  totalCost: string;
-  totalTokens: number;
-  totalInputTokens: number;
-  totalOutputTokens: number;
-  totalCacheCreationTokens: number;
-  totalCacheReadTokens: number;
-}
-
-export interface ProviderStats {
-  providerId: string;
-  providerName: string;
-  requestCount: number;
-  totalTokens: number;
-  totalCost: string;
-  successRate: number;
-  avgLatencyMs: number;
-  /** cache_read / cacheable input, 0–1 (CCS-710). */
-  cacheHitRate?: number;
-}
-
-export interface ModelStats {
-  model: string;
-  requestCount: number;
-  totalTokens: number;
-  totalCost: string;
-  avgCostPerRequest: string;
-}
-
-/** What `export_usage` writes (CCS-737). */
-export type UsageExportKind = "requests" | "monthlyReport";
-export type UsageExportFormat = "csv" | "json";
-
-export interface UsageExportResult {
-  path: string;
-  rows: number;
-}
-
-export interface LogFilters {
-  appType?: string;
-  providerName?: string;
-  model?: string;
-  statusCode?: number;
-  startDate?: number;
-  endDate?: number;
-}
+import type { RequestLog } from "./generated/ipc";
+export type {
+  RequestLog,
+  SessionSyncResult,
+  DataSourceSummary,
+  PaginatedLogs,
+  ModelPricing,
+  UsageSummary,
+  UsageSummaryByApp,
+  DailyStats,
+  ProviderStats,
+  ModelStats,
+  UsageExportKind,
+  UsageExportFormat,
+  UsageExportResult,
+  LogFilters,
+  ProviderLimitStatus,
+} from "./generated/ipc";
 
 /**
  * Dashboard 顶栏的全局筛选维度，作用于 Hero / 趋势图 / 三个统计 Tab。
@@ -150,16 +30,6 @@ export interface UsageScopeFilters {
   appType?: string;
   providerName?: string;
   model?: string;
-}
-
-export interface ProviderLimitStatus {
-  providerId: string;
-  dailyUsage: string;
-  dailyLimit?: string;
-  dailyExceeded: boolean;
-  monthlyUsage: string;
-  monthlyLimit?: string;
-  monthlyExceeded: boolean;
 }
 
 export type UsageRangePreset = "today" | "1d" | "7d" | "14d" | "30d" | "custom";

@@ -39,6 +39,7 @@ pub(crate) const CURRENT_OPUS_ROUTE_ID: &str = "claude-opus-4-8";
 pub(crate) const LEGACY_OPUS_ROUTE_ID: &str = "claude-opus-4-7";
 
 #[derive(Debug, Clone, Copy, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeDesktopDefaultRoute {
     pub route_id: &'static str,
@@ -97,6 +98,7 @@ struct FileSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeDesktopStatus {
     pub supported: bool,

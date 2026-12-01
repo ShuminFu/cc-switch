@@ -41,6 +41,7 @@ pub struct ProxyMetrics {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyMetricsSnapshot {
     pub requests: u64,

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// 代理服务器配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProxyConfig {
     /// 监听地址
     pub listen_address: String,
@@ -57,6 +58,7 @@ impl Default for ProxyConfig {
 
 /// 代理服务器状态
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProxyStatus {
     /// 是否运行中
     pub running: bool,
@@ -93,6 +95,7 @@ pub struct ProxyStatus {
 
 /// 活跃的代理目标信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ActiveTarget {
     pub app_type: String, // "Claude" | "Codex" | "Gemini"
     pub provider_name: String,
@@ -101,6 +104,7 @@ pub struct ActiveTarget {
 
 /// 代理服务器信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProxyServerInfo {
     pub address: String,
     pub port: u16,
@@ -109,6 +113,7 @@ pub struct ProxyServerInfo {
 
 /// 各应用的接管状态（是否改写该应用的 Live 配置指向本地代理）
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProxyTakeoverStatus {
     pub claude: bool,
     pub codex: bool,
@@ -129,6 +134,7 @@ pub enum ApiFormat {
 
 /// Provider健康状态
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProviderHealth {
     pub provider_id: String,
     pub app_type: String,
@@ -153,6 +159,7 @@ pub struct LiveBackup {
 
 /// 全局代理配置（统一字段，三行镜像）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalProxyConfig {
     /// 代理总开关
@@ -167,6 +174,7 @@ pub struct GlobalProxyConfig {
 
 /// 应用级代理配置（每个 app 独立）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AppProxyConfig {
     /// 应用类型 (claude/codex/gemini)
@@ -219,6 +227,7 @@ impl AppProxyConfig {
 ///
 /// 存储在 settings 表中
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RectifierConfig {
     /// 总开关：是否启用整流器（默认开启）
@@ -274,6 +283,7 @@ impl Default for RectifierConfig {
 /// 存储在 settings 表中，key = "optimizer_config"
 /// 仅对 Bedrock provider 生效（CLAUDE_CODE_USE_BEDROCK = "1"）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct OptimizerConfig {
     /// 总开关（默认关闭，用户需手动启用）
@@ -302,6 +312,7 @@ impl Default for OptimizerConfig {
 /// 存储在 settings 表中，key = "copilot_optimizer_config"
 /// 解决 Copilot 代理消耗量异常问题（Issue #1813）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CopilotOptimizerConfig {
     /// 总开关（默认开启 — 对 Copilot 用户至关重要）
@@ -361,6 +372,7 @@ impl Default for CopilotOptimizerConfig {
 ///
 /// 存储在 settings 表的 log_config 字段中（JSON 格式）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LogConfig {
     /// 总开关：是否启用日志

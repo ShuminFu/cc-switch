@@ -26,6 +26,7 @@ pub const MAX_COOLDOWN: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Why a provider is cooling down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CooldownKind {
     /// Upstream answered 429: skipped until the reset.
@@ -45,6 +46,7 @@ struct Entry {
 
 /// A provider's active cooldown, as shown in the UI and the request log.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CooldownView {
     pub provider_id: String,

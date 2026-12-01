@@ -25,6 +25,7 @@ const DEFAULT_QUEUE_WAIT_MS: u64 = 10_000;
 
 /// What an attempt does when its provider is at a limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum LimitAction {
     /// Wait for a slot, at most `max_wait_ms`, then fail over.
@@ -40,13 +41,17 @@ fn default_max_wait() -> u64 {
 
 /// Limits of one provider; every limit is optional.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub max_concurrency: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub rpm: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub tpm: Option<u64>,
     #[serde(default)]
     pub when_exhausted: LimitAction,
@@ -206,6 +211,7 @@ impl KeyState {
 
 /// Live usage of one provider's limits (UI).
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LimitUsage {
     pub provider_id: String,

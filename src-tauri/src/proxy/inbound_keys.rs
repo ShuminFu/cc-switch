@@ -358,6 +358,8 @@ pub fn reset_spend(key_id: &str) {
 
 /// Editable fields of a key.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct InboundKeyInput {
     pub name: String,
@@ -366,6 +368,7 @@ pub struct InboundKeyInput {
     #[serde(default)]
     pub monthly_budget_usd: Option<f64>,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub allowed_models: Vec<String>,
     /// Only used by updates; new keys start enabled.
     #[serde(default)]
@@ -374,6 +377,7 @@ pub struct InboundKeyInput {
 
 /// A key with its usage, as the settings page lists it.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct InboundKeyView {
     pub key: InboundKeyRecord,
@@ -382,6 +386,7 @@ pub struct InboundKeyView {
 
 /// A newly created key; `secret` is shown once and never stored.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedInboundKey {
     pub key: InboundKeyRecord,

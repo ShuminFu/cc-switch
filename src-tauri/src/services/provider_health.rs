@@ -43,6 +43,7 @@ pub const SPARKLINE_BUCKETS: usize = 24;
 /// Breaker state as the dashboard shows it. `Unknown` means no live breaker:
 /// the proxy is off or the provider has not served a request since it started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DashboardBreakerState {
     Closed,
@@ -63,6 +64,7 @@ impl From<CircuitState> for DashboardBreakerState {
 
 /// One sparkline bucket (oldest first).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SparkBucket {
     pub requests: u32,
@@ -73,6 +75,7 @@ pub struct SparkBucket {
 
 /// 24 h request statistics of one provider.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LatencySummary {
     pub requests: u32,
@@ -99,6 +102,7 @@ pub struct RequestSample {
 
 /// One row of the table: a provider of one app.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderHealthRow {
     pub app_type: String,
@@ -126,6 +130,7 @@ pub struct ProviderHealthRow {
 
 /// A provider's budget: spend vs. limit per configured period (CCS-701).
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RowBudget {
     /// What the router does once a period is used up.
@@ -142,6 +147,7 @@ pub struct AppRoutingState {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderHealthDashboard {
     pub proxy_running: bool,

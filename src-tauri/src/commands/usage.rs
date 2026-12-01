@@ -346,6 +346,8 @@ pub fn get_usage_data_sources(
 
 /// 模型定价信息
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "ModelPricing"))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPricingInfo {
     pub model_id: String,
@@ -358,6 +360,7 @@ pub struct ModelPricingInfo {
 
 /// Result of [`export_usage`]: where the file went and how many rows it has.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UsageExportResult {
     pub path: String,

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 /// 获取到的模型信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FetchedModel {
     pub id: String,
@@ -139,6 +140,7 @@ const KNOWN_COMPAT_SUFFIXES: &[&str] = &[
 
 /// 模型列表端点的协议格式（决定鉴权头与响应形状，CCS-510）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ModelListFormat {
     /// OpenAI 兼容 `GET /v1/models`，`Authorization: Bearer`。

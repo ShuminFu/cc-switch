@@ -73,6 +73,7 @@ pub struct SessionIndex {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSearchHit {
     pub provider_id: String,
@@ -80,6 +81,7 @@ pub struct SessionSearchHit {
     pub source_path: String,
     /// Matching excerpt; matches are wrapped in `\u{2}` … `\u{3}`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub snippet: Option<String>,
 }
 

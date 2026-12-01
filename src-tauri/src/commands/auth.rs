@@ -11,6 +11,7 @@ const AUTH_PROVIDER_GITHUB_COPILOT: &str = "github_copilot";
 const AUTH_PROVIDER_CODEX_OAUTH: &str = "codex_oauth";
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ManagedAuthAccount {
     pub id: String,
     pub provider: String,
@@ -22,6 +23,7 @@ pub struct ManagedAuthAccount {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ManagedAuthStatus {
     pub provider: String,
     pub authenticated: bool,
@@ -31,6 +33,7 @@ pub struct ManagedAuthStatus {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ManagedAuthDeviceCodeResponse {
     pub provider: String,
     pub device_code: String,

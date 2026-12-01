@@ -26,6 +26,7 @@ const FILES_DIR: &str = "files";
 const TRANSCRIPT_FILE: &str = "transcript.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TrashItem {
     /// Absolute original path.
@@ -36,6 +37,8 @@ pub struct TrashItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "SessionTrashEntry"))]
 #[serde(rename_all = "camelCase")]
 pub struct TrashEntry {
     pub id: String,
@@ -43,8 +46,10 @@ pub struct TrashEntry {
     pub session_id: String,
     pub source_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub project_dir: Option<String>,
     /// Unix ms.
     pub deleted_at: i64,

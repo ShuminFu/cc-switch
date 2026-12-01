@@ -65,6 +65,7 @@ impl Database {
 
 /// Provider 限额状态
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderLimitStatus {
     pub provider_id: String,

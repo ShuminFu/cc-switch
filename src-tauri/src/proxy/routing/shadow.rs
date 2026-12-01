@@ -20,6 +20,7 @@ use std::sync::Mutex;
 
 /// A share of an app's traffic for one candidate provider.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TrafficShare {
     pub provider_id: String,
@@ -66,6 +67,7 @@ pub fn pick(shares: &[TrafficShare], roll: f64) -> Option<&TrafficShare> {
 
 /// One mirrored request.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ShadowSample {
     pub at: i64,
@@ -82,6 +84,8 @@ pub struct ShadowSample {
 
 /// Comparison report of one candidate.
 #[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "ShadowCandidateReport"))]
 #[serde(rename_all = "camelCase")]
 pub struct CandidateReport {
     pub provider_id: String,

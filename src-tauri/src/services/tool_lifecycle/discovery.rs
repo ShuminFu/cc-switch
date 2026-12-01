@@ -362,6 +362,7 @@ pub(crate) fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
 /// 单个工具在系统中的一处安装，用于"多处安装互相打架"的冲突诊断。
 /// 字段保持 snake_case（与 `ToolVersion` 一致），前端按同名字段读取。
 #[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ToolInstallation {
     /// 候选入口路径（用户实际在 PATH 里看到/输入的那个，未解析软链）。
     pub(crate) path: String,

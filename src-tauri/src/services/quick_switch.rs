@@ -27,6 +27,7 @@ pub const MAX_RECENT: usize = 3;
 
 /// Where an entry is listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum QuickSection {
     Pinned,
@@ -36,6 +37,7 @@ pub enum QuickSection {
 
 /// Health dot next to a provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum HealthDot {
     Healthy,
@@ -56,6 +58,7 @@ impl HealthDot {
 
 /// One provider in the quick-switch list.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct QuickSwitchEntry {
     pub app_type: String,

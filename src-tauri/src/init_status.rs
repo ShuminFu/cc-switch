@@ -2,19 +2,23 @@ use serde::Serialize;
 use std::sync::{OnceLock, RwLock};
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct InitErrorPayload {
     pub path: String,
     pub error: String,
     /// 错误类别。`Some("db_version_too_new")` 表示数据库版本过新（应用过旧），
     /// 前端据此展示「升级应用」恢复界面而非直接退出。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub kind: Option<String>,
     /// 磁盘上数据库的 user_version（数据库版本过新时填充）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub db_version: Option<i32>,
     /// 当前应用支持的 SCHEMA_VERSION（数据库版本过新时填充）。
     /// 当升级到最新版后 db_version 仍 > supported_version，说明可能由第三方客户端创建。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub supported_version: Option<i32>,
 }
 
@@ -67,9 +71,12 @@ pub fn take_migration_success() -> bool {
 // ============================================================
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "SkillsMigrationResult"))]
 pub struct SkillsMigrationPayload {
     pub count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub error: Option<String>,
 }
 
@@ -128,10 +135,13 @@ mod tests {
 // ============================================================
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "SettingsRecoveryNotice"))]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsRecoveryPayload {
     pub error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub preserved_path: Option<String>,
 }
 

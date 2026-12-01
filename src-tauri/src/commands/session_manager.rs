@@ -135,6 +135,7 @@ pub async fn delete_sessions(
 /// Session manager preferences (resume templates, data dir overrides,
 /// masking) plus the built-in default resume template per provider.
 #[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionManagerConfig {
     pub settings: crate::settings::SessionManagerSettings,

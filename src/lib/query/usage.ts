@@ -28,10 +28,10 @@ type RequestLogsKey = {
   customStartDate?: number;
   customEndDate?: number;
   liveEndTime?: boolean;
-  appType?: string;
-  providerName?: string;
-  model?: string;
-  statusCode?: number;
+  appType?: string | null;
+  providerName?: string | null;
+  model?: string | null;
+  statusCode?: number | null;
 };
 
 // Query keys

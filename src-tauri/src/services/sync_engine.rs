@@ -79,6 +79,8 @@ const MAX_SCANNED_SNAPSHOTS: usize = 200;
 
 /// One remote snapshot, newest first in listings.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "RemoteSnapshotHistoryEntry"))]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotHistoryEntry {
     pub snapshot_id: String,

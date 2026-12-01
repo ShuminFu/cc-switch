@@ -29,6 +29,7 @@ use crate::store::AppState;
 /// 因此各自拥有独立的项目分组。两者 live 文件零交集
 ///（`~/.claude` / `Application Support/Claude-3p`），分组切换互不干扰。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum ProfileScope {
     Claude,
@@ -86,6 +87,7 @@ impl ProfileScope {
 
 /// 按 app 分槽的载荷容器；字段名与 AppType 的 serde 形式一致
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct PerApp<T> {
     pub claude: T,
@@ -120,6 +122,7 @@ impl<T> PerApp<T> {
 /// 与"拍到的就是空集/无激活项"（Some(空)，应用时清空启用）严格区分——
 /// 在 Codex 页选中一个只在 Claude 页建过的项目不能误清 Codex 的启用状态。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default)]
 pub struct ProfilePayload {
     /// 每 app 的当前供应商 id

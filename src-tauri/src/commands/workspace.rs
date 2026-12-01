@@ -44,6 +44,7 @@ fn validate_daily_memory_filename(filename: &str) -> Result<(), String> {
 }
 
 #[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DailyMemoryFileInfo {
     pub filename: String,
@@ -175,6 +176,7 @@ fn ceil_char_boundary(s: &str, mut i: usize) -> usize {
 
 /// Search result for daily memory full-text search.
 #[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DailyMemorySearchResult {
     pub filename: String,

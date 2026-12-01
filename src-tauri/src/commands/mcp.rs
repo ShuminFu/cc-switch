@@ -42,6 +42,7 @@ pub async fn validate_mcp_command(cmd: String) -> Result<bool, String> {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpConfigResponse {
     pub config_path: String,
     pub servers: HashMap<String, serde_json::Value>,

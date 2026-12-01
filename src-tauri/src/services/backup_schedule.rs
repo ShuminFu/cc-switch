@@ -41,26 +41,35 @@ pub const MAX_REMOTE_BACKUP_BYTES: usize = 512 * 1024 * 1024;
 
 /// Outcome of the last scheduled run (persisted, shown in settings).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "BackupScheduleStatus"))]
 #[serde(rename_all = "camelCase")]
 pub struct BackupStatus {
     /// Last successful local backup (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_backup_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_backup_file: Option<String>,
     /// Error of the last failed local backup (cleared on success).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_error: Option<String>,
     /// Last successful encrypted upload (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_remote_at: Option<String>,
     /// `webdav` or `s3`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_remote_target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_remote_error: Option<String>,
     /// When the next scheduled backup is due (RFC 3339; none when disabled).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub next_due_at: Option<String>,
 }
 

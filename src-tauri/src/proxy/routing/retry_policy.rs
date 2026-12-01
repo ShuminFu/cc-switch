@@ -24,6 +24,7 @@ use std::time::Duration;
 
 /// A failure kind a retry can be configured for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum RetryKind {
     ConnectError,
@@ -32,6 +33,7 @@ pub enum RetryKind {
 
 /// One `retryOn` entry: a failure kind or an HTTP status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum RetryOn {
     Status(u16),
@@ -63,6 +65,7 @@ fn yes() -> bool {
 pub const MAX_SAME_PROVIDER_RETRIES: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RetryPolicy {
     #[serde(default)]

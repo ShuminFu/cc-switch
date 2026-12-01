@@ -123,6 +123,7 @@ pub struct ProviderService;
 
 /// Result of a provider switch operation, including any non-fatal warnings
 #[derive(Debug, serde::Serialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchResult {
     pub warnings: Vec<String>,
@@ -1292,6 +1293,8 @@ pub(crate) fn normalize_claude_models_in_value(settings: &mut Value) -> bool {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields = nullable))]
 pub struct ProviderSortUpdate {
     pub id: String,
     #[serde(rename = "sortIndex")]

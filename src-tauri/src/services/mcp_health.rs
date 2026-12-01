@@ -30,6 +30,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_ERROR_LEN: usize = 500;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum McpHealthStatus {
     Healthy,
@@ -42,6 +43,7 @@ pub enum McpHealthStatus {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct McpHealth {
     pub server_id: String,

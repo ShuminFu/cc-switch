@@ -336,9 +336,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                   type="number"
                   min={0}
                   max={1440}
-                  value={
-                    script.autoQueryInterval ?? script.autoIntervalMinutes ?? 5
-                  }
+                  value={script.autoQueryInterval ?? 5}
                   onChange={(e) =>
                     setScript({
                       ...script,

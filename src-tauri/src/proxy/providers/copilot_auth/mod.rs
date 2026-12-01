@@ -156,6 +156,7 @@ pub const COPILOT_INTEGRATION_ID: &str = "vscode-chat";
 
 /// Copilot 使用量响应
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CopilotUsageResponse {
     /// Copilot 计划类型
     pub copilot_plan: String,
@@ -170,6 +171,7 @@ pub struct CopilotUsageResponse {
 
 /// Copilot API 端点信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CopilotEndpoints {
     /// API 端点 URL
     pub api: String,
@@ -180,6 +182,7 @@ pub struct CopilotEndpoints {
 
 /// 配额快照
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct QuotaSnapshots {
     /// Chat 配额
     pub chat: QuotaDetail,
@@ -191,6 +194,7 @@ pub struct QuotaSnapshots {
 
 /// 配额详情
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct QuotaDetail {
     /// 总配额
     pub entitlement: i64,
@@ -204,6 +208,7 @@ pub struct QuotaDetail {
 
 /// Copilot 可用模型
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CopilotModel {
     /// 模型 ID（用于 API 调用）
     pub id: String,
@@ -284,6 +289,8 @@ impl From<std::io::Error> for CopilotAuthError {
 
 /// GitHub 设备码响应
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "CopilotDeviceCodeResponse"))]
 pub struct GitHubDeviceCodeResponse {
     /// 设备码（用于轮询）
     pub device_code: String,
@@ -343,6 +350,7 @@ pub struct GitHubUser {
 
 /// GitHub 账号（公开信息，返回给前端）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GitHubAccount {
     /// GitHub 用户 ID（字符串形式，作为唯一标识）
     pub id: String,
@@ -371,6 +379,7 @@ impl From<&GitHubAccountData> for GitHubAccount {
 
 /// Copilot 认证状态（支持多账号）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CopilotAuthStatus {
     /// 所有已认证的账号
     pub accounts: Vec<GitHubAccount>,

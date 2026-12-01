@@ -11,6 +11,8 @@ const MIN_TIMEOUT_SECS: u64 = 2;
 
 /// 端点测速结果
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "EndpointLatencyResult"))]
 pub struct EndpointLatency {
     pub url: String,
     pub latency: Option<u128>,

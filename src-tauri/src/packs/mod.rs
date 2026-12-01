@@ -76,6 +76,7 @@ fn pack_error(msg: impl Into<String>) -> AppError {
 // ─── Manifest ────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptDecl {
     pub id: String,
@@ -115,6 +116,8 @@ pub struct TrustedKey {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "PackVendorKey"))]
 #[serde(rename_all = "camelCase")]
 pub struct VendorKey {
     pub name: String,
@@ -452,6 +455,7 @@ pub fn verify(archive: &[u8], keys: &[VendorKey]) -> Result<VerifiedPack, AppErr
 // ─── Presets ─────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PackPreset {
     pub pack_id: String,
@@ -542,6 +546,7 @@ pub fn presets_of(pack: &VerifiedPack) -> Vec<PackPreset> {
 // ─── Installed packs ─────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PackSummary {
     pub id: String,
@@ -558,6 +563,7 @@ pub struct PackSummary {
     pub usage_scripts: Vec<ScriptDecl>,
     /// Version of the same pack already installed (preview only).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub installed_version: Option<String>,
 }
 

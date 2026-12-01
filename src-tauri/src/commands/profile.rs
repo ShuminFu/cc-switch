@@ -8,14 +8,18 @@ use crate::services::profile::{ProfilePayload, ProfileScope, ProfileService};
 use crate::store::AppState;
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "Profile"))]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileDto {
     pub id: String,
     pub name: String,
     pub payload: ProfilePayload,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub created_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub updated_at: Option<i64>,
 }
 
@@ -41,6 +45,7 @@ impl From<Profile> for ProfileDto {
 
 /// 每个分组当前激活的项目 id（未使用项目时为 null）
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentProfileIds {
     pub claude: Option<String>,
@@ -49,6 +54,7 @@ pub struct CurrentProfileIds {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProfilesResponse {
     pub profiles: Vec<ProfileDto>,

@@ -10,6 +10,8 @@ use std::fmt;
 
 /// Wire protocol of a Claude-app provider's upstream (`meta.apiFormat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "UpstreamApiFormat"))]
 #[serde(rename_all = "snake_case")]
 pub enum ApiFormat {
     /// Native Anthropic Messages (passthrough).

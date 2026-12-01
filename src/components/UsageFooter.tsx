@@ -7,6 +7,9 @@ import { UsageData, Provider } from "@/types";
 import { TierBadge } from "@/components/SubscriptionQuotaFooter";
 import type { QuotaTier } from "@/types/subscription";
 
+/** A Token Plan tier; `planLabel` comes from the usage script's `extra` JSON. */
+type PlanQuotaTier = QuotaTier & { planLabel?: string | null };
+
 interface UsageFooterProps {
   provider: Provider;
   providerId: string;
@@ -18,7 +21,7 @@ interface UsageFooterProps {
 }
 
 /** UsageData → QuotaTier 转换（Token Plan 使用） */
-function toQuotaTier(data: UsageData): QuotaTier {
+function toQuotaTier(data: UsageData): PlanQuotaTier {
   const extra = data.extra;
   if (extra && extra.startsWith("{")) {
     try {

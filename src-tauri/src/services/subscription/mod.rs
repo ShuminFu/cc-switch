@@ -30,6 +30,7 @@ static SUBSCRIPTION_SOURCES: &[&dyn QuotaSource<Output = SubscriptionQuota>] =
 
 /// 凭据状态
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialStatus {
     Valid,
@@ -40,6 +41,7 @@ pub enum CredentialStatus {
 
 /// 单个限速窗口（如 5小时会话、7天周期）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct QuotaTier {
     /// 窗口标识：five_hour, seven_day, seven_day_opus, seven_day_sonnet 等
@@ -50,14 +52,17 @@ pub struct QuotaTier {
     pub resets_at: Option<String>,
     /// ZenMux: 已用额度（USD）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub used_value_usd: Option<f64>,
     /// ZenMux: 窗口上限（USD）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub max_value_usd: Option<f64>,
 }
 
 /// 超额使用信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ExtraUsage {
     pub is_enabled: bool,
@@ -69,6 +74,7 @@ pub struct ExtraUsage {
 
 /// 订阅额度查询结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionQuota {
     pub tool: String,

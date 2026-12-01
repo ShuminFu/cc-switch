@@ -28,6 +28,7 @@ use crate::proxy::providers::{get_adapter, ClaudeAdapter, ProviderAdapter};
 
 /// 健康状态枚举
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
     Operational,
@@ -37,6 +38,7 @@ pub enum HealthStatus {
 
 /// 连通性检查配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct StreamCheckConfig {
     /// 单次探测超时（秒）
@@ -62,6 +64,7 @@ impl Default for StreamCheckConfig {
 
 /// 连通性检查结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct StreamCheckResult {
     pub status: HealthStatus,
@@ -75,6 +78,7 @@ pub struct StreamCheckResult {
     pub retry_count: u32,
     /// 细粒度错误分类；连通性检查不再细分，恒为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub error_category: Option<String>,
 }
 

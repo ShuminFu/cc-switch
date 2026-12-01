@@ -68,6 +68,7 @@ pub struct ProviderRouter {
 
 /// Rate-limit headers last seen on a provider's response (CCS-507/714).
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitSnapshot {
     pub provider_id: String,

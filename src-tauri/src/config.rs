@@ -878,6 +878,7 @@ pub fn delete_file(path: &Path) -> Result<(), AppError> {
 
 /// 检查 Claude Code 配置状态
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ConfigStatus {
     pub exists: bool,
     pub path: String,

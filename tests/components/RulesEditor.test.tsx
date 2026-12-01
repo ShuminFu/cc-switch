@@ -2,15 +2,13 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import type { RoutingPolicy } from "@/types/routing";
+import { makeAppPolicy } from "../utils/routingPolicy";
 
 const policy: RoutingPolicy = {
   globalBudget: {},
   globalBudgetAction: "warn",
   apps: {
-    claude: {
-      budget: {},
-      budgetAction: "warn",
-      providerBudgets: {},
+    claude: makeAppPolicy({
       rules: [
         {
           name: "large models",
@@ -20,7 +18,7 @@ const policy: RoutingPolicy = {
         },
       ],
       aliases: [],
-    },
+    }),
   },
 };
 

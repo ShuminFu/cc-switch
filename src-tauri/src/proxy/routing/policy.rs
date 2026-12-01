@@ -22,6 +22,7 @@ pub const POLICY_SETTING_KEY: &str = "routing_policy";
 /// Budget of one provider (overrides `limitDailyUsd` / `limitMonthlyUsd` in
 /// the provider's meta when set).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderBudget {
     #[serde(default, flatten)]
@@ -32,6 +33,7 @@ pub struct ProviderBudget {
 
 /// Routing policy of one app.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AppPolicy {
     /// Spend limit of the whole app.
@@ -61,12 +63,15 @@ pub struct AppPolicy {
     pub retry: RetryPolicy,
     /// Concurrency and RPM / TPM limits, by provider id (CCS-705).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub provider_limits: BTreeMap<String, ProviderLimits>,
     /// Shares of non-streaming requests mirrored to candidates (CCS-712).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub shadow: Vec<TrafficShare>,
     /// Shares of live traffic routed to a candidate first (CCS-712).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub split: Vec<TrafficShare>,
 }
 
@@ -75,6 +80,7 @@ fn warn_action() -> BudgetAction {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingPolicy {
     /// Spend limit across every app.

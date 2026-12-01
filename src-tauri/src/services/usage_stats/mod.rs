@@ -14,6 +14,7 @@ use std::str::FromStr;
 
 /// 使用量汇总
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummary {
     pub total_requests: u64,
@@ -34,6 +35,7 @@ pub struct UsageSummary {
 
 /// Per-app-type usage summary used by the dashboard breakdown rail.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummaryByApp {
     pub app_type: String,
@@ -60,6 +62,7 @@ fn derive_real_total_and_hit_rate(
 
 /// 每日统计
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DailyStats {
     pub date: String,
@@ -74,6 +77,7 @@ pub struct DailyStats {
 
 /// Provider 统计
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStats {
     pub provider_id: String,
@@ -91,6 +95,7 @@ pub struct ProviderStats {
 
 /// 模型统计
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelStats {
     pub model: String,
@@ -102,6 +107,8 @@ pub struct ModelStats {
 
 /// 请求日志过滤器
 #[derive(Debug, Clone, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct LogFilters {
     pub app_type: Option<String>,
@@ -114,6 +121,7 @@ pub struct LogFilters {
 
 /// 分页请求日志响应
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PaginatedLogs {
     pub data: Vec<RequestLogDetail>,
@@ -124,15 +132,19 @@ pub struct PaginatedLogs {
 
 /// 请求日志详情
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "RequestLog"))]
 #[serde(rename_all = "camelCase")]
 pub struct RequestLogDetail {
     pub request_id: String,
     pub provider_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub provider_name: Option<String>,
     pub app_type: String,
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub request_model: Option<String>,
     pub cost_multiplier: String,
     pub input_tokens: u32,
@@ -155,12 +167,15 @@ pub struct RequestLogDetail {
     pub error_message: Option<String>,
     pub created_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub data_source: Option<String>,
     /// 写入时实际用于计价的模型名。None = v11 前的历史行，"" = 未计价的错误行。
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub pricing_model: Option<String>,
     /// 代理请求的 trace ID（与响应头 x-cc-switch-request-id、日志行一致）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub trace_id: Option<String>,
 }
 

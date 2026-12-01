@@ -8,38 +8,9 @@ export type ProviderCategory =
   | "omo" // Oh My OpenCode
   | "omo-slim"; // Oh My OpenCode Slim
 
-export interface Provider {
-  id: string;
-  name: string;
-  settingsConfig: Record<string, unknown>; // 应用配置对象：Claude 为 settings.json；Codex 为 { auth, config }
-  websiteUrl?: string;
-  // 新增：供应商分类（用于差异化提示/能力开关）
-  category?: ProviderCategory;
-  createdAt?: number; // 添加时间戳（毫秒）
-  sortIndex?: number; // 排序索引（用于自定义拖拽排序）
-  // 备注信息
-  notes?: string;
-  // 新增：是否为商业合作伙伴
-  isPartner?: boolean;
-  // 可选：供应商元数据（仅存于 ~/.cc-switch/config.json，不写入 live 配置）
-  meta?: ProviderMeta;
-  // 图标配置
-  icon?: string; // 图标名称（如 "openai", "anthropic"）
-  iconColor?: string; // 图标颜色（Hex 格式，如 "#00A67E"）
-  // 是否加入故障转移队列
-  inFailoverQueue?: boolean;
-}
-
 export interface AppConfig {
   providers: Record<string, Provider>;
   current: string;
-}
-
-// 自定义端点配置
-export interface CustomEndpoint {
-  url: string;
-  addedAt: number;
-  lastUsed?: number;
 }
 
 // 端点候选项（用于端点测速弹窗）
@@ -50,37 +21,140 @@ export interface EndpointCandidate {
 }
 
 import type { TemplateType } from "./config/constants";
+import type { AppId } from "./lib/api/types";
+import type * as G from "./types/generated/ipc";
+import type { Refine } from "./types/refine";
+export type {
+  CustomEndpoint,
+  UsageData,
+  UsageResult,
+  AuthBindingSource,
+  AuthBinding,
+  ClaudeDesktopModelRoute,
+  SkillStorageLocation,
+  VisibleApps,
+  NotificationSettings,
+  SessionManagerSettings,
+  SessionManagerConfig,
+  SessionSearchHit,
+  SessionMessage,
+  SessionMessagePage,
+  SessionProviderScanStatus,
+  McpStatus,
+  UniversalProviderApps,
+  ClaudeModelConfig,
+  CodexModelConfig,
+  GeminiModelConfig,
+  UniversalProviderModels,
+  OpenCodeProviderOptions,
+  OpenClawHealthWarning,
+  OpenClawToolsConfig,
+  HermesModelConfig,
+  HermesMemoryLimits,
+  WebDavSyncStatus,
+  WebDavSyncSettings,
+  S3SyncSettings,
+  SessionMeta,
+  OpenCodeModel,
+  OpenCodeProviderConfig,
+  OpenClawModelCatalogEntry,
+  OpenClawDefaultModel,
+  OpenClawAgentsDefaults,
+  OpenClawEnvConfig,
+} from "./types/generated/ipc";
 
-// 用量查询脚本配置
-export interface UsageScript {
-  enabled: boolean; // 是否启用用量查询
-  language: "javascript"; // 脚本语言
-  code: string; // 脚本代码（JSON 格式配置）
-  timeout?: number; // 超时时间（秒，默认 10）
-  templateType?: TemplateType; // 模板类型（用于后端判断验证规则）
-  apiKey?: string; // 用量查询专用的 API Key（通用模板使用）
-  baseUrl?: string; // 用量查询专用的 Base URL（通用和 NewAPI 模板使用）
-  accessToken?: string; // 访问令牌（NewAPI 模板使用）
-  userId?: string; // 用户ID（NewAPI 模板使用）
-  accessKeyId?: string; // 火山方舟 AccessKey ID（用量查询签名用，与推理 Key 分离）
-  secretAccessKey?: string; // 火山方舟 SecretAccessKey
-  teamOrganizationId?: string; // 智谱团队套餐组织 ID（请求头 bigmodel-organization）
-  teamProjectId?: string; // 智谱团队套餐项目 ID（请求头 bigmodel-project）
-  codingPlanProvider?: string; // Coding Plan 供应商标识（如 "kimi", "zhipu", "minimax"）
-  autoQueryInterval?: number; // 自动查询间隔（单位：分钟，0 表示禁用）
-  autoIntervalMinutes?: number; // 自动查询间隔（分钟）- 别名字段
-  /** "deeplink" when the script was imported via ccswitch:// (CCS-525). */
-  origin?: string;
-  /** Private-network hosts the user approved for a deep-link script (CCS-525). */
-  approvedPrivateHosts?: string[];
-  request?: {
-    // 请求配置
-    url?: string; // 请求 URL
-    method?: string; // HTTP 方法
-    headers?: Record<string, string>; // 请求头
-    body?: unknown; // 请求体
-  };
-}
+// Types generated from the Rust serde shapes (CCS-616) with a few fields
+// narrowed for the frontend. `Refine` only accepts keys the Rust type has.
+
+/** Usage query script (`meta.usage_script`). */
+export type UsageScript = Refine<
+  G.UsageScript,
+  { language: "javascript"; templateType?: TemplateType }
+>;
+
+export type LocalProxyRequestOverrides = Refine<
+  G.LocalProxyRequestOverrides,
+  { body?: Record<string, unknown> }
+>;
+
+/** Per-provider prompt caching (CCS-710); `ttl` is "5m" (default) or "1h". */
+export type PromptCachingConfig = Refine<
+  G.PromptCachingConfig,
+  { ttl?: "5m" | "1h" }
+>;
+
+/** Provider metadata (keys as the backend writes them, some snake_case). */
+export type ProviderMeta = Refine<
+  G.ProviderMeta,
+  {
+    usage_script?: UsageScript;
+    apiFormat?: ClaudeApiFormat;
+    apiKeyField?: ClaudeApiKeyField;
+    promptCacheRouting?: PromptCacheRoutingMode;
+    codexChatReasoning?: CodexChatReasoning;
+    localProxyRequestOverrides?: LocalProxyRequestOverrides;
+    promptCaching?: PromptCachingConfig;
+  }
+>;
+
+export type Provider = Refine<
+  G.Provider,
+  {
+    /** Claude: settings.json; Codex: `{ auth, config }`. */
+    settingsConfig: Record<string, unknown>;
+    category?: ProviderCategory;
+    meta?: ProviderMeta;
+    /** Defaults to false when absent (`#[serde(default)]`). */
+    inFailoverQueue?: boolean;
+  }
+>;
+
+export type UniversalProvider = Refine<
+  G.UniversalProvider,
+  { meta?: ProviderMeta }
+>;
+
+/**
+ * Apps an MCP server is enabled for. The backend stores the apps it manages;
+ * other app ids (`claude-desktop`, `openclaw`) are absent and read as
+ * `undefined`.
+ */
+export type McpApps = G.McpApps & Partial<Record<AppId, boolean>>;
+
+export type McpServer = Refine<
+  G.McpServer,
+  { server: McpServerSpec; apps: McpApps }
+>;
+
+/** Response of `get_mcp_config`. */
+export type McpConfigResponse = Refine<
+  G.McpConfigResponse,
+  { servers: Record<string, McpServer> }
+>;
+
+export type OpenClawWriteOutcome = G.OpenClawWriteOutcome;
+
+export type SkillSyncMethod = G.SkillSyncMethod;
+
+/**
+ * App settings (`get_settings` / `save_settings`), stored in
+ * ~/.cc-switch/settings.json and not synced.
+ */
+export type Settings = Refine<
+  G.Settings,
+  {
+    /** Update channel (CCS-801); missing means stable. */
+    updateChannel?: "stable" | "beta";
+    /** When to preview the files a provider switch writes (default "never"). */
+    switchPreviewMode?: SwitchPreviewMode;
+  }
+> & {
+  /**
+   * Sent by the WebDAV auto-sync confirmation, but `AppSettings` has no such
+   * field, so the backend drops it on save (CCS-616 finding).
+   */
+  autoSyncConfirmed?: boolean;
+};
 
 const DEFAULT_USAGE_SCRIPT: UsageScript = {
   enabled: false,
@@ -94,39 +168,6 @@ export function createUsageScript(
   overrides?: Partial<UsageScript>,
 ): UsageScript {
   return { ...DEFAULT_USAGE_SCRIPT, ...overrides };
-}
-
-// 单个套餐用量数据
-export interface UsageData {
-  planName?: string; // 套餐名称（可选）
-  extra?: string; // 扩展字段，可自由补充需要展示的文本（可选）
-  isValid?: boolean; // 套餐是否有效（可选）
-  invalidMessage?: string; // 失效原因说明（可选，当 isValid 为 false 时显示）
-  total?: number; // 总额度（可选）
-  used?: number; // 已用额度（可选）
-  remaining?: number; // 剩余额度（可选）
-  unit?: string; // 单位（可选）
-}
-
-// 用量查询结果（支持多套餐）
-export interface UsageResult {
-  success: boolean;
-  data?: UsageData[]; // 改为数组，支持返回多个套餐
-  error?: string;
-}
-
-export type AuthBindingSource = "provider_config" | "managed_account";
-
-export interface AuthBinding {
-  source: AuthBindingSource;
-  authProvider?: string;
-  accountId?: string;
-}
-
-export interface ClaudeDesktopModelRoute {
-  model: string;
-  labelOverride?: string;
-  supports1m?: boolean;
 }
 
 export type CodexChatThinkingParam =
@@ -167,96 +208,6 @@ export interface CodexChatReasoning {
 
 export type PromptCacheRoutingMode = "auto" | "enabled" | "disabled";
 
-export interface LocalProxyRequestOverrides {
-  headers?: Record<string, string>;
-  body?: Record<string, unknown>;
-}
-
-/** Per-provider prompt caching (CCS-710). */
-export interface PromptCachingConfig {
-  enabled: boolean;
-  /** "5m" (default) or "1h". */
-  ttl?: "5m" | "1h";
-  cacheSystem: boolean;
-  cacheTools: boolean;
-  /** Breakpoints on the last turns, 0–2. */
-  cacheLastTurns: number;
-}
-
-// 供应商元数据（字段名与后端一致，保持 snake_case）
-export interface ProviderMeta {
-  // 自定义端点：以 URL 为键，值为端点信息
-  custom_endpoints?: Record<string, CustomEndpoint>;
-  // 是否在切换/同步到 live 时应用通用配置片段
-  commonConfigEnabled?: boolean;
-  // Claude Desktop 3P 配置写入模式
-  claudeDesktopMode?: "direct" | "proxy";
-  // Claude Desktop 本地路由模式：Claude-safe route -> upstream model
-  claudeDesktopModelRoutes?: Record<string, ClaudeDesktopModelRoute>;
-  // 用量查询脚本配置
-  usage_script?: UsageScript;
-  // 请求地址管理：测速后自动选择最佳端点
-  endpointAutoSelect?: boolean;
-  // 是否为官方合作伙伴
-  isPartner?: boolean;
-  // 合作伙伴促销 key（用于后端识别 PackyCode 等）
-  partnerPromotionKey?: string;
-  // 供应商成本倍率
-  costMultiplier?: string;
-  // 供应商计费模式来源
-  pricingModelSource?: string;
-  // API 格式（Claude / Codex 供应商使用）
-  // - "anthropic": 原生 Anthropic Messages API 格式，直接透传
-  // - "openai_chat": OpenAI Chat Completions 格式，需要格式转换
-  // - "openai_responses": OpenAI Responses API 格式，需要格式转换
-  // - "gemini_native": Gemini Native generateContent API 格式，需要格式转换
-  apiFormat?:
-    | "anthropic"
-    | "openai_chat"
-    | "openai_responses"
-    | "gemini_native";
-  // 通用认证绑定
-  authBinding?: AuthBinding;
-  // Claude 认证字段名
-  apiKeyField?: ClaudeApiKeyField;
-  // 是否将 base_url 视为完整 API 端点（代理直接使用此 URL，不拼接路径）
-  isFullUrl?: boolean;
-  // Prompt cache key for OpenAI Responses-compatible endpoints (improves cache hit rate)
-  promptCacheKey?: string;
-  // Session-based prompt-cache routing for Codex Responses -> Chat conversions.
-  // auto enables only for known-compatible upstreams; enabled/disabled are user overrides.
-  promptCacheRouting?: PromptCacheRoutingMode;
-  // Codex OAuth FAST mode: injects service_tier="priority" on ChatGPT Codex requests
-  codexFastMode?: boolean;
-  // Codex Responses -> Chat Completions reasoning capability metadata
-  codexChatReasoning?: CodexChatReasoning;
-  // Codex → Anthropic path: emulate the Claude Code client (disabled by default; only an explicit true enables it)
-  impersonateClaudeCode?: boolean;
-  // Codex → Anthropic path: override the Anthropic max_tokens (output ceiling).
-  // Codex does not forward model_max_output_tokens in the request body; without
-  // this the path falls back to a conservative 8192 default, which can truncate
-  // long/thinking-heavy responses. When set (>0) it takes precedence over the
-  // request value and the default.
-  maxOutputTokens?: number;
-  // Custom User-Agent for local proxy routing. Only applied by the local proxy.
-  customUserAgent?: string;
-  // Local proxy request overrides. Only applied by the local proxy after route transforms.
-  localProxyRequestOverrides?: LocalProxyRequestOverrides;
-  // Prompt-caching breakpoints the local proxy adds for Anthropic-format
-  // upstreams (CCS-710).
-  promptCaching?: PromptCachingConfig;
-  // 供应商类型（用于识别 Copilot 等特殊供应商）
-  providerType?: string;
-  // GitHub Copilot 关联账号 ID（旧字段，保留兼容读取）
-  githubAccountId?: string;
-}
-
-// Skill 同步方式
-export type SkillSyncMethod = "auto" | "symlink" | "copy";
-
-// Skill 存储位置
-export type SkillStorageLocation = "cc_switch" | "unified";
-
 // Claude API 格式类型
 // - "anthropic": 原生 Anthropic Messages API 格式，直接透传
 // - "openai_chat": OpenAI Chat Completions 格式，需要格式转换
@@ -292,54 +243,6 @@ export interface CodexCatalogModel {
 // Claude 认证字段类型
 export type ClaudeApiKeyField = "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY";
 
-// 主页面显示的应用配置
-export interface VisibleApps {
-  claude: boolean;
-  "claude-desktop": boolean;
-  codex: boolean;
-  gemini: boolean;
-  grokbuild: boolean;
-  opencode: boolean;
-  openclaw: boolean;
-  hermes: boolean;
-}
-
-// WebDAV 同步状态
-export interface WebDavSyncStatus {
-  lastSyncAt?: number | null;
-  lastError?: string | null;
-  lastErrorSource?: string | null;
-  lastRemoteEtag?: string | null;
-  lastLocalManifestHash?: string | null;
-  lastRemoteManifestHash?: string | null;
-}
-
-// WebDAV 同步配置
-export interface WebDavSyncSettings {
-  enabled?: boolean;
-  autoSync?: boolean;
-  baseUrl?: string;
-  username?: string;
-  password?: string;
-  remoteRoot?: string;
-  profile?: string;
-  status?: WebDavSyncStatus;
-}
-
-// S3 同步配置
-export interface S3SyncSettings {
-  enabled?: boolean;
-  autoSync?: boolean;
-  region?: string;
-  bucket?: string;
-  accessKeyId?: string;
-  secretAccessKey?: string;
-  endpoint?: string;
-  remoteRoot?: string;
-  profile?: string;
-  status?: WebDavSyncStatus;
-}
-
 export type RemoteSnapshotLayout = "current" | "legacy";
 
 // 远端快照信息（下载前预览）
@@ -368,213 +271,6 @@ export type NotificationEvent =
   | "switchFailed"
   | "budgetAlert";
 
-/** Per-event notification switches; an absent event is enabled. */
-export type NotificationSettings = Partial<Record<NotificationEvent, boolean>>;
-
-export interface Settings {
-  // ===== 设备级 UI 设置 =====
-  // 是否在系统托盘（macOS 菜单栏）显示图标
-  showInTray: boolean;
-  // 点击关闭按钮时是否最小化到托盘而不是关闭应用
-  minimizeToTrayOnClose: boolean;
-  // 是否启用应用级窗口控制按钮（最小化/最大化/关闭）
-  useAppWindowControls?: boolean;
-  // 启用 Claude 插件联动（写入 ~/.claude/config.json 的 primaryApiKey）
-  enableClaudePluginIntegration?: boolean;
-  // 跳过 Claude Code 初次安装确认（写入 ~/.claude.json 的 hasCompletedOnboarding）
-  skipClaudeOnboarding?: boolean;
-  // 是否开机自启
-  launchOnStartup?: boolean;
-  // 静默启动（程序启动时不显示主窗口）
-  silentStartup?: boolean;
-  // 是否启用主页面本地代理功能（默认关闭）
-  enableLocalProxy?: boolean;
-  // User has confirmed the local proxy first-run notice
-  proxyConfirmed?: boolean;
-  // User has confirmed the usage query first-run notice
-  usageConfirmed?: boolean;
-  usageDashboardRefreshIntervalMs?: number;
-  // Whether to show the failover toggle independently on the main page
-  enableFailoverToggle?: boolean;
-  // While the proxy runs, actively probe tripped providers (reachability
-  // only, no tokens) so breakers recover sooner (CCS-307)
-  proxyActiveHealthProbe?: boolean;
-  // 本地代理单个请求体上限（MB），默认 200
-  proxyMaxRequestBodyMb?: number;
-  // Serve Prometheus metrics on GET /metrics to loopback callers (CCS-707)
-  proxyMetricsEnabled?: boolean;
-  // OpenTelemetry OTLP/HTTP trace export (CCS-708); prompts are exported
-  // only when proxyOtelCaptureContent is on
-  proxyOtelEnabled?: boolean;
-  proxyOtelEndpoint?: string;
-  proxyOtelCaptureContent?: boolean;
-  // Whether to show the project profile switcher on the main page header
-  showProfileSwitcher?: boolean;
-  // Preserve Codex ChatGPT login in auth.json when switching third-party providers
-  preserveCodexOfficialAuthOnSwitch?: boolean;
-  // Run official Codex under the shared "custom" provider id so future
-  // sessions share one resume-history bucket with third-party providers
-  unifyCodexSessionHistory?: boolean;
-  // User opted in (enable dialog checkbox) to migrate existing official sessions
-  unifyCodexMigrateExisting?: boolean;
-  // User has confirmed the failover toggle first-run notice
-  failoverConfirmed?: boolean;
-  // User has confirmed the first-run welcome notice
-  firstRunNoticeConfirmed?: boolean;
-  // User has confirmed the auto-sync traffic warning
-  autoSyncConfirmed?: boolean;
-  // User has confirmed the common config first-run notice
-  commonConfigConfirmed?: boolean;
-  // 首选语言（可选，默认中文）
-  /** UI language: a locale file name in src/i18n/locales (CCS-734). */
-  language?: string;
-  // Update channel (CCS-801); missing means stable
-  updateChannel?: "stable" | "beta";
-
-  // 主页面显示的应用（默认全部显示）
-  visibleApps?: VisibleApps;
-
-  // ===== 设备级目录覆盖 =====
-  // 覆盖 Claude Code 配置目录（可选）
-  claudeConfigDir?: string;
-  // 覆盖 Codex 配置目录（可选）
-  codexConfigDir?: string;
-  // 覆盖 Gemini 配置目录（可选）
-  geminiConfigDir?: string;
-  // 覆盖 Grok Build 配置目录（可选）
-  grokConfigDir?: string;
-  // 覆盖 OpenCode 配置目录（可选）
-  opencodeConfigDir?: string;
-  // 覆盖 OpenClaw 配置目录（可选）
-  openclawConfigDir?: string;
-  // 覆盖 Hermes 配置目录（可选）
-  hermesConfigDir?: string;
-
-  // ===== 当前供应商 ID（设备级）=====
-  // 当前 Claude 供应商 ID（优先于数据库 is_current）
-  currentProviderClaude?: string;
-  // 当前 Claude Desktop 供应商 ID（优先于数据库 is_current）
-  currentProviderClaudeDesktop?: string;
-  // 当前 Codex 供应商 ID（优先于数据库 is_current）
-  currentProviderCodex?: string;
-  // 当前 Gemini 供应商 ID（优先于数据库 is_current）
-  currentProviderGemini?: string;
-
-  // ===== Skill 同步设置 =====
-  // Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
-  skillSyncMethod?: SkillSyncMethod;
-  // Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
-  skillStorageLocation?: SkillStorageLocation;
-
-  // ===== WebDAV v2 同步设置 =====
-  webdavSync?: WebDavSyncSettings;
-
-  // ===== S3 同步设置 =====
-  s3Sync?: S3SyncSettings;
-
-  // ===== 备份策略设置 =====
-  // Auto-backup interval in hours (0=disabled, default 24)
-  backupIntervalHours?: number;
-  // Maximum backup files to retain (default 10)
-  backupRetainCount?: number;
-  // Upload an encrypted copy of scheduled backups to the sync remote (CCS-721)
-  backupRemoteUpload?: boolean;
-
-  // ===== Configuration lifecycle (CCS-715/716) =====
-  // When to preview the files a provider switch writes (default "never")
-  switchPreviewMode?: SwitchPreviewMode;
-  // Number of switch-history entries kept (default 50)
-  switchHistoryRetain?: number;
-  // Periodic MCP health checks every N minutes (CCS-720); 0/unset = off
-  mcpHealthCheckIntervalMinutes?: number;
-
-  // ===== 终端设置 =====
-  // 首选终端应用（可选，默认使用系统默认终端）
-  // macOS: "terminal" | "iterm2" | "warp" | "alacritty" | "kitty" | "ghostty" | "wezterm" | "kaku"
-  // Windows: "cmd" | "powershell" | "wt"
-  // Linux: "gnome-terminal" | "konsole" | "xfce4-terminal" | "alacritty" | "kitty" | "ghostty"
-  preferredTerminal?: string;
-
-  // ===== 模型定价远程更新 =====
-  // 每日检查签名的 pricing.json；false 表示关闭（默认开启）
-  pricingAutoUpdate?: boolean;
-
-  // ===== 桌面通知（CCS-727）=====
-  // 每类事件一个开关；缺省为开启
-  notifications?: NotificationSettings;
-
-  // ===== 迷你切换器（CCS-729）=====
-  // 全局快捷键（Tauri accelerator），只通过 set_mini_switcher_hotkey 修改
-  miniSwitcherHotkey?: string;
-
-  // ===== 本机自动迁移状态 =====
-  localMigrations?: {
-    codexThirdPartyHistoryProviderBucketV1?: {
-      completedAt: string;
-      targetProviderId: string;
-      sourceProviderIds?: string[];
-      migratedJsonlFiles?: number;
-      migratedStateRows?: number;
-    };
-  };
-}
-
-export interface SessionMeta {
-  providerId: string;
-  sessionId: string;
-  title?: string;
-  summary?: string;
-  projectDir?: string | null;
-  createdAt?: number;
-  lastActiveAt?: number;
-  sourcePath?: string;
-  resumeCommand?: string;
-}
-
-/** Per-provider outcome of the most recent session scan. */
-export interface SessionProviderScanStatus {
-  providerId: string;
-  sessionCount: number;
-  error?: string;
-  durationMs: number;
-}
-
-/** Session manager preferences (stored in settings, managed by dedicated commands). */
-export interface SessionManagerSettings {
-  /** provider id → template with {session_id} / {cwd} placeholders */
-  resumeTemplates?: Record<string, string>;
-  /** provider id → data directory override */
-  dataDirs?: Record<string, string>;
-  maskSecrets: boolean;
-}
-
-export interface SessionManagerConfig {
-  settings: SessionManagerSettings;
-  defaultTemplates: Record<string, string>;
-  providerIds: string[];
-}
-
-/** Backend full-text search hit (matches in snippet wrapped in \u0002…\u0003). */
-export interface SessionSearchHit {
-  providerId: string;
-  sessionId: string;
-  sourcePath: string;
-  snippet?: string;
-}
-
-export interface SessionMessagePage {
-  messages: SessionMessage[];
-  total: number;
-  offset: number;
-  hasMore: boolean;
-}
-
-export interface SessionMessage {
-  role: string;
-  content: string;
-  ts?: number;
-}
-
 // MCP 服务器连接参数（宽松：允许扩展字段）
 export interface McpServerSpec {
   // 可选：社区常见 .mcp.json 中 stdio 配置可不写 type
@@ -591,104 +287,12 @@ export interface McpServerSpec {
   [key: string]: unknown;
 }
 
-// v3.7.0: MCP 服务器应用启用状态
-export interface McpApps {
-  claude: boolean;
-  "claude-desktop"?: boolean;
-  codex: boolean;
-  gemini: boolean;
-  grokbuild?: boolean;
-  opencode: boolean;
-  openclaw: boolean;
-  hermes: boolean;
-}
-
-// MCP 服务器条目（v3.7.0 统一结构）
-export interface McpServer {
-  id: string;
-  name: string;
-  server: McpServerSpec;
-  apps: McpApps; // v3.7.0: 标记应用到哪些客户端
-  description?: string;
-  tags?: string[];
-  homepage?: string;
-  docs?: string;
-  // 兼容旧字段（v3.6.x 及以前）
-  enabled?: boolean; // 已废弃，v3.7.0 使用 apps 字段
-  source?: string;
-  [key: string]: unknown;
-}
-
 // MCP 服务器映射（id -> McpServer）
 export type McpServersMap = Record<string, McpServer>;
-
-// MCP 配置状态
-export interface McpStatus {
-  userConfigPath: string;
-  userConfigExists: boolean;
-  serverCount: number;
-}
-
-// 新：来自 config.json 的 MCP 列表响应
-export interface McpConfigResponse {
-  configPath: string;
-  servers: Record<string, McpServer>;
-}
 
 // ============================================================================
 // 统一供应商（Universal Provider）- 跨应用共享配置
 // ============================================================================
-
-// 统一供应商的应用启用状态
-export interface UniversalProviderApps {
-  claude: boolean;
-  codex: boolean;
-  gemini: boolean;
-}
-
-// Claude 模型配置
-export interface ClaudeModelConfig {
-  model?: string;
-  haikuModel?: string;
-  sonnetModel?: string;
-  opusModel?: string;
-}
-
-// Codex 模型配置
-export interface CodexModelConfig {
-  model?: string;
-  reasoningEffort?: string;
-}
-
-// Gemini 模型配置
-export interface GeminiModelConfig {
-  model?: string;
-}
-
-// 各应用的模型配置
-export interface UniversalProviderModels {
-  claude?: ClaudeModelConfig;
-  codex?: CodexModelConfig;
-  gemini?: GeminiModelConfig;
-}
-
-// 统一供应商（跨应用共享配置）
-export interface UniversalProvider {
-  id: string;
-  name: string;
-  providerType: string; // "newapi" | "custom" 等
-  apps: UniversalProviderApps;
-  baseUrl: string;
-  apiKey: string;
-  models: UniversalProviderModels;
-  websiteUrl?: string;
-  notes?: string;
-  icon?: string;
-  iconColor?: string;
-  meta?: ProviderMeta;
-  createdAt?: number;
-  sortIndex?: number;
-}
 
 // 统一供应商映射（id -> UniversalProvider）
 export type UniversalProvidersMap = Record<string, UniversalProvider>;
@@ -696,35 +300,6 @@ export type UniversalProvidersMap = Record<string, UniversalProvider>;
 // ============================================================================
 // OpenCode 专属配置（v3.9.2+）
 // ============================================================================
-
-// OpenCode 模型配置
-export interface OpenCodeModel {
-  name: string;
-  limit?: {
-    context?: number;
-    output?: number;
-  };
-  options?: Record<string, unknown>; // 模型级别额外选项（provider 路由等）
-  // 支持任意额外字段（cost、modalities、thinking、variants 等）
-  [key: string]: unknown;
-}
-
-// OpenCode 供应商选项
-export interface OpenCodeProviderOptions {
-  baseURL?: string;
-  apiKey?: string;
-  headers?: Record<string, string>;
-  // 支持额外选项（timeout, setCacheKey 等）
-  [key: string]: unknown;
-}
-
-// OpenCode 供应商配置（settings_config 结构）
-export interface OpenCodeProviderConfig {
-  npm: string; // AI SDK 包名，如 "@ai-sdk/openai-compatible"
-  name?: string; // 供应商显示名称
-  options: OpenCodeProviderOptions;
-  models: Record<string, OpenCodeModel>;
-}
 
 // OpenCode MCP 服务器配置（与统一格式不同）
 export interface OpenCodeMcpServerSpec {
@@ -763,28 +338,6 @@ export interface OpenClawModel {
   };
 }
 
-// OpenClaw 默认模型配置（agents.defaults.model）
-export interface OpenClawDefaultModel {
-  primary: string;
-  fallbacks?: string[];
-}
-
-// OpenClaw 模型目录条目（agents.defaults.models 中的值）
-export interface OpenClawModelCatalogEntry {
-  alias?: string;
-}
-
-export interface OpenClawHealthWarning {
-  code: string;
-  message: string;
-  path?: string;
-}
-
-export interface OpenClawWriteOutcome {
-  backupPath?: string;
-  warnings: OpenClawHealthWarning[];
-}
-
 export type OpenClawToolsProfile = "minimal" | "coding" | "messaging" | "full";
 
 // OpenClaw 供应商配置（settings_config 结构）
@@ -798,49 +351,11 @@ export interface OpenClawProviderConfig {
   authHeader?: boolean; // 供应商自定义认证开关（如 Longcat）
 }
 
-// OpenClaw agents.defaults 完整配置
-export interface OpenClawAgentsDefaults {
-  model?: OpenClawDefaultModel;
-  models?: Record<string, OpenClawModelCatalogEntry>;
-  timeoutSeconds?: number;
-  timeout?: number;
-  [key: string]: unknown; // preserve unknown fields
-}
-
-// OpenClaw env 配置（openclaw.json 的 env 节点）
-export interface OpenClawEnvConfig {
-  [key: string]: unknown;
-}
-
-// OpenClaw tools 配置（openclaw.json 的 tools 节点）
-export interface OpenClawToolsConfig {
-  profile?: OpenClawToolsProfile | string;
-  allow?: string[];
-  deny?: string[];
-  [key: string]: unknown; // preserve unknown fields
-}
-
 // ============================================================================
 // Hermes Agent 专属配置
 // ============================================================================
 
-export interface HermesModelConfig {
-  default?: string;
-  provider?: string;
-  base_url?: string;
-  context_length?: number;
-  max_tokens?: number;
-  [key: string]: unknown;
-}
-
 export type HermesMemoryKind = "memory" | "user";
-
-export interface HermesMemoryLimits {
-  memory: number;
-  user: number;
-  memoryEnabled: boolean;
-  userEnabled: boolean;
-}
 
 /** When the switch dialog previews the files a switch writes (CCS-716). */
 export type SwitchPreviewMode = "always" | "firstSwitch" | "never";

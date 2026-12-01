@@ -22,6 +22,7 @@ fn yes() -> bool {
 
 /// A daily time window in local time; `start > end` wraps past midnight.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TimeWindow {
     /// `HH:MM`, inclusive.
@@ -67,25 +68,33 @@ impl TimeWindow {
 
 /// Conditions of a rule; all set conditions must hold.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RuleMatch {
     /// Glob (`*-large`, `model-?`) or `/regex/` on the request model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub has_images: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub has_tools: Option<bool>,
     /// Estimated prompt size (≈ characters / 4), inclusive bounds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub min_context_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub max_context_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub time_window: Option<TimeWindow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingRule {
     #[serde(default)]
@@ -99,17 +108,21 @@ pub struct RoutingRule {
     pub providers: Vec<String>,
     /// Outbound model (replaces the result of provider model mapping).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub model: Option<String>,
     /// Upstream API format for Claude-app providers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub api_format: Option<ApiFormat>,
     /// Strategy among this rule's providers (default: the app's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub strategy: Option<Strategy>,
 }
 
 /// `alias` (client model name) → `model`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelAlias {
     pub alias: String,

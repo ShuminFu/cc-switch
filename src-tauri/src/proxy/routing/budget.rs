@@ -20,6 +20,7 @@ use std::sync::Mutex;
 
 /// What the router does with a provider whose budget is used up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum BudgetAction {
     /// Never route to it while over budget.
@@ -33,11 +34,14 @@ pub enum BudgetAction {
 
 /// Daily / monthly USD limits.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub daily_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub monthly_usd: Option<f64>,
 }
 
@@ -57,6 +61,7 @@ impl BudgetLimits {
 
 /// Which counter a budget belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
@@ -79,6 +84,7 @@ impl BudgetScope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum BudgetPeriod {
     Daily,
@@ -87,6 +93,7 @@ pub enum BudgetPeriod {
 
 /// Spent vs. limit of one scope and period.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetUsage {
     pub scope: BudgetScope,
@@ -104,6 +111,7 @@ impl BudgetUsage {
 
 /// Payload of the `budget-alert` event.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetAlert {
     pub usage: BudgetUsage,

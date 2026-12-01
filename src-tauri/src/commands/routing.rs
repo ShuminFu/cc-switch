@@ -116,6 +116,7 @@ pub fn set_routing_policy(
 
 /// One provider's budget state.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderBudgetStatus {
     pub provider_id: String,
@@ -129,6 +130,7 @@ pub struct ProviderBudgetStatus {
 
 /// Spend against every configured budget of an app (CCS-701).
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetStatus {
     pub global: Vec<BudgetUsage>,
@@ -215,16 +217,22 @@ pub(crate) fn budget_status(
 
 /// A sample request for the "test a request" preview (CCS-702).
 #[derive(Debug, Clone, Default, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields = nullable))]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingPreviewRequest {
     pub model: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub has_images: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub has_tools: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub context_tokens: u64,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub session_id: String,
     /// Local time `YYYY-MM-DDTHH:MM` for time-window rules (default: now).
     #[serde(default)]
@@ -232,6 +240,7 @@ pub struct RoutingPreviewRequest {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewCandidate {
     pub provider_id: String,
@@ -241,6 +250,7 @@ pub struct PreviewCandidate {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingPreview {
     pub candidates: Vec<PreviewCandidate>,

@@ -6,6 +6,7 @@ use crate::services::skill::SkillStore;
 
 /// MCP 服务器应用状态（标记应用到哪些客户端）
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpApps {
     #[serde(default)]
     pub claude: bool,
@@ -87,6 +88,7 @@ impl McpApps {
 
 /// Skill 应用启用状态（标记 Skill 应用到哪些客户端）
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SkillApps {
     #[serde(default)]
     pub claude: bool,
@@ -189,6 +191,7 @@ impl SkillApps {
 
 /// 已安装的 Skill（v3.10.0+ 统一结构）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledSkill {
     /// 唯一标识符（格式："owner/repo:directory" 或 "local:directory"）
@@ -197,20 +200,25 @@ pub struct InstalledSkill {
     pub name: String,
     /// 描述
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub description: Option<String>,
     /// 安装目录名（在 SSOT 目录中的子目录名）
     pub directory: String,
     /// 仓库所有者（GitHub 用户/组织）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub repo_owner: Option<String>,
     /// 仓库名称
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub repo_name: Option<String>,
     /// 仓库分支
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub repo_branch: Option<String>,
     /// README URL
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub readme_url: Option<String>,
     /// 应用启用状态
     pub apps: SkillApps,
@@ -218,6 +226,7 @@ pub struct InstalledSkill {
     pub installed_at: i64,
     /// 内容哈希（SHA-256，用于更新检测）
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub content_hash: Option<String>,
     /// 最近更新时间（Unix 时间戳，0 = 从未更新）
     #[serde(default)]
@@ -226,6 +235,7 @@ pub struct InstalledSkill {
 
 /// 未管理的 Skill（在应用目录中发现但未被 CC Switch 管理）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UnmanagedSkill {
     /// 目录名
@@ -234,6 +244,7 @@ pub struct UnmanagedSkill {
     pub name: String,
     /// 描述
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub description: Option<String>,
     /// 在哪些应用目录中发现（如 ["claude", "codex"]）
     pub found_in: Vec<String>,
@@ -243,18 +254,23 @@ pub struct UnmanagedSkill {
 
 /// MCP 服务器定义（v3.7.0 统一结构）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct McpServer {
     pub id: String,
     pub name: String,
     pub server: serde_json::Value,
     pub apps: McpApps,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub homepage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub docs: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub tags: Vec<String>,
 }
 
@@ -371,6 +387,7 @@ use crate::provider::ProviderManager;
 /// same `unsupported_app` error as before; the accepted spellings are a
 /// superset of the serialized ones (trimmed, case-insensitive, aliases).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum AppType {
     Claude,

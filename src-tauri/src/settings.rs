@@ -9,11 +9,13 @@ use crate::services::skill::{SkillStorageLocation, SyncMethod};
 
 /// 自定义端点配置（历史兼容，实际存储在 provider.meta.custom_endpoints）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CustomEndpoint {
     pub url: String,
     pub added_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_used: Option<i64>,
 }
 
@@ -23,6 +25,7 @@ fn default_true() -> bool {
 
 /// 主页面显示的应用配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct VisibleApps {
     #[serde(default = "default_true")]
@@ -81,19 +84,26 @@ impl VisibleApps {
 
 /// WebDAV 同步状态（持久化同步进度信息）
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WebDavSyncStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_sync_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_error_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_remote_etag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_local_manifest_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub last_remote_manifest_hash: Option<String>,
 }
 
@@ -106,23 +116,32 @@ fn default_profile() -> String {
 
 /// WebDAV 同步设置
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WebDavSyncSettings {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub enabled: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub auto_sync: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub base_url: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub username: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub password: String,
     #[serde(default = "default_remote_root")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub remote_root: String,
     #[serde(default = "default_profile")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub profile: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub status: WebDavSyncStatus,
 }
 
@@ -181,27 +200,38 @@ impl WebDavSyncSettings {
 
 /// S3 同步设置
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct S3SyncSettings {
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub enabled: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub auto_sync: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub region: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub bucket: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub access_key_id: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub secret_access_key: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub endpoint: String,
     #[serde(default = "default_remote_root")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub remote_root: String,
     #[serde(default = "default_profile")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub profile: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub status: WebDavSyncStatus,
 }
 
@@ -283,25 +313,30 @@ impl S3SyncSettings {
 ///
 /// 这里记录的是本机启动时执行过的一次性迁移；标记不随数据库同步。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LocalMigrations {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_third_party_history_provider_bucket_v1:
         Option<CodexThirdPartyHistoryProviderBucketMigration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub codex_provider_template_v1: Option<CodexProviderTemplateMigration>,
     /// 统一会话开关的官方历史迁移标记。开关关闭时会被清除，
     /// 这样重新开启能把"关闭期间"落入 openai 桶的官方会话补迁进来。
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub codex_official_history_unify_v1: Option<CodexOfficialHistoryUnifyMigration>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CodexThirdPartyHistoryProviderBucketMigration {
     pub completed_at: String,
     pub target_provider_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub source_provider_ids: Vec<String>,
     #[serde(default)]
     pub migrated_jsonl_files: usize,
@@ -312,14 +347,17 @@ pub struct CodexThirdPartyHistoryProviderBucketMigration {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CodexProviderTemplateMigration {
     pub completed_at: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub migrated_provider_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CodexOfficialHistoryUnifyMigration {
     pub completed_at: String,
@@ -331,11 +369,13 @@ pub struct CodexOfficialHistoryUnifyMigration {
     /// 迁移时的规范化 Codex 目录。标记只对同一目录生效：
     /// 切换 codex_config_dir 后旧标记不会挡住新目录的迁移。
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub codex_config_dir: Option<String>,
 }
 
 /// How a project binding takes effect (CCS-717).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ProjectBindingMode {
     /// The provider is written into the project's own config files, so
@@ -347,6 +387,7 @@ pub enum ProjectBindingMode {
 
 /// A directory bound to a provider of one app (CCS-717).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectBinding {
     pub path: String,
@@ -356,11 +397,13 @@ pub struct ProjectBinding {
     /// Keys cc-switch wrote into the project files (project-local mode), so
     /// unbinding removes exactly those.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub managed_keys: Vec<String>,
 }
 
 /// A trusted team-bundle signer (CCS-723).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TrustedBundleKey {
     pub key_id: String,
@@ -385,6 +428,8 @@ pub(crate) fn set_project_bindings(bindings: Vec<ProjectBinding>) -> Result<(), 
 /// 存储设备级别设置，保存在本地 `~/.cc-switch/settings.json`，不随数据库同步。
 /// 这确保了云同步场景下多设备可以独立运作。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "Settings"))]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     // ===== 设备级 UI 设置 =====
@@ -393,184 +438,239 @@ pub struct AppSettings {
     #[serde(default = "default_minimize_to_tray_on_close")]
     pub minimize_to_tray_on_close: bool,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub use_app_window_controls: bool,
     /// 代理运行时主动探测已熔断的供应商（仅可达性探测，不消耗 token）
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub proxy_active_health_probe: bool,
     /// 本地代理单个请求体上限（MB），未设置时为 200 MB（CCS-402）
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub proxy_max_request_body_mb: Option<u32>,
     /// Serve Prometheus metrics on `GET /metrics` of the proxy port, to
     /// loopback callers only (CCS-707).
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub proxy_metrics_enabled: bool,
     /// Export one span per proxied request and per upstream attempt over
     /// OTLP/HTTP to `proxy_otel_endpoint` (CCS-708).
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub proxy_otel_enabled: bool,
     /// OTLP/HTTP endpoint, e.g. `http://localhost:4318` (`/v1/traces` is
     /// appended unless present).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub proxy_otel_endpoint: Option<String>,
     /// Include prompt content (`gen_ai.prompt`) in exported spans. Off by
     /// default: prompts never leave the machine unless this is set.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub proxy_otel_capture_content: bool,
     /// 是否启用 Claude 插件联动
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub enable_claude_plugin_integration: bool,
     /// 是否跳过 Claude Code 初次安装确认
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub skip_claude_onboarding: bool,
     /// 是否开机自启
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub launch_on_startup: bool,
     /// 静默启动（程序启动时不显示主窗口，仅托盘运行）
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub silent_startup: bool,
     /// 是否在主页面启用本地代理功能（默认关闭）
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub enable_local_proxy: bool,
     /// User has confirmed the local proxy first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub proxy_confirmed: Option<bool>,
     /// User has confirmed the usage query first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub usage_confirmed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub usage_dashboard_refresh_interval_ms: Option<u32>,
     /// Whether to show the failover toggle independently on the main page
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub enable_failover_toggle: bool,
     /// Whether to show the project profile switcher on the main page header
     #[serde(default = "default_show_profile_switcher")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub show_profile_switcher: bool,
     /// Keep Codex ChatGPT login material in auth.json when switching to third-party providers.
     /// Opt-in: defaults to false so third-party switches cleanly overwrite auth.json.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub preserve_codex_official_auth_on_switch: bool,
     /// Run official Codex providers under the shared "custom" model_provider id
     /// so official sessions share one resume-history bucket with third-party
     /// providers. Opt-in: defaults to false.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub unify_codex_session_history: bool,
     /// User opted in (via the enable dialog checkbox) to migrate existing
     /// official sessions ("openai" bucket) into the shared bucket. Persisted so
     /// a failed migration retries at startup; cleared when the toggle turns off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub unify_codex_migrate_existing: Option<bool>,
     /// User has confirmed the failover toggle first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub failover_confirmed: Option<bool>,
     /// User has confirmed the first-run welcome notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub first_run_notice_confirmed: Option<bool>,
     /// User has confirmed the common config first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub common_config_confirmed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub language: Option<String>,
     /// Update channel: "stable" (default) or "beta" (CCS-801).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub update_channel: Option<String>,
 
     // ===== 主页面显示的应用 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub visible_apps: Option<VisibleApps>,
 
     // ===== 设备级目录覆盖 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub claude_config_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub codex_config_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub gemini_config_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub grok_config_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub opencode_config_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub openclaw_config_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub hermes_config_dir: Option<String>,
 
     // ===== 当前供应商 ID（设备级）=====
     /// 当前 Claude 供应商 ID（本地存储，优先于数据库 is_current）
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub current_provider_claude: Option<String>,
     /// 当前 Claude Desktop 供应商 ID（本地存储，优先于数据库 is_current）
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub current_provider_claude_desktop: Option<String>,
     /// 当前 Codex 供应商 ID（本地存储，优先于数据库 is_current）
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub current_provider_codex: Option<String>,
     /// 当前 Gemini 供应商 ID（本地存储，优先于数据库 is_current）
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub current_provider_gemini: Option<String>,
     /// 当前 Grok Build 供应商 ID（本地存储，优先于数据库 is_current）
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub current_provider_grokbuild: Option<String>,
     /// 当前 OpenCode 供应商 ID（本地存储，对 OpenCode 可能无意义，但保持结构一致）
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub current_provider_opencode: Option<String>,
     /// 当前 OpenClaw 供应商 ID（本地存储，对 OpenClaw 可能无意义，但保持结构一致）
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub current_provider_openclaw: Option<String>,
     /// 当前 Hermes 供应商 ID（本地存储，保持结构一致）
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub current_provider_hermes: Option<String>,
 
     // ===== Skill 同步设置 =====
     /// Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub skill_sync_method: SyncMethod,
     /// Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub skill_storage_location: SkillStorageLocation,
 
     // ===== WebDAV 同步设置 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub webdav_sync: Option<WebDavSyncSettings>,
 
     // ===== S3 同步设置 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub s3_sync: Option<S3SyncSettings>,
 
     // ===== WebDAV 备份设置（旧版，保留向后兼容）=====
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub webdav_backup: Option<serde_json::Value>,
 
     // ===== 备份策略设置 =====
     /// Auto-backup interval in hours (default 24, 0 = disabled)
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub backup_interval_hours: Option<u32>,
     /// Maximum number of backup files to retain (default 10)
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub backup_retain_count: Option<u32>,
     /// Upload an encrypted copy of each scheduled backup to the sync remote
     /// (WebDAV, else S3; CCS-721). Default off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub backup_remote_upload: Option<bool>,
 
     // ===== Configuration lifecycle (CCS-715/716) =====
     /// When the switch dialog shows a preview of the files a switch writes:
     /// "always" | "firstSwitch" | "never" (default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub switch_preview_mode: Option<String>,
     /// Number of switch-history entries kept (default 50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub switch_history_retain: Option<u32>,
     /// Directories bound to a provider (CCS-717).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub project_bindings: Vec<ProjectBinding>,
     /// Periodic MCP health checks every N minutes (CCS-720); unset/0 = off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub mcp_health_check_interval_minutes: Option<u32>,
     /// Public half of this device's team-bundle signing key (CCS-723).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub team_bundle_public_key: Option<String>,
     /// Signers whose team bundles are trusted (CCS-723).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub trusted_bundle_keys: Vec<TrustedBundleKey>,
 
     // ===== 终端设置 =====
@@ -579,35 +679,42 @@ pub struct AppSettings {
     /// - Windows: "cmd" | "powershell" | "wt" (Windows Terminal)
     /// - Linux: "gnome-terminal" | "konsole" | "xfce4-terminal" | "alacritty" | "kitty" | "ghostty"
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub preferred_terminal: Option<String>,
 
     // ===== 本机自动迁移状态 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub local_migrations: Option<LocalMigrations>,
 
     // ===== 模型定价远程更新（CCS-310）=====
     /// Daily signed pricing update check; `Some(false)` opts out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub pricing_auto_update: Option<bool>,
     /// seedVersion of the last applied remote pricing file (backend-owned).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub remote_pricing_seed_version: Option<u32>,
 
     // ===== 供应商密钥存储（CCS-304）=====
     /// Store provider API keys in the OS keychain (`keyring:` references in
     /// the database). Changed only through `set_provider_key_storage`.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub provider_keys_in_keychain: bool,
 
     // ===== 会话管理 =====
     /// Session manager preferences (resume templates, data dir overrides,
     /// transcript masking). Managed through dedicated commands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub session_manager: Option<SessionManagerSettings>,
 
     // ===== 桌面通知（CCS-727）=====
     /// Per-event desktop notification switches; absent events are on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub notifications: Option<NotificationSettings>,
 
     // ===== 迷你切换器（CCS-729）=====
@@ -615,41 +722,53 @@ pub struct AppSettings {
     /// window; `None` = off. Changed only through `set_mini_switcher_hotkey`,
     /// which checks conflicts and registers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub mini_switcher_hotkey: Option<String>,
 }
 
 /// Desktop notification switches per event (CCS-727). The frontend's
 /// notification service reads them; `None` means the event is enabled.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub failover_switch: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub breaker_open: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub quota_near_limit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub sync_conflict: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub update_available: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub switch_failed: Option<bool>,
     /// A spend budget crossed 80 % / 100 % (CCS-701).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub budget_alert: Option<bool>,
 }
 
 /// Session manager preferences (CCS-306).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionManagerSettings {
     /// provider id → resume command template with `{session_id}` / `{cwd}`
     /// placeholders (substituted and escaped by the backend).
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub resume_templates: std::collections::HashMap<String, String>,
     /// provider id → data directory overriding the CLI's default location.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub data_dirs: std::collections::HashMap<String, String>,
     /// Mask API keys / bearer tokens in the transcript view.
     #[serde(default = "default_true_flag")]

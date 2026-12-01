@@ -10,7 +10,9 @@ import { deepClone } from "@/utils/deepClone";
 
 type ProvidersByApp = Record<AppId, Record<string, Provider>>;
 type CurrentProviderState = Record<AppId, string>;
-type McpConfigState = Record<AppId, Record<string, McpServer>>;
+/** Mock MCP entries keep the legacy `enabled` flag the backend no longer has. */
+type MockMcpServer = McpServer & { enabled?: boolean };
+type McpConfigState = Record<AppId, Record<string, MockMcpServer>>;
 type LiveProviderIdsByApp = Record<
   "opencode" | "openclaw" | "hermes",
   string[]
@@ -162,6 +164,7 @@ let mcpConfigs: McpConfigState = {
         claude: true,
         codex: false,
         gemini: false,
+        grokbuild: false,
         opencode: false,
         openclaw: false,
         hermes: false,
@@ -182,6 +185,7 @@ let mcpConfigs: McpConfigState = {
         claude: false,
         codex: true,
         gemini: false,
+        grokbuild: false,
         opencode: false,
         openclaw: false,
         hermes: false,
@@ -231,6 +235,7 @@ export const resetProviderState = () => {
           claude: true,
           codex: false,
           gemini: false,
+          grokbuild: false,
           opencode: false,
           openclaw: false,
           hermes: false,
@@ -251,6 +256,7 @@ export const resetProviderState = () => {
           claude: false,
           codex: true,
           gemini: false,
+          grokbuild: false,
           opencode: false,
           openclaw: false,
           hermes: false,

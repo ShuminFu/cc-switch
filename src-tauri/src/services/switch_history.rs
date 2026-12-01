@@ -34,6 +34,7 @@ const BLOB_EXT: &str = "blob";
 static HISTORY_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchHistoryFile {
     pub path: String,
@@ -44,6 +45,7 @@ pub struct SwitchHistoryFile {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SwitchHistoryKind {
     Switch,
@@ -51,6 +53,7 @@ pub enum SwitchHistoryKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchHistoryEntry {
     pub id: String,
@@ -66,6 +69,7 @@ pub struct SwitchHistoryEntry {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchHistoryFileDiff {
     pub path: String,

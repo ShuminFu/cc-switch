@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 /// A stored inbound key (without its hash).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "InboundKey"))]
 #[serde(rename_all = "camelCase")]
 pub struct InboundKeyRecord {
     pub id: String,
@@ -27,6 +29,7 @@ pub struct InboundKeyRecord {
 
 /// Usage attributed to one key.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct InboundKeyUsage {
     pub requests_today: u64,

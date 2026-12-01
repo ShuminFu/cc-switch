@@ -71,6 +71,7 @@ pub fn set_global_proxy_url(state: tauri::State<'_, AppState>, url: String) -> R
 
 /// 代理测试结果
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyTestResult {
     /// 是否连接成功
@@ -171,6 +172,7 @@ pub fn get_upstream_proxy_status() -> UpstreamProxyStatus {
 
 /// 出站代理状态信息
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UpstreamProxyStatus {
     /// 是否启用代理
@@ -181,6 +183,7 @@ pub struct UpstreamProxyStatus {
 
 /// 检测到的代理信息
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedProxy {
     /// 代理 URL

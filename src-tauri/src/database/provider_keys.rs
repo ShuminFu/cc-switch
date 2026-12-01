@@ -27,6 +27,7 @@ pub(crate) struct ProviderKeyState {
 
 /// Result of moving keys into or out of the keychain.
 #[derive(Debug, Default, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderKeyMigration {
     /// Providers whose stored settings changed.

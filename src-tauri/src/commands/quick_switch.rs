@@ -8,6 +8,7 @@ use crate::store::AppState;
 
 /// Providers of one app in quick-switch order.
 #[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct QuickSwitchApp {
     pub app_type: String,

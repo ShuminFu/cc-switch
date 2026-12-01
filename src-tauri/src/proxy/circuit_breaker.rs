@@ -10,6 +10,7 @@ use std::time::Instant;
 
 /// 熔断器状态
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CircuitState {
     /// 关闭状态 - 正常工作
@@ -33,6 +34,8 @@ impl std::fmt::Display for CircuitState {
 /// Why a breaker opened (CCS-501): decides whether the active health probe
 /// may re-admit the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "CircuitOpenReason"))]
 #[serde(rename_all = "snake_case")]
 pub enum OpenReason {
     /// 401/403 or a credential error: needs a config change or manual reset.
@@ -92,6 +95,7 @@ impl OpenReason {
 
 /// 熔断器配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CircuitBreakerConfig {
     /// 失败阈值 - 连续失败多少次后打开熔断器
@@ -640,6 +644,7 @@ impl Drop for HalfOpenPermitGuard {
 
 /// 熔断器统计信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CircuitBreakerStats {
     pub state: CircuitState,
@@ -652,9 +657,11 @@ pub struct CircuitBreakerStats {
     pub window_error_rate: f64,
     /// Open 状态下距离下次探测的秒数
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub next_retry_in_secs: Option<u64>,
     /// Open 状态下熔断器打开的原因（CCS-501）
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub open_reason: Option<OpenReason>,
 }
 

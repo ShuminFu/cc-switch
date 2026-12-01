@@ -162,7 +162,7 @@ describe("session utils", () => {
       {
         providerId: "codex",
         sessionId: "codex-1",
-        projectDir: null,
+        projectDir: undefined,
       },
       {
         providerId: "codex",

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import type { RoutingPolicy, ShadowCandidateReport } from "@/types/routing";
+import { makeAppPolicy } from "../utils/routingPolicy";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { useEnLocale } from "../utils/enLocale";
 
@@ -9,12 +10,9 @@ const policy: RoutingPolicy = {
   globalBudget: {},
   globalBudgetAction: "warn",
   apps: {
-    claude: {
-      budget: {},
-      budgetAction: "warn",
-      providerBudgets: {},
+    claude: makeAppPolicy({
       shadow: [{ providerId: "b", percent: 20 }],
-    },
+    }),
   },
 };
 

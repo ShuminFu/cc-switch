@@ -358,7 +358,7 @@ type = "stdio"
       description: "Old desc",
       server: { type: "stdio", command: "old" },
       apps: { claude: true, codex: false, gemini: false },
-    } as McpServer;
+    } as unknown as McpServer;
 
     const { onSave } = renderForm({
       editingId: "existing",

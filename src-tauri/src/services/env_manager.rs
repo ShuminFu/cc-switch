@@ -10,6 +10,7 @@ use winreg::enums::*;
 use winreg::RegKey;
 
 #[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BackupInfo {
     pub backup_path: String,

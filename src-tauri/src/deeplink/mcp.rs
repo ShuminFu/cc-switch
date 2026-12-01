@@ -13,6 +13,7 @@ use serde_json::Value;
 
 /// MCP import result
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct McpImportResult {
     /// Number of successfully imported MCP servers
@@ -25,6 +26,7 @@ pub struct McpImportResult {
 
 /// MCP import error
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct McpImportError {
     /// MCP server ID

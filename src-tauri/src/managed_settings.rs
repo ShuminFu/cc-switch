@@ -58,6 +58,8 @@ impl Os {
 
 /// File format of a managed settings file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "ManagedFileFormat"))]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Json,
@@ -233,6 +235,7 @@ pub fn locations(os: Os, env: &dyn Fn(&str) -> Option<String>) -> Vec<Location> 
 
 /// A managed settings file that exists, with the keys it sets.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedSource {
     pub app: String,
@@ -242,6 +245,7 @@ pub struct ManagedSource {
     pub keys: Vec<String>,
     /// Set when the file exists but could not be parsed.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub error: Option<String>,
 }
 
@@ -416,6 +420,7 @@ pub fn switch_warnings(app: &AppType, provider: &Provider) -> Vec<String> {
 
 /// Managed files of one app plus, per provider id, the keys they override.
 #[derive(Debug, Clone, Serialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedOverview {
     pub sources: Vec<ManagedSource>,

@@ -90,6 +90,7 @@ fn is_wsl_path(_path: &Path) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
     pub user_config_path: String,

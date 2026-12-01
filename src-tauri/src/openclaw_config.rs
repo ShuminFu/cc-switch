@@ -63,37 +63,48 @@ fn openclaw_write_lock() -> &'static Mutex<()> {
 
 /// OpenClaw 健康检查警告
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct OpenClawHealthWarning {
     pub code: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub path: Option<String>,
 }
 
 /// OpenClaw 写入结果
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct OpenClawWriteOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub backup_path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub warnings: Vec<OpenClawHealthWarning>,
 }
 
 /// OpenClaw 供应商配置（对应 models.providers 中的条目）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct OpenClawProviderConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub api_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub api: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub models: Vec<OpenClawModelEntry>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub headers: HashMap<String, String>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
@@ -101,16 +112,21 @@ pub struct OpenClawProviderConfig {
 
 /// OpenClaw 模型条目
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct OpenClawModelEntry {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub alias: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub cost: Option<OpenClawModelCost>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub context_window: Option<u32>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
@@ -118,6 +134,7 @@ pub struct OpenClawModelEntry {
 
 /// OpenClaw 模型成本配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OpenClawModelCost {
     pub input: f64,
     pub output: f64,
@@ -127,9 +144,11 @@ pub struct OpenClawModelCost {
 
 /// OpenClaw 默认模型配置（agents.defaults.model）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OpenClawDefaultModel {
     pub primary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub fallbacks: Vec<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
@@ -137,8 +156,10 @@ pub struct OpenClawDefaultModel {
 
 /// OpenClaw 模型目录条目（agents.defaults.models 中的值）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OpenClawModelCatalogEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub alias: Option<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
@@ -146,10 +167,13 @@ pub struct OpenClawModelCatalogEntry {
 
 /// OpenClaw agents.defaults 配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OpenClawAgentsDefaults {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub model: Option<OpenClawDefaultModel>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub models: Option<HashMap<String, OpenClawModelCatalogEntry>>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
@@ -167,6 +191,7 @@ pub struct OpenClawAgents {
 
 /// OpenClaw env 配置（openclaw.json 的 env 节点）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OpenClawEnvConfig {
     #[serde(flatten)]
     pub vars: HashMap<String, Value>,
@@ -174,12 +199,16 @@ pub struct OpenClawEnvConfig {
 
 /// OpenClaw tools 配置（openclaw.json 的 tools 节点）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OpenClawToolsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub profile: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub allow: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub deny: Vec<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,

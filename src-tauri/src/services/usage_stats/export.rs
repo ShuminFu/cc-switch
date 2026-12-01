@@ -16,6 +16,7 @@ pub(crate) const EXPORT_BATCH_ROWS: usize = 5_000;
 
 /// What to export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum UsageExportKind {
     /// One row per request log.
@@ -26,6 +27,7 @@ pub enum UsageExportKind {
 
 /// Output encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum UsageExportFormat {
     Csv,
