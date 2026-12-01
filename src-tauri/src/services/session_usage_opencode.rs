@@ -100,6 +100,7 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
     // 查询所有会话
     let sessions = query_sessions(&opencode_conn)?;
 
+    let mut touched_sessions: Vec<String> = Vec::new();
     for (session_id, time_updated) in &sessions {
         // 检查会话是否需要重新同步
         let sync_key = format!("{db_path_str}:{session_id}");
@@ -107,6 +108,7 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
         if *time_updated <= sess_last_modified {
             continue; // 会话未更新，跳过
         }
+        touched_sessions.push(session_id.clone());
 
         let mut session_had_error = false;
 
@@ -156,6 +158,16 @@ pub fn sync_opencode_usage(db: &Database) -> Result<SessionSyncResult, AppError>
             has_sync_errors = true;
         }
     }
+
+    // 项目归因（USE-F2）：session.directory。进程内首次同步全量补齐历史，之后只处理本轮更新的会话
+    static FULL_PROJECT_PASS_DONE: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    let full_pass = !FULL_PROJECT_PASS_DONE.swap(true, std::sync::atomic::Ordering::Relaxed);
+    crate::services::usage_stats::insights::projects::attribute_opencode_projects(
+        db,
+        &opencode_conn,
+        (!full_pass).then_some(touched_sessions.as_slice()),
+    );
 
     // 仅在本轮完全成功时推进文件级状态；否则保留下次重试入口。
     if !has_sync_errors {

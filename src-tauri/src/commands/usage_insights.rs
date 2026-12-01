@@ -36,3 +36,14 @@ pub async fn export_usage_data(
     })
     .await
 }
+
+/// Cost and usage grouped by project / working directory (USE-F2).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_project_stats(
+    state: State<'_, AppState>,
+    scope: crate::services::usage_stats::insights::UsageScope,
+) -> Result<Vec<crate::services::usage_stats::insights::projects::ProjectStats>, AppError> {
+    let db = state.db.clone();
+    blocking(move || db.get_project_stats(&scope)).await
+}

@@ -326,6 +326,9 @@ pub fn sync_codex_usage(db: &Database) -> Result<SessionSyncResult, AppError> {
         }
     }
 
+    // 按线程 ID 归因 session_meta.cwd（USE-F2）
+    crate::services::usage_stats::insights::projects::attribute_codex_projects(db, &files);
+
     if result.imported > 0 {
         log::info!(
             "[CODEX-SYNC] 同步完成: 导入 {} 条, 跳过 {} 条, 扫描 {} 个文件",

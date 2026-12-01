@@ -1,0 +1,41 @@
+import { useQuery } from "@tanstack/react-query";
+import { resolveUsageRange } from "@/lib/usageRange";
+import { toUsageScope, usageInsightsApi } from "@/lib/api/usageInsights";
+import type { UsageRangeSelection, UsageScopeFilters } from "@/types/usage";
+
+type InsightQueryOptions = { refetchInterval?: number | false };
+
+/** Range + filters → a stable query-key fragment (resolved on fetch). */
+function scopeKey(range: UsageRangeSelection, filters: UsageScopeFilters) {
+  return [
+    range.preset,
+    range.customStartDate ?? 0,
+    range.customEndDate ?? 0,
+    range.liveEndTime ?? false,
+    filters.appType && filters.appType !== "all" ? filters.appType : null,
+    filters.providerName ?? null,
+    filters.model ?? null,
+  ] as const;
+}
+
+// Keys live under ["usage", ...] so live usage events refresh them too.
+export const usageInsightKeys = {
+  all: ["usage", "insights"] as const,
+  projects: (range: UsageRangeSelection, filters: UsageScopeFilters) =>
+    [...usageInsightKeys.all, "projects", ...scopeKey(range, filters)] as const,
+};
+
+export function useProjectStats(
+  range: UsageRangeSelection,
+  filters: UsageScopeFilters,
+  options?: InsightQueryOptions,
+) {
+  return useQuery({
+    queryKey: usageInsightKeys.projects(range, filters),
+    queryFn: () =>
+      usageInsightsApi.getProjectStats(
+        toUsageScope(resolveUsageRange(range), filters),
+      ),
+    refetchInterval: options?.refetchInterval ?? false,
+  });
+}

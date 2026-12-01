@@ -212,7 +212,8 @@ impl Database {
             data_source TEXT NOT NULL DEFAULT 'proxy',
             cost_status TEXT,
             cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0,
-            dedup_superseded INTEGER NOT NULL DEFAULT 0
+            dedup_superseded INTEGER NOT NULL DEFAULT 0,
+            project TEXT
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON proxy_request_logs(provider_id, app_type)", [])
@@ -617,6 +618,11 @@ impl Database {
                         );
                         Self::migrate_v18_to_v19(conn)?;
                         Self::set_user_version(conn, 19)?;
+                    }
+                    19 => {
+                        log::info!("迁移数据库从 v19 到 v20（请求日志按项目归因）");
+                        Self::migrate_v19_to_v20_project_attribution(conn)?;
+                        Self::set_user_version(conn, 20)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1516,6 +1522,15 @@ impl Database {
         Ok(())
     }
 
+    /// v19 -> v20（USE-F2）：`proxy_request_logs.project` 记录请求所属项目（工作目录）。
+    /// 会话导入时按会话 ID 回填，历史行在下一次会话同步时补齐；NULL 表示未归因。
+    fn migrate_v19_to_v20_project_attribution(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            Self::add_column_if_missing(conn, "proxy_request_logs", "project", "TEXT")?;
+        }
+        Ok(())
+    }
+
     /// v18 -> v19：proxy_config 的 app_type CHECK 加入 OpenCode / OpenClaw / Hermes，
     /// 并补齐三行配置（FEAT-09 逐供应商透传需要它们的超时、熔断与接管开关）
     fn migrate_v18_to_v19(conn: &Connection) -> Result<(), AppError> {
@@ -2142,6 +2157,30 @@ mod tests {
         )?;
         assert_eq!(codex_values, (1, 9));
 
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v19_to_v20_adds_project_column_and_keeps_rows() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY, session_id TEXT);
+             INSERT INTO proxy_request_logs VALUES ('a', 's1');",
+        )?;
+        Database::migrate_v19_to_v20_project_attribution(&conn)?;
+        // 幂等
+        Database::migrate_v19_to_v20_project_attribution(&conn)?;
+        assert!(Database::has_column(
+            &conn,
+            "proxy_request_logs",
+            "project"
+        )?);
+        let project: Option<String> = conn.query_row(
+            "SELECT project FROM proxy_request_logs WHERE request_id = 'a'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(project, None);
         Ok(())
     }
 

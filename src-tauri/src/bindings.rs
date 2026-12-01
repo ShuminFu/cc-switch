@@ -728,6 +728,7 @@ mod tests {
         check(
             Builder::<tauri::Wry>::new().commands(collect_commands![
                 crate::commands::usage_insights::export_usage_data,
+                crate::commands::usage_insights::get_project_stats,
             ]),
             "usage_insights.ts",
         );

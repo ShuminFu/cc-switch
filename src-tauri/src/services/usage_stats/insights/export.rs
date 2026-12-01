@@ -120,6 +120,7 @@ pub(crate) const REQUEST_COLUMNS: &[&str] = &[
     "pricing_model",
     "data_source",
     "session_id",
+    "project",
     "input_tokens",
     "output_tokens",
     "cache_read_tokens",
@@ -202,7 +203,7 @@ pub(crate) fn write_export<W: Write>(
             let sql = format!(
                 "SELECT l.request_id, l.created_at, NULL, l.app_type, l.provider_id, {pname},
                         l.model, l.request_model, l.pricing_model,
-                        COALESCE(l.data_source, 'proxy'), l.session_id,
+                        COALESCE(l.data_source, 'proxy'), l.session_id, l.project,
                         l.input_tokens, l.output_tokens, l.cache_read_tokens,
                         l.cache_creation_tokens, COALESCE(l.cache_creation_1h_tokens, 0),
                         l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd,

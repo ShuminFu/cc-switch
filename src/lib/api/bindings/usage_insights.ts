@@ -17,6 +17,17 @@ async exportUsageData(request: UsageExportRequest, filePath: string) : Promise<R
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Cost and usage grouped by project / working directory (USE-F2).
+ */
+async getProjectStats(scope: UsageScope) : Promise<Result<ProjectStats[], CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_project_stats", { scope }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -34,6 +45,18 @@ async exportUsageData(request: UsageExportRequest, filePath: string) : Promise<R
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
 export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+/**
+ * One row of the "By project" table.
+ */
+export type ProjectStats = { 
+/**
+ * Full working directory; `None` groups requests without a project.
+ */
+project: string | null; 
+/**
+ * Last path component (or the whole label when it is not a path).
+ */
+displayName: string | null; requestCount: number; sessionCount: number; totalTokens: number; totalCost: string; lastUsedAt: number }
 export type UsageExportDataset = 
 /**
  * One row per request (detail retention window only).

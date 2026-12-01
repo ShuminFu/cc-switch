@@ -208,6 +208,19 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
         }
     }
 
+    // 项目归因（USE-F2）：tmp/<hash>/.project_root，缺失时用哈希标签
+    if let (Some(sid), Some(project)) = (
+        session_id.as_deref(),
+        crate::services::usage_stats::insights::projects::gemini_project_for_file(file_path),
+    ) {
+        let conn = crate::database::lock_conn!(db.conn);
+        if let Err(e) = crate::services::usage_stats::insights::projects::attribute_session(
+            &conn, sid, &project,
+        ) {
+            log::debug!("[GEMINI-SYNC] 项目归因失败 {sid}: {e}");
+        }
+    }
+
     // 更新同步状态
     update_sync_state(db, &file_path_str, file_modified, gemini_msg_count)?;
 

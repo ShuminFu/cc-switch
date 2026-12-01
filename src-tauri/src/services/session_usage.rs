@@ -97,6 +97,13 @@ pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppE
         }
     }
 
+    // 按会话 ID 把工作目录归因到会话行与同会话的代理行（USE-F2）
+    crate::services::usage_stats::insights::projects::attribute_claude_projects(
+        db,
+        &projects_dir,
+        &jsonl_files,
+    );
+
     if let Err(e) = prune_missing_sync_rows(db) {
         log::warn!("[SESSION-SYNC] 清理失效同步记录失败: {e}");
     }

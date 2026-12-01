@@ -3651,6 +3651,14 @@
       "done_one": "{{count}} 行を {{path}} にエクスポートしました",
       "done_other": "{{count}} 行を {{path}} にエクスポートしました",
       "failed": "エクスポートに失敗しました"
+    },
+    "projects": {
+      "tab": "プロジェクト別",
+      "project": "プロジェクト",
+      "sessions": "セッション数",
+      "lastUsed": "最終使用",
+      "unattributed": "プロジェクトなし",
+      "hint": "プロジェクトは Claude Code・Codex・Gemini CLI・OpenCode のセッションログに記録された作業ディレクトリから取得し、プロキシリクエストはセッション ID で引き継ぎます。明細ログの保持期間のみが対象です（集計済みの履歴にはプロジェクト情報がありません）。"
     }
   }
 }

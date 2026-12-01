@@ -3651,6 +3651,14 @@
       "done_one": "Exported {{count}} row to {{path}}",
       "done_other": "Exported {{count}} rows to {{path}}",
       "failed": "Export failed"
+    },
+    "projects": {
+      "tab": "By project",
+      "project": "Project",
+      "sessions": "Sessions",
+      "lastUsed": "Last used",
+      "unattributed": "No project",
+      "hint": "Projects come from the working directory recorded in Claude Code, Codex, Gemini CLI and OpenCode session logs; proxy requests inherit it through their session id. Only the detailed-log retention window is covered (rolled-up history has no project)."
     }
   }
 }

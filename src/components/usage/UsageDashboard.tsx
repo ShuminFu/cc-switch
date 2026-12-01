@@ -6,6 +6,7 @@ import { UsageTrendChart } from "./UsageTrendChart";
 import { RequestLogTable } from "./RequestLogTable";
 import { ProviderStatsTable } from "./ProviderStatsTable";
 import { ModelStatsTable } from "./ModelStatsTable";
+import { ProjectStatsTable } from "./ProjectStatsTable";
 import {
   KNOWN_APP_TYPES,
   type AppType,
@@ -20,6 +21,7 @@ import {
   RefreshCw,
   Coins,
   LayoutGrid,
+  FolderTree,
 } from "lucide-react";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import {
@@ -373,6 +375,10 @@ export function UsageDashboard({
                 <BarChart3 className="h-4 w-4" />
                 {t("usage.modelStats")}
               </TabsTrigger>
+              <TabsTrigger value="projects" className="gap-2">
+                <FolderTree className="h-4 w-4" />
+                {t("usageInsights.projects.tab")}
+              </TabsTrigger>
             </TabsList>
           </div>
 
@@ -405,6 +411,16 @@ export function UsageDashboard({
 
             <TabsContent value="models" className="mt-0">
               <ModelStatsTable
+                range={range}
+                appType={appType}
+                providerName={providerName}
+                model={model}
+                refreshIntervalMs={refreshIntervalMs}
+              />
+            </TabsContent>
+
+            <TabsContent value="projects" className="mt-0">
+              <ProjectStatsTable
                 range={range}
                 appType={appType}
                 providerName={providerName}

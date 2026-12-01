@@ -142,6 +142,7 @@ permissions = [
   "allow-get-optimizer-config",
   "allow-get-pricing-model-source",
   "allow-get-profile-status",
+  "allow-get-project-stats",
   "allow-get-prompts",
   "allow-get-provider-health",
   "allow-get-provider-stats",

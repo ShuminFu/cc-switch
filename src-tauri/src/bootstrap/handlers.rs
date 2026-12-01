@@ -262,6 +262,7 @@ pub(crate) fn invoke_handler(
         crate::commands::get_usage_data_sources,
         // Usage insights (USE-F1..F7)
         crate::commands::export_usage_data,
+        crate::commands::get_project_stats,
         // Stream health check
         crate::commands::check_provider_reachability,
         crate::commands::check_all_providers_reachability,
