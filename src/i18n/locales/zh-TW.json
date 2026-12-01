@@ -2139,7 +2139,8 @@
       "importFailed": "匯入專案分享包失敗",
       "missingSecrets": "請為以下供應商補填 API Key：{{names}}",
       "skillsToInstall": "請從儲存庫安裝以下 Skills：{{names}}"
-    }
+    },
+    "applyToAllApps": "將此專案套用到其包含的全部應用"
   },
   "workspace": {
     "title": "Workspace 檔案管理",

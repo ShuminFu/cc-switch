@@ -272,7 +272,42 @@ pub async fn apply_profile(
     scope: String,
 ) -> Result<Vec<String>, AppError> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
-    let outcome = ProfileService::apply_detailed(&state, &id, scope)
+    apply_profile_scope(&app, &state, &id, scope).await
+}
+
+/// 多应用项目（FEAT-06）：依次应用该项目拍过快照的每个分组。
+/// 单个分组失败不影响其它分组；警告按分组加前缀返回。
+#[tauri::command]
+#[specta::specta]
+pub async fn apply_profile_all_scopes(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<String>, AppError> {
+    let scopes = ProfileService::captured_scopes(&state, &id)?;
+    if scopes.is_empty() {
+        return Ok(vec![
+            "no configuration captured in this project yet; nothing applied".to_string(),
+        ]);
+    }
+    let mut warnings = Vec::new();
+    for scope in scopes {
+        match apply_profile_scope(&app, &state, &id, scope).await {
+            Ok(ws) => warnings.extend(ws.into_iter().map(|w| format!("{}: {w}", scope.as_str()))),
+            Err(e) => warnings.push(format!("{}: apply failed: {e}", scope.as_str())),
+        }
+    }
+    Ok(warnings)
+}
+
+async fn apply_profile_scope(
+    app: &tauri::AppHandle,
+    state: &State<'_, AppState>,
+    id: &str,
+    scope: ProfileScope,
+) -> Result<Vec<String>, AppError> {
+    let id = id.to_string();
+    let outcome = ProfileService::apply_detailed(state, &id, scope)
         .await
         .map_err(|e| e.to_string())?;
     let (warnings, should_stop_proxy) = (outcome.warnings, outcome.should_stop_proxy);
@@ -305,7 +340,7 @@ pub async fn apply_profile(
             }
         });
     } else {
-        emit_profile_apply_events(&app, &state, &id, scope);
+        emit_profile_apply_events(app, state, &id, scope);
     }
 
     Ok(warnings)

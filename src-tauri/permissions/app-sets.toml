@@ -11,6 +11,7 @@ permissions = [
   "allow-apply-claude-onboarding-skip",
   "allow-apply-claude-plugin-config",
   "allow-apply-profile",
+  "allow-apply-profile-all-scopes",
   "allow-auth-get-status",
   "allow-auth-list-accounts",
   "allow-auth-logout",

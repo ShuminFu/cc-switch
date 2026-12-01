@@ -157,6 +157,7 @@ mod tests {
                 crate::commands::profile::delete_profile,
                 crate::commands::profile::clear_current_profile,
                 crate::commands::profile::apply_profile,
+                crate::commands::profile::apply_profile_all_scopes,
             ]),
             "profiles.ts",
         );

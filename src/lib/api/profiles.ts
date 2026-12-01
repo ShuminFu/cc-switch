@@ -102,7 +102,11 @@ export const profilesApi = {
   },
 
   /** 应用项目快照（只作用于发起页所属分组内的应用），返回 warnings */
-  async apply(id: string, scope: ProfileScope): Promise<string[]> {
+  async apply(id: string, scope: ProfileScope | "all"): Promise<string[]> {
+    // "all"：多应用项目一次应用全部拍过快照的分组（FEAT-06）
+    if (scope === "all") {
+      return await unwrap(commands.applyProfileAllScopes(id));
+    }
     return await unwrap(commands.applyProfile(id, scope));
   },
 

@@ -4,6 +4,7 @@ import {
   Check,
   ChevronsUpDown,
   FolderCog,
+  Layers,
   FolderOpen,
   Plus,
   RefreshCw,
@@ -242,6 +243,19 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
                   >
                     <X className="mr-2 h-4 w-4 shrink-0" />
                     {t("profiles.none")}
+                  </CommandItem>
+                )}
+                {currentId && (
+                  <CommandItem
+                    value="__apply_all__"
+                    keywords={[t("profiles.applyToAllApps")]}
+                    onSelect={() => {
+                      setOpen(false);
+                      applyMutation.mutate({ id: currentId, scope: "all" });
+                    }}
+                  >
+                    <Layers className="mr-2 h-4 w-4 shrink-0" />
+                    {t("profiles.applyToAllApps")}
                   </CommandItem>
                 )}
                 {profiles.length > 0 && (

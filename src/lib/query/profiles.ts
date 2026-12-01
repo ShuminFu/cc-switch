@@ -132,19 +132,14 @@ export const useApplyProfileMutation = () => {
   const { t } = useTranslation();
 
   return useMutation({
-    mutationFn: ({ id, scope }: { id: string; scope: ProfileScope }) =>
+    mutationFn: ({ id, scope }: { id: string; scope: ProfileScope | "all" }) =>
       profilesApi.apply(id, scope),
     onSuccess: async (warnings) => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.profiles });
       void queryClient.invalidateQueries({ queryKey: queryKeys.profileStatus });
+      // 所有应用的供应商列表（项目可能作用于任一应用，也可能一次作用于全部）
       await queryClient.invalidateQueries({
-        queryKey: queryKeys.providers("claude"),
-      });
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.providers("claude-desktop"),
-      });
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.providers("codex"),
+        queryKey: queryKeys.providersAll,
       });
       await queryClient.invalidateQueries({ queryKey: queryKeys.mcpAll });
       await queryClient.invalidateQueries({ queryKey: queryKeys.skills });

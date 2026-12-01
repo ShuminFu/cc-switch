@@ -2139,7 +2139,8 @@
       "importFailed": "Failed to import the profile bundle",
       "missingSecrets": "Add API keys for: {{names}}",
       "skillsToInstall": "Install these skills from their repos: {{names}}"
-    }
+    },
+    "applyToAllApps": "Apply this project to all its apps"
   },
   "workspace": {
     "title": "Workspace Files",

@@ -2139,7 +2139,8 @@
       "importFailed": "プロファイルバンドルのインポートに失敗しました",
       "missingSecrets": "次のプロバイダーに API キーを入力してください：{{names}}",
       "skillsToInstall": "次の Skills をリポジトリからインストールしてください：{{names}}"
-    }
+    },
+    "applyToAllApps": "このプロジェクトを含まれるすべてのアプリに適用"
   },
   "workspace": {
     "title": "ワークスペースファイル",

@@ -89,6 +89,18 @@ async applyProfile(id: string, scope: string) : Promise<Result<string[], Command
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * 多应用项目（FEAT-06）：依次应用该项目拍过快照的每个分组。
+ * 单个分组失败不影响其它分组；警告按分组加前缀返回。
+ */
+async applyProfileAllScopes(id: string) : Promise<Result<string[], CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("apply_profile_all_scopes", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 

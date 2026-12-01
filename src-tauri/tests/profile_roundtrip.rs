@@ -1117,3 +1117,27 @@ fn apply_fails_before_any_change_when_the_profile_payload_is_corrupt() {
         "the old profile was not autosaved over"
     );
 }
+
+/// FEAT-06 multi-app projects: a project updated from several app pages reports
+/// every captured scope, so "apply to all apps" can switch them in one go.
+#[test]
+fn captured_scopes_lists_every_scope_with_a_snapshot() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    let project =
+        ProfileService::create(&state, "Work", ProfileScope::Claude).expect("create profile");
+    assert_eq!(
+        ProfileService::captured_scopes(&state, &project.id).expect("scopes"),
+        vec![ProfileScope::Claude]
+    );
+    ProfileService::update(&state, &project.id, None, true, Some(ProfileScope::Gemini))
+        .expect("capture gemini");
+    assert_eq!(
+        ProfileService::captured_scopes(&state, &project.id).expect("scopes"),
+        vec![ProfileScope::Claude, ProfileScope::Gemini]
+    );
+    assert!(ProfileService::captured_scopes(&state, "missing").is_err());
+}

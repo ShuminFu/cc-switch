@@ -450,6 +450,20 @@ impl ProfileService {
         Ok(payload)
     }
 
+    /// 项目拍过快照的分组（多应用项目一次应用全部，FEAT-06）
+    pub fn captured_scopes(state: &AppState, id: &str) -> Result<Vec<ProfileScope>, AppError> {
+        let profile = state
+            .db
+            .get_profile(id)?
+            .ok_or_else(|| AppError::NotFound(format!("Profile not found: {id}")))?;
+        let payload: ProfilePayload = serde_json::from_str(&profile.payload)
+            .map_err(|e| AppError::Config(format!("解析 profile payload 失败: {e}")))?;
+        Ok(ProfileScope::ALL
+            .into_iter()
+            .filter(|scope| payload.scope_captured(*scope))
+            .collect())
+    }
+
     /// 当前分组激活项目与实际状态的偏离（PROF-03）。
     ///
     /// 返回 (当前项目 id, 偏离槽位, 载荷是否损坏)；没有激活项目时为 None。

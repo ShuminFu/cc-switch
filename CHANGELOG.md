@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Multi-app projects** (FEAT-06): "Apply this project to all its apps" switches every app the project has a snapshot for (e.g. Claude → X, Codex → Y, Gemini → Z) in one step.
 - **Projects for OpenCode, OpenClaw and Hermes** (FEAT-06): a project remembers which providers are enabled in the app's config (plus MCP / Skills / memory files where the app supports them) and restores that set in one click.
 - **`cc-switch-cli` downloads**: each release now includes standalone CLI archives for Linux (x86_64, arm64), macOS (universal) and Windows (x86_64, arm64) (FEAT-13).
 - **CLI: `proxy status` and `proxy serve`** (FEAT-13): `cc-switch-cli proxy status [--json]` shows whether the local proxy is running and which apps are taken over; `cc-switch-cli proxy serve` runs the proxy headless (SSH / dev boxes) until Ctrl-C.
@@ -72,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After applying a project, provider lists for Gemini CLI, Grok Build and the additive apps refresh immediately instead of showing the previous selection.
 - **Usage cost totals are exact**: costs are now also stored as integer nano-dollars and summed as integers, so totals over many tiny requests no longer drift from floating-point addition (database schema v18; existing rows are converted on upgrade) (REF-05).
 - **Daily memory files can be deleted from the keyboard** (OpenClaw workspace): the delete control is now a real button that appears on keyboard focus as well as hover, and the memory-folder path is a focusable link.
 - Linux terminal detection for "Open terminal" no longer spawns `which` for every candidate; it scans `PATH` directly, the same way session resume does.
