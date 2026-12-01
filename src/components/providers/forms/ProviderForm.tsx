@@ -23,39 +23,14 @@ import type {
   ClaudeApiKeyField,
 } from "@/types";
 import {
-  providerPresets,
-  type ProviderPreset,
-} from "@/config/claudeProviderPresets";
-import {
-  codexProviderPresets,
-  type CodexProviderPreset,
-} from "@/config/codexProviderPresets";
-import {
-  geminiProviderPresets,
-  type GeminiProviderPreset,
-} from "@/config/geminiProviderPresets";
-import {
-  opencodeProviderPresets,
-  type OpenCodeProviderPreset,
-} from "@/config/opencodeProviderPresets";
-import {
-  openclawProviderPresets,
   rebaseOpenClawSuggestedDefaults,
-  type OpenClawProviderPreset,
   type OpenClawSuggestedDefaults,
 } from "@/config/openclawProviderPresets";
-import {
-  hermesProviderPresets,
-  type HermesProviderPreset,
-} from "@/config/hermesProviderPresets";
 import { OpenCodeFormFields } from "./OpenCodeFormFields";
 import { OpenClawFormFields } from "./OpenClawFormFields";
 import { HermesFormFields } from "./HermesFormFields";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
-import {
-  applyTemplateValues,
-  hasApiKeyField,
-} from "@/utils/providerConfigUtils";
+import { hasApiKeyField } from "@/utils/providerConfigUtils";
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
 import { buildProviderMeta } from "./helpers/buildProviderMeta";
 import {
@@ -126,23 +101,18 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useSettingsQuery } from "@/lib/query";
 import { normalizePricingSource } from "./helpers/opencodeFormUtils";
 import { defaultSettingsConfigFor, forApp } from "./adapters/perApp";
+import {
+  isFullFormApp,
+  providerFormAdapters,
+  type ActivePreset,
+  type PresetApplyContext,
+} from "./adapters";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { useHermesLiveProviderIds } from "@/hooks/useHermes";
 import { queryKeys } from "@/lib/query/keys";
 import { settingsOf } from "@/types/providerSettings";
 import { useProviderKeyLock } from "./hooks/useProviderKeyLock";
-
-type PresetEntry = {
-  id: string;
-  preset:
-    | ProviderPreset
-    | CodexProviderPreset
-    | GeminiProviderPreset
-    | OpenCodeProviderPreset
-    | OpenClawProviderPreset
-    | HermesProviderPreset;
-};
 
 export { normalizeCodexCatalogModelsForSave } from "./helpers/buildSettingsConfig";
 
@@ -197,8 +167,9 @@ function ProviderFormFull({
   showButtons = true,
   isProxyTakeover = false,
 }: ProviderFormProps) {
-  if (appId === "claude-desktop") {
-    throw new Error("ProviderFormFull should not receive claude-desktop");
+  // Claude Desktop / Grok Build are routed to their own forms by ProviderForm
+  if (!isFullFormApp(appId)) {
+    throw new Error(`ProviderFormFull does not handle ${appId}`);
   }
 
   const { t } = useTranslation();
@@ -223,13 +194,7 @@ function ProviderFormFull({
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(
     initialData ? null : "custom",
   );
-  const [activePreset, setActivePreset] = useState<{
-    id: string;
-    category?: ProviderCategory;
-    isPartner?: boolean;
-    partnerPromotionKey?: string;
-    suggestedDefaults?: OpenClawSuggestedDefaults;
-  } | null>(null);
+  const [activePreset, setActivePreset] = useState<ActivePreset | null>(null);
   const [isEndpointModalOpen, setIsEndpointModalOpen] = useState(false);
   const [isCodexEndpointModalOpen, setIsCodexEndpointModalOpen] =
     useState(false);
@@ -282,8 +247,7 @@ function ProviderFormFull({
   const isAnyOmoCategory = isOmoCategory || isOmoSlimCategory;
   // 规则路由（PRX-F1）适用于经本地代理改写请求体的应用
   const supportsModelRouting =
-    !isAnyOmoCategory &&
-    (appId === "claude" || appId === "codex" || appId === "grokbuild");
+    !isAnyOmoCategory && (appId === "claude" || appId === "codex");
 
   useEffect(() => {
     setSelectedPresetId(initialData ? null : "custom");
@@ -612,40 +576,8 @@ function ProviderFormFull({
     [t],
   );
 
-  const presetEntries = useMemo(() => {
-    if (appId === "codex") {
-      return codexProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `codex-${index}`,
-        preset,
-      }));
-    } else if (appId === "gemini") {
-      return geminiProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `gemini-${index}`,
-        preset,
-      }));
-    } else if (appId === "opencode") {
-      return opencodeProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `opencode-${index}`,
-        preset,
-      }));
-    } else if (appId === "openclaw") {
-      return openclawProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `openclaw-${index}`,
-        preset,
-      }));
-    } else if (appId === "hermes") {
-      return hermesProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `hermes-${index}`,
-        preset,
-      }));
-    }
-    return providerPresets
-      .filter((p) => !p.hidden)
-      .map<PresetEntry>((preset, index) => ({
-        id: `claude-${index}`,
-        preset,
-      }));
-  }, [appId]);
+  const adapter = providerFormAdapters[appId];
+  const presetEntries = useMemo(() => adapter.presetEntries(), [adapter]);
 
   const {
     templateValues,
@@ -1316,33 +1248,40 @@ function ProviderFormFull({
     initialData,
   });
 
+  // 预设应用时各应用可重置的状态（REF-19：每个 adapter 只动自己应用的部分）
+  const presetApplyContext = (): PresetApplyContext => ({
+    t,
+    claude: {
+      setApiFormat: setLocalApiFormat,
+      setApiKeyField: setLocalApiKeyField,
+      setIsFullUrl: setLocalIsFullUrl,
+    },
+    codex: {
+      resetConfig: resetCodexConfig,
+      setChatReasoning: setCodexChatReasoning,
+      setPromptCacheRouting,
+      setApiFormat: setLocalCodexApiFormat,
+    },
+    gemini: { resetConfig: resetGeminiConfig },
+    opencode: {
+      resetState: opencodeForm.resetOpencodeState,
+      resetOmoDraft: omoDraft.resetOmoDraftState,
+    },
+    openclaw: {
+      resetState: openclawForm.resetOpenclawState,
+      setActivePreset,
+    },
+    hermes: { resetState: hermesForm.resetHermesState },
+  });
+
   const handlePresetChange = (value: string) => {
     setSelectedPresetId(value);
     if (value === "custom") {
       setActivePreset(null);
       form.reset(defaultValues);
 
-      // 「自定义」：各应用的分字段状态回到空白模板（REF-19：按应用查表）
-      const resetForCustom: Partial<Record<AppId, () => void>> = {
-        codex: () => {
-          const template = getCodexCustomTemplate();
-          resetCodexConfig(template.auth, template.config);
-          setCodexChatReasoning({});
-          setPromptCacheRouting("auto");
-          setLocalCodexApiFormat(
-            codexApiFormatFromWireApi(extractCodexWireApi(template.config)) ??
-              "openai_responses",
-          );
-        },
-        gemini: () => resetGeminiConfig({}, {}),
-        opencode: () => {
-          opencodeForm.resetOpencodeState();
-          omoDraft.resetOmoDraftState();
-        },
-        openclaw: () => openclawForm.resetOpenclawState(),
-        hermes: () => hermesForm.resetHermesState(),
-      };
-      forApp<(() => void) | undefined>(appId, resetForCustom, undefined)?.();
+      // 「自定义」：各应用的分字段状态回到空白模板（REF-19：按应用的 adapter）
+      adapter.resetForCustom?.(presetApplyContext());
       return;
     }
 
@@ -1358,146 +1297,7 @@ function ProviderFormFull({
       partnerPromotionKey: entry.preset.partnerPromotionKey,
     });
 
-    if (appId === "codex") {
-      const preset = entry.preset as CodexProviderPreset;
-      const auth = preset.auth ?? {};
-      const config = preset.config ?? "";
-
-      resetCodexConfig(auth, config, preset.modelCatalog ?? []);
-      setCodexChatReasoning(preset.codexChatReasoning ?? {});
-      setPromptCacheRouting(preset.promptCacheRouting ?? "auto");
-      setLocalCodexApiFormat(
-        preset.apiFormat ??
-          codexApiFormatFromWireApi(extractCodexWireApi(config)) ??
-          "openai_responses",
-      );
-
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify({ auth, config }, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
-      return;
-    }
-
-    if (appId === "gemini") {
-      const preset = entry.preset as GeminiProviderPreset;
-      const geminiSettings = settingsOf(preset.settingsConfig, "gemini");
-      const env = geminiSettings.env ?? {};
-      const rawConfig = geminiSettings.config;
-      const config =
-        rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig)
-          ? (rawConfig as Record<string, unknown>)
-          : {};
-
-      resetGeminiConfig(env, config);
-
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify(preset.settingsConfig, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
-      return;
-    }
-
-    if (appId === "opencode") {
-      const preset = entry.preset as OpenCodeProviderPreset;
-      const config = preset.settingsConfig;
-
-      if (preset.category === "omo" || preset.category === "omo-slim") {
-        omoDraft.resetOmoDraftState();
-        form.reset({
-          name: preset.category === "omo" ? "OMO" : "OMO Slim",
-          websiteUrl: preset.websiteUrl ?? "",
-          settingsConfig: JSON.stringify({}, null, 2),
-          icon: preset.icon ?? "",
-          iconColor: preset.iconColor ?? "",
-        });
-        return;
-      }
-
-      opencodeForm.resetOpencodeState(config);
-
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify(config, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
-      return;
-    }
-
-    // OpenClaw preset handling
-    if (appId === "openclaw") {
-      const preset = entry.preset as OpenClawProviderPreset;
-      const config = preset.settingsConfig;
-
-      // Update activePreset with suggestedDefaults for OpenClaw
-      setActivePreset({
-        id: value,
-        category: preset.category,
-        isPartner: preset.isPartner,
-        partnerPromotionKey: preset.partnerPromotionKey,
-        suggestedDefaults: preset.suggestedDefaults,
-      });
-
-      openclawForm.resetOpenclawState(config);
-
-      // Update form fields
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify(config, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
-      return;
-    }
-
-    // Hermes preset handling
-    if (appId === "hermes") {
-      const preset = entry.preset as HermesProviderPreset;
-      const config = preset.settingsConfig;
-
-      hermesForm.resetHermesState(config);
-
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify(config, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
-      return;
-    }
-
-    const preset = entry.preset as ProviderPreset;
-    const config = applyTemplateValues(
-      preset.settingsConfig,
-      preset.templateValues,
-    );
-
-    if (preset.apiFormat) {
-      setLocalApiFormat(preset.apiFormat);
-    } else {
-      setLocalApiFormat("anthropic");
-    }
-
-    setLocalApiKeyField(preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
-    setLocalIsFullUrl(false);
-
-    form.reset({
-      name: preset.nameKey ? t(preset.nameKey) : preset.name,
-      websiteUrl: preset.websiteUrl ?? "",
-      settingsConfig: JSON.stringify(config, null, 2),
-      icon: preset.icon ?? "",
-      iconColor: preset.iconColor ?? "",
-    });
+    form.reset(adapter.applyPreset(entry, presetApplyContext()));
   };
 
   const settingsConfigErrorField = (
