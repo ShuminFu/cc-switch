@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { providersApi, sessionsApi, settingsApi, type AppId } from "@/lib/api";
 import type { DeleteSessionOptions } from "@/lib/api/sessions";
+import type { SettingsPatch } from "@/lib/api/settings";
 import type { SwitchResult } from "@/lib/api/providers";
 import type { Provider, SessionMeta, Settings } from "@/types";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -375,6 +376,19 @@ export const useDeleteSessionMutation = () => {
           error: detail,
         }),
       );
+    },
+  });
+};
+
+/** Key-level settings update (CCS-1028); the caller reports failures. */
+export const usePatchSettingsMutation = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    meta: SILENT_MUTATION,
+    mutationFn: (patch: SettingsPatch) => settingsApi.patch(patch),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
     },
   });
 };
