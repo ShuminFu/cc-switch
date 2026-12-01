@@ -16,9 +16,7 @@ use super::{
         AuthInfo, AuthStrategy, ProviderAdapter, ProviderType,
     },
     thinking_budget_rectifier::{rectify_thinking_budget, should_rectify_thinking_budget},
-    thinking_rectifier::{
-        normalize_thinking_type, rectify_anthropic_request, should_rectify_thinking_signature,
-    },
+    thinking_rectifier::{rectify_anthropic_request, should_rectify_thinking_signature},
     types::{CopilotOptimizerConfig, OptimizerConfig, ProxyStatus, RectifierConfig},
     ProxyError,
 };
@@ -197,6 +195,26 @@ impl RequestForwarder {
             );
         }
         replaced_images
+    }
+
+    /// [`Self::apply_media_prevention`] for a borrow-or-clone body: copies the
+    /// request only when images will actually be replaced (NX-01).
+    fn apply_media_prevention_cow(
+        &self,
+        body: &mut std::borrow::Cow<'_, Value>,
+        provider: &Provider,
+    ) -> usize {
+        if !(self.rectifier_config.enabled && self.rectifier_config.request_media_fallback) {
+            return 0;
+        }
+        if !super::media_sanitizer::should_replace_images_for_text_only_model(
+            body,
+            provider,
+            self.rectifier_config.request_media_heuristic,
+        ) {
+            return 0;
+        }
+        self.apply_media_prevention(body.to_mut(), provider)
     }
 
     /// 反应式 media 重试判定：上游因图片输入报错后，是否应替换图片块并对同一供应商重试一次。
@@ -605,36 +623,3 @@ mod retry;
 #[cfg(test)]
 mod tests;
 mod validate;
-
-/// Serialize `value` into a buffer of exactly the right size (PRX-11):
-/// `serde_json::to_vec` grows its buffer by doubling, which for a large
-/// request briefly holds ~2-3x the body. Counting first costs one extra pass
-/// over the value but no allocation.
-pub(crate) fn to_vec_exact(value: &serde_json::Value) -> serde_json::Result<Vec<u8>> {
-    struct Counter(usize);
-    impl std::io::Write for Counter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 += buf.len();
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = Counter(0);
-    serde_json::to_writer(&mut counter, value)?;
-    let mut out = Vec::with_capacity(counter.0);
-    serde_json::to_writer(&mut out, value)?;
-    Ok(out)
-}
-
-#[cfg(test)]
-mod to_vec_exact_tests {
-    #[test]
-    fn matches_to_vec_without_spare_capacity() {
-        let v = serde_json::json!({"a": [1, 2, "três"], "b": {"c": null}});
-        let exact = super::to_vec_exact(&v).unwrap();
-        assert_eq!(exact, serde_json::to_vec(&v).unwrap());
-        assert_eq!(exact.capacity(), exact.len());
-    }
-}

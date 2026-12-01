@@ -20,8 +20,22 @@ pub fn replace_images_for_text_only_model(
     provider: &Provider,
     allow_heuristic: bool,
 ) -> usize {
-    if !contains_image_blocks(body) {
+    if !should_replace_images_for_text_only_model(body, provider, allow_heuristic) {
         return 0;
+    }
+
+    replace_images_in_body(body)
+}
+
+/// Whether [`replace_images_for_text_only_model`] would touch `body`; lets a
+/// caller holding a borrowed request skip copying it (NX-01).
+pub fn should_replace_images_for_text_only_model(
+    body: &Value,
+    provider: &Provider,
+    allow_heuristic: bool,
+) -> bool {
+    if !contains_image_blocks(body) {
+        return false;
     }
 
     let model = body
@@ -30,13 +44,8 @@ pub fn replace_images_for_text_only_model(
         .map(str::trim)
         .unwrap_or("");
 
-    if image_input_capability_from_settings(&provider.settings_config, model, allow_heuristic)
-        != ImageInputCapability::Unsupported
-    {
-        return 0;
-    }
-
-    replace_images_in_body(body)
+    image_input_capability_from_settings(&provider.settings_config, model, allow_heuristic)
+        == ImageInputCapability::Unsupported
 }
 
 pub fn contains_image_blocks(body: &Value) -> bool {

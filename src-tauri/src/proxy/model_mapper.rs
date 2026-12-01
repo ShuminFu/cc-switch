@@ -113,35 +113,39 @@ impl ModelMapping {
     }
 }
 
-/// 对请求体应用模型映射
+/// 对请求体应用模型映射（借用或按需复制，NX-01）
 ///
-/// 返回 (映射后的请求体, 原始模型名, 映射后模型名)
+/// The request is only copied when the provider's mapping actually changes
+/// the model, so providers without a mapping forward the caller's body as-is.
+pub fn apply_model_mapping_cow(body: &mut std::borrow::Cow<'_, Value>, provider: &Provider) {
+    let mapping = ModelMapping::from_provider(provider);
+    if !mapping.has_mapping() {
+        return;
+    }
+    let Some(original) = body.get("model").and_then(|m| m.as_str()) else {
+        return;
+    };
+    let mapped = mapping.map_model(original);
+    if mapped != original {
+        log::debug!("[ModelMapper] 模型映射: {original} → {mapped}");
+        body.to_mut()["model"] = serde_json::json!(mapped);
+    }
+}
+
+/// Owned-body form of [`apply_model_mapping_cow`], returning
+/// (映射后的请求体, 原始模型名, 映射后模型名).
+#[cfg(test)]
 pub fn apply_model_mapping(
-    mut body: Value,
+    body: Value,
     provider: &Provider,
 ) -> (Value, Option<String>, Option<String>) {
-    let mapping = ModelMapping::from_provider(provider);
-
-    // 如果没有配置映射，直接返回
-    if !mapping.has_mapping() {
-        let original = body.get("model").and_then(|m| m.as_str()).map(String::from);
-        return (body, original, None);
-    }
-
-    // 提取原始模型名
-    let original_model = body.get("model").and_then(|m| m.as_str()).map(String::from);
-
-    if let Some(ref original) = original_model {
-        let mapped = mapping.map_model(original);
-
-        if mapped != *original {
-            log::debug!("[ModelMapper] 模型映射: {original} → {mapped}");
-            body["model"] = serde_json::json!(mapped);
-            return (body, Some(original.clone()), Some(mapped));
-        }
-    }
-
-    (body, original_model, None)
+    let original = body.get("model").and_then(|m| m.as_str()).map(String::from);
+    let mut cow = std::borrow::Cow::Owned(body);
+    apply_model_mapping_cow(&mut cow, provider);
+    let body = cow.into_owned();
+    let current = body.get("model").and_then(|m| m.as_str()).map(String::from);
+    let mapped = current.filter(|m| Some(m) != original.as_ref());
+    (body, original, mapped)
 }
 
 /// Claude Code 通过 `[1M]` 后缀声明 100 万上下文能力；上游 API
@@ -158,17 +162,25 @@ pub fn strip_one_m_suffix_for_upstream(model: &str) -> &str {
     model
 }
 
-pub fn strip_one_m_suffix_for_upstream_from_body(mut body: Value) -> Value {
+/// 剥离请求体 model 中的本地 1M 标记（借用或按需复制，NX-01）。
+pub fn strip_one_m_suffix_for_upstream_cow(body: &mut std::borrow::Cow<'_, Value>) {
     let Some(model) = body.get("model").and_then(Value::as_str) else {
-        return body;
+        return;
     };
-
     let stripped = strip_one_m_suffix_for_upstream(model);
     if stripped != model {
         log::debug!("[ModelMapper] 去除本地 1M 标记: {model} → {stripped}");
-        body["model"] = serde_json::json!(stripped);
+        let stripped = stripped.to_string();
+        body.to_mut()["model"] = serde_json::json!(stripped);
     }
-    body
+}
+
+/// Owned-body form of [`strip_one_m_suffix_for_upstream_cow`].
+#[cfg(test)]
+pub fn strip_one_m_suffix_for_upstream_from_body(body: Value) -> Value {
+    let mut cow = std::borrow::Cow::Owned(body);
+    strip_one_m_suffix_for_upstream_cow(&mut cow);
+    cow.into_owned()
 }
 
 #[cfg(test)]
@@ -216,6 +228,31 @@ mod tests {
             icon_color: None,
             in_failover_queue: false,
         }
+    }
+
+    #[test]
+    fn cow_mapping_only_copies_when_the_model_changes() {
+        use std::borrow::Cow;
+        let body = json!({"model": "claude-sonnet-4-5", "messages": []});
+
+        let mut unmapped = Cow::Borrowed(&body);
+        apply_model_mapping_cow(&mut unmapped, &create_provider_without_mapping());
+        strip_one_m_suffix_for_upstream_cow(&mut unmapped);
+        assert!(matches!(unmapped, Cow::Borrowed(_)));
+
+        let mut mapped = Cow::Borrowed(&body);
+        apply_model_mapping_cow(&mut mapped, &create_provider_with_mapping());
+        let (expected, _, _) = apply_model_mapping(body.clone(), &create_provider_with_mapping());
+        assert!(matches!(mapped, Cow::Owned(_)));
+        assert_eq!(*mapped, expected);
+
+        let one_m = json!({"model": "claude-sonnet-4-5[1m]"});
+        let mut stripped = Cow::Borrowed(&one_m);
+        strip_one_m_suffix_for_upstream_cow(&mut stripped);
+        assert_eq!(
+            *stripped,
+            strip_one_m_suffix_for_upstream_from_body(one_m.clone())
+        );
     }
 
     #[test]

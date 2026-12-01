@@ -223,6 +223,19 @@ pub fn normalize_deepseek_thinking_disabled_strip_effort(
     changed
 }
 
+/// Cheap check whether [`normalize_anthropic_messages_for_provider`] may
+/// change `body`, so a caller holding a borrowed request only copies it when
+/// it has to (NX-01). Errs on the side of `true`.
+pub fn anthropic_messages_may_need_normalization(
+    body: &Value,
+    provider: &Provider,
+    api_format: &str,
+) -> bool {
+    api_format.trim() == "anthropic"
+        && (should_normalize_anthropic_tool_thinking_history(provider, body, api_format)
+            || is_deepseek_official_anthropic_endpoint(provider))
+}
+
 pub fn normalize_anthropic_messages_for_provider(
     body: &mut Value,
     provider: &Provider,
