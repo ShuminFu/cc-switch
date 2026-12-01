@@ -23,7 +23,49 @@ vi.mock("@/components/JsonEditor", () => ({
 
 describe("GrokBuildProviderForm", () => {
   // English copy formerly supplied by defaultValue (CCS-734).
-  useEnLocale(["grokBuild.invalidToml"]);
+  useEnLocale(["grokBuild.invalidToml", "grokBuild.fixRawConfigFirst"]);
+
+  it("never rewrites a config.toml that does not parse (CCS-1029)", () => {
+    render(
+      <GrokBuildProviderForm
+        submitLabel="Save"
+        onSubmit={vi.fn()}
+        onCancel={() => {}}
+      />,
+    );
+    const raw = screen.getByLabelText("raw-config") as HTMLTextAreaElement;
+    const handEdited = `[models]
+default = "grok-4.5"
+
+[model."grok-4.5"]
+model = "grok-4.5"
+base_url = "https://relay.example.com/v1"
+
+[my_custom_section]
+keep = "me"
+broken = 
+`;
+    fireEvent.change(raw, { target: { value: handEdited } });
+
+    const apiKey = screen.getByLabelText("API Key") as HTMLInputElement;
+    expect(apiKey).toBeDisabled();
+    fireEvent.change(apiKey, { target: { value: "secret-key" } });
+
+    expect(raw.value).toBe(handEdited);
+    expect(screen.getByText(/Invalid config\.toml:/)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Fix config.toml below first",
+    );
+
+    // Once it parses again the fields unlock and edits keep the custom table.
+    fireEvent.change(raw, {
+      target: { value: handEdited.replace("broken = \n", "") },
+    });
+    expect(apiKey).not.toBeDisabled();
+    fireEvent.change(apiKey, { target: { value: "other-key" } });
+    expect(raw.value).toContain("[my_custom_section]");
+    expect(raw.value).toContain('api_key = "other-key"');
+  });
 
   it("offers Codex-compatible provider presets and applies one", async () => {
     const user = userEvent.setup();
@@ -72,7 +114,7 @@ describe("GrokBuildProviderForm", () => {
     });
     await user.click(screen.getByRole("button", { name: "Save" }));
 
-    expect(onSubmit).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
     const submitted = onSubmit.mock.calls[0][0];
     expect(submitted.icon).toBe("");
     const settings = JSON.parse(submitted.settingsConfig);
