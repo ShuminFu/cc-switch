@@ -8,6 +8,12 @@ use super::*;
 
 pub(super) struct StepFun;
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<UsageResult> = Vendor {
+    priority: 20,
+    sources: &[&StepFun],
+};
+
 impl QuotaSource for StepFun {
     type Output = UsageResult;
 

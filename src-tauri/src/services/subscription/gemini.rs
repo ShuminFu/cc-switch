@@ -4,6 +4,12 @@ use super::*;
 
 pub(super) struct Gemini;
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<SubscriptionQuota> = Vendor {
+    priority: 30,
+    sources: &[&Gemini],
+};
+
 impl QuotaSource for Gemini {
     type Output = SubscriptionQuota;
 

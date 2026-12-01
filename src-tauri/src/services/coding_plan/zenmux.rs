@@ -4,6 +4,12 @@ use super::*;
 
 pub(super) struct ZenMux;
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<SubscriptionQuota> = Vendor {
+    priority: 40,
+    sources: &[&ZenMux],
+};
+
 impl QuotaSource for ZenMux {
     type Output = SubscriptionQuota;
 

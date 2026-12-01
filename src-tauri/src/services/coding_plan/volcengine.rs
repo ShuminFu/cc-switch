@@ -5,6 +5,12 @@ use crate::services::quota::{send, Reply, Transient};
 
 pub(super) struct Volcengine;
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<SubscriptionQuota> = Vendor {
+    priority: 50,
+    sources: &[&Volcengine],
+};
+
 impl QuotaSource for Volcengine {
     type Output = SubscriptionQuota;
 

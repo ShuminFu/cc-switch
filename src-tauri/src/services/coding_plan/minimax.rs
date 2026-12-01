@@ -9,6 +9,12 @@ pub(super) struct MiniMax {
 pub(super) static MINIMAX_CN: MiniMax = MiniMax { is_cn: true };
 pub(super) static MINIMAX_EN: MiniMax = MiniMax { is_cn: false };
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<SubscriptionQuota> = Vendor {
+    priority: 30,
+    sources: &[&MINIMAX_CN, &MINIMAX_EN],
+};
+
 impl QuotaSource for MiniMax {
     type Output = SubscriptionQuota;
 

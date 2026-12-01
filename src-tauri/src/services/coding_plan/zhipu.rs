@@ -201,6 +201,12 @@ const ZHIPU_TEAM_QUOTA_URL: &str = "https://open.bigmodel.cn/api/monitor/usage/q
 /// because its base URL is identical to the personal plan's.
 pub(super) struct ZhipuTeam;
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<SubscriptionQuota> = Vendor {
+    priority: 20,
+    sources: &[&Zhipu, &ZhipuTeam],
+};
+
 impl ZhipuTeam {
     fn organization<'a>(req: &QuotaRequest<'a>) -> &'a str {
         req.team_organization_id.unwrap_or("").trim()

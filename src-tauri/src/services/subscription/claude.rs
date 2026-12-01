@@ -4,6 +4,12 @@ use super::*;
 
 pub(super) struct Claude;
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<SubscriptionQuota> = Vendor {
+    priority: 10,
+    sources: &[&Claude],
+};
+
 impl QuotaSource for Claude {
     type Output = SubscriptionQuota;
 

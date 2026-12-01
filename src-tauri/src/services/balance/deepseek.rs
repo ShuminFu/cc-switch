@@ -8,6 +8,12 @@ use super::*;
 
 pub(super) struct DeepSeek;
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<UsageResult> = Vendor {
+    priority: 10,
+    sources: &[&DeepSeek],
+};
+
 impl QuotaSource for DeepSeek {
     type Output = UsageResult;
 

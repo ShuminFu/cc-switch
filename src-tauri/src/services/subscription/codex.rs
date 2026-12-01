@@ -4,6 +4,12 @@ use super::*;
 
 pub(super) struct Codex;
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<SubscriptionQuota> = Vendor {
+    priority: 20,
+    sources: &[&Codex],
+};
+
 impl QuotaSource for Codex {
     type Output = SubscriptionQuota;
 

@@ -4,7 +4,32 @@
 //! (`services::balance`) and official subscriptions (`services::subscription`)
 //! all query one vendor endpoint, classify the HTTP outcome the same way and
 //! parse a JSON body. Each vendor lives in its own file and implements
-//! [`QuotaSource`]; the family module only holds a registry slice.
+//! [`QuotaSource`].
+//!
+//! # Adding a vendor
+//!
+//! Create one file in the family directory (`services/balance/`,
+//! `services/coding_plan/` or `services/subscription/`); no other file is
+//! edited. The file starts with `use super::*;`, implements [`QuotaSource`]
+//! and exports its registration:
+//!
+//! ```ignore
+//! pub(super) static VENDOR: Vendor<UsageResult> = Vendor {
+//!     priority: 60,
+//!     sources: &[&Acme],
+//! };
+//! ```
+//!
+//! `build.rs` scans each family directory (every `*.rs` except `mod.rs` is a
+//! vendor, the file name is the module name) and generates the `mod`
+//! declarations plus a `VENDORS` list into `OUT_DIR`; the family module
+//! `include!`s it and builds its registry with [`registry`]. Registry order
+//! is ascending [`Vendor::priority`] (first URL match wins, so it matters
+//! when two vendors could match one URL), then file name, then the order of
+//! [`Vendor::sources`]; explicit-only sources go last since URL detection
+//! skips them. Pick a priority not used in the family (a test enforces it).
+//! `cargo fmt` does not follow `include!`d modules: format a vendor file
+//! with `rustfmt --edition 2021 <file>` (`cargo test` checks it).
 //!
 //! Error-channel contract (unchanged from before the refactor):
 //! * `Err(String)` — transient transport failure (send failed, timeout, body
@@ -94,6 +119,34 @@ pub(crate) trait QuotaSource: Sync {
     fn query<'a>(&'a self, req: &'a QuotaRequest<'a>) -> QuotaFuture<'a, Self::Output> {
         Box::pin(async move { query_json_at(self, &self.url(req), req).await })
     }
+}
+
+/// One vendor file's registration (see the module docs).
+pub(crate) struct Vendor<T: 'static> {
+    /// Registry position within the family; unique per family, lower first.
+    pub priority: u32,
+    /// The vendor's sources, in registry order (e.g. CN before global).
+    pub sources: &'static [&'static dyn QuotaSource<Output = T>],
+}
+
+/// Builds a family registry from its generated `VENDORS` list
+/// (`(file name, registration)` pairs): sorted by explicit-only last, then
+/// priority, then file name, keeping each vendor's own source order.
+pub(crate) fn registry<T: QuotaOutput>(
+    vendors: &[(&'static str, &'static Vendor<T>)],
+) -> Vec<&'static dyn QuotaSource<Output = T>> {
+    let mut entries: Vec<_> = vendors
+        .iter()
+        .flat_map(|&(name, vendor)| {
+            vendor
+                .sources
+                .iter()
+                .map(move |&source| ((source.explicit_only(), vendor.priority, name), source))
+        })
+        .collect();
+    // Stable sort keeps the in-file order of a vendor's sources.
+    entries.sort_by_key(|(key, _)| *key);
+    entries.into_iter().map(|(_, source)| source).collect()
 }
 
 /// First source in `registry` serving `base_url`.
@@ -191,7 +244,62 @@ pub(crate) async fn send(rb: RequestBuilder) -> Result<Reply, Transient> {
 #[cfg(test)]
 pub(crate) mod testing {
     //! Recorded-response harness: serves one canned HTTP response on a
-    //! loopback port and captures the raw request.
+    //! loopback port and captures the raw request. Also checks that a
+    //! family's generated vendor list covers its directory.
+
+    use super::{registry, QuotaOutput, Vendor};
+
+    /// Asserts that `vendors` (a family's generated `VENDORS`) names exactly
+    /// the vendor files in `src/services/<family>/`, that priorities and
+    /// source ids are unique and that `baseline` (the registry before
+    /// generation) is still registered in the same relative order, so a new
+    /// vendor needs no test edit. Returns the registry's ids in order.
+    pub(crate) fn registered_ids<T: QuotaOutput>(
+        family: &str,
+        vendors: &[(&'static str, &'static Vendor<T>)],
+        baseline: &[&str],
+    ) -> Vec<&'static str> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/services")
+            .join(family);
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .expect("read family dir")
+            .map(|entry| entry.expect("dir entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+            .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
+            .filter(|stem| stem != "mod")
+            .collect();
+        files.sort();
+        let names: Vec<&str> = vendors.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, files, "every vendor file of {family} is registered");
+
+        let mut priorities: Vec<u32> = vendors.iter().map(|(_, v)| v.priority).collect();
+        priorities.sort_unstable();
+        priorities.dedup();
+        assert_eq!(
+            priorities.len(),
+            vendors.len(),
+            "{family}: duplicate priority"
+        );
+        assert!(
+            vendors.iter().all(|(_, v)| !v.sources.is_empty()),
+            "{family}: vendor without sources"
+        );
+
+        let ids: Vec<&'static str> = registry(vendors).iter().map(|s| s.id()).collect();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "{family}: duplicate source id");
+
+        let kept: Vec<&str> = ids
+            .iter()
+            .copied()
+            .filter(|id| baseline.contains(id))
+            .collect();
+        assert_eq!(kept, baseline, "{family}: baseline sources and order kept");
+        ids
+    }
 
     use std::io::{Read, Write};
     use std::sync::{Arc, Mutex};
@@ -286,5 +394,74 @@ pub(crate) mod testing {
             request,
             handle: Some(handle),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    /// Vendor files of every family whose `mod.rs` includes a generated
+    /// vendor list.
+    fn vendor_files() -> Vec<PathBuf> {
+        let services = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/services");
+        let mut files = Vec::new();
+        for dir in std::fs::read_dir(&services).expect("read services") {
+            let dir = dir.expect("dir entry").path();
+            let Ok(root) = std::fs::read_to_string(dir.join("mod.rs")) else {
+                continue;
+            };
+            if !root.contains("/quota_vendors/") {
+                continue;
+            }
+            for file in std::fs::read_dir(&dir).expect("read family dir") {
+                let file = file.expect("dir entry").path();
+                if file.extension().is_some_and(|ext| ext == "rs")
+                    && file.file_name().is_some_and(|name| name != "mod.rs")
+                {
+                    files.push(file);
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn vendor_families_are_discovered() {
+        let files = vendor_files();
+        for family in ["balance", "coding_plan", "subscription"] {
+            assert!(
+                files
+                    .iter()
+                    .any(|f| f.parent().is_some_and(|d| d.ends_with(family))),
+                "no vendor files found for {family}"
+            );
+        }
+    }
+
+    /// Vendor modules are declared through `include!`, which `cargo fmt`
+    /// does not follow, so their formatting is checked here.
+    #[test]
+    fn vendor_files_are_rustfmt_clean() {
+        let files = vendor_files();
+        let output = match std::process::Command::new("rustfmt")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["--check", "--edition", "2021"])
+            .args(&files)
+            .output()
+        {
+            Ok(output) => output,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("rustfmt not installed; skipping vendor format check");
+                return;
+            }
+            Err(e) => panic!("run rustfmt: {e}"),
+        };
+        assert!(
+            output.status.success(),
+            "quota vendor files are not formatted; run `rustfmt --edition 2021` on them:\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
     }
 }

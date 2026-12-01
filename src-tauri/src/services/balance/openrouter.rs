@@ -8,6 +8,12 @@ use super::*;
 
 pub(super) struct OpenRouter;
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<UsageResult> = Vendor {
+    priority: 40,
+    sources: &[&OpenRouter],
+};
+
 impl QuotaSource for OpenRouter {
     type Output = UsageResult;
 

@@ -9,6 +9,12 @@ use super::*;
 
 pub(super) struct Novita;
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<UsageResult> = Vendor {
+    priority: 50,
+    sources: &[&Novita],
+};
+
 impl QuotaSource for Novita {
     type Output = UsageResult;
 

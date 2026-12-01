@@ -13,6 +13,12 @@ pub(super) struct SiliconFlow {
 pub(super) static SILICONFLOW_CN: SiliconFlow = SiliconFlow { is_cn: true };
 pub(super) static SILICONFLOW_EN: SiliconFlow = SiliconFlow { is_cn: false };
 
+/// Registry entry (picked up by build.rs; see `services::quota`).
+pub(super) static VENDOR: Vendor<UsageResult> = Vendor {
+    priority: 30,
+    sources: &[&SILICONFLOW_CN, &SILICONFLOW_EN],
+};
+
 impl QuotaSource for SiliconFlow {
     type Output = UsageResult;
 
