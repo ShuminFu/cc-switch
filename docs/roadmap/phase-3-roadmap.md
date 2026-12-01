@@ -772,6 +772,105 @@ after PERF-06.
 
 ## 5. Status
 
-| ID | Status | Notes |
+Implemented on `claude/brave-heisenberg-x4ruww`, then checked by four independent read-only audits at `56cb3336`. Every gap the audits found was fixed in a follow-up batch and merged at `3aebb9bc`. Gates at that commit, run locally:
+
+- `cargo nextest run --profile ci`: 2739 passed, 0 failed, 0 flaky.
+- clippy `-D warnings`: clean on Linux and on `x86_64-pc-windows-gnu`.
+- Unwrap ratchet: 36 (baseline 36).
+- `pnpm test:coverage`: 184 files and 1241 tests passed. Coverage is 80.9% lines, 81.6% branches and 65.6% functions; the ratchet was raised to these numbers.
+- typecheck, lint, format, `check:i18n`, `check:a11y`, `check:knip`, `check:test-sleeps`: all pass.
+- `pnpm audit --prod --audit-level high`: clean.
+- e2e against `pnpm tauri build --debug --no-bundle`: smoke 10/10. Real clients 14/14 with claude 2.1.333, codex 0.172.0 and gemini-cli 0.71.1.
+
+GitHub Actions is disabled on the repository, so none of this has run in CI.
+
+Legend:
+- ✅ done, acceptance criteria verified locally.
+- 🟡 done in code, but one criterion needs a credential, another OS, a real release or a human.
+- ⛔ blocked on access.
+
+| ID | Status | Evidence / remaining |
 |---|---|---|
-| — | — | Not started. Fill in as tickets land, with evidence (test name, measurement, commit). |
+| FIX-19 | ✅ | `fix19_claude_edit_during_takeover_survives_release`, `fix19_codex_toml_edit_and_comments_survive_release` (`release_merge.rs`) |
+| FIX-20 | ✅ | Staged restore: `fix20_failed_migration_leaves_live_db_byte_identical`, `fix20_corrupt_backup_is_rejected_with_localized_error` |
+| FIX-21 | ✅ | `fix21_corrupt_row_survives_switch_unchanged_and_is_read_only`, `fix21_corrupt_meta_is_marked_not_defaulted`; `ProviderDataStateBadge.test.tsx` |
+| FIX-22 | ✅ | JSON5/JSONC Gemini settings: `fix22_jsonc_settings_are_kept_on_every_write_path`, `fix22_unparseable_settings_are_never_replaced`. Comments are preserved only in the `.bak` when the file is rewritten (documented). |
+| FIX-23 | ✅ | `fix23_atomic_write_through_symlink_keeps_link_and_updates_target`, `fix23_dangling_and_looping_links`, `fix23_sweep_covers_symlink_target_dirs` |
+| FIX-24 | ✅ | Conditional uploads, content-addressed artifacts with the manifest written last (a6995297, c2b6eaa7); conflict UI in `WebdavSyncSection.test.tsx` |
+| FIX-25 | ✅ | `SwitchUndo` also restores the common-config snippet: `fix25_failing_live_write_restores_the_common_config_snippet`, `fix25_failing_live_write_leaves_db_settings_and_live_unchanged`, `fix25_concurrent_switches_for_non_takeover_app_serialize` |
+| FIX-26 | ✅ | Schema v18 byte offsets, v20 Codex `parse_state`: `fix26_resumes_at_byte_offset_and_stops_at_last_newline`, `fix26_truncated_or_rotated_file_restarts_from_the_start` |
+| FIX-27 | ✅ | `fix27_deleting_provider_removes_its_vault_entries`, `fix27_startup_sweep_removes_orphans_only`; keyUnavailable marker in the UI |
+| FIX-28 | ✅ | `HalfOpenPermit`: `dropping_a_probe_future_frees_the_half_open_slot`, `permit_is_released_once_and_never_frees_a_later_probe` |
+| FIX-29 | ✅ | Stream verdicts reach the breaker: `provider_that_drops_every_stream_halfway_opens_its_breaker` (deterministic under nextest) |
+| FIX-30 | ✅ | Sliding window with one shared default: `window_forgets_outcomes_older_than_its_span` |
+| FIX-31 | ✅ | `timeout_policy.rs`: `idle_timeout_applies_on_both_transports` |
+| FIX-32 | ✅ | `header_case_tap.rs`; `malformed_client_json_is_a_bad_request` covers both Gemini routes |
+| FIX-33 | ✅ | `services/auto_sync.rs`, a generic module that ignores its own writes; edits made during a download are uploaded afterwards (ca3d8848) |
+| FIX-34 | ✅ | One `~/.claude.json` write per projection, key order kept, DB rolled back on failure (6dcab7ac) |
+| FIX-35 | ✅ | `run_blocking` for 79 commands; `run_blocking_keeps_other_tasks_running`; 10k-file sync measurement (114db00d) |
+| FIX-36 | ✅ | `symlink_loops_and_escaping_links_are_skipped` (`services/skill`) |
+| FIX-37 | 🟡 | `fix37_sigterm_during_takeover_restores_live_configs` (Linux). The macOS and Windows shutdown paths are untested. |
+| FIX-38 | ✅ | `fix38_deleted_provider_does_not_fail_the_health_flush`, `fix38_health_batch_skips_rows_of_deleted_providers` |
+| SEC-07 | ✅ | `empty_host_provider_gaining_a_host_requires_approval`, `added_or_changed_mcp_commands_require_approval`, `env_only_change_and_reenabled_mcp_server_require_approval` |
+| SEC-08 | ✅ | `sec08_sync_keeps_device_local_tokens_and_bind_address` covers the access token, the Desktop gateway token, the bind address and the LAN TLS settings |
+| SEC-09 | 🟡 | LAN TLS (rcgen), per-peer backoff keyed per IPv4 address or IPv6 /64 and capped at 4096 peers, 32 concurrent handshakes; `/claude-desktop/*` follows the remote-peer rules, including LAN-off. Tests: `bad_tokens_from_one_peer_are_throttled_and_logged_once`, `lan_tls_listener_serves_https_with_the_pinned_certificate`, `desktop_gateway_refuses_remote_peers_while_lan_clients_are_disabled`. Remaining: manual test from a second device. |
+| SEC-10 | ✅ | `custom_template_refuses_metadata_and_lan_by_default`, `oversize_usage_responses_fail_cleanly` |
+| SEC-11 | 🟡 | Hermes installer pinned to f97608f1; `installer_urls_are_allow_listed_and_pinned`. Remaining: on Windows the confirm dialog shows the base64 `-EncodedCommand` and an empty source list. |
+| SEC-12 | 🟡 | `sec12_new_db_backup_and_export_are_owner_only`, `sec12_fix_permissions_tightens_files_and_directories`. Remaining: the Windows ACL report needs a real NTFS profile. |
+| SEC-13 | ✅ | CSP pinned in `tauriSecurityConfig.test.ts`; the e2e smoke test passes 10/10 against a real debug build with that CSP. |
+| SEC-14 | ✅ | `capture_files_are_private_and_capped`, `crash_log_is_capped_in_bytes`, `panic_messages_are_redacted` |
+| PERF-04 | ✅ | 1 DB access per 20 proxied requests (`steady_state_proxying_costs_at_most_one_db_read_per_request`); pooled p99 51.6 µs (debug) |
+| PERF-05 | ✅ | Raw pool plus `TCP_NODELAY`: `sequential_raw_requests_reuse_one_connection`, `back_to_back_requests_reuse_the_returning_connection` (0.09 s, no longer flaky) |
+| PERF-06 | ✅ | Every SSE path uses the linear, capped `sse::Codec`; `bridges_frame_large_bodies_in_linear_time` (1 MB 99 ms, 2 MB 205 ms); bridge corpora byte-identical |
+| PERF-07 | ✅ | `concurrent_results_give_exact_health_and_batched_writes` |
+| PERF-08 | ✅ | `maintenance_truncates_the_wal`; 505 MB DB: WAL 0.0 MB after the TRUNCATE checkpoint |
+| PERF-09 | 🟡 | Backup and integrity check run on reader connections; longest writer wait 931 ms (debug, loaded box). Remaining: re-measure on an idle release build. |
+| PERF-10 | ✅ | `spend_query_plan_uses_indexes`, `like_wildcards_in_model_ids_match_exactly` |
+| PERF-11 | ✅ | `ProviderListPolling` (0 health IPC with the proxy stopped); failover queue uses one batched per-app query |
+| PERF-12 | ✅ | `SessionListVirtualization` (5,000 sessions); initial bundle 1,322 KB against a 1,420 KB limit |
+| REF-20 | ✅ | All `src/proxy` files ≤ 800 lines with no exceptions; aggregators on the IR checked against an oracle; corpora byte-identical. The Chat aggregator stays outside the IR on purpose. |
+| REF-21 | ✅ | One `log_usage` path; `app_id_string_comparisons_are_detected` |
+| REF-22 | ✅ | `ProxyServiceError`/`DomainError`; `service_has_no_string_errors` finds 0. Non-proxy modules (terminal, subscription, coding_plan, …) still have 54 `Result<_, String>`; tracked as follow-up. |
+| REF-23 | ✅ | Pricing seed moved to JSON, identical to the old literals (174 + 27 rows); crate file guard ≤ 1500 lines |
+| REF-24 | ✅ | knip 6.45.1 in CI; `KeyedMutex`; MCP v3.6 removed; `limit_daily_usd` dropped (v19) |
+| REF-25 | ✅ | `useModelListEditor.test.tsx` |
+| REF-26 | ✅ | Largest `.tsx` 572 lines; `componentSize.test.ts` guards 600 |
+| REF-27 | ✅ | `providerAppBranching.test.ts`; the session app filter comes from the registry |
+| UX-01 | ✅ | `QueryErrorStates.test.tsx`, `queryClientToast.test.tsx` |
+| UX-02 | ✅ | `UnsavedChangesGuard.test.tsx` covers add and edit modes |
+| UX-03 | ✅ | `FullScreenPanel.test.tsx` (nested Esc, scroll lock) |
+| UX-04 | ✅ | `SecretVaultStatus.test.tsx` |
+| UX-05 | ✅ | `DestructiveActions.test.tsx` covers single and bulk undo |
+| UX-06 | ✅ | `RequestLogTable.ux06.test.tsx` |
+| UX-07 | ✅ | `ListToolbar` on providers, MCP, skills and prompts; provider bulk delete (guarded, undoable) and failover-queue actions; content search across sessions |
+| UX-08 | ✅ | No Save buttons in Settings (`useAutoSave`); the test expands every section; cross-tab search |
+| UX-09 | ✅ | `DeepLinkImportDialog.test.tsx` (consent, queue, no partial import; command fields removed and listed) |
+| UX-10 | ✅ | `useDragSort.test.tsx` |
+| A11Y-03 | ✅ | Radix-based `FullScreenPanel`; toasts stay clickable over modals (`ToasterInModal.test.tsx`). Keyboard users cannot Tab to a toast while a modal is open (focus trap); design follow-up. |
+| A11Y-04 | ✅ | `check-form-control-labels.mjs` in `check:a11y`; `keyboardNavigation.test.tsx` |
+| A11Y-05 | ✅ | ESLint text-size and contrast rule; reduced motion stops transitions, spinners keep turning (`reducedMotion.test.tsx`) |
+| I18N-04 | ✅ | `validationMessages.test.tsx`, `backendEnglishMessages.test.ts`, `errorCode` |
+| I18N-05 | ✅ | `pluralsAndLocale.test.tsx`, `collation.test.ts`; locale currency ticks |
+| FEAT-11 | ✅ | `request_after_spend_limit_fails_over`, `request_after_spend_limit_is_refused_with_429` |
+| FEAT-12 | ✅ | `previous_log_survives_a_relaunch`, `bundle_contains_no_secrets` (includes gateway, proxy and GitHub tokens) |
+| FEAT-13 | ✅ | Share links strip header, URL and auth credentials (one test per app); imports drop command-bearing fields and list them (`import_safety.rs`). A shared Codex provider no longer carries its `mcp_servers`. |
+| FEAT-14 | ✅ | `CommandPalette` tests (switch a provider in 3 keystrokes, shortcut sheet) |
+| FEAT-15 | ✅ | `UpdateAutoCheck`; privacy page lists every host (en/zh/ja). Remaining: native-speaker review of zh and ja. |
+| FEAT-16 | ✅ | `markdown_has_header_roles_and_no_secrets`, `export_rejects_source_outside_provider_roots`, `export_file_is_private`; `SessionDetailFind` |
+| QA-09 | ✅ | Coverage ratchet with per-file floors; every listed file ≥ 60% |
+| QA-10 | ✅ | Transport, takeover and MCP error-path tests; `connection_errors_are_retryable_forward_failures` passes under nextest (rustls provider installed in production code) |
+| QA-11 | 🟡 | `tests/e2e/smoke.mjs` 10/10 in 3.6 s locally. Remaining: "green on Linux CI in < 10 min" needs Actions enabled. |
+| QA-12 | ✅ | `check:test-sleeps` also flags non-literal durations; no test sleeps over 100 ms; wall-clock asserts removed |
+| QA-13 | 🟡 | `real-clients.mjs` 14/14 locally for Claude Code, Codex and Gemini; `docs/qa/qa-13-real-clients.md`. Remaining: CI run; Claude Desktop is manual (macOS/Windows). |
+| QA-14 | ⛔ | Recorded corpus unchanged at 409 cases from 166 payloads. Needs real API keys (declined), so REF-04 stays partial. |
+| REL-01 | 🟡 | `ci-macos.yml` with a queue watchdog; timeouts; `workflows.test.ts`. Remaining: runner and branch-protection behaviour can only be checked on GitHub. |
+| REL-02 | ✅ | actionlint and zizmor (offline) clean; actions SHA-pinned and checked against their tags; least-privilege permissions |
+| REL-03 | 🟡 | `SHA256SUMS`, CycloneDX SBOMs and attestation steps; verified with dummy assets. Remaining: a real tagged release. |
+| REL-04 | 🟡 | Windows signing script; `.pdb`, `.dSYM` and Linux split debug info (`objcopy`) published. Remaining: a code-signing certificate. |
+| REL-05 | 🟡 | Preflight with dry run, `release-promote.yml`, Flatpak secrets permission, deep-link MIME type. Remaining: an Actions dry run and a Flatpak keychain check. |
+| REL-06 | ✅ | `cargo deny` sources check; npm audit job passes after the zod 4.6.7 and smol-toml 1.9.1 upgrades. One moderate i18next advisory remains until a major upgrade. |
+| DOC-03 | ✅ | `docs/user-manual/{en,zh,ja}/6-security/`; `userManual.test.ts` |
+| DOC-04 | ✅ | `check:all` runs `test:coverage`, as CI does; docs match the toolchain |
+| DOC-05 | 🟡 | `docs/releasing.md` runbook. Remaining: review by a second maintainer. |
+
+Totals: 68 ✅, 12 🟡, 1 ⛔.
