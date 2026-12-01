@@ -88,7 +88,14 @@
     "enableTeammates": "Teammates Mode",
     "enableToolSearch": "Enable Tool Search",
     "effortMax": "Max Effort Thinking",
-    "disableAutoUpgrade": "Disable Auto-Upgrade"
+    "disableAutoUpgrade": "Disable Auto-Upgrade",
+    "statusLine": "CC Switch status line",
+    "statusLineTitle": "Status line",
+    "statusLineDescription": "Show the provider, the session's cost, today's spend and the nearest budget below the Claude Code prompt (cc-switch-cli statusline). It is kept across provider switches; removing it restores your own status line.",
+    "statusLineHint": "Runs: {{command}}",
+    "statusLineInstalled": "Status line added to Claude Code",
+    "statusLineRemoved": "Status line removed from Claude Code",
+    "statusLineFailed": "Could not update the status line: {{detail}}"
   },
   "header": {
     "viewOnGithub": "View on GitHub",
@@ -1743,7 +1750,7 @@
     "budgets": {
       "title": "Budgets",
       "subtitle": "Spending caps with alerts, throttling or blocking",
-      "description": "Budgets cap spend for everything, one app or one provider per day or month. Crossing a threshold records an activity event once per period.",
+      "description": "Budgets cap spend for everything, one app, one provider, each session or one project, per day, week, month or rolling window. Crossing a threshold records an activity event once per period.",
       "empty": "No budgets yet.",
       "spentOf": "{{spent}} of {{amount}} ({{percent}}%)",
       "enabled": "Enabled",
@@ -1763,17 +1770,33 @@
       "scope": {
         "global": "All usage",
         "app": "One app",
-        "provider": "One provider"
+        "provider": "One provider",
+        "session": "Each session",
+        "project": "One project"
       },
       "period": {
         "daily": "Daily",
-        "monthly": "Monthly"
+        "monthly": "Monthly",
+        "weekly": "Weekly",
+        "rolling": "Rolling window"
       },
       "action": {
         "notify": "Notify",
         "throttle": "Throttle",
         "block": "Block"
-      }
+      },
+      "project": "Project",
+      "chooseProject": "Choose a project",
+      "allApps": "All apps",
+      "weekStart": "Week starts on",
+      "rollingHours": "Window (hours)",
+      "rollingPeriod": "Last {{hours}} h",
+      "weeklyPeriod": "Weekly from {{day}}",
+      "unpricedRate": "Unpriced usage (USD / 1M tokens)",
+      "unpricedRatePlaceholder": "Not counted",
+      "unpricedNote": "unpriced usage at {{rate}} / 1M tokens",
+      "latestSession": "latest session {{id}}",
+      "noSession": "no session in this period"
     },
     "forecast": {
       "title": "Month-end forecast",
@@ -1790,7 +1813,8 @@
       "daily": "Daily totals",
       "button": "Export",
       "done": "Exported to {{path}}",
-      "failed": "Export failed: {{error}}"
+      "failed": "Export failed: {{error}}",
+      "savings": "Cache savings"
     },
     "projects": {
       "tab": "Projects",
@@ -1930,6 +1954,25 @@
       "errorRate": "Error rate",
       "avgLatency": "Avg latency",
       "empty": "No traffic in this range."
+    },
+    "latencyP50P95": "Latency p50 / p95",
+    "ttftP50P95": "First token p50 / p95",
+    "latencyTrend": "Latency trend",
+    "latencyTrendLabel": "Median latency over time for {{name}}",
+    "savings": {
+      "tab": "Savings",
+      "total": "Saved",
+      "promptCache": "Prompt cache",
+      "responseCache": "Response cache",
+      "hits": "Cache hits",
+      "description": "Prompt cache: cache reads priced at the input rate minus the cache-read rate. Response cache: what the cached answers would have cost upstream."
+    },
+    "unpricedNotice": {
+      "summary": "{{requests}} requests ({{tokens}} tokens) use models without a price and count as $0 in totals and budgets.",
+      "tokens": "{{tokens}} tokens",
+      "addPrice": "Add price",
+      "addPriceFor": "Add a price for {{model}}",
+      "more": "and {{n}} more"
     }
   },
   "usageScript": {

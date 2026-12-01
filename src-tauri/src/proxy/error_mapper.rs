@@ -34,6 +34,9 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
         // 无可用 Provider：503 Service Unavailable
         ProxyError::NoAvailableProvider => 503,
 
+        // OB-01: session / project budget exceeded
+        ProxyError::BudgetExceeded { .. } => 402,
+
         // 所有供应商已熔断：503 Service Unavailable
         ProxyError::AllProvidersCircuitOpen { .. } => 503,
 

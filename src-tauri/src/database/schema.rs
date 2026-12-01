@@ -228,7 +228,8 @@ impl Database {
             data_source TEXT NOT NULL DEFAULT 'proxy',
             project_id TEXT,
             routing_rule_id TEXT, routing_rule_name TEXT, queue_wait_ms INTEGER,
-            request_tag TEXT, capture_id TEXT, routing_reason TEXT
+            request_tag TEXT, capture_id TEXT, routing_reason TEXT,
+            saved_cost_usd TEXT
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON proxy_request_logs(provider_id, app_type)", [])

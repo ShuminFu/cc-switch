@@ -360,6 +360,9 @@ pub(in crate::ipc_bindings) fn object_commands() -> Vec<ObjCmd> {
         cmd("set_permission_preset", vec![("app", s()), ("presetId?", opt(s())), ("projectDir?", opt(s()))], void()),
         cmd("list_codex_profiles", vec![], array(ty::<crate::services::codex_profiles::CodexProfileEntry>())),
         cmd("set_codex_profile_exposed", vec![("providerId", s()), ("exposed", boolean())], void()),
+        // OB-03
+        cmd("get_claude_status_line", vec![], ty::<crate::services::statusline::ClaudeStatusLineInfo>()),
+        cmd("set_claude_status_line", vec![("enabled", boolean())], ty::<crate::services::statusline::ClaudeStatusLineInfo>()),
         // commands/session_manager.rs
         cmd("delete_session", vec![("providerId", s()), ("sessionId", s()), ("sourcePath", s())], boolean()),
         cmd_untyped("delete_sessions", vec![("items", array(unknown()))]),

@@ -8,6 +8,8 @@
 //!   exist as rollups, see CO-10).
 //! * `daily`: the trend series (`get_daily_trends`: hourly buckets for ranges
 //!   up to 24 h, daily otherwise, rollups included). Columns: [`DAILY_COLUMNS`].
+//! * `savings` (OB-05): money saved by prompt caching and the response cache
+//!   per provider and model (`get_cache_savings`). Columns: [`SAVINGS_COLUMNS`].
 //!
 //! Costs are USD strings with the stored precision; timestamps are RFC 3339 in
 //! local time. CSV follows RFC 4180 (comma separated, CRLF, quoted when needed).
@@ -40,6 +42,8 @@ pub enum ExportFormat {
 pub enum ExportDataset {
     Requests,
     Daily,
+    /// OB-05: prompt-cache and response-cache savings per provider / model.
+    Savings,
 }
 
 /// Filter shared with the dashboard header (all optional).
@@ -94,6 +98,19 @@ pub const DAILY_COLUMNS: [&str; 8] = [
     "cache_read_tokens",
     "total_tokens",
     "total_cost_usd",
+];
+
+pub const SAVINGS_COLUMNS: [&str; 10] = [
+    "provider_id",
+    "provider_name",
+    "app_type",
+    "model",
+    "cache_read_tokens",
+    "prompt_cache_saved_usd",
+    "response_cache_hits",
+    "response_cache_saved_usd",
+    "total_saved_usd",
+    "priced",
 ];
 
 /// Rollup days fully covered by `[start, end]` as `(first, last)` dates
@@ -196,6 +213,39 @@ pub fn collect(
                 })
                 .collect();
             Ok((DAILY_COLUMNS.to_vec(), rows))
+        }
+        ExportDataset::Savings => {
+            let report = db.get_cache_savings(
+                filter.start_date,
+                filter.end_date,
+                filter.app_type.as_deref(),
+            )?;
+            let rows = report
+                .rows
+                .iter()
+                .filter(|r| {
+                    filter
+                        .provider_name
+                        .as_deref()
+                        .is_none_or(|n| n == r.provider_name)
+                        && filter.model.as_deref().is_none_or(|m| m == r.model)
+                })
+                .map(|r| {
+                    vec![
+                        json!(r.provider_id),
+                        json!(r.provider_name),
+                        json!(r.app_type),
+                        json!(r.model),
+                        json!(r.cache_read_tokens),
+                        json!(format!("{:.6}", r.prompt_cache_saved_usd)),
+                        json!(r.response_cache_hits),
+                        json!(format!("{:.6}", r.response_cache_saved_usd)),
+                        json!(format!("{:.6}", r.total_saved_usd)),
+                        json!(r.priced),
+                    ]
+                })
+                .collect();
+            Ok((SAVINGS_COLUMNS.to_vec(), rows))
         }
     }
 }
@@ -363,5 +413,38 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with(&DAILY_COLUMNS.join(",")));
         assert_eq!(text.matches("\r\n").count(), n + 1);
+    }
+
+    /// OB-05: the saved figure is in the CSV / JSON export.
+    #[test]
+    fn savings_dataset_exports_the_saved_figure() {
+        let db = Database::memory().unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+                    output_cost_per_million, cache_read_cost_per_million)
+                 VALUES ('claude-x', 'X', '3', '15', '0.3');
+                 INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                    cache_read_tokens, total_cost_usd, latency_ms, status_code, created_at)
+                 VALUES ('a', 'p1', 'claude', 'claude-x', 1000000, '1', 1, 200, 100);
+                 INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                    latency_ms, status_code, created_at, request_tag, saved_cost_usd)
+                 VALUES ('h', 'p1', 'claude', 'claude-x', 1, 200, 100, 'cache_hit', '0.3');",
+            )
+            .unwrap();
+        }
+        let (cols, rows) = collect(&db, ExportDataset::Savings, &ExportFilter::default()).unwrap();
+        assert_eq!(cols, SAVINGS_COLUMNS.to_vec());
+        assert_eq!(rows.len(), 1);
+        assert!((sum_cost(&cols, &rows, "prompt_cache_saved_usd") - 2.7).abs() < 1e-9);
+        assert!((sum_cost(&cols, &rows, "response_cache_saved_usd") - 0.3).abs() < 1e-9);
+        assert!((sum_cost(&cols, &rows, "total_saved_usd") - 3.0).abs() < 1e-9);
+        let csv = render(ExportFormat::Csv, &cols, &rows);
+        assert!(csv.starts_with(&SAVINGS_COLUMNS.join(",")));
+        let json: Vec<Value> =
+            serde_json::from_str(&render(ExportFormat::Json, &cols, &rows)).unwrap();
+        assert_eq!(json[0]["total_saved_usd"], "3.000000");
+        assert_eq!(json[0]["response_cache_hits"], 1);
     }
 }

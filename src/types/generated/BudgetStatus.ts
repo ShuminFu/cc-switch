@@ -7,6 +7,12 @@ export type BudgetStatus = { budget: Budget, spentUsd: number, remainingUsd: num
  */
 percent: number, 
 /**
- * `YYYY-MM-DD` (daily) or `YYYY-MM` (monthly).
+ * `YYYY-MM-DD` (daily), `week-YYYY-MM-DD` (weekly, first day),
+ * `YYYY-MM` (monthly) or `rolling-<N>h`.
  */
-periodKey: string, exceeded: boolean, };
+periodKey: string, exceeded: boolean, 
+/**
+ * Session budgets: the session measured (the latest one in the period
+ * unless a request named one). `None` for other scopes.
+ */
+sessionId?: string, };

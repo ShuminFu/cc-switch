@@ -55,6 +55,33 @@ fn parses_commands_and_flags() {
 }
 
 #[test]
+fn parses_statusline_commands() {
+    assert_eq!(
+        parse(&args(&["statusline"])).unwrap().0,
+        Command::Statusline { action: None }
+    );
+    assert_eq!(
+        parse(&args(&["statusline", "install"])).unwrap().0,
+        Command::Statusline {
+            action: Some("install".into())
+        }
+    );
+    assert!(parse(&args(&["statusline", "bogus"])).is_err());
+}
+
+/// OB-03: with no database the status line still prints a line, exit 0.
+#[test]
+#[serial]
+fn statusline_without_database_prints_a_line() {
+    let _home = TestHome::new();
+    // (`run_cli(["statusline"])` would read the test runner's stdin.)
+    assert_eq!(
+        crate::services::statusline::run(r#"{"session_id":"x"}"#),
+        "CC Switch"
+    );
+}
+
+#[test]
 fn static_commands_need_no_app() {
     let (code, out, _) = run_cli(&["--version"]);
     assert_eq!(code, exit::OK);

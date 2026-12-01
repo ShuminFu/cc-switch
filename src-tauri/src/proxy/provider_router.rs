@@ -295,6 +295,49 @@ impl ProviderRouter {
         verdict
     }
 
+    /// OB-01: session and project budgets of one request. Returns the names
+    /// of exceeded blocking budgets; an exceeded throttle budget delays the
+    /// request instead. Not cached: the next request of a session must see
+    /// the spend of the previous one.
+    pub async fn request_budget_gate(
+        &self,
+        app_type: &str,
+        session_id: Option<&str>,
+        project_id: Option<&str>,
+    ) -> Result<(), Vec<String>> {
+        use crate::services::usage_controls::budget;
+        let verdict = budget::request_enforcement(&self.db, app_type, session_id, project_id)
+            .unwrap_or_else(|e| {
+                log::warn!("[{app_type}] session/project budget check failed: {e}");
+                budget::Enforcement::default()
+            });
+        if !verdict.blocked_by.is_empty() {
+            log::warn!(
+                "[{app_type}] request blocked by budget(s): {}",
+                verdict.blocked_by.join(", ")
+            );
+            return Err(verdict.blocked_by);
+        }
+        if verdict.throttle {
+            let key = format!(
+                "{app_type}:session={}:project={}",
+                session_id.unwrap_or_default(),
+                project_id.unwrap_or_default()
+            );
+            let wait = budget::reserve_throttle_slot(
+                &self.throttle_slots,
+                &key,
+                budget::THROTTLE_INTERVAL,
+                std::time::Instant::now(),
+            );
+            if !wait.is_zero() {
+                log::info!("[{app_type}] session/project budget throttle: delaying {wait:?}");
+                tokio::time::sleep(wait.min(std::time::Duration::from_secs(60))).await;
+            }
+        }
+        Ok(())
+    }
+
     /// How long a spend-limit verdict is reused before re-querying usage.
     const LIMIT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 

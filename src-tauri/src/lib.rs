@@ -659,6 +659,9 @@ pub fn run() {
             commands::get_usage_forecast,
             commands::export_usage,
             commands::get_project_stats,
+            commands::get_latency_report,
+            commands::get_cache_savings,
+            commands::get_unpriced_usage,
             commands::get_usage_quotas,
             commands::save_usage_quotas,
             commands::get_quota_status,
@@ -731,6 +734,8 @@ pub fn run() {
             commands::set_permission_preset,
             commands::list_codex_profiles,
             commands::set_codex_profile_exposed,
+            commands::get_claude_status_line,
+            commands::set_claude_status_line,
             // Universal Provider management
             commands::get_universal_providers,
             commands::get_universal_provider,

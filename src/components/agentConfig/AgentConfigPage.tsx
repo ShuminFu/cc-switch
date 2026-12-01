@@ -3,6 +3,7 @@ import type { AppId } from "@/lib/api";
 import { HooksSection } from "./HooksSection";
 import { PermissionPresetsSection } from "./PermissionPresetsSection";
 import { CodexProfilesSection } from "./CodexProfilesSection";
+import { StatusLineToggle } from "./StatusLineToggle";
 
 /**
  * Agent settings that live next to the provider in the CLI's own config:
@@ -20,6 +21,20 @@ export default function AgentConfigPage({ appId }: { appId: AppId }) {
       </p>
       <div className="space-y-6">
         {isClaude && <HooksSection />}
+        {isClaude && (
+          <section
+            aria-labelledby="agent-status-line-title"
+            className="rounded-xl border border-border bg-muted/30 p-4 space-y-2"
+          >
+            <h2 id="agent-status-line-title" className="font-medium">
+              {t("claudeConfig.statusLineTitle")}
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              {t("claudeConfig.statusLineDescription")}
+            </p>
+            <StatusLineToggle />
+          </section>
+        )}
         {(isClaude || isCodex) && (
           <PermissionPresetsSection app={isClaude ? "claude" : "codex"} />
         )}

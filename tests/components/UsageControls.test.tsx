@@ -49,6 +49,14 @@ vi.mock("@/lib/query/queries", () => ({
     data: { activityNotifications: [], notificationQuietHours: undefined },
   }),
 }));
+vi.mock("@/lib/query/profiles", () => ({
+  useProfilesQuery: () => ({
+    data: {
+      profiles: [{ id: "proj-1", name: "Client X", payload: {} }],
+      currentIds: { claude: null, claudeDesktop: null, codex: null },
+    },
+  }),
+}));
 vi.mock("@/lib/query/mutations", () => ({
   useSaveSettingsMutation: () => ({ mutate: saveSettings, isPending: false }),
 }));
@@ -163,6 +171,96 @@ describe("CO-01: budgets panel", () => {
       thresholds: [50, 80, 100],
       enabled: true,
     });
+  });
+
+  it("adds session, project, weekly and rolling budgets (OB-01/02/06)", async () => {
+    api.getBudgets.mockResolvedValue([]);
+    api.saveBudgets.mockResolvedValue([]);
+    renderWithClient(<BudgetsPanel />);
+    const add = () =>
+      fireEvent.click(screen.getByRole("button", { name: /add budget/i }));
+
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Per session" },
+    });
+    fireEvent.change(screen.getByLabelText("Amount (USD)"), {
+      target: { value: "5" },
+    });
+    fireEvent.change(screen.getByLabelText("Scope"), {
+      target: { value: "session" },
+    });
+    fireEvent.change(screen.getByLabelText("Period"), {
+      target: { value: "rolling" },
+    });
+    fireEvent.change(screen.getByLabelText("Window (hours)"), {
+      target: { value: "5" },
+    });
+    fireEvent.change(
+      screen.getByLabelText("Unpriced usage (USD / 1M tokens)"),
+      {
+        target: { value: "3" },
+      },
+    );
+    add();
+    await waitFor(() => expect(api.saveBudgets).toHaveBeenCalledTimes(1));
+    expect(api.saveBudgets.mock.calls[0][0][0]).toMatchObject({
+      scope: "session",
+      app: null,
+      period: "rolling",
+      rollingHours: 5,
+      unpricedUsdPerMtok: 3,
+    });
+
+    // The form resets after a successful save.
+    await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue(""));
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Client X weekly" },
+    });
+    fireEvent.change(screen.getByLabelText("Amount (USD)"), {
+      target: { value: "20" },
+    });
+    fireEvent.change(screen.getByLabelText("Scope"), {
+      target: { value: "project" },
+    });
+    fireEvent.change(screen.getByLabelText("Period"), {
+      target: { value: "weekly" },
+    });
+    expect(screen.getByRole("button", { name: /add budget/i })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Project"), {
+      target: { value: "proj-1" },
+    });
+    fireEvent.change(screen.getByLabelText("Week starts on"), {
+      target: { value: "6" },
+    });
+    add();
+    await waitFor(() => expect(api.saveBudgets).toHaveBeenCalledTimes(2));
+    expect(api.saveBudgets.mock.calls[1][0][0]).toMatchObject({
+      scope: "project",
+      projectId: "proj-1",
+      period: "weekly",
+      weekStart: 6,
+    });
+  });
+
+  it("labels session and rolling budgets", async () => {
+    const status = budgetStatus(40);
+    api.getBudgets.mockResolvedValue([
+      {
+        ...status,
+        budget: {
+          ...status.budget,
+          scope: "session",
+          period: "rolling",
+          rollingHours: 5,
+        },
+        sessionId: "abcdef1234567890",
+      },
+    ]);
+    renderWithClient(<BudgetsPanel />);
+    expect(
+      await screen.findByText(/Each session \(All apps\) · Last 5 h/),
+    ).toBeTruthy();
+    expect(screen.getByText(/latest session abcdef12/)).toBeTruthy();
   });
 
   it("disables and deletes budgets", async () => {

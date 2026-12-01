@@ -1340,5 +1340,9 @@ mod logs;
 
 mod breakdown;
 
+pub mod insights;
+#[cfg(test)]
+mod insights_tests;
+
 #[cfg(test)]
 mod tests;

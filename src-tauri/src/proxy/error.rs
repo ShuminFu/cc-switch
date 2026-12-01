@@ -46,6 +46,14 @@ pub enum ProxyError {
     #[error("供应商已达到消费限额: {0}")]
     ProviderLimitExceeded(String),
 
+    /// A session or project budget blocks the request (OB-01). Rendered in
+    /// the client's own protocol, naming the budget(s).
+    #[error("{}", budget_exceeded_message(budgets))]
+    BudgetExceeded {
+        budgets: Vec<String>,
+        protocol: ErrorProtocol,
+    },
+
     #[error("上游错误 (状态码 {status}): {body:?}")]
     UpstreamError { status: u16, body: Option<String> },
 
@@ -114,6 +122,36 @@ pub fn all_providers_down_message(providers: &[String], retry_after_secs: Option
     msg
 }
 
+/// OB-01: "budget exceeded" message naming the budget(s).
+pub fn budget_exceeded_message(budgets: &[String]) -> String {
+    format!(
+        "CC Switch: budget exceeded ({}). Raise or disable the budget in CC Switch → Usage → Budgets to continue.",
+        budgets.join(", ")
+    )
+}
+
+/// 402 in the client's protocol: clients do not auto-retry it.
+fn budget_exceeded_response(message: String, protocol: ErrorProtocol) -> Response {
+    let body = match protocol {
+        ErrorProtocol::Anthropic => json!({
+            "type": "error",
+            "error": { "type": "billing_error", "message": message },
+        }),
+        ErrorProtocol::OpenAi => json!({
+            "error": {
+                "message": message,
+                "type": "insufficient_quota",
+                "code": "cc_switch_budget_exceeded",
+                "param": null,
+            }
+        }),
+        ErrorProtocol::Gemini => json!({
+            "error": { "code": 402, "message": message, "status": "RESOURCE_EXHAUSTED" }
+        }),
+    };
+    (StatusCode::PAYMENT_REQUIRED, Json(body)).into_response()
+}
+
 fn all_providers_down_response(
     message: String,
     retry_after_secs: Option<u64>,
@@ -156,6 +194,9 @@ impl IntoResponse for ProxyError {
         } = &self
         {
             return all_providers_down_response(self.to_string(), *retry_after_secs, *protocol);
+        }
+        if let ProxyError::BudgetExceeded { protocol, .. } = &self {
+            return budget_exceeded_response(self.to_string(), *protocol);
         }
         let (status, body) = match &self {
             ProxyError::UpstreamError {
@@ -215,7 +256,7 @@ impl IntoResponse for ProxyError {
                     }
                     // 402 rather than 429: clients retry 429 automatically,
                     // which would hammer a budget that will not reset soon.
-                    ProxyError::ProviderLimitExceeded(_) => {
+                    ProxyError::ProviderLimitExceeded(_) | ProxyError::BudgetExceeded { .. } => {
                         (StatusCode::PAYMENT_REQUIRED, self.to_string())
                     }
                     ProxyError::MaxRetriesExceeded => {

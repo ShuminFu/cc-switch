@@ -14,6 +14,7 @@ import { StoragePanel } from "./StoragePanel";
 import { UsageExportControls } from "./UsageExportControls";
 import { LiveRequestInspector } from "./LiveRequestInspector";
 import { ShadowComparisonPanel } from "./ShadowComparisonPanel";
+import { SavingsPanel } from "./SavingsPanel";
 import {
   USAGE_FOCUS_EVENT,
   takePendingUsageFocus,
@@ -42,6 +43,7 @@ import {
   HardDrive,
   Radio,
   Copy,
+  PiggyBank,
 } from "lucide-react";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import {
@@ -434,6 +436,10 @@ export function UsageDashboard({
                 <Copy className="h-4 w-4" />
                 {t("usage.shadow.tab")}
               </TabsTrigger>
+              <TabsTrigger value="savings" className="gap-2">
+                <PiggyBank className="h-4 w-4" />
+                {t("usage.savings.tab")}
+              </TabsTrigger>
             </TabsList>
             <UsageExportControls
               filter={{
@@ -491,6 +497,14 @@ export function UsageDashboard({
               <ShadowComparisonPanel
                 appType={appType === "all" ? undefined : appType}
                 since={resolvedRange.startDate}
+              />
+            </TabsContent>
+
+            <TabsContent value="savings" className="mt-0">
+              <SavingsPanel
+                range={range}
+                appType={appType}
+                refreshIntervalMs={refreshIntervalMs}
               />
             </TabsContent>
 

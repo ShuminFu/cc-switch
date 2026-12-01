@@ -94,8 +94,8 @@ impl<'a> UsageLogger<'a> {
                 latency_ms, first_token_ms, status_code, error_message, session_id,
                 provider_type, is_streaming, cost_multiplier, created_at, project_id,
                 routing_rule_id, routing_rule_name, queue_wait_ms, request_tag, capture_id,
-                client_session, client_cwd, routing_reason
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)",
+                client_session, client_cwd, routing_reason, saved_cost_usd
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)",
             rusqlite::params![
                 log.request_id,
                 log.provider_id,
@@ -131,6 +131,7 @@ impl<'a> UsageLogger<'a> {
                 log.extras.client_session.map(i64::from),
                 log.extras.client_cwd,
                 log.extras.routing_reason,
+                log.extras.saved_cost_usd,
             ],
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
@@ -367,18 +368,26 @@ impl<'a> UsageLogger<'a> {
             log::warn!("[USG-002] 模型定价未找到，成本将记录为 0: {pricing_model}");
         }
 
-        // PX-09: a cache hit consumed nothing upstream and costs 0.
-        let cost =
-            if extras.request_tag.as_deref() == Some(crate::proxy::request_meta::TAG_CACHE_HIT) {
-                None
-            } else {
-                CostCalculator::try_calculate_for_app(
-                    &app_type,
-                    &usage,
-                    pricing.as_ref(),
-                    cost_multiplier,
-                )
-            };
+        // PX-09: a cache hit consumed nothing upstream and costs 0. OB-05: the
+        // usage of the cached response, priced like a real request, is what
+        // the hit saved; the row itself keeps no tokens.
+        let is_cache_hit =
+            extras.request_tag.as_deref() == Some(crate::proxy::request_meta::TAG_CACHE_HIT);
+        let calculated = CostCalculator::try_calculate_for_app(
+            &app_type,
+            &usage,
+            pricing.as_ref(),
+            cost_multiplier,
+        );
+        let mut extras = extras.clone();
+        let (cost, usage) = if is_cache_hit {
+            extras.saved_cost_usd = calculated
+                .filter(|_| has_usage)
+                .map(|c| c.total_cost.to_string());
+            (None, TokenUsage::default())
+        } else {
+            (calculated, usage)
+        };
 
         let log = RequestLog {
             request_id,
@@ -397,7 +406,7 @@ impl<'a> UsageLogger<'a> {
             provider_type,
             is_streaming,
             cost_multiplier: cost_multiplier.to_string(),
-            extras: extras.clone(),
+            extras,
         };
 
         self.log_request(&log)

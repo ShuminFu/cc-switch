@@ -88,7 +88,14 @@
     "enableTeammates": "Mode coéquipiers",
     "enableToolSearch": "Activer la recherche d'outils",
     "effortMax": "Réflexion à effort maximal",
-    "disableAutoUpgrade": "Désactiver la mise à jour automatique"
+    "disableAutoUpgrade": "Désactiver la mise à jour automatique",
+    "statusLine": "Ligne d'état CC Switch",
+    "statusLineTitle": "Ligne d'état",
+    "statusLineDescription": "Affiche sous l'invite de Claude Code le fournisseur, le coût de la session, les dépenses du jour et le budget le plus proche (cc-switch-cli statusline). Elle est conservée lors des changements de fournisseur ; la retirer restaure votre propre ligne d'état.",
+    "statusLineHint": "Exécute : {{command}}",
+    "statusLineInstalled": "Ligne d'état ajoutée à Claude Code",
+    "statusLineRemoved": "Ligne d'état retirée de Claude Code",
+    "statusLineFailed": "Impossible de mettre à jour la ligne d'état : {{detail}}"
   },
   "header": {
     "viewOnGithub": "Voir sur GitHub",
@@ -1743,7 +1750,7 @@
     "budgets": {
       "title": "Budgets",
       "subtitle": "Plafonds de dépenses avec alertes, ralentissement ou blocage",
-      "description": "Les budgets plafonnent les dépenses de toute l'utilisation, d'une application ou d'un fournisseur, par jour ou par mois. Le franchissement d'un seuil enregistre un événement d'activité une fois par période.",
+      "description": "Les budgets plafonnent les dépenses pour tout, une application, un fournisseur, chaque session ou un projet, par jour, semaine, mois ou fenêtre glissante. Le franchissement d'un seuil enregistre un événement d'activité une fois par période.",
       "empty": "Aucun budget pour l'instant.",
       "spentOf": "{{spent}} sur {{amount}} ({{percent}} %)",
       "enabled": "Activé",
@@ -1763,17 +1770,33 @@
       "scope": {
         "global": "Toute l'utilisation",
         "app": "Une application",
-        "provider": "Un fournisseur"
+        "provider": "Un fournisseur",
+        "session": "Chaque session",
+        "project": "Un projet"
       },
       "period": {
         "daily": "Quotidien",
-        "monthly": "Mensuel"
+        "monthly": "Mensuel",
+        "weekly": "Hebdomadaire",
+        "rolling": "Fenêtre glissante"
       },
       "action": {
         "notify": "Notifier",
         "throttle": "Ralentir",
         "block": "Bloquer"
-      }
+      },
+      "project": "Projet",
+      "chooseProject": "Choisir un projet",
+      "allApps": "Toutes les applications",
+      "weekStart": "La semaine commence le",
+      "rollingHours": "Fenêtre (heures)",
+      "rollingPeriod": "{{hours}} dernières h",
+      "weeklyPeriod": "Hebdomadaire à partir du {{day}}",
+      "unpricedRate": "Usage sans prix (USD / 1 M jetons)",
+      "unpricedRatePlaceholder": "Non compté",
+      "unpricedNote": "usage sans prix à {{rate}} / 1 M jetons",
+      "latestSession": "dernière session {{id}}",
+      "noSession": "aucune session sur cette période"
     },
     "forecast": {
       "title": "Prévision de fin de mois",
@@ -1790,7 +1813,8 @@
       "daily": "Totaux quotidiens",
       "button": "Exporter",
       "done": "Exporté vers {{path}}",
-      "failed": "Échec de l'export : {{error}}"
+      "failed": "Échec de l'export : {{error}}",
+      "savings": "Économies de cache"
     },
     "projects": {
       "tab": "Projets",
@@ -1930,6 +1954,25 @@
       "errorRate": "Taux d'erreur",
       "avgLatency": "Latence moyenne",
       "empty": "Aucun trafic sur cette période."
+    },
+    "latencyP50P95": "Latence p50 / p95",
+    "ttftP50P95": "Premier jeton p50 / p95",
+    "latencyTrend": "Évolution de la latence",
+    "latencyTrendLabel": "Latence médiane dans le temps pour {{name}}",
+    "savings": {
+      "tab": "Économies",
+      "total": "Économisé",
+      "promptCache": "Cache de prompt",
+      "responseCache": "Cache de réponses",
+      "hits": "Succès du cache",
+      "description": "Cache de prompt : lectures du cache au tarif d'entrée moins le tarif de lecture du cache. Cache de réponses : ce que les réponses en cache auraient coûté chez le fournisseur."
+    },
+    "unpricedNotice": {
+      "summary": "{{requests}} requêtes ({{tokens}} jetons) utilisent des modèles sans prix et comptent pour 0 $ dans les totaux et les budgets.",
+      "tokens": "{{tokens}} jetons",
+      "addPrice": "Ajouter un prix",
+      "addPriceFor": "Ajouter un prix pour {{model}}",
+      "more": "et {{n}} de plus"
     }
   },
   "usageScript": {

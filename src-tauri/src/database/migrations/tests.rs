@@ -492,3 +492,33 @@ fn migrate_to_v27_adds_routing_reason_idempotently() -> Result<(), AppError> {
     )?);
     Ok(())
 }
+
+#[test]
+fn migrate_to_v29_adds_saved_cost_idempotently() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY, provider_id TEXT);
+         INSERT INTO proxy_request_logs (request_id, provider_id) VALUES ('r1', 'p1');",
+    )?;
+    Database::migrate_v28_to_v29(&conn)?;
+    Database::migrate_v28_to_v29(&conn)?;
+    let saved: Option<String> = conn.query_row(
+        "SELECT saved_cost_usd FROM proxy_request_logs WHERE request_id = 'r1'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(saved, None);
+
+    // From v27 the loop passes v28 and reaches the current version.
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch("CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY);")?;
+    Database::set_user_version(&conn, 27)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert!(Database::has_column(
+        &conn,
+        "proxy_request_logs",
+        "saved_cost_usd"
+    )?);
+    Ok(())
+}

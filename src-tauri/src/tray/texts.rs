@@ -17,6 +17,10 @@ pub struct TrayTexts {
     pub budget_left: &'static str,
     pub budget_daily: &'static str,
     pub budget_monthly: &'static str,
+    /// OB-02: weekly period label.
+    pub budget_weekly: &'static str,
+    /// OB-02: rolling window label; `{h}` is replaced by the hours.
+    pub budget_rolling: &'static str,
     /// UX-09: "Project: <name>" prefix of the current-project line.
     pub current_project: &'static str,
     /// UX-09: proxy line; `{addr}` is replaced by `host:port`.
@@ -83,6 +87,8 @@ impl TrayTexts {
                 budget_left: "Budget left",
                 budget_daily: "today",
                 budget_monthly: "this month",
+                budget_weekly: "this week",
+                budget_rolling: "last {h} h",
                 current_project: "Project",
                 proxy_running: "Local routing: on ({addr})",
                 proxy_stopped: "Local routing: off",
@@ -101,6 +107,8 @@ impl TrayTexts {
                 budget_left: "Verbleibendes Budget",
                 budget_daily: "heute",
                 budget_monthly: "diesen Monat",
+                budget_weekly: "diese Woche",
+                budget_rolling: "letzte {h} Std.",
                 current_project: "Projekt",
                 proxy_running: "Lokales Routing: an ({addr})",
                 proxy_stopped: "Lokales Routing: aus",
@@ -119,6 +127,8 @@ impl TrayTexts {
                 budget_left: "予算残高",
                 budget_daily: "今日",
                 budget_monthly: "今月",
+                budget_weekly: "今週",
+                budget_rolling: "直近 {h} 時間",
                 current_project: "プロジェクト",
                 proxy_running: "ローカルルーティング: オン ({addr})",
                 proxy_stopped: "ローカルルーティング: オフ",
@@ -137,6 +147,8 @@ impl TrayTexts {
                 budget_left: "剩餘預算",
                 budget_daily: "今日",
                 budget_monthly: "本月",
+                budget_weekly: "本週",
+                budget_rolling: "最近 {h} 小時",
                 current_project: "目前專案",
                 proxy_running: "本機路由：已開啟（{addr}）",
                 proxy_stopped: "本機路由：已關閉",
@@ -155,6 +167,8 @@ impl TrayTexts {
                 budget_left: "Budget restant",
                 budget_daily: "aujourd'hui",
                 budget_monthly: "ce mois-ci",
+                budget_weekly: "cette semaine",
+                budget_rolling: "{h} dernières h",
                 current_project: "Projet",
                 proxy_running: "Routage local : activé ({addr})",
                 proxy_stopped: "Routage local : désactivé",
@@ -173,6 +187,8 @@ impl TrayTexts {
                 budget_left: "Presupuesto restante",
                 budget_daily: "hoy",
                 budget_monthly: "este mes",
+                budget_weekly: "esta semana",
+                budget_rolling: "últimas {h} h",
                 current_project: "Proyecto",
                 proxy_running: "Enrutamiento local: activado ({addr})",
                 proxy_stopped: "Enrutamiento local: desactivado",
@@ -191,6 +207,8 @@ impl TrayTexts {
                 budget_left: "남은 예산",
                 budget_daily: "오늘",
                 budget_monthly: "이번 달",
+                budget_weekly: "이번 주",
+                budget_rolling: "최근 {h}시간",
                 current_project: "프로젝트",
                 proxy_running: "로컬 라우팅: 켜짐 ({addr})",
                 proxy_stopped: "로컬 라우팅: 꺼짐",
@@ -209,6 +227,8 @@ impl TrayTexts {
                 budget_left: "Orçamento restante",
                 budget_daily: "hoje",
                 budget_monthly: "este mês",
+                budget_weekly: "esta semana",
+                budget_rolling: "últimas {h} h",
                 current_project: "Projeto",
                 proxy_running: "Roteamento local: ligado ({addr})",
                 proxy_stopped: "Roteamento local: desligado",
@@ -227,6 +247,8 @@ impl TrayTexts {
                 budget_left: "剩余预算",
                 budget_daily: "今日",
                 budget_monthly: "本月",
+                budget_weekly: "本周",
+                budget_rolling: "最近 {h} 小时",
                 current_project: "当前项目",
                 proxy_running: "本地路由：已开启（{addr}）",
                 proxy_stopped: "本地路由：已关闭",
@@ -249,6 +271,27 @@ impl TrayTexts {
     /// The "spent today" line.
     pub fn spend_label(&self, usd: f64) -> String {
         format!("{}: ${usd:.2}", self.today_spend)
+    }
+
+    /// One budget line: `Name: $left / $amount (period)` (CO-01, OB-01/02).
+    pub fn budget_label(
+        &self,
+        status: &crate::services::usage_controls::budget::BudgetStatus,
+    ) -> String {
+        use crate::services::usage_controls::budget::BudgetPeriod;
+        let b = &status.budget;
+        let period = match b.period {
+            BudgetPeriod::Daily => self.budget_daily.to_string(),
+            BudgetPeriod::Weekly => self.budget_weekly.to_string(),
+            BudgetPeriod::Monthly => self.budget_monthly.to_string(),
+            BudgetPeriod::Rolling => self
+                .budget_rolling
+                .replace("{h}", &b.rolling_hours.unwrap_or(5).to_string()),
+        };
+        format!(
+            "{}: ${:.2} / ${:.2} ({period})",
+            b.name, status.remaining_usd, b.amount_usd
+        )
     }
 
     /// The current-project line.
@@ -279,6 +322,8 @@ mod tests {
                 t.projects_label,
                 t.no_project_label,
                 t.budget_left,
+                t.budget_weekly,
+                t.budget_rolling,
                 t.current_project,
                 t.proxy_running,
                 t.proxy_stopped,
@@ -288,6 +333,7 @@ mod tests {
                 assert!(!text.trim().is_empty(), "{lang}");
             }
             assert!(t.proxy_running.contains("{addr}"), "{lang}");
+            assert!(t.budget_rolling.contains("{h}"), "{lang}");
             if lang != "en" {
                 assert_ne!(t.open_inspector, en.open_inspector, "{lang} untranslated");
                 assert_ne!(t.proxy_stopped, en.proxy_stopped, "{lang} untranslated");
@@ -306,6 +352,26 @@ mod tests {
         assert_eq!(t.spend_label(1.234), "Spent today: $1.23");
         assert_eq!(t.project_label(Some("Work")), "Project: Work");
         assert_eq!(t.project_label(None), "Project: No project");
+
+        use crate::services::usage_controls::budget::*;
+        let budget: Budget = serde_json::from_value(serde_json::json!({
+            "id": "s", "name": "Per session", "scope": "session", "period": "rolling",
+            "rollingHours": 5, "amountUsd": 5.0, "action": "block"
+        }))
+        .unwrap();
+        let status = BudgetStatus {
+            budget,
+            spent_usd: 1.5,
+            remaining_usd: 3.5,
+            percent: 30.0,
+            period_key: "rolling-5h".into(),
+            exceeded: false,
+            session_id: Some("abc".into()),
+        };
+        assert_eq!(
+            t.budget_label(&status),
+            "Per session: $3.50 / $5.00 (last 5 h)"
+        );
     }
 
     #[test]

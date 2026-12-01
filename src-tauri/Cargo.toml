@@ -167,3 +167,9 @@ required-features = ["bench"]
 name = "sessions"
 harness = false
 required-features = ["bench"]
+
+# OB-03 / OB-04 budgets: status line and latency percentiles.
+[[bench]]
+name = "usage_queries"
+harness = false
+required-features = ["bench"]

@@ -219,6 +219,24 @@ pub fn prepare(
         .then(|| CacheKey::new(app_type, model, body, &settings))
 }
 
+/// Token usage reported in a cached response body (client format), without
+/// the message id so the hit never replaces the original row (OB-05).
+pub fn cached_usage(app_type: &str, body: &[u8]) -> crate::proxy::usage::parser::TokenUsage {
+    use crate::proxy::usage::parser::TokenUsage;
+    let Ok(v) = serde_json::from_slice::<Value>(body) else {
+        return TokenUsage::default();
+    };
+    let usage = match app_type {
+        "codex" | "grokbuild" => TokenUsage::from_codex_response_auto(&v)
+            .or_else(|| TokenUsage::from_openai_response(&v)),
+        "gemini" => TokenUsage::from_gemini_response(&v),
+        _ => TokenUsage::from_claude_response(&v).or_else(|| TokenUsage::from_openai_response(&v)),
+    };
+    let mut usage = usage.unwrap_or_default();
+    usage.message_id = None;
+    usage
+}
+
 /// Build the client response for a cache hit.
 pub fn hit_response(hit: CachedResponse) -> axum::response::Response {
     let mut builder = axum::response::Response::builder()

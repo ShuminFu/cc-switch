@@ -51,6 +51,9 @@ COMMANDS:
                                    Start APP's CLI once with PROVIDER (no switch;
                                    claude, codex, gemini, grokbuild; default claude)
     hook <SHELL>                   Print the project hook for bash|zsh|fish|pwsh
+    statusline                     Claude Code status line: reads its JSON on stdin and
+                                   prints provider, session cost, today and budget
+    statusline install|uninstall   Add / remove it in ~/.claude/settings.json
     completions <SHELL>            Print shell completions for bash|zsh|fish|pwsh
 
 OPTIONS:
@@ -98,6 +101,11 @@ pub enum Command {
     },
     Hook {
         shell: String,
+    },
+    /// OB-03: Claude Code status line (`action`: None = print, `install`,
+    /// `uninstall`).
+    Statusline {
+        action: Option<String>,
     },
     Completions {
         shell: String,
@@ -191,6 +199,11 @@ pub fn parse(args: &[String]) -> Result<(Command, Options), String> {
         ["hook", shell] => Command::Hook {
             shell: shell.to_string(),
         },
+        ["statusline"] => Command::Statusline { action: None },
+        ["statusline", action @ ("install" | "uninstall")] => Command::Statusline {
+            action: Some(action.to_string()),
+        },
+        ["statusline", ..] => return Err("usage: statusline [install|uninstall]".into()),
         ["completions", shell] => Command::Completions {
             shell: shell.to_string(),
         },
@@ -244,6 +257,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 }
             };
         }
+        Command::Statusline { action } => return statusline(action.as_deref(), &opts, out, err),
         Command::Completions { shell } => {
             return match completions::script(shell) {
                 Some(script) => {
@@ -276,6 +290,51 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         }
     };
     runtime.block_on(execute(cmd, opts, out, err))
+}
+
+/// OB-03: print the status line (fast path: no runtime, no local API, the
+/// database read-only) or install / remove it.
+fn statusline(
+    action: Option<&str>,
+    opts: &Options,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    use crate::services::statusline;
+    let result = match action {
+        None => {
+            let mut input = String::new();
+            if !std::io::stdin().is_terminal() {
+                let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+            }
+            let _ = writeln!(out, "{}", statusline::run(&input));
+            return exit::OK;
+        }
+        Some("install") => statusline::install(&statusline::command_for(&self_path())),
+        Some(_) => statusline::uninstall(),
+    };
+    match result {
+        Ok(info) => {
+            if opts.json {
+                let _ = writeln!(out, "{}", json!(info));
+            } else if !opts.quiet {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    if info.installed {
+                        format!("status line installed: {}", info.command)
+                    } else {
+                        "status line removed".to_string()
+                    }
+                );
+            }
+            exit::OK
+        }
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            exit::FAILED
+        }
+    }
 }
 
 /// The CLI's own path, embedded in the generated hook.
@@ -509,6 +568,7 @@ async fn run_command(
         Command::Help
         | Command::Version
         | Command::Hook { .. }
+        | Command::Statusline { .. }
         | Command::Completions { .. }
         | Command::Run { .. } => Ok(Value::Null),
     }

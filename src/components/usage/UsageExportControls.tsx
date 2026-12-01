@@ -46,6 +46,7 @@ export function UsageExportControls({ filter }: { filter: ExportFilter }) {
       >
         <option value="requests">{t("usage.export.requests")}</option>
         <option value="daily">{t("usage.export.daily")}</option>
+        <option value="savings">{t("usage.export.savings")}</option>
       </select>
       <select
         aria-label={t("usage.export.format")}
