@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // CCS-529: fail when the JavaScript needed before first paint (entry chunk
-// and its static imports, plus the English fallback and the largest other
-// locale) exceeds the budget. Reads dist/bundle-report.json written by
-// scripts/bundle-report-plugin.ts during `pnpm build:renderer`.
+// and its static imports, plus the largest single locale: since CCS-1101
+// English is no longer preloaded as a fallback) exceeds the budget. Reads
+// dist/bundle-report.json written by scripts/bundle-report-plugin.ts during
+// `pnpm build:renderer`.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
 const mb = (n) => `${(n / 1024 / 1024).toFixed(2)} MB`;
 const used = report.startupBytes ?? report.initialBytes;
 console.log(
-  `Startup JS ${mb(used)} (entry graph ${mb(report.initialBytes)}), budget ${mb(BUDGET_BYTES)}`,
+  `Startup JS ${mb(used)} (entry graph ${mb(report.initialBytes)} + largest locale${report.largestLocale ? ` ${report.largestLocale}` : ""}), budget ${mb(BUDGET_BYTES)}`,
 );
 if (used > BUDGET_BYTES) {
   console.error("Startup JavaScript is over budget. Largest startup chunks:");

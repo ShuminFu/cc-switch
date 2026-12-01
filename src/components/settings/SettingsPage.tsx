@@ -26,6 +26,7 @@ import i18next from "i18next";
 import { Input } from "@/components/ui/input";
 import { getSettingsEntry, searchSettings } from "./settingsIndex";
 import { withFeatureLocale } from "@/i18n/featureLocales";
+import { loadEnglishLocale } from "@/i18n/englishLocale";
 
 // CCS-715/716/717/723: lazy, with its feature locale.
 const ConfigLifecycleSection = lazy(
@@ -149,6 +150,12 @@ export function SettingsPage({
   const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  // English labels are only loaded on demand (CCS-1101); the store's
+  // "added" event re-renders with a new `t`, which re-runs the search.
+  const searching = searchQuery.trim() !== "";
+  useEffect(() => {
+    if (searching && i18next.language !== "en") void loadEnglishLocale();
+  }, [searching]);
   const searchResults = useMemo(
     () =>
       searchSettings(
